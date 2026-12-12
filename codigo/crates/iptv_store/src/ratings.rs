@@ -144,10 +144,22 @@ impl Store {
                     if r.matched_at > 0 { r.matched_at } else { now }
                 ])?;
             }
+            // `imdb_seen` é só o cache negativo: chaves com nota já estão em `imdb_ratings`, então
+            // não gravam o texto de novo (uma cópia a menos por item casado)
+            let rated: HashSet<(&str, &str)> = records
+                .iter()
+                .map(|r| (r.k.as_str(), r.key.as_str()))
+                .collect();
             let mut sn =
                 tx.prepare("INSERT OR REPLACE INTO imdb_seen (kind, k, at) VALUES (?1, ?2, ?3)")?;
+            let mut rm = tx.prepare("DELETE FROM imdb_seen WHERE kind = ?1 AND k = ?2")?;
             for (k, key) in processed {
-                sn.execute(params![kind_str(*k), key, now])?;
+                let kind = kind_str(*k);
+                if rated.contains(&(kind, key.as_str())) {
+                    rm.execute(params![kind, key])?;
+                } else {
+                    sn.execute(params![kind, key, now])?;
+                }
             }
         }
         tx.execute(
@@ -171,7 +183,9 @@ impl Store {
     /// Remove de `needed` as chaves já processadas (com nota ou no cache negativo).
     pub fn imdb_retain_unseen(&self, needed: &mut NeededSet) {
         let seen: HashSet<(String, String)> = (|| -> rusqlite::Result<_> {
-            let mut st = self.conn.prepare("SELECT kind, k FROM imdb_seen")?;
+            let mut st = self.conn.prepare(
+                "SELECT kind, k FROM imdb_seen UNION ALL SELECT kind, k FROM imdb_ratings",
+            )?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect()
         })()
@@ -283,7 +297,8 @@ impl Store {
             return false;
         };
         let seen: rusqlite::Result<bool> = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM imdb_seen WHERE kind = ?1 AND k = ?2)",
+            "SELECT EXISTS(SELECT 1 FROM imdb_seen WHERE kind = ?1 AND k = ?2)
+                 OR EXISTS(SELECT 1 FROM imdb_ratings WHERE kind = ?1 AND k = ?2)",
             params![kind_str(kind), key],
             |r| r.get(0),
         );

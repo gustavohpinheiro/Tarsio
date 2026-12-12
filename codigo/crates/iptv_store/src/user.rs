@@ -5,7 +5,7 @@ use rand::Rng;
 use rusqlite::{params, OptionalExtension};
 use sha2::Sha256;
 
-use crate::catalog::channel_from_row;
+use crate::catalog::{channel_from_row, CHANNEL_COLS};
 use crate::error::{Result, StoreError};
 use crate::{cat_kind_str, now_unix, Store};
 
@@ -180,16 +180,14 @@ impl Store {
     /// Canais favoritos do perfil que existem na geração atual (itens sumidos ficam de fora,
     /// mas o favorito é mantido caso voltem).
     pub fn favorite_channels(&self, profile_id: i64, source_id: &str) -> Result<Vec<Channel>> {
-        let mut st = self.conn.prepare(
-            "SELECT ch.id, ch.source_id, ch.name, ch.number, ch.logo, ch.grp, ch.category_id,
-                    ch.tvg_id, ch.tvg_name, ch.tvg_shift, ch.url, ch.catchup, ch.user_agent,
-                    ch.referrer
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {CHANNEL_COLS}
              FROM favorites f
              JOIN channels ch ON ch.source_id = f.source_id AND ch.id = f.item_key
              WHERE f.profile_id = ?1 AND f.source_id = ?2 AND f.kind = 'live'
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?2)
-             ORDER BY f.added_at DESC, ch.position",
-        )?;
+             ORDER BY f.added_at DESC, ch.position"
+        ))?;
         let rows = st.query_map(params![profile_id, source_id], channel_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

@@ -1,7 +1,7 @@
 //! Motor da ponte: lógica pura em Rust (sem tipos `wasm_bindgen`), testável nativamente.
 //! A casca TypeScript só chama estes métodos (via `lib.rs`) e desenha o resultado.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use iptv_app::action::Action;
 use iptv_app::effect::Effect;
@@ -15,7 +15,7 @@ use iptv_app::Core;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
 use iptv_core::m3u::{self, stable_id};
-use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, StreamOptions, Vod};
+use iptv_core::model::{Category, Channel, Programme, Series, Source, StreamOptions, Vod};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
 use serde::{Deserialize, Serialize};
@@ -23,21 +23,50 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::episode::{classify, EntryClass};
+use crate::eps::EpBlock;
 use crate::guide::Guide;
 use crate::ratings::Ratings;
 use crate::store::{Account, Kind, Store};
 
-/// Tamanho dos blocos em que uma playlist grande é analisada (limita o pico de memória).
-const M3U_CHUNK: usize = 4 * 1024 * 1024;
+/// Tamanho dos blocos em que uma playlist grande é analisada: o pico transitório do parser é
+/// ~30x o bloco, então 512 KB mantém o pico de memória baixo em TVs de 1 GB.
+pub(crate) const M3U_CHUNK: usize = 512 * 1024;
 const PIN_NAMESPACE: &str = "tarsio-pin";
 /// Pseudo-categoria de favoritos.
 pub const FAVORITES: &str = "__fav";
 
+/// Progresso de um item. Persistido como `[pos, dur, at]` (3 números, sem repetir os nomes dos
+/// campos para cada item do `localStorage`); o formato antigo `{"pos":..,"dur":..,"at":..}`
+/// continua aceito na leitura.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(from = "ProgressWire", into = "ProgressWire")]
 pub struct Progress {
     pub pos: i64,
     pub dur: i64,
     pub at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ProgressWire {
+    Compact([i64; 3]),
+    Legacy { pos: i64, dur: i64, at: i64 },
+}
+
+impl From<ProgressWire> for Progress {
+    fn from(w: ProgressWire) -> Self {
+        match w {
+            ProgressWire::Compact([pos, dur, at]) | ProgressWire::Legacy { pos, dur, at } => {
+                Progress { pos, dur, at }
+            }
+        }
+    }
+}
+
+impl From<Progress> for ProgressWire {
+    fn from(p: Progress) -> Self {
+        ProgressWire::Compact([p.pos, p.dur, p.at])
+    }
 }
 
 /// Dados do usuário que a casca persiste (`localStorage`).
@@ -61,6 +90,29 @@ pub struct Engine {
     live_context: Option<String>,
     /// Notas do IMDb (resultado do trabalho em fluxo) e ordens por nota em cache.
     ratings: Ratings,
+    /// Carga M3U em fluxo em andamento (`load_m3u_begin` .. `load_m3u_end`).
+    loading: Option<M3uLoad>,
+}
+
+/// Estado de uma carga M3U em fluxo.
+struct M3uLoad {
+    source_id: String,
+    base: Option<Url>,
+    /// Tamanho do bloco analisado de cada vez.
+    chunk: usize,
+    /// Texto recebido e ainda não analisado (sempre começa numa fronteira de entrada).
+    carry: Vec<u8>,
+    first: bool,
+    seen: HashSet<String>,
+    n_live: usize,
+    n_vod: usize,
+    n_eps: usize,
+    warnings: usize,
+    /// nome dobrado da série -> posição no bloco de episódios.
+    series_slots: HashMap<String, u32>,
+    header: BTreeMap<String, String>,
+    epg_urls: Vec<String>,
+    eps: EpBlock,
 }
 
 impl Default for Engine {
@@ -69,32 +121,11 @@ impl Default for Engine {
     }
 }
 
-fn extension_of(url: &str) -> Option<String> {
+pub(crate) fn extension_of(url: &str) -> Option<String> {
     let path = url.split(['?', '#']).next()?;
     let last = path.rsplit('/').next()?;
     let (_, ext) = last.rsplit_once('.')?;
     (!ext.is_empty() && ext.len() <= 5).then(|| ext.to_ascii_lowercase())
-}
-
-/// Intervalos dos blocos, sempre cortados em fronteira `\n#EXTINF`.
-fn chunk_ranges(bytes: &[u8], size: usize) -> Vec<(usize, usize)> {
-    const MARK: &[u8] = b"\n#EXTINF";
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let target = start.saturating_add(size);
-        if target >= bytes.len() {
-            out.push((start, bytes.len()));
-            break;
-        }
-        let end = bytes[target..]
-            .windows(MARK.len())
-            .position(|w| w == MARK)
-            .map_or(bytes.len(), |p| target + p + 1);
-        out.push((start, end));
-        start = end;
-    }
-    out
 }
 
 impl Engine {
@@ -110,6 +141,7 @@ impl Engine {
             unlocked: false,
             live_context: None,
             ratings: Ratings::default(),
+            loading: None,
         }
     }
 
@@ -147,138 +179,217 @@ impl Engine {
         base: Option<&str>,
         chunk: usize,
     ) -> Result<Value, String> {
+        self.load_m3u_begin(source_id, base, chunk)?;
+        self.load_m3u_push(bytes)?;
+        self.load_m3u_end()
+    }
+
+    /// Carrega uma playlist guardada no formato dos blobs (`blob.rs`: gzip com cabeçalho, gzip
+    /// puro ou texto antigo), descomprimindo em fluxo: o texto inteiro nunca existe na memória.
+    pub fn load_m3u_packed(
+        &mut self,
+        source_id: &str,
+        packed: &[u8],
+        base: Option<&str>,
+    ) -> Result<Value, String> {
+        self.load_m3u_begin(source_id, base, M3U_CHUNK)?;
+        let r = crate::blob::unpack_stream(packed, |c| self.load_m3u_push(c));
+        match r {
+            Ok(()) => self.load_m3u_end(),
+            Err(e) => {
+                self.loading = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// Começa uma carga em fluxo: `load_m3u_push` com os pedaços do texto e `load_m3u_end`.
+    pub fn load_m3u_begin(
+        &mut self,
+        source_id: &str,
+        base: Option<&str>,
+        chunk: usize,
+    ) -> Result<(), String> {
         let base_url = match base.filter(|b| !b.is_empty()) {
             Some(b) => Some(Url::parse(b).map_err(|e| format!("base_url inválida: {e}"))?),
             None => None,
         };
         self.store.drop_items(source_id);
-        let mut seen: HashSet<String> = self
+        let seen: HashSet<String> = self
             .store
             .cats
             .iter()
             .flat_map(|v| v.iter().map(|c| c.id.clone()))
             .collect();
-        let (mut n_live, mut n_vod, mut n_eps, mut warnings) = (0usize, 0usize, 0usize, 0usize);
-        let mut series_ids: HashMap<String, String> = HashMap::new();
-        let mut header = Default::default();
-        let mut epg_urls: Vec<String> = Vec::new();
+        self.loading = Some(M3uLoad {
+            source_id: source_id.to_string(),
+            base: base_url,
+            chunk: chunk.max(64),
+            carry: Vec::new(),
+            first: true,
+            seen,
+            n_live: 0,
+            n_vod: 0,
+            n_eps: 0,
+            warnings: 0,
+            series_slots: HashMap::new(),
+            header: Default::default(),
+            epg_urls: Vec::new(),
+            eps: EpBlock::new(),
+        });
+        Ok(())
+    }
 
-        for (i, (a, b)) in chunk_ranges(bytes, chunk).into_iter().enumerate() {
-            let pl = if i == 0 {
-                m3u::parse(&bytes[a..b], base_url.as_ref())
-            } else {
-                let mut buf = Vec::with_capacity(b - a + 8);
-                buf.extend_from_slice(b"#EXTM3U\n");
-                buf.extend_from_slice(&bytes[a..b]);
-                m3u::parse(&buf, base_url.as_ref())
-            };
-            if i == 0 {
-                header = pl.header_attrs.clone();
-                epg_urls = pl.epg_urls();
-            }
-            warnings += pl.warnings.len();
-            for e in &pl.entries {
-                let (class, parsed) = classify(&e.url, &e.title);
-                let kind = match class {
-                    EntryClass::Live => Kind::Live,
-                    EntryClass::Movie => Kind::Vod,
-                    EntryClass::Episode => Kind::Series,
-                };
-                let cat_id = e.group.as_deref().filter(|g| !g.is_empty()).map(|g| {
-                    let id = stable_id(&format!("grp|{}|{g}", kind.name()));
-                    self.add_category(&mut seen, kind, &id, g);
-                    id
-                });
-                let logo = e.attrs.get("tvg-logo").filter(|s| !s.is_empty()).cloned();
-                match class {
-                    EntryClass::Live => {
-                        let mut ch = m3u::entry_to_channel(e, source_id, &header);
-                        ch.category_id = cat_id;
-                        self.store.live.push(ch);
-                        n_live += 1;
-                    }
-                    EntryClass::Movie => {
-                        self.store.vod.push(Vod {
-                            id: stable_id(&e.url),
-                            source_id: source_id.to_string(),
-                            title: e.title.clone(),
-                            cover: logo,
-                            plot: None,
-                            year: None,
-                            rating: None,
-                            duration_secs: None,
-                            container: extension_of(&e.url),
-                            category_id: cat_id,
-                            url: e.url.clone(),
-                        });
-                        n_vod += 1;
-                    }
-                    EntryClass::Episode => {
-                        let (name, season, number, ep_title) = match parsed {
-                            Some(p) => (p.series, p.season, p.number, p.title),
-                            None => (e.title.clone(), 1, 0, String::new()),
-                        };
-                        let key = iptv_core::epg::fold(&name);
-                        let series_id = match series_ids.get(&key) {
-                            Some(id) => id.clone(),
-                            None => {
-                                let id = format!(
-                                    "{source_id}:m3u-{}",
-                                    stable_id(&format!("series|{key}"))
-                                );
-                                self.store.series.push(Series {
-                                    id: id.clone(),
-                                    source_id: source_id.to_string(),
-                                    title: name.clone(),
-                                    cover: logo,
-                                    plot: None,
-                                    rating: None,
-                                    category_id: cat_id,
-                                });
-                                series_ids.insert(key, id.clone());
-                                id
-                            }
-                        };
-                        let list = self.store.episodes.entry(series_id.clone()).or_default();
-                        let number = if number == 0 {
-                            list.len() as u32 + 1
-                        } else {
-                            number
-                        };
-                        list.push(Episode {
-                            id: format!("ep:{series_id}:{}", stable_id(&e.url)),
-                            series_id,
-                            season,
-                            number,
-                            title: if ep_title.is_empty() {
-                                e.title.clone()
-                            } else {
-                                ep_title
-                            },
-                            duration_secs: None,
-                            container: extension_of(&e.url),
-                            url: e.url.clone(),
-                        });
-                        n_eps += 1;
-                    }
-                }
+    /// Entrega mais texto da playlist. Só os blocos completos (cortados antes de um `#EXTINF`)
+    /// são analisados; o resto espera o próximo pedaço, então o pico de memória é um bloco.
+    pub fn load_m3u_push(&mut self, data: &[u8]) -> Result<(), String> {
+        let mut st = self.loading.take().ok_or("carga M3U não iniciada")?;
+        for piece in data.chunks(st.chunk) {
+            st.carry.extend_from_slice(piece);
+            if st.carry.len() >= st.chunk {
+                self.m3u_flush(&mut st, false);
             }
         }
-        for id in series_ids.values() {
-            if let Some(list) = self.store.episodes.get_mut(id) {
-                list.sort_by(|a, b| {
-                    (a.season, a.number)
-                        .cmp(&(b.season, b.number))
-                        .then_with(|| a.title.cmp(&b.title))
-                });
-            }
+        self.loading = Some(st);
+        Ok(())
+    }
+
+    /// Termina a carga: ordena os episódios, reconstrói os índices e devolve o resumo.
+    pub fn load_m3u_end(&mut self) -> Result<Value, String> {
+        let mut st = self.loading.take().ok_or("carga M3U não iniciada")?;
+        self.m3u_flush(&mut st, true);
+        let mut eps = std::mem::take(&mut st.eps);
+        eps.finish();
+        let n_series = st.series_slots.len();
+        if !eps.is_empty() {
+            self.store.m3u_eps.insert(st.source_id.clone(), eps);
         }
         self.store.reindex();
         self.store.prepare_search();
         Ok(json!({
-            "live": n_live, "vod": n_vod, "series": series_ids.len(), "episodes": n_eps,
-            "warnings": warnings, "epg_urls": epg_urls
+            "live": st.n_live, "vod": st.n_vod, "series": n_series, "episodes": st.n_eps,
+            "warnings": st.warnings, "epg_urls": st.epg_urls
         }))
+    }
+
+    /// Analisa o que está no `carry` (tudo, se `last`; senão até o último `\n#EXTINF`).
+    fn m3u_flush(&mut self, st: &mut M3uLoad, last: bool) {
+        const MARK: &[u8] = b"\n#EXTINF";
+        let cut = if last {
+            st.carry.len()
+        } else {
+            match st.carry.windows(MARK.len()).rposition(|w| w == MARK) {
+                Some(p) if p > 0 => p + 1,
+                // sem `#EXTINF` (lista só de URLs): corta na última linha quando já passou do dobro
+                _ if st.carry.len() >= st.chunk * 2 => st
+                    .carry
+                    .iter()
+                    .rposition(|b| *b == b'\n')
+                    .map_or(0, |p| p + 1),
+                _ => 0,
+            }
+        };
+        if cut == 0 {
+            return;
+        }
+        let pl = {
+            let part = &st.carry[..cut];
+            if st.first {
+                m3u::parse(part, st.base.as_ref())
+            } else {
+                let mut buf = Vec::with_capacity(part.len() + 8);
+                buf.extend_from_slice(b"#EXTM3U\n");
+                buf.extend_from_slice(part);
+                m3u::parse(&buf, st.base.as_ref())
+            }
+        };
+        st.carry.drain(..cut);
+        if st.first {
+            st.first = false;
+            st.header = pl.header_attrs.clone();
+            st.epg_urls = pl.epg_urls();
+        }
+        st.warnings += pl.warnings.len();
+        let source_id = st.source_id.clone();
+        for e in &pl.entries {
+            self.ingest_entry(st, &source_id, e);
+        }
+    }
+
+    fn ingest_entry(&mut self, st: &mut M3uLoad, source_id: &str, e: &m3u::M3uEntry) {
+        let (class, parsed) = classify(&e.url, &e.title);
+        let kind = match class {
+            EntryClass::Live => Kind::Live,
+            EntryClass::Movie => Kind::Vod,
+            EntryClass::Episode => Kind::Series,
+        };
+        let cat_id = e.group.as_deref().filter(|g| !g.is_empty()).map(|g| {
+            let id = stable_id(&format!("grp|{}|{g}", kind.name()));
+            self.add_category(&mut st.seen, kind, &id, g);
+            id
+        });
+        let logo = e.attrs.get("tvg-logo").filter(|s| !s.is_empty()).cloned();
+        match class {
+            EntryClass::Live => {
+                let mut ch = m3u::entry_to_channel(e, source_id, &st.header);
+                ch.category_id = cat_id;
+                self.store.live.push(ch);
+                st.n_live += 1;
+            }
+            EntryClass::Movie => {
+                self.store.vod.push(Vod {
+                    id: stable_id(&e.url),
+                    source_id: source_id.to_string(),
+                    title: e.title.clone(),
+                    cover: logo,
+                    plot: None,
+                    year: None,
+                    rating: None,
+                    duration_secs: None,
+                    container: extension_of(&e.url),
+                    category_id: cat_id,
+                    url: e.url.clone(),
+                });
+                st.n_vod += 1;
+            }
+            EntryClass::Episode => {
+                let (name, season, number, ep_title) = match parsed {
+                    Some(p) => (p.series, p.season, p.number, p.title),
+                    None => (e.title.clone(), 1, 0, String::new()),
+                };
+                let key = iptv_core::epg::fold(&name);
+                let slot = match st.series_slots.get(&key) {
+                    Some(s) => *s,
+                    None => {
+                        let id = format!("{source_id}:m3u-{}", stable_id(&format!("series|{key}")));
+                        self.store.series.push(Series {
+                            id: id.clone(),
+                            source_id: source_id.to_string(),
+                            title: name.clone(),
+                            cover: logo,
+                            plot: None,
+                            rating: None,
+                            category_id: cat_id,
+                        });
+                        let slot = st.eps.series_slot(&id);
+                        st.series_slots.insert(key, slot);
+                        slot
+                    }
+                };
+                let number = if number == 0 {
+                    st.eps.count_of(slot) + 1
+                } else {
+                    number
+                };
+                let title = if ep_title.is_empty() {
+                    e.title.as_str()
+                } else {
+                    ep_title.as_str()
+                };
+                st.eps.push(slot, season, number, title, &e.url);
+                st.n_eps += 1;
+            }
+        }
     }
 
     /// Carrega categorias + itens Xtream já baixados pelo JS (`kind`: live|vod|series).
@@ -724,16 +835,8 @@ impl Engine {
         })
     }
 
-    fn find_episode(&self, id: &str) -> Option<&iptv_core::model::Episode> {
-        let rest = id.strip_prefix("ep:")?;
-        // o id da série pode conter ':' (`fonte:123`): tenta cada separador
-        rest.match_indices(':').find_map(|(i, _)| {
-            self.store
-                .episodes
-                .get(&rest[..i])?
-                .iter()
-                .find(|e| e.id == id)
-        })
+    fn find_episode(&self, id: &str) -> Option<iptv_core::model::Episode> {
+        self.store.find_episode(id)
     }
 
     /// Constrói o índice de busca agora (a casca chama ao fim das cargas de cache/Xtream).
@@ -785,12 +888,12 @@ impl Engine {
             return None;
         }
         let mut out = self.summary(Kind::Series, p);
-        match self.store.episodes.get(id) {
+        match self.store.episodes_of(id) {
             None => out["loaded"] = json!(false),
             Some(eps) => {
                 out["loaded"] = json!(true);
                 let mut seasons: Vec<(u32, Vec<Value>)> = Vec::new();
-                for e in eps {
+                for e in &eps {
                     let ev = json!({
                         "id": e.id, "kind": "episode", "name": e.title, "number": e.number,
                         "season": e.season, "dur": e.duration_secs,
@@ -820,6 +923,12 @@ impl Engine {
         keep_from: i64,
         keep_to: i64,
     ) -> Result<Value, String> {
+        // aceita o blob como guardado (`TNZ` + gzip): o importador detecta o gzip sozinho
+        let bytes = if crate::blob::is_packed(bytes) {
+            &bytes[4..]
+        } else {
+            bytes
+        };
         let st = self
             .guide
             .import(bytes, &self.store.live, keep_from, keep_to)?;

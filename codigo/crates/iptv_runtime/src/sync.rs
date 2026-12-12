@@ -81,10 +81,10 @@ pub fn fetch_catalog(
     match source.kind {
         SourceKind::M3uUrl => {
             let http = client_for(source, cfg, extra_hosts);
-            let pl = http
-                .fetch_m3u_cancel(source, cancel)
+            let bytes = http
+                .fetch_m3u_bytes_cancel(source, cancel)
                 .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
-            Ok(from_playlist(source, &pl))
+            Ok(from_m3u_bytes(source, &bytes))
         }
         SourceKind::M3uFile => {
             let bytes = std::fs::read(&source.url).map_err(|e| RuntimeError::Io(e.to_string()))?;
@@ -97,14 +97,12 @@ pub fn fetch_catalog(
 /// Interpreta bytes de uma lista M3U já em memória.
 pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
     let base = url::Url::parse(&source.url).ok();
-    from_playlist(source, &iptv_core::m3u::parse(bytes, base.as_ref()))
-}
-
-fn from_playlist(source: &Source, pl: &iptv_core::m3u::Playlist) -> Fetched {
+    // em blocos: as entradas intermediárias não coexistem com os canais (pico de memória menor)
+    let p = iptv_core::m3u::parse_channels(bytes, base.as_ref(), &source.id);
     Fetched {
-        catalog: Catalog::from_m3u_channels(pl.channels(&source.id)),
-        epg_urls: pl.epg_urls(),
-        warnings: pl.warnings.len(),
+        catalog: Catalog::from_m3u_channels(p.channels),
+        epg_urls: p.epg_urls,
+        warnings: p.warnings,
     }
 }
 

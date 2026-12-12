@@ -57,7 +57,7 @@ carga, página de 100 itens, busca no índice, varredura e filtro por categoria;
 
 ## Estrutura
 
-- `src/core/`: carga do wasm (XHR, funciona em `file://`), `Core` tipado, executor de efeitos, `Net` (fetch com tempo-limite), carga de fontes M3U/Xtream/EPG, persistência (`localStorage` versionado, IndexedDB para playlist/EPG offline).
+- `src/core/`: carga do wasm (XHR, funciona em `file://`), `Core` tipado, executor de efeitos, `Net` (fetch com tempo-limite), carga de fontes M3U/Xtream/EPG, persistência (`localStorage` versionado, IndexedDB comprimido para playlist/EPG offline: `blobs.ts`).
 - `src/player/`: `PlayerAdapter`, `AvPlayAdapter` (`webapis.avplay`) e `Html5Adapter`.
 - `src/input/`: mapa de teclas e `tizen.tvinputdevice.registerKey`.
 - `src/ui/`: telas (Início, Ao vivo, Player, Guia, Filmes/Séries/Detalhes, Continuar assistindo, Favoritos, Busca, Configurações, Onboarding), listas/grades/faixas virtualizadas (`virtual.ts`, `rail.ts`), cartões (`cards.ts`), campo de busca (`searchfield.ts`), agendador de imagens (`img.ts`), modais.
@@ -143,6 +143,25 @@ por `transform`; imagens são agendadas (`src/ui/img.ts`: no máximo 4 por vez, 
 sair da tela, cache LRU das URLs já carregadas, `decoding=async` com largura/altura fixas — a TV não redimensiona
 imagens remotas, então o ganho vem de não decodificar o que não aparece).
 Medido no navegador de DEV com um catálogo de 300 mil itens: tecla -> layout p95 <= 4,3 ms (máx. 5,9 ms).
+
+## Armazenamento compacto e memória (TVs de 1 GB)
+
+Medido com uma lista real de ~296 mil entradas (82 MB de texto; ~3 mil canais, 31 mil filmes, 7 mil séries e 261 mil episódios), no Chrome 64-bit (headless) e no wasm alvo Node:
+
+| | antes | depois |
+| --- | --- | --- |
+| Bytes da playlist no IndexedDB | 81,7 MB | **6,6 MB** (gzip nível 1) |
+| Memória linear do wasm (nunca encolhe) | 198 MB | **58,6 MB** (normal e legado) |
+| Heap do JS com a lista carregada | ~80 MB | ~9 MB |
+| Início a frio (ler do IndexedDB + carregar o catálogo, PC) | 1,86–1,96 s | 1,44–1,81 s (normal), 1,93–2,11 s (legado) |
+| Busca (5 termos) / página de categoria | 0,8–2,2 ms / 0,6–0,9 ms | 0,8–2,1 ms / 0,6–1,0 ms |
+
+- **Blobs comprimidos** (`src/core/blobs.ts`, `crates/iptv_wasm/src/blob.rs`): playlist, upload de arquivo, JSON do Xtream, EPG e estado do IMDb são gravados como `T N Z <codec>` + gzip (nível 1: ~12x menor, 0,2 s para 82 MB no PC; o nível 6 só ganha ~17% e custa 4x). A compressão é feita pelo núcleo Rust (`Packer`), que funciona nos dois builds wasm; `CompressionStream` não é usado porque as TVs antigas não o têm. Entrada que já é gzip (XMLTV `.gz`) é guardada como veio (codec 0). Blobs antigos, sem cabeçalho, continuam legíveis: a playlist é regravada comprimida em segundo plano na primeira carga; os demais blobs (Xtream, EPG, estado do IMDb) no próximo salvamento.
+- **Download em fluxo**: os pedaços vindos da rede vão direto ao `Packer`; os 80 MB de texto nunca existem inteiros no JavaScript. Só depois do download completo o núcleo descomprime e analisa tudo numa chamada (`load_m3u_packed`), então a troca do catálogo continua atômica para a UI. Falha no meio do download não mexe no catálogo nem no cache.
+- **Carga do catálogo em fluxo** (`load_m3u_begin/push/end`, `load_m3u_packed`): o texto é analisado em blocos de 512 KB (corte antes de `#EXTINF`), então o pico transitório do parser é pequeno e a lista nunca é copiada inteira para a memória do wasm.
+- **Episódios compactos** (`crates/iptv_wasm/src/eps.rs`): cada episódio de uma fonte M3U é um registro de 28 bytes (título e sufixo da URL num arenal de texto; o prefixo `http://host/series/usuário/senha/` fica uma única vez numa tabela). O `Episode` completo (id, URL, extensão) é remontado só para a série aberta. Episódios do Xtream (carregados por série sob demanda) seguem em forma completa.
+- **`localStorage`**: continua síncrono e pequeno. O progresso passou de `{"pos":..,"dur":..,"at":..}` para `[pos,dur,at]` (o formato antigo ainda é lido) e `tn:user` deixou de ser um JSON escapado dentro de outro JSON.
+- Medir de novo: `npm run wasm:node && node devtools/measure-memory.cjs tests/wasm-node lista.m3u packed` (modos `plain`, `stream`, `packed`). Na TV real não foi medido (sem aparelho): o ganho esperado de leitura vem de trocar 82 MB por 6,6 MB lidos da memória flash; a descompressão custa ~0,15 s no PC.
 
 ## Notas do IMDb
 

@@ -778,6 +778,7 @@ dependencies = [
  "iptv_ratings",
  "iptv_store",
  "rand",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "thiserror",

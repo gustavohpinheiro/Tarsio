@@ -19,4 +19,5 @@ url = "2.5.9"
 [dev-dependencies]
 tiny_http = "0.12.0"
 tempfile = "3.27.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 flate2 = "1.1.11"

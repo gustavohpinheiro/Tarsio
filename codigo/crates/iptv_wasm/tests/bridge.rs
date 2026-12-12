@@ -309,3 +309,98 @@ fn url_da_api_xtream() {
     );
     assert!(Engine::xtream_api_url("nada", "u", "p", None, &[]).is_err());
 }
+
+#[test]
+fn progresso_compacto_e_formato_antigo_legivel() {
+    let mut e = loaded();
+    e.load_user_json(r#"{"version":1,"progress":{"x":{"pos":10,"dur":100,"at":5}}}"#)
+        .unwrap();
+    let saved = e.user_json();
+    assert!(saved.contains(r#""x":[10,100,5]"#), "{saved}");
+    let mut other = loaded();
+    other.load_user_json(&saved).unwrap();
+    assert_eq!(other.user_json(), saved);
+}
+
+fn serie_m3u() -> String {
+    let mut s = String::from("#EXTM3U\n");
+    for t in 1..=2 {
+        for ep in (1..=30).rev() {
+            s.push_str(&format!(
+                "#EXTINF:-1 tvg-logo=\"http://img/s.jpg\" group-title=\"Séries\",Minha Série S{t:02}E{ep:02} - Título {ep}\nhttp://srv.example/series/user/pass/{}.mkv\n",
+                t * 100 + ep
+            ));
+        }
+    }
+    s.push_str(
+        "#EXTINF:-1 group-title=\"Filmes\",Um Filme\nhttp://srv.example/movie/user/pass/9.mp4\n",
+    );
+    s
+}
+
+#[test]
+fn m3u_em_fluxo_e_comprimido_equivalem_ao_inteiro() {
+    let txt = serie_m3u();
+    let mut a = Engine::new();
+    a.load_m3u("s", txt.as_bytes(), None).unwrap();
+    // fluxo: pedaços de 37 bytes, que cortam linhas ao meio
+    let mut b = Engine::new();
+    b.load_m3u_begin("s", None, 200).unwrap();
+    for c in txt.as_bytes().chunks(37) {
+        b.load_m3u_push(c).unwrap();
+    }
+    let rb = b.load_m3u_end().unwrap();
+    assert_eq!(rb["episodes"], 60);
+    // comprimido (cabeçalho TNZ + gzip)
+    let mut c = Engine::new();
+    let packed = iptv_wasm::blob::pack(txt.as_bytes(), 1);
+    assert!(packed.len() < txt.len());
+    c.load_m3u_packed("s", &packed, None).unwrap();
+    // texto antigo no mesmo caminho
+    let mut d = Engine::new();
+    d.load_m3u_packed("s", txt.as_bytes(), None).unwrap();
+    for e in [&b, &c, &d] {
+        assert_eq!(page(&a, "series", "", 0, 5), page(e, "series", "", 0, 5));
+    }
+    let sid = page(&a, "series", "", 0, 1)["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ia = a.series_info(&sid).unwrap();
+    assert_eq!(ia["loaded"], true);
+    let eps = ia["seasons"][0]["episodes"].as_array().unwrap();
+    assert_eq!(eps.len(), 30);
+    assert_eq!(eps[0]["number"], 1, "episódios ordenados por número");
+    for e in [&b, &c, &d] {
+        assert_eq!(ia, e.series_info(&sid).unwrap());
+    }
+    // o episódio sai com a URL completa remontada (prefixo + sufixo)
+    let ep_id = eps[0]["id"].as_str().unwrap();
+    let req = a.playback_request(ep_id).unwrap();
+    assert_eq!(req["url"], "http://srv.example/series/user/pass/101.mkv");
+    assert_eq!(req["url"], c.playback_request(ep_id).unwrap()["url"]);
+    assert_eq!(a.item(ep_id).unwrap()["series"], sid);
+}
+
+#[test]
+fn carga_em_fluxo_sem_comecar_falha_e_recarregar_troca_os_episodios() {
+    let mut e = Engine::new();
+    assert!(e.load_m3u_push(b"x").is_err());
+    assert!(e.load_m3u_end().is_err());
+    let txt = serie_m3u();
+    e.load_m3u("s", txt.as_bytes(), None).unwrap();
+    e.load_m3u("s", txt.as_bytes(), None).unwrap();
+    assert_eq!(e.counts()["series"], 1);
+    e.remove_source_items("s");
+    assert_eq!(e.counts()["series"], 0);
+}
+
+#[test]
+fn epg_aceita_o_blob_comprimido() {
+    let mut e = loaded();
+    let packed = iptv_wasm::blob::pack(XMLTV.as_bytes(), 1);
+    assert_eq!(e.import_xmltv(&packed, 0, 0).unwrap()["kept"], 2);
+    // XMLTV que já era gzip fica como veio (codec 0) e continua importável
+    let packed_gz = iptv_wasm::blob::pack(&gzip(XMLTV.as_bytes()), 1);
+    assert_eq!(e.import_xmltv(&packed_gz, 0, 0).unwrap()["kept"], 2);
+}

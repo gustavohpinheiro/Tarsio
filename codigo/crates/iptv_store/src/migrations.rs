@@ -189,8 +189,48 @@ CREATE TABLE imdb_seen (
 ) WITHOUT ROWID;
 ";
 
+/// Migração 4: catálogo compacto (ver `prefix.rs`). URLs de stream e de imagem viram
+/// (id do prefixo, sufixo); `grp` e `tvg_name` iguais a `category_id`/`name` viram `''`
+/// (a leitura devolve o valor original); o índice por `tvg_id` só cobre quem tem `tvg_id`.
+/// A conversão das linhas já gravadas é feita por [`compact_legacy_rows`] na mesma transação.
+const V4_CATALOGO_COMPACTO: &str = "
+CREATE TABLE url_prefixes (
+    source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    id         INTEGER NOT NULL,
+    prefix     TEXT NOT NULL,
+    PRIMARY KEY (source_id, generation, id)
+) WITHOUT ROWID;
+ALTER TABLE channels ADD COLUMN url_pfx INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE channels ADD COLUMN logo_pfx INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vod ADD COLUMN url_pfx INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vod ADD COLUMN cover_pfx INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE series ADD COLUMN cover_pfx INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE episodes ADD COLUMN url_pfx INTEGER NOT NULL DEFAULT 0;
+DROP INDEX idx_channels_tvg;
+CREATE INDEX idx_channels_tvg ON channels (source_id, generation, tvg_id) WHERE tvg_id IS NOT NULL;
+";
+
+/// Migração 5: `imdb_seen` passa a guardar só o cache negativo (as chaves com nota já estão em
+/// `imdb_ratings`).
+const V5_SEEN_SO_NEGATIVO: &str = "
+DELETE FROM imdb_seen WHERE EXISTS (
+    SELECT 1 FROM imdb_ratings r WHERE r.kind = imdb_seen.kind AND r.k = imdb_seen.k
+);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
-pub const MIGRATIONS: &[&str] = &[V1_CATALOGO, V2_USUARIO_E_EPG, V3_NOTAS_IMDB];
+pub const MIGRATIONS: &[&str] = &[
+    V1_CATALOGO,
+    V2_USUARIO_E_EPG,
+    V3_NOTAS_IMDB,
+    V4_CATALOGO_COMPACTO,
+    V5_SEEN_SO_NEGATIVO,
+];
+
+/// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
+type Hook = fn(&rusqlite::Transaction<'_>) -> Result<(), StoreError>;
+const HOOKS: &[Option<Hook>] = &[None, None, None, Some(compact_legacy_rows), None];
 
 /// Versão mais recente do esquema.
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -219,10 +259,96 @@ pub fn migrate_to(conn: &mut Connection, target: u32) -> Result<u32, StoreError>
     while version < target {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATIONS[version as usize])?;
+        if let Some(Some(hook)) = HOOKS.get(version as usize) {
+            hook(&tx)?;
+        }
         // `PRAGMA user_version` não aceita parâmetros; o valor é um inteiro nosso.
         tx.execute_batch(&format!("PRAGMA user_version = {}", version + 1))?;
         tx.commit()?;
         version += 1;
     }
     Ok(version)
+}
+
+/// Converte as linhas gravadas antes da migração 4 para o formato compacto: prefixos de URL em
+/// `url_prefixes` e `''` no lugar de `grp`/`tvg_name` repetidos. Idempotente por linha (só toca
+/// as que ainda não têm prefixo).
+fn compact_legacy_rows(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    use crate::prefix::Prefixes;
+    use rusqlite::params;
+
+    tx.execute_batch(
+        "UPDATE channels SET grp = '' WHERE grp IS NOT NULL AND grp = category_id;
+         UPDATE channels SET tvg_name = '' WHERE tvg_name IS NOT NULL AND tvg_name = name;",
+    )?;
+    // (tabela, coluna de chave extra além de `id`, colunas (texto, prefixo))
+    let plan: &[(&str, &[(&str, &str)])] = &[
+        ("channels", &[("url", "url_pfx"), ("logo", "logo_pfx")]),
+        ("vod", &[("url", "url_pfx"), ("cover", "cover_pfx")]),
+        ("series", &[("cover", "cover_pfx")]),
+        ("episodes", &[("url", "url_pfx")]),
+    ];
+    const BATCH: i64 = 5000;
+    for (table, cols) in plan {
+        let groups: Vec<(String, i64)> = {
+            let mut st = tx.prepare(&format!(
+                "SELECT DISTINCT source_id, generation FROM {table}"
+            ))?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let select_cols: String = cols.iter().map(|(t, _)| format!(", {t}")).collect();
+        let sets: String = cols
+            .iter()
+            .enumerate()
+            .map(|(i, (t, p))| format!("{t} = ?{}, {p} = ?{}", 4 + 2 * i, 5 + 2 * i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for (source_id, gen) in groups {
+            let mut prefixes = Prefixes::load(tx, &source_id, gen)?;
+            let mut last = String::new();
+            loop {
+                let batch: Vec<(String, Vec<Option<String>>)> = {
+                    let mut st = tx.prepare(&format!(
+                        "SELECT id{select_cols} FROM {table}
+                         WHERE source_id = ?1 AND generation = ?2 AND id > ?3
+                         ORDER BY id LIMIT {BATCH}"
+                    ))?;
+                    let rows = st.query_map(params![source_id, gen, last], |r| {
+                        let mut v = Vec::with_capacity(cols.len());
+                        for i in 0..cols.len() {
+                            v.push(r.get::<_, Option<String>>(1 + i)?);
+                        }
+                        Ok((r.get::<_, String>(0)?, v))
+                    })?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                let Some((end, _)) = batch.last() else { break };
+                last = end.clone();
+                let mut up = tx.prepare(&format!(
+                    "UPDATE {table} SET {sets} WHERE source_id = ?1 AND generation = ?2 AND id = ?3"
+                ))?;
+                for (id, texts) in &batch {
+                    let mut args: Vec<rusqlite::types::Value> =
+                        vec![source_id.clone().into(), gen.into(), id.clone().into()];
+                    for t in texts {
+                        match t {
+                            Some(t) => {
+                                let (pid, suffix) = prefixes.intern(t);
+                                args.push(suffix.to_string().into());
+                                args.push(pid.into());
+                            }
+                            None => {
+                                args.push(rusqlite::types::Value::Null);
+                                args.push(0i64.into());
+                            }
+                        }
+                    }
+                    up.execute(rusqlite::params_from_iter(args))?;
+                }
+            }
+            prefixes.save(tx, &source_id, gen)?;
+        }
+    }
+    Ok(())
 }

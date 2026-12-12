@@ -142,6 +142,60 @@ export class Net {
     }
   }
 
+  /**
+   * Baixa em fluxo: cada pedaço recebido vai para `onChunk` e nada é acumulado aqui (uma playlist
+   * de 80 MB não precisa existir inteira na memória do JavaScript). Devolve o total de bytes.
+   * Sem `ReadableStream` (TVs antigas) lê o corpo de uma vez e o entrega em pedaços de 1 MB.
+   */
+  async fetchStream(url: string, o: FetchOpts, onChunk: (chunk: Uint8Array) => void): Promise<number> {
+    const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        ctl?.abort();
+      }, timeoutMs);
+    };
+    arm();
+    try {
+      const res = await this.fetchImpl(this.resolve(url, o.userAgent), ctl ? { signal: ctl.signal } : undefined);
+      if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
+      const total = Number(res.headers.get('content-length') ?? 0) || 0;
+      const reader = res.body?.getReader ? res.body.getReader() : null;
+      let received = 0;
+      if (!reader) {
+        const buf = await withTimeout(res.arrayBuffer(), timeoutMs, () => {
+          timedOut = true;
+          ctl?.abort();
+        });
+        const all = new Uint8Array(buf);
+        for (let off = 0; off < all.length; off += 1 << 20) onChunk(all.subarray(off, off + (1 << 20)));
+        o.onProgress?.(all.length, total || all.length);
+        return all.length;
+      }
+      for (;;) {
+        arm();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          onChunk(value);
+          received += value.length;
+          o.onProgress?.(received, total);
+        }
+      }
+      return received;
+    } catch (e) {
+      if (e instanceof NetError) throw e;
+      if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
+      throw new NetError(e instanceof Error ? e.message : String(e), 'network');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async fetchText(url: string, o: FetchOpts = {}): Promise<string> {
     const b = await this.fetchBytes(url, o);
     return new TextDecoder('utf-8').decode(b);

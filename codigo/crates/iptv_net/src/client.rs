@@ -281,12 +281,33 @@ impl HttpClient {
         self.fetch_m3u_inner(source, &RequestOpts::for_source(source), Some(cancel))
     }
 
+    /// Baixa os bytes da lista (descompacta gzip) sem interpretar: o chamador analisa em blocos
+    /// e não precisa manter a lista interpretada inteira na memória.
+    pub fn fetch_m3u_bytes_cancel(
+        &self,
+        source: &Source,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<u8>, NetError> {
+        self.fetch_m3u_raw(source, &RequestOpts::for_source(source), Some(cancel))
+    }
+
     fn fetch_m3u_inner(
         &self,
         source: &Source,
         opts: &RequestOpts,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Playlist, NetError> {
+        let bytes = self.fetch_m3u_raw(source, opts, cancel)?;
+        let base = Url::parse(&source.url).ok();
+        Ok(m3u::parse(&bytes, base.as_ref()))
+    }
+
+    fn fetch_m3u_raw(
+        &self,
+        source: &Source,
+        opts: &RequestOpts,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Vec<u8>, NetError> {
         if source.kind != SourceKind::M3uUrl {
             return Err(NetError::Unsupported(
                 "fetch_m3u exige uma fonte M3U por URL".into(),
@@ -300,8 +321,7 @@ impl HttpClient {
         let mut r = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
-        let base = Url::parse(&source.url).ok();
-        Ok(m3u::parse(&bytes, base.as_ref()))
+        Ok(bytes)
     }
 
     /// Abre um XMLTV em fluxo; `.gz` é detectado pelos bytes mágicos.

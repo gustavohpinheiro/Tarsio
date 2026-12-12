@@ -7,9 +7,11 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::catalog::{
-    channel_from_row, series_from_row, table_of, vod_from_row, CHANNEL_COLS, SERIES_COLS, VOD_COLS,
+    channel_from_row, expanded, series_from_row, table_of, vod_from_row, CHANNEL_COLS,
+    EPISODE_COLS, SERIES_COLS, VOD_COLS,
 };
 use crate::error::{Result, StoreError};
+use crate::prefix::Prefixes;
 use crate::{cat_kind_str, Store};
 
 /// Registra a função SQL `fold(texto)` (minúsculas, sem acentos nem pontuação), usada na busca.
@@ -78,8 +80,8 @@ impl Store {
         }
         let table = table_of(kind);
         // Mesmas regras de visibilidade das páginas: categorias ocultas/bloqueadas ficam de fora.
-        let sql = format!(
-            "SELECT {cols} FROM {table} ch
+        let inner = format!(
+            "SELECT ch.* FROM {table} ch
              WHERE ch.source_id = ?1
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
                AND fold(ch.{name_col}) LIKE ?2 ESCAPE '\\'
@@ -92,6 +94,7 @@ impl Store {
              LIMIT ?4",
             kind_s = cat_kind_str(kind)
         );
+        let sql = expanded(cols, &inner);
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = st.query_map(
             params![
@@ -230,10 +233,11 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, series_id, season, number, title, duration_secs, container, url
-                 FROM episodes
-                 WHERE source_id = ?1 AND id = ?2
-                   AND generation = (SELECT generation FROM sources WHERE id = ?1)",
+                &format!(
+                    "SELECT {EPISODE_COLS} FROM episodes ch
+                     WHERE ch.source_id = ?1 AND ch.id = ?2
+                       AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)"
+                ),
                 params![source_id, id],
                 |r| {
                     Ok(Episode {
@@ -320,14 +324,16 @@ impl Store {
             "DELETE FROM episodes WHERE source_id = ?1 AND generation = ?2 AND series_id = ?3",
             params![source_id, gen, series_id],
         )?;
+        let mut pfx = Prefixes::load(&tx, source_id, gen)?;
         let mut n = 0;
         {
             let mut st = tx.prepare(
                 "INSERT OR REPLACE INTO episodes
-                 (source_id, generation, id, series_id, season, number, title, duration_secs, container, url)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (source_id, generation, id, series_id, season, number, title, duration_secs, container, url, url_pfx)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for e in episodes {
+                let (url_pfx, url) = pfx.intern(&e.url);
                 st.execute(params![
                     source_id,
                     gen,
@@ -338,11 +344,13 @@ impl Store {
                     e.title,
                     e.duration_secs,
                     e.container,
-                    e.url
+                    url,
+                    url_pfx
                 ])?;
                 n += 1;
             }
         }
+        pfx.save(&tx, source_id, gen)?;
         tx.commit()?;
         Ok(n)
     }

@@ -3,8 +3,10 @@
 //! Todo o catálogo vive em memória do Rust; a casca recebe apenas páginas pequenas em JSON.
 //! A lógica fica em [`engine::Engine`] (testável nativamente); este arquivo só adapta tipos.
 
+pub mod blob;
 pub mod engine;
 pub mod episode;
+pub mod eps;
 pub mod guide;
 pub mod ratings;
 pub mod store;
@@ -51,6 +53,40 @@ impl Engine {
     ) -> Result<String, JsError> {
         self.inner
             .load_m3u(source_id, bytes, base_url.as_deref())
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    /// Carga em fluxo: `load_m3u_begin`, vários `load_m3u_push` (pedaços do texto) e
+    /// `load_m3u_end`. A casca nunca precisa montar a playlist inteira (80+ MB) no wasm.
+    pub fn load_m3u_begin(
+        &mut self,
+        source_id: &str,
+        base_url: Option<String>,
+    ) -> Result<(), JsError> {
+        self.inner
+            .load_m3u_begin(source_id, base_url.as_deref(), crate::engine::M3U_CHUNK)
+            .map_err(js)
+    }
+
+    pub fn load_m3u_push(&mut self, chunk: &[u8]) -> Result<(), JsError> {
+        self.inner.load_m3u_push(chunk).map_err(js)
+    }
+
+    pub fn load_m3u_end(&mut self) -> Result<String, JsError> {
+        self.inner.load_m3u_end().map(|v| v.to_string()).map_err(js)
+    }
+
+    /// Carrega uma playlist do blob guardado (`TNZ` + gzip, gzip puro ou texto antigo),
+    /// descomprimindo em fluxo: o texto inteiro nunca existe na memória.
+    pub fn load_m3u_packed(
+        &mut self,
+        source_id: &str,
+        packed: &[u8],
+        base_url: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner
+            .load_m3u_packed(source_id, packed, base_url.as_deref())
             .map(|v| v.to_string())
             .map_err(js)
     }
@@ -460,4 +496,45 @@ impl ImdbRatingsJob {
         let r = job.finish().map_err(js)?;
         serde_json::to_string(&r).map_err(|e| js(e.to_string()))
     }
+}
+
+/// Compressor em fluxo dos blobs do IndexedDB (`TNZ` + gzip): a casca empurra pedaços e junta a
+/// saída (~12x menor), sem montar a entrada inteira no wasm.
+#[wasm_bindgen]
+pub struct Packer {
+    inner: blob::Packer,
+}
+
+#[wasm_bindgen]
+impl Packer {
+    /// `level` 1 (rápido, padrão para TVs) a 9.
+    #[wasm_bindgen(constructor)]
+    pub fn new(level: u32) -> Packer {
+        Packer {
+            inner: blob::Packer::new(level),
+        }
+    }
+
+    /// Entrega um pedaço; devolve os bytes comprimidos prontos até agora.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.inner.push(chunk).map_err(|e| js(e.to_string()))
+    }
+
+    /// Encerra e devolve o resto.
+    pub fn finish(&mut self) -> Result<Vec<u8>, JsError> {
+        self.inner.finish().map_err(|e| js(e.to_string()))
+    }
+}
+
+/// O blob começa com o cabeçalho `TNZ`?
+#[wasm_bindgen]
+pub fn blob_is_packed(bytes: &[u8]) -> bool {
+    blob::is_packed(bytes)
+}
+
+/// Descomprime um blob inteiro (formato novo ou antigo). Para JSON pequenos; playlists usam
+/// `Engine.load_m3u_packed` e o EPG vai direto a `import_xmltv`.
+#[wasm_bindgen]
+pub fn blob_unpack(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
+    blob::unpack(bytes).map_err(js)
 }

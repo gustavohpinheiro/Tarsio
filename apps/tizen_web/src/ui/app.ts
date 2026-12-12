@@ -10,6 +10,7 @@ import { ResumeStore } from '../core/resume';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
 import { ImdbManager } from '../core/imdb';
+import { PackedBlobStore } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
@@ -47,7 +48,7 @@ const RUST_SCREEN: Record<Route, string> = {
 
 export class App implements Ctx {
   readonly store = new Store(createKV());
-  readonly blobs = createBlobStore();
+  readonly blobs = new PackedBlobStore(createBlobStore());
   net!: Net;
   loader!: SourceLoader;
   playback!: PlaybackController;
@@ -78,6 +79,8 @@ export class App implements Ctx {
 
   async start(core: Core): Promise<void> {
     this.core = core;
+    // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
+    this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
     const dev = isDevBrowser();
     this.resume = new ResumeStore(this.store, () => this.nowSec());
@@ -134,10 +137,11 @@ export class App implements Ctx {
     if (settings) this.safeDispatch({ type: 'settings_loaded', settings });
     const sources = this.store.load<SourceRecord[]>('sources', []);
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
-    const user = this.store.load<string>('user', '');
+    // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
+    const user = this.store.load<string | Record<string, unknown>>('user', '');
     if (user) {
       try {
-        core.raw.load_user_json(user);
+        core.raw.load_user_json(typeof user === 'string' ? user : JSON.stringify(user));
       } catch {
         /* dados do usuário corrompidos: segue com os padrões */
       }
@@ -332,7 +336,7 @@ export class App implements Ctx {
   }
 
   persistUser(): void {
-    this.store.save('user', this.core.raw.user_json());
+    this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
   }
 
   openDetail(item: Item): void {

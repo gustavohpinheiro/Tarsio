@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::eps::EpBlock;
 use iptv_core::model::{Category, CategoryKind, Channel, Episode, Series, Vod};
 use iptv_core::search::{SearchIndex, SearchItem};
 
@@ -59,7 +60,10 @@ pub struct Store {
     pub by_cat: [HashMap<String, Vec<u32>>; 3],
     pub by_id: HashMap<String, (Kind, u32)>,
     pub by_number: HashMap<u32, u32>,
+    /// Episódios Xtream (carregados sob demanda por série), em forma completa.
     pub episodes: HashMap<String, Vec<Episode>>,
+    /// Episódios de fontes M3U, em forma compacta (um bloco por fonte).
+    pub m3u_eps: HashMap<String, EpBlock>,
     pub accounts: HashMap<String, Account>,
     /// canais cujo número foi atribuído automaticamente (não veio de `tvg-chno`).
     auto_numbered: std::collections::HashSet<String>,
@@ -93,6 +97,31 @@ impl Store {
         }
     }
 
+    /// Episódios de uma série (Xtream: o que `get_series_info` trouxe; M3U: remontados do bloco
+    /// compacto). `None` = ainda não carregados.
+    pub fn episodes_of(&self, series_id: &str) -> Option<Vec<Episode>> {
+        if let Some(v) = self.episodes.get(series_id) {
+            return Some(v.clone());
+        }
+        self.m3u_eps.values().find_map(|b| b.episodes(series_id))
+    }
+
+    /// Procura um episódio pelo id `ep:<série>:<resto>` (o id da série pode conter `:`).
+    pub fn find_episode(&self, id: &str) -> Option<Episode> {
+        let rest = id.strip_prefix("ep:")?;
+        rest.match_indices(':').find_map(|(i, _)| {
+            let sid = &rest[..i];
+            if let Some(e) = self
+                .episodes
+                .get(sid)
+                .and_then(|l| l.iter().find(|e| e.id == id))
+            {
+                return Some(e.clone());
+            }
+            self.m3u_eps.values().find_map(|b| b.find(sid, id))
+        })
+    }
+
     /// Remove tudo que pertence a uma fonte (antes de recarregar ou ao excluir).
     pub fn remove_source(&mut self, source_id: &str) {
         self.drop_items(source_id);
@@ -110,6 +139,7 @@ impl Store {
         self.series.retain(|c| c.source_id != source_id);
         let prefix = format!("{source_id}:");
         self.episodes.retain(|k, _| !k.starts_with(&prefix));
+        self.m3u_eps.remove(source_id);
     }
 
     /// Reconstrói índices auxiliares após qualquer carga.

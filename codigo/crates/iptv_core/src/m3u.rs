@@ -126,6 +126,70 @@ pub fn entry_to_channel(
     }
 }
 
+/// Resultado de [`parse_channels`].
+#[derive(Debug, Clone, Default)]
+pub struct ParsedChannels {
+    pub channels: Vec<Channel>,
+    pub epg_urls: Vec<String>,
+    pub warnings: usize,
+}
+
+/// Tamanho dos blocos de [`parse_channels`].
+const CHANNELS_CHUNK: usize = 1 << 20;
+
+/// Analisa a lista e já converte em canais, bloco a bloco (cortes sempre antes de `#EXTINF`):
+/// as entradas intermediárias de um bloco somem antes do próximo, então o pico de memória é o dos
+/// canais mais um bloco, em vez de lista inteira + canais. O resultado é o mesmo de
+/// `parse(..).channels(..)`.
+pub fn parse_channels(bytes: &[u8], base: Option<&Url>, source_id: &str) -> ParsedChannels {
+    parse_channels_with(bytes, base, source_id, CHANNELS_CHUNK)
+}
+
+fn parse_channels_with(
+    bytes: &[u8],
+    base: Option<&Url>,
+    source_id: &str,
+    chunk: usize,
+) -> ParsedChannels {
+    const MARK: &[u8] = b"\n#EXTINF";
+    let mut out = ParsedChannels::default();
+    let mut header: BTreeMap<String, String> = BTreeMap::new();
+    let mut start = 0usize;
+    let mut first = true;
+    while start < bytes.len() || first {
+        let target = start.saturating_add(chunk);
+        let end = if target >= bytes.len() {
+            bytes.len()
+        } else {
+            bytes[target..]
+                .windows(MARK.len())
+                .position(|w| w == MARK)
+                .map_or(bytes.len(), |p| target + p + 1)
+        };
+        let part = &bytes[start..end];
+        let pl = if first {
+            parse(part, base)
+        } else {
+            let mut buf = Vec::with_capacity(part.len() + 8);
+            buf.extend_from_slice(b"#EXTM3U\n");
+            buf.extend_from_slice(part);
+            parse(&buf, base)
+        };
+        if first {
+            header = pl.header_attrs.clone();
+            out.epg_urls = pl.epg_urls();
+            first = false;
+        }
+        out.warnings += pl.warnings.len();
+        out.channels.reserve(pl.entries.len());
+        for e in &pl.entries {
+            out.channels.push(entry_to_channel(e, source_id, &header));
+        }
+        start = end;
+    }
+    out
+}
+
 const CP1252_HIGH: [u16; 32] = [
     0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
     0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
@@ -373,5 +437,30 @@ mod tests {
         );
         assert_eq!(p.entries[0].title, "Titulo, com virgula");
         assert_eq!(p.entries[0].attrs["tvg-name"], "A, B");
+    }
+}
+
+#[cfg(test)]
+mod chunked_tests {
+    use super::*;
+
+    #[test]
+    fn t_parse_channels_em_blocos_equivale_ao_parse_inteiro() {
+        let mut txt =
+            String::from("#EXTM3U catchup=\"append\" x-tvg-url=\"http://epg.invalid/g.xml\"\n");
+        for i in 0..300 {
+            txt.push_str(&format!(
+                "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"G{}\",Canal {i}\n#EXTVLCOPT:http-referrer=http://r.invalid/\nhttp://s.invalid/live/u/p/{i}.ts\n",
+                i % 5
+            ));
+        }
+        let whole = parse(txt.as_bytes(), None);
+        for chunk in [1, 100, 777, 5000, 1 << 20] {
+            let got = parse_channels_with(txt.as_bytes(), None, "src", chunk);
+            assert_eq!(got.channels, whole.channels("src"), "chunk {chunk}");
+            assert_eq!(got.epg_urls, whole.epg_urls());
+            assert_eq!(got.warnings, whole.warnings.len());
+        }
+        assert!(parse_channels(b"", None, "s").channels.is_empty());
     }
 }

@@ -1,6 +1,7 @@
-import initModern, { Engine as EngineModern } from '../wasm/iptv_wasm.js';
+import initModern, { Engine as EngineModern, Packer as PackerModern, blob_unpack as blobUnpackModern } from '../wasm/iptv_wasm.js';
 import modernUrl from '../wasm/iptv_wasm_bg.wasm?url';
 import { Core } from './engine';
+import type { BlobCodec } from './blobs';
 import { detectWasmFlavor, missingWasmFeatures } from './wasmfeatures';
 import type { EngineApi, XtreamApiUrl } from '../types';
 
@@ -23,6 +24,8 @@ function readBinary(url: string): Promise<ArrayBuffer> {
 interface WasmGlue {
   default: (o: { module_or_path: ArrayBuffer }) => Promise<unknown>;
   Engine: { new (): unknown; xtream_api_url(base: string, u: string, p: string, a: string | undefined, extra: string): string };
+  Packer: new (level: number) => { push(c: Uint8Array): Uint8Array; finish(): Uint8Array; free?(): void };
+  blob_unpack(b: Uint8Array): Uint8Array;
 }
 
 // Build "legado" (wasm MVP, `npm run build:legacy`): opcional; só entra no pacote se existir.
@@ -53,15 +56,20 @@ export async function loadCore(): Promise<Core> {
   if (flavor === 'none') {
     throw new WasmUnsupportedError('Esta TV não tem WebAssembly (Tizen anterior a 5.0). O Tarsio precisa de uma TV de 2019 ou mais nova.');
   }
-  let Engine: WasmGlue['Engine'];
+  let glue: WasmGlue;
   if (flavor === 'modern') {
     await initModern({ module_or_path: await readBinary(modernUrl) });
-    Engine = EngineModern as unknown as WasmGlue['Engine'];
+    glue = { Engine: EngineModern, Packer: PackerModern, blob_unpack: blobUnpackModern } as unknown as WasmGlue;
   } else {
-    Engine = (await loadLegacy()).Engine;
+    glue = await loadLegacy();
   }
+  const Engine = glue.Engine;
   const engine = new Engine() as unknown as EngineApi;
   const xtreamUrl: XtreamApiUrl = (base, user, pass, action, extra) =>
     Engine.xtream_api_url(base, user, pass, action ?? undefined, JSON.stringify(extra));
-  return new Core(engine, xtreamUrl);
+  const codec: BlobCodec = {
+    packer: (level) => new glue.Packer(level),
+    unpack: (b) => glue.blob_unpack(b),
+  };
+  return new Core(engine, xtreamUrl, codec);
 }

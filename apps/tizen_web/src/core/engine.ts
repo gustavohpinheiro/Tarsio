@@ -1,3 +1,4 @@
+import type { BlobCodec } from './blobs';
 import type {
   CategoryInfo,
   Effect,
@@ -22,6 +23,8 @@ export class Core {
   constructor(
     readonly raw: EngineApi,
     readonly xtreamUrl: XtreamApiUrl,
+    /** Compressão dos blobs do IndexedDB (ausente em testes com núcleo simulado). */
+    readonly codec?: BlobCodec,
   ) {}
 
   snapshot(): Snapshot {

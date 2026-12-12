@@ -3,6 +3,7 @@
 import type { Core } from './engine';
 import type { Net } from './net';
 import type { BlobStore, Prefs, Secrets, Store } from './storage';
+import { isPackedBlob, isPackedStore, packBytes, StreamPacker, STEP, tick, type PackedBlobStore } from './blobs';
 import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
@@ -37,6 +38,8 @@ const dec = (b: Uint8Array) => new TextDecoder('utf-8').decode(b);
 export class SourceLoader {
   /** Fontes carregadas na sessão (para resolver credenciais ao buscar `get_series_info`). */
   private records = new Map<string, SourceRecord>();
+  /** Versão de cada chave de blob gravada na sessão (a migração não sobrescreve dados novos). */
+  private gen = new Map<string, number>();
 
   constructor(private readonly d: LoaderDeps) {}
 
@@ -63,7 +66,9 @@ export class SourceLoader {
       }
     }
     this.d.core.raw.prepare_search();
-    const epg = await this.d.blobs.get('epg');
+    // EPG: o blob comprimido vai direto ao importador (ele detecta o gzip e descomprime em fluxo)
+    const ps = this.packedStore();
+    const epg = ps ? await ps.getStored('epg') : await this.d.blobs.get('epg');
     if (epg) this.importEpg(epg);
   }
 
@@ -80,15 +85,69 @@ export class SourceLoader {
       }
       return any;
     }
-    const blob = await this.d.blobs.get(`playlist:${s.id}`);
-    if (!blob) return false;
-    this.rememberHosts(s.id, blob);
-    this.d.core.raw.load_m3u(s.id, blob, this.baseOf(s));
+    const found = await this.readPlaylist(s.id);
+    if (!found) return false;
+    const { key, bytes } = found;
+    const ps = this.packedStore();
+    if (ps && isPackedBlob(bytes)) {
+      // descomprime em fluxo dentro do núcleo: o texto de 80 MB nunca existe inteiro
+      this.d.core.raw.load_m3u_packed(s.id, bytes, this.baseOf(s));
+    } else {
+      // blob antigo (sem compressão): carrega em pedaços e regrava comprimido em segundo plano
+      this.rememberHosts(s.id, bytes);
+      this.loadPlain(s.id, bytes, this.baseOf(s));
+      if (ps) void this.migrate(key, bytes);
+    }
     return true;
+  }
+
+  /** Núcleo + armazenamento prontos para gravar comprimido? */
+  private packedStore(): PackedBlobStore | null {
+    const b = this.d.blobs;
+    return isPackedStore(b) && b.hasCodec ? b : null;
+  }
+
+  /** Bytes da playlist como gravados: `playlist:` (baixada) ou `upload:` (arquivo escolhido). */
+  private async readPlaylist(id: string): Promise<{ key: string; bytes: Uint8Array } | null> {
+    const ps = this.packedStore();
+    for (const key of [`playlist:${id}`, `upload:${id}`]) {
+      const bytes = ps ? await ps.getStored(key) : await this.d.blobs.get(key);
+      if (bytes) return { key, bytes };
+    }
+    return null;
+  }
+
+  /** Texto puro em pedaços de 1 MB (síncrono: o núcleo troca os itens da fonte sem a UI no meio). */
+  private loadPlain(id: string, bytes: Uint8Array, base: string | null): string {
+    const raw = this.d.core.raw;
+    if (typeof raw.load_m3u_begin !== 'function') return raw.load_m3u(id, bytes, base);
+    raw.load_m3u_begin(id, base);
+    for (let o = 0; o < bytes.length; o += STEP) raw.load_m3u_push(bytes.subarray(o, o + STEP));
+    return raw.load_m3u_end();
+  }
+
+  /** Regrava um blob antigo comprimido (só se ninguém gravou a mesma chave nesse meio-tempo). */
+  private async migrate(key: string, plain: Uint8Array): Promise<void> {
+    const ps = this.packedStore();
+    const codec = this.d.core.codec;
+    if (!ps || !codec) return;
+    const gen = this.gen.get(key) ?? 0;
+    try {
+      await tick();
+      const packed = await packBytes(codec, plain);
+      if ((this.gen.get(key) ?? 0) === gen) await ps.putStored(key, packed);
+    } catch {
+      /* continua com o blob antigo */
+    }
+  }
+
+  private touch(key: string): void {
+    this.gen.set(key, (this.gen.get(key) ?? 0) + 1);
   }
 
   /** Guarda os hosts dos streams da playlist (o servidor alternativo é escolhido pelo host do item). */
   private rememberHosts(sourceId: string, bytes: Uint8Array): void {
+    if (bytes.length === 0) return;
     const hosts = playlistHosts(dec(bytes.subarray(0, 262144)));
     const p = this.prefs();
     const cur = p.srcHosts?.[sourceId];
@@ -112,7 +171,75 @@ export class SourceLoader {
 
   /** Guarda bytes de um arquivo escolhido pelo usuário (M3U local) como se fosse a playlist. */
   async storeUpload(sourceId: string, bytes: Uint8Array): Promise<void> {
+    this.touch(`upload:${sourceId}`);
     await this.d.blobs.put(`upload:${sourceId}`, bytes);
+  }
+
+  /**
+   * Obtém a playlist já comprimida: baixa em fluxo (cada pedaço vai direto ao compressor; os 80 MB
+   * de texto nunca existem inteiros no JavaScript) ou reaproveita o arquivo escolhido. Grava o
+   * blob e devolve também o começo do texto (para descobrir os hosts dos streams).
+   */
+  private async fetchPacked(
+    source: SourceRecord,
+    ua: string | undefined,
+    ps: PackedBlobStore,
+  ): Promise<{ packed: Uint8Array; head: Uint8Array }> {
+    const id = source.id;
+    const codec = this.d.core.codec as NonNullable<Core['codec']>;
+    const HEAD = 262144;
+    if (source.kind === 'm3u_file') {
+      const up = await ps.getStored(`upload:${id}`);
+      if (up) {
+        // o arquivo escolhido já é o cache; sem cópia duplicada em `playlist:`
+        let packed = up;
+        let head: Uint8Array;
+        if (isPackedBlob(up)) {
+          head = new Uint8Array(0);
+        } else {
+          head = up.subarray(0, HEAD);
+          packed = await packBytes(codec, up);
+          this.touch(`upload:${id}`);
+          await ps.putStored(`upload:${id}`, packed);
+        }
+        void ps.delete(`playlist:${id}`);
+        return { packed, head };
+      }
+    }
+    const sp = new StreamPacker(codec);
+    const head = new Uint8Array(HEAD);
+    let hn = 0;
+    const onChunk = (c: Uint8Array) => {
+      if (hn < HEAD) {
+        const n = Math.min(HEAD - hn, c.length);
+        head.set(c.subarray(0, n), hn);
+        hn += n;
+      }
+      sp.push(c);
+    };
+    try {
+      if (source.kind === 'm3u_file') {
+        await this.d.net.fetchStream(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 }, onChunk);
+      } else {
+        await this.d.net.fetchStream(
+          applyAltServer(source.url, this.alt(source)),
+          {
+            timeoutMs: 60_000,
+            userAgent: ua,
+            onProgress: (loaded, total) =>
+              this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
+          },
+          onChunk,
+        );
+      }
+    } catch (e) {
+      sp.abort();
+      throw e;
+    }
+    const packed = sp.finish();
+    this.touch(`playlist:${id}`);
+    await ps.putStored(`playlist:${id}`, packed);
+    return { packed, head: head.subarray(0, hn) };
   }
 
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
@@ -123,25 +250,37 @@ export class SourceLoader {
     try {
       if (source.kind === 'xtream') return await this.refreshXtream(source, ua);
 
-      let bytes: Uint8Array;
       this.status({ phase: 'download', sourceId: id, message: source.name });
-      if (source.kind === 'm3u_file') {
-        const up = await this.d.blobs.get(`upload:${id}`);
-        if (up) bytes = up;
-        else bytes = await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
+      const ps = this.packedStore();
+      let raw: string;
+      if (ps && this.d.core.codec) {
+        const { packed, head } = await this.fetchPacked(source, ua, ps);
+        this.rememberHosts(id, head);
+        this.status({ phase: 'parse', sourceId: id, message: source.name });
+        await nextFrame();
+        // troca atômica: o núcleo descomprime e analisa tudo numa chamada, sem a UI no meio
+        raw = this.d.core.raw.load_m3u_packed(id, packed, this.baseOf(source));
       } else {
-        bytes = await this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
-          timeoutMs: 60_000,
-          userAgent: ua,
-          onProgress: (loaded, total) =>
-            this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
-        });
+        let bytes: Uint8Array;
+        if (source.kind === 'm3u_file') {
+          const up = await this.d.blobs.get(`upload:${id}`);
+          if (up) bytes = up;
+          else bytes = await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
+        } else {
+          bytes = await this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
+            timeoutMs: 60_000,
+            userAgent: ua,
+            onProgress: (loaded, total) =>
+              this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
+          });
+        }
+        await this.d.blobs.put(`playlist:${id}`, bytes);
+        this.rememberHosts(id, bytes);
+        this.status({ phase: 'parse', sourceId: id, message: source.name });
+        await nextFrame();
+        raw = this.loadPlain(id, bytes, this.baseOf(source));
       }
-      await this.d.blobs.put(`playlist:${id}`, bytes);
-      this.rememberHosts(id, bytes);
-      this.status({ phase: 'parse', sourceId: id, message: source.name });
-      await nextFrame();
-      const res = JSON.parse(this.d.core.raw.load_m3u(id, bytes, this.baseOf(source))) as {
+      const res = JSON.parse(raw) as {
         live: number;
         vod: number;
         series?: number;

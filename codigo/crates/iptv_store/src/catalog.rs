@@ -8,6 +8,7 @@ use iptv_core::model::{
 use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
+use crate::prefix::Prefixes;
 use crate::{cat_kind_str, now_unix, Store};
 
 /// Conteúdo completo de uma fonte, pronto para ser gravado como nova geração.
@@ -63,14 +64,47 @@ pub struct RefreshStats {
     pub favorites_rebound: usize,
 }
 
-pub(crate) const CHANNEL_COLS: &str = "ch.id, ch.source_id, ch.name, ch.number, ch.logo, ch.grp, \
-    ch.category_id, ch.tvg_id, ch.tvg_name, ch.tvg_shift, ch.url, ch.catchup, ch.user_agent, \
-    ch.referrer";
-pub(crate) const VOD_COLS: &str =
-    "ch.id, ch.source_id, ch.title, ch.cover, ch.plot, ch.year, ch.rating, \
-    ch.duration_secs, ch.container, ch.category_id, ch.url";
-pub(crate) const SERIES_COLS: &str =
-    "ch.id, ch.source_id, ch.title, ch.cover, ch.plot, ch.rating, ch.category_id";
+// Colunas de leitura. O catálogo é gravado de forma compacta (ver `prefix.rs`): URLs e imagens
+// guardam só o sufixo + o id do prefixo, e `grp`/`tvg_name` iguais a `category_id`/`name` guardam
+// `''`. Estas expressões devolvem os valores originais. Funcionam sobre a tabela `ch` ou sobre
+// uma CTE com as mesmas colunas (como `page`, que só expande as linhas já limitadas).
+pub(crate) const CHANNEL_COLS: &str = "ch.id, ch.source_id, ch.name, ch.number, \
+    CASE WHEN ch.logo IS NULL THEN NULL ELSE COALESCE((SELECT p.prefix FROM url_prefixes p \
+      WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.logo_pfx), '') \
+      || ch.logo END, \
+    CASE WHEN ch.grp = '' THEN ch.category_id ELSE ch.grp END, \
+    ch.category_id, ch.tvg_id, \
+    CASE WHEN ch.tvg_name = '' THEN ch.name ELSE ch.tvg_name END, \
+    ch.tvg_shift, \
+    COALESCE((SELECT p.prefix FROM url_prefixes p \
+      WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.url_pfx), '') \
+      || ch.url, \
+    ch.catchup, ch.user_agent, ch.referrer";
+pub(crate) const VOD_COLS: &str = "ch.id, ch.source_id, ch.title, \
+    CASE WHEN ch.cover IS NULL THEN NULL ELSE COALESCE((SELECT p.prefix FROM url_prefixes p \
+      WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.cover_pfx), '') \
+      || ch.cover END, \
+    ch.plot, ch.year, ch.rating, ch.duration_secs, ch.container, ch.category_id, \
+    COALESCE((SELECT p.prefix FROM url_prefixes p \
+      WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.url_pfx), '') \
+      || ch.url";
+pub(crate) const SERIES_COLS: &str = "ch.id, ch.source_id, ch.title, \
+    CASE WHEN ch.cover IS NULL THEN NULL ELSE COALESCE((SELECT p.prefix FROM url_prefixes p \
+      WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.cover_pfx), '') \
+      || ch.cover END, \
+    ch.plot, ch.rating, ch.category_id";
+pub(crate) const EPISODE_COLS: &str = "ch.id, ch.series_id, ch.season, ch.number, ch.title, \
+    ch.duration_secs, ch.container, \
+    COALESCE((SELECT p.prefix FROM url_prefixes p \
+      WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.url_pfx), '') \
+      || ch.url";
+
+/// Envolve uma consulta `SELECT ch.* ...` (com ORDER BY/LIMIT) numa CTE materializada e expande
+/// as colunas só nas linhas que sobraram: o SQLite não calcula os prefixos para cada candidato
+/// antes de ordenar.
+pub(crate) fn expanded(cols: &str, inner: &str) -> String {
+    format!("WITH pg AS MATERIALIZED ({inner}) SELECT {cols} FROM pg ch")
+}
 
 pub(crate) fn channel_from_row(r: &Row<'_>) -> rusqlite::Result<Channel> {
     let catchup: Option<String> = r.get(11)?;
@@ -244,17 +278,25 @@ impl Store {
             }
         }
 
-        // 2) itens da nova geração.
+        // 2) itens da nova geração (URLs e imagens como prefixo compartilhado + sufixo).
+        let mut pfx = Prefixes::new();
         let mut n_ch = 0;
         {
             let mut ins = tx.prepare(
                 "INSERT OR IGNORE INTO channels
-                 (source_id, generation, id, position, name, number, logo, grp, category_id,
-                  tvg_id, tvg_name, tvg_shift, url, catchup, user_agent, referrer)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 (source_id, generation, id, position, name, number, logo, logo_pfx, grp,
+                  category_id, tvg_id, tvg_name, tvg_shift, url, url_pfx, catchup, user_agent,
+                  referrer)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17, ?18)",
             )?;
             for (pos, c) in catalog.channels.iter().enumerate() {
                 let catchup = c.catchup.as_ref().map(serde_json::to_string).transpose()?;
+                let (logo_pfx, logo) = split_opt(&mut pfx, c.logo.as_deref());
+                let (url_pfx, url) = pfx.intern(&c.url);
+                // `''` = igual a `category_id` / `name` (a leitura devolve o original)
+                let grp = same_as(c.group.as_deref(), c.category_id.as_deref());
+                let tvg_name = same_as(c.tvg_name.as_deref(), Some(c.name.as_str()));
                 n_ch += ins.execute(params![
                     source_id,
                     gen,
@@ -262,13 +304,15 @@ impl Store {
                     pos as i64,
                     c.name,
                     c.number,
-                    c.logo,
-                    c.group,
+                    logo,
+                    logo_pfx,
+                    grp,
                     c.category_id,
                     c.tvg_id,
-                    c.tvg_name,
+                    tvg_name,
                     c.tvg_shift,
-                    c.url,
+                    url,
+                    url_pfx,
                     catchup,
                     c.options.user_agent,
                     c.options.referrer
@@ -280,25 +324,29 @@ impl Store {
             let mut ins = tx.prepare(
                 "INSERT OR IGNORE INTO vod
                  (source_id, generation, id, position, title, cover, plot, year, rating,
-                  duration_secs, container, category_id, url, rkey)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                  duration_secs, container, category_id, url, rkey, url_pfx, cover_pfx)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             )?;
             for (pos, v) in catalog.vod.iter().enumerate() {
+                let (cover_pfx, cover) = split_opt(&mut pfx, v.cover.as_deref());
+                let (url_pfx, url) = pfx.intern(&v.url);
                 n_vod += ins.execute(params![
                     source_id,
                     gen,
                     v.id,
                     pos as i64,
                     v.title,
-                    v.cover,
+                    cover,
                     v.plot,
                     v.year,
                     v.rating,
                     v.duration_secs,
                     v.container,
                     v.category_id,
-                    v.url,
-                    iptv_ratings::item_key(&v.title, v.year).unwrap_or_default()
+                    url,
+                    iptv_ratings::item_key(&v.title, v.year).unwrap_or_default(),
+                    url_pfx,
+                    cover_pfx
                 ])?;
             }
         }
@@ -306,21 +354,24 @@ impl Store {
         {
             let mut ins = tx.prepare(
                 "INSERT OR IGNORE INTO series
-                 (source_id, generation, id, position, title, cover, plot, rating, category_id, rkey)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (source_id, generation, id, position, title, cover, plot, rating, category_id, rkey,
+                  cover_pfx)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for (pos, s) in catalog.series.iter().enumerate() {
+                let (cover_pfx, cover) = split_opt(&mut pfx, s.cover.as_deref());
                 n_series += ins.execute(params![
                     source_id,
                     gen,
                     s.id,
                     pos as i64,
                     s.title,
-                    s.cover,
+                    cover,
                     s.plot,
                     s.rating,
                     s.category_id,
-                    iptv_ratings::item_key(&s.title, None).unwrap_or_default()
+                    iptv_ratings::item_key(&s.title, None).unwrap_or_default(),
+                    cover_pfx
                 ])?;
             }
         }
@@ -329,10 +380,11 @@ impl Store {
             let mut ins = tx.prepare(
                 "INSERT OR IGNORE INTO episodes
                  (source_id, generation, id, series_id, season, number, title, duration_secs,
-                  container, url)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                  container, url, url_pfx)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for e in &catalog.episodes {
+                let (url_pfx, url) = pfx.intern(&e.url);
                 n_eps += ins.execute(params![
                     source_id,
                     gen,
@@ -343,10 +395,12 @@ impl Store {
                     e.title,
                     e.duration_secs,
                     e.container,
-                    e.url
+                    url,
+                    url_pfx
                 ])?;
             }
         }
+        pfx.save(&tx, source_id, gen)?;
 
         // 3) re-vincula favoritos cuja chave natural sumiu mas cuja chave alternativa existe.
         let mut rebound = 0;
@@ -389,7 +443,7 @@ impl Store {
         }
 
         // 4) apaga a geração antiga e publica a nova.
-        for t in ["channels", "vod", "series", "episodes"] {
+        for t in ["channels", "vod", "series", "episodes", "url_prefixes"] {
             tx.execute(
                 &format!("DELETE FROM {t} WHERE source_id = ?1 AND generation < ?2"),
                 params![source_id, gen],
@@ -552,8 +606,8 @@ impl Store {
         };
         let (join, rating_filter, order) = rating_sql(kind, opts, 5);
         // Uma única instrução: o SQLite lê a geração e os itens no mesmo instantâneo.
-        let sql = format!(
-            "SELECT {cols} FROM {table} ch {join}
+        let inner = format!(
+            "SELECT ch.* FROM {table} ch {join}
              WHERE ch.source_id = ?1
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
                {cat_filter}
@@ -566,6 +620,7 @@ impl Store {
              LIMIT ?3 OFFSET ?4",
             kind_s = cat_kind_str(kind)
         );
+        let sql = expanded(cols, &inner);
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = if opts.joined() {
             st.query_map(
@@ -792,13 +847,12 @@ impl Store {
 
     /// Episódios de uma série, por temporada e número.
     pub fn episodes(&self, source_id: &str, series_id: &str) -> Result<Vec<Episode>> {
-        let mut st = self.conn.prepare(
-            "SELECT id, series_id, season, number, title, duration_secs, container, url
-             FROM episodes
-             WHERE source_id = ?1 AND series_id = ?2
-               AND generation = (SELECT generation FROM sources WHERE id = ?1)
-             ORDER BY season, number",
-        )?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {EPISODE_COLS} FROM episodes ch
+             WHERE ch.source_id = ?1 AND ch.series_id = ?2
+               AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
+             ORDER BY ch.season, ch.number"
+        ))?;
         let rows = st.query_map(params![source_id, series_id], |r| {
             Ok(Episode {
                 id: r.get(0)?,
@@ -812,5 +866,25 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// (id do prefixo, sufixo) de um texto opcional (logo/capa).
+fn split_opt<'a>(p: &mut Prefixes, text: Option<&'a str>) -> (i64, Option<&'a str>) {
+    match text {
+        Some(t) => {
+            let (id, suffix) = p.intern(t);
+            (id, Some(suffix))
+        }
+        None => (0, None),
+    }
+}
+
+/// `Some("")` quando `value` repete `reference` (a leitura restaura o valor); senão `value`.
+fn same_as<'a>(value: Option<&'a str>, reference: Option<&str>) -> Option<&'a str> {
+    match (value, reference) {
+        (Some(""), _) => None,
+        (Some(v), Some(r)) if v == r => Some(""),
+        _ => value,
     }
 }

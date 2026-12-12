@@ -167,6 +167,12 @@ export interface ImdbRatingsJobApi {
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
   load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
+  /** Carga em fluxo: `begin`, vários `push` (pedaços do texto) e `end` (pico de memória = 1 pedaço). */
+  load_m3u_begin(source_id: string, base_url?: string | null): void;
+  load_m3u_push(chunk: Uint8Array): void;
+  load_m3u_end(): string;
+  /** Playlist do blob gravado (`TNZ`+gzip, gzip ou texto antigo), descomprimida em fluxo no núcleo. */
+  load_m3u_packed(source_id: string, packed: Uint8Array, base_url?: string | null): string;
   load_xtream(
     source_id: string,
     base: string,

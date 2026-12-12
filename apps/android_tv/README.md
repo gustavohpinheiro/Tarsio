@@ -71,6 +71,23 @@ Cache persistente (SQLite): cada chave de item guarda `{imdb_id, nota, votos, co
 
 Casamento (`iptv_ratings`, testado): limpeza do título (tags `[L]`, `4K`, ano), chaves normalizadas (sem acento) de título principal, original e AKAs BR/PT; com ano aceita o mais votado com diferença <= 1 ano (senão recusa); sem ano pontua `log10(votos)` + gênero da categoria + "nacional"/"lançamentos" e só aceita com vantagem >= 1,5; sem recorte de subtítulo. A tabela de categorias -> gêneros é dados (`crates/iptv_ratings/src/genres.rs`). CLI: `iptv imdb-ratings lista.m3u --imdb-dir PASTA [--build-index idx.tsv.gz] [--out notas.json]`, `--index idx.tsv.gz` (casa só com o índice) ou `--download`.
 
+## Banco de dados compacto
+
+Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u banco.db` (lê só o arquivo local informado; imprime tempos, tamanhos e o pico de memória do processo no Windows). Lista real de ~296 mil entradas (82 MB), que o Android guarda como canais:
+
+| | antes | depois |
+| --- | --- | --- |
+| Arquivo `.db` | 128,2 MB | **68,1 MB** (-47%) |
+| Arquivo `-wal` no fim da importação | 129,0 MB (até esvaziar) | 68,6 MB, **0** depois de `optimize_after_import` |
+| Importação (gravar no SQLite, PC) | 22,2 s | 9,3 s |
+| Pico de memória da importação (PC, inclui os 82 MB da lista) | 622 MB | 366 MB |
+
+- **URLs como (prefixo, sufixo)** (migração 4, `crates/iptv_store/src/prefix.rs`): a tabela `url_prefixes` guarda uma vez o `http://host/live/usuário/senha/` e a linha só o sufixo (`123.ts`) + o id do prefixo; o mesmo vale para logos e capas (`logo_pfx`, `cover_pfx`, `url_pfx`). A URL completa é remontada na leitura por expressões SQL só nas linhas da página devolvida (CTE materializada); `grp`/`tvg_name` iguais a `category_id`/`name` guardam `''` e o índice por `tvg_id` só cobre quem tem `tvg_id` (índice parcial). Bancos antigos são convertidos na primeira abertura (uma transação) e compactados depois.
+- **As credenciais embutidas em URLs M3U (`/usuario/senha/`) ficam somente na tabela `url_prefixes`** (as linhas do catálogo guardam só o sufixo). Continuam em texto no banco local do app, como antes (só a senha Xtream vai ao Keystore e, no catálogo Xtream, um marcador).
+- **Manutenção** (`Store::optimize_after_import`, `compact`): depois de importações grandes (>= 20 mil itens) e depois da migração, `PRAGMA optimize`, `VACUUM` se mais de 20% do arquivo é espaço livre (melhor-esforço: sem espaço em disco o banco só fica maior) e `wal_checkpoint(TRUNCATE)`. `page_size` maior quase não ajuda (8192: 67,1 MB; 16384: 66,8 MB, medido), então ficou o padrão de 4096.
+- **Cache de notas do IMDb**: `imdb_seen` guarda só o cache negativo (as chaves com nota já estão em `imdb_ratings`; migração 5). O índice local do IMDb continua um `.tsv.gz` ordenado por id (~6,4 MB).
+- **Memória da importação**: a lista é analisada em blocos de 1 MB já convertidos em canais (`m3u::parse_channels`), em vez de lista interpretada inteira + canais.
+
 ## Limitações conhecidas
 
 - **Sem `decoder-ffmpeg`**: o Media3 não publica a extensão FFmpeg no Maven. AC-3/E-AC-3/DTS dependem dos decodificadores do aparelho (ou do passthrough para um receiver). Em aparelhos sem decodificador, o vídeo toca sem áudio. Compilar a extensão FFmpeg fica como pendência (parcial).
@@ -79,7 +96,7 @@ Casamento (`iptv_ratings`, testado): limpeza do título (tags `[L]`, `4K`, ano),
 - O desbloqueio de categoria por PIN é permanente até bloquear de novo em Configurações.
 - Catch-up e EPG dependem de a fonte fornecer `tvg-id`/XMLTV; nada é baixado de EPG sem o usuário informar a URL.
 - A entrada de número de canal e o zapping são lógica Kotlin (testada em JUnit) e não passam pelo reduzidor Rust.
-- Playlists com credenciais embutidas na URL (M3U) ficam no banco local em texto; só senhas Xtream vão ao Keystore.
+- Playlists com credenciais embutidas na URL (M3U) ficam no banco local em texto (agora só na tabela `url_prefixes`, ver "Banco de dados compacto"); só senhas Xtream vão ao Keystore.
 - Desempenho de parse de listas de ~80 MB no aparelho real não foi medido nesta fase.
 
 ## Verificação no emulador

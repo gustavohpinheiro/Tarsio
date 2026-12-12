@@ -10,7 +10,9 @@ mod catalog;
 mod epg;
 pub mod error;
 mod extras;
+mod maintenance;
 pub mod migrations;
+mod prefix;
 mod ratings;
 mod user;
 
@@ -102,9 +104,15 @@ impl Store {
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         extras::register_functions(&conn)?;
+        let before = migrations::current_version(&conn)?;
         migrations::migrate(&mut conn)?;
         let mut st = Self { conn };
         st.backfill_rating_keys()?;
+        // banco de uma versão anterior: o catálogo foi reescrito no formato compacto; devolve o
+        // espaço ao sistema (melhor-esforço)
+        if before > 0 && before < migrations::LATEST_VERSION {
+            let _ = st.optimize_after_import();
+        }
         Ok(st)
     }
 

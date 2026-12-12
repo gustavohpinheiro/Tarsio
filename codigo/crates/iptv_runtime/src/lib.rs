@@ -115,6 +115,9 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// A partir deste total de itens a atualização termina com `Store::optimize_after_import`.
+const BIG_IMPORT: usize = 20_000;
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -674,6 +677,11 @@ impl Inner {
         let mut w = lock(&self.writer);
         w.add_source(source)?;
         let stats = w.refresh_source(&source.id, &fetched.catalog)?;
+        // importação grande: esvazia o WAL e devolve as páginas da geração antiga ao sistema
+        // (melhor-esforço; nunca falha a atualização)
+        if stats.channels + stats.vod + stats.series + stats.episodes >= BIG_IMPORT {
+            let _ = w.optimize_after_import();
+        }
         let _ = w.set_setting(
             &format!("epg_urls:{}", source.id),
             &serde_json::to_string(&fetched.epg_urls).unwrap_or_else(|_| "[]".into()),
