@@ -1,0 +1,20 @@
+[package]
+name = "iptv_core"
+description = "Núcleo puro (sem I/O de rede/disco) de um player IPTV: modelo, parsers, EPG, catch-up, busca e políticas."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+flate2 = "1.1.11"
+quick-xml = "0.42.0"
+rand = "0.10.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+unicode-normalization = "0.1.26"
+url = "2.5.9"
+
+[dev-dependencies]
+proptest = "1.12.0"

@@ -1,0 +1,4 @@
+{"seasons": [{"season_number": 1, "name": "Temporada 1", "episode_count": 2}],
+"info": {"name": "Serie Exemplo", "category_id": "30", "rating": "7.5", "backdrop_path": "http://exemplo.invalid/b.jpg"},
+"episodes": {"1": [{"id": "5001", "episode_num": 1, "title": "Piloto", "container_extension": "mkv", "info": {"duration_secs": 2700, "plot": "Sinopse ficticia."}},
+{"id": 5002, "episode_num": "2", "title": "Segundo", "container_extension": "mp4", "info": []}]}}

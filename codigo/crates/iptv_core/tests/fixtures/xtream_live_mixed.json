@@ -1,0 +1,5 @@
+[
+ {"num": 1, "name": "Canal Exemplo HD", "stream_type": "live", "stream_id": 1001, "stream_icon": "http://exemplo.invalid/logos/c1.png", "epg_channel_id": "canal.exemplo.br", "added": "1700000000", "category_id": "12", "custom_sid": "", "tv_archive": 1, "direct_source": "", "tv_archive_duration": 7},
+ {"num": "2", "name": "Canal Dois", "stream_type": "live", "stream_id": "1002", "stream_icon": "", "epg_channel_id": null, "category_id": 12, "tv_archive": "0", "direct_source": "http://exemplo.invalid/direto/1002.ts", "tv_archive_duration": ""},
+ {"num": 3.0, "name": "Sem Id", "category_id": "13", "tv_archive": "1", "tv_archive_duration": "3"}
+]

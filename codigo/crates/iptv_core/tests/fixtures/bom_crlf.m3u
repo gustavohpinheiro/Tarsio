@@ -1,0 +1,13 @@
+﻿#EXTM3U url-tvg="http://exemplo.invalid/epg.xml.gz" x-tvg-url="http://exemplo.invalid/epg2.xml" tvg-shift="-3" catchup="shift"
+#EXTINF:-1 tvg-id="canal.exemplo.br" tvg-name="Canal Exemplo HD" tvg-logo="http://exemplo.invalid/logos/c1.png" tvg-chno="10" group-title="Esportes" catchup="default" catchup-days="3" catchup-source="http://exemplo.invalid/live/1001.m3u8?utc={utc}&lutc={lutc}",Canal Exemplo HD
+#EXTVLCOPT:http-user-agent=ClienteDemo/1.0
+#EXTVLCOPT:http-referrer=http://exemplo.invalid/
+#KODIPROP:inputstream=inputstream.ffmpegdirect
+http://exemplo.invalid:8080/live/usuario_demo/senha_demo/1001.m3u8
+
+#EXTINF:-1 tvg-name="Segundo, Canal" group-title="Filmes",Segundo, Canal "Especial"
+#EXTGRP:Ignorado
+http://exemplo.invalid/b.ts
+#EXTINF:-1,Sem Atributos
+#EXTGRP:Grupo Ext
+http://exemplo.invalid/c.ts

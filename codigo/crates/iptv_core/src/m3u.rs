@@ -1,0 +1,377 @@
+//! A1 — Parser M3U estendido, tolerante e linear (`O(n)`), sem expressões regulares.
+
+use std::collections::BTreeMap;
+
+use url::Url;
+
+use crate::model::{CatchupConfig, CatchupMode, Channel, StreamOptions};
+
+/// Avisos não fatais emitidos durante o parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Warning {
+    /// Bytes não eram UTF-8 válido; decodificado como Windows-1252.
+    Encoding,
+    /// Primeira linha útil não era `#EXTM3U`.
+    MissingHeader,
+    /// `#EXTINF` sem URL (número da linha, base 1).
+    OrphanExtinf(usize),
+}
+
+/// Entrada (item) da playlist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct M3uEntry {
+    /// Atributos do `#EXTINF` com chaves em minúsculas.
+    pub attrs: BTreeMap<String, String>,
+    pub duration: f64,
+    pub title: String,
+    pub url: String,
+    /// `group-title` ou, na ausência, `#EXTGRP`.
+    pub group: Option<String>,
+    pub options: StreamOptions,
+    /// Linhas `#KODIPROP:` (conteúdo após os dois-pontos).
+    pub props: Vec<String>,
+    /// Linha (base 1) do `#EXTINF`.
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Playlist {
+    pub header_attrs: BTreeMap<String, String>,
+    pub entries: Vec<M3uEntry>,
+    pub warnings: Vec<Warning>,
+}
+
+impl Playlist {
+    /// URLs de EPG declaradas no cabeçalho (`url-tvg`, `x-tvg-url`), separadas por vírgula.
+    pub fn epg_urls(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for key in ["url-tvg", "x-tvg-url"] {
+            if let Some(v) = self.header_attrs.get(key) {
+                for part in v.split(',') {
+                    let p = part.trim();
+                    if !p.is_empty() && !out.iter().any(|o| o == p) {
+                        out.push(p.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Converte as entradas em canais do modelo, herdando padrões do cabeçalho
+    /// (`catchup`, `catchup-days`, `catchup-source`, `tvg-shift`).
+    pub fn channels(&self, source_id: &str) -> Vec<Channel> {
+        self.entries
+            .iter()
+            .map(|e| entry_to_channel(e, source_id, &self.header_attrs))
+            .collect()
+    }
+}
+
+/// Identificador estável (FNV-1a 64 bits em hexadecimal) derivado de um texto, p.ex. a URL.
+pub fn stable_id(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Cria um [`Channel`] a partir de uma entrada M3U.
+pub fn entry_to_channel(
+    e: &M3uEntry,
+    source_id: &str,
+    header: &BTreeMap<String, String>,
+) -> Channel {
+    let get = |k: &str| e.attrs.get(k).filter(|v| !v.is_empty()).cloned();
+    let hget = |k: &str| header.get(k).filter(|v| !v.is_empty()).cloned();
+
+    let mode = get("catchup")
+        .or_else(|| hget("catchup"))
+        .and_then(|m| CatchupMode::parse(&m));
+    let catchup = mode.map(|mode| CatchupConfig {
+        mode,
+        days: get("catchup-days")
+            .or_else(|| hget("catchup-days"))
+            .and_then(|d| d.trim().parse().ok())
+            .unwrap_or(0),
+        source: get("catchup-source").or_else(|| hget("catchup-source")),
+        server_offset_secs: 0,
+    });
+    let mut options = e.options.clone();
+    if options.user_agent.is_none() {
+        options.user_agent = get("user-agent");
+    }
+    Channel {
+        id: stable_id(&e.url),
+        source_id: source_id.to_string(),
+        name: if e.title.is_empty() {
+            get("tvg-name").unwrap_or_else(|| e.url.clone())
+        } else {
+            e.title.clone()
+        },
+        number: get("tvg-chno").and_then(|n| n.trim().parse().ok()),
+        logo: get("tvg-logo"),
+        group: e.group.clone(),
+        category_id: None,
+        tvg_id: get("tvg-id"),
+        tvg_name: get("tvg-name"),
+        tvg_shift: get("tvg-shift")
+            .or_else(|| hget("tvg-shift"))
+            .and_then(|s| s.trim().replace(',', ".").parse().ok()),
+        url: e.url.clone(),
+        catchup,
+        options,
+    }
+}
+
+const CP1252_HIGH: [u16; 32] = [
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+    0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+];
+
+/// Decodifica bytes: remove BOM UTF-8; se não for UTF-8 válido usa Windows-1252.
+/// Retorna o texto e se houve *fallback*.
+pub fn decode_text(bytes: &[u8]) -> (String, bool) {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(s) => (s.to_string(), false),
+        Err(_) => {
+            let s: String = bytes
+                .iter()
+                .map(|&b| match b {
+                    0x80..=0x9F => char::from_u32(CP1252_HIGH[(b - 0x80) as usize] as u32)
+                        .unwrap_or('\u{FFFD}'),
+                    _ => b as char,
+                })
+                .collect();
+            (s, true)
+        }
+    }
+}
+
+/// Lê atributos `chave=valor` a partir de `chars[pos..]`.
+/// Retorna os atributos e, se encontrada, a posição logo após a primeira vírgula fora de aspas.
+fn parse_attrs(chars: &[char], mut pos: usize) -> (BTreeMap<String, String>, Option<usize>) {
+    let mut attrs = BTreeMap::new();
+    let n = chars.len();
+    while pos < n {
+        while pos < n && chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        if pos >= n {
+            break;
+        }
+        if chars[pos] == ',' {
+            return (attrs, Some(pos + 1));
+        }
+        // chave: até '=', espaço ou vírgula
+        let ks = pos;
+        while pos < n && chars[pos] != '=' && chars[pos] != ',' && !chars[pos].is_whitespace() {
+            pos += 1;
+        }
+        let key: String = chars[ks..pos].iter().collect::<String>().to_lowercase();
+        if pos >= n || chars[pos] != '=' {
+            // token solto sem valor: ignora
+            continue;
+        }
+        pos += 1; // '='
+        let value: String;
+        if pos < n && (chars[pos] == '"' || chars[pos] == '\'') {
+            let q = chars[pos];
+            pos += 1;
+            let vs = pos;
+            while pos < n && chars[pos] != q {
+                pos += 1;
+            }
+            value = chars[vs..pos].iter().collect();
+            if pos < n {
+                pos += 1; // aspa de fechamento
+            }
+        } else {
+            let vs = pos;
+            while pos < n && chars[pos] != ',' && !chars[pos].is_whitespace() {
+                pos += 1;
+            }
+            value = chars[vs..pos].iter().collect();
+        }
+        if !key.is_empty() {
+            attrs.insert(key, value);
+        }
+    }
+    (attrs, None)
+}
+
+struct Pending {
+    line: usize,
+    duration: f64,
+    attrs: BTreeMap<String, String>,
+    title: String,
+    ext_group: Option<String>,
+    options: StreamOptions,
+    props: Vec<String>,
+}
+
+fn parse_extinf(rest: &str, line: usize) -> Pending {
+    let chars: Vec<char> = rest.chars().collect();
+    let n = chars.len();
+    let mut pos = 0;
+    while pos < n && chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    // duração: token até espaço/vírgula; se contiver '=' não é duração.
+    let ds = pos;
+    while pos < n && chars[pos] != ',' && !chars[pos].is_whitespace() {
+        pos += 1;
+    }
+    let token: String = chars[ds..pos].iter().collect();
+    let duration = if token.contains('=') {
+        pos = ds;
+        -1.0
+    } else {
+        token.trim().parse::<f64>().unwrap_or(-1.0)
+    };
+    let (attrs, title_pos) = parse_attrs(&chars, pos);
+    let title = title_pos
+        .map(|p| chars[p..].iter().collect::<String>().trim().to_string())
+        .unwrap_or_default();
+    Pending {
+        line,
+        duration,
+        attrs,
+        title,
+        ext_group: None,
+        options: StreamOptions::default(),
+        props: Vec::new(),
+    }
+}
+
+fn resolve_url(raw: &str, base: Option<&Url>) -> String {
+    if Url::parse(raw).is_ok() {
+        return raw.to_string();
+    }
+    match base.and_then(|b| b.join(raw).ok()) {
+        Some(u) => u.to_string(),
+        None => raw.to_string(),
+    }
+}
+
+/// Faz o parsing de uma playlist M3U. `base` (URL da playlist) resolve URLs relativas.
+pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
+    let (text, fallback) = decode_text(bytes);
+    let mut pl = Playlist::default();
+    if fallback {
+        pl.warnings.push(Warning::Encoding);
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut pending: Option<Pending> = None;
+    let mut seen_first = false;
+
+    for (idx, raw_line) in normalized.split('\n').enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let upper_prefix = |p: &str| {
+            line.len() >= p.len()
+                && line.is_char_boundary(p.len())
+                && line[..p.len()].eq_ignore_ascii_case(p)
+        };
+        if !seen_first {
+            seen_first = true;
+            if upper_prefix("#EXTM3U") {
+                let rest: Vec<char> = line["#EXTM3U".len()..].chars().collect();
+                pl.header_attrs = parse_attrs(&rest, 0).0;
+                continue;
+            }
+            pl.warnings.push(Warning::MissingHeader);
+        }
+        if upper_prefix("#EXTINF:") {
+            if let Some(p) = pending.take() {
+                pl.warnings.push(Warning::OrphanExtinf(p.line));
+            }
+            pending = Some(parse_extinf(&line["#EXTINF:".len()..], line_no));
+        } else if upper_prefix("#EXTGRP:") {
+            if let Some(p) = pending.as_mut() {
+                let g = line["#EXTGRP:".len()..].trim();
+                if !g.is_empty() {
+                    p.ext_group = Some(g.to_string());
+                }
+            }
+        } else if upper_prefix("#EXTVLCOPT:") {
+            if let Some(p) = pending.as_mut() {
+                if let Some((k, v)) = line["#EXTVLCOPT:".len()..].split_once('=') {
+                    let v = v.trim().trim_matches('"').to_string();
+                    match k.trim().to_ascii_lowercase().as_str() {
+                        "http-user-agent" => p.options.user_agent = Some(v),
+                        "http-referrer" | "http-referer" => p.options.referrer = Some(v),
+                        _ => {}
+                    }
+                }
+            }
+        } else if upper_prefix("#KODIPROP:") {
+            if let Some(p) = pending.as_mut() {
+                p.props.push(line["#KODIPROP:".len()..].trim().to_string());
+            }
+        } else if line.starts_with('#') {
+            // comentário ou diretiva desconhecida: ignora
+        } else {
+            let url = resolve_url(line, base);
+            match pending.take() {
+                Some(p) => {
+                    let group = p
+                        .attrs
+                        .get("group-title")
+                        .filter(|g| !g.is_empty())
+                        .cloned()
+                        .or(p.ext_group);
+                    pl.entries.push(M3uEntry {
+                        attrs: p.attrs,
+                        duration: p.duration,
+                        title: p.title,
+                        url,
+                        group,
+                        options: p.options,
+                        props: p.props,
+                        line: p.line,
+                    });
+                }
+                None => {
+                    // URL solta (M3U simples, sem #EXTINF)
+                    pl.entries.push(M3uEntry {
+                        attrs: BTreeMap::new(),
+                        duration: -1.0,
+                        title: url.clone(),
+                        url,
+                        group: None,
+                        options: StreamOptions::default(),
+                        props: Vec::new(),
+                        line: line_no,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(p) = pending.take() {
+        pl.warnings.push(Warning::OrphanExtinf(p.line));
+    }
+    pl
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t_a1_virgula_em_aspas_nao_separa_titulo() {
+        let p = parse(
+            b"#EXTM3U\n#EXTINF:-1 tvg-name=\"A, B\" group-title=\"X\",Titulo, com virgula\nhttp://exemplo.invalid/a\n",
+            None,
+        );
+        assert_eq!(p.entries[0].title, "Titulo, com virgula");
+        assert_eq!(p.entries[0].attrs["tvg-name"], "A, B");
+    }
+}

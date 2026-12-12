@@ -1,0 +1,5 @@
+#EXTM3U
+#EXTINF:-1 tvg-id=canal.a tvg-name=Canal_A tvg-chno=7 group-title=Esportes,Canal A
+http://exemplo.invalid/a.ts
+#EXTINF:-1 tvg-id='canal.b' group-title='Filmes e Series',Canal B
+http://exemplo.invalid/b.ts

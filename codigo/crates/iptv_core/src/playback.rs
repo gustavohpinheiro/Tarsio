@@ -1,0 +1,74 @@
+//! Contratos entre o núcleo e o player da plataforma (Media3 / libmpv).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::Channel;
+
+/// Pedido de reprodução: URL final e cabeçalhos HTTP por item (`#EXTVLCOPT`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaybackRequest {
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl PlaybackRequest {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            headers: BTreeMap::new(),
+        }
+    }
+
+    /// Pedido para um canal ao vivo, levando `User-Agent` e `Referer` configurados.
+    pub fn for_channel(channel: &Channel) -> Self {
+        Self::for_url(&channel.url, &channel.options)
+    }
+
+    /// Pedido para uma URL arbitrária (p.ex. catch-up) com as opções do canal.
+    pub fn for_url(url: &str, options: &crate::model::StreamOptions) -> Self {
+        let mut req = Self::new(url);
+        if let Some(ua) = &options.user_agent {
+            req.headers.insert("User-Agent".to_string(), ua.clone());
+        }
+        if let Some(r) = &options.referrer {
+            req.headers.insert("Referer".to_string(), r.clone());
+        }
+        req
+    }
+}
+
+/// Teto do buffer inicial (ms), conforme referência interna05 §5.5.
+pub const MAX_BUFFER_MS: u32 = 50_000;
+
+/// Preferências de reprodução persistidas pelo usuário.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackPrefs {
+    pub buffer_ms: u32,
+    pub audio_passthrough: bool,
+    /// Usar decodificador de áudio por software (AC-3/E-AC-3/DTS...).
+    pub sw_audio_decoder: bool,
+    pub preferred_audio_langs: Vec<String>,
+    pub preferred_sub_langs: Vec<String>,
+}
+
+impl Default for PlaybackPrefs {
+    fn default() -> Self {
+        Self {
+            buffer_ms: 2_500,
+            audio_passthrough: false,
+            sw_audio_decoder: false,
+            preferred_audio_langs: Vec::new(),
+            preferred_sub_langs: Vec::new(),
+        }
+    }
+}
+
+impl PlaybackPrefs {
+    /// Buffer efetivo, limitado a [`MAX_BUFFER_MS`].
+    pub fn effective_buffer_ms(&self) -> u32 {
+        self.buffer_ms.min(MAX_BUFFER_MS)
+    }
+}

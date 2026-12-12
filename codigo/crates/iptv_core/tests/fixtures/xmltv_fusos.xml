@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv generator-info-name="sintetico">
+  <channel id="canal.exemplo.br"><display-name>Canal Exemplo HD</display-name><display-name lang="pt">Canal Exemplo</display-name><icon src="http://exemplo.invalid/logos/c1.png"/></channel>
+  <channel id="outro.exemplo"><display-name>Outro &amp; Cia</display-name></channel>
+  <programme start="20261211220000 +0000" stop="20261211230000 +0000" channel="canal.exemplo.br"><title lang="pt">Jornal &amp; Cia</title><desc>Descri&ccedil;&atilde;o &#233; &nbsp;fim</desc><category>Noticias</category></programme>
+  <programme start="20261211190000 -0300" stop="20261211200000 -0300" channel="canal.exemplo.br"><title>Mesmo instante</title></programme>
+  <programme start="20261212013000 +0530" stop="20261212023000 +0530" channel="outro.exemplo"><title>Indiano</title></programme>
+  <programme start="202612111200" stop="20261211130000" channel="outro.exemplo"><title>Sem fuso</title></programme>
+  <programme start="lixo" stop="20261211130000" channel="outro.exemplo"><title>Invalido</title></programme>
+</tv>
