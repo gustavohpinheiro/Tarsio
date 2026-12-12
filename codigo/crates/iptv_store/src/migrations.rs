@@ -219,6 +219,37 @@ DELETE FROM imdb_seen WHERE EXISTS (
 );
 ";
 
+/// Migração 6: listas rápidas e busca por FTS5.
+///
+/// * `idx_*_pos`: ordem do provedor sem categoria (paginação por cursor `position > ?` sem
+///   ordenar o catálogo inteiro).
+/// * `fts_*`: índice de busca por tipo (nome dobrado: minúsculas, sem acento e pontuação;
+///   tokenizador `unicode61 remove_diacritics 2`, prefixos de 2 a 4 letras indexados). `sx` é o
+///   `rowid` da fonte e `pos` a `position` do item na geração atual. Preenchido por
+///   `Store::rebuild_search` (precisa da função SQL `fold`).
+/// * `needs_reclass`: bancos com fontes M3U importadas só como canais são reclassificados em
+///   filmes/séries/episódios na próxima abertura (`Store::reclassify_m3u`), sem rede.
+const V6_LISTAS_RAPIDAS_E_BUSCA: &str = "
+CREATE INDEX idx_channels_pos ON channels (source_id, generation, position);
+CREATE INDEX idx_vod_pos ON vod (source_id, generation, position);
+CREATE INDEX idx_series_pos ON series (source_id, generation, position);
+CREATE VIRTUAL TABLE fts_live USING fts5(
+    name, sx UNINDEXED, pos UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3 4');
+CREATE VIRTUAL TABLE fts_vod USING fts5(
+    name, sx UNINDEXED, pos UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3 4');
+CREATE VIRTUAL TABLE fts_series USING fts5(
+    name, sx UNINDEXED, pos UNINDEXED,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3 4');
+INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'needs_reclass', '1' WHERE EXISTS (
+        SELECT 1 FROM channels c JOIN sources s ON s.id = c.source_id
+        WHERE s.kind IN ('m3u_url', 'm3u_file'));
+INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'needs_fts', '1' WHERE EXISTS (SELECT 1 FROM sources);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -226,11 +257,12 @@ pub const MIGRATIONS: &[&str] = &[
     V3_NOTAS_IMDB,
     V4_CATALOGO_COMPACTO,
     V5_SEEN_SO_NEGATIVO,
+    V6_LISTAS_RAPIDAS_E_BUSCA,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
 type Hook = fn(&rusqlite::Transaction<'_>) -> Result<(), StoreError>;
-const HOOKS: &[Option<Hook>] = &[None, None, None, Some(compact_legacy_rows), None];
+const HOOKS: &[Option<Hook>] = &[None, None, None, Some(compact_legacy_rows), None, None];
 
 /// Versão mais recente do esquema.
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;

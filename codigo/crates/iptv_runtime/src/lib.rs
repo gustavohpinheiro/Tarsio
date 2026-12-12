@@ -125,8 +125,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Runtime {
     /// Abre (ou cria) o banco em `db_path`, carrega configurações e fontes e as injeta no estado.
     pub fn open(db_path: &Path, secrets: Arc<dyn SecretStore>, net_cfg: NetConfig) -> Result<Self> {
-        let writer = Store::open(db_path)?;
-        let reader = Store::open(db_path)?;
+        // os passos longos de uma migração (reclassificar a lista M3U, compactar) rodam numa
+        // thread (`spawn_upgrades`): abrir o app nunca espera por eles
+        let writer = Store::open_deferred(db_path)?;
+        let reader = Store::open_deferred(db_path)?;
         let (tx, rx) = channel::<Effect>();
         let inner = Arc::new(Inner {
             reader: Mutex::new(reader),
@@ -158,7 +160,50 @@ impl Runtime {
             .map_err(|e| RuntimeError::Io(e.to_string()))?;
         let rt = Runtime { inner };
         rt.load_initial_state()?;
+        rt.spawn_upgrades();
         Ok(rt)
+    }
+
+    /// Termina, em segundo plano, o que uma migração deixou pendente (ver
+    /// `Store::run_pending_upgrades`). As fontes M3U afetadas aparecem como ocupadas (⟳) até
+    /// acabar; a UI continua lendo o catálogo antigo (outra conexão) e o novo vale de uma vez.
+    fn spawn_upgrades(&self) {
+        let me = self.clone();
+        if !lock(&me.inner.writer).has_pending_upgrades() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("iptv-upgrade".into())
+            .spawn(move || {
+                let ids = lock(&me.inner.writer)
+                    .pending_reclass_sources()
+                    .unwrap_or_default();
+                for id in &ids {
+                    lock(&me.inner.busy).insert(id.clone());
+                    me.inner.emit(RuntimeEvent::SourceRefreshStarted {
+                        source_id: id.clone(),
+                    });
+                }
+                let _ = lock(&me.inner.writer).run_pending_upgrades();
+                for id in ids {
+                    lock(&me.inner.busy).remove(&id);
+                    let (channels, vod, series) = {
+                        let st = lock(&me.inner.reader);
+                        (
+                            st.channel_count(&id, None).unwrap_or(0),
+                            st.vod_count(&id, None).unwrap_or(0),
+                            st.series_count(&id, None).unwrap_or(0),
+                        )
+                    };
+                    me.inner.emit(RuntimeEvent::SourceRefreshed {
+                        source_id: id,
+                        channels: channels as u32,
+                        vod: vod as u32,
+                        series: series as u32,
+                    });
+                }
+                me.inner.emit(RuntimeEvent::StateChanged);
+            });
     }
 
     fn load_initial_state(&self) -> Result<()> {

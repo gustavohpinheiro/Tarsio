@@ -151,9 +151,26 @@ fn parse_channels_with(
     source_id: &str,
     chunk: usize,
 ) -> ParsedChannels {
-    const MARK: &[u8] = b"\n#EXTINF";
     let mut out = ParsedChannels::default();
     let mut header: BTreeMap<String, String> = BTreeMap::new();
+    scan_chunks(bytes, base, chunk, |pl, first| {
+        if first {
+            header = pl.header_attrs.clone();
+            out.epg_urls = pl.epg_urls();
+        }
+        out.warnings += pl.warnings.len();
+        out.channels.reserve(pl.entries.len());
+        for e in &pl.entries {
+            out.channels.push(entry_to_channel(e, source_id, &header));
+        }
+    });
+    out
+}
+
+/// Percorre a lista em blocos (cortes sempre antes de `#EXTINF`); `f` recebe o bloco já
+/// analisado e se é o primeiro (o único com o cabeçalho `#EXTM3U` verdadeiro).
+fn scan_chunks(bytes: &[u8], base: Option<&Url>, chunk: usize, mut f: impl FnMut(&Playlist, bool)) {
+    const MARK: &[u8] = b"\n#EXTINF";
     let mut start = 0usize;
     let mut first = true;
     while start < bytes.len() || first {
@@ -175,18 +192,36 @@ fn parse_channels_with(
             buf.extend_from_slice(part);
             parse(&buf, base)
         };
-        if first {
-            header = pl.header_attrs.clone();
-            out.epg_urls = pl.epg_urls();
-            first = false;
-        }
-        out.warnings += pl.warnings.len();
-        out.channels.reserve(pl.entries.len());
-        for e in &pl.entries {
-            out.channels.push(entry_to_channel(e, source_id, &header));
-        }
+        f(&pl, first);
+        first = false;
         start = end;
     }
+}
+
+/// Resultado de [`parse_catalog`].
+#[derive(Debug, Clone, Default)]
+pub struct ParsedCatalog {
+    pub catalog: crate::m3u_catalog::M3uCatalog,
+    pub epg_urls: Vec<String>,
+    pub warnings: usize,
+}
+
+/// Como [`parse_channels`], mas classifica cada entrada (ao vivo, filme, episódio) e já devolve
+/// categorias, canais, filmes, séries e episódios (`m3u_catalog`). Mesmo percurso em blocos.
+pub fn parse_catalog(bytes: &[u8], base: Option<&Url>, source_id: &str) -> ParsedCatalog {
+    let mut out = ParsedCatalog::default();
+    let mut b = crate::m3u_catalog::M3uCatalogBuilder::new(source_id);
+    scan_chunks(bytes, base, CHANNELS_CHUNK, |pl, first| {
+        if first {
+            b.set_header(pl.header_attrs.clone());
+            out.epg_urls = pl.epg_urls();
+        }
+        out.warnings += pl.warnings.len();
+        for e in &pl.entries {
+            b.push_entry(e);
+        }
+    });
+    out.catalog = b.finish();
     out
 }
 

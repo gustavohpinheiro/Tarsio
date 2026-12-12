@@ -474,6 +474,9 @@ pub struct ItemsPage {
     pub items: Vec<MediaItem>,
     /// Total de itens visíveis na consulta (sem paginação).
     pub total: u32,
+    /// Cursor da próxima página (passe em `items_page*`); `None` = não há mais itens.
+    /// A paginação é por chave (`WHERE posição > último`), não por deslocamento.
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

@@ -131,10 +131,10 @@ fn catalogo_paginas_busca_numero_e_listener() {
 
     let cats = e.categories(MediaKind::Live).unwrap();
     assert_eq!(cats.len(), 2);
-    let all = e.items_page(MediaKind::Live, None, 0, 2).unwrap();
+    let all = e.items_page(MediaKind::Live, None, None, 2).unwrap();
     assert_eq!((all.items.len(), all.total), (2, 3));
     let esp = e
-        .items_page(MediaKind::Live, Some("Esportes".into()), 0, 10)
+        .items_page(MediaKind::Live, Some("Esportes".into()), None, 10)
         .unwrap();
     assert_eq!(esp.total, 2);
 
@@ -195,10 +195,13 @@ fn perfis_pin_e_categoria_bloqueada() {
     e.lock_category(MediaKind::Live, "Esportes".into()).unwrap();
     // bloqueada: as consultas normais recusam e os itens somem da lista geral
     assert!(matches!(
-        e.items_page(MediaKind::Live, Some("Esportes".into()), 0, 10),
+        e.items_page(MediaKind::Live, Some("Esportes".into()), None, 10),
         Err(FfiError::Locked)
     ));
-    assert_eq!(e.items_page(MediaKind::Live, None, 0, 10).unwrap().total, 1);
+    assert_eq!(
+        e.items_page(MediaKind::Live, None, None, 10).unwrap().total,
+        1
+    );
     assert!(matches!(
         e.live_page_unlocked("Esportes".into(), 0, 10, "9999".into()),
         Err(FfiError::WrongPin)
@@ -295,7 +298,7 @@ fn xtream_series_filmes_e_progresso() {
     assert!(e.wait_idle(20_000));
     assert!(e.snapshot().sources[0].error.is_none());
 
-    let movies = e.items_page(MediaKind::Movie, None, 0, 10).unwrap();
+    let movies = e.items_page(MediaKind::Movie, None, None, 10).unwrap();
     assert_eq!(movies.total, 1);
     let m = e
         .vod_info(id.clone(), movies.items[0].id.clone())
@@ -309,7 +312,7 @@ fn xtream_series_filmes_e_progresso() {
     assert!(pb.url.contains("/movie/ana/pw/50.mp4"), "{}", pb.url);
     assert_eq!(pb.resume_secs, 0);
 
-    let series = e.items_page(MediaKind::Series, None, 0, 10).unwrap();
+    let series = e.items_page(MediaKind::Series, None, None, 10).unwrap();
     let det = e
         .series_info(id.clone(), series.items[0].id.clone())
         .unwrap()
@@ -448,7 +451,10 @@ fn m3u_por_bytes_funciona_offline() {
         .add_source_m3u_bytes("Arquivo".into(), M3U.as_bytes().to_vec())
         .unwrap();
     assert_eq!(e.snapshot().sources.len(), 1);
-    assert_eq!(e.items_page(MediaKind::Live, None, 0, 10).unwrap().total, 3);
+    assert_eq!(
+        e.items_page(MediaKind::Live, None, None, 10).unwrap().total,
+        3
+    );
     // atualizar relê o arquivo guardado
     e.refresh_source(id);
     assert!(e.wait_idle(10_000));
@@ -596,17 +602,100 @@ fn notas_do_imdb_aparecem_nos_itens_e_ordenam() {
     assert_eq!((st.error, st.ratings), (None, 2));
 
     let page = e
-        .items_page_sorted(MediaKind::Movie, None, 0, 10, ItemSort::Rating, 0)
+        .items_page_sorted(MediaKind::Movie, None, None, 10, ItemSort::Rating, 0)
         .unwrap();
     assert_eq!(page.items[0].title, "Filme Bom (2020)");
     assert_eq!(page.items[0].imdb_rating, Some(7.8));
     assert_eq!(page.items[0].imdb_votes, Some(151_000));
     assert_eq!(page.items[1].imdb_rating, None);
     let only = e
-        .items_page_sorted(MediaKind::Movie, None, 0, 10, ItemSort::Default, 70)
+        .items_page_sorted(MediaKind::Movie, None, None, 10, ItemSort::Default, 70)
         .unwrap();
     assert_eq!((only.total, only.items.len()), (1, 1));
-    let s = e.items_page(MediaKind::Series, None, 0, 10).unwrap();
+    let s = e.items_page(MediaKind::Series, None, None, 10).unwrap();
     assert_eq!(s.items[0].imdb_rating, Some(8.4));
     assert!(e.imdb_attribution().contains("IMDb"));
+}
+
+#[test]
+fn m3u_classificada_filmes_series_episodios_progresso_e_cursor() {
+    const LISTA: &str = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Abertos\",Canal Um\nhttp://127.0.0.1:9/live/u/p/1.ts\n\
+#EXTINF:-1 group-title=\"Ação\",Filme A\nhttp://127.0.0.1:9/movie/u/p/10.mp4\n\
+#EXTINF:-1 group-title=\"Ação\",Filme B\nhttp://127.0.0.1:9/movie/u/p/11.mp4\n\
+#EXTINF:-1 group-title=\"Ação\",Filme C\nhttp://127.0.0.1:9/movie/u/p/12.mp4\n\
+#EXTINF:-1 group-title=\"Séries\",Casa de Papel S01E02 - Plano\nhttp://127.0.0.1:9/series/u/p/21.mkv\n\
+#EXTINF:-1 group-title=\"Séries\",Casa de Papel S01E01\nhttp://127.0.0.1:9/series/u/p/20.mkv\n\
+#EXTINF:-1 group-title=\"Séries\",Casa de Papel S02E01\nhttp://127.0.0.1:9/series/u/p/22.mkv\n";
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let src = e
+        .add_source_m3u_bytes("Lista".into(), LISTA.as_bytes().to_vec())
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+    assert_eq!(
+        e.items_page(MediaKind::Live, None, None, 10).unwrap().total,
+        1
+    );
+    // filmes por cursor: 2 + 1, sem repetir
+    let p1 = e.items_page(MediaKind::Movie, None, None, 2).unwrap();
+    assert_eq!((p1.total, p1.items.len()), (3, 2));
+    let cur = p1.next_cursor.clone().expect("há mais filmes");
+    let p2 = e.items_page(MediaKind::Movie, None, Some(cur), 2).unwrap();
+    assert_eq!(p2.items.len(), 1);
+    assert!(p2.next_cursor.is_none());
+    assert_eq!(p2.items[0].title, "Filme C");
+    assert_eq!(e.categories(MediaKind::Movie).unwrap()[0].id, "Ação");
+    // série com temporadas e episódios
+    let series = e.items_page(MediaKind::Series, None, None, 10).unwrap();
+    assert_eq!(series.items.len(), 1);
+    let det = e
+        .series_info(src.clone(), series.items[0].id.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(det.seasons.len(), 2);
+    assert_eq!(det.seasons[0].episodes.len(), 2);
+    let ep1 = det.seasons[0].episodes[0].clone();
+    assert_eq!(ep1.episode, Some(1));
+    // reproduz o episódio, grava progresso, marca assistido e aparece em "continuar"
+    let info = e
+        .playback_request(MediaKind::Episode, src.clone(), ep1.id.clone())
+        .unwrap();
+    assert!(info.url.ends_with("/series/u/p/20.mkv"));
+    e.save_progress(
+        MediaKind::Episode,
+        src.clone(),
+        ep1.id.clone(),
+        120,
+        Some(2400),
+    )
+    .unwrap();
+    let cont = e.continue_watching(5).unwrap();
+    assert_eq!(cont.len(), 1);
+    assert_eq!(cont[0].subtitle.as_deref(), Some("Casa de Papel"));
+    e.set_watched(
+        MediaKind::Episode,
+        src.clone(),
+        ep1.id.clone(),
+        true,
+        Some(2400),
+    )
+    .unwrap();
+    assert_eq!(
+        e.watched_ids(MediaKind::Episode).unwrap(),
+        vec![ep1.id.clone()]
+    );
+    let w = e.series_watch_counts().unwrap();
+    assert_eq!((w[0].watched, w[0].total), (1, 3));
+    // filme: busca por categoria com FTS (sem acento) e reprodução
+    let achados = e
+        .search_in(MediaKind::Movie, Some("Ação".into()), "filme b".into(), 10)
+        .unwrap();
+    assert_eq!(achados.len(), 1);
+    let busca = e.search("casa pap".into(), 10).unwrap();
+    assert_eq!(busca.series.len(), 1);
+    let pb = e
+        .playback_request(MediaKind::Movie, src, achados[0].id.clone())
+        .unwrap();
+    assert!(pb.url.ends_with("/movie/u/p/11.mp4"));
 }

@@ -65,8 +65,8 @@ class HomeViewModel(
                         favoriteMovies = core.favorites(MediaKind.MOVIE),
                         favoriteSeries = core.favorites(MediaKind.SERIES),
                         recentLive = recents,
-                        movies = runCatching { core.itemsPage(MediaKind.MOVIE, null, 0, rowSize).items }.getOrDefault(emptyList()),
-                        series = runCatching { core.itemsPage(MediaKind.SERIES, null, 0, rowSize).items }.getOrDefault(emptyList()),
+                        movies = runCatching { core.itemsPage(MediaKind.MOVIE, null, null, rowSize).items }.getOrDefault(emptyList()),
+                        series = runCatching { core.itemsPage(MediaKind.SERIES, null, null, rowSize).items }.getOrDefault(emptyList()),
                         lastLive = last,
                         loaded = true,
                     )
@@ -251,7 +251,7 @@ class GuideViewModel(
             val result = withContext(io) {
                 runCatching {
                     val cats = core.categories(MediaKind.LIVE)
-                    val channels = core.itemsPage(MediaKind.LIVE, category, 0, MAX_CHANNELS).items
+                    val channels = core.itemsPage(MediaKind.LIVE, category, null, MAX_CHANNELS).items
                     val progs = core.epgWindow(channels.map { it.id }, start, end).groupBy { it.channelId }
                     Triple(cats, channels, progs)
                 }.getOrNull()

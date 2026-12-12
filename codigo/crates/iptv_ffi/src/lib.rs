@@ -557,24 +557,26 @@ impl Engine {
         })?)
     }
 
-    /// Uma página de itens da fonte ativa (`category = None` = todos).
+    /// Uma página de itens da fonte ativa (`category = None` = todos), depois do cursor
+    /// `cursor` (`None` = primeira página; use `next_cursor` da página anterior).
     pub fn items_page(
         &self,
         kind: MediaKind,
         category: Option<String>,
-        offset: u32,
+        cursor: Option<String>,
         limit: u32,
     ) -> Res<ItemsPage> {
-        self.items_page_sorted(kind, category, offset, limit, ItemSort::Default, 0)
+        self.items_page_sorted(kind, category, cursor, limit, ItemSort::Default, 0)
     }
 
     /// Como `items_page`, com ordem por nota do IMDb e nota mínima (x10; 0 = sem filtro).
-    /// Só filmes e séries têm nota; para canais a ordem e o filtro são ignorados.
+    /// Só filmes e séries têm nota; para canais a ordem e o filtro são ignorados. O cursor
+    /// vale só para a mesma ordem em que foi gerado.
     pub fn items_page_sorted(
         &self,
         kind: MediaKind,
         category: Option<String>,
-        offset: u32,
+        cursor: Option<String>,
         limit: u32,
         sort: ItemSort,
         min_rating10: u32,
@@ -584,13 +586,15 @@ impl Engine {
             by_rating: sort == ItemSort::Rating,
             min_rating10: min_rating10.min(100) as u16,
         };
-        let (off, lim) = (offset as usize, (limit as usize).min(500));
+        let lim = (limit as usize).min(500);
         let cat = category.as_deref();
+        let after = cursor.as_deref();
         self.rt.read(|st| match kind {
             MediaKind::Live => {
                 let favs = self.fav_set(st, &src, CategoryKind::Live);
-                let items = st
-                    .channels_page(&src, cat, off, lim)?
+                let page = st.channels_page_after(&src, cat, after, lim)?;
+                let items = page
+                    .items
                     .into_iter()
                     .map(|c| {
                         let f = favs.contains(&c.id);
@@ -600,12 +604,14 @@ impl Engine {
                 Ok(ItemsPage {
                     items,
                     total: st.channel_count(&src, cat)? as u32,
+                    next_cursor: page.next,
                 })
             }
             MediaKind::Movie => {
                 let favs = self.fav_set(st, &src, CategoryKind::Vod);
-                let items = st
-                    .vod_page_by(&src, cat, off, lim, opts)?
+                let page = st.vod_page_after(&src, cat, after, lim, opts)?;
+                let items = page
+                    .items
                     .into_iter()
                     .map(|v| {
                         let f = favs.contains(&v.id);
@@ -615,12 +621,14 @@ impl Engine {
                 Ok(ItemsPage {
                     items,
                     total: st.vod_count_by(&src, cat, opts)? as u32,
+                    next_cursor: page.next,
                 })
             }
             MediaKind::Series => {
                 let favs = self.fav_set(st, &src, CategoryKind::Series);
-                let items = st
-                    .series_page_by(&src, cat, off, lim, opts)?
+                let page = st.series_page_after(&src, cat, after, lim, opts)?;
+                let items = page
+                    .items
                     .into_iter()
                     .map(|s| {
                         let f = favs.contains(&s.id);
@@ -630,6 +638,7 @@ impl Engine {
                 Ok(ItemsPage {
                     items,
                     total: st.series_count_by(&src, cat, opts)? as u32,
+                    next_cursor: page.next,
                 })
             }
             MediaKind::Episode => Err(FfiError::Invalid {
@@ -664,7 +673,11 @@ impl Engine {
                 })
                 .collect();
             let total = items.len() as u32;
-            Ok(ItemsPage { items, total })
+            Ok(ItemsPage {
+                items,
+                total,
+                next_cursor: None,
+            })
         })
     }
 

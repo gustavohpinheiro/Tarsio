@@ -22,6 +22,17 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Catálogo de uma lista M3U já classificada (`iptv_core::m3u_catalog`).
+    pub fn from_m3u(c: iptv_core::m3u_catalog::M3uCatalog) -> Self {
+        Self {
+            categories: c.categories,
+            channels: c.channels,
+            vod: c.vod,
+            series: c.series,
+            episodes: c.episodes,
+        }
+    }
+
     /// Monta um catálogo ao vivo a partir de canais M3U: cada `group-title` vira uma categoria
     /// (id = nome do grupo, ordem de primeira aparição) e `category_id` é preenchido.
     pub fn from_m3u_channels(mut channels: Vec<Channel>) -> Self {
@@ -98,6 +109,11 @@ pub(crate) const EPISODE_COLS: &str = "ch.id, ch.series_id, ch.season, ch.number
     COALESCE((SELECT p.prefix FROM url_prefixes p \
       WHERE p.source_id = ch.source_id AND p.generation = ch.generation AND p.id = ch.url_pfx), '') \
       || ch.url";
+
+// Número de colunas de cada leitura (o cursor vem logo depois).
+pub(crate) const CHANNEL_NCOLS: usize = 14;
+pub(crate) const VOD_NCOLS: usize = 11;
+pub(crate) const SERIES_NCOLS: usize = 7;
 
 /// Envolve uma consulta `SELECT ch.* ...` (com ORDER BY/LIMIT) numa CTE materializada e expande
 /// as colunas só nas linhas que sobraram: o SQLite não calcula os prefixos para cada candidato
@@ -177,6 +193,67 @@ impl PageOpts {
     }
 }
 
+/// Ordem por nota: com nota primeiro, maior nota e mais votos antes, depois a ordem do provedor.
+/// É uma tupla de inteiros crescentes, para servir também de cursor (`tupla > (?, ?, ?, ?)`).
+const RATING_ORDER: &str =
+    "(r.rating10 IS NULL), -COALESCE(r.rating10, 0), -COALESCE(r.votes, 0), ch.position";
+
+/// Cursor de paginação (por chave, sem `OFFSET`): identifica o último item já entregue.
+/// Na ordem do provedor é a `position` dele; na ordem por nota, a tupla de [`RATING_ORDER`].
+/// Na API é um texto opaco (`Cursor::encode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cursor {
+    Pos(i64),
+    Rating {
+        nulls: i64,
+        neg_rating: i64,
+        neg_votes: i64,
+        pos: i64,
+    },
+}
+
+impl Cursor {
+    pub fn encode(&self) -> String {
+        match self {
+            Cursor::Pos(p) => format!("p{p}"),
+            Cursor::Rating {
+                nulls,
+                neg_rating,
+                neg_votes,
+                pos,
+            } => format!("r{nulls}.{neg_rating}.{neg_votes}.{pos}"),
+        }
+    }
+
+    pub fn decode(s: &str) -> Option<Self> {
+        if let Some(p) = s.strip_prefix('p') {
+            return Some(Cursor::Pos(p.parse().ok()?));
+        }
+        let mut it = s.strip_prefix('r')?.split('.');
+        let c = Cursor::Rating {
+            nulls: it.next()?.parse().ok()?,
+            neg_rating: it.next()?.parse().ok()?,
+            neg_votes: it.next()?.parse().ok()?,
+            pos: it.next()?.parse().ok()?,
+        };
+        it.next().is_none().then_some(c)
+    }
+}
+
+/// Uma página de itens e o cursor da próxima (`None` = não há mais).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorPage<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+
+/// Onde a página começa: deslocamento (legado, lento em listas grandes) ou depois de um cursor.
+#[derive(Clone, Copy)]
+enum Start<'a> {
+    Offset(usize),
+    After(Option<&'a Cursor>),
+}
+
 /// Trechos de SQL para ordem/filtro por nota: (JOIN, filtro extra, ORDER BY).
 /// `min_param` é o número do parâmetro `?N` que leva a nota mínima.
 fn rating_sql(kind: CategoryKind, opts: PageOpts, min_param: u8) -> (String, String, String) {
@@ -191,7 +268,7 @@ fn rating_sql(kind: CategoryKind, opts: PageOpts, min_param: u8) -> (String, Str
     let join = format!("LEFT JOIN imdb_ratings r ON r.kind = '{k}' AND r.k = ch.rkey");
     let filter = format!("AND (?{min_param} = 0 OR COALESCE(r.rating10, 0) >= ?{min_param})");
     let order = if opts.by_rating {
-        "(r.rating10 IS NULL), r.rating10 DESC, r.votes DESC, ch.position"
+        RATING_ORDER
     } else {
         "ch.position"
     };
@@ -453,6 +530,8 @@ impl Store {
             "UPDATE sources SET generation = ?1, last_refresh = ?2 WHERE id = ?3",
             params![gen, now_unix(), source_id],
         )?;
+        // índice de busca da nova geração (na mesma transação: nunca fica fora de sincronia)
+        crate::extras::rebuild_search(&tx, source_id)?;
         tx.commit()?;
         Ok(RefreshStats {
             generation: gen,
@@ -575,19 +654,20 @@ impl Store {
 
     /// Consulta paginada genérica sobre a geração atual da fonte.
     /// Esconde itens de categorias ocultas; categorias bloqueadas só entram com `allow_locked`.
+    /// Devolve também o cursor do último item (para a próxima página sem `OFFSET`).
     #[allow(clippy::too_many_arguments)]
     fn page<T>(
         &self,
         kind: CategoryKind,
-        cols: &str,
+        (cols, ncols): (&str, usize),
         source_id: &str,
         category: Option<&str>,
-        offset: usize,
+        start: Start<'_>,
         limit: usize,
         allow_locked: bool,
         opts: PageOpts,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Vec<T>> {
+    ) -> Result<(Vec<T>, Option<Cursor>)> {
         if let Some(cat) = category {
             if !allow_locked && self.is_locked(source_id, kind, cat)? {
                 return Err(StoreError::Locked);
@@ -604,10 +684,64 @@ impl Store {
         } else {
             "AND (?2 IS NULL)"
         };
+        let by_rating = opts.by_rating && kind != CategoryKind::Live;
         let (join, rating_filter, order) = rating_sql(kind, opts, 5);
+        let mut args: Vec<rusqlite::types::Value> = vec![
+            source_id.to_string().into(),
+            category.map(str::to_string).into(),
+            (limit as i64).into(),
+            0i64.into(),
+        ];
+        if opts.joined() && kind != CategoryKind::Live {
+            args.push(i64::from(opts.min_rating10).into());
+        }
+        let n = args.len();
+        let mut keyset = String::new();
+        match start {
+            Start::Offset(off) => args[3] = (off as i64).into(),
+            Start::After(None) => {}
+            Start::After(Some(Cursor::Pos(p))) if !by_rating => {
+                keyset = format!("AND ch.position > ?{}", n + 1);
+                args.push((*p).into());
+            }
+            Start::After(Some(Cursor::Rating {
+                nulls,
+                neg_rating,
+                neg_votes,
+                pos,
+            })) if by_rating => {
+                keyset = format!(
+                    "AND ({RATING_ORDER}) > (?{}, ?{}, ?{}, ?{})",
+                    n + 1,
+                    n + 2,
+                    n + 3,
+                    n + 4
+                );
+                args.extend([
+                    (*nulls).into(),
+                    (*neg_rating).into(),
+                    (*neg_votes).into(),
+                    (*pos).into(),
+                ]);
+            }
+            Start::After(Some(_)) => {
+                return Err(StoreError::Invalid(
+                    "cursor de outra ordem de listagem".into(),
+                ))
+            }
+        }
+        // colunas do cursor: posição e, na ordem por nota, a tupla da nota
+        let (extra_in, extra_out) = if by_rating {
+            (
+                ", (r.rating10 IS NULL) AS k1, -COALESCE(r.rating10, 0) AS k2, -COALESCE(r.votes, 0) AS k3",
+                ", ch.position, ch.k1, ch.k2, ch.k3",
+            )
+        } else {
+            ("", ", ch.position")
+        };
         // Uma única instrução: o SQLite lê a geração e os itens no mesmo instantâneo.
         let inner = format!(
-            "SELECT ch.* FROM {table} ch {join}
+            "SELECT ch.*{extra_in} FROM {table} ch {join}
              WHERE ch.source_id = ?1
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
                {cat_filter}
@@ -616,30 +750,150 @@ impl Store {
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
                        AND c.id = ch.category_id AND {blocked}))
                {rating_filter}
+               {keyset}
              ORDER BY {order}
              LIMIT ?3 OFFSET ?4",
             kind_s = cat_kind_str(kind)
         );
-        let sql = expanded(cols, &inner);
+        let sql = expanded(&format!("{cols}{extra_out}"), &inner);
         let mut st = self.conn.prepare_cached(&sql)?;
-        let rows = if opts.joined() {
-            st.query_map(
-                params![
-                    source_id,
-                    category,
-                    limit as i64,
-                    offset as i64,
-                    opts.min_rating10
-                ],
+        let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
+            let item = map(r)?;
+            let pos: i64 = r.get(ncols)?;
+            let cur = if by_rating {
+                Cursor::Rating {
+                    nulls: r.get(ncols + 1)?,
+                    neg_rating: r.get(ncols + 2)?,
+                    neg_votes: r.get(ncols + 3)?,
+                    pos,
+                }
+            } else {
+                Cursor::Pos(pos)
+            };
+            Ok((item, cur))
+        })?;
+        let mut items = Vec::new();
+        let mut last = None;
+        for row in rows {
+            let (item, cur) = row?;
+            items.push(item);
+            last = Some(cur);
+        }
+        Ok((items, last))
+    }
+
+    /// Página por deslocamento (API antiga), só os itens.
+    fn page_items<T>(
+        &self,
+        kind: CategoryKind,
+        cols: (&str, usize),
+        q: (&str, Option<&str>, usize, usize),
+        allow_locked: bool,
+        opts: PageOpts,
+        map: fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
+        let (source_id, category, offset, limit) = q;
+        Ok(self
+            .page(
+                kind,
+                cols,
+                source_id,
+                category,
+                Start::Offset(offset),
+                limit,
+                allow_locked,
+                opts,
                 map,
             )?
+            .0)
+    }
+
+    /// Página depois de `after` (cursor devolvido pela página anterior; `None` = começo).
+    fn page_after<T>(
+        &self,
+        kind: CategoryKind,
+        cols: (&str, usize),
+        (source_id, category, after, limit): (&str, Option<&str>, Option<&str>, usize),
+        opts: PageOpts,
+        map: fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<CursorPage<T>> {
+        let cur = after
+            .filter(|a| !a.is_empty())
+            .map(|a| {
+                Cursor::decode(a)
+                    .ok_or_else(|| StoreError::Invalid(format!("cursor inválido: {a}")))
+            })
+            .transpose()?;
+        let (items, last) = self.page(
+            kind,
+            cols,
+            source_id,
+            category,
+            Start::After(cur.as_ref()),
+            limit,
+            false,
+            opts,
+            map,
+        )?;
+        let next = if items.len() >= limit.max(1) {
+            last.map(|c| c.encode())
         } else {
-            st.query_map(
-                params![source_id, category, limit as i64, offset as i64],
-                map,
-            )?
+            None
         };
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(CursorPage { items, next })
+    }
+
+    /// Canais ao vivo depois do cursor `after` (ver [`Cursor`]), na ordem do provedor.
+    pub fn channels_page_after(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<CursorPage<Channel>> {
+        self.page_after(
+            CategoryKind::Live,
+            (CHANNEL_COLS, CHANNEL_NCOLS),
+            (source_id, category, after, limit),
+            PageOpts::default(),
+            channel_from_row,
+        )
+    }
+
+    /// Filmes depois do cursor `after`, com ordem por nota e/ou nota mínima opcionais.
+    pub fn vod_page_after(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+        opts: PageOpts,
+    ) -> Result<CursorPage<Vod>> {
+        self.page_after(
+            CategoryKind::Vod,
+            (VOD_COLS, VOD_NCOLS),
+            (source_id, category, after, limit),
+            opts,
+            vod_from_row,
+        )
+    }
+
+    /// Séries depois do cursor `after`, com ordem por nota e/ou nota mínima opcionais.
+    pub fn series_page_after(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        after: Option<&str>,
+        limit: usize,
+        opts: PageOpts,
+    ) -> Result<CursorPage<Series>> {
+        self.page_after(
+            CategoryKind::Series,
+            (SERIES_COLS, SERIES_NCOLS),
+            (source_id, category, after, limit),
+            opts,
+            series_from_row,
+        )
     }
 
     /// Página de canais ao vivo (`offset`/`limit`), na ordem do provedor. Sem `category`,
@@ -652,13 +906,10 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Channel>> {
-        self.page(
+        self.page_items(
             CategoryKind::Live,
-            CHANNEL_COLS,
-            source_id,
-            category,
-            offset,
-            limit,
+            (CHANNEL_COLS, CHANNEL_NCOLS),
+            (source_id, category, offset, limit),
             false,
             PageOpts::default(),
             channel_from_row,
@@ -677,13 +928,10 @@ impl Store {
         if !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
         }
-        self.page(
+        self.page_items(
             CategoryKind::Live,
-            CHANNEL_COLS,
-            source_id,
-            category,
-            offset,
-            limit,
+            (CHANNEL_COLS, CHANNEL_NCOLS),
+            (source_id, category, offset, limit),
             true,
             PageOpts::default(),
             channel_from_row,
@@ -709,13 +957,10 @@ impl Store {
         limit: usize,
         opts: PageOpts,
     ) -> Result<Vec<Vod>> {
-        self.page(
+        self.page_items(
             CategoryKind::Vod,
-            VOD_COLS,
-            source_id,
-            category,
-            offset,
-            limit,
+            (VOD_COLS, VOD_NCOLS),
+            (source_id, category, offset, limit),
             false,
             opts,
             vod_from_row,
@@ -741,13 +986,10 @@ impl Store {
         limit: usize,
         opts: PageOpts,
     ) -> Result<Vec<Series>> {
-        self.page(
+        self.page_items(
             CategoryKind::Series,
-            SERIES_COLS,
-            source_id,
-            category,
-            offset,
-            limit,
+            (SERIES_COLS, SERIES_NCOLS),
+            (source_id, category, offset, limit),
             false,
             opts,
             series_from_row,

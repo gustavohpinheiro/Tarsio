@@ -73,7 +73,7 @@ Casamento (`iptv_ratings`, testado): limpeza do título (tags `[L]`, `4K`, ano),
 
 ## Banco de dados compacto
 
-Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u banco.db` (lê só o arquivo local informado; imprime tempos, tamanhos e o pico de memória do processo no Windows). Lista real de ~296 mil entradas (82 MB), que o Android guarda como canais:
+Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u banco.db` (lê só o arquivo local informado; imprime tempos, tamanhos e o pico de memória do processo no Windows). Lista real de ~296 mil entradas (82 MB) importada **só como canais** (versão anterior à classificação; os números atuais estão na seção seguinte):
 
 | | antes | depois |
 | --- | --- | --- |
@@ -87,6 +87,31 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 - **Manutenção** (`Store::optimize_after_import`, `compact`): depois de importações grandes (>= 20 mil itens) e depois da migração, `PRAGMA optimize`, `VACUUM` se mais de 20% do arquivo é espaço livre (melhor-esforço: sem espaço em disco o banco só fica maior) e `wal_checkpoint(TRUNCATE)`. `page_size` maior quase não ajuda (8192: 67,1 MB; 16384: 66,8 MB, medido), então ficou o padrão de 4096.
 - **Cache de notas do IMDb**: `imdb_seen` guarda só o cache negativo (as chaves com nota já estão em `imdb_ratings`; migração 5). O índice local do IMDb continua um `.tsv.gz` ordenado por id (~6,4 MB).
 - **Memória da importação**: a lista é analisada em blocos de 1 MB já convertidos em canais (`m3u::parse_channels`), em vez de lista interpretada inteira + canais.
+
+## Listas M3U classificadas, listas rápidas e busca (FTS5)
+
+**Classificação.** Uma lista M3U deixa de ser só "canais": cada entrada é classificada por `iptv_core::episode::classify` (o **mesmo código** do motor wasm da versão web; teste de paridade em `crates/iptv_wasm/tests/paridade_nativa.rs`) pela URL (`/live/`, `/movie/`, `/series/`), pela extensão de vídeo e pelo marcador de episódio no título (`S01E02`, `T01 E02`, `1x02`). Filmes vão para `vod`; episódios, agrupados pelo nome da série (sem acento/caixa/pontuação), para `series` + `episodes` com temporadas (`iptv_core::m3u_catalog`); episódios sem número são numerados na ordem. Filmes e Séries então mostram os itens da M3U com detalhes, temporadas, retomar, assistidos, Continuar assistindo e notas do IMDb (a chave é `tipo + título limpo`, como nas fontes Xtream). Ids: filme = hash da URL (o mesmo id que o item tinha como canal); série = `m3u-<hash do nome>`; episódio = `e<hash da URL>`.
+
+**Bancos antigos** (que guardavam tudo como canal) são reclassificados **na primeira abertura depois da migração 6**, dentro do próprio banco e sem rede (`Store::reclassify_m3u`, em blocos de 5 mil linhas, uma transação; reaproveita os prefixos de URL; categorias novas herdam nome/estado oculta/bloqueada; favoritos de canais que viraram filmes são mantidos). A reclassificação roda numa thread do executor (`Store::open_deferred` + `run_pending_upgrades`): o app abre na hora, a fonte aparece com ⟳ até terminar e a UI continua lendo o catálogo antigo até o novo valer de uma vez (medido no PC com a lista de 296 mil itens: ~40 s, banco de 68,1 para 57,4 MB; num aparelho fraco leva bem mais, uma única vez). Novas atualizações da fonte já importam classificado.
+
+**Paginação por cursor.** As listas usam `WHERE position > último ... LIMIT n` (índices `idx_*_pos` e `idx_*_cat`), sem `OFFSET`: o custo de uma página não depende de quão fundo ela está. `ItemsPage.next_cursor` (texto opaco: `p<posição>` ou, na ordem por nota, a tupla `r<sem nota>.<-nota>.<-votos>.<posição>`) volta em `items_page(..., cursor, limit)`; a UI pede 100 por vez (30 no Modo leve) e para quando o cursor é `null`.
+
+**Busca FTS5** (`fts_live`, `fts_vod`, `fts_series`; tokenizador `unicode61 remove_diacritics 2`, prefixos de 2 a 4 letras indexados): cada palavra digitada é um prefixo (`"sen"* "ane"*`), todas precisam casar, sem acento e sem caixa; nomes que começam pela busca vêm primeiro. É busca por **início de palavra** (antes era por trecho qualquer: "ball" não acha mais "Basketball"). O índice é refeito na mesma transação de cada importação.
+
+Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u banco.db` (PC; lista real de 296 mil entradas, 82 MB; mediana de 5 execuções; **antes** = tudo como canal, `OFFSET`, `LIKE '%x%'`):
+
+| | antes | depois |
+| --- | --- | --- |
+| Itens após importar | 296.022 canais | 3.032 ao vivo, 31.449 filmes, 6.917 séries, 261.541 episódios |
+| Arquivo `.db` | 68,1 MB | 60,9 MB (o FTS5 custa ~4 MB e os índices `*_pos` ~2,7 MB) |
+| Importação (SQLite, PC) | 13,0 s | 8,2 s |
+| Pico de memória da importação (PC) | 622 MB | 211 MB |
+| Primeira página de 100 | 310 ms | 0,6 ms |
+| Página do meio / última (`OFFSET` 150 mil+) | 6.900 / 6.500 ms | 0,6 / 0,5 ms (filmes: `OFFSET` levaria 144 / 215 ms) |
+| Página de uma categoria | n/d | 0,2 a 0,5 ms |
+| Página por nota (31 mil filmes; 7 mil séries) | n/d | 37 ms; 7 ms |
+| Busca "Canal Exemplo" / "ação" / "naruto" (canais+filmes+séries) | 646 / 719 / 862 ms | 1,5 / 0,7 / 0,7 ms |
+| Busca "amor" / "the" / 1 letra | 778 / 831 / 1.435 ms | 14 / 11 / 51 ms |
 
 ## Limitações conhecidas
 
@@ -102,3 +127,5 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 ## Verificação no emulador
 
 Testado em AVD `tv33` (Android TV API 33, x86, 1080p): instala, abre o onboarding, adiciona uma M3U por URL (campo de texto + D-pad), lista em Ao vivo e reproduz HLS (stream de teste público `test-streams.mux.dev`). Capturas em `capturas/` (`tela_inicio.png`, `tela_aovivo.png`, `tela_player.png`). Para testar de novo: `adb install -r app/build/outputs/apk/debug/app-debug.apk`. O emulador alcança o PC em `10.0.2.2`.
+
+M3U classificada (lista sintética servida do PC em `http://10.0.2.2:8099/lista.m3u`, com 5 canais, 36 filmes e 3 séries; os streams `/live/`, `/movie/` e `/series/` redirecionam para o HLS público de demonstração): Filmes e Séries populados, série com 3 temporadas e episódios, busca sem acento ("amelie" acha "Amélie Poulain"), reprodução de um episódio e Continuar assistindo. Capturas `capturas/m3u_*.png`.

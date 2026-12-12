@@ -80,6 +80,22 @@ class LiveViewModelTest : VmTest() {
         assertEquals(250, vm.state.value.items.map { it.id }.toSet().size)
     }
 
+    @Test fun paginacaoUsaCursorEPararSemProximo() = runTest(dispatcher) {
+        val c = core(250)
+        val vm = LiveViewModel(c, dispatcher)
+        vm.start(); advanceUntilIdle()
+        assertEquals("o100", vm.state.value.nextCursor)
+        vm.loadMore(); advanceUntilIdle()
+        assertEquals("o200", vm.state.value.nextCursor)
+        vm.loadMore(); advanceUntilIdle()
+        assertEquals(null, vm.state.value.nextCursor)
+        val antes = c.calls.count { it.startsWith("page:") }
+        vm.loadMore(); advanceUntilIdle() // sem cursor: não consulta o núcleo
+        assertEquals(antes, c.calls.count { it.startsWith("page:") })
+        // a 2ª e a 3ª páginas pediram o cursor devolvido pela anterior, nunca um deslocamento
+        assertTrue(c.calls.containsAll(listOf("page:null:-", "page:null:o100", "page:null:o200")))
+    }
+
     @Test fun trocarCategoriaReiniciaALista() = runTest(dispatcher) {
         val vm = LiveViewModel(core(10), dispatcher)
         vm.start(); advanceUntilIdle()

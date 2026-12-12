@@ -46,10 +46,11 @@ interface TvCore {
 
     // ---- catálogo
     fun categories(kind: MediaKind): List<CategoryInfo>
-    fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int): ItemsPage
+    /** Página depois do cursor `cursor` (`null` = primeira); a próxima vem em `ItemsPage.nextCursor`. */
+    fun itemsPage(kind: MediaKind, category: String?, cursor: String?, limit: Int): ItemsPage
 
     /** Como [itemsPage], com ordem por nota do IMDb e nota mínima (x10; 0 = sem filtro). */
-    fun itemsPageSorted(kind: MediaKind, category: String?, offset: Int, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage
+    fun itemsPageSorted(kind: MediaKind, category: String?, cursor: String?, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage
     fun search(query: String, limit: Int): SearchResults
 
     /** Busca por nome dentro de uma categoria (`null` = todas) de um tipo de mídia. */
@@ -196,11 +197,11 @@ class EngineCore(
     }
 
     override fun categories(kind: MediaKind) = engine.categories(kind)
-    override fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int) =
-        engine.itemsPage(kind, category, offset.toUInt(), limit.toUInt())
+    override fun itemsPage(kind: MediaKind, category: String?, cursor: String?, limit: Int) =
+        engine.itemsPage(kind, category, cursor, limit.toUInt())
 
-    override fun itemsPageSorted(kind: MediaKind, category: String?, offset: Int, limit: Int, sort: ItemSort, minRating10: Int) =
-        engine.itemsPageSorted(kind, category, offset.toUInt(), limit.toUInt(), sort, minRating10.coerceAtLeast(0).toUInt())
+    override fun itemsPageSorted(kind: MediaKind, category: String?, cursor: String?, limit: Int, sort: ItemSort, minRating10: Int) =
+        engine.itemsPageSorted(kind, category, cursor, limit.toUInt(), sort, minRating10.coerceAtLeast(0).toUInt())
 
     override fun search(query: String, limit: Int) = engine.search(query, limit.toUInt())
     override fun searchIn(kind: MediaKind, category: String?, query: String, limit: Int) =

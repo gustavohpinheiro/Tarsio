@@ -14,6 +14,7 @@ mod maintenance;
 pub mod migrations;
 mod prefix;
 mod ratings;
+mod reclass;
 mod user;
 
 use std::path::Path;
@@ -22,10 +23,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iptv_core::model::{CategoryKind, Source, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-pub use catalog::{Catalog, PageOpts, RefreshStats};
+pub use catalog::{Catalog, Cursor, CursorPage, PageOpts, RefreshStats};
 pub use error::{Result, StoreError};
 pub use extras::RecentItem;
 pub use ratings::ImdbRating;
+pub use reclass::ReclassStats;
 pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
 
 /// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).
@@ -87,14 +89,26 @@ fn source_from_row(r: &Row<'_>) -> rusqlite::Result<(Source, String)> {
 const SOURCE_COLS: &str = "id, name, kind, url, username, secret_ref, user_agent, refresh_hours";
 
 impl Store {
-    /// Abre (ou cria) o banco em `path`, ativa WAL e aplica as migrações pendentes.
+    /// Abre (ou cria) o banco em `path`, ativa WAL e aplica as migrações pendentes, inclusive os
+    /// passos longos que elas deixam marcados (reclassificação de listas M3U antigas, índice de
+    /// busca, compactação). Ver [`Store::open_deferred`] para não esperar por eles.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut st = Self::open_deferred(path)?;
+        st.run_pending_upgrades()?;
+        Ok(st)
+    }
+
+    /// Como [`Store::open`], mas os passos longos pós-migração ficam para
+    /// [`Store::run_pending_upgrades`] (o executor os roda numa thread, sem travar a abertura).
+    pub fn open_deferred(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Connection::open(path)?)
     }
 
     /// Banco em memória (testes, modo efêmero). Sem WAL.
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        let mut st = Self::init(Connection::open_in_memory()?)?;
+        st.run_pending_upgrades()?;
+        Ok(st)
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
@@ -108,10 +122,10 @@ impl Store {
         migrations::migrate(&mut conn)?;
         let mut st = Self { conn };
         st.backfill_rating_keys()?;
-        // banco de uma versão anterior: o catálogo foi reescrito no formato compacto; devolve o
-        // espaço ao sistema (melhor-esforço)
+        // banco de uma versão anterior: o catálogo foi reescrito; devolver o espaço ao sistema
+        // fica para `run_pending_upgrades` (melhor-esforço)
         if before > 0 && before < migrations::LATEST_VERSION {
-            let _ = st.optimize_after_import();
+            st.set_setting("needs_optimize", "1")?;
         }
         Ok(st)
     }
@@ -178,6 +192,18 @@ impl Store {
 
     /// Remove a fonte e todo o seu catálogo/categorias (favoritos e progresso ficam).
     pub fn remove_source(&mut self, id: &str) -> Result<bool> {
+        let sx: Option<i64> = self
+            .conn
+            .query_row("SELECT rowid FROM sources WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(sx) = sx {
+            for t in ["fts_live", "fts_vod", "fts_series"] {
+                self.conn
+                    .execute(&format!("DELETE FROM {t} WHERE sx = ?1"), [sx])?;
+            }
+        }
         Ok(self
             .conn
             .execute("DELETE FROM sources WHERE id = ?1", [id])?

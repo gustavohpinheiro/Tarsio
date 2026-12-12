@@ -104,6 +104,21 @@ impl Store {
             }
             out.push('\n');
         }
+        // bytes por tabela/índice (só se o SQLite foi compilado com a tabela virtual `dbstat`)
+        if let Ok(mut st) = self
+            .conn
+            .prepare("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name ORDER BY 2 DESC LIMIT 16")
+        {
+            if let Ok(rows) =
+                st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            {
+                out.push_str("maiores objetos:");
+                for (n, b) in rows.flatten() {
+                    out.push_str(&format!(" {n}={:.1}MB", b as f64 / 1048576.0));
+                }
+                out.push('\n');
+            }
+        }
         Ok(out)
     }
 }

@@ -122,10 +122,7 @@ impl Default for Engine {
 }
 
 pub(crate) fn extension_of(url: &str) -> Option<String> {
-    let path = url.split(['?', '#']).next()?;
-    let last = path.rsplit('/').next()?;
-    let (_, ext) = last.rsplit_once('.')?;
-    (!ext.is_empty() && ext.len() <= 5).then(|| ext.to_ascii_lowercase())
+    iptv_core::episode::extension_of(url)
 }
 
 impl Engine {
@@ -357,11 +354,12 @@ impl Engine {
                     Some(p) => (p.series, p.season, p.number, p.title),
                     None => (e.title.clone(), 1, 0, String::new()),
                 };
-                let key = iptv_core::epg::fold(&name);
+                let key = iptv_core::episode::series_key(&name);
                 let slot = match st.series_slots.get(&key) {
                     Some(s) => *s,
                     None => {
-                        let id = format!("{source_id}:m3u-{}", stable_id(&format!("series|{key}")));
+                        let id =
+                            format!("{source_id}:m3u-{}", iptv_core::episode::series_hash(&key));
                         self.store.series.push(Series {
                             id: id.clone(),
                             source_id: source_id.to_string(),

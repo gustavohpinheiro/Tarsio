@@ -36,6 +36,8 @@ data class CatalogState(
     val selectedCategory: String? = null,
     val items: List<MediaItem> = emptyList(),
     val total: Int = 0,
+    /** Cursor da próxima página (paginação por chave, sem OFFSET); `null` = não há mais. */
+    val nextCursor: String? = null,
     val loading: Boolean = false,
     val error: String? = null,
     /** Categoria bloqueada por PIN que o usuário tentou abrir. */
@@ -139,13 +141,13 @@ open class PagedCatalogViewModel(
     /** Pede a próxima página quando o foco chega perto do fim da lista. */
     fun loadMore() {
         val s = _state.value
-        if (s.loading || s.searching || s.items.size >= s.total) return
+        if (s.loading || s.searching || s.nextCursor == null || s.items.size >= s.total) return
         pageJob = viewModelScope.launch { loadPage(reset = false) }
     }
 
     private suspend fun loadPage(reset: Boolean) {
         val category = _state.value.selectedCategory
-        val offset = if (reset) 0 else _state.value.items.size
+        val cursor = if (reset) null else _state.value.nextCursor
         _state.update { it.copy(loading = true, error = null) }
         try {
             val query = _state.value.query.trim()
@@ -153,14 +155,14 @@ open class PagedCatalogViewModel(
                 // busca no núcleo, restrita à categoria (a menos que "Todas as categorias" esteja ligado)
                 val scope = if (_state.value.searchAll) null else category
                 val found = withContext(io) { core.searchIn(kind, scope, query, SEARCH_LIMIT) }
-                ItemsPage(found, found.size.toUInt())
+                ItemsPage(found, found.size.toUInt(), null)
             } else {
                 val rs = _state.value.ratingSort
                 withContext(io) {
                     if (rs == RatingSort.DEFAULT || kind == MediaKind.LIVE) {
-                        core.itemsPage(kind, category, offset, effectivePageSize())
+                        core.itemsPage(kind, category, cursor, effectivePageSize())
                     } else {
-                        core.itemsPageSorted(kind, category, offset, effectivePageSize(), rs.sort, rs.min10)
+                        core.itemsPageSorted(kind, category, cursor, effectivePageSize(), rs.sort, rs.min10)
                     }
                 }
             }
@@ -168,6 +170,7 @@ open class PagedCatalogViewModel(
                 it.copy(
                     items = if (reset) page.items else it.items + page.items,
                     total = page.total.toInt(),
+                    nextCursor = page.nextCursor,
                     loading = false,
                     loaded = true,
                 )
@@ -197,7 +200,7 @@ open class PagedCatalogViewModel(
         // relê a janela carregada (as notas novas entram nos cartões)
         val s = _state.value
         val again = withContext(io) {
-            runCatching { core.itemsPage(kind, s.selectedCategory, 0, s.items.size.coerceAtLeast(1)).items }.getOrNull()
+            runCatching { core.itemsPage(kind, s.selectedCategory, null, s.items.size.coerceAtLeast(1)).items }.getOrNull()
         } ?: return
         if (s.ratingSort == RatingSort.DEFAULT && !s.searching) {
             _state.update { st -> st.copy(items = again.takeIf { it.size == st.items.size } ?: st.items) }

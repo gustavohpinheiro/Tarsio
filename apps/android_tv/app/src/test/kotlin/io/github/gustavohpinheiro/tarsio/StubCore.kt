@@ -65,10 +65,13 @@ open class StubCore : TvCore {
     override fun mapKey(code: Int): TvKey? = null
 
     override fun categories(kind: MediaKind) = categories
-    override fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int): ItemsPage {
-        calls += "page:$category:$offset"
+    /** O cursor do stub é o deslocamento já entregue, como texto opaco ("o3"). */
+    override fun itemsPage(kind: MediaKind, category: String?, cursor: String?, limit: Int): ItemsPage {
+        calls += "page:$category:${cursor ?: "-"}"
+        val offset = cursor?.removePrefix("o")?.toInt() ?: 0
         val all = live.filter { category == null || it.categoryId == category }
-        return ItemsPage(all.drop(offset).take(limit), all.size.toUInt())
+        val next = (offset + limit).takeIf { it < all.size }?.let { "o$it" }
+        return ItemsPage(all.drop(offset).take(limit), all.size.toUInt(), next)
     }
     override fun search(query: String, limit: Int): SearchResults { calls += "search:$query"; return searchImpl(query) }
     var searchInImpl: (MediaKind, String?, String) -> List<MediaItem> = { _, _, _ -> emptyList() }
@@ -84,8 +87,8 @@ open class StubCore : TvCore {
     var imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 0u, null, true, 0u, 0uL, true)
     var imdbEstimate = 0
     var matchVisibleResult = 0
-    var sortedImpl: (ItemSort, Int) -> ItemsPage = { _, _ -> ItemsPage(emptyList(), 0u) }
-    override fun itemsPageSorted(kind: MediaKind, category: String?, offset: Int, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage {
+    var sortedImpl: (ItemSort, Int) -> ItemsPage = { _, _ -> ItemsPage(emptyList(), 0u, null) }
+    override fun itemsPageSorted(kind: MediaKind, category: String?, cursor: String?, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage {
         calls += "sorted:$sort:$minRating10"
         return sortedImpl(sort, minRating10)
     }

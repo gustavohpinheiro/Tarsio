@@ -253,6 +253,7 @@ class CatalogSearchTest : VmTest() {
         val vm = LiveViewModel(c, dispatcher)
         vm.start(); advanceUntilIdle()
         assertEquals(30, vm.state.value.items.size)
+        assertEquals("o30", vm.state.value.nextCursor) // a próxima página parte do cursor
     }
 }
 

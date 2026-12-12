@@ -39,20 +39,60 @@ pub struct RecentItem {
     pub updated_at: i64,
 }
 
-/// Escapa `%`, `_` e `\` para uso em `LIKE ... ESCAPE '\'`; `prefix` omite o `%` inicial.
-fn like_pattern(folded: &str, prefix: bool) -> String {
-    let mut out = String::with_capacity(folded.len() + 2);
-    if !prefix {
-        out.push('%');
+/// Consulta FTS5 a partir do texto digitado: cada palavra (dobrada: sem acento, caixa nem
+/// pontuação) vira um prefixo (`"palavra"*`) e todas precisam casar (E). Vazia = sem busca.
+pub(crate) fn fts_match(query: &str) -> Option<String> {
+    let folded = fold(query);
+    let terms: Vec<String> = folded
+        .split_whitespace()
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// Tabela FTS5 de cada tipo.
+pub(crate) fn fts_table(kind: CategoryKind) -> &'static str {
+    match kind {
+        CategoryKind::Live => "fts_live",
+        CategoryKind::Vod => "fts_vod",
+        CategoryKind::Series => "fts_series",
     }
-    for c in folded.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
+}
+
+/// Reconstrói o índice de busca de uma fonte a partir da geração atual do catálogo.
+pub(crate) fn rebuild_search(conn: &Connection, source_id: &str) -> Result<()> {
+    let Some(sx) = conn
+        .query_row(
+            "SELECT rowid FROM sources WHERE id = ?1",
+            [source_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    for kind in [CategoryKind::Live, CategoryKind::Vod, CategoryKind::Series] {
+        let (fts, table, col) = (
+            fts_table(kind),
+            table_of(kind),
+            if kind == CategoryKind::Live {
+                "name"
+            } else {
+                "title"
+            },
+        );
+        conn.execute(&format!("DELETE FROM {fts} WHERE sx = ?1"), [sx])?;
+        conn.execute(
+            &format!(
+                "INSERT INTO {fts} (name, sx, pos)
+                 SELECT fold(t.{col}), ?1, t.position FROM {table} t
+                 WHERE t.source_id = ?2
+                   AND t.generation = (SELECT generation FROM sources WHERE id = ?2)"
+            ),
+            params![sx, source_id],
+        )?;
     }
-    out.push('%');
-    out
+    Ok(())
 }
 
 fn parse_kind(s: &str) -> Option<CategoryKind> {
@@ -70,40 +110,38 @@ impl Store {
     fn search_items<T>(
         &self,
         kind: CategoryKind,
-        (cols, name_col): (&str, &str),
+        cols: &str,
         (source_id, category, query, limit): (&str, Option<&str>, &str, usize),
         map: RowMap<T>,
     ) -> Result<Vec<T>> {
-        let q = fold(query);
-        if q.is_empty() {
+        let Some(m) = fts_match(query) else {
             return Ok(Vec::new());
-        }
+        };
+        let q = fold(query);
         let table = table_of(kind);
+        let fts = fts_table(kind);
         // Mesmas regras de visibilidade das páginas: categorias ocultas/bloqueadas ficam de fora.
+        // O FTS5 acha as posições (prefixos de palavra, sem acento); a ordem põe primeiro os
+        // nomes que começam pela busca e depois segue a lista do provedor.
         let inner = format!(
-            "SELECT ch.* FROM {table} ch
-             WHERE ch.source_id = ?1
+            "SELECT ch.* FROM {fts}
+             JOIN {table} ch ON ch.source_id = ?1 AND ch.position = {fts}.pos
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
-               AND fold(ch.{name_col}) LIKE ?2 ESCAPE '\\'
+             WHERE {fts} MATCH ?2
+               AND {fts}.sx = (SELECT rowid FROM sources WHERE id = ?1)
                AND (?5 IS NULL OR ch.category_id = ?5)
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
                        AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
-             ORDER BY (fold(ch.{name_col}) LIKE ?3 ESCAPE '\\') DESC, ch.position
+             ORDER BY ({fts}.name LIKE ?3) DESC, ch.position
              LIMIT ?4",
             kind_s = cat_kind_str(kind)
         );
         let sql = expanded(cols, &inner);
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = st.query_map(
-            params![
-                source_id,
-                like_pattern(&q, false),
-                like_pattern(&q, true),
-                limit as i64,
-                category
-            ],
+            params![source_id, m, format!("{q}%"), limit as i64, category],
             map,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -129,7 +167,7 @@ impl Store {
     ) -> Result<Vec<Channel>> {
         self.search_items(
             CategoryKind::Live,
-            (CHANNEL_COLS, "name"),
+            CHANNEL_COLS,
             (source_id, category, query, limit),
             channel_from_row,
         )
@@ -149,7 +187,7 @@ impl Store {
     ) -> Result<Vec<Vod>> {
         self.search_items(
             CategoryKind::Vod,
-            (VOD_COLS, "title"),
+            VOD_COLS,
             (source_id, category, query, limit),
             vod_from_row,
         )
@@ -169,7 +207,7 @@ impl Store {
     ) -> Result<Vec<Series>> {
         self.search_items(
             CategoryKind::Series,
-            (SERIES_COLS, "title"),
+            SERIES_COLS,
             (source_id, category, query, limit),
             series_from_row,
         )

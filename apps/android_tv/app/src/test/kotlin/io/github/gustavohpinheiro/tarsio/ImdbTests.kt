@@ -50,7 +50,7 @@ class ImdbViewModelTest : VmTest() {
     @Test fun ordemPorNotaUsaAConsultaOrdenada() = runTest(dispatcher) {
         val c = StubCore().apply {
             live = listOf(movie("a"), movie("b"))
-            sortedImpl = { _, _ -> ItemsPage(listOf(movie("b", 9.1), movie("a")), 2u) }
+            sortedImpl = { _, _ -> ItemsPage(listOf(movie("b", 9.1), movie("a")), 2u, null) }
         }
         val vm = MoviesViewModel(c, dispatcher)
         vm.start(); advanceUntilIdle()

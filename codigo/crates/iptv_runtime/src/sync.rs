@@ -97,10 +97,11 @@ pub fn fetch_catalog(
 /// Interpreta bytes de uma lista M3U já em memória.
 pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
     let base = url::Url::parse(&source.url).ok();
-    // em blocos: as entradas intermediárias não coexistem com os canais (pico de memória menor)
-    let p = iptv_core::m3u::parse_channels(bytes, base.as_ref(), &source.id);
+    // em blocos: as entradas intermediárias não coexistem com o catálogo (pico de memória menor);
+    // cada entrada é classificada em ao vivo / filme / série+episódio (mesmo código do motor wasm)
+    let p = iptv_core::m3u::parse_catalog(bytes, base.as_ref(), &source.id);
     Fetched {
-        catalog: Catalog::from_m3u_channels(p.channels),
+        catalog: Catalog::from_m3u(p.catalog),
         epg_urls: p.epg_urls,
         warnings: p.warnings,
     }
