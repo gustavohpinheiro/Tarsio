@@ -1,6 +1,7 @@
-import initWasm, { Engine } from '../wasm/iptv_wasm.js';
-import wasmUrl from '../wasm/iptv_wasm_bg.wasm?url';
+import initModern, { Engine as EngineModern } from '../wasm/iptv_wasm.js';
+import modernUrl from '../wasm/iptv_wasm_bg.wasm?url';
 import { Core } from './engine';
+import { detectWasmFlavor, missingWasmFeatures } from './wasmfeatures';
 import type { EngineApi, XtreamApiUrl } from '../types';
 
 /** Lê o .wasm por XMLHttpRequest (funciona em file:// do widget Tizen, onde fetch() falha). */
@@ -19,12 +20,48 @@ function readBinary(url: string): Promise<ArrayBuffer> {
   });
 }
 
-/** Carrega o módulo wasm e cria o núcleo. */
+interface WasmGlue {
+  default: (o: { module_or_path: ArrayBuffer }) => Promise<unknown>;
+  Engine: { new (): unknown; xtream_api_url(base: string, u: string, p: string, a: string | undefined, extra: string): string };
+}
+
+// Build "legado" (wasm MVP, `npm run build:legacy`): opcional; só entra no pacote se existir.
+const legacyGlue = import.meta.glob('../wasm-legacy/iptv_wasm.js');
+const legacyUrls = import.meta.glob('../wasm-legacy/iptv_wasm_bg.wasm', { query: '?url', import: 'default' });
+
+export class WasmUnsupportedError extends Error {}
+
+async function loadLegacy(): Promise<WasmGlue> {
+  const [jsKey] = Object.keys(legacyGlue);
+  const [urlKey] = Object.keys(legacyUrls);
+  if (!jsKey || !urlKey) {
+    const faltam = missingWasmFeatures().join(', ');
+    throw new WasmUnsupportedError(
+      `Esta TV é antiga: o motor WebAssembly dela não suporta ${faltam}. ` +
+        'Gere o pacote com o núcleo legado (`npm run build:legacy` e depois `npm run build`) ou use uma TV Tizen 6.5+ (2022).',
+    );
+  }
+  const glue = (await legacyGlue[jsKey]()) as WasmGlue;
+  const url = (await legacyUrls[urlKey]()) as string;
+  await glue.default({ module_or_path: await readBinary(url) });
+  return glue;
+}
+
+/** Carrega o módulo wasm adequado ao motor da TV e cria o núcleo. */
 export async function loadCore(): Promise<Core> {
-  const bytes = await readBinary(wasmUrl);
-  await initWasm({ module_or_path: bytes });
+  const flavor = detectWasmFlavor();
+  if (flavor === 'none') {
+    throw new WasmUnsupportedError('Esta TV não tem WebAssembly (Tizen anterior a 5.0). O Tarsio precisa de uma TV de 2019 ou mais nova.');
+  }
+  let Engine: WasmGlue['Engine'];
+  if (flavor === 'modern') {
+    await initModern({ module_or_path: await readBinary(modernUrl) });
+    Engine = EngineModern as unknown as WasmGlue['Engine'];
+  } else {
+    Engine = (await loadLegacy()).Engine;
+  }
   const engine = new Engine() as unknown as EngineApi;
   const xtreamUrl: XtreamApiUrl = (base, user, pass, action, extra) =>
-    Engine.xtream_api_url(base, user, pass, action, JSON.stringify(extra));
+    Engine.xtream_api_url(base, user, pass, action ?? undefined, JSON.stringify(extra));
   return new Core(engine, xtreamUrl);
 }

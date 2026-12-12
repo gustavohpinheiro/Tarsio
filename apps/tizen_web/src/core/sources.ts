@@ -61,6 +61,7 @@ export class SourceLoader {
         /* sem cache: a primeira atualização cuida disso */
       }
     }
+    this.d.core.raw.prepare_search();
     const epg = await this.d.blobs.get('epg');
     if (epg) this.importEpg(epg);
   }
@@ -126,14 +127,15 @@ export class SourceLoader {
       const res = JSON.parse(this.d.core.raw.load_m3u(id, bytes, this.baseOf(source))) as {
         live: number;
         vod: number;
+        series?: number;
         warnings: number;
         epg_urls: string[];
       };
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: id, channels: res.live, warnings: res.warnings });
       this.rememberEpgUrl(res.epg_urls[0]);
-      this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}` });
+      this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}/${res.series ?? 0}` });
       void this.autoEpg();
-      return { live: res.live, vod: res.vod, series: 0 };
+      return { live: res.live, vod: res.vod, series: res.series ?? 0 };
     } catch (e) {
       this.status({ phase: 'error', sourceId: id, message: e instanceof Error ? e.message : String(e) });
       throw e;
@@ -166,6 +168,7 @@ export class SourceLoader {
       totals[part.kind] = r.items;
       await this.d.blobs.put(`xtream:${s.id}:${part.kind}`, enc(JSON.stringify({ cats, items })));
     }
+    this.d.core.raw.prepare_search();
     this.d.core.dispatch({ type: 'playlist_parsed', source_id: s.id, channels: totals.live, warnings: 0 });
     this.rememberEpgUrl(`${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`);
     this.status({ phase: 'done', sourceId: s.id, message: `${totals.live}/${totals.vod}/${totals.series}` });

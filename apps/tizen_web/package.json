@@ -7,6 +7,7 @@
   "scripts": {
     "wasm": "wasm-pack build ../../codigo/crates/iptv_wasm --target web --release --out-dir ../../../apps/tizen_web/src/wasm --out-name iptv_wasm",
     "wasm:node": "wasm-pack build ../../codigo/crates/iptv_wasm --target nodejs --release --out-dir ../../../apps/tizen_web/tests/wasm-node --out-name iptv_wasm",
+    "build:legacy": "node scripts/build-legacy.mjs",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",

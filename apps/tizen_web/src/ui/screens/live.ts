@@ -141,6 +141,7 @@ export class LiveScreen extends MainScreen {
   }
 
   onShow(): void {
+    super.onShow();
     this.paintFocus();
     this.schedulePreview();
   }

@@ -158,6 +158,7 @@ export interface EngineApi {
   categories(kind: string): string;
   items_page(kind: string, category: string, offset: number, limit: number): string;
   item(id: string): string | undefined;
+  prepare_search(): void;
   search(q: string, limit: number): string;
   channel_by_number(n: number): string | undefined;
   vod_info(id: string): string | undefined;

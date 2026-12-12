@@ -41,7 +41,28 @@ fn fixpoint(s: &str, f: impl Fn(&str) -> String) -> String {
 /// Dobra caixa e acentos e remove pontuação, preservando todas as palavras.
 /// Usada na busca (onde "HD" é um termo legítimo).
 pub fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return fold_ascii(s);
+    }
     fixpoint(s, fold_once)
+}
+
+/// Caminho rápido para texto ASCII (equivale a `fold_once`, que já é idempotente nesse caso).
+fn fold_ascii(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut pending = false;
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() {
+            if pending && !out.is_empty() {
+                out.push(' ');
+            }
+            pending = false;
+            out.push(b.to_ascii_lowercase() as char);
+        } else {
+            pending = true;
+        }
+    }
+    out
 }
 
 /// Remove prefixo de país (`BR:`, `|BR|`, `[BR]`) de um texto já em minúsculas.

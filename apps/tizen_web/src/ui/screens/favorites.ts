@@ -43,6 +43,7 @@ export class FavoritesScreen extends MainScreen {
     this.view.setFocus(0);
     this.empty.style.display = this.favs.length ? 'none' : 'block';
     this.view.setActive(this.zone === 'content');
+    this.settleFocus();
   }
 
   refresh(): void {

@@ -4,6 +4,7 @@
 //! A lógica fica em [`engine::Engine`] (testável nativamente); este arquivo só adapta tipos.
 
 pub mod engine;
+pub mod episode;
 pub mod guide;
 pub mod store;
 
@@ -134,6 +135,11 @@ impl Engine {
 
     pub fn item(&self, id: &str) -> Option<String> {
         self.inner.item(id).map(|v| v.to_string())
+    }
+
+    /// Pré-computa o índice de busca (evita pagar o custo na primeira consulta).
+    pub fn prepare_search(&mut self) {
+        self.inner.prepare_search();
     }
 
     pub fn search(&mut self, q: &str, limit: u32) -> String {

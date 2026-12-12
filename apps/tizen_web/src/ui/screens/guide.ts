@@ -62,6 +62,7 @@ export class GuideScreen extends MainScreen {
     this.empty.style.display = this.ctx.snap().counts.epg_matched > 0 ? 'none' : 'block';
     this.drawHead();
     this.view.setActive(this.zone === 'content');
+    this.settleFocus();
   }
 
   refresh(): void {

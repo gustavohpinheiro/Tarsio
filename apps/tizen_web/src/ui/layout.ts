@@ -42,6 +42,15 @@ export function toScreenRect(r: Rect, m: StageMetrics = metrics): Rect {
   };
 }
 
+/**
+ * Mapeador de retângulos por motor de vídeo: o AVPlay desenha em coordenadas reais da tela
+ * (precisa de `toScreenRect`); o <video> HTML5 vive dentro do palco escalado por CSS e, portanto,
+ * já recebe coordenadas base (converter de novo escalaria duas vezes).
+ */
+export function rectMapperFor(adapterName: string, m?: () => StageMetrics): (r: Rect) => Rect {
+  return adapterName === 'avplay' ? (r) => toScreenRect(r, m ? m() : metrics) : (r) => r;
+}
+
 /** Retângulo de um elemento em coordenadas base do palco. */
 export function baseRectOf(el: Element, m: StageMetrics = metrics): Rect {
   const b = el.getBoundingClientRect();

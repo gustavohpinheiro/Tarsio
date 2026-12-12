@@ -44,7 +44,24 @@ function isHttp(url: string): boolean {
   return /^http:\/\//i.test(url.trim());
 }
 
+/**
+ * Índice de foco da lista de linhas depois que ela é reconstruída (fonte adicionada/removida,
+ * troca de seção...). Mantém a mesma linha (pelo rótulo) quando ela ainda existe; senão cai na
+ * primeira linha acionável. `actionable[i]` diz se a linha i tem ação.
+ */
+export function realignRowFocus(prevLabels: string[], prevIdx: number, labels: string[], actionable: boolean[], sectionChanged: boolean): number {
+  const first = Math.max(0, actionable.findIndex(Boolean));
+  if (labels.length === 0) return 0;
+  if (sectionChanged) return first;
+  const prev = prevLabels[prevIdx];
+  const same = prev === undefined ? -1 : labels.indexOf(prev);
+  if (same >= 0) return same;
+  const clamped = Math.min(Math.max(0, prevIdx), labels.length - 1);
+  return actionable[clamped] ? clamped : first;
+}
+
 export class SettingsScreen extends MainScreen {
+  private lastSec = -1;
   private secIdx = 0;
   private rowIdx = 0;
   private area: 'sections' | 'rows' = 'sections';
@@ -239,8 +256,15 @@ export class SettingsScreen extends MainScreen {
         break;
       }
     }
+    this.rowIdx = realignRowFocus(
+      this.rows.map((r) => r.label),
+      this.rowIdx,
+      rows.map((r) => r.label),
+      rows.map((r) => !!r.run),
+      this.lastSec !== this.secIdx,
+    );
+    this.lastSec = this.secIdx;
     this.rows = rows;
-    this.rowIdx = Math.min(this.rowIdx, Math.max(0, rows.length - 1));
   }
 
   private paint(): void {
@@ -507,7 +531,8 @@ export class SettingsScreen extends MainScreen {
         case 'ok':
           if (this.rows.length > 0) {
             this.area = 'rows';
-            this.rowIdx = Math.min(this.rowIdx, this.rows.length - 1);
+            this.buildRows();
+            this.rowIdx = Math.max(0, this.rows.findIndex((r) => r.run)); // sempre começa na primeira linha acionável
           }
           break;
         default:

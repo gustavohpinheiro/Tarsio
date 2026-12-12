@@ -11,7 +11,7 @@ import { createPlayer } from '../player';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h, LOGO_SVG } from './dom';
-import { applyStage, toScreenRect } from './layout';
+import { applyStage, rectMapperFor } from './layout';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
 import { CatalogScreen } from './screens/catalog';
@@ -87,7 +87,7 @@ export class App implements Ctx {
       net: this.net,
       adapter,
       // AVPlay desenha em coordenadas reais da tela; o <video> do HTML5 já fica no palco escalado por CSS
-      toScreen: adapter.name === 'avplay' ? toScreenRect : (r) => r,
+      toScreen: rectMapperFor(adapter.name),
       nowSec: () => this.nowSec(),
       onProgressSaved: () => this.persistUser(),
     });

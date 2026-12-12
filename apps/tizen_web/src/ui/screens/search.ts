@@ -23,7 +23,16 @@ const KEYS: KeyDef[] = [
   { label: 'clear', action: 'clear', wide: true },
 ];
 
+/** Chave da consulta: igual => não vale reexecutar a busca (mesmo texto e mesmo catálogo). */
+export function searchKey(q: string, counts: { live: number; vod: number; series: number }): string {
+  return `${q.trim().replace(/\s+/g, ' ')}|${counts.live}|${counts.vod}|${counts.series}`;
+}
+
+/** Espera (ms) após a última tecla antes de buscar: evita enfileirar buscas a cada letra. */
+export const SEARCH_DEBOUNCE_MS = 180;
+
 export class SearchScreen extends MainScreen {
+  private lastKey: string | null = null;
   private q = '';
   private zone2: 'kbd' | 'results' = 'kbd';
   private kIdx = 0;
@@ -82,10 +91,13 @@ export class SearchScreen extends MainScreen {
     this.box.appendChild(h('span', { text: this.q || '' }));
     if (!this.q) this.box.appendChild(h('span', { class: 'muted', text: tr('search.placeholder') }));
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.runSearch(), 120);
+    this.timer = setTimeout(() => this.runSearch(), SEARCH_DEBOUNCE_MS);
   }
 
   private runSearch(): void {
+    const key = searchKey(this.q, this.ctx.snap().counts);
+    if (key === this.lastKey) return; // consulta e catálogo iguais: nada a refazer
+    this.lastKey = key;
     this.results = this.q.trim() ? this.ctx.core.search(this.q, 80) : [];
     this.view.setData(this.results.length, (i) => this.results[i]);
     this.view.setFocus(0);

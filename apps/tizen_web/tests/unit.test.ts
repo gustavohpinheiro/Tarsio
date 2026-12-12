@@ -7,7 +7,10 @@ import { allKeys, rowOf } from '../src/ui/strings';
 import { computeWindow, itemRange, moveInGrid, PageCache, scrollForRow } from '../src/ui/virtual';
 import { alignWindow, slotLayout } from '../src/ui/screens/guide';
 import { streamType } from '../src/player/adapter';
-import { computeMetrics, toScreenRect } from '../src/ui/layout';
+import { computeMetrics, rectMapperFor, toScreenRect } from '../src/ui/layout';
+import { detectWasmFlavor, FEATURE_PROBES, missingWasmFeatures } from '../src/core/wasmfeatures';
+import { SEARCH_DEBOUNCE_MS, searchKey } from '../src/ui/screens/search';
+import { realignRowFocus } from '../src/ui/screens/settings';
 import type { Effect } from '../src/types';
 
 describe('mapa de teclas', () => {
@@ -110,6 +113,22 @@ describe('player', () => {
     expect(streamType('http://x/live/u/p/12.ts')).toBe('ts');
     expect(streamType('http://x/live/u/p/12')).toBe('ts');
     expect(streamType('http://x/movie/a.mp4')).toBe('file');
+  });
+
+  it('detecta o tipo pela URL original quando passa pelo proxy de desenvolvimento', () => {
+    const p = (u: string) => `/__proxy?url=${encodeURIComponent(u)}&ua=Tarsio`;
+    expect(streamType(p('http://srv/live/u/p/12.m3u8'))).toBe('hls');
+    expect(streamType(p('http://srv/hls/abc/index.m3u8?token=1'))).toBe('hls');
+    expect(streamType(`/__proxy?ua=x&url=${encodeURIComponent('http://srv/a/b.m3u8')}`)).toBe('hls');
+    expect(streamType(p('http://srv/live/u/p/12.ts'))).toBe('ts');
+    expect(streamType(p('http://srv/movie/u/p/1.mp4'))).toBe('file');
+  });
+
+  it('o vídeo HTML5 recebe retângulo em coordenadas base; só o AVPlay converte para a tela', () => {
+    const m = computeMetrics(1280, 720); // escala 2/3
+    const r = { x: 300, y: 150, w: 960, h: 540 };
+    expect(rectMapperFor('html5', () => m)(r)).toEqual(r);
+    expect(rectMapperFor('avplay', () => m)(r)).toEqual({ x: 200, y: 100, w: 640, h: 360 });
   });
 });
 
@@ -236,5 +255,64 @@ describe('executor de efeitos', () => {
     expect(dispatched).toContainEqual({ type: 'source_fetch_failed', source_id: 's1' });
     expect(toasts[0]).toBe('Lista: HTTP 500');
     expect(ex.isLoading()).toBe(false);
+  });
+});
+
+describe('detecção de WebAssembly (build moderno x legado)', () => {
+  it('motor completo (Node atual) => moderno; sem WebAssembly => none', () => {
+    expect(missingWasmFeatures(WebAssembly)).toEqual([]);
+    expect(detectWasmFlavor(WebAssembly)).toBe('modern');
+    expect(detectWasmFlavor(null)).toBe('none');
+  });
+
+  it('motor MVP (rejeita os módulos de teste) => legado, listando o que falta', () => {
+    const mvpOnly = { validate: () => false };
+    expect(detectWasmFlavor(mvpOnly)).toBe('legacy');
+    expect(missingWasmFeatures(mvpOnly)).toEqual(Object.keys(FEATURE_PROBES));
+    // basta faltar um recurso (ex.: reference-types em Chromium 85)
+    const semRefTypes = { validate: (b: BufferSource) => Array.from(b as Uint8Array).join() !== FEATURE_PROBES['reference-types'].join() };
+    expect(detectWasmFlavor(semRefTypes)).toBe('legacy');
+    expect(missingWasmFeatures(semRefTypes)).toEqual(['reference-types']);
+  });
+
+  it('os módulos de teste são WebAssembly válido (cabeçalho e seções)', () => {
+    for (const bytes of Object.values(FEATURE_PROBES)) {
+      expect(bytes.slice(0, 8)).toEqual([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    }
+  });
+});
+
+describe('busca: não reexecutar consulta repetida', () => {
+  it('a chave ignora espaços extras e muda com o catálogo', () => {
+    const c = { live: 3, vod: 2, series: 1 };
+    expect(searchKey('  casa   grande ', c)).toBe(searchKey('casa grande', c));
+    expect(searchKey('casa', c)).not.toBe(searchKey('casa g', c));
+    expect(searchKey('casa', c)).not.toBe(searchKey('casa', { ...c, series: 2 }));
+    expect(SEARCH_DEBOUNCE_MS).toBeGreaterThanOrEqual(100);
+  });
+});
+
+describe('configurações: foco da lista de linhas', () => {
+  it('troca de seção começa na primeira linha acionável', () => {
+    expect(realignRowFocus(['a', 'b'], 1, ['Nenhuma fonte', '+ M3U', '+ Xtream'], [false, true, true], true)).toBe(1);
+  });
+
+  it('fonte adicionada: mantém a mesma linha pelo rótulo, sem desalinhar', () => {
+    const antes = ['Nenhuma fonte', '+ M3U', '+ Xtream'];
+    const depois = ['Minha lista', '+ M3U', '+ Xtream'];
+    // focado em "+ Xtream" (índice 2): continua nele depois que a lista muda
+    expect(realignRowFocus(antes, 2, depois, [true, true, true], false)).toBe(2);
+    // a linha focada desapareceu: cai no índice limitado se acionável, senão na primeira acionável
+    expect(realignRowFocus(antes, 0, depois, [true, true, true], false)).toBe(0);
+    expect(realignRowFocus(['x', 'y', 'z', 'w'], 3, ['n', '+ M3U'], [false, true], false)).toBe(1);
+    expect(realignRowFocus(['x'], 0, [], [], false)).toBe(0);
+  });
+
+  it('Down x3 numa lista com 1 fonte percorre as linhas na ordem certa', () => {
+    const rows = ['Fonte', '+ M3U (URL)', '+ M3U (arquivo)', '+ Xtream'];
+    let idx = realignRowFocus([], 0, rows, [true, true, true, true], true);
+    expect(idx).toBe(0);
+    for (let i = 0; i < 3; i++) idx = Math.min(rows.length - 1, idx + 1);
+    expect(rows[idx]).toBe('+ Xtream');
   });
 });

@@ -63,12 +63,15 @@ Regra de negócio fica no Rust: catálogo, busca, EPG, catch-up, favoritos/progr
 
 ## Limitações e riscos
 
-- **Versão mínima do Tizen**: o `wasm-bindgen` atual emite WebAssembly com *reference types*, *bulk memory*,
-  *sign-ext* e *multivalue* (Chromium 96+; Tizen 6.5 / TVs 2022+). Para TVs Tizen 5.0 (Chromium 63, 2019) o wasm
-  precisa ser MVP: exige fixar uma versão antiga do `wasm-bindgen`/Rust e baixar instruções com binaryen. Isso **não foi
-  validado** (tentativa com `-C target-cpu=mvp` falha no wasm-bindgen 0.2.130). `config.xml` declara `required_version 5.0`
-  conforme o plano; trate TVs anteriores a 2022 como não verificadas. TVs Tizen < 5.0 estão fora de alcance.
-- Não testado em TV real (sem aparelho/certificado): o `AvPlayAdapter` segue a documentação da API, mas é inédito em hardware.
+- **Compatibilidade de WebAssembly (dois builds)**: o build normal (`npm run wasm`) usa reference types, bulk
+  memory, sign-ext e multivalue (Chromium 96+; Tizen 6.5 / TVs 2022+). Para TVs mais antigas há o build **legado**
+  (WebAssembly MVP puro): `npm run build:legacy` (gera `src/wasm-legacy/`; requer `rustup component add rust-src`;
+  usa `RUSTC_BOOTSTRAP=1 -Zbuild-std` com `-C target-cpu=mvp` e verifica que não sobrou instrução pós-MVP).
+  Rode `npm run wasm && npm run build:legacy && npm run build`: o pacote leva os dois `.wasm` e, na TV, o app
+  valida módulos mínimos com `WebAssembly.validate` (`src/core/wasmfeatures.ts`) e carrega o adequado. Se o build
+  legado não estiver no pacote, uma TV antiga mostra mensagem clara dizendo o que falta. TVs sem WebAssembly
+  (Tizen < 5.0, Chromium < 57) mostram aviso e não são suportadas. O build legado foi verificado só estaticamente
+  (sem instruções pós-MVP, `WebAssembly.validate` ok); não foi testado em TV física.
 - Senhas Xtream ficam no `localStorage` do widget (não há cofre nativo no Tizen); a exportação de configuração nunca as inclui.
 - `User-Agent` personalizado só vale para o AVPlay (propriedade do stream) e para o proxy de DEV; `fetch` da TV não permite alterá-lo.
 - Passthrough de áudio e legendas externas dependem do firmware; a opção é repassada, sem garantia.

@@ -1,9 +1,18 @@
-//! A6 — Busca em memória com índice invertido de tokens (referência interna05 §5.4).
+//! A6 — Busca em memória com índice pré-computado (referência interna05 §5.4).
 //!
 //! Ranking: correspondência exata > prefixo do primeiro token > prefixo de qualquer
-//! token > subsequência. Desempate: número do canal e depois ordem alfabética.
+//! token > subsequência (inclui substring). Desempate: número do canal e depois ordem
+//! alfabética.
+//!
+//! Estrutura (pensada para 300 mil itens em WebView de TV): todos os nomes normalizados
+//! ficam num único buffer contíguo; os tokens distintos ficam ordenados (busca binária por
+//! prefixo) e suas listas de ocorrências em formato CSR (`u32` empacotado: posição << 1 |
+//! "é o 1º token"). Consultas de um só termo não tocam em texto: o nível da correspondência
+//! sai do bit do 1º token e do comprimento do nome. A varredura de subsequência (último
+//! nível) só roda se faltam resultados e para ao atingir o limite.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::epg::fold;
 
@@ -24,27 +33,71 @@ pub enum MatchTier {
     Exact = 4,
 }
 
+impl MatchTier {
+    fn from_u8(v: u8) -> MatchTier {
+        match v {
+            4 => MatchTier::Exact,
+            3 => MatchTier::PrefixFirstToken,
+            2 => MatchTier::PrefixAnyToken,
+            _ => MatchTier::Subsequence,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchHit<'a> {
     pub item: &'a SearchItem,
     pub tier: MatchTier,
 }
 
-struct Entry {
-    item: SearchItem,
-    folded: String,
-    tokens: Vec<String>,
+/// FNV-1a: hash barato para as chaves curtas do construtor do índice.
+#[derive(Default)]
+struct Fnv(u64);
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
 }
+
+const NONE: u8 = 0;
+const REJECTED: u8 = 255;
 
 /// Índice de busca.
 #[derive(Default)]
 pub struct SearchIndex {
-    entries: Vec<Entry>,
-    /// token → posições em `entries` (ordenado, permite varredura por prefixo).
-    postings: BTreeMap<String, Vec<u32>>,
+    items: Vec<SearchItem>,
+    /// nomes normalizados, cada um terminado em `\n`.
+    buf: String,
+    /// início de cada nome em `buf` (`len + 1` entradas; a última é `buf.len()`).
+    offs: Vec<u32>,
+    /// tokens distintos (intervalos em `buf`), em ordem lexicográfica.
+    uniq: Vec<(u32, u32)>,
+    /// CSR: ocorrências do token `i` em `post[post_start[i]..post_start[i + 1]]`.
+    post_start: Vec<u32>,
+    post: Vec<u32>,
 }
 
 fn is_subsequence(needle: &str, hay: &str) -> bool {
+    if needle.is_ascii() {
+        let mut it = hay.bytes();
+        return needle
+            .bytes()
+            .filter(|b| *b != b' ')
+            .all(|n| it.any(|h| h == n));
+    }
     let mut it = hay.chars();
     needle
         .chars()
@@ -55,42 +108,103 @@ fn is_subsequence(needle: &str, hay: &str) -> bool {
 impl SearchIndex {
     pub fn build(items: impl IntoIterator<Item = SearchItem>) -> Self {
         let mut idx = Self::default();
+        idx.offs.push(0);
         for item in items {
-            let folded = fold(&item.name);
-            let tokens: Vec<String> = folded.split(' ').map(str::to_string).collect();
-            let pos = idx.entries.len() as u32;
-            let mut seen: HashSet<&str> = HashSet::new();
-            for t in tokens.iter().filter(|t| !t.is_empty()) {
-                if seen.insert(t.as_str()) {
-                    idx.postings.entry(t.clone()).or_default().push(pos);
-                }
-            }
-            idx.entries.push(Entry {
-                item,
-                folded,
-                tokens,
-            });
+            idx.buf.push_str(&fold(&item.name));
+            idx.buf.push('\n');
+            idx.offs.push(idx.buf.len() as u32);
+            idx.items.push(item);
         }
+        idx.build_tokens();
         idx
     }
 
+    fn build_tokens(&mut self) {
+        let buf = self.buf.as_str();
+        let mut ids: HashMap<&str, u32, BuildHasherDefault<Fnv>> = HashMap::default();
+        let mut toks: Vec<(u32, u32)> = Vec::new();
+        // (id do token, posição << 1 | primeiro)
+        let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(self.items.len() * 4);
+        for i in 0..self.items.len() {
+            let (a, b) = (self.offs[i] as usize, self.offs[i + 1] as usize - 1);
+            let name = &buf[a..b];
+            let mut seen: [&str; 16] = [""; 16];
+            let mut n_seen = 0usize;
+            for (k, t) in name.split(' ').enumerate() {
+                if t.is_empty() || seen[..n_seen].contains(&t) {
+                    continue;
+                }
+                if n_seen < 16 {
+                    seen[n_seen] = t;
+                    n_seen += 1;
+                }
+                let next = toks.len() as u32;
+                let id = *ids.entry(t).or_insert_with(|| {
+                    let start = (t.as_ptr() as usize - buf.as_ptr() as usize) as u32;
+                    toks.push((start, t.len() as u32));
+                    next
+                });
+                pairs.push((id, ((i as u32) << 1) | u32::from(k == 0)));
+            }
+        }
+        let text = |r: (u32, u32)| &buf[r.0 as usize..(r.0 + r.1) as usize];
+        let mut order: Vec<u32> = (0..toks.len() as u32).collect();
+        order.sort_unstable_by(|a, b| text(toks[*a as usize]).cmp(text(toks[*b as usize])));
+        let mut rank = vec![0u32; toks.len()];
+        for (r, id) in order.iter().enumerate() {
+            rank[*id as usize] = r as u32;
+        }
+        let mut counts = vec![0u32; toks.len() + 1];
+        for (id, _) in &pairs {
+            counts[rank[*id as usize] as usize + 1] += 1;
+        }
+        for i in 0..toks.len() {
+            counts[i + 1] += counts[i];
+        }
+        let mut cursor = counts.clone();
+        let mut post = vec![0u32; pairs.len()];
+        for (id, packed) in &pairs {
+            let r = rank[*id as usize] as usize;
+            post[cursor[r] as usize] = *packed;
+            cursor[r] += 1;
+        }
+        let uniq: Vec<(u32, u32)> = order.iter().map(|i| toks[*i as usize]).collect();
+        drop(ids);
+        self.uniq = uniq;
+        self.post_start = counts;
+        self.post = post;
+    }
+
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.items.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.items.is_empty()
     }
 
-    fn tier_of(e: &Entry, q: &str, qtokens: &[&str]) -> Option<MatchTier> {
-        if e.folded == q {
+    fn folded(&self, pos: usize) -> &str {
+        &self.buf[self.offs[pos] as usize..self.offs[pos + 1] as usize - 1]
+    }
+
+    fn token(&self, i: usize) -> &str {
+        let (s, l) = self.uniq[i];
+        &self.buf[s as usize..(s + l) as usize]
+    }
+
+    fn tier_of(&self, pos: usize, q: &str, qtokens: &[&str]) -> Option<MatchTier> {
+        let name = self.folded(pos);
+        if name == q {
             return Some(MatchTier::Exact);
         }
         let all_prefix = qtokens
             .iter()
-            .all(|qt| e.tokens.iter().any(|t| t.starts_with(qt)));
+            .all(|qt| name.split(' ').any(|t| t.starts_with(qt)));
         if all_prefix {
-            let first = e.tokens.first().is_some_and(|t| t.starts_with(qtokens[0]));
+            let first = name
+                .split(' ')
+                .next()
+                .is_some_and(|t| t.starts_with(qtokens[0]));
             return Some(if first {
                 MatchTier::PrefixFirstToken
             } else {
@@ -100,64 +214,112 @@ impl SearchIndex {
         None
     }
 
+    /// Intervalo `[lo, hi)` dos tokens distintos que começam por `prefix`.
+    fn prefix_range(&self, prefix: &str) -> (usize, usize) {
+        let (mut a, mut b) = (0, self.uniq.len());
+        while a < b {
+            let m = (a + b) / 2;
+            if self.token(m) < prefix {
+                a = m + 1;
+            } else {
+                b = m;
+            }
+        }
+        let lo = a;
+        let (mut a, mut b) = (lo, self.uniq.len());
+        while a < b {
+            let m = (a + b) / 2;
+            if self.token(m).starts_with(prefix) {
+                a = m + 1;
+            } else {
+                b = m;
+            }
+        }
+        (lo, a)
+    }
+
     /// Busca até `limit` itens, já ordenados por relevância.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit<'_>> {
         let q = fold(query);
-        if q.is_empty() || limit == 0 {
+        if q.is_empty() || limit == 0 || self.items.is_empty() {
             return Vec::new();
         }
         let qtokens: Vec<&str> = q.split(' ').collect();
+        let single = qtokens.len() == 1;
 
-        // candidatos por prefixo do token mais longo (mais seletivo) via índice
-        let probe = qtokens
+        // candidatos pelo token de consulta mais seletivo (menos ocorrências), por busca binária
+        let (lo, hi) = qtokens
             .iter()
-            .max_by_key(|t| t.len())
-            .copied()
-            .unwrap_or("");
-        let mut seen: HashSet<u32> = HashSet::new();
-        let mut hits: Vec<(MatchTier, &Entry)> = Vec::new();
-        for (_, list) in self
-            .postings
-            .range(probe.to_string()..)
-            .take_while(|(k, _)| k.starts_with(probe))
-        {
-            for &pos in list {
-                if !seen.insert(pos) {
-                    continue;
+            .map(|t| self.prefix_range(t))
+            .min_by_key(|(lo, hi)| self.post_start[*hi] - self.post_start[*lo])
+            .unwrap_or((0, 0));
+        let mut tier = vec![NONE; self.items.len()];
+        let mut cands: Vec<u32> = Vec::new();
+        let slice = &self.post[self.post_start[lo] as usize..self.post_start[hi] as usize];
+        for &p in slice {
+            let pos = (p >> 1) as usize;
+            if single {
+                let t = if p & 1 == 1 {
+                    if (self.offs[pos + 1] - self.offs[pos] - 1) as usize == q.len() {
+                        MatchTier::Exact
+                    } else {
+                        MatchTier::PrefixFirstToken
+                    }
+                } else {
+                    MatchTier::PrefixAnyToken
+                } as u8;
+                if t > tier[pos] {
+                    if tier[pos] == NONE {
+                        cands.push(pos as u32);
+                    }
+                    tier[pos] = t;
                 }
-                let e = &self.entries[pos as usize];
-                if let Some(tier) = Self::tier_of(e, &q, &qtokens) {
-                    hits.push((tier, e));
+            } else if tier[pos] == NONE {
+                match self.tier_of(pos, &q, &qtokens) {
+                    Some(t) => {
+                        tier[pos] = t as u8;
+                        cands.push(pos as u32);
+                    }
+                    None => tier[pos] = REJECTED,
                 }
             }
         }
-        // subsequência: só se ainda há espaço
-        if hits.len() < limit {
-            for (i, e) in self.entries.iter().enumerate() {
-                if seen.contains(&(i as u32)) {
-                    continue;
-                }
-                if Self::tier_of(e, &q, &qtokens).is_none() && is_subsequence(&q, &e.folded) {
-                    hits.push((MatchTier::Subsequence, e));
+        // subsequência: só se ainda há espaço; para ao atingir o limite
+        if cands.len() < limit {
+            for (pos, t) in tier.iter_mut().enumerate() {
+                if (*t == NONE || *t == REJECTED) && is_subsequence(&q, self.folded(pos)) {
+                    *t = MatchTier::Subsequence as u8;
+                    cands.push(pos as u32);
+                    if cands.len() >= limit {
+                        break;
+                    }
                 }
             }
         }
-        hits.sort_by(|(ta, a), (tb, b)| {
-            tb.cmp(ta)
+
+        let cmp = |a: &u32, b: &u32| {
+            let (a, b) = (*a as usize, *b as usize);
+            tier[b]
+                .cmp(&tier[a])
                 .then_with(|| {
-                    a.item
+                    self.items[a]
                         .number
                         .unwrap_or(u32::MAX)
-                        .cmp(&b.item.number.unwrap_or(u32::MAX))
+                        .cmp(&self.items[b].number.unwrap_or(u32::MAX))
                 })
-                .then_with(|| a.folded.cmp(&b.folded))
-                .then_with(|| a.item.id.cmp(&b.item.id))
-        });
-        hits.truncate(limit);
-        hits.into_iter()
-            .map(|(tier, e)| SearchHit {
-                item: &e.item,
-                tier,
+                .then_with(|| self.folded(a).cmp(self.folded(b)))
+                .then_with(|| self.items[a].id.cmp(&self.items[b].id))
+        };
+        if cands.len() > limit {
+            cands.select_nth_unstable_by(limit - 1, cmp);
+            cands.truncate(limit);
+        }
+        cands.sort_by(cmp);
+        cands
+            .into_iter()
+            .map(|p| SearchHit {
+                item: &self.items[p as usize],
+                tier: MatchTier::from_u8(tier[p as usize]),
             })
             .collect()
     }

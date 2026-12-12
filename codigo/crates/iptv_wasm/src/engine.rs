@@ -15,13 +15,14 @@ use iptv_app::Core;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
 use iptv_core::m3u::{self, stable_id};
-use iptv_core::model::{Category, Channel, Programme, Series, Source, StreamOptions, Vod};
+use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, StreamOptions, Vod};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 
+use crate::episode::{classify, EntryClass};
 use crate::guide::Guide;
 use crate::store::{Account, Kind, Store};
 
@@ -62,14 +63,6 @@ pub struct Engine {
 impl Default for Engine {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn kind_of_url(url: &str) -> Kind {
-    if url.contains("/movie/") || url.contains("/series/") {
-        Kind::Vod
-    } else {
-        Kind::Live
     }
 }
 
@@ -161,7 +154,8 @@ impl Engine {
             .iter()
             .flat_map(|v| v.iter().map(|c| c.id.clone()))
             .collect();
-        let (mut n_live, mut n_vod, mut warnings) = (0usize, 0usize, 0usize);
+        let (mut n_live, mut n_vod, mut n_eps, mut warnings) = (0usize, 0usize, 0usize, 0usize);
+        let mut series_ids: HashMap<String, String> = HashMap::new();
         let mut header = Default::default();
         let mut epg_urls: Vec<String> = Vec::new();
 
@@ -180,25 +174,31 @@ impl Engine {
             }
             warnings += pl.warnings.len();
             for e in &pl.entries {
-                let kind = kind_of_url(&e.url);
+                let (class, parsed) = classify(&e.url, &e.title);
+                let kind = match class {
+                    EntryClass::Live => Kind::Live,
+                    EntryClass::Movie => Kind::Vod,
+                    EntryClass::Episode => Kind::Series,
+                };
                 let cat_id = e.group.as_deref().filter(|g| !g.is_empty()).map(|g| {
                     let id = stable_id(&format!("grp|{}|{g}", kind.name()));
                     self.add_category(&mut seen, kind, &id, g);
                     id
                 });
-                match kind {
-                    Kind::Live => {
+                let logo = e.attrs.get("tvg-logo").filter(|s| !s.is_empty()).cloned();
+                match class {
+                    EntryClass::Live => {
                         let mut ch = m3u::entry_to_channel(e, source_id, &header);
                         ch.category_id = cat_id;
                         self.store.live.push(ch);
                         n_live += 1;
                     }
-                    _ => {
+                    EntryClass::Movie => {
                         self.store.vod.push(Vod {
                             id: stable_id(&e.url),
                             source_id: source_id.to_string(),
                             title: e.title.clone(),
-                            cover: e.attrs.get("tvg-logo").filter(|s| !s.is_empty()).cloned(),
+                            cover: logo,
                             plot: None,
                             year: None,
                             rating: None,
@@ -209,12 +209,71 @@ impl Engine {
                         });
                         n_vod += 1;
                     }
+                    EntryClass::Episode => {
+                        let (name, season, number, ep_title) = match parsed {
+                            Some(p) => (p.series, p.season, p.number, p.title),
+                            None => (e.title.clone(), 1, 0, String::new()),
+                        };
+                        let key = iptv_core::epg::fold(&name);
+                        let series_id = match series_ids.get(&key) {
+                            Some(id) => id.clone(),
+                            None => {
+                                let id = format!(
+                                    "{source_id}:m3u-{}",
+                                    stable_id(&format!("series|{key}"))
+                                );
+                                self.store.series.push(Series {
+                                    id: id.clone(),
+                                    source_id: source_id.to_string(),
+                                    title: name.clone(),
+                                    cover: logo,
+                                    plot: None,
+                                    rating: None,
+                                    category_id: cat_id,
+                                });
+                                series_ids.insert(key, id.clone());
+                                id
+                            }
+                        };
+                        let list = self.store.episodes.entry(series_id.clone()).or_default();
+                        let number = if number == 0 {
+                            list.len() as u32 + 1
+                        } else {
+                            number
+                        };
+                        list.push(Episode {
+                            id: format!("ep:{series_id}:{}", stable_id(&e.url)),
+                            series_id,
+                            season,
+                            number,
+                            title: if ep_title.is_empty() {
+                                e.title.clone()
+                            } else {
+                                ep_title
+                            },
+                            duration_secs: None,
+                            container: extension_of(&e.url),
+                            url: e.url.clone(),
+                        });
+                        n_eps += 1;
+                    }
                 }
             }
         }
+        for id in series_ids.values() {
+            if let Some(list) = self.store.episodes.get_mut(id) {
+                list.sort_by(|a, b| {
+                    (a.season, a.number)
+                        .cmp(&(b.season, b.number))
+                        .then_with(|| a.title.cmp(&b.title))
+                });
+            }
+        }
         self.store.reindex();
+        self.store.prepare_search();
         Ok(json!({
-            "live": n_live, "vod": n_vod, "warnings": warnings, "epg_urls": epg_urls
+            "live": n_live, "vod": n_vod, "series": series_ids.len(), "episodes": n_eps,
+            "warnings": warnings, "epg_urls": epg_urls
         }))
     }
 
@@ -535,12 +594,19 @@ impl Engine {
 
     fn find_episode(&self, id: &str) -> Option<&iptv_core::model::Episode> {
         let rest = id.strip_prefix("ep:")?;
-        let series = self
-            .store
-            .episodes
-            .keys()
-            .find(|s| rest.starts_with(&format!("{s}:")))?;
-        self.store.episodes.get(series)?.iter().find(|e| e.id == id)
+        // o id da série pode conter ':' (`fonte:123`): tenta cada separador
+        rest.match_indices(':').find_map(|(i, _)| {
+            self.store
+                .episodes
+                .get(&rest[..i])?
+                .iter()
+                .find(|e| e.id == id)
+        })
+    }
+
+    /// Constrói o índice de busca agora (a casca chama ao fim das cargas de cache/Xtream).
+    pub fn prepare_search(&mut self) {
+        self.store.prepare_search();
     }
 
     pub fn search(&mut self, q: &str, limit: usize) -> Value {

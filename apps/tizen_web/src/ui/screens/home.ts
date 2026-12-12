@@ -83,6 +83,7 @@ export class HomeScreen extends MainScreen {
     this.r = Math.min(this.r, Math.max(0, this.cards.length - 1));
     this.c = Math.min(this.c, Math.max(0, (this.cards[this.r]?.length ?? 1) - 1));
     this.paint();
+    this.settleFocus();
   }
 
   protected zoneChanged(): void {

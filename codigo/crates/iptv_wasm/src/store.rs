@@ -61,6 +61,8 @@ pub struct Store {
     pub by_number: HashMap<u32, u32>,
     pub episodes: HashMap<String, Vec<Episode>>,
     pub accounts: HashMap<String, Account>,
+    /// canais cujo número foi atribuído automaticamente (não veio de `tvg-chno`).
+    auto_numbered: std::collections::HashSet<String>,
     index: Option<SearchIndex>,
 }
 
@@ -98,6 +100,9 @@ impl Store {
 
     /// Remove os itens da fonte sem reconstruir índices (o chamador chama `reindex`).
     pub fn drop_items(&mut self, source_id: &str) {
+        for c in self.live.iter().filter(|c| c.source_id == source_id) {
+            self.auto_numbered.remove(&c.id);
+        }
         self.live.retain(|c| c.source_id != source_id);
         self.vod.retain(|c| c.source_id != source_id);
         self.series.retain(|c| c.source_id != source_id);
@@ -114,25 +119,10 @@ impl Store {
         }
         self.index = None;
 
-        // numeração dos canais sem `tvg-chno`: sequencial, pulando números já usados
-        let mut used: std::collections::HashSet<u32> =
-            self.live.iter().filter_map(|c| c.number).collect();
-        let mut next = 1u32;
-        for c in &mut self.live {
-            if c.number.is_none() {
-                while used.contains(&next) {
-                    next += 1;
-                }
-                c.number = Some(next);
-                used.insert(next);
-            }
-        }
+        self.renumber_live();
         for (i, c) in self.live.iter().enumerate() {
             let i = i as u32;
             self.by_id.insert(c.id.clone(), (Kind::Live, i));
-            if let Some(n) = c.number {
-                self.by_number.entry(n).or_insert(i);
-            }
             self.by_cat[0]
                 .entry(c.category_id.clone().unwrap_or_default())
                 .or_default()
@@ -160,6 +150,64 @@ impl Store {
                 c.order = i as u32;
             }
         }
+    }
+
+    /// Numeração dos canais: números explícitos (`tvg-chno`) têm prioridade absoluta; os
+    /// automáticos mantêm o número anterior quando não colide (estabilidade entre cargas) e,
+    /// senão, recebem o menor número livre. `by_number` prefere sempre o canal explícito.
+    fn renumber_live(&mut self) {
+        let mut used: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        // 1) explícitos
+        for c in &self.live {
+            if let Some(n) = c.number {
+                if !self.auto_numbered.contains(&c.id) {
+                    used.insert(n);
+                }
+            }
+        }
+        // 2) automáticos anteriores que continuam livres; os demais voltam a "sem número"
+        let mut still_auto: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for c in &mut self.live {
+            if self.auto_numbered.contains(&c.id) {
+                match c.number {
+                    Some(n) if !used.contains(&n) => {
+                        used.insert(n);
+                        still_auto.insert(c.id.clone());
+                    }
+                    _ => c.number = None,
+                }
+            }
+        }
+        // 3) novos sem número: sequência pulando os já usados
+        let mut next = 1u32;
+        for c in &mut self.live {
+            if c.number.is_none() {
+                while used.contains(&next) {
+                    next += 1;
+                }
+                c.number = Some(next);
+                used.insert(next);
+                still_auto.insert(c.id.clone());
+            }
+        }
+        self.auto_numbered = still_auto;
+        // by_number: explícitos primeiro, depois automáticos
+        self.by_number.clear();
+        for pass_auto in [false, true] {
+            for (i, c) in self.live.iter().enumerate() {
+                if let Some(n) = c.number {
+                    if self.auto_numbered.contains(&c.id) == pass_auto {
+                        self.by_number.entry(n).or_insert(i as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Constrói o índice de busca agora (chamado ao fim de cada carga para que a primeira
+    /// consulta já seja instantânea).
+    pub fn prepare_search(&mut self) {
+        self.search_index();
     }
 
     /// Índice de busca (construído sob demanda e descartado a cada recarga).

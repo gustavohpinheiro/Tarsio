@@ -47,6 +47,23 @@ export abstract class MainScreen implements Screen {
     this.zoneChanged();
   }
 
+  /** Há algo na área de conteúdo que possa receber foco? */
+  protected hasFocusTarget(): boolean {
+    return this.content.querySelector('.focusable') !== null;
+  }
+
+  /**
+   * Regra "foco sempre visível": sem elementos focáveis na área de conteúdo (Início sem
+   * faixas, Favoritos vazio, Guia sem canais...), o foco fica no menu lateral.
+   */
+  protected settleFocus(): void {
+    if (this.zone === 'content' && !this.hasFocusTarget()) this.setZone('menu');
+  }
+
+  onShow(): void {
+    this.settleFocus();
+  }
+
   /** Gancho para as subclasses pintarem o foco da área de conteúdo. */
   protected zoneChanged(): void {
     /* opcional */
@@ -63,6 +80,7 @@ export abstract class MainScreen implements Screen {
   protected abstract contentKey(k: LogicalKey): boolean;
 
   onKey(k: LogicalKey): boolean {
+    this.settleFocus();
     if (this.zone === 'menu') {
       switch (k) {
         case 'up':

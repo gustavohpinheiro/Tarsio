@@ -3,3 +3,4 @@ dist/
 build/
 tests/wasm-node/
 src/wasm/
+src/wasm-legacy/
