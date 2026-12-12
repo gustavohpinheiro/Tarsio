@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 iptv_core = { path = "../iptv_core" }
+iptv_ratings = { path = "../iptv_ratings" }
 pbkdf2 = "0.13.0"
 rand = "0.10.5"
 rusqlite = { version = "0.44.0", features = ["bundled", "functions"] }

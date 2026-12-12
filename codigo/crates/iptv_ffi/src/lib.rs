@@ -18,8 +18,9 @@ use iptv_core::config_export::{export_json, import_json, ConfigExport};
 use iptv_core::model::{CategoryKind, Programme, Source, SourceKind, StreamOptions};
 use iptv_core::secrets::secret_key_for_source;
 use iptv_net::{DnsMode, NetConfig};
+use iptv_ratings::Kind as RatingKind;
 use iptv_runtime::{Runtime, RuntimeEvent};
-use iptv_store::{Store, DEFAULT_PROFILE_ID};
+use iptv_store::{PageOpts, Store, DEFAULT_PROFILE_ID};
 
 pub use types::*;
 
@@ -287,6 +288,7 @@ impl Engine {
                 l.on_event(EngineEvent::EpgImported { programmes })
             }
             RuntimeEvent::EpgFailed { message } => l.on_event(EngineEvent::EpgFailed { message }),
+            RuntimeEvent::ImdbChanged => l.on_event(EngineEvent::ImdbChanged),
             _ => {}
         })));
     }
@@ -563,7 +565,25 @@ impl Engine {
         offset: u32,
         limit: u32,
     ) -> Res<ItemsPage> {
+        self.items_page_sorted(kind, category, offset, limit, ItemSort::Default, 0)
+    }
+
+    /// Como `items_page`, com ordem por nota do IMDb e nota mínima (x10; 0 = sem filtro).
+    /// Só filmes e séries têm nota; para canais a ordem e o filtro são ignorados.
+    pub fn items_page_sorted(
+        &self,
+        kind: MediaKind,
+        category: Option<String>,
+        offset: u32,
+        limit: u32,
+        sort: ItemSort,
+        min_rating10: u32,
+    ) -> Res<ItemsPage> {
         let src = self.active_source()?;
+        let opts = PageOpts {
+            by_rating: sort == ItemSort::Rating,
+            min_rating10: min_rating10.min(100) as u16,
+        };
         let (off, lim) = (offset as usize, (limit as usize).min(500));
         let cat = category.as_deref();
         self.rt.read(|st| match kind {
@@ -585,31 +605,31 @@ impl Engine {
             MediaKind::Movie => {
                 let favs = self.fav_set(st, &src, CategoryKind::Vod);
                 let items = st
-                    .vod_page(&src, cat, off, lim)?
+                    .vod_page_by(&src, cat, off, lim, opts)?
                     .into_iter()
                     .map(|v| {
                         let f = favs.contains(&v.id);
-                        MediaItem::from_vod(v, f, 0)
+                        with_imdb(st, MediaItem::from_vod(v, f, 0))
                     })
                     .collect();
                 Ok(ItemsPage {
                     items,
-                    total: st.vod_count(&src, cat)? as u32,
+                    total: st.vod_count_by(&src, cat, opts)? as u32,
                 })
             }
             MediaKind::Series => {
                 let favs = self.fav_set(st, &src, CategoryKind::Series);
                 let items = st
-                    .series_page(&src, cat, off, lim)?
+                    .series_page_by(&src, cat, off, lim, opts)?
                     .into_iter()
                     .map(|s| {
                         let f = favs.contains(&s.id);
-                        MediaItem::from_series(s, f)
+                        with_imdb(st, MediaItem::from_series(s, f))
                     })
                     .collect();
                 Ok(ItemsPage {
                     items,
-                    total: st.series_count(&src, cat)? as u32,
+                    total: st.series_count_by(&src, cat, opts)? as u32,
                 })
             }
             MediaKind::Episode => Err(FfiError::Invalid {
@@ -670,7 +690,7 @@ impl Engine {
                     .into_iter()
                     .map(|v| {
                         let f = vf.contains(&v.id);
-                        MediaItem::from_vod(v, f, 0)
+                        with_imdb(st, MediaItem::from_vod(v, f, 0))
                     })
                     .collect(),
                 series: st
@@ -678,7 +698,7 @@ impl Engine {
                     .into_iter()
                     .map(|s| {
                         let f = sf.contains(&s.id);
-                        MediaItem::from_series(s, f)
+                        with_imdb(st, MediaItem::from_series(s, f))
                     })
                     .collect(),
             })
@@ -716,7 +736,7 @@ impl Engine {
                     .into_iter()
                     .map(|v| {
                         let f = favs.contains(&v.id);
-                        MediaItem::from_vod(v, f, 0)
+                        with_imdb(st, MediaItem::from_vod(v, f, 0))
                     })
                     .collect())
             }
@@ -727,7 +747,7 @@ impl Engine {
                     .into_iter()
                     .map(|s| {
                         let f = favs.contains(&s.id);
-                        MediaItem::from_series(s, f)
+                        with_imdb(st, MediaItem::from_series(s, f))
                     })
                     .collect())
             }
@@ -735,6 +755,87 @@ impl Engine {
                 detail: "episódios não têm busca por categoria".into(),
             }),
         })
+    }
+
+    // ------------------------------------------------------------ notas do IMDb
+
+    /// Situação do trabalho de notas do IMDb e do que está guardado.
+    pub fn imdb_status(&self) -> ImdbStatus {
+        let s = self.rt.imdb_status();
+        ImdbStatus {
+            running: s.state.running,
+            file: u32::from(s.state.file),
+            fraction: s.state.fraction,
+            mode: s.state.mode as u32,
+            error: s.state.error,
+            up_to_date: s.state.up_to_date,
+            ratings: s.ratings,
+            updated_at: s.updated_at,
+            auto_enabled: s.auto_enabled,
+            queue: s.queue,
+            index_bytes: s.index_bytes,
+            index_enabled: s.index_enabled,
+        }
+    }
+
+    /// Pedido do usuário: casa os itens novos (pelo índice local, sem rede, ou com a passagem
+    /// completa de ~770 MB em fluxo, que não fica guardada) e atualiza as notas (só
+    /// `title.ratings`, ~9 MB). `redo` = "Refazer casamento": apaga o cache e refaz tudo.
+    pub fn imdb_start(&self, redo: bool) {
+        self.rt.imdb_start(redo);
+    }
+
+    /// Download estimado, em MB, do que `imdb_start(redo)` faria agora (0 = nada de rede grande).
+    pub fn imdb_estimate_mb(&self, redo: bool) -> u32 {
+        let p = self.rt.imdb_user_plan(redo);
+        if p.full {
+            iptv_ratings::DOWNLOAD_ESTIMATE_MB
+        } else if p.ratings {
+            9
+        } else {
+            0
+        }
+    }
+
+    /// Liga/desliga o "Índice local do IMDb" (desligar apaga o arquivo).
+    pub fn imdb_set_index_enabled(&self, on: bool) {
+        self.rt.imdb_set_index_enabled(on);
+    }
+
+    /// Casa já os itens que o usuário está vendo (ids da fonte ativa), se o índice local
+    /// existir. Devolve quantas notas novas entraram (0 = nada a atualizar na tela).
+    pub fn imdb_match_visible(&self, kind: MediaKind, ids: Vec<String>) -> Res<u32> {
+        let src = self.active_source()?;
+        let ck = kind.store_kind();
+        let needed = self.rt.read(|st| st.ratings_needed_for(&src, ck, &ids))?;
+        Ok(self.rt.imdb_match_now(needed)? as u32)
+    }
+
+    pub fn imdb_cancel(&self) {
+        self.rt.imdb_cancel();
+    }
+
+    /// Liga/desliga a atualização semanal automática.
+    pub fn imdb_set_auto(&self, on: bool) {
+        self.rt.imdb_set_auto(on);
+    }
+
+    /// Política automática: chame em momentos ociosos (app aberto, nada tocando). Devolve
+    /// `true` se iniciou uma atualização (a primeira sempre é a pedido do usuário).
+    pub fn imdb_auto_check(&self) -> bool {
+        self.rt.imdb_auto_check()
+    }
+
+    /// Troca a base das URLs das bases do IMDb (espelho local/testes). Vazio volta ao oficial.
+    pub fn imdb_set_mirror(&self, base_url: String) -> Res<()> {
+        Ok(self
+            .rt
+            .write(|st| st.set_setting(iptv_runtime::ratings::SETTING_BASE, base_url.trim()))?)
+    }
+
+    /// Texto de atribuição exigido pelo IMDb.
+    pub fn imdb_attribution(&self) -> String {
+        iptv_ratings::ATTRIBUTION.to_string()
     }
 
     pub fn channel_by_number(&self, number: u32) -> Res<Option<MediaItem>> {
@@ -784,7 +885,7 @@ impl Engine {
                     .flatten()
                     .map(|p| p.position_secs)
                     .unwrap_or(0);
-                MediaItem::from_vod(v, f, p)
+                with_imdb(st, MediaItem::from_vod(v, f, p))
             }))
         })
     }
@@ -824,7 +925,7 @@ impl Engine {
                 }
             }
             Ok(Some(SeriesDetails {
-                item: MediaItem::from_series(s, fav),
+                item: with_imdb(st, MediaItem::from_series(s, fav)),
                 seasons,
             }))
         })
@@ -1100,7 +1201,7 @@ impl Engine {
                 let mut out = Vec::new();
                 for k in st.favorite_keys(pid, &src, CategoryKind::Vod)? {
                     if let Some(v) = st.vod(&src, &k)? {
-                        out.push(MediaItem::from_vod(v, true, 0));
+                        out.push(with_imdb(st, MediaItem::from_vod(v, true, 0)));
                     }
                 }
                 Ok(out)
@@ -1109,7 +1210,7 @@ impl Engine {
                 let mut out = Vec::new();
                 for k in st.favorite_keys(pid, &src, CategoryKind::Series)? {
                     if let Some(s) = st.series(&src, &k)? {
-                        out.push(MediaItem::from_series(s, true));
+                        out.push(with_imdb(st, MediaItem::from_series(s, true)));
                     }
                 }
                 Ok(out)
@@ -1468,6 +1569,23 @@ impl Engine {
             self.rt.dispatch(Action::OnboardingNext);
         }
     }
+}
+
+/// Preenche a nota do IMDb de filmes e séries (consulta pelo título; episódios e canais não têm).
+fn with_imdb(st: &Store, mut m: MediaItem) -> MediaItem {
+    let kind = match m.kind {
+        MediaKind::Movie => RatingKind::Movie,
+        MediaKind::Series => RatingKind::Series,
+        _ => return m,
+    };
+    if let Ok(Some(r)) = st.imdb_for(kind, &m.title, m.year) {
+        m.imdb_rating = Some(r.rating());
+        m.imdb_votes = Some(r.votes);
+        m.imdb_id = Some(r.imdb_id);
+    } else {
+        m.imdb_pending = st.imdb_is_queued(kind, &m.title, m.year);
+    }
+    m
 }
 
 /// Retoma só se houver progresso relevante e ainda não concluído.

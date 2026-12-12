@@ -7,7 +7,8 @@ import type { Ctx, Screen } from '../ctx';
 import { clear, h } from '../dom';
 import { MIN_RESUME_SEC } from '../../core/resume';
 import { toggleWatched } from '../watched';
-import { fmtDuration, tr } from '../strings';
+import { ratingText, votesText } from '../../core/imdb';
+import { fmtDuration, getLang, tr } from '../strings';
 import { VirtualView } from '../virtual';
 
 export class DetailScreen implements Screen {
@@ -92,6 +93,15 @@ export class DetailScreen implements Screen {
     return this.info?.seasons ?? [];
   }
 
+  /** "★ 7.8 · 151 mil votos" (IMDb) ou "sem nota ainda". */
+  private imdbLine(it: Item): HTMLElement | null {
+    if (it.imdb) {
+      return h('div', { class: 'imdb-line' }, h('b', { class: 'imdb-star', text: '★' }), ` ${ratingText(it.imdb.r)}`, h('span', { class: 'muted', text: '  ·  ' + votesText(it.imdb.v, getLang()) + '  ·  IMDb' }));
+    }
+    if (it.imdb_pending) return h('div', { class: 'imdb-line muted', text: tr('imdb.pending') });
+    return null;
+  }
+
   private render(): void {
     clear(this.body);
     const it = this.item;
@@ -118,6 +128,7 @@ export class DetailScreen implements Screen {
       h('h1', { text: (this.ctx.resume.isWatched(it.id) ? '✓ ' : '') + it.name }),
       this.ctx.resume.isWatched(it.id) ? h('div', { class: 'watched-tag', text: tr('watched.badge') }) : null,
       h('div', { class: 'meta', text: meta }),
+      this.imdbLine(it),
       h('div', { class: 'plot', text: it.plot ?? '' }),
       h('div', { class: 'btns' }, ...btnEls),
     );

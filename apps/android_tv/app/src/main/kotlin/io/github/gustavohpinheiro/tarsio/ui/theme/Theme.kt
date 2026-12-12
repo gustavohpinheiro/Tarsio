@@ -39,6 +39,9 @@ object TN {
     val OnSurface = Color(0xFFE8ECEF)
     val Muted = Color(0xFF9AA5AF)
     val Error = Color(0xFFE5604D)
+
+    /** Amarelo da estrela do IMDb. */
+    val ImdbYellow = Color(0xFFF5C518)
     const val FocusScale = 1.06f
 }
 

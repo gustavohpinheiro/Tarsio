@@ -23,6 +23,10 @@ export interface Item {
   number?: number;
   series?: string;
   container?: string | null;
+  /** Nota do IMDb: `r` 0-10 (uma casa), `v` votos, `id` tconst. */
+  imdb?: { r: number; v: number; id: string };
+  /** Sem nota ainda: o item está na fila de casamento. */
+  imdb_pending?: boolean;
 }
 
 export interface Page {
@@ -140,6 +144,26 @@ export type Effect =
   | { type: 'stop'; session: number }
   | { type: 'config_imported'; sources: { id: string; secret_required: boolean }[] };
 
+/** Passagem completa do IMDb (wasm): akas, basics e ratings, nessa ordem. */
+export interface ImdbJobApi {
+  begin(file: number): void;
+  push(chunk: Uint8Array): void;
+  end(): void;
+  needed(): number;
+  finish(now: number): string;
+  free?(): void;
+}
+
+/** Atualização diferencial (wasm): só title.ratings. */
+export interface ImdbRatingsJobApi {
+  begin(): void;
+  push(chunk: Uint8Array): void;
+  end(): void;
+  known(): number;
+  finish(): string;
+  free?(): void;
+}
+
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
   load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
@@ -157,6 +181,16 @@ export interface EngineApi {
   counts(): string;
   categories(kind: string): string;
   items_page(kind: string, category: string, offset: number, limit: number): string;
+  items_page_sorted(kind: string, category: string, offset: number, limit: number, sort: string, min_rating10: number): string;
+  imdb_job(year: number): ImdbJobApi;
+  imdb_ratings_job(): ImdbRatingsJobApi;
+  imdb_queue_count(): number;
+  imdb_set_state(json: string): number;
+  imdb_state_json(): string;
+  imdb_merge(result_json: string): number;
+  imdb_apply_updates(json: string): number;
+  imdb_clear(): void;
+  imdb_rating_count(): number;
   item(id: string): string | undefined;
   prepare_search(): void;
   search(q: string, limit: number): string;

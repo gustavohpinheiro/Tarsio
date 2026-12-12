@@ -6,6 +6,7 @@
 pub mod engine;
 pub mod episode;
 pub mod guide;
+pub mod ratings;
 pub mod store;
 
 use wasm_bindgen::prelude::*;
@@ -131,6 +132,88 @@ impl Engine {
             .items_page(kind, category, offset as usize, limit as usize)
             .map(|v| v.to_string())
             .map_err(js)
+    }
+
+    /// Página com ordem por nota (`sort` = "rating") e nota mínima x10.
+    pub fn items_page_sorted(
+        &self,
+        kind: &str,
+        category: &str,
+        offset: u32,
+        limit: u32,
+        sort: &str,
+        min_rating10: u32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .items_page_sorted(
+                kind,
+                category,
+                offset as usize,
+                limit as usize,
+                sort,
+                min_rating10,
+            )
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    // ---- notas do IMDb
+
+    /// Cria a passagem completa só para a fila. `year` = ano atual (o relógio do JS).
+    pub fn imdb_job(&self, year: i32) -> ImdbJob {
+        ImdbJob {
+            inner: Some(self.inner.imdb_job(year)),
+        }
+    }
+
+    /// Cria a atualização diferencial (só `title.ratings`, ~9 MB) para os ids já casados.
+    pub fn imdb_ratings_job(&self) -> ImdbRatingsJob {
+        ImdbRatingsJob {
+            inner: Some(self.inner.imdb_ratings_job()),
+        }
+    }
+
+    /// Itens à espera de casamento.
+    pub fn imdb_queue_count(&self) -> u32 {
+        self.inner.imdb_queue_count() as u32
+    }
+
+    /// Instala o estado guardado (JSON de `imdb_state_json`). Devolve quantas notas.
+    pub fn imdb_set_state(&mut self, json: &str) -> Result<u32, JsError> {
+        self.inner
+            .imdb_set_state(json)
+            .map(|n| n as u32)
+            .map_err(js)
+    }
+
+    /// Estado para persistir: notas (com data do casamento) e cache negativo.
+    pub fn imdb_state_json(&self) -> String {
+        self.inner.imdb_state_json()
+    }
+
+    /// Funde o resultado de `ImdbJob.finish` no cache. Devolve as notas novas.
+    pub fn imdb_merge(&mut self, result_json: &str) -> Result<u32, JsError> {
+        self.inner
+            .imdb_merge(result_json)
+            .map(|n| n as u32)
+            .map_err(js)
+    }
+
+    /// Aplica o resultado de `ImdbRatingsJob.finish`. Devolve quantas notas mudaram.
+    pub fn imdb_apply_updates(&mut self, json: &str) -> Result<u32, JsError> {
+        self.inner
+            .imdb_apply_updates(json)
+            .map(|n| n as u32)
+            .map_err(js)
+    }
+
+    /// "Refazer casamento": esquece notas e cache negativo.
+    pub fn imdb_clear(&mut self) {
+        self.inner.imdb_clear();
+    }
+
+    pub fn imdb_rating_count(&self) -> u32 {
+        self.inner.imdb_rating_count() as u32
     }
 
     pub fn item(&self, id: &str) -> Option<String> {
@@ -286,5 +369,95 @@ impl Engine {
     /// Texto i18n do núcleo no idioma atual.
     pub fn t(&self, key: &str) -> String {
         self.inner.translate(key)
+    }
+}
+
+/// Trabalho de notas do IMDb em fluxo: a casca entrega os bytes dos três `.gz` (akas, basics,
+/// ratings, nessa ordem) conforme chegam da rede; o gzip é decodificado aqui dentro.
+#[wasm_bindgen]
+pub struct ImdbJob {
+    inner: Option<iptv_ratings::RatingsJob>,
+}
+
+fn job_mut(j: &mut ImdbJob) -> Result<&mut iptv_ratings::RatingsJob, JsError> {
+    j.inner
+        .as_mut()
+        .ok_or_else(|| js("trabalho já concluído".into()))
+}
+
+#[wasm_bindgen]
+impl ImdbJob {
+    /// Abre um arquivo: 0 = akas, 1 = basics, 2 = ratings.
+    pub fn begin(&mut self, file: u8) -> Result<(), JsError> {
+        let f = iptv_ratings::DataFile::from_index(file)
+            .ok_or_else(|| js("arquivo inválido".into()))?;
+        job_mut(self)?.begin(f).map_err(js)
+    }
+
+    /// Entrega um pedaço (bytes comprimidos) do arquivo aberto.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), JsError> {
+        job_mut(self)?.push(chunk).map_err(js)
+    }
+
+    /// Fecha o arquivo (falha se o gzip veio cortado).
+    pub fn end(&mut self) -> Result<(), JsError> {
+        job_mut(self)?.end().map_err(js)
+    }
+
+    /// Itens do catálogo a casar.
+    pub fn needed(&self) -> u32 {
+        self.inner.as_ref().map_or(0, |j| j.needed_len() as u32)
+    }
+
+    /// Termina e devolve o JSON `{records, stats, processed}`. `now` = instante Unix (JS).
+    pub fn finish(&mut self, now: f64) -> Result<String, JsError> {
+        let job = self
+            .inner
+            .take()
+            .ok_or_else(|| js("trabalho já concluído".into()))?;
+        let r = job.finish(now as i64).map_err(js)?;
+        serde_json::to_string(&r).map_err(|e| js(e.to_string()))
+    }
+}
+
+/// Atualização diferencial: só `title.ratings.tsv.gz`, para os ids já casados.
+#[wasm_bindgen]
+pub struct ImdbRatingsJob {
+    inner: Option<iptv_ratings::RatingsOnlyJob>,
+}
+
+fn rj_mut(j: &mut ImdbRatingsJob) -> Result<&mut iptv_ratings::RatingsOnlyJob, JsError> {
+    j.inner
+        .as_mut()
+        .ok_or_else(|| js("trabalho já concluído".into()))
+}
+
+#[wasm_bindgen]
+impl ImdbRatingsJob {
+    pub fn begin(&mut self) -> Result<(), JsError> {
+        rj_mut(self)?.begin().map_err(js)
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), JsError> {
+        rj_mut(self)?.push(chunk).map_err(js)
+    }
+
+    pub fn end(&mut self) -> Result<(), JsError> {
+        rj_mut(self)?.end().map_err(js)
+    }
+
+    /// Ids conhecidos.
+    pub fn known(&self) -> u32 {
+        self.inner.as_ref().map_or(0, |j| j.known_len() as u32)
+    }
+
+    /// JSON `[{imdb_id,rating10,votes}]`.
+    pub fn finish(&mut self) -> Result<String, JsError> {
+        let job = self
+            .inner
+            .take()
+            .ok_or_else(|| js("trabalho já concluído".into()))?;
+        let r = job.finish().map_err(js)?;
+        serde_json::to_string(&r).map_err(|e| js(e.to_string()))
     }
 }

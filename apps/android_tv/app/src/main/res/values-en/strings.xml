@@ -158,4 +158,30 @@
     <string name="filter_all">All</string>
     <string name="filter_unwatched">Unwatched</string>
     <string name="filter_watched">Watched</string>
+    <string name="imdb_title">IMDb ratings</string>
+    <string name="imdb_attribution">Information courtesy of IMDb (https://www.imdb.com). Used with permission.</string>
+    <string name="imdb_noncommercial">Data from the public IMDb datasets, for personal and non-commercial use only.</string>
+    <string name="imdb_fetch">Fetch IMDb ratings</string>
+    <string name="imdb_update">Update IMDb ratings</string>
+    <string name="imdb_redo">Redo matching</string>
+    <string name="imdb_redo_hint">Erases stored ratings and redoes everything (~770 MB download, not stored).</string>
+    <string name="imdb_start">Start</string>
+    <string name="imdb_confirm_body" formatted="true">About %1$d MB will be streamed; nothing from the dataset stays on the device.</string>
+    <string name="imdb_estimate_full">~770 MB download, not stored</string>
+    <string name="imdb_estimate_ratings">~9 MB download (ratings only)</string>
+    <string name="imdb_estimate_none">Nothing to download</string>
+    <string name="imdb_running_full" formatted="true">Downloading and matching… %1$d%%</string>
+    <string name="imdb_running_ratings" formatted="true">Updating ratings… %1$d%%</string>
+    <string name="imdb_running_local" formatted="true">Matching with the local index… %1$d%%</string>
+    <string name="imdb_status" formatted="true">%1$d ratings · %2$d without rating yet</string>
+    <string name="imdb_up_to_date">Ratings are up to date.</string>
+    <string name="imdb_auto">Automatic weekly update</string>
+    <string name="imdb_index">Local IMDb index</string>
+    <string name="imdb_index_size" formatted="true">Local index: %1$s (matches new items without downloading again)</string>
+    <string name="imdb_index_none">No local index: new items wait for the next full download.</string>
+    <string name="imdb_pending">no rating yet</string>
+    <string name="imdb_sort" formatted="true">Order: %1$s</string>
+    <string name="imdb_sort_default">default</string>
+    <string name="imdb_sort_rating">best rating</string>
+    <string name="imdb_sort_rating7">rating 7+</string>
 </resources>

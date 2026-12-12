@@ -64,6 +64,8 @@ pub struct Store {
     /// canais cujo número foi atribuído automaticamente (não veio de `tvg-chno`).
     auto_numbered: std::collections::HashSet<String>,
     index: Option<SearchIndex>,
+    /// Muda a cada recarga do catálogo (invalida caches derivados, como a ordem por nota).
+    pub epoch: u64,
 }
 
 impl Store {
@@ -112,6 +114,7 @@ impl Store {
 
     /// Reconstrói índices auxiliares após qualquer carga.
     pub fn reindex(&mut self) {
+        self.epoch += 1;
         self.by_id.clear();
         self.by_number.clear();
         for m in &mut self.by_cat {

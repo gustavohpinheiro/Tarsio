@@ -55,6 +55,22 @@ O **Modo leve** (Configurações > Aparência) desliga animações, pôsteres/lo
 
 A posição é gravada no núcleo a cada 5 s, ao pausar, voltar, em erros e em `onPause`/`onStop`. Ao reabrir pergunta "Continuar de mm:ss" ou "Do início". Itens de 30 s a 95 % aparecem na tela **Continuar** e na primeira faixa do Início (OK retoma, "Remover" apaga). Acima de 95 % (ou marcado à mão) o item fica **assistido** (✓, pôster esmaecido, "X/Y assistidos" nas séries); o próximo episódio pula os assistidos; Filmes/Séries têm filtro Todos/Não assistidos/Assistidos. O último canal ao vivo é oferecido ao abrir o app.
 
+## Notas do IMDb
+
+Estrela amarela e nota ("★ 7.8") nos pôsteres de Filmes/Séries, "★ 7.8 · 151 mil votos · IMDb" nos detalhes, botão **Ordem: melhor nota / nota 7+** nas grades e, em Configurações, a seção **Notas do IMDb**. Fonte única: as bases públicas não comerciais de <https://datasets.imdbws.com/> (nada de scraping). *Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.* Uso pessoal e não comercial (texto exibido em Configurações).
+
+Tudo roda no núcleo Rust (crate `iptv_ratings`); o Kotlin só mostra o estado. O aparelho **nunca guarda a base do IMDb**:
+
+| Operação | Download | Quando |
+| --- | --- | --- |
+| Casar itens novos pelo **índice local** (opcional, ~6 MB em disco) | 0 | sempre que há fila e o índice existe; os itens à vista são casados na hora |
+| **Atualizar notas** (só `title.ratings`, `If-None-Match`) | ~9 MB (0 se "não modificado") | semanal automático (momento ocioso, 20 s após abrir, fora do player) ou a pedido |
+| **Passagem completa** (akas + basics + ratings, em fluxo, sem gravar) | ~770 MB | primeira busca (a pedido, com confirmação do tamanho); depois só a pedido, ou sozinha no máx. a cada 30 dias, só com 25+ itens novos e sem índice local |
+
+Cache persistente (SQLite): cada chave de item guarda `{imdb_id, nota, votos, confiança, data do casamento}`; itens sem casamento ficam no **cache negativo** e não são tentados de novo. Itens já casados só são recasados por **Refazer casamento**. Itens novos do catálogo entram numa **fila** ("sem nota ainda"). O índice local ("Índice local do IMDb", liga/desliga em Configurações) é gerado durante uma passagem completa (filmes/séries com 100+ votos, chaves pt/BR/original, gzip) e reconstruído no máximo a cada 90 dias. Os downloads usam o DNS escolhido em Configurações. O trabalho roda numa thread do núcleo enquanto o app está aberto (não há WorkManager: evitamos baixar 770 MB com o app fechado).
+
+Casamento (`iptv_ratings`, testado): limpeza do título (tags `[L]`, `4K`, ano), chaves normalizadas (sem acento) de título principal, original e AKAs BR/PT; com ano aceita o mais votado com diferença <= 1 ano (senão recusa); sem ano pontua `log10(votos)` + gênero da categoria + "nacional"/"lançamentos" e só aceita com vantagem >= 1,5; sem recorte de subtítulo. A tabela de categorias -> gêneros é dados (`crates/iptv_ratings/src/genres.rs`). CLI: `iptv imdb-ratings lista.m3u --imdb-dir PASTA [--build-index idx.tsv.gz] [--out notas.json]`, `--index idx.tsv.gz` (casa só com o índice) ou `--download`.
+
 ## Limitações conhecidas
 
 - **Sem `decoder-ffmpeg`**: o Media3 não publica a extensão FFmpeg no Maven. AC-3/E-AC-3/DTS dependem dos decodificadores do aparelho (ou do passthrough para um receiver). Em aparelhos sem decodificador, o vídeo toca sem áudio. Compilar a extensão FFmpeg fica como pendência (parcial).

@@ -36,7 +36,9 @@ import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
+import io.github.gustavohpinheiro.tarsio.core.formatBytesMb
 import io.github.gustavohpinheiro.tarsio.vm.SettingsViewModel
+import uniffi.iptv_ffi.EngineEvent
 import java.io.File
 import uniffi.iptv_ffi.SourceInfo
 import uniffi.iptv_ffi.SourceType
@@ -50,6 +52,7 @@ private sealed interface Form {
     data object Epg : Form
     data object Import : Form
     data object DnsCustom : Form
+    data class ImdbConfirm(val redo: Boolean) : Form
 }
 
 private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
@@ -62,6 +65,10 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
     var form by remember { mutableStateOf<Form>(Form.None) }
     val ctx = LocalContext.current
     LaunchedEffect(snap.sources.size) { vm.load() }
+    // progresso/fim do trabalho de notas do IMDb
+    LaunchedEffect(Unit) {
+        core.events.collect { if (it is EngineEvent.ImdbChanged) vm.refreshImdb() }
+    }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item(key = "title") { ScreenHeader(stringResource(R.string.nav_settings)) }
@@ -94,6 +101,60 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
         // ---- EPG
         item { SectionTitle(stringResource(R.string.settings_epg)) }
         item { ListRow(stringResource(R.string.settings_epg_url), { form = Form.Epg }, subtitle = ui.epgUrl.ifBlank { stringResource(R.string.settings_epg_none) }) }
+
+        // ---- notas do IMDb
+        item { SectionTitle(stringResource(R.string.imdb_title)) }
+        ui.imdb?.let { im ->
+            if (im.running) {
+                item {
+                    val pct = (im.fraction * 100).toInt()
+                    val label = when (im.mode.toInt()) {
+                        2 -> R.string.imdb_running_ratings
+                        3 -> R.string.imdb_running_local
+                        else -> R.string.imdb_running_full
+                    }
+                    Text(stringResource(label, pct), color = TN.Turquoise, fontSize = 15.sp)
+                }
+                item { TvButton(stringResource(R.string.cancel), vm::imdbCancel) }
+            } else {
+                item {
+                    Text(stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt()), color = TN.Muted, fontSize = 14.sp)
+                }
+                im.error?.let { e -> item { Text(e, color = TN.Error, fontSize = 14.sp) } }
+                if (im.upToDate && im.error == null) item { Text(stringResource(R.string.imdb_up_to_date), color = TN.Turquoise, fontSize = 14.sp) }
+                item {
+                    val mb = ui.imdbEstimateMb
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TvButton(
+                            stringResource(if (im.updatedAt == null) R.string.imdb_fetch else R.string.imdb_update),
+                            { if (mb >= 100) form = Form.ImdbConfirm(false) else vm.imdbStart(false) }, primary = true,
+                        )
+                        TvButton(stringResource(R.string.imdb_redo), { form = Form.ImdbConfirm(true) })
+                        Text(
+                            stringResource(
+                                when {
+                                    mb >= 700 -> R.string.imdb_estimate_full
+                                    mb > 0 -> R.string.imdb_estimate_ratings
+                                    else -> R.string.imdb_estimate_none
+                                },
+                            ),
+                            color = TN.Muted, fontSize = 14.sp,
+                        )
+                    }
+                }
+                item { Toggle(stringResource(R.string.imdb_auto), im.autoEnabled, vm::imdbSetAuto) }
+                item { Toggle(stringResource(R.string.imdb_index), im.indexEnabled, vm::imdbSetIndexEnabled) }
+                item {
+                    Text(
+                        if (im.indexBytes > 0uL) stringResource(R.string.imdb_index_size, formatBytesMb(im.indexBytes.toLong()))
+                        else stringResource(R.string.imdb_index_none),
+                        color = TN.Muted, fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        item { Text(stringResource(R.string.imdb_attribution), color = TN.Muted, fontSize = 13.sp) }
+        item { Text(stringResource(R.string.imdb_noncommercial), color = TN.Muted, fontSize = 13.sp) }
 
         // ---- DNS
         item { SectionTitle(stringResource(R.string.settings_dns)) }
@@ -182,6 +243,10 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
         is Form.Edit -> SourceDialog(f.source, f.source.kind == SourceType.XTREAM, ui.altServers[f.source.id].orEmpty(), { form = Form.None }) { name, url, user, pw, ua, alt ->
             vm.updateSource(f.source.id, name, url, user.ifBlank { null }, pw.ifBlank { null }, ua, ctx.getString(R.string.settings_saved), alt ?: ""); form = Form.None
         }
+        is Form.ImdbConfirm -> ImdbConfirmDialog(
+            redo = f.redo, mb = if (f.redo) 770 else ui.imdbEstimateMb,
+            onDismiss = { form = Form.None },
+        ) { vm.imdbStart(f.redo); form = Form.None }
         Form.DnsCustom -> TextDialog(stringResource(R.string.dns_custom_label), ui.dns.custom, { form = Form.None }) { v ->
             vm.setDns(DnsChoice(if (v.isBlank()) "system" else "custom", v), ctx.getString(R.string.dns_saved)); form = Form.None
         }
@@ -255,6 +320,22 @@ private fun SourceDialog(
             TvTextField(stringResource(R.string.field_alt_server), alt, { alt = it })
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.save), { onSave(name, url, user, pw, ua.ifBlank { null }, alt.trim()) }, primary = true)
+                TvButton(stringResource(R.string.cancel), onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImdbConfirmDialog(redo: Boolean, mb: Int, onDismiss: () -> Unit, onYes: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.width(560.dp).background(TN.Graphite).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(if (redo) R.string.imdb_redo else R.string.imdb_title), fontSize = 22.sp)
+            Text(stringResource(if (redo) R.string.imdb_redo_hint else R.string.imdb_estimate_full), fontSize = 16.sp)
+            if (mb > 0 && !redo) Text(stringResource(R.string.imdb_confirm_body, mb), color = TN.Muted, fontSize = 14.sp)
+            Text(stringResource(R.string.imdb_attribution), color = TN.Muted, fontSize = 13.sp)
+            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton(stringResource(R.string.imdb_start), onYes, primary = true)
                 TvButton(stringResource(R.string.cancel), onDismiss)
             }
         }

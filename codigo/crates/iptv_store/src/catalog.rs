@@ -128,6 +128,42 @@ pub(crate) fn series_from_row(r: &Row<'_>) -> rusqlite::Result<Series> {
     })
 }
 
+/// Opções extras de listagem de filmes/séries: ordem por nota do IMDb e nota mínima.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageOpts {
+    /// Ordena da maior para a menor nota (sem nota por último).
+    pub by_rating: bool,
+    /// Só itens com nota >= este valor (x10; 0 = sem filtro).
+    pub min_rating10: u16,
+}
+
+impl PageOpts {
+    fn joined(self) -> bool {
+        self.by_rating || self.min_rating10 > 0
+    }
+}
+
+/// Trechos de SQL para ordem/filtro por nota: (JOIN, filtro extra, ORDER BY).
+/// `min_param` é o número do parâmetro `?N` que leva a nota mínima.
+fn rating_sql(kind: CategoryKind, opts: PageOpts, min_param: u8) -> (String, String, String) {
+    let k = match kind {
+        CategoryKind::Vod => 'm',
+        CategoryKind::Series => 's',
+        CategoryKind::Live => return (String::new(), String::new(), "ch.position".into()),
+    };
+    if !opts.joined() {
+        return (String::new(), String::new(), "ch.position".into());
+    }
+    let join = format!("LEFT JOIN imdb_ratings r ON r.kind = '{k}' AND r.k = ch.rkey");
+    let filter = format!("AND (?{min_param} = 0 OR COALESCE(r.rating10, 0) >= ?{min_param})");
+    let order = if opts.by_rating {
+        "(r.rating10 IS NULL), r.rating10 DESC, r.votes DESC, ch.position"
+    } else {
+        "ch.position"
+    };
+    (join, filter, order.to_string())
+}
+
 /// Nome da tabela de itens por tipo de categoria.
 pub(crate) fn table_of(kind: CategoryKind) -> &'static str {
     match kind {
@@ -244,8 +280,8 @@ impl Store {
             let mut ins = tx.prepare(
                 "INSERT OR IGNORE INTO vod
                  (source_id, generation, id, position, title, cover, plot, year, rating,
-                  duration_secs, container, category_id, url)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                  duration_secs, container, category_id, url, rkey)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             for (pos, v) in catalog.vod.iter().enumerate() {
                 n_vod += ins.execute(params![
@@ -261,7 +297,8 @@ impl Store {
                     v.duration_secs,
                     v.container,
                     v.category_id,
-                    v.url
+                    v.url,
+                    iptv_ratings::item_key(&v.title, v.year).unwrap_or_default()
                 ])?;
             }
         }
@@ -269,8 +306,8 @@ impl Store {
         {
             let mut ins = tx.prepare(
                 "INSERT OR IGNORE INTO series
-                 (source_id, generation, id, position, title, cover, plot, rating, category_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (source_id, generation, id, position, title, cover, plot, rating, category_id, rkey)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for (pos, s) in catalog.series.iter().enumerate() {
                 n_series += ins.execute(params![
@@ -282,7 +319,8 @@ impl Store {
                     s.cover,
                     s.plot,
                     s.rating,
-                    s.category_id
+                    s.category_id,
+                    iptv_ratings::item_key(&s.title, None).unwrap_or_default()
                 ])?;
             }
         }
@@ -493,6 +531,7 @@ impl Store {
         offset: usize,
         limit: usize,
         allow_locked: bool,
+        opts: PageOpts,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<Vec<T>> {
         if let Some(cat) = category {
@@ -511,9 +550,10 @@ impl Store {
         } else {
             "AND (?2 IS NULL)"
         };
+        let (join, rating_filter, order) = rating_sql(kind, opts, 5);
         // Uma única instrução: o SQLite lê a geração e os itens no mesmo instantâneo.
         let sql = format!(
-            "SELECT {cols} FROM {table} ch
+            "SELECT {cols} FROM {table} ch {join}
              WHERE ch.source_id = ?1
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
                {cat_filter}
@@ -521,15 +561,29 @@ impl Store {
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
                        AND c.id = ch.category_id AND {blocked}))
-             ORDER BY ch.position
+               {rating_filter}
+             ORDER BY {order}
              LIMIT ?3 OFFSET ?4",
             kind_s = cat_kind_str(kind)
         );
         let mut st = self.conn.prepare_cached(&sql)?;
-        let rows = st.query_map(
-            params![source_id, category, limit as i64, offset as i64],
-            map,
-        )?;
+        let rows = if opts.joined() {
+            st.query_map(
+                params![
+                    source_id,
+                    category,
+                    limit as i64,
+                    offset as i64,
+                    opts.min_rating10
+                ],
+                map,
+            )?
+        } else {
+            st.query_map(
+                params![source_id, category, limit as i64, offset as i64],
+                map,
+            )?
+        };
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -551,6 +605,7 @@ impl Store {
             offset,
             limit,
             false,
+            PageOpts::default(),
             channel_from_row,
         )
     }
@@ -575,6 +630,7 @@ impl Store {
             offset,
             limit,
             true,
+            PageOpts::default(),
             channel_from_row,
         )
     }
@@ -586,6 +642,18 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Vod>> {
+        self.vod_page_by(source_id, category, offset, limit, PageOpts::default())
+    }
+
+    /// Como [`Store::vod_page`], com ordem por nota do IMDb e/ou nota mínima.
+    pub fn vod_page_by(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        offset: usize,
+        limit: usize,
+        opts: PageOpts,
+    ) -> Result<Vec<Vod>> {
         self.page(
             CategoryKind::Vod,
             VOD_COLS,
@@ -594,6 +662,7 @@ impl Store {
             offset,
             limit,
             false,
+            opts,
             vod_from_row,
         )
     }
@@ -605,6 +674,18 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<Series>> {
+        self.series_page_by(source_id, category, offset, limit, PageOpts::default())
+    }
+
+    /// Como [`Store::series_page`], com ordem por nota do IMDb e/ou nota mínima.
+    pub fn series_page_by(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        offset: usize,
+        limit: usize,
+        opts: PageOpts,
+    ) -> Result<Vec<Series>> {
         self.page(
             CategoryKind::Series,
             SERIES_COLS,
@@ -613,21 +694,46 @@ impl Store {
             offset,
             limit,
             false,
+            opts,
             series_from_row,
         )
     }
 
     /// Total de canais visíveis (mesmo filtro de [`Store::channels_page`]).
     pub fn channel_count(&self, source_id: &str, category: Option<&str>) -> Result<usize> {
-        self.count_items(CategoryKind::Live, source_id, category)
+        self.count_items(CategoryKind::Live, source_id, category, PageOpts::default())
     }
 
     pub fn vod_count(&self, source_id: &str, category: Option<&str>) -> Result<usize> {
-        self.count_items(CategoryKind::Vod, source_id, category)
+        self.count_items(CategoryKind::Vod, source_id, category, PageOpts::default())
     }
 
     pub fn series_count(&self, source_id: &str, category: Option<&str>) -> Result<usize> {
-        self.count_items(CategoryKind::Series, source_id, category)
+        self.count_items(
+            CategoryKind::Series,
+            source_id,
+            category,
+            PageOpts::default(),
+        )
+    }
+
+    /// Total respeitando a nota mínima (a ordem não altera a contagem).
+    pub fn vod_count_by(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        opts: PageOpts,
+    ) -> Result<usize> {
+        self.count_items(CategoryKind::Vod, source_id, category, opts)
+    }
+
+    pub fn series_count_by(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        opts: PageOpts,
+    ) -> Result<usize> {
+        self.count_items(CategoryKind::Series, source_id, category, opts)
     }
 
     fn count_items(
@@ -635,6 +741,7 @@ impl Store {
         kind: CategoryKind,
         source_id: &str,
         category: Option<&str>,
+        opts: PageOpts,
     ) -> Result<usize> {
         let table = table_of(kind);
         let cat_filter = if category.is_some() {
@@ -642,20 +749,28 @@ impl Store {
         } else {
             "AND (?2 IS NULL)"
         };
+        let (join, rating_filter, _) = rating_sql(kind, opts, 3);
         let sql = format!(
-            "SELECT COUNT(*) FROM {table} ch
+            "SELECT COUNT(*) FROM {table} ch {join}
              WHERE ch.source_id = ?1
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
                {cat_filter}
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
-                       AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))",
+                       AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
+               {rating_filter}",
             kind_s = cat_kind_str(kind)
         );
-        let n: i64 = self
-            .conn
-            .query_row(&sql, params![source_id, category], |r| r.get(0))?;
+        let n: i64 = if opts.joined() {
+            self.conn
+                .query_row(&sql, params![source_id, category, opts.min_rating10], |r| {
+                    r.get(0)
+                })?
+        } else {
+            self.conn
+                .query_row(&sql, params![source_id, category], |r| r.get(0))?
+        };
         Ok(n as usize)
     }
 

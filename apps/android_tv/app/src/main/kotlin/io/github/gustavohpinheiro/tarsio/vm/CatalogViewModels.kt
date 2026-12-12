@@ -14,10 +14,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.FfiException
+import uniffi.iptv_ffi.ItemSort
 import uniffi.iptv_ffi.ItemsPage
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.NowNext
+
+/** Ordem da grade de filmes/séries: do provedor, melhor nota do IMDb, ou só nota 7+. */
+enum class RatingSort(val sort: ItemSort, val min10: Int) {
+    DEFAULT(ItemSort.DEFAULT, 0),
+    RATING(ItemSort.RATING, 0),
+    RATING_7(ItemSort.RATING, 70);
+
+    fun next(): RatingSort = entries[(ordinal + 1) % entries.size]
+}
 
 /** Estado de uma lista paginada por categoria (canais, filmes ou séries). */
 data class CatalogState(
@@ -37,6 +47,7 @@ data class CatalogState(
     val query: String = "",
     /** `true` = a busca ignora a categoria selecionada e procura em todas. */
     val searchAll: Boolean = false,
+    val ratingSort: RatingSort = RatingSort.DEFAULT,
 ) {
     val searching: Boolean get() = query.isNotBlank()
 }
@@ -58,6 +69,9 @@ open class PagedCatalogViewModel(
 
     private var pageJob: Job? = null
     private var searchJob: Job? = null
+
+    /** Só filmes e séries têm nota do IMDb (a UI mostra o botão de ordem). */
+    val supportsRatingSort: Boolean get() = kind != MediaKind.LIVE
 
     /** Páginas menores no Modo leve (aparelhos com pouca memória). */
     private fun effectivePageSize() = if (core.state.value.lightMode) minOf(pageSize, LIGHT_PAGE) else pageSize
@@ -114,6 +128,14 @@ open class PagedCatalogViewModel(
         }
     }
 
+    /** Alterna a ordem (padrão -> melhor nota -> nota 7+); só filmes e séries têm nota. */
+    fun cycleSort() {
+        if (kind == MediaKind.LIVE) return
+        _state.update { it.copy(ratingSort = it.ratingSort.next()) }
+        pageJob?.cancel()
+        pageJob = viewModelScope.launch { loadPage(reset = true) }
+    }
+
     /** Pede a próxima página quando o foco chega perto do fim da lista. */
     fun loadMore() {
         val s = _state.value
@@ -133,7 +155,14 @@ open class PagedCatalogViewModel(
                 val found = withContext(io) { core.searchIn(kind, scope, query, SEARCH_LIMIT) }
                 ItemsPage(found, found.size.toUInt())
             } else {
-                withContext(io) { core.itemsPage(kind, category, offset, effectivePageSize()) }
+                val rs = _state.value.ratingSort
+                withContext(io) {
+                    if (rs == RatingSort.DEFAULT || kind == MediaKind.LIVE) {
+                        core.itemsPage(kind, category, offset, effectivePageSize())
+                    } else {
+                        core.itemsPageSorted(kind, category, offset, effectivePageSize(), rs.sort, rs.min10)
+                    }
+                }
             }
             _state.update {
                 it.copy(
@@ -144,6 +173,7 @@ open class PagedCatalogViewModel(
                 )
             }
             onItemsLoaded(page.items)
+            if (kind != MediaKind.LIVE) matchVisible(page.items)
         } catch (e: FfiException.Locked) {
             _state.update {
                 it.copy(items = emptyList(), total = 0, loading = false, loaded = true, lockedCategory = category)
@@ -152,6 +182,28 @@ open class PagedCatalogViewModel(
             throw e
         } catch (e: Exception) {
             _state.update { it.copy(loading = false, loaded = true, error = e.message ?: "erro") }
+        }
+    }
+
+    /**
+     * Itens à vista sem nota e ainda na fila: se o índice local existir, casa agora (barato) e
+     * atualiza os cartões. Sem índice, nada acontece (continua "sem nota ainda").
+     */
+    private suspend fun matchVisible(items: List<MediaItem>) {
+        val ids = items.filter { it.imdbRating == null && it.imdbPending }.map { it.id }
+        if (ids.isEmpty()) return
+        val n = withContext(io) { runCatching { core.imdbMatchVisible(kind, ids) }.getOrDefault(0) }
+        if (n <= 0) return
+        // relê a janela carregada (as notas novas entram nos cartões)
+        val s = _state.value
+        val again = withContext(io) {
+            runCatching { core.itemsPage(kind, s.selectedCategory, 0, s.items.size.coerceAtLeast(1)).items }.getOrNull()
+        } ?: return
+        if (s.ratingSort == RatingSort.DEFAULT && !s.searching) {
+            _state.update { st -> st.copy(items = again.takeIf { it.size == st.items.size } ?: st.items) }
+        } else {
+            val byId = again.associateBy { it.id }
+            _state.update { st -> st.copy(items = st.items.map { byId[it.id]?.let { n2 -> it.copy(imdbRating = n2.imdbRating, imdbVotes = n2.imdbVotes, imdbId = n2.imdbId, imdbPending = n2.imdbPending) } ?: it }) }
         }
     }
 

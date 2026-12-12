@@ -41,6 +41,11 @@ export class Core {
     return JSON.parse(this.raw.items_page(kind, category, offset, limit)) as Page;
   }
 
+  /** Página com ordem por nota do IMDb (`rating`) e nota mínima x10. */
+  pageSorted(kind: Kind, category: string, offset: number, limit: number, sort: string, min10: number): Page {
+    return JSON.parse(this.raw.items_page_sorted(kind, category, offset, limit, sort, min10)) as Page;
+  }
+
   item(id: string): Item | null {
     const s = this.raw.item(id);
     return s ? (JSON.parse(s) as Item) : null;

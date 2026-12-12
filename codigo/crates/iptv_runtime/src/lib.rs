@@ -12,6 +12,7 @@
 //!   plano — a UI continua lendo o catálogo antigo enquanto uma atualização grava o novo.
 
 pub mod error;
+pub mod ratings;
 pub mod sync;
 
 use std::collections::{BTreeSet, HashMap};
@@ -69,6 +70,8 @@ pub enum RuntimeEvent {
         token: String,
     },
     PairingServerStopped,
+    /// O estado do trabalho de notas do IMDb mudou (progresso, fim ou erro): peça `imdb_status()`.
+    ImdbChanged,
 }
 
 pub type Listener = Arc<dyn Fn(RuntimeEvent) + Send + Sync>;
@@ -93,6 +96,10 @@ struct Inner {
     busy: Mutex<BTreeSet<String>>,
     /// Último erro por fonte (limpo quando uma atualização termina bem).
     errors: Mutex<HashMap<String, String>>,
+    /// Trabalho de notas do IMDb.
+    imdb: Mutex<ratings::ImdbRuntimeState>,
+    /// Índice local compacto do IMDb (ao lado do banco).
+    index_path: PathBuf,
 }
 
 /// Executor. Barato de clonar (contagem de referências).
@@ -131,6 +138,8 @@ impl Runtime {
             persist_tx: Mutex::new(tx),
             busy: Mutex::new(BTreeSet::new()),
             errors: Mutex::new(HashMap::new()),
+            imdb: Mutex::new(ratings::ImdbRuntimeState::default()),
+            index_path: db_path.with_file_name("imdb_index.tsv.gz"),
         });
         // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.
         let weak = Arc::downgrade(&inner);

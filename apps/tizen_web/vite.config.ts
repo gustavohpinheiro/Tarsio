@@ -56,6 +56,9 @@ function devTools(): Plugin {
           const lib = urlStr.startsWith('https:') ? https : http;
           const headers: Record<string, string> = { 'user-agent': ua, accept: '*/*' };
           if (req.headers.range) headers.range = String(req.headers.range);
+          // requisição condicional (notas do IMDb: ETag / Last-Modified)
+          if (req.headers['if-none-match']) headers['if-none-match'] = String(req.headers['if-none-match']);
+          if (req.headers['if-modified-since']) headers['if-modified-since'] = String(req.headers['if-modified-since']);
           const opts: http.RequestOptions = { headers, timeout: 25_000 };
           if (lookup) opts.lookup = lookup;
           const up = lib.get(urlStr, opts, (r) => {

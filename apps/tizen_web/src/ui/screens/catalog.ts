@@ -29,7 +29,16 @@ interface CatRow {
   locked?: boolean;
 }
 
-type Sub = 'cats' | 'search' | 'toggle' | 'filter' | 'grid';
+type Sub = 'cats' | 'search' | 'toggle' | 'sort' | 'filter' | 'grid';
+
+/** Ordem da grade: do provedor, melhor nota do IMDb, ou só nota 7+ (melhor primeiro). */
+export type SortMode = 'default' | 'rating' | 'rating7';
+export const SORT_MODES: SortMode[] = ['default', 'rating', 'rating7'];
+
+/** Parâmetros do núcleo para a ordem escolhida: [ordem, nota mínima x10]. */
+export function sortParams(m: SortMode): [string, number] {
+  return m === 'default' ? ['', 0] : m === 'rating' ? ['rating', 0] : ['rating', 70];
+}
 
 export class CatalogScreen extends MainScreen {
   private cats: CatRow[] = [];
@@ -41,6 +50,8 @@ export class CatalogScreen extends MainScreen {
   private field: SearchField;
   private toggle: HTMLElement;
   private filterChip: HTMLElement;
+  private sortChip: HTMLElement;
+  private sort: SortMode = 'default';
   private filter: WatchFilter = 'all';
   private countEl: HTMLElement;
   private empty: HTMLElement;
@@ -120,6 +131,12 @@ export class CatalogScreen extends MainScreen {
       this.setSub('toggle');
     });
     this.toggle.addEventListener('click', () => this.flipScope());
+    this.sortChip = h('span', { class: 'chip focusable' });
+    this.sortChip.addEventListener('mouseenter', () => {
+      this.enterContent();
+      this.setSub('sort');
+    });
+    this.sortChip.addEventListener('click', () => this.flipSort());
     this.filterChip = h('span', { class: 'chip focusable' });
     this.filterChip.addEventListener('mouseenter', () => {
       this.enterContent();
@@ -129,7 +146,7 @@ export class CatalogScreen extends MainScreen {
     this.countEl = h('span', { class: 'muted bar-count' });
     this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
     this.empty.style.display = 'none';
-    const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.filterChip, this.countEl);
+    const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.sortChip, this.filterChip, this.countEl);
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
     const left = h('div', { class: 'col', style: { width: '280px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
     const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.empty);
@@ -163,7 +180,10 @@ export class CatalogScreen extends MainScreen {
 
   private selectCategory(id: string): void {
     this.catId = id;
-    const cache = new PageCache<Item>((o, l) => this.ctx.core.page(this.kind, id, o, l));
+    const [sortKey, min10] = sortParams(this.sort);
+    const cache = new PageCache<Item>((o, l) =>
+      this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10),
+    );
     cache.reset();
     const probe = this.ctx.core.page(this.kind, id, 0, 1);
     this.cache = cache;
@@ -216,6 +236,12 @@ export class CatalogScreen extends MainScreen {
     return loadGroup((o, l) => this.ctx.core.page(this.kind, cat, o, l), 2000, 60000).items;
   }
 
+  private flipSort(): void {
+    this.sort = SORT_MODES[(SORT_MODES.indexOf(this.sort) + 1) % SORT_MODES.length];
+    this.updateToggle();
+    this.selectCategory(this.catId);
+  }
+
   private flipFilter(): void {
     this.filter = WATCH_FILTERS[(WATCH_FILTERS.indexOf(this.filter) + 1) % WATCH_FILTERS.length];
     this.updateToggle();
@@ -231,6 +257,8 @@ export class CatalogScreen extends MainScreen {
   }
 
   private updateToggle(): void {
+    this.sortChip.textContent = tr('imdb.sort', tr('imdb.sort.' + this.sort));
+    this.sortChip.classList.toggle('on', this.sort !== 'default');
     this.filterChip.textContent = filterLabel(this.filter);
     this.filterChip.classList.toggle('on', this.filter !== 'all');
     this.toggle.textContent = this.allCats ? tr('search.all_cats') : tr('search.this_cat');
@@ -266,6 +294,7 @@ export class CatalogScreen extends MainScreen {
     this.grid.setActive(on && this.sub === 'grid');
     this.field.setFocused(on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
+    this.sortChip.classList.toggle('focus', on && this.sub === 'sort');
     this.filterChip.classList.toggle('focus', on && this.sub === 'filter');
     if (this.ctx.isLight()) this.grid.rerender(this.grid.focusIndex);
   }
@@ -321,6 +350,23 @@ export class CatalogScreen extends MainScreen {
             this.setSub('search', false);
             return true;
           case 'right':
+            this.setSub('sort');
+            return true;
+          case 'down':
+            if (this.grid.itemCount > 0) this.setSub('grid');
+            return true;
+          default:
+            return true;
+        }
+      case 'sort':
+        switch (k) {
+          case 'ok':
+            this.flipSort();
+            return true;
+          case 'left':
+            this.setSub('toggle');
+            return true;
+          case 'right':
             this.setSub('filter');
             return true;
           case 'down':
@@ -335,7 +381,7 @@ export class CatalogScreen extends MainScreen {
             this.flipFilter();
             return true;
           case 'left':
-            this.setSub('toggle');
+            this.setSub('sort');
             return true;
           case 'down':
             if (this.grid.itemCount > 0) this.setSub('grid');

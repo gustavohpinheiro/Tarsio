@@ -50,6 +50,7 @@ import io.github.gustavohpinheiro.tarsio.player.PlaybackController
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import io.github.gustavohpinheiro.tarsio.player.messageRes
 import io.github.gustavohpinheiro.tarsio.ui.components.BackButton
+import io.github.gustavohpinheiro.tarsio.ui.components.ImdbLine
 import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
 import io.github.gustavohpinheiro.tarsio.ui.components.SeekBar
 import io.github.gustavohpinheiro.tarsio.vm.ResumeChoice
@@ -107,6 +108,7 @@ fun MovieDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Media
                 listOfNotNull(item.year?.toString(), item.rating?.let { "★ %.1f".format(it) }, item.durationSecs?.let { formatDuration(it) }).joinToString("  ·  "),
                 color = TN.Turquoise, fontSize = 16.sp,
             )
+            ImdbLine(item, core.state.collectAsState().value.language)
             Text(item.plot ?: stringResource(R.string.detail_no_plot), color = TN.Muted, fontSize = 16.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
             val dur = item.durationSecs ?: 0
             if (item.progressSecs > 10 && dur > 0 && !isWatched) ProgressLine(item.progressSecs.toFloat() / dur, Modifier.width(320.dp))
@@ -157,6 +159,7 @@ fun SeriesDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Medi
             val epWatched = d.seasons.sumOf { sn -> sn.episodes.count { watchedState.isWatched(it) } }
             val epTotal = d.seasons.sumOf { it.episodes.size }
             if (epTotal > 0) Text(stringResource(R.string.watched_count, epWatched, epTotal), color = TN.Turquoise, fontSize = 14.sp)
+            ImdbLine(d.item, core.state.collectAsState().value.language)
             Text(d.item.plot ?: stringResource(R.string.detail_no_plot), color = TN.Muted, fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 8.dp))
             if (d.seasons.isEmpty()) {
                 Text(stringResource(R.string.detail_no_episodes), color = TN.Muted)

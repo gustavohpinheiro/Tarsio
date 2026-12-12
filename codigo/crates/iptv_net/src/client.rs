@@ -63,6 +63,23 @@ impl RequestOpts {
     }
 }
 
+/// Metadados de um recurso remoto (para decidir se mudou desde a última vez).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteMeta {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub length: Option<u64>,
+}
+
+/// Resposta de uma requisição condicional.
+pub enum Fetched {
+    NotModified,
+    Body {
+        reader: Box<dyn Read + Send>,
+        meta: RemoteMeta,
+    },
+}
+
 pub struct HttpClient {
     agent: ureq::Agent,
     policy: NetPolicy,
@@ -138,14 +155,59 @@ impl HttpClient {
     /// GET com política, redirecionamentos validados e mapeamento de erros.
     /// Devolve um leitor do corpo (já decodificado se `Content-Encoding: gzip`).
     pub fn get(&self, url: &str, opts: &RequestOpts) -> Result<Box<dyn Read + Send>, NetError> {
+        match self.send(url, opts, false, None, MAX_BODY)? {
+            Fetched::Body { reader, .. } => Ok(reader),
+            Fetched::NotModified => Err(NetError::Http(304)),
+        }
+    }
+
+    /// Só os cabeçalhos (`HEAD`): tamanho, `ETag` e `Last-Modified`.
+    pub fn head_meta(&self, url: &str, opts: &RequestOpts) -> Result<RemoteMeta, NetError> {
+        match self.send(url, opts, true, None, MAX_BODY)? {
+            Fetched::Body { meta, .. } => Ok(meta),
+            Fetched::NotModified => Err(NetError::Http(304)),
+        }
+    }
+
+    /// GET de arquivo grande (sem o limite de 512 MiB das listas), com requisição condicional:
+    /// se `prior` tem `ETag`/`Last-Modified`, o servidor pode responder "não modificado".
+    pub fn get_large(
+        &self,
+        url: &str,
+        opts: &RequestOpts,
+        prior: Option<&RemoteMeta>,
+    ) -> Result<Fetched, NetError> {
+        self.send(url, opts, false, prior, u64::MAX / 2)
+    }
+
+    fn send(
+        &self,
+        url: &str,
+        opts: &RequestOpts,
+        head: bool,
+        prior: Option<&RemoteMeta>,
+        max_body: u64,
+    ) -> Result<Fetched, NetError> {
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
-            let mut req = self.agent.get(current.as_str());
+            let mut req = if head {
+                self.agent.head(current.as_str())
+            } else {
+                self.agent.get(current.as_str())
+            };
             if let Some(ua) = &opts.user_agent {
                 req = req.header("User-Agent", ua);
             }
             if let Some(r) = &opts.referer {
                 req = req.header("Referer", r);
+            }
+            if let Some(p) = prior {
+                if let Some(e) = &p.etag {
+                    req = req.header("If-None-Match", e);
+                }
+                if let Some(m) = &p.last_modified {
+                    req = req.header("If-Modified-Since", m);
+                }
             }
             let resp = req.call().map_err(map_ureq)?;
             let status = resp.status().as_u16();
@@ -161,11 +223,29 @@ impl HttpClient {
                 current = self.check_url(next.as_str())?;
                 continue;
             }
+            if status == 304 {
+                return Ok(Fetched::NotModified);
+            }
             if !(200..300).contains(&status) {
                 return Err(NetError::Http(status));
             }
-            let reader = resp.into_body().into_with_config().limit(MAX_BODY).reader();
-            return Ok(Box::new(reader));
+            let h = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            };
+            let meta = RemoteMeta {
+                etag: h("etag"),
+                last_modified: h("last-modified"),
+                length: h("content-length").and_then(|v| v.parse().ok()),
+            };
+            let reader: Box<dyn Read + Send> = if head {
+                Box::new(std::io::empty())
+            } else {
+                Box::new(resp.into_body().into_with_config().limit(max_body).reader())
+            };
+            return Ok(Fetched::Body { reader, meta });
         }
         Err(NetError::TooManyRedirects)
     }

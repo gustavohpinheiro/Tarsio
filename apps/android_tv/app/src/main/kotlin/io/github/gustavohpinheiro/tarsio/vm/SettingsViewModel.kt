@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.FfiException
+import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.ProfileInfo
 
@@ -27,6 +28,10 @@ data class SettingsUi(
     /** Mensagem de resultado da última operação (texto pronto para exibir). */
     val message: String? = null,
     val messageIsError: Boolean = false,
+    /** Situação do trabalho de notas do IMDb (`null` = ainda não lida). */
+    val imdb: ImdbStatus? = null,
+    /** Download estimado (MB) do botão "Buscar notas" agora. */
+    val imdbEstimateMb: Int = 0,
 )
 
 /** Configurações: fontes, EPG, parental, perfis e backup. Erros viram mensagens para a UI. */
@@ -49,12 +54,30 @@ class SettingsViewModel(
                         dns = core.dnsSettings(),
                         altServers = core.state.value.sources
                             .mapNotNull { src -> core.altServer(src.id)?.let { src.id to it } }.toMap(),
+                        imdb = runCatching { core.imdbStatus() }.getOrNull(),
+                        imdbEstimateMb = runCatching { core.imdbEstimateMb(false) }.getOrDefault(0),
                     )
                 }.getOrDefault(SettingsUi())
             }
             _ui.update { s.copy(message = it.message, messageIsError = it.messageIsError) }
         }
     }
+
+    /** Relê só a situação do IMDb (chamado a cada evento de progresso). */
+    fun refreshImdb() {
+        viewModelScope.launch {
+            val (st, mb) = withContext(io) {
+                runCatching { core.imdbStatus() to core.imdbEstimateMb(false) }.getOrNull()
+            } ?: return@launch
+            _ui.update { it.copy(imdb = st, imdbEstimateMb = mb) }
+        }
+    }
+
+    // ---- notas do IMDb
+    fun imdbStart(redo: Boolean) = run { core.imdbStart(redo) }.also { refreshImdb() }
+    fun imdbCancel() = run { core.imdbCancel() }
+    fun imdbSetAuto(on: Boolean) = run(reload = true) { core.imdbSetAuto(on) }
+    fun imdbSetIndexEnabled(on: Boolean) = run(reload = true) { core.imdbSetIndexEnabled(on) }
 
     fun showMessage(text: String, error: Boolean = true) = _ui.update { it.copy(message = text, messageIsError = error) }
 

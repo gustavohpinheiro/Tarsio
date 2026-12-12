@@ -144,6 +144,15 @@ sair da tela, cache LRU das URLs já carregadas, `decoding=async` com largura/al
 imagens remotas, então o ganho vem de não decodificar o que não aparece).
 Medido no navegador de DEV com um catálogo de 300 mil itens: tecla -> layout p95 <= 4,3 ms (máx. 5,9 ms).
 
+## Notas do IMDb
+
+Mesma regra do app Android (`crates/iptv_ratings`, compilada nos dois wasm): selo "★ 7.8" nos cartões (também no Modo leve), "★ 7.8 · 151 mil votos · IMDb" nos detalhes, botão **Ordem: padrão / melhor nota / nota 7+** em Filmes e Séries, e **Configurações > Notas do IMDb** (buscar/atualizar com progresso e cancelar, "Refazer casamento", atualização semanal automática). Só as bases públicas não comerciais de <https://datasets.imdbws.com/>. *Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.* — uso pessoal e não comercial.
+
+- **Primeira busca (a pedido)**: ~770 MB em fluxo (`fetch` + `ReadableStream` -> `ImdbJob.push(chunk)` no wasm, que descompacta o gzip e só retém os candidatos; nada fica guardado). Sem fluxo (Tizen antigo) a casca baixa por pedidos `Range` de 8 MB (`XMLHttpRequest`). Memória do wasm medida: 2 MB de base + tabelas de ~45 mil títulos (<10 MB) com a lista real de 27 mil itens.
+- **Depois**: o job semanal baixa **só `title.ratings`** (~9 MB; `If-None-Match`/`If-Modified-Since`, "não modificado" = 0 MB de corpo) e atualiza nota/votos dos ids já casados. Itens novos entram na fila ("sem nota ainda") e só disparam a passagem completa a pedido, ou sozinha no máx. a cada 30 dias com 25+ itens na fila. Não há índice local na Samsung (padrão). Cache positivo/negativo em IndexedDB (`imdb-state`, ~3 MB para 21 mil notas) e metadados em `localStorage` (`tn:imdb`).
+- **DEV**: os downloads passam por `/__proxy` (respeita o DNS escolhido; o proxy repassa `Range`, `If-None-Match` e `If-Modified-Since`). Em Configurações > Notas do IMDb aparece **Pasta local das bases IMDb (dev)**: com os `.gz` já baixados num diretório do PC (`/__dev/file` serve `.gz`), o job lê de lá em vez da rede.
+- **Samsung**: o `fetch` entre origens a `datasets.imdbws.com` depende de `<access origin="https://datasets.imdbws.com" subdomains="true"/>` em `tizen/config.xml` (já incluído; o `*` existente já cobre, mas a entrada explícita documenta a dependência). **Não verificado em TV real** (CORS do S3 do IMDb, fluxo de resposta e tempo de execução do wasm legado na TV não foram testados); no wasm legado o fallback por `Range` é a rota esperada.
+
 ## Limitações e riscos
 
 - **Compatibilidade de WebAssembly (dois builds)**: o build normal (`npm run wasm`) usa reference types, bulk

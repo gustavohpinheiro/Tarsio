@@ -5,6 +5,7 @@ import { episodeTag, ratioOf } from '../core/resume';
 import type { Item } from '../types';
 import { h } from './dom';
 import { lazyImg, releaseImages } from './img';
+import { ratingText } from '../core/imdb';
 import { tr } from './strings';
 
 export interface CardData {
@@ -21,6 +22,8 @@ export interface CardData {
   watched?: boolean;
   /** Mostra o botão ✓ (marcar/desmarcar) ao passar o mouse. */
   toggle?: boolean;
+  /** Nota do IMDb (selo amarelo, só texto: vale também no Modo leve). */
+  imdb?: number | null;
 }
 
 export interface CardOpts {
@@ -49,6 +52,7 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   if (d.watched) el.appendChild(h('span', { class: 'pc-badge', text: '✓ ' + tr('watched.badge') }));
   if (d.toggle) el.appendChild(h('span', { class: 'card-w', text: d.watched ? '↺' : '✓', attrs: { title: d.watched ? tr('watched.unmark') : tr('watched.mark') } }));
   if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
+  if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', text: '★' }), ' ' + ratingText(d.imdb)));
   el.appendChild(h('div', { class: 'pc-cap ell', text: (d.fav ? '★ ' : '') + (d.num ? d.num + '  ' : '') + d.name }));
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
 }
@@ -79,6 +83,7 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     fav: it.fav,
     num: live ? it.n : null,
     sub,
+    imdb: it.imdb?.r ?? null,
   };
 }
 

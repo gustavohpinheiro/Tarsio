@@ -25,6 +25,11 @@ comandos:
   catchup-url <arquivo.m3u> <guia.xml> <tvg-id> [--at UNIX] [--now UNIX]
                                                 URL de catch-up do programa em exibição em --at
   export-config [--lang TAG] [nome=url ...]     JSON de configuração (sem senhas)
+  imdb-ratings <arquivo.m3u> (--imdb-dir PASTA | --download | --index ARQ) [--out ratings.json]
+                       [--build-index ARQ] [--year AAAA]
+                                                notas do IMDb para filmes e séries da lista; lê as
+                                                bases .gz da PASTA ou baixa em fluxo (nada é gravado);
+                                                imprime a cobertura
 ";
 
 type CliResult = Result<String, String>;
@@ -51,6 +56,7 @@ fn run(args: &[String]) -> CliResult {
         "epg-now" => epg_now(rest),
         "catchup-url" => catchup_url(rest),
         "export-config" => export_config(rest),
+        "imdb-ratings" => imdb_ratings(rest),
         "-h" | "--help" | "help" => Ok(USAGE.to_string()),
         other => Err(format!("comando desconhecido: {other}\n\n{USAGE}")),
     }
@@ -269,4 +275,175 @@ fn export_config(args: &[String]) -> CliResult {
     }
     let cfg = ConfigExport::new(&sources, settings.to_preferences());
     Ok(export_json(&cfg) + "\n")
+}
+
+// ----------------------------------------------------------- notas do IMDb
+
+/// Filme ou série pela URL (`/movie/`, `/series/`) ou, sem isso, por extensão de vídeo.
+fn classify_entry(url: &str, title: &str) -> Option<(iptv_ratings::Kind, String)> {
+    use iptv_ratings::{series_name, Kind};
+    if url.contains("/series/") {
+        return Some((Kind::Series, series_name(title)));
+    }
+    if url.contains("/movie/") {
+        return Some((Kind::Movie, title.to_string()));
+    }
+    if url.contains("/live/") {
+        return None;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let ext = path
+        .rsplit('/')
+        .next()?
+        .rsplit_once('.')?
+        .1
+        .to_ascii_lowercase();
+    if !["mp4", "mkv", "avi", "mov", "m4v", "wmv", "flv", "webm"].contains(&ext.as_str()) {
+        return None;
+    }
+    let sn = series_name(title);
+    Some(if sn != title.trim() {
+        (Kind::Series, sn)
+    } else {
+        (Kind::Movie, title.to_string())
+    })
+}
+
+fn imdb_ratings(args: &[String]) -> CliResult {
+    use iptv_net::imdb::{dataset_client, run_job, ImdbProgress, Origin};
+    use iptv_ratings::{Kind, NeededSet, RatingsJob};
+    use std::sync::atomic::AtomicBool;
+
+    let download = args.iter().any(|a| a == "--download");
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|a| *a != "--download")
+        .cloned()
+        .collect();
+    let (pos, flags) = split_flags(&rest, &["imdb-dir", "out", "year", "index", "build-index"])?;
+    expect_args(
+        &pos,
+        1,
+        "imdb-ratings <arquivo.m3u> (--imdb-dir PASTA | --download) [--out ratings.json]",
+    )?;
+    if !download && !flags.contains_key("imdb-dir") && !flags.contains_key("index") {
+        return Err("informe --imdb-dir PASTA (com os .gz), --download ou --index ARQUIVO".into());
+    }
+    let year = match flags.get("year") {
+        Some(y) => y
+            .parse::<i32>()
+            .map_err(|_| format!("--year inválido: {y}"))?,
+        None => iptv_core::timeutil::to_civil(system_now()).year as i32,
+    };
+    let t0 = std::time::Instant::now();
+    let bytes = read_file(&pos[0])?;
+    let pl = m3u::parse(&bytes, None);
+    let mut needed = NeededSet::new();
+    let mut raw: std::collections::HashSet<(Kind, String)> = Default::default();
+    for e in &pl.entries {
+        if let Some((kind, name)) = classify_entry(&e.url, &e.title) {
+            raw.insert((kind, name.clone()));
+            needed.add(kind, &name, None, e.group.as_deref().unwrap_or(""));
+        }
+    }
+    let n_movies = raw.iter().filter(|(k, _)| *k == Kind::Movie).count();
+    let n_series = raw.len() - n_movies;
+    let now = system_now();
+    let needed_len;
+    let res;
+    if let Some(idx) = flags.get("index") {
+        // casamento local contra o índice compacto: sem rede e sem as bases grandes
+        needed_len = needed.len();
+        let f = fs::File::open(idx).map_err(|e| format!("não foi possível ler {idx}: {e}"))?;
+        res = iptv_ratings::match_index(BufReader::new(f), needed, year, now)?;
+    } else {
+        let build = flags.get("build-index");
+        let mut job = if build.is_some() {
+            RatingsJob::with_index(needed, year)
+        } else {
+            RatingsJob::new(needed, year)
+        };
+        let cancel = AtomicBool::new(false);
+        let mut last = -1i32;
+        let mut progress = |p: ImdbProgress| {
+            let pct = (p.fraction * 100.0) as i32;
+            if pct != last {
+                last = pct;
+                eprint!("\rIMDb: {pct:3}% (arquivo {}/3)  ", p.file + 1);
+            }
+        };
+        let client;
+        let origin = if download {
+            client = dataset_client(&iptv_net::NetConfig::default());
+            Origin::Network(&client, iptv_ratings::DEFAULT_BASE)
+        } else {
+            Origin::Dir(std::path::Path::new(&flags["imdb-dir"]))
+        };
+        run_job(&mut job, origin, &cancel, &mut progress).map_err(|e| e.to_string())?;
+        eprintln!();
+        needed_len = job.needed_len();
+        if let Some(path) = build {
+            let f = fs::File::create(path)
+                .map_err(|e| format!("não foi possível gravar {path}: {e}"))?;
+            let mut w = std::io::BufWriter::new(f);
+            let (r, st) = job.finish_with_index(now, &mut w)?;
+            eprintln!(
+                "índice local: {} títulos, {:.1} MB",
+                st.titles,
+                st.bytes as f64 / 1e6
+            );
+            res = r;
+        } else {
+            res = job.finish(now)?;
+        }
+    }
+    let s = &res.stats;
+    let pct = |a: u32, b: u32| {
+        if b == 0 {
+            0.0
+        } else {
+            100.0 * a as f64 / b as f64
+        }
+    };
+    let mut out = String::new();
+    out += &format!(
+        concat!(
+            "itens distintos na lista: {} filmes, {} séries (nomes brutos)\n",
+            "considerados (sem adultos/shows/esportes, chaves únicas): {}\n",
+            "filmes : {}/{} com nota ({:.1} %)\n",
+            "séries : {}/{} com nota ({:.1} %)\n",
+            "confiança: ano={} único={} dica={} popular={}\n",
+            "sem candidato: {}  ano divergente: {}  ambíguos: {}\n",
+            "tempo: {:.1} s\n"
+        ),
+        n_movies,
+        n_series,
+        needed_len,
+        s.movies_matched,
+        s.movies_needed,
+        pct(s.movies_matched, s.movies_needed),
+        s.series_matched,
+        s.series_needed,
+        pct(s.series_matched, s.series_needed),
+        s.by_confidence[0],
+        s.by_confidence[1],
+        s.by_confidence[2],
+        s.by_confidence[3],
+        s.no_candidate,
+        s.year_rejected,
+        s.ambiguous,
+        t0.elapsed().as_secs_f64()
+    );
+    if let Some(path) = flags.get("out") {
+        let json = serde_json::to_string(&res).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| format!("não foi possível gravar {path}: {e}"))?;
+        out += &format!(
+            "gravado: {path} ({} notas)
+",
+            res.records.len()
+        );
+    }
+    out += "Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.
+";
+    Ok(out)
 }

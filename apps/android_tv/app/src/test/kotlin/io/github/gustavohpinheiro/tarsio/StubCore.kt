@@ -11,7 +11,9 @@ import uniffi.iptv_ffi.AppSnapshot
 import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.EngineEvent
 import uniffi.iptv_ffi.HeaderPair
+import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.ImportReport
+import uniffi.iptv_ffi.ItemSort
 import uniffi.iptv_ffi.ItemsPage
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
@@ -36,6 +38,7 @@ fun item(
     number = number, categoryId = null, group = null, tvgId = null, plot = null, year = null,
     rating = null, durationSecs = null, catchupDays = 0u, favorite = false, progressSecs = 0,
     parentId = null, season = null, episode = null,
+    imdbRating = null, imdbVotes = null, imdbId = null, imdbPending = false,
 )
 
 fun snapshot() = AppSnapshot(
@@ -77,6 +80,24 @@ open class StubCore : TvCore {
     override fun channelByNumber(number: Int) = live.firstOrNull { it.number == number.toUInt() }
     override fun vodInfo(sourceId: String, id: String): MediaItem? = null
     override fun seriesInfo(sourceId: String, id: String): SeriesDetails? = null
+    // ---- IMDb
+    var imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 0u, null, true, 0u, 0uL, true)
+    var imdbEstimate = 0
+    var matchVisibleResult = 0
+    var sortedImpl: (ItemSort, Int) -> ItemsPage = { _, _ -> ItemsPage(emptyList(), 0u) }
+    override fun itemsPageSorted(kind: MediaKind, category: String?, offset: Int, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage {
+        calls += "sorted:$sort:$minRating10"
+        return sortedImpl(sort, minRating10)
+    }
+    override fun imdbStatus() = imdb
+    override fun imdbStart(redo: Boolean) { calls += "imdbStart:$redo" }
+    override fun imdbCancel() { calls += "imdbCancel" }
+    override fun imdbEstimateMb(redo: Boolean) = if (redo) 770 else imdbEstimate
+    override fun imdbSetAuto(on: Boolean) { calls += "imdbAuto:$on" }
+    override fun imdbSetIndexEnabled(on: Boolean) { calls += "imdbIndex:$on" }
+    override fun imdbAutoCheck() = false
+    override fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int { calls += "match:${ids.joinToString(",")}"; return matchVisibleResult }
+
     override fun sourceStats(sourceId: String) = SourceStats(0u, 0u, 0u, null)
     override fun nowNext(channelIds: List<String>) = channelIds.map { NowNext(it, null, null, 0f) }
     override fun epgWindow(channelIds: List<String>, from: Long, to: Long) = emptyList<ProgrammeItem>()

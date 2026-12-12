@@ -103,6 +103,8 @@ export interface Prefs {
   lightChecked: boolean;
   /** Dica "reabrir último canal" já recusada nesta sessão não é persistida; guarda só o ligar/desligar. */
   reopenLastLive: boolean;
+  /** Pasta local com os .gz do IMDb (somente DEV no PC; vazio = baixar). */
+  imdbDir?: string;
 }
 
 export const DEFAULT_PREFS: Prefs = {

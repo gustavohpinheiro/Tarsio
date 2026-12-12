@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 iptv_core = { path = "../iptv_core" }
+iptv_ratings = { path = "../iptv_ratings" }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 # TLS via rustls + ring (sem aws-lc-rs): necessario para compilacao cruzada Android.

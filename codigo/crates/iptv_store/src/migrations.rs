@@ -165,8 +165,32 @@ CREATE TABLE settings (
 ) WITHOUT ROWID;
 ";
 
+/// Migração 3: notas do IMDb (resultado do trabalho em fluxo; o catálogo guarda só a chave).
+/// `rkey` = chave `título|ano` do item (preenchida na importação e, para linhas antigas,
+/// na abertura do banco); `imdb_seen` guarda as chaves já processadas (para saber o que é novo).
+const V3_NOTAS_IMDB: &str = "
+ALTER TABLE vod ADD COLUMN rkey TEXT;
+ALTER TABLE series ADD COLUMN rkey TEXT;
+CREATE TABLE imdb_ratings (
+    kind       TEXT NOT NULL,        -- 'm' filme, 's' série
+    k          TEXT NOT NULL,        -- chave `título|ano`
+    imdb_id    TEXT NOT NULL,
+    rating10   INTEGER NOT NULL,     -- nota x10 (7.8 -> 78)
+    votes      INTEGER NOT NULL,
+    confidence INTEGER NOT NULL,
+    matched_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, k)
+) WITHOUT ROWID;
+CREATE TABLE imdb_seen (
+    kind TEXT NOT NULL,
+    k    TEXT NOT NULL,
+    at   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, k)
+) WITHOUT ROWID;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
-pub const MIGRATIONS: &[&str] = &[V1_CATALOGO, V2_USUARIO_E_EPG];
+pub const MIGRATIONS: &[&str] = &[V1_CATALOGO, V2_USUARIO_E_EPG, V3_NOTAS_IMDB];
 
 /// Versão mais recente do esquema.
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;

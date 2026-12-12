@@ -27,3 +27,36 @@ fun progressFraction(start: Long, stop: Long, now: Long): Float {
     if (d <= 0f) return 0f
     return ((now - start) / d).coerceIn(0f, 1f)
 }
+
+/** "7.8" (nota do IMDb com uma casa e ponto decimal, como no site). */
+fun imdbRatingText(r: Double): String = String.format(java.util.Locale.US, "%.1f", r)
+
+/** "151 mil votos" / "1,2 mi de votos" (pt-BR). Outros idiomas usam [imdbVotesText] com [lang]. */
+fun imdbVotesText(v: Long, lang: String = "pt-BR"): String {
+    fun dec(n: Double): String {
+        val s = String.format(java.util.Locale.US, "%.1f", n).removeSuffix(".0")
+        return if (lang == "en") s else s.replace('.', ',')
+    }
+    return when (lang) {
+        "en" -> when {
+            v >= 1_000_000 -> dec(v / 1e6) + "M votes"
+            v >= 1_000 -> "${Math.round(v / 1000.0)}K votes"
+            else -> "$v votes"
+        }
+        "es" -> when {
+            v >= 1_000_000 -> dec(v / 1e6) + " M de votos"
+            v >= 1_000 -> "${Math.round(v / 1000.0)} mil votos"
+            else -> "$v votos"
+        }
+        else -> when {
+            v >= 1_000_000 -> dec(v / 1e6) + " mi de votos"
+            v >= 1_000 -> "${Math.round(v / 1000.0)} mil votos"
+            v == 1L -> "1 voto"
+            else -> "$v votos"
+        }
+    }
+}
+
+/** Tamanho legível do índice local ("6,1 MB"). */
+fun formatBytesMb(bytes: Long): String =
+    String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0).replace('.', ',')

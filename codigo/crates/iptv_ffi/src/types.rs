@@ -332,6 +332,12 @@ pub struct MediaItem {
     pub parent_id: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+    /// Nota do IMDb (0 a 10, uma casa) quando o trabalho de notas já casou este item.
+    pub imdb_rating: Option<f64>,
+    pub imdb_votes: Option<u32>,
+    pub imdb_id: Option<String>,
+    /// Sem nota ainda porque o item está na fila de casamento ("sem nota ainda").
+    pub imdb_pending: bool,
 }
 
 impl MediaItem {
@@ -357,6 +363,10 @@ impl MediaItem {
             parent_id: None,
             season: None,
             episode: None,
+            imdb_rating: None,
+            imdb_votes: None,
+            imdb_id: None,
+            imdb_pending: false,
         }
     }
 
@@ -412,6 +422,43 @@ pub struct SeriesWatch {
     pub series_id: String,
     pub watched: u32,
     pub total: u32,
+}
+
+/// Ordem das listas de filmes e séries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ItemSort {
+    /// Ordem do provedor.
+    Default,
+    /// Maior nota do IMDb primeiro (sem nota por último).
+    Rating,
+}
+
+/// Situação do trabalho de notas do IMDb.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ImdbStatus {
+    pub running: bool,
+    /// 0 = títulos alternativos, 1 = títulos, 2 = notas.
+    pub file: u32,
+    /// 0.0 a 1.0 sobre o download total.
+    pub fraction: f64,
+    /// O que está rodando: 0 = nada, 1 = passagem completa (~770 MB), 2 = só notas (~9 MB),
+    /// 3 = casando com o índice local (sem rede).
+    pub mode: u32,
+    /// Texto do último erro (já em português), se houve.
+    pub error: Option<String>,
+    /// A última execução não baixou nada porque as bases não mudaram.
+    pub up_to_date: bool,
+    /// Notas guardadas.
+    pub ratings: u32,
+    /// Instante Unix da última atualização.
+    pub updated_at: Option<i64>,
+    pub auto_enabled: bool,
+    /// Itens à espera de casamento.
+    pub queue: u32,
+    /// Tamanho do índice local em disco (0 = não existe).
+    pub index_bytes: u64,
+    /// "Índice local do IMDb" ligado.
+    pub index_enabled: bool,
 }
 
 /// Configuração de DNS (`mode`: `system|google|cloudflare|custom`).
@@ -553,6 +600,8 @@ pub enum EngineEvent {
     EpgFailed {
         message: String,
     },
+    /// O trabalho de notas do IMDb mudou (progresso, fim ou erro): leia `imdb_status()`.
+    ImdbChanged,
 }
 
 /// Adaptador do cofre Kotlin para o trait do núcleo.

@@ -1,0 +1,946 @@
+//! Trabalhos de notas em fluxo. O aparelho nunca guarda a base completa do IMDb:
+//!
+//! * [`RatingsJob`] (passagem completa): akas -> basics -> ratings (~760 MB), só retém os
+//!   candidatos das chaves pedidas. Em modo índice (`with_index`) a ordem é ratings -> basics ->
+//!   akas e, além das notas, grava um **índice local compacto** (filmes/séries com >= 100 votos).
+//! * [`RatingsOnlyJob`] (diferencial): só `title.ratings` (~9 MB); atualiza nota/votos dos
+//!   `imdb_id` já conhecidos, sem rever o casamento.
+//! * [`match_index`]: casa chaves novas contra o índice local, sem rede.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+
+use serde::{Deserialize, Serialize};
+
+use crate::genres::{genre_mask, hints_for, is_skipped_category, Hints};
+use crate::gz::GzLines;
+use crate::matcher::{pick, Candidate, Confidence, Kind};
+use crate::text::{clean_title, index_key};
+
+/// Endereço oficial das bases públicas.
+pub const DEFAULT_BASE: &str = "https://datasets.imdbws.com";
+
+/// Votos mínimos para um título entrar no índice local.
+pub const INDEX_MIN_VOTES: u32 = 100;
+/// Marca da primeira linha do índice local.
+pub const INDEX_MAGIC: &str = "TNIDX1";
+
+/// Arquivos das bases públicas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DataFile {
+    Akas,
+    Basics,
+    Ratings,
+}
+
+impl DataFile {
+    /// Ordem da passagem enxuta.
+    pub const ALL: [DataFile; 3] = [DataFile::Akas, DataFile::Basics, DataFile::Ratings];
+    /// Ordem da passagem que gera o índice local.
+    pub const INDEX_ORDER: [DataFile; 3] = [DataFile::Ratings, DataFile::Basics, DataFile::Akas];
+
+    pub fn file_name(self) -> &'static str {
+        match self {
+            DataFile::Akas => "title.akas.tsv.gz",
+            DataFile::Basics => "title.basics.tsv.gz",
+            DataFile::Ratings => "title.ratings.tsv.gz",
+        }
+    }
+
+    pub fn url(self) -> String {
+        self.url_in(DEFAULT_BASE)
+    }
+
+    /// URL do arquivo em outra base (testes, espelho local).
+    pub fn url_in(self, base: &str) -> String {
+        format!("{}/{}", base.trim_end_matches('/'), self.file_name())
+    }
+
+    /// Tamanho aproximado (bytes comprimidos) para estimar o progresso sem `Content-Length`.
+    pub fn approx_size(self) -> u64 {
+        match self {
+            DataFile::Akas => 530_000_000,
+            DataFile::Basics => 232_000_000,
+            DataFile::Ratings => 9_000_000,
+        }
+    }
+
+    /// 0 = akas, 1 = basics, 2 = ratings.
+    pub fn from_index(i: u8) -> Option<DataFile> {
+        DataFile::ALL.get(i as usize).copied()
+    }
+}
+
+/// Chave de armazenamento de uma nota: `chave|ano` (ano 0 = sem ano). O tipo vai à parte.
+pub fn storage_key(key: &str, year: Option<i32>) -> String {
+    format!("{key}|{}", year.unwrap_or(0))
+}
+
+/// Chave de um item do catálogo (título bruto + ano opcional vindo do provedor).
+pub fn item_key(title: &str, explicit_year: Option<i32>) -> Option<String> {
+    let c = clean_title(title);
+    if c.key.is_empty() {
+        return None;
+    }
+    Some(storage_key(&c.key, c.year.or(explicit_year)))
+}
+
+/// Item do catálogo a casar.
+#[derive(Debug, Clone)]
+pub struct NeededItem {
+    pub kind: Kind,
+    pub key: String,
+    pub year: Option<i32>,
+    pub hints: Hints,
+}
+
+/// Conjunto de itens necessários (unificados por tipo + chave + ano).
+#[derive(Debug, Default)]
+pub struct NeededSet {
+    items: HashMap<(Kind, String), NeededItem>,
+    skipped: HashSet<(Kind, String)>,
+}
+
+impl NeededSet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registra um item. `group` é o nome da categoria na playlist (dicas e ignorados).
+    /// Devolve `false` se o título é vazio ou a categoria é ignorada.
+    pub fn add(
+        &mut self,
+        kind: Kind,
+        title: &str,
+        explicit_year: Option<i32>,
+        group: &str,
+    ) -> bool {
+        let c = clean_title(title);
+        if c.key.is_empty() {
+            return false;
+        }
+        let year = c.year.or(explicit_year);
+        let sk = (kind, storage_key(&c.key, year));
+        if is_skipped_category(group) {
+            self.skipped.insert(sk);
+            return false;
+        }
+        let h = hints_for(group);
+        self.items
+            .entry(sk)
+            .and_modify(|i| i.hints.merge(h))
+            .or_insert(NeededItem {
+                kind,
+                key: c.key,
+                year,
+                hints: h,
+            });
+        true
+    }
+
+    fn finalize(&mut self) {
+        for s in &self.skipped {
+            self.items.remove(s);
+        }
+        self.skipped.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.items
+            .keys()
+            .filter(|k| !self.skipped.contains(*k))
+            .count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Chaves (tipo, `título|ano`) dos itens considerados.
+    pub fn keys(&self) -> impl Iterator<Item = (Kind, String)> + '_ {
+        self.items
+            .iter()
+            .filter(|(k, _)| !self.skipped.contains(*k))
+            .map(|(k, i)| (i.kind, k.1.clone()))
+    }
+
+    /// Mantém só os itens para os quais `keep(tipo, título|ano)` é verdadeiro (a fila de novos).
+    pub fn retain(&mut self, mut keep: impl FnMut(Kind, &str) -> bool) {
+        self.finalize();
+        self.items.retain(|k, i| keep(i.kind, &k.1));
+    }
+}
+
+/// Uma nota casada (cache persistente por chave de item).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingRecord {
+    /// `m` filme, `s` série.
+    pub k: String,
+    /// Chave `título|ano` (ver [`storage_key`]).
+    pub key: String,
+    pub imdb_id: String,
+    /// Nota x10 (7.8 -> 78).
+    pub rating10: u16,
+    pub votes: u32,
+    pub confidence: u8,
+    /// Instante Unix do casamento (0 = desconhecido).
+    #[serde(default)]
+    pub matched_at: i64,
+}
+
+impl RatingRecord {
+    pub fn kind(&self) -> Option<Kind> {
+        self.k.chars().next().and_then(Kind::from_char)
+    }
+
+    pub fn confidence(&self) -> Option<Confidence> {
+        Confidence::from_u8(self.confidence)
+    }
+}
+
+/// Estatísticas do resultado.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingStats {
+    pub movies_needed: u32,
+    pub movies_matched: u32,
+    pub series_needed: u32,
+    pub series_matched: u32,
+    pub by_confidence: [u32; 4],
+    pub no_candidate: u32,
+    pub year_rejected: u32,
+    pub ambiguous: u32,
+}
+
+/// Resultado de um casamento.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RatingsResult {
+    pub records: Vec<RatingRecord>,
+    pub stats: RatingStats,
+    /// Todas as chaves consideradas (tipo `m`/`s`, `título|ano`): as sem nota viram cache
+    /// negativo e não são tentadas de novo até o próximo "Refazer casamento".
+    #[serde(default)]
+    pub processed: Vec<(String, String)>,
+}
+
+/// Atualização diferencial: nova nota/votos de um título já conhecido.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingUpdate {
+    pub imdb_id: String,
+    pub rating10: u16,
+    pub votes: u32,
+}
+
+/// Informações do índice local gravado.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexStats {
+    pub titles: u32,
+    pub bytes: u64,
+}
+
+/// Número de um `tconst` (`tt0111161` -> 111161).
+fn tnum(b: &[u8]) -> Option<u32> {
+    let d = b.strip_prefix(b"tt")?;
+    if d.is_empty() || d.len() > 9 {
+        return None;
+    }
+    let mut n = 0u64;
+    for c in d {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n * 10 + u64::from(c - b'0');
+    }
+    u32::try_from(n).ok()
+}
+
+fn tstr(n: u32) -> String {
+    format!("tt{n:07}")
+}
+
+fn parse_rating10(s: &str) -> Option<u16> {
+    let (a, b) = s.split_once('.').unwrap_or((s, "0"));
+    let a: u16 = a.parse().ok()?;
+    let d: u16 = b.chars().next()?.to_digit(10)? as u16;
+    Some(a * 10 + d)
+}
+
+fn field<'a>(it: &mut std::slice::Split<'a, u8, impl FnMut(&u8) -> bool>) -> &'a [u8] {
+    it.next().unwrap_or(&[])
+}
+
+struct TitleInfo {
+    kind: Kind,
+    year: Option<i32>,
+    genres: u32,
+    /// Chaves pelas quais este título é encontrado (principal, original, akas BR/PT).
+    keys: Vec<String>,
+    /// Título original normalizado.
+    orig_key: Option<String>,
+}
+
+/// Progresso (bytes comprimidos lidos do arquivo atual).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobProgress {
+    pub file: Option<DataFile>,
+    pub bytes_in: u64,
+    pub lines: u64,
+}
+
+/// Candidato a uma chave durante a resolução.
+struct Cand {
+    kind: Kind,
+    c: Candidate,
+}
+
+/// Escolhe, para cada item, o melhor candidato (lógica comum à passagem completa e ao índice).
+fn resolve(
+    needed: &NeededSet,
+    cands: &HashMap<String, Vec<Cand>>,
+    current_year: i32,
+    now: i64,
+) -> RatingsResult {
+    let mut stats = RatingStats::default();
+    let mut records = Vec::new();
+    let mut processed = Vec::new();
+    let mut items: Vec<&NeededItem> = needed.items.values().collect();
+    items.sort_by(|a, b| (a.kind, &a.key, a.year).cmp(&(b.kind, &b.key, b.year)));
+    for it in items {
+        processed.push((it.kind.as_char().to_string(), storage_key(&it.key, it.year)));
+        match it.kind {
+            Kind::Movie => stats.movies_needed += 1,
+            Kind::Series => stats.series_needed += 1,
+        }
+        let mut list: Vec<Candidate> = cands
+            .get(&it.key)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.kind == it.kind)
+            .map(|c| c.c.clone())
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.dedup_by(|a, b| a.id == b.id);
+        if list.is_empty() {
+            stats.no_candidate += 1;
+            continue;
+        }
+        match pick(&list, it.year, &it.hints, current_year) {
+            Some((i, conf)) => {
+                let c = &list[i];
+                match it.kind {
+                    Kind::Movie => stats.movies_matched += 1,
+                    Kind::Series => stats.series_matched += 1,
+                }
+                stats.by_confidence[conf as usize - 1] += 1;
+                records.push(RatingRecord {
+                    k: it.kind.as_char().to_string(),
+                    key: storage_key(&it.key, it.year),
+                    imdb_id: c.id.clone(),
+                    rating10: c.rating10,
+                    votes: c.votes,
+                    confidence: conf as u8,
+                    matched_at: now,
+                });
+            }
+            None if it.year.is_some() => stats.year_rejected += 1,
+            None => stats.ambiguous += 1,
+        }
+    }
+    RatingsResult {
+        records,
+        stats,
+        processed,
+    }
+}
+
+/// Passagem completa em fluxo. Uso: `begin(f)`, `push(..)*`, `end()` para cada um dos três
+/// arquivos (na ordem de [`RatingsJob::order`]) e `finish()`.
+pub struct RatingsJob {
+    needed: NeededSet,
+    keys: HashSet<String>,
+    current_year: i32,
+    index_mode: bool,
+    file: Option<DataFile>,
+    done: Vec<DataFile>,
+    gz: GzLines,
+    lines_in_file: u64,
+    lines_total: u64,
+    akas: HashMap<u32, Vec<String>>,
+    titles: HashMap<u32, TitleInfo>,
+    rated: HashMap<u32, (u16, u32)>,
+}
+
+impl RatingsJob {
+    /// Passagem enxuta (akas, basics, ratings). `current_year` entra no critério de
+    /// "lançamentos" (sem relógio aqui: wasm).
+    pub fn new(needed: NeededSet, current_year: i32) -> Self {
+        Self::build(needed, current_year, false)
+    }
+
+    /// Passagem que também prepara o índice local (ratings, basics, akas).
+    pub fn with_index(needed: NeededSet, current_year: i32) -> Self {
+        Self::build(needed, current_year, true)
+    }
+
+    fn build(mut needed: NeededSet, current_year: i32, index_mode: bool) -> Self {
+        needed.finalize();
+        let keys = needed.items.values().map(|i| i.key.clone()).collect();
+        Self {
+            needed,
+            keys,
+            current_year,
+            index_mode,
+            file: None,
+            done: Vec::new(),
+            gz: GzLines::new(),
+            lines_in_file: 0,
+            lines_total: 0,
+            akas: HashMap::new(),
+            titles: HashMap::new(),
+            rated: HashMap::new(),
+        }
+    }
+
+    /// Ordem em que os arquivos devem ser entregues.
+    pub fn order(&self) -> [DataFile; 3] {
+        if self.index_mode {
+            DataFile::INDEX_ORDER
+        } else {
+            DataFile::ALL
+        }
+    }
+
+    pub fn progress(&self) -> JobProgress {
+        JobProgress {
+            file: self.file,
+            bytes_in: self.gz.bytes_in,
+            lines: self.lines_total + self.lines_in_file,
+        }
+    }
+
+    /// Itens a casar (já sem categorias ignoradas).
+    pub fn needed_len(&self) -> usize {
+        self.needed.items.len()
+    }
+
+    /// Tamanhos das tabelas internas (akas, títulos, notas).
+    pub fn table_sizes(&self) -> (usize, usize, usize) {
+        (self.akas.len(), self.titles.len(), self.rated.len())
+    }
+
+    /// Começa um arquivo, na ordem de [`RatingsJob::order`].
+    pub fn begin(&mut self, file: DataFile) -> Result<(), String> {
+        if self.file.is_some() {
+            return Err("arquivo anterior ainda aberto".into());
+        }
+        let order = self.order();
+        let expected = order[self.done.len().min(2)];
+        if self.done.len() >= 3 || file != expected {
+            return Err(format!(
+                "ordem inválida: esperado {}, recebido {}",
+                expected.file_name(),
+                file.file_name()
+            ));
+        }
+        self.file = Some(file);
+        self.gz = GzLines::new();
+        self.lines_in_file = 0;
+        Ok(())
+    }
+
+    fn sink(&mut self, file: DataFile) -> (Sink<'_>, &mut GzLines) {
+        (
+            Sink {
+                file,
+                index: self.index_mode,
+                keys: &self.keys,
+                akas: &mut self.akas,
+                titles: &mut self.titles,
+                rated: &mut self.rated,
+                lines: &mut self.lines_in_file,
+            },
+            &mut self.gz,
+        )
+    }
+
+    /// Entrega bytes (comprimidos) do arquivo aberto.
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        let file = self.file.ok_or("nenhum arquivo aberto")?;
+        let (mut sink, gz) = self.sink(file);
+        gz.push(chunk, &mut |l| sink.line(l))
+    }
+
+    /// Fecha o arquivo aberto (falha se o gzip veio truncado).
+    pub fn end(&mut self) -> Result<(), String> {
+        let file = self.file.ok_or("nenhum arquivo aberto")?;
+        let (mut sink, gz) = self.sink(file);
+        gz.finish(&mut |l| sink.line(l))?;
+        if !gz.complete() {
+            return Err("arquivo vazio ou incompleto".into());
+        }
+        self.lines_total += self.lines_in_file;
+        self.lines_in_file = 0;
+        self.done.push(file);
+        self.file = None;
+        Ok(())
+    }
+
+    /// Lê um arquivo inteiro de um `Read`. `on_chunk(bytes_lidos)` devolve `false` para cancelar.
+    pub fn feed_reader<R: Read>(
+        &mut self,
+        file: DataFile,
+        r: R,
+        on_chunk: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), String> {
+        self.begin(file)?;
+        feed(r, on_chunk, &mut |b| self.push(b))?;
+        self.end()
+    }
+
+    fn candidates(&self) -> HashMap<String, Vec<Cand>> {
+        let mut by_key: HashMap<String, Vec<Cand>> = HashMap::new();
+        for (id, t) in &self.titles {
+            let Some(&(r, v)) = self.rated.get(id) else {
+                continue;
+            };
+            for k in &t.keys {
+                if !self.keys.contains(k) {
+                    continue;
+                }
+                by_key.entry(k.clone()).or_default().push(Cand {
+                    kind: t.kind,
+                    c: Candidate {
+                        id: tstr(*id),
+                        year: t.year,
+                        votes: v,
+                        rating10: r,
+                        genres: t.genres,
+                        orig_is_key: t.orig_key.as_deref() == Some(k.as_str()),
+                    },
+                });
+            }
+        }
+        by_key
+    }
+
+    /// Casa tudo. Exige os três arquivos lidos. `now` = instante Unix do casamento.
+    pub fn finish(self, now: i64) -> Result<RatingsResult, String> {
+        if self.done.len() != 3 {
+            return Err("faltam arquivos do IMDb".into());
+        }
+        Ok(resolve(
+            &self.needed,
+            &self.candidates(),
+            self.current_year,
+            now,
+        ))
+    }
+
+    /// Como [`RatingsJob::finish`] e grava o índice local (gzip) em `out`. Só em modo índice.
+    pub fn finish_with_index(
+        self,
+        now: i64,
+        out: &mut dyn Write,
+    ) -> Result<(RatingsResult, IndexStats), String> {
+        if !self.index_mode {
+            return Err("o trabalho não foi criado com índice".into());
+        }
+        if self.done.len() != 3 {
+            return Err("faltam arquivos do IMDb".into());
+        }
+        let result = resolve(&self.needed, &self.candidates(), self.current_year, now);
+        let mut enc =
+            flate2::write::GzEncoder::new(CountW { w: out, n: 0 }, flate2::Compression::new(6));
+        let io = |e: std::io::Error| e.to_string();
+        writeln!(enc, "{INDEX_MAGIC}").map_err(io)?;
+        let mut ids: Vec<u32> = self.titles.keys().copied().collect();
+        ids.sort_unstable();
+        let mut titles = 0u32;
+        for id in ids {
+            let t = &self.titles[&id];
+            let Some(&(r, v)) = self.rated.get(&id) else {
+                continue;
+            };
+            if v < INDEX_MIN_VOTES || t.keys.is_empty() {
+                continue;
+            }
+            writeln!(
+                enc,
+                "{}\t{}\t{}\t{:x}\t{}\t{}\t{}\t{}",
+                id,
+                t.kind.as_char(),
+                t.year.unwrap_or(0),
+                t.genres,
+                v,
+                r,
+                t.orig_key.as_deref().unwrap_or(""),
+                t.keys.join(",")
+            )
+            .map_err(io)?;
+            titles += 1;
+        }
+        let w = enc.finish().map_err(io)?;
+        Ok((result, IndexStats { titles, bytes: w.n }))
+    }
+}
+
+struct CountW<'a> {
+    w: &'a mut dyn Write,
+    n: u64,
+}
+
+impl Write for CountW<'_> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let k = self.w.write(b)?;
+        self.n += k as u64;
+        Ok(k)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.w.flush()
+    }
+}
+
+fn feed<R: Read>(
+    mut r: R,
+    on_chunk: &mut dyn FnMut(u64) -> bool,
+    push: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(());
+        }
+        total += n as u64;
+        push(&buf[..n])?;
+        if !on_chunk(total) {
+            return Err("cancelado".into());
+        }
+    }
+}
+
+/// Lógica por linha de cada arquivo (separada de `RatingsJob` para dividir empréstimos).
+struct Sink<'a> {
+    file: DataFile,
+    index: bool,
+    keys: &'a HashSet<String>,
+    akas: &'a mut HashMap<u32, Vec<String>>,
+    titles: &'a mut HashMap<u32, TitleInfo>,
+    rated: &'a mut HashMap<u32, (u16, u32)>,
+    lines: &'a mut u64,
+}
+
+type Fields<'x, F> = std::slice::Split<'x, u8, F>;
+
+impl Sink<'_> {
+    fn line(&mut self, l: &[u8]) {
+        *self.lines += 1;
+        if *self.lines == 1 {
+            return; // cabeçalho
+        }
+        let mut it = l.split(|b| *b == b'\t');
+        match self.file {
+            DataFile::Akas => self.akas_line(&mut it),
+            DataFile::Basics => self.basics_line(&mut it),
+            DataFile::Ratings => self.ratings_line(&mut it),
+        }
+    }
+
+    fn akas_line(&mut self, it: &mut Fields<'_, impl FnMut(&u8) -> bool>) {
+        // titleId ordering title region language ...
+        let id = field(it);
+        let _ = field(it);
+        let title = field(it);
+        let region = field(it);
+        let lang = field(it);
+        if !(region == b"BR" || region == b"PT" || lang == b"pt") {
+            return;
+        }
+        let Some(id) = tnum(id) else { return };
+        if self.index && !self.titles.contains_key(&id) {
+            return;
+        }
+        let Ok(title) = std::str::from_utf8(title) else {
+            return;
+        };
+        let k = index_key(title);
+        if k.is_empty() {
+            return;
+        }
+        if self.index {
+            if let Some(t) = self.titles.get_mut(&id) {
+                if !t.keys.contains(&k) {
+                    t.keys.push(k);
+                }
+            }
+        } else if self.keys.contains(&k) {
+            let v = self.akas.entry(id).or_default();
+            if !v.contains(&k) {
+                v.push(k);
+            }
+        }
+    }
+
+    fn basics_line(&mut self, it: &mut Fields<'_, impl FnMut(&u8) -> bool>) {
+        // tconst titleType primaryTitle originalTitle isAdult startYear endYear runtime genres
+        let id = field(it);
+        let ty = field(it);
+        let kind = match ty {
+            b"movie" | b"tvMovie" | b"video" | b"tvSpecial" => Kind::Movie,
+            b"tvSeries" | b"tvMiniSeries" => Kind::Series,
+            _ => return,
+        };
+        let primary = field(it);
+        let original = field(it);
+        let _adult = field(it);
+        let start = field(it);
+        let _end = field(it);
+        let _rt = field(it);
+        let genres = field(it);
+        let Some(id) = tnum(id) else { return };
+        let votes = if self.index {
+            match self.rated.get(&id) {
+                Some(&(_, v)) => v,
+                None => return, // sem nota: nunca é candidato
+            }
+        } else {
+            0
+        };
+        let mut keys: Vec<String> = self.akas.get(&id).cloned().unwrap_or_default();
+        let pk = std::str::from_utf8(primary)
+            .map(index_key)
+            .unwrap_or_default();
+        let ok = if original == primary {
+            pk.clone()
+        } else {
+            std::str::from_utf8(original)
+                .map(index_key)
+                .unwrap_or_default()
+        };
+        let wanted = !keys.is_empty()
+            || (!pk.is_empty() && self.keys.contains(&pk))
+            || (!ok.is_empty() && self.keys.contains(&ok));
+        let indexed = self.index && votes >= INDEX_MIN_VOTES;
+        if !(wanted || indexed) {
+            return;
+        }
+        for k in [&pk, &ok] {
+            if !k.is_empty() && !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        }
+        if keys.is_empty() {
+            return;
+        }
+        let year = std::str::from_utf8(start).ok().and_then(|s| s.parse().ok());
+        let genres = std::str::from_utf8(genres).map(genre_mask).unwrap_or(0);
+        self.titles.insert(
+            id,
+            TitleInfo {
+                kind,
+                year,
+                genres,
+                keys,
+                orig_key: (!ok.is_empty()).then_some(ok),
+            },
+        );
+    }
+
+    fn ratings_line(&mut self, it: &mut Fields<'_, impl FnMut(&u8) -> bool>) {
+        let id = field(it);
+        let r = field(it);
+        let v = field(it);
+        let Some(id) = tnum(id) else { return };
+        if !self.index && !self.titles.contains_key(&id) {
+            return;
+        }
+        let rating = std::str::from_utf8(r).ok().and_then(parse_rating10);
+        let votes = std::str::from_utf8(v).ok().and_then(|s| s.parse().ok());
+        if let (Some(r), Some(v)) = (rating, votes) {
+            self.rated.insert(id, (r, v));
+        }
+    }
+}
+
+/// Atualização diferencial: lê só `title.ratings` e devolve a nota atual dos ids conhecidos.
+pub struct RatingsOnlyJob {
+    ids: HashSet<u32>,
+    found: Vec<RatingUpdate>,
+    gz: GzLines,
+    lines: u64,
+    open: bool,
+    ended: bool,
+}
+
+impl RatingsOnlyJob {
+    /// `ids`: `imdb_id` (`tt0111161`) dos itens já casados.
+    pub fn new<'a>(ids: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            ids: ids.into_iter().filter_map(|s| tnum(s.as_bytes())).collect(),
+            found: Vec::new(),
+            gz: GzLines::new(),
+            lines: 0,
+            open: false,
+            ended: false,
+        }
+    }
+
+    pub fn known_len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn begin(&mut self) -> Result<(), String> {
+        if self.open || self.ended {
+            return Err("arquivo já aberto ou concluído".into());
+        }
+        self.open = true;
+        Ok(())
+    }
+
+    fn on_line(ids: &HashSet<u32>, found: &mut Vec<RatingUpdate>, lines: &mut u64, l: &[u8]) {
+        *lines += 1;
+        if *lines == 1 {
+            return;
+        }
+        let mut it = l.split(|b| *b == b'\t');
+        let Some(id) = tnum(field(&mut it)) else {
+            return;
+        };
+        if !ids.contains(&id) {
+            return;
+        }
+        let r = std::str::from_utf8(field(&mut it))
+            .ok()
+            .and_then(parse_rating10);
+        let v = std::str::from_utf8(field(&mut it))
+            .ok()
+            .and_then(|s| s.parse().ok());
+        if let (Some(r), Some(v)) = (r, v) {
+            found.push(RatingUpdate {
+                imdb_id: tstr(id),
+                rating10: r,
+                votes: v,
+            });
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if !self.open {
+            return Err("nenhum arquivo aberto".into());
+        }
+        let (ids, found, lines) = (&self.ids, &mut self.found, &mut self.lines);
+        self.gz
+            .push(chunk, &mut |l| Self::on_line(ids, found, lines, l))
+    }
+
+    pub fn end(&mut self) -> Result<(), String> {
+        if !self.open {
+            return Err("nenhum arquivo aberto".into());
+        }
+        let (ids, found, lines) = (&self.ids, &mut self.found, &mut self.lines);
+        self.gz
+            .finish(&mut |l| Self::on_line(ids, found, lines, l))?;
+        if !self.gz.complete() {
+            return Err("arquivo vazio ou incompleto".into());
+        }
+        self.open = false;
+        self.ended = true;
+        Ok(())
+    }
+
+    pub fn feed_reader<R: Read>(
+        &mut self,
+        r: R,
+        on_chunk: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), String> {
+        self.begin()?;
+        feed(r, on_chunk, &mut |b| self.push(b))?;
+        self.end()
+    }
+
+    pub fn bytes_in(&self) -> u64 {
+        self.gz.bytes_in
+    }
+
+    pub fn finish(self) -> Result<Vec<RatingUpdate>, String> {
+        if !self.ended {
+            return Err("arquivo de notas incompleto".into());
+        }
+        Ok(self.found)
+    }
+}
+
+/// Casa `needed` contra o índice local (gzip gravado por [`RatingsJob::finish_with_index`]),
+/// sem rede. Só guarda os candidatos das chaves pedidas.
+pub fn match_index<R: Read>(
+    r: R,
+    mut needed: NeededSet,
+    current_year: i32,
+    now: i64,
+) -> Result<RatingsResult, String> {
+    needed.finalize();
+    let keys: HashSet<String> = needed.items.values().map(|i| i.key.clone()).collect();
+    let mut cands: HashMap<String, Vec<Cand>> = HashMap::new();
+    let mut gz = GzLines::new();
+    let mut first = true;
+    let mut bad = false;
+    let mut on_line = |l: &[u8]| {
+        if first {
+            first = false;
+            bad = l != INDEX_MAGIC.as_bytes();
+            return;
+        }
+        let mut it = l.split(|b| *b == b'\t');
+        let id = field(&mut it);
+        let kind = field(&mut it);
+        let year = field(&mut it);
+        let genres = field(&mut it);
+        let votes = field(&mut it);
+        let rating = field(&mut it);
+        let orig = field(&mut it);
+        let ks = field(&mut it);
+        let (Some(id), Some(kind)) = (
+            std::str::from_utf8(id)
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok()),
+            kind.first().and_then(|c| Kind::from_char(*c as char)),
+        ) else {
+            return;
+        };
+        fn p(b: &[u8]) -> Option<&str> {
+            std::str::from_utf8(b).ok()
+        }
+        let year: i32 = p(year).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let genres = p(genres)
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .unwrap_or(0);
+        let votes: u32 = p(votes).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let rating: u16 = p(rating).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let Some(ks) = p(ks) else { return };
+        let orig = p(orig).unwrap_or("");
+        for k in ks.split(',') {
+            if keys.contains(k) {
+                cands.entry(k.to_string()).or_default().push(Cand {
+                    kind,
+                    c: Candidate {
+                        id: tstr(id),
+                        year: (year != 0).then_some(year),
+                        votes,
+                        rating10: rating,
+                        genres,
+                        orig_is_key: orig == k,
+                    },
+                });
+            }
+        }
+    };
+    feed(r, &mut |_| true, &mut |b| gz.push(b, &mut on_line))?;
+    gz.finish(&mut on_line)?;
+    if !gz.complete() {
+        return Err("índice local incompleto".into());
+    }
+    if bad {
+        return Err("índice local de versão desconhecida".into());
+    }
+    Ok(resolve(&needed, &cands, current_year, now))
+}

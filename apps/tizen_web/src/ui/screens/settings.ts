@@ -10,6 +10,7 @@ import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
 import { MainScreen } from '../shell';
+import { estimateMb } from '../../core/imdb';
 import { setLang, tr, type Lang } from '../strings';
 import { VirtualView } from '../virtual';
 
@@ -26,11 +27,12 @@ interface Row {
   note?: boolean;
 }
 
-type SectionId = 'sources' | 'epg' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'sources' | 'epg' | 'imdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'sources', key: 'set.sources' },
   { id: 'epg', key: 'set.epg' },
+  { id: 'imdb', key: 'imdb.title' },
   { id: 'player', key: 'set.player' },
   { id: 'network', key: 'set.network' },
   { id: 'parental', key: 'set.parental' },
@@ -107,6 +109,33 @@ export class SettingsScreen extends MainScreen {
     this.paint();
   }
 
+  /** Texto do download estimado do que o botão faria agora. */
+  private imdbEstimate(redo: boolean): string {
+    const mb = estimateMb(this.ctx.imdb.userPlan(redo));
+    return mb >= 700 ? tr('imdb.estimate_full') : mb > 0 ? tr('imdb.estimate_ratings') : tr('imdb.estimate_none');
+  }
+
+  /** Confirma (mostrando o tamanho do download) e inicia o trabalho. */
+  private runImdb(redo: boolean): void {
+    const plan = this.ctx.imdb.userPlan(redo);
+    const go = () => {
+      void this.ctx.imdb.run(plan).then(() => {
+        const s = this.ctx.imdb.state;
+        if (s.error) this.ctx.toast(s.error);
+        else this.ctx.toast(tr(s.upToDate ? 'imdb.up_to_date' : 'imdb.done'));
+        this.ctx.refresh();
+      });
+      this.refresh();
+    };
+    if (estimateMb(plan) >= 100) this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
+    else go();
+  }
+
+  /** Progresso do trabalho em curso (chamado pelo App a cada passo). */
+  onImdb(): void {
+    if (SECTIONS[this.secIdx].id === 'imdb') this.refresh();
+  }
+
   refresh(): void {
     this.buildRows();
     this.paint();
@@ -174,6 +203,55 @@ export class SettingsScreen extends MainScreen {
             }),
         });
         rows.push({ label: tr('set.epg_status', snap.counts.epg_matched) });
+        break;
+      }
+      case 'imdb': {
+        const im = this.ctx.imdb;
+        const st = im.state;
+        const known = im.known();
+        if (st.running) {
+          const pct = Math.round(st.fraction * 100);
+          rows.push({ label: tr(st.mode === 'ratings' ? 'imdb.running_ratings' : 'imdb.running_full', pct), note: true });
+          rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
+        } else {
+          rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
+          rows.push({
+            label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),
+            value: this.imdbEstimate(false),
+            hint: tr('imdb.attribution'),
+            run: () => this.runImdb(false),
+          });
+          rows.push({
+            label: tr('imdb.redo'),
+            hint: tr('imdb.redo_hint'),
+            run: () => this.ctx.modal.confirm(tr('imdb.redo_hint'), () => this.runImdb(true), tr('imdb.redo')),
+          });
+          rows.push({
+            label: tr('imdb.auto'),
+            value: im.meta.auto ? tr('common.on') : tr('common.off'),
+            run: () => {
+              im.setAuto(!im.meta.auto);
+              this.refresh();
+            },
+          });
+          if (this.ctx.net.dev) {
+            rows.push({
+              label: tr('imdb.dev_dir'),
+              value: this.ctx.prefs().imdbDir || '—',
+              run: () =>
+                this.ctx.modal.form(tr('imdb.dev_dir'), [{ key: 'dir', label: tr('imdb.dev_dir'), value: this.ctx.prefs().imdbDir ?? '', type: 'text' }], tr('common.save'), (v) => {
+                  this.ctx.savePrefs({ imdbDir: v.dir.trim() });
+                  this.refresh();
+                }),
+            });
+          }
+          if (st.error) rows.push({ label: tr('status.error', tr('imdb.title'), st.error), note: true });
+          else if (st.upToDate) rows.push({ label: tr('imdb.up_to_date'), note: true });
+          else if (im.meta.updatedAt > 0) rows.push({ label: tr('imdb.updated', new Date(im.meta.updatedAt * 1000).toLocaleDateString()), note: true });
+        }
+        if (isTizen()) rows.push({ label: tr('imdb.tizen_note'), note: true });
+        rows.push({ label: tr('imdb.attribution'), note: true });
+        rows.push({ label: tr('imdb.noncommercial'), note: true });
         break;
       }
       case 'player': {
@@ -312,6 +390,8 @@ export class SettingsScreen extends MainScreen {
           label: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }),
         });
         rows.push({ label: tr('set.clear_cache'), run: () => this.clearCache() });
+        rows.push({ label: tr('imdb.attribution'), note: true });
+        rows.push({ label: tr('imdb.noncommercial'), note: true });
         break;
       }
     }

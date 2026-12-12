@@ -1,0 +1,14 @@
+[package]
+name = "iptv_ratings"
+description = "Notas do IMDb para o catálogo: limpeza de títulos, casamento puro e leitura em fluxo (gzip) das bases públicas não comerciais. Compila para nativo e wasm32."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# backend `miniz_oxide` (Rust puro): compila para wasm32 sem C.
+flate2 = "1.1.11"
+memchr = "2.7"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+unicode-normalization = "0.1.26"

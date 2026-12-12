@@ -1,0 +1,148 @@
+//! Três passagens sobre bases sintéticas (gzip pequeno): casamento, fluxo em pedaços e erros.
+
+use std::io::Write;
+
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use iptv_ratings::{DataFile, Kind, NeededSet, RatingsJob};
+
+fn gz(text: &str) -> Vec<u8> {
+    let mut e = GzEncoder::new(Vec::new(), Compression::fast());
+    e.write_all(text.as_bytes()).unwrap();
+    e.finish().unwrap()
+}
+
+const AKAS: &str =
+    "titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n\
+tt0000001\t1\tO Poderoso Chef\u{e3}o\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000002\t1\tVingadores\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000003\t1\tThe Dark Knight\tUS\ten\t\\N\t\\N\t0\n\
+tt0000004\t1\tDuna\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000005\t1\tDuna\tBR\tpt\t\\N\t\\N\t0\n";
+
+const BASICS: &str = "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n\
+tt0000001\tmovie\tThe Godfather\tThe Godfather\t0\t1972\t\\N\t175\tCrime,Drama\n\
+tt0000002\tmovie\tThe Avengers\tThe Avengers\t0\t2012\t\\N\t143\tAction,Adventure\n\
+tt0000003\tmovie\tThe Dark Knight\tThe Dark Knight\t0\t2008\t\\N\t152\tAction,Crime\n\
+tt0000004\tmovie\tDune\tDune\t0\t1984\t\\N\t137\tAdventure,Sci-Fi\n\
+tt0000005\tmovie\tDune\tDune\t0\t2021\t\\N\t155\tAdventure,Sci-Fi\n\
+tt0000006\ttvEpisode\tDune\tDune\t0\t2021\t\\N\t10\tDrama\n\
+tt0000007\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t45\tCrime,Drama\n\
+tt0000008\tmovie\tSem Nota\tSem Nota\t0\t2000\t\\N\t90\tDrama\n";
+
+const RATINGS: &str = "tconst\taverageRating\tnumVotes\n\
+tt0000001\t9.2\t2000000\n\
+tt0000002\t8.0\t1400000\n\
+tt0000003\t9.0\t2800000\n\
+tt0000004\t6.3\t180000\n\
+tt0000005\t8.0\t700000\n\
+tt0000007\t9.5\t2100000\n";
+
+fn run(needed: NeededSet, chunk: usize) -> iptv_ratings::RatingsResult {
+    let mut job = RatingsJob::new(needed, 2026);
+    for (f, text) in [
+        (DataFile::Akas, AKAS),
+        (DataFile::Basics, BASICS),
+        (DataFile::Ratings, RATINGS),
+    ] {
+        job.begin(f).unwrap();
+        for c in gz(text).chunks(chunk) {
+            job.push(c).unwrap();
+        }
+        job.end().unwrap();
+    }
+    job.finish(1_700_000_000).unwrap()
+}
+
+fn needed() -> NeededSet {
+    let mut n = NeededSet::new();
+    n.add(
+        Kind::Movie,
+        "O Poderoso Chefão (1972) [L]",
+        None,
+        "FILMES | DRAMA",
+    );
+    n.add(Kind::Movie, "Vingadores [HDR]", None, "FILMES | AÇÃO");
+    n.add(Kind::Movie, "The Dark Knight", None, "FILMES | AÇÃO");
+    n.add(Kind::Movie, "Duna 2021", None, "FILMES | FICÇÃO E FANTASIA");
+    n.add(Kind::Movie, "Duna 2005", None, "FILMES | FICÇÃO E FANTASIA");
+    n.add(Kind::Series, "Breaking Bad", None, "SÉRIES | DRAMA");
+    n.add(Kind::Movie, "Filme Adulto", None, "FILMES | ADULTOS");
+    n.add(Kind::Movie, "Sem Nota", None, "FILMES | DRAMA");
+    n
+}
+
+#[test]
+fn casa_por_titulo_original_aka_e_ano() {
+    let r = run(needed(), 1 << 20);
+    let get = |k: &str| r.records.iter().find(|x| x.key == k).cloned();
+    // aka BR + ano 1972
+    let g = get("o poderoso chefao|1972").unwrap();
+    assert_eq!(
+        (g.imdb_id.as_str(), g.rating10, g.votes),
+        ("tt0000001", 92, 2_000_000)
+    );
+    // sem ano: único candidato (aka)
+    assert_eq!(get("vingadores|0").unwrap().imdb_id, "tt0000002");
+    // título original em inglês
+    assert_eq!(get("the dark knight|0").unwrap().rating10, 90);
+    // ano escolhe entre duas versões
+    assert_eq!(get("duna|2021").unwrap().imdb_id, "tt0000005");
+    // 2005 não bate com nenhuma (1984/2021): recusa
+    assert!(get("duna|2005").is_none());
+    // série e item sem nota / adulto fora
+    assert_eq!(get("breaking bad|0").unwrap().rating10, 95);
+    assert!(get("sem nota|0").is_none());
+    assert!(get("filme adulto|0").is_none());
+    assert_eq!(r.stats.movies_matched, 3 + 1);
+    assert_eq!(r.stats.series_matched, 1);
+    assert_eq!(r.stats.year_rejected, 1);
+}
+
+#[test]
+fn fluxo_em_pedacos_minusculos_da_o_mesmo_resultado() {
+    let a = run(needed(), 1 << 20);
+    let b = run(needed(), 7);
+    let mut ra = a.records.clone();
+    let mut rb = b.records.clone();
+    ra.sort_by(|x, y| x.key.cmp(&y.key));
+    rb.sort_by(|x, y| x.key.cmp(&y.key));
+    assert_eq!(ra, rb);
+}
+
+#[test]
+fn gzip_truncado_e_ordem_invalida_dao_erro() {
+    let mut job = RatingsJob::new(needed(), 2026);
+    assert!(job.begin(DataFile::Basics).is_err(), "akas vem primeiro");
+    job.begin(DataFile::Akas).unwrap();
+    let z = gz(AKAS);
+    job.push(&z[..z.len() / 2]).unwrap();
+    assert!(job.end().is_err(), "download cortado precisa falhar");
+}
+
+#[test]
+fn aceita_texto_puro_e_feed_reader() {
+    let mut job = RatingsJob::new(needed(), 2026);
+    let mut last = 0;
+    for (f, text) in [
+        (DataFile::Akas, AKAS),
+        (DataFile::Basics, BASICS),
+        (DataFile::Ratings, RATINGS),
+    ] {
+        job.feed_reader(f, text.as_bytes(), &mut |n| {
+            last = n;
+            true
+        })
+        .unwrap();
+    }
+    assert!(last > 0);
+    assert_eq!(job.finish(1_700_000_000).unwrap().stats.series_matched, 1);
+}
+
+#[test]
+fn cancelamento_pelo_leitor() {
+    let mut job = RatingsJob::new(needed(), 2026);
+    let z = gz(AKAS);
+    let r = job.feed_reader(DataFile::Akas, &z[..], &mut |_| false);
+    assert_eq!(r.unwrap_err(), "cancelado");
+}

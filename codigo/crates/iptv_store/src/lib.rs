@@ -11,6 +11,7 @@ mod epg;
 pub mod error;
 mod extras;
 pub mod migrations;
+mod ratings;
 mod user;
 
 use std::path::Path;
@@ -19,9 +20,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iptv_core::model::{CategoryKind, Source, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-pub use catalog::{Catalog, RefreshStats};
+pub use catalog::{Catalog, PageOpts, RefreshStats};
 pub use error::{Result, StoreError};
 pub use extras::RecentItem;
+pub use ratings::ImdbRating;
 pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
 
 /// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).
@@ -101,7 +103,9 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         extras::register_functions(&conn)?;
         migrations::migrate(&mut conn)?;
-        Ok(Self { conn })
+        let mut st = Self { conn };
+        st.backfill_rating_keys()?;
+        Ok(st)
     }
 
     /// Versão do esquema do banco aberto.

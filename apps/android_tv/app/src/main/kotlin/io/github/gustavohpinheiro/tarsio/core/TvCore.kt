@@ -9,7 +9,9 @@ import uniffi.iptv_ffi.AppSnapshot
 import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.EngineEvent
 import uniffi.iptv_ffi.EngineInterface
+import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.ImportReport
+import uniffi.iptv_ffi.ItemSort
 import uniffi.iptv_ffi.ItemsPage
 import uniffi.iptv_ffi.KeyAction
 import uniffi.iptv_ffi.MediaItem
@@ -45,6 +47,9 @@ interface TvCore {
     // ---- catálogo
     fun categories(kind: MediaKind): List<CategoryInfo>
     fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int): ItemsPage
+
+    /** Como [itemsPage], com ordem por nota do IMDb e nota mínima (x10; 0 = sem filtro). */
+    fun itemsPageSorted(kind: MediaKind, category: String?, offset: Int, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage
     fun search(query: String, limit: Int): SearchResults
 
     /** Busca por nome dentro de uma categoria (`null` = todas) de um tipo de mídia. */
@@ -82,6 +87,24 @@ interface TvCore {
     fun setAltServer(sourceId: String, value: String?)
     fun prefGet(key: String): String?
     fun prefSet(key: String, value: String?)
+
+    // ---- notas do IMDb (casamento, cache e atualização rodam no núcleo)
+    fun imdbStatus(): ImdbStatus
+
+    /** Pedido do usuário: casa os itens novos e atualiza as notas. `redo` = refazer o casamento. */
+    fun imdbStart(redo: Boolean)
+    fun imdbCancel()
+
+    /** Download estimado (MB) do que [imdbStart] faria agora. */
+    fun imdbEstimateMb(redo: Boolean): Int
+    fun imdbSetAuto(on: Boolean)
+    fun imdbSetIndexEnabled(on: Boolean)
+
+    /** Política automática (momento ocioso). `true` se iniciou algo. */
+    fun imdbAutoCheck(): Boolean
+
+    /** Casa já os itens à vista pelo índice local (se existir); devolve quantas notas novas. */
+    fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int
 
     // ---- fontes
     fun addSourceM3u(name: String, url: String, userAgent: String?): String
@@ -176,6 +199,9 @@ class EngineCore(
     override fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int) =
         engine.itemsPage(kind, category, offset.toUInt(), limit.toUInt())
 
+    override fun itemsPageSorted(kind: MediaKind, category: String?, offset: Int, limit: Int, sort: ItemSort, minRating10: Int) =
+        engine.itemsPageSorted(kind, category, offset.toUInt(), limit.toUInt(), sort, minRating10.coerceAtLeast(0).toUInt())
+
     override fun search(query: String, limit: Int) = engine.search(query, limit.toUInt())
     override fun searchIn(kind: MediaKind, category: String?, query: String, limit: Int) =
         engine.searchIn(kind, category, query, limit.toUInt())
@@ -230,6 +256,15 @@ class EngineCore(
     override fun setAltServer(sourceId: String, value: String?) = engine.setAltServer(sourceId, value)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
+
+    override fun imdbStatus() = engine.imdbStatus()
+    override fun imdbStart(redo: Boolean) = engine.imdbStart(redo)
+    override fun imdbCancel() = engine.imdbCancel()
+    override fun imdbEstimateMb(redo: Boolean) = engine.imdbEstimateMb(redo).toInt()
+    override fun imdbSetAuto(on: Boolean) = engine.imdbSetAuto(on)
+    override fun imdbSetIndexEnabled(on: Boolean) = engine.imdbSetIndexEnabled(on)
+    override fun imdbAutoCheck() = engine.imdbAutoCheck()
+    override fun imdbMatchVisible(kind: MediaKind, ids: List<String>) = engine.imdbMatchVisible(kind, ids).toInt()
 
     override fun addSourceM3u(name: String, url: String, userAgent: String?) =
         engine.addSourceM3u(name, url, userAgent, null)

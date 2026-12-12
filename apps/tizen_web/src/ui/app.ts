@@ -9,6 +9,7 @@ import { isDevBrowser, isTizen } from '../core/platform';
 import { ResumeStore } from '../core/resume';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
+import { ImdbManager } from '../core/imdb';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
@@ -51,6 +52,7 @@ export class App implements Ctx {
   loader!: SourceLoader;
   playback!: PlaybackController;
   resume!: ResumeStore;
+  imdb!: ImdbManager;
   modal!: ModalHost;
   core!: Core;
   private exec!: EffectExecutor;
@@ -81,6 +83,15 @@ export class App implements Ctx {
     this.resume = new ResumeStore(this.store, () => this.nowSec());
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
     this.modal = new ModalHost(this.stage);
+    this.imdb = new ImdbManager({
+      core,
+      net: this.net,
+      store: this.store,
+      blobs: this.blobs,
+      nowSec: () => this.nowSec(),
+      localDir: () => this.prefs().imdbDir ?? '',
+      onChange: () => this.onImdbChange(),
+    });
     this.loader = new SourceLoader({
       core,
       net: this.net,
@@ -132,6 +143,14 @@ export class App implements Ctx {
       }
     }
     setLang(core.snapshot().settings.language as Lang);
+    // notas do IMDb guardadas (pequenas) voltam ao núcleo antes da primeira tela
+    void this.imdb.restore().then((n) => {
+      if (n > 0) this.refresh();
+      // atualização automática só em momento ocioso (passados 20 s e sem vídeo tocando)
+      window.setTimeout(() => {
+        if (this.core.snapshot().screen !== 'player') this.imdb.autoCheck();
+      }, 20_000);
+    });
     // Modo leve automático (uma vez): build legado, <= 1 GB de RAM ou Tizen <= 4.0
     if (!this.prefs().lightChecked) {
       this.savePrefs({ lightChecked: true });
@@ -253,6 +272,17 @@ export class App implements Ctx {
     } else if (e.phase === 'error') text = '';
     this.statusEl.textContent = text;
   }
+
+  /** O trabalho de notas do IMDb mudou: redesenha a tela de configurações/listas ao terminar. */
+  private onImdbChange(): void {
+    const s = this.imdb.state;
+    if (this.lastImdbRunning && !s.running) this.refresh();
+    this.lastImdbRunning = s.running;
+    if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
+    else if (!s.error) this.refresh();
+  }
+
+  private lastImdbRunning = false;
 
   // ----------------------------------------------------------------------- Ctx
 

@@ -283,6 +283,20 @@ impl Store {
                AND generation = (SELECT generation FROM sources WHERE id = ?1)",
             params![source_id, id, cover, plot, year, duration_secs],
         )?;
+        if year.is_some() {
+            // o ano novo muda a chave de nota do filme
+            if let Some(v) = self.vod(source_id, id)? {
+                self.conn.execute(
+                    "UPDATE vod SET rkey = ?3 WHERE source_id = ?1 AND id = ?2
+                     AND generation = (SELECT generation FROM sources WHERE id = ?1)",
+                    params![
+                        source_id,
+                        id,
+                        iptv_ratings::item_key(&v.title, v.year).unwrap_or_default()
+                    ],
+                )?;
+            }
+        }
         Ok(())
     }
 

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use iptv_ffi::{
-    AppSnapshot, Engine, EngineEvent, FfiError, KeyAction, MediaKind, OnboardingStep, ScreenId,
-    SecretStore, StateListener, UiAction,
+    AppSnapshot, Engine, EngineEvent, FfiError, ItemSort, KeyAction, MediaKind, OnboardingStep,
+    ScreenId, SecretStore, StateListener, UiAction,
 };
 
 #[derive(Default)]
@@ -521,4 +521,92 @@ fn dns_e_servidor_alternativo_persistem() {
     let e2 = engine(dir.path());
     assert_eq!(e2.dns_settings().mode, "google");
     assert_eq!(e2.alt_server(id).as_deref(), Some("10.1.1.1:8080"));
+}
+
+/// Bases do IMDb sintéticas (gzip) servidas localmente.
+fn serve_imdb() -> String {
+    use std::io::Write;
+    let gz = |t: &str| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(t.as_bytes()).unwrap();
+        e.finish().unwrap()
+    };
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}",
+        server.server_addr().to_ip().unwrap().port()
+    );
+    thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let body = match req.url() {
+                "/title.akas.tsv.gz" => gz(
+                    "titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n",
+                ),
+                "/title.basics.tsv.gz" => gz(concat!(
+                    "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n",
+                    "tt7\tmovie\tFilme Bom\tFilme Bom\t0\t2020\t\\N\t100\tDrama\n",
+                    "tt8\ttvSeries\tMinha Serie\tMinha Serie\t0\t2015\t\\N\t40\tDrama\n"
+                )),
+                "/title.ratings.tsv.gz" => {
+                    gz("tconst\taverageRating\tnumVotes\ntt7\t7.8\t151000\ntt8\t8.4\t90000\n")
+                }
+                _ => Vec::new(),
+            };
+            if req.method() == &tiny_http::Method::Head {
+                let _ = req.respond(tiny_http::Response::empty(200));
+            } else {
+                let _ = req.respond(tiny_http::Response::from_data(body));
+            }
+        }
+    });
+    base
+}
+
+#[test]
+fn notas_do_imdb_aparecem_nos_itens_e_ordenam() {
+    let base = serve(|url| {
+        let q = url.split('?').nth(1).unwrap_or("");
+        let has = |k: &str| q.contains(k);
+        if has("action=get_live_categories") {
+            "[]".into()
+        } else if has("action=get_vod_categories") {
+            r#"[{"category_id":"2","category_name":"FILMES | DRAMA"}]"#.into()
+        } else if has("action=get_vod_streams") {
+            r#"[{"name":"Filme Bom (2020)","stream_id":50,"category_id":"2"},{"name":"Outro Filme","stream_id":51,"category_id":"2"}]"#.into()
+        } else if has("action=get_series_categories") {
+            r#"[{"category_id":"3","category_name":"SÉRIES | DRAMA"}]"#.into()
+        } else if has("action=get_series") {
+            r#"[{"series_id":9,"name":"Minha Série","category_id":"3"}]"#.into()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.add_source_xtream("Painel".into(), base, "ana".into(), "pw".into(), None, None)
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+    assert_eq!(e.imdb_status().ratings, 0);
+    assert!(!e.imdb_auto_check(), "a primeira vez é sempre a pedido");
+
+    e.imdb_set_mirror(serve_imdb()).unwrap();
+    e.imdb_start(false);
+    assert!(e.wait_idle(30_000));
+    let st = e.imdb_status();
+    assert_eq!((st.error, st.ratings), (None, 2));
+
+    let page = e
+        .items_page_sorted(MediaKind::Movie, None, 0, 10, ItemSort::Rating, 0)
+        .unwrap();
+    assert_eq!(page.items[0].title, "Filme Bom (2020)");
+    assert_eq!(page.items[0].imdb_rating, Some(7.8));
+    assert_eq!(page.items[0].imdb_votes, Some(151_000));
+    assert_eq!(page.items[1].imdb_rating, None);
+    let only = e
+        .items_page_sorted(MediaKind::Movie, None, 0, 10, ItemSort::Default, 70)
+        .unwrap();
+    assert_eq!((only.total, only.items.len()), (1, 1));
+    let s = e.items_page(MediaKind::Series, None, 0, 10).unwrap();
+    assert_eq!(s.items[0].imdb_rating, Some(8.4));
+    assert!(e.imdb_attribution().contains("IMDb"));
 }

@@ -16,5 +16,7 @@
   <tizen:privilege name="http://developer.samsung.com/privilege/avplay"/>
   <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable" encryption="disable" install-location="auto"/>
   <access origin="*" subdomains="true"/>
+  <!-- notas do IMDb (fetch entre origens às bases públicas; não verificado em TV real) -->
+  <access origin="https://datasets.imdbws.com" subdomains="true"/>
   <tizen:content-security-policy>default-src * data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval';</tizen:content-security-policy>
 </widget>

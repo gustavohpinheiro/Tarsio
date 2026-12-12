@@ -73,6 +73,11 @@ export class Net {
     return '/__dev/file?path=' + encodeURIComponent(path);
   }
 
+  /** Abre uma resposta em fluxo (sem ler o corpo), com cabeçalhos extras (ex.: `If-None-Match`). */
+  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<ResponseLike> {
+    return this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers });
+  }
+
   async fetchBytes(url: string, o: FetchOpts = {}): Promise<Uint8Array> {
     const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;

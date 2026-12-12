@@ -1,0 +1,458 @@
+//! Notas do IMDb no aparelho, com cache persistente e atualização diferencial.
+//!
+//! Três custos de rede, do menor ao maior:
+//!
+//! | operação | download | quando |
+//! |---|---|---|
+//! | casar itens novos com o **índice local** | 0 | sempre que há fila e o índice existe |
+//! | **atualizar notas** (só `title.ratings`) | ~9 MB (0 se "não modificado") | semanal, ou a pedido |
+//! | **passagem completa** (akas + basics + ratings) | ~770 MB em fluxo | a pedido; ou sozinha no máx. a cada 30 dias, só se a fila tiver itens e não houver índice |
+//!
+//! O cache por chave de item (`imdb_ratings`) nunca é refeito sozinho: itens já casados só mudam
+//! de nota; itens sem casamento ficam no cache negativo (`imdb_seen`) até "Refazer casamento".
+
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use iptv_net::imdb::{
+    dataset_client, fetch_ratings_only, parse_signature, remote_signature, run_job, signature_text,
+    ImdbError, ImdbProgress, Origin, RatingsFetch,
+};
+use iptv_ratings::{match_index, NeededSet, RatingsJob, DEFAULT_BASE};
+
+use crate::error::RuntimeError;
+use crate::{lock, unix_now, Runtime, RuntimeEvent};
+
+const SETTING_SIGNATURE: &str = "imdb.signature";
+const SETTING_CHECKED: &str = "imdb.checked_at";
+const SETTING_AUTO: &str = "imdb.auto";
+const SETTING_FULL_AT: &str = "imdb.full_at";
+const SETTING_INDEX_AT: &str = "imdb.index_at";
+const SETTING_INDEX_ON: &str = "imdb.index_on";
+/// Base alternativa das URLs (testes e espelhos; vazio = oficial).
+pub const SETTING_BASE: &str = "imdb.base_url";
+/// Intervalo da atualização automática das notas (só `title.ratings`).
+pub const AUTO_INTERVAL_SECS: i64 = 7 * 24 * 3600;
+/// Itens novos mínimos para a passagem completa automática.
+pub const AUTO_NEW_ITEMS: usize = 25;
+/// Intervalo mínimo entre passagens completas automáticas.
+pub const AUTO_FULL_GAP_SECS: i64 = 30 * 24 * 3600;
+/// Intervalo mínimo para reconstruir o índice local.
+pub const INDEX_REBUILD_SECS: i64 = 90 * 24 * 3600;
+
+/// O que o trabalho em curso está fazendo.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ImdbMode {
+    #[default]
+    Idle = 0,
+    /// Passagem completa em fluxo (~770 MB).
+    Full = 1,
+    /// Só `title.ratings` (~9 MB).
+    Ratings = 2,
+    /// Casando contra o índice local (sem rede).
+    Local = 3,
+}
+
+/// Estado do trabalho (volátil) para a tela de configurações.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImdbRuntimeState {
+    pub running: bool,
+    pub mode: ImdbMode,
+    /// Posição do arquivo atual na ordem da passagem.
+    pub file: u8,
+    pub fraction: f64,
+    /// Último resultado: `None` = ok; texto do erro.
+    pub error: Option<String>,
+    /// A última execução não precisou baixar nada (nada mudou).
+    pub up_to_date: bool,
+}
+
+/// Situação completa (estado volátil + o que está gravado).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImdbStatus {
+    pub state: ImdbRuntimeState,
+    /// Notas guardadas.
+    pub ratings: u32,
+    pub updated_at: Option<i64>,
+    pub auto_enabled: bool,
+    /// Itens à espera de casamento ("sem nota ainda").
+    pub queue: u32,
+    /// Tamanho do índice local em disco (0 = não existe).
+    pub index_bytes: u64,
+    pub index_enabled: bool,
+}
+
+/// Plano de um trabalho.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImdbPlan {
+    /// Apaga o cache (e o índice) antes: tudo volta à fila.
+    pub redo: bool,
+    /// Passagem completa sobre a fila.
+    pub full: bool,
+    /// Casa a fila com o índice local.
+    pub local: bool,
+    /// Atualização diferencial das notas.
+    pub ratings: bool,
+}
+
+impl ImdbPlan {
+    fn is_empty(self) -> bool {
+        !(self.full || self.local || self.ratings || self.redo)
+    }
+}
+
+fn current_year() -> i32 {
+    iptv_core::timeutil::to_civil(unix_now()).year as i32
+}
+
+fn age(setting: Option<String>, now: i64) -> Option<i64> {
+    setting.and_then(|s| s.parse::<i64>().ok()).map(|t| now - t)
+}
+
+impl Runtime {
+    fn imdb_index_path(&self) -> PathBuf {
+        self.inner.index_path.clone()
+    }
+
+    fn imdb_index_size(&self) -> u64 {
+        std::fs::metadata(self.imdb_index_path()).map_or(0, |m| m.len())
+    }
+
+    /// Situação atual das notas do IMDb.
+    pub fn imdb_status(&self) -> ImdbStatus {
+        let state = lock(&self.inner.imdb).clone();
+        let (ratings, updated_at, auto, queue, on) = self.read(|st| {
+            (
+                st.imdb_rating_count().unwrap_or(0) as u32,
+                st.imdb_updated_at().ok().flatten(),
+                st.get_setting(SETTING_AUTO).ok().flatten(),
+                st.imdb_new_item_count().unwrap_or(0) as u32,
+                st.get_setting(SETTING_INDEX_ON).ok().flatten(),
+            )
+        });
+        ImdbStatus {
+            state,
+            ratings,
+            updated_at,
+            auto_enabled: auto.as_deref() != Some("0"),
+            queue,
+            index_bytes: self.imdb_index_size(),
+            index_enabled: on.as_deref() != Some("0"),
+        }
+    }
+
+    /// Liga/desliga a atualização automática.
+    pub fn imdb_set_auto(&self, on: bool) {
+        self.write(|st| {
+            st.set_setting(SETTING_AUTO, if on { "1" } else { "0" })
+                .ok()
+        });
+    }
+
+    /// Liga/desliga o índice local ("Índice local do IMDb"). Desligar apaga o arquivo.
+    pub fn imdb_set_index_enabled(&self, on: bool) {
+        self.write(|st| {
+            st.set_setting(SETTING_INDEX_ON, if on { "1" } else { "0" })
+                .ok()
+        });
+        if !on {
+            let _ = std::fs::remove_file(self.imdb_index_path());
+        }
+    }
+
+    /// Plano de um pedido do usuário. `redo` = "Refazer casamento".
+    pub fn imdb_user_plan(&self, redo: bool) -> ImdbPlan {
+        let has_index = self.imdb_index_size() > 0;
+        let queue = self.read(|s| s.imdb_new_item_count().unwrap_or(0));
+        ImdbPlan {
+            redo,
+            full: redo || (queue > 0 && !has_index),
+            local: !redo && queue > 0 && has_index,
+            ratings: true,
+        }
+    }
+
+    /// Plano automático (vazio = nada a fazer). Só depois de uma primeira execução do usuário.
+    pub fn imdb_auto_plan(&self) -> ImdbPlan {
+        let st = self.imdb_status();
+        if st.state.running || !st.auto_enabled || st.updated_at.is_none() {
+            return ImdbPlan::default();
+        }
+        let now = unix_now();
+        let (checked, full_at) = self.read(|s| {
+            (
+                age(s.get_setting(SETTING_CHECKED).ok().flatten(), now),
+                age(s.get_setting(SETTING_FULL_AT).ok().flatten(), now),
+            )
+        });
+        let has_index = st.index_bytes > 0;
+        let queue = st.queue as usize;
+        ImdbPlan {
+            redo: false,
+            local: has_index && queue > 0,
+            full: !has_index
+                && queue >= AUTO_NEW_ITEMS
+                && full_at.is_none_or(|a| a >= AUTO_FULL_GAP_SECS),
+            ratings: checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
+        }
+    }
+
+    /// Inicia o trabalho pedido pelo usuário. `redo` apaga o cache e refaz tudo.
+    pub fn imdb_start(&self, redo: bool) {
+        let plan = self.imdb_user_plan(redo);
+        self.imdb_run(plan);
+    }
+
+    /// Política automática (chamar só em momentos ociosos: app aberto, nada tocando).
+    /// Devolve `true` se iniciou algo.
+    pub fn imdb_auto_check(&self) -> bool {
+        let plan = self.imdb_auto_plan();
+        if plan.is_empty() {
+            return false;
+        }
+        self.imdb_run(plan);
+        true
+    }
+
+    /// Executa um plano em segundo plano (ignorado se já há um trabalho).
+    pub fn imdb_run(&self, plan: ImdbPlan) {
+        {
+            let mut s = lock(&self.inner.imdb);
+            if s.running {
+                return;
+            }
+            *s = ImdbRuntimeState {
+                running: true,
+                ..ImdbRuntimeState::default()
+            };
+        }
+        self.inner.emit(RuntimeEvent::ImdbChanged);
+        let me = self.clone();
+        self.inner.spawn_job("imdb".into(), move |cancel| {
+            let r = me.run_imdb(cancel, plan);
+            {
+                let mut s = lock(&me.inner.imdb);
+                s.running = false;
+                s.mode = ImdbMode::Idle;
+                match r {
+                    Ok(up_to_date) => {
+                        s.error = None;
+                        s.up_to_date = up_to_date;
+                        s.fraction = 1.0;
+                    }
+                    Err(RuntimeError::Cancelled) => s.error = None,
+                    Err(e) => s.error = Some(e.user_message()),
+                }
+            }
+            me.inner.emit(RuntimeEvent::ImdbChanged);
+        });
+    }
+
+    /// Cancela o trabalho em andamento.
+    pub fn imdb_cancel(&self) {
+        self.cancel("imdb");
+    }
+
+    /// Casa já os itens indicados (os que o usuário está vendo) com o índice local, se existir.
+    /// Só processa chaves ainda na fila. Devolve quantas notas novas entraram.
+    pub fn imdb_match_now(&self, mut needed: NeededSet) -> Result<usize, RuntimeError> {
+        if lock(&self.inner.imdb).running {
+            return Ok(0);
+        }
+        let Ok(f) = File::open(self.imdb_index_path()) else {
+            return Ok(0);
+        };
+        self.read(|s| s.imdb_retain_unseen(&mut needed));
+        if needed.is_empty() {
+            return Ok(0);
+        }
+        let now = unix_now();
+        let res = match_index(std::io::BufReader::new(f), needed, current_year(), now)
+            .map_err(RuntimeError::Io)?;
+        let processed: Vec<_> = processed_kinds(&res.processed);
+        self.write(|s| s.merge_imdb_matches(&res.records, &processed, now))?;
+        self.inner.emit(RuntimeEvent::ImdbChanged);
+        Ok(res.records.len())
+    }
+
+    fn set_progress(&self, mode: ImdbMode) {
+        let mut s = lock(&self.inner.imdb);
+        s.mode = mode;
+        s.fraction = 0.0;
+        s.file = 0;
+    }
+
+    fn progress_cb(&self) -> impl FnMut(ImdbProgress) + '_ {
+        let mut last = -1i32;
+        move |p: ImdbProgress| {
+            {
+                let mut s = lock(&self.inner.imdb);
+                s.file = p.file;
+                s.fraction = p.fraction;
+            }
+            let pct = (p.fraction * 200.0) as i32;
+            if pct != last {
+                last = pct;
+                self.inner.emit(RuntimeEvent::ImdbChanged);
+            }
+        }
+    }
+
+    /// Corpo do trabalho. `Ok(true)` = nada precisou ser baixado nem alterado.
+    fn run_imdb(&self, cancel: &Arc<AtomicBool>, plan: ImdbPlan) -> Result<bool, RuntimeError> {
+        let now = unix_now();
+        if plan.redo {
+            self.write(|s| s.clear_imdb_matches())?;
+            let _ = std::fs::remove_file(self.imdb_index_path());
+        }
+        let queue = self.read(|s| s.imdb_queue())?;
+        if self.read(|s| s.ratings_needed())?.is_empty() {
+            return Err(RuntimeError::Invalid(
+                "não há filmes ou séries no catálogo para buscar notas".into(),
+            ));
+        }
+        let mut client = dataset_client(self.net_config());
+        let base = self
+            .read(|s| s.get_setting(SETTING_BASE).ok().flatten())
+            .filter(|b| !b.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_BASE.to_string());
+        if let Some(h) = url::Url::parse(&base)
+            .ok()
+            .and_then(|u| u.host_str().map(String::from))
+        {
+            client.allow_host(&h);
+        }
+        let mut did_something = false;
+        let mut did_full = false;
+
+        if !queue.is_empty() {
+            let index = self.imdb_index_path();
+            if plan.full {
+                self.run_full(&client, &base, cancel, queue, now)?;
+                did_full = true;
+                did_something = true;
+            } else if plan.local && index.exists() {
+                self.set_progress(ImdbMode::Local);
+                let f = File::open(&index).map_err(|e| RuntimeError::Io(e.to_string()))?;
+                let res = match_index(std::io::BufReader::new(f), queue, current_year(), now)
+                    .map_err(RuntimeError::Io)?;
+                let processed = processed_kinds(&res.processed);
+                self.write(|s| s.merge_imdb_matches(&res.records, &processed, now))?;
+                did_something = true;
+            }
+        }
+        if plan.ratings && !did_full {
+            let ids = self.read(|s| s.imdb_known_ids())?;
+            let prior = self
+                .read(|s| s.get_setting(SETTING_SIGNATURE).ok().flatten())
+                .map(|s| parse_signature(&s));
+            if ids.is_empty() {
+                self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
+            } else {
+                self.set_progress(ImdbMode::Ratings);
+                let mut cb = self.progress_cb();
+                let r = fetch_ratings_only(&client, &base, &ids, prior.as_ref(), cancel, &mut cb)
+                    .map_err(|e| map_imdb(e, cancel))?;
+                match r {
+                    RatingsFetch::NotModified => {}
+                    RatingsFetch::Updated {
+                        updates, signature, ..
+                    } => {
+                        self.write(|s| -> Result<(), RuntimeError> {
+                            s.apply_imdb_updates(&updates, now)?;
+                            s.set_setting(SETTING_SIGNATURE, &signature)?;
+                            Ok(())
+                        })?;
+                        did_something = true;
+                    }
+                }
+                self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
+            }
+        }
+        Ok(!did_something)
+    }
+
+    /// Passagem completa sobre a fila; gera o índice local se ligado e velho/ausente.
+    fn run_full(
+        &self,
+        client: &iptv_net::HttpClient,
+        base: &str,
+        cancel: &Arc<AtomicBool>,
+        queue: NeededSet,
+        now: i64,
+    ) -> Result<(), RuntimeError> {
+        self.set_progress(ImdbMode::Full);
+        let (index_on, index_age) = self.read(|s| {
+            (
+                s.get_setting(SETTING_INDEX_ON).ok().flatten(),
+                age(s.get_setting(SETTING_INDEX_AT).ok().flatten(), now),
+            )
+        });
+        let path = self.imdb_index_path();
+        let build_index = index_on.as_deref() != Some("0")
+            && (!path.exists() || index_age.is_none_or(|a| a >= INDEX_REBUILD_SECS));
+        let mut cb = self.progress_cb();
+        let result = if build_index {
+            let mut job = RatingsJob::with_index(queue, current_year());
+            run_job(&mut job, Origin::Network(client, base), cancel, &mut cb)
+                .map_err(|e| map_imdb(e, cancel))?;
+            let tmp = path.with_extension("tmp");
+            let file = File::create(&tmp).map_err(|e| RuntimeError::Io(e.to_string()))?;
+            let mut w = BufWriter::new(file);
+            let out = job.finish_with_index(now, &mut w).map_err(RuntimeError::Io);
+            drop(w);
+            match out {
+                Ok((res, _)) => {
+                    std::fs::rename(&tmp, &path).map_err(|e| RuntimeError::Io(e.to_string()))?;
+                    self.write(|s| s.set_setting(SETTING_INDEX_AT, &now.to_string()).ok());
+                    res
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+            }
+        } else {
+            let mut job = RatingsJob::new(queue, current_year());
+            run_job(&mut job, Origin::Network(client, base), cancel, &mut cb)
+                .map_err(|e| map_imdb(e, cancel))?;
+            job.finish(now).map_err(RuntimeError::Io)?
+        };
+        let processed = processed_kinds(&result.processed);
+        self.write(|s| -> Result<(), RuntimeError> {
+            s.merge_imdb_matches(&result.records, &processed, now)?;
+            s.set_setting(SETTING_FULL_AT, &now.to_string())?;
+            s.set_setting(SETTING_CHECKED, &now.to_string())?;
+            Ok(())
+        })?;
+        // assinatura do arquivo de notas (para o diferencial saber de onde partir)
+        if let Ok(meta) = remote_signature(client, base) {
+            let sig = signature_text(&meta);
+            self.write(|s| s.set_setting(SETTING_SIGNATURE, &sig).ok());
+        }
+        Ok(())
+    }
+}
+
+fn map_imdb(e: ImdbError, cancel: &AtomicBool) -> RuntimeError {
+    match e {
+        ImdbError::Cancelled => RuntimeError::Cancelled,
+        ImdbError::Net(n) => RuntimeError::from_net_cancelable(n, cancel),
+        ImdbError::Data(m) => RuntimeError::Io(m),
+    }
+}
+
+fn processed_kinds(p: &[(String, String)]) -> Vec<(iptv_ratings::Kind, String)> {
+    p.iter()
+        .filter_map(|(k, key)| {
+            k.chars()
+                .next()
+                .and_then(iptv_ratings::Kind::from_char)
+                .map(|k| (k, key.clone()))
+        })
+        .collect()
+}

@@ -24,6 +24,7 @@ use url::Url;
 
 use crate::episode::{classify, EntryClass};
 use crate::guide::Guide;
+use crate::ratings::Ratings;
 use crate::store::{Account, Kind, Store};
 
 /// Tamanho dos blocos em que uma playlist grande é analisada (limita o pico de memória).
@@ -58,6 +59,8 @@ pub struct Engine {
     user: UserData,
     unlocked: bool,
     live_context: Option<String>,
+    /// Notas do IMDb (resultado do trabalho em fluxo) e ordens por nota em cache.
+    ratings: Ratings,
 }
 
 impl Default for Engine {
@@ -106,6 +109,7 @@ impl Engine {
             },
             unlocked: false,
             live_context: None,
+            ratings: Ratings::default(),
         }
     }
 
@@ -492,6 +496,13 @@ impl Engine {
             }
         };
         v["fav"] = json!(self.is_fav(&id));
+        if kind != Kind::Live {
+            if let Some(r) = self.ratings.lookup(kind, &self.store, pos) {
+                v["imdb"] = json!({"r": f64::from(r.rating10) / 10.0, "v": r.votes, "id": r.id});
+            } else if self.ratings.pending(kind, &self.store, pos) {
+                v["imdb_pending"] = json!(true);
+            }
+        }
         if let Some(pr) = self.user.progress.get(&id) {
             v["pos"] = json!(pr.pos);
             if kind != Kind::Live && pr.dur > 0 {
@@ -535,7 +546,27 @@ impl Engine {
         offset: usize,
         limit: usize,
     ) -> Result<Value, String> {
+        self.items_page_sorted(kind, category, offset, limit, "", 0)
+    }
+
+    /// Como `items_page`, com ordem (`""` = do provedor, `"rating"` = maior nota do IMDb
+    /// primeiro, sem nota por último) e nota mínima x10 (0 = sem filtro).
+    pub fn items_page_sorted(
+        &self,
+        kind: &str,
+        category: &str,
+        offset: usize,
+        limit: usize,
+        sort: &str,
+        min_rating10: u32,
+    ) -> Result<Value, String> {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        let by_rating = sort == "rating" && k != Kind::Live;
+        let min10 = if k == Kind::Live {
+            0
+        } else {
+            min_rating10.min(100) as u16
+        };
         let limit = limit.min(500);
         let locked_cat = !self.unlocked
             && !category.is_empty()
@@ -570,6 +601,24 @@ impl Engine {
         };
         let check_locks =
             category.is_empty() && !self.unlocked && !self.user.locked_categories.is_empty();
+        let ordered: Vec<u32>;
+        let it: Box<dyn Iterator<Item = u32> + '_> = if by_rating || min10 > 0 {
+            let ranks = self.ratings.ranks(k, &self.store);
+            let mut v: Vec<u32> = it
+                .filter(|p| min10 == 0 || ranks.get(*p as usize).is_some_and(|r| r.0 >= min10))
+                .collect();
+            if by_rating {
+                // maior nota primeiro, depois mais votos, sem nota por último; estável na ordem original
+                v.sort_by(|a, b| {
+                    let (ra, rb) = (ranks[*a as usize], ranks[*b as usize]);
+                    rb.0.cmp(&ra.0).then(rb.1.cmp(&ra.1))
+                });
+            }
+            ordered = v;
+            Box::new(ordered.iter().copied())
+        } else {
+            it
+        };
         let mut total = 0usize;
         let mut items = Vec::new();
         for p in it.filter(|p| !check_locks || !self.locked(k, *p)) {
@@ -579,6 +628,89 @@ impl Engine {
             total += 1;
         }
         Ok(json!({"total": total, "items": items}))
+    }
+
+    // ------------------------------------------------------------ notas do IMDb
+
+    /// Trabalho de notas (passagem completa) só para a **fila**: itens do catálogo que ainda não
+    /// foram casados nem estão no cache negativo.
+    pub fn imdb_job(&self, current_year: i32) -> iptv_ratings::RatingsJob {
+        iptv_ratings::RatingsJob::new(self.imdb_queue(), current_year)
+    }
+
+    /// Trabalho diferencial: só `title.ratings` para os ids já casados.
+    pub fn imdb_ratings_job(&self) -> iptv_ratings::RatingsOnlyJob {
+        let ids = self.ratings.known_ids();
+        iptv_ratings::RatingsOnlyJob::new(ids.iter().map(String::as_str))
+    }
+
+    fn imdb_needed(&self) -> iptv_ratings::NeededSet {
+        use iptv_ratings::Kind as RK;
+        let mut set = iptv_ratings::NeededSet::new();
+        for (kind, rk) in [(Kind::Vod, RK::Movie), (Kind::Series, RK::Series)] {
+            let names: HashMap<&str, &str> = self.store.cats[kind as usize]
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let group_of =
+                |cat: Option<&str>| cat.and_then(|c| names.get(c).copied()).unwrap_or("");
+            match kind {
+                Kind::Vod => {
+                    for v in &self.store.vod {
+                        set.add(rk, &v.title, v.year, group_of(v.category_id.as_deref()));
+                    }
+                }
+                _ => {
+                    for s in &self.store.series {
+                        set.add(rk, &s.title, None, group_of(s.category_id.as_deref()));
+                    }
+                }
+            }
+        }
+        set
+    }
+
+    fn imdb_queue(&self) -> iptv_ratings::NeededSet {
+        let mut n = self.imdb_needed();
+        n.retain(|k, key| !self.ratings.is_seen(k.as_char(), key));
+        n
+    }
+
+    /// Itens à espera de casamento ("sem nota ainda").
+    pub fn imdb_queue_count(&self) -> usize {
+        self.imdb_queue().len()
+    }
+
+    /// Instala o estado guardado (notas + cache negativo).
+    pub fn imdb_set_state(&mut self, json: &str) -> Result<usize, String> {
+        self.ratings.set_json(json)
+    }
+
+    pub fn imdb_state_json(&self) -> String {
+        self.ratings.state_json()
+    }
+
+    /// Funde o resultado (JSON de `ImdbJob.finish`) no cache; devolve quantas notas novas.
+    pub fn imdb_merge(&mut self, result_json: &str) -> Result<usize, String> {
+        let res: iptv_ratings::RatingsResult =
+            serde_json::from_str(result_json).map_err(|e| format!("resultado inválido: {e}"))?;
+        Ok(self.ratings.merge(res))
+    }
+
+    /// Aplica a atualização diferencial (JSON `[{imdb_id,rating10,votes}]`); devolve os mudados.
+    pub fn imdb_apply_updates(&mut self, json: &str) -> Result<usize, String> {
+        let ups: Vec<iptv_ratings::RatingUpdate> =
+            serde_json::from_str(json).map_err(|e| format!("atualização inválida: {e}"))?;
+        Ok(self.ratings.apply_updates(&ups))
+    }
+
+    /// "Refazer casamento": esquece notas e cache negativo.
+    pub fn imdb_clear(&mut self) {
+        let _ = self.ratings.set_json("[]");
+    }
+
+    pub fn imdb_rating_count(&self) -> usize {
+        self.ratings.len()
     }
 
     /// Resumo de um item pelo id (qualquer tipo, inclusive episódio).

@@ -1,0 +1,364 @@
+import { describe, expect, it } from 'vitest';
+import { gzipSync } from 'node:zlib';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import {
+  autoPlan,
+  AUTO_FULL_GAP_SECS,
+  AUTO_INTERVAL_SECS,
+  DEFAULT_META,
+  estimateMb,
+  ImdbManager,
+  planIsEmpty,
+  pumpRanges,
+  pumpStream,
+  ratingText,
+  signatureOf,
+  userPlan,
+  votesText,
+  type ImdbMeta,
+  type RangeFn,
+} from '../src/core/imdb';
+import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
+import { sortParams, SORT_MODES } from '../src/ui/screens/catalog';
+import { allKeys, rowOf } from '../src/ui/strings';
+import type { EngineApi } from '../src/types';
+
+const NOW = 1_800_000_000;
+
+describe('formatação', () => {
+  it('nota com uma casa e votos em pt-BR/en/es', () => {
+    expect(ratingText(7.8)).toBe('7.8');
+    expect(ratingText(8)).toBe('8.0');
+    expect(votesText(151_000)).toBe('151 mil votos');
+    expect(votesText(1_200_000)).toBe('1,2 mi de votos');
+    expect(votesText(1)).toBe('1 voto');
+    expect(votesText(950)).toBe('950 votos');
+    expect(votesText(2_000_000, 'en')).toBe('2M votes');
+    expect(votesText(151_000, 'es')).toBe('151 mil votos');
+  });
+
+  it('todas as chaves imdb.* existem nos três idiomas', () => {
+    const ks = allKeys().filter((k) => k.startsWith('imdb.'));
+    expect(ks.length).toBeGreaterThan(20);
+    for (const k of ks) {
+      const r = rowOf(k)!;
+      expect(r.every((s) => s.length > 0), k).toBe(true);
+    }
+  });
+
+  it('ordem do catálogo: padrão, melhor nota, nota 7+', () => {
+    expect(SORT_MODES.map(sortParams)).toEqual([
+      ['', 0],
+      ['rating', 0],
+      ['rating', 70],
+    ]);
+  });
+});
+
+describe('plano de atualização', () => {
+  const meta = (o: Partial<ImdbMeta>): ImdbMeta => ({ ...DEFAULT_META, ...o });
+
+  it('pedido do usuário: fila pede a passagem completa; sem fila só as notas', () => {
+    expect(userPlan(false, 3, 0)).toEqual({ redo: false, full: true, ratings: false });
+    expect(userPlan(false, 0, 10)).toEqual({ redo: false, full: false, ratings: true });
+    expect(userPlan(true, 0, 10)).toEqual({ redo: true, full: true, ratings: false });
+    expect(estimateMb(userPlan(false, 3, 0))).toBe(770);
+    expect(estimateMb(userPlan(false, 0, 10))).toBe(9);
+    expect(estimateMb(userPlan(false, 0, 0))).toBe(0);
+  });
+
+  it('automático: nunca na primeira vez, semanal só as notas, passagem completa só 30 dias + 25 itens', () => {
+    expect(planIsEmpty(autoPlan(meta({}), 100, 10, NOW))).toBe(true);
+    const m = meta({ updatedAt: NOW - 100, checkedAt: NOW - 100, fullAt: NOW - 100 });
+    expect(planIsEmpty(autoPlan(m, 100, 10, NOW))).toBe(true);
+    const week = meta({ updatedAt: 1, checkedAt: NOW - AUTO_INTERVAL_SECS - 5, fullAt: NOW - 100 });
+    expect(autoPlan(week, 100, 10, NOW)).toEqual({ redo: false, full: false, ratings: true });
+    const old = meta({ updatedAt: 1, checkedAt: NOW - 100, fullAt: NOW - AUTO_FULL_GAP_SECS - 5 });
+    expect(autoPlan(old, 24, 10, NOW).full).toBe(false);
+    expect(autoPlan(old, 25, 10, NOW).full).toBe(true);
+    expect(planIsEmpty(autoPlan(meta({ updatedAt: 1, checkedAt: 1, auto: false }), 100, 10, NOW))).toBe(true);
+  });
+});
+
+describe('entrega em fluxo e por faixas', () => {
+  it('pumpRanges junta as faixas na ordem e para no tamanho total', async () => {
+    const data = new Uint8Array(25).map((_, i) => i);
+    const calls: [number, number][] = [];
+    const range: RangeFn = async (_u, from, to) => {
+      calls.push([from, to]);
+      return { bytes: data.slice(from, Math.min(to + 1, data.length)), total: data.length, status: 206 };
+    };
+    const got: number[] = [];
+    await pumpRanges('u', (c) => got.push(...c), { range, chunk: 10 });
+    expect(got).toEqual(Array.from(data));
+    expect(calls).toEqual([
+      [0, 9],
+      [10, 19],
+      [20, 29],
+    ]);
+  });
+
+  it('servidor que ignora Range (200) entrega o corpo inteiro', async () => {
+    const range: RangeFn = async () => ({ bytes: new Uint8Array([1, 2, 3]), total: 3, status: 200 });
+    const got: number[] = [];
+    await pumpRanges('u', (c) => got.push(...c), { range, chunk: 2 });
+    expect(got).toEqual([1, 2, 3]);
+  });
+
+  it('cancelamento interrompe a leitura', async () => {
+    const ctl = new AbortController();
+    const range: RangeFn = async () => {
+      ctl.abort();
+      return { bytes: new Uint8Array(4), total: 100, status: 206 };
+    };
+    await expect(pumpRanges('u', () => undefined, { range, chunk: 4, signal: ctl.signal })).rejects.toThrow('cancelado');
+  });
+
+  it('pumpStream lê o ReadableStream até o fim', async () => {
+    const parts = [new Uint8Array([1, 2]), new Uint8Array([3])];
+    let i = 0;
+    const res = {
+      ok: true,
+      status: 200,
+      headers: { get: (n: string) => (n === 'content-length' ? '3' : null) },
+      arrayBuffer: async () => new ArrayBuffer(0),
+      body: { getReader: () => ({ read: async () => (i < parts.length ? { done: false, value: parts[i++] } : { done: true }) }) },
+    };
+    const got: number[] = [];
+    const seen: number[] = [];
+    await pumpStream(res, (c) => got.push(...c), { onBytes: (n) => seen.push(n) });
+    expect(got).toEqual([1, 2, 3]);
+    expect(seen).toEqual([2, 3]);
+  });
+
+  it('assinatura = etag|last-modified', () => {
+    const h = (m: Record<string, string>) => ({ headers: { get: (n: string) => m[n] ?? null } });
+    expect(signatureOf(h({ etag: '"a"', 'last-modified': 'ontem' }))).toBe('"a"|ontem');
+    expect(signatureOf(h({}))).toBe('|');
+  });
+});
+
+// ----------------------------------------------------------------------------- gerente com núcleo simulado
+
+class FakeJob {
+  pushed = 0;
+  files: number[] = [];
+  begin(f?: number): void {
+    if (f !== undefined) this.files.push(f);
+  }
+  push(c: Uint8Array): void {
+    this.pushed += c.length;
+  }
+  end(): void {}
+  needed(): number {
+    return 1;
+  }
+  known(): number {
+    return 2;
+  }
+  finish(): string {
+    return '{"records":[],"processed":[]}';
+  }
+}
+
+function fakeCore(queue: number, known: number) {
+  const log: string[] = [];
+  const jobs: FakeJob[] = [];
+  let q = queue;
+  const raw = {
+    imdb_queue_count: () => q,
+    imdb_rating_count: () => known,
+    imdb_job: () => {
+      const j = new FakeJob();
+      jobs.push(j);
+      return j;
+    },
+    imdb_ratings_job: () => {
+      const j = new FakeJob();
+      jobs.push(j);
+      return j;
+    },
+    imdb_merge: (j: string) => {
+      log.push('merge');
+      q = 0;
+      return j.length;
+    },
+    imdb_apply_updates: () => {
+      log.push('apply');
+      return 0;
+    },
+    imdb_clear: () => log.push('clear'),
+    imdb_set_state: () => 0,
+    imdb_state_json: () => '{"records":[],"seen":[]}',
+  } as unknown as EngineApi;
+  return { core: { raw }, log, jobs };
+}
+
+function fakeNet(opts: { status?: number; headers?: Record<string, string> } = {}) {
+  const calls: { url: string; headers?: Record<string, string> }[] = [];
+  const net = {
+    dev: false,
+    resolve: (u: string) => u,
+    devFileUrl: (p: string) => 'dev:' + p,
+    open: async (url: string, o: { headers?: Record<string, string> } = {}) => {
+      calls.push({ url, headers: o.headers });
+      let i = 0;
+      return {
+        ok: (opts.status ?? 200) < 300,
+        status: opts.status ?? 200,
+        headers: { get: (n: string) => opts.headers?.[n] ?? null },
+        arrayBuffer: async () => new ArrayBuffer(0),
+        body: { getReader: () => ({ read: async () => (i++ === 0 ? { done: false, value: new Uint8Array(10) } : { done: true }) }) },
+      };
+    },
+  };
+  return { net: net as never, calls };
+}
+
+function manager(c: ReturnType<typeof fakeCore>, n: ReturnType<typeof fakeNet>, dir = '') {
+  return new ImdbManager({
+    core: c.core,
+    net: n.net,
+    store: new Store(new MemoryKV()),
+    blobs: new MemoryBlobStore(),
+    nowSec: () => NOW,
+    localDir: () => dir,
+  });
+}
+
+describe('ImdbManager', () => {
+  it('passagem completa: três arquivos na ordem, merge e metas', async () => {
+    const c = fakeCore(5, 0);
+    const n = fakeNet({ headers: { etag: '"x"' } });
+    const m = manager(c, n);
+    await m.run(m.userPlan(false));
+    expect(m.state.error).toBeNull();
+    expect(n.calls.map((x) => x.url.split('/').pop())).toEqual(['title.akas.tsv.gz', 'title.basics.tsv.gz', 'title.ratings.tsv.gz']);
+    expect(c.jobs[0].files).toEqual([0, 1, 2]);
+    expect(c.log).toContain('merge');
+    expect(m.meta.fullAt).toBe(NOW);
+    expect(m.meta.signature).toBe('"x"|');
+    expect(m.state.running).toBe(false);
+  });
+
+  it('só notas: manda If-None-Match e trata 304 sem baixar o corpo', async () => {
+    const c = fakeCore(0, 7);
+    const n = fakeNet({ status: 304 });
+    const m = manager(c, n);
+    m.meta.signature = '"abc"|ontem';
+    m.meta.updatedAt = 1;
+    await m.run(m.userPlan(false));
+    expect(n.calls).toHaveLength(1);
+    expect(n.calls[0].headers).toEqual({ 'If-None-Match': '"abc"' });
+    expect(m.state.upToDate).toBe(true);
+    expect(c.jobs).toHaveLength(0);
+    expect(m.meta.checkedAt).toBe(NOW);
+  });
+
+  it('só notas com mudança: aplica a atualização diferencial e guarda a nova assinatura', async () => {
+    const c = fakeCore(0, 7);
+    const n = fakeNet({ headers: { etag: '"novo"' } });
+    const m = manager(c, n);
+    await m.run(m.userPlan(false));
+    expect(c.log).toEqual(['apply']);
+    expect(c.jobs[0].pushed).toBe(10);
+    expect(m.meta.signature).toBe('"novo"|');
+  });
+
+  it('refazer: limpa o cache e baixa tudo', async () => {
+    const c = fakeCore(0, 7);
+    const m = manager(c, fakeNet());
+    // com `redo` a fila vem do núcleo depois do clear; simulamos a fila cheia
+    await m.run({ redo: true, full: true, ratings: false });
+    expect(c.log[0]).toBe('clear');
+  });
+
+  it('erro de rede vira mensagem e não deixa o gerente travado', async () => {
+    const c = fakeCore(5, 0);
+    const n = fakeNet({ status: 503 });
+    const m = manager(c, n);
+    await m.run(m.userPlan(false));
+    expect(m.state.error).toContain('503');
+    expect(m.state.running).toBe(false);
+  });
+
+  it('em DEV com pasta local lê os arquivos de lá (sem rede externa)', async () => {
+    const c = fakeCore(5, 0);
+    const n = fakeNet();
+    (n.net as unknown as { dev: boolean }).dev = true;
+    const m = manager(c, n, 'C:/bases/');
+    await m.run(m.userPlan(false));
+    expect(n.calls[0].url).toBe('dev:C:/bases/title.akas.tsv.gz');
+  });
+
+  it('automático respeita o plano e só roda uma vez por vez', async () => {
+    const c = fakeCore(0, 7);
+    const m = manager(c, fakeNet({ status: 304 }));
+    expect(m.autoCheck()).toBe(false);
+    m.meta.updatedAt = 1;
+    m.meta.checkedAt = NOW - AUTO_INTERVAL_SECS - 1;
+    expect(m.autoCheck()).toBe(true);
+    expect(m.autoCheck()).toBe(false);
+  });
+});
+
+// ------------------------------------------------------------------------ wasm real (Node)
+
+const wasmDir = path.resolve(__dirname, 'wasm-node');
+const has = fs.existsSync(path.join(wasmDir, 'iptv_wasm.js'));
+
+describe.runIf(has)('wasm real: passagem completa, fila, diferencial e ordem por nota', () => {
+  const req = createRequire(import.meta.url);
+  const text = (s: string) => gzipSync(Buffer.from(s, 'utf8'));
+  const AKAS = 'titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n';
+  const BASICS =
+    'tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n' +
+    'tt0000001\tmovie\tFilme Bom\tFilme Bom\t0\t2020\t\\N\t100\tDrama\n' +
+    'tt0000002\ttvSeries\tMinha Serie\tMinha Serie\t0\t2015\t\\N\t40\tDrama\n';
+  const RATINGS = (r1: string) => `tconst\taverageRating\tnumVotes\ntt0000001\t${r1}\t151000\ntt0000002\t8.4\t90000\n`;
+  const M3U =
+    '#EXTM3U\n#EXTINF:-1 group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n' +
+    '#EXTINF:-1 group-title="FILMES | DRAMA",Outro\nhttp://h/movie/u/p/2.mp4\n' +
+    '#EXTINF:-1 group-title="SÉRIES | DRAMA",Minha Série S01E01\nhttp://h/series/u/p/3.mkv\n';
+
+  it('ponta a ponta com fatias minúsculas', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const wasm = req(path.join(wasmDir, 'iptv_wasm.js')) as { Engine: new () => EngineApi };
+    const e = new wasm.Engine();
+    e.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
+    expect(e.imdb_queue_count()).toBe(3);
+
+    const job = e.imdb_job(2026);
+    [AKAS, BASICS, RATINGS('7.8')].forEach((t, i) => {
+      job.begin(i);
+      const z = text(t);
+      for (let o = 0; o < z.length; o += 11) job.push(new Uint8Array(z.subarray(o, o + 11)));
+      job.end();
+    });
+    expect(e.imdb_merge(job.finish(NOW))).toBe(2);
+    expect(e.imdb_queue_count()).toBe(0);
+    const p = JSON.parse(e.items_page('vod', '', 0, 10)) as { items: { name: string; imdb?: { r: number; v: number } }[] };
+    expect(p.items.find((i) => i.name === 'Filme Bom (2020)')?.imdb).toMatchObject({ r: 7.8, v: 151000 });
+    expect(p.items.find((i) => i.name === 'Outro')?.imdb).toBeUndefined();
+
+    // diferencial: só o arquivo de notas
+    const rj = e.imdb_ratings_job();
+    expect(rj.known()).toBe(2);
+    rj.begin();
+    const z = text(RATINGS('8.1'));
+    for (let o = 0; o < z.length; o += 7) rj.push(new Uint8Array(z.subarray(o, o + 7)));
+    rj.end();
+    expect(e.imdb_apply_updates(rj.finish())).toBe(1);
+    const s = JSON.parse(e.items_page_sorted('vod', '', 0, 10, 'rating', 0)) as { items: { name: string }[] };
+    expect(s.items[0].name).toBe('Filme Bom (2020)');
+
+    // estado persistido volta em outro núcleo
+    const saved = e.imdb_state_json();
+    const e2 = new wasm.Engine();
+    e2.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
+    expect(e2.imdb_set_state(saved)).toBe(2);
+    expect(e2.imdb_queue_count()).toBe(0);
+  });
+});

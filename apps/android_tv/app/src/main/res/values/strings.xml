@@ -158,4 +158,30 @@
     <string name="filter_all">Todos</string>
     <string name="filter_unwatched">Não assistidos</string>
     <string name="filter_watched">Assistidos</string>
+    <string name="imdb_title">Notas do IMDb</string>
+    <string name="imdb_attribution">Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.</string>
+    <string name="imdb_noncommercial">Dados das bases públicas do IMDb, só para uso pessoal e não comercial.</string>
+    <string name="imdb_fetch">Buscar notas do IMDb</string>
+    <string name="imdb_update">Atualizar notas do IMDb</string>
+    <string name="imdb_redo">Refazer casamento</string>
+    <string name="imdb_redo_hint">Apaga as notas guardadas e refaz tudo (~770 MB de download, não fica guardado).</string>
+    <string name="imdb_start">Começar</string>
+    <string name="imdb_confirm_body" formatted="true">Serão baixados cerca de %1$d MB em fluxo; nada da base fica no aparelho.</string>
+    <string name="imdb_estimate_full">~770 MB de download, não fica guardado</string>
+    <string name="imdb_estimate_ratings">~9 MB de download (só as notas)</string>
+    <string name="imdb_estimate_none">Nada a baixar</string>
+    <string name="imdb_running_full" formatted="true">Baixando e casando… %1$d %%</string>
+    <string name="imdb_running_ratings" formatted="true">Atualizando notas… %1$d %%</string>
+    <string name="imdb_running_local" formatted="true">Casando com o índice local… %1$d %%</string>
+    <string name="imdb_status" formatted="true">%1$d notas · %2$d sem nota ainda</string>
+    <string name="imdb_up_to_date">As notas já estão em dia.</string>
+    <string name="imdb_auto">Atualização semanal automática</string>
+    <string name="imdb_index">Índice local do IMDb</string>
+    <string name="imdb_index_size" formatted="true">Índice local: %1$s (casa itens novos sem baixar de novo)</string>
+    <string name="imdb_index_none">Sem índice local: itens novos esperam o próximo download completo.</string>
+    <string name="imdb_pending">sem nota ainda</string>
+    <string name="imdb_sort" formatted="true">Ordem: %1$s</string>
+    <string name="imdb_sort_default">padrão</string>
+    <string name="imdb_sort_rating">melhor nota</string>
+    <string name="imdb_sort_rating7">nota 7+</string>
 </resources>

@@ -192,6 +192,21 @@ fun CatalogScreen(vm: PagedCatalogViewModel, title: String, onOpen: (MediaItem) 
             listOf(R.string.filter_all, R.string.filter_unwatched, R.string.filter_watched).forEachIndexed { i, r ->
                 TvButton(stringResource(r), { filter = i }, selected = filter == i)
             }
+            if (vm.supportsRatingSort) {
+                TvButton(
+                    stringResource(
+                        R.string.imdb_sort,
+                        stringResource(
+                            when (st.ratingSort) {
+                                io.github.gustavohpinheiro.tarsio.vm.RatingSort.DEFAULT -> R.string.imdb_sort_default
+                                io.github.gustavohpinheiro.tarsio.vm.RatingSort.RATING -> R.string.imdb_sort_rating
+                                io.github.gustavohpinheiro.tarsio.vm.RatingSort.RATING_7 -> R.string.imdb_sort_rating7
+                            },
+                        ),
+                    ),
+                    vm::cycleSort, selected = st.ratingSort != io.github.gustavohpinheiro.tarsio.vm.RatingSort.DEFAULT,
+                )
+            }
         }
         if (st.categories.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp)) {

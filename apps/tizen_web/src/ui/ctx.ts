@@ -5,6 +5,7 @@ import type { Net } from '../core/net';
 import type { SourceLoader } from '../core/sources';
 import type { Prefs, Store } from '../core/storage';
 import type { ResumeStore } from '../core/resume';
+import type { ImdbManager } from '../core/imdb';
 import type { LogicalKey } from '../input/keys';
 import type { Item, Snapshot } from '../types';
 import type { PlaybackController } from './playback';
@@ -20,6 +21,7 @@ export interface Ctx {
   playback: PlaybackController;
   modal: ModalHost;
   resume: ResumeStore;
+  imdb: ImdbManager;
   snap(): Snapshot;
   dispatch(action: Record<string, unknown>): void;
   go(route: Route): void;

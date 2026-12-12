@@ -102,6 +102,15 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
         }
     }
 
+    // Notas do IMDb: atualização automática só em momento ocioso (20 s depois de abrir e fora do player);
+    // a primeira busca é sempre a pedido do usuário (Configurações).
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(20_000)
+        if (core.state.value.screen != ScreenId.PLAYER) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.imdbAutoCheck() } }
+        }
+    }
+
     CompositionLocalProvider(
         LocalContext provides localized,
         LocalConfiguration provides localized.resources.configuration,

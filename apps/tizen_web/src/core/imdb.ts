@@ -1,0 +1,405 @@
+/**
+ * Notas do IMDb: baixa em fluxo as bases públicas não comerciais (https://datasets.imdbws.com/),
+ * entrega os bytes ao núcleo wasm (que descompacta o gzip e casa com o catálogo) e guarda só o
+ * resultado pequeno (notas + cache negativo). Nada da base fica no aparelho.
+ *
+ * Custos (do menor ao maior): atualização das notas (só `title.ratings`, ~9 MB; `If-None-Match`
+ * evita até isso), passagem completa só sobre a fila de itens novos (~770 MB em fluxo). Na
+ * Samsung não há índice local: itens novos esperam a passagem completa (pedido do usuário, ou
+ * automática no máximo a cada 30 dias e só com 25+ itens na fila).
+ *
+ * Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.
+ */
+
+import type { BlobStore, Store } from './storage';
+import type { Net, ResponseLike } from './net';
+import type { EngineApi } from '../types';
+
+export const IMDB_BASE = 'https://datasets.imdbws.com';
+export const IMDB_FILES = ['title.akas.tsv.gz', 'title.basics.tsv.gz', 'title.ratings.tsv.gz'] as const;
+/** Tamanhos aproximados (bytes comprimidos), para a barra de progresso sem Content-Length. */
+export const IMDB_APPROX = [530_000_000, 232_000_000, 9_000_000];
+export const ATTRIBUTION = 'Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.';
+export const AUTO_INTERVAL_SECS = 7 * 24 * 3600;
+export const AUTO_NEW_ITEMS = 25;
+export const AUTO_FULL_GAP_SECS = 30 * 24 * 3600;
+/** Tamanho de cada pedido de faixa (Range) quando a TV não tem fluxo (ReadableStream). */
+export const RANGE_CHUNK = 8 * 1024 * 1024;
+
+export interface ImdbMeta {
+  /** Última verificação das notas (Unix s). */
+  checkedAt: number;
+  /** Última passagem completa. */
+  fullAt: number;
+  /** Última vez que as notas foram gravadas. */
+  updatedAt: number;
+  /** `etag|last-modified` do title.ratings da última vez. */
+  signature: string;
+  auto: boolean;
+}
+
+export const DEFAULT_META: ImdbMeta = { checkedAt: 0, fullAt: 0, updatedAt: 0, signature: '', auto: true };
+
+export type ImdbMode = 'idle' | 'full' | 'ratings';
+
+export interface ImdbState {
+  running: boolean;
+  mode: ImdbMode;
+  /** 0..1 */
+  fraction: number;
+  error: string | null;
+  upToDate: boolean;
+}
+
+export interface ImdbPlan {
+  redo: boolean;
+  full: boolean;
+  ratings: boolean;
+}
+
+export const EMPTY_PLAN: ImdbPlan = { redo: false, full: false, ratings: false };
+
+/** Plano de um pedido do usuário. Sem índice local, qualquer fila pede a passagem completa. */
+export function userPlan(redo: boolean, queue: number, known: number): ImdbPlan {
+  return { redo, full: redo || queue > 0, ratings: !redo && known > 0 };
+}
+
+/** Plano automático (vazio = nada). Só depois de uma primeira execução do usuário. */
+export function autoPlan(meta: ImdbMeta, queue: number, known: number, now: number): ImdbPlan {
+  if (!meta.auto || meta.updatedAt <= 0) return EMPTY_PLAN;
+  const sinceCheck = now - (meta.checkedAt || meta.updatedAt);
+  return {
+    redo: false,
+    full: queue >= AUTO_NEW_ITEMS && now - meta.fullAt >= AUTO_FULL_GAP_SECS,
+    ratings: known > 0 && sinceCheck >= AUTO_INTERVAL_SECS,
+  };
+}
+
+export function planIsEmpty(p: ImdbPlan): boolean {
+  return !(p.full || p.ratings || p.redo);
+}
+
+/** Download estimado (MB) do plano: 770 na passagem completa, 9 só nas notas, 0 nada. */
+export function estimateMb(p: ImdbPlan): number {
+  return p.full ? 770 : p.ratings ? 9 : 0;
+}
+
+/** "7.8" (nota com uma casa, ponto decimal como no IMDb). */
+export function ratingText(r: number): string {
+  return r.toFixed(1);
+}
+
+/** "151 mil votos" / "1,2 mi de votos" (pt-BR). */
+export function votesText(v: number, lang: 'pt-BR' | 'en' | 'es' = 'pt-BR'): string {
+  const dec = (n: number) => (lang === 'en' ? n.toFixed(1) : n.toFixed(1).replace('.', ','));
+  const trim = (s: string) => s.replace(/[.,]0$/, '');
+  if (lang === 'en') {
+    if (v >= 1_000_000) return `${trim(dec(v / 1e6))}M votes`;
+    if (v >= 1000) return `${Math.round(v / 1000)}K votes`;
+    return `${v} votes`;
+  }
+  if (lang === 'es') {
+    if (v >= 1_000_000) return `${trim(dec(v / 1e6))} M de votos`;
+    if (v >= 1000) return `${Math.round(v / 1000)} mil votos`;
+    return `${v} votos`;
+  }
+  if (v >= 1_000_000) return `${trim(dec(v / 1e6))} mi de votos`;
+  if (v >= 1000) return `${Math.round(v / 1000)} mil votos`;
+  return v === 1 ? '1 voto' : `${v} votos`;
+}
+
+export interface RangeResult {
+  bytes: Uint8Array;
+  /** Tamanho total do recurso (do `Content-Range`). */
+  total: number;
+  status: number;
+}
+
+export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal) => Promise<RangeResult>;
+
+/** Pedido de faixa por XMLHttpRequest (TVs antigas sem fluxo de resposta). */
+export const xhrRange: RangeFn = (url, from, to, signal) =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.responseType = 'arraybuffer';
+    xhr.setRequestHeader('Range', `bytes=${from}-${to}`);
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort);
+    xhr.onload = () => {
+      signal?.removeEventListener('abort', onAbort);
+      if (xhr.status !== 200 && xhr.status !== 206) return reject(new Error(`HTTP ${xhr.status}`));
+      const cr = xhr.getResponseHeader('Content-Range') ?? '';
+      const m = /\/(\d+)\s*$/.exec(cr);
+      const bytes = new Uint8Array(xhr.response as ArrayBuffer);
+      resolve({ bytes, total: m ? Number(m[1]) : xhr.status === 200 ? bytes.length : 0, status: xhr.status });
+    };
+    xhr.onerror = () => reject(new Error('falha de rede'));
+    xhr.onabort = () => reject(new Error('cancelado'));
+    xhr.send();
+  });
+
+/**
+ * Lê todo o recurso por pedaços de `chunk` bytes (Range) e entrega cada um a `sink`. Se o servidor
+ * ignorar Range (200 com corpo inteiro), entrega o corpo todo de uma vez.
+ */
+export async function pumpRanges(
+  url: string,
+  sink: (c: Uint8Array) => void,
+  o: { range: RangeFn; chunk?: number; signal?: AbortSignal; onBytes?: (n: number, total: number) => void },
+): Promise<void> {
+  const chunk = o.chunk ?? RANGE_CHUNK;
+  let from = 0;
+  let total = 0;
+  for (;;) {
+    if (o.signal?.aborted) throw new Error('cancelado');
+    const r = await o.range(url, from, from + chunk - 1, o.signal);
+    if (r.status === 200) {
+      sink(r.bytes);
+      o.onBytes?.(r.bytes.length, r.bytes.length);
+      return;
+    }
+    total = r.total || total;
+    if (r.bytes.length === 0) return;
+    sink(r.bytes);
+    from += r.bytes.length;
+    o.onBytes?.(from, total);
+    if (total > 0 && from >= total) return;
+    if (r.bytes.length < chunk && total === 0) return;
+  }
+}
+
+/** Lê o corpo de uma resposta em fluxo (ReadableStream) e entrega cada pedaço. */
+export async function pumpStream(
+  res: ResponseLike,
+  sink: (c: Uint8Array) => void,
+  o: { signal?: AbortSignal; onBytes?: (n: number, total: number) => void },
+): Promise<void> {
+  const total = Number(res.headers.get('content-length') ?? 0) || 0;
+  const reader = res.body?.getReader ? res.body.getReader() : null;
+  if (!reader) throw new Error('sem fluxo');
+  let n = 0;
+  for (;;) {
+    if (o.signal?.aborted) throw new Error('cancelado');
+    const { done, value } = await reader.read();
+    if (done) return;
+    if (value && value.length) {
+      sink(value);
+      n += value.length;
+      o.onBytes?.(n, total);
+    }
+  }
+}
+
+export function signatureOf(res: { headers: { get(n: string): string | null } }): string {
+  return `${res.headers.get('etag') ?? ''}|${res.headers.get('last-modified') ?? ''}`;
+}
+
+export interface ImdbDeps {
+  core: { raw: EngineApi };
+  net: Net;
+  store: Store;
+  blobs: BlobStore;
+  nowSec: () => number;
+  /** Pasta local com os .gz (somente DEV no PC). */
+  localDir: () => string;
+  /** Pedido de faixa (substituível nos testes). */
+  range?: RangeFn;
+  onChange?: () => void;
+}
+
+const META_KEY = 'imdb';
+const BLOB_KEY = 'imdb-state';
+
+/** Orquestra os trabalhos de notas na casca. */
+export class ImdbManager {
+  state: ImdbState = { running: false, mode: 'idle', fraction: 0, error: null, upToDate: false };
+  meta: ImdbMeta;
+  private ctl: AbortController | null = null;
+
+  constructor(private readonly d: ImdbDeps) {
+    this.meta = { ...DEFAULT_META, ...d.store.load<Partial<ImdbMeta>>(META_KEY, {}) };
+  }
+
+  private get raw(): EngineApi {
+    return this.d.core.raw;
+  }
+
+  /** Instala as notas guardadas no núcleo (chamar depois de criar o núcleo). */
+  async restore(): Promise<number> {
+    try {
+      const b = await this.d.blobs.get(BLOB_KEY);
+      if (!b) return 0;
+      return this.raw.imdb_set_state(new TextDecoder('utf-8').decode(b));
+    } catch {
+      return 0;
+    }
+  }
+
+  private async persist(): Promise<void> {
+    this.d.store.save(META_KEY, this.meta);
+    try {
+      await this.d.blobs.put(BLOB_KEY, new TextEncoder().encode(this.raw.imdb_state_json()));
+    } catch {
+      /* sem IndexedDB: as notas valem só nesta sessão */
+    }
+  }
+
+  queue(): number {
+    return this.raw.imdb_queue_count();
+  }
+
+  known(): number {
+    return this.raw.imdb_rating_count();
+  }
+
+  setAuto(on: boolean): void {
+    this.meta.auto = on;
+    this.d.store.save(META_KEY, this.meta);
+  }
+
+  userPlan(redo: boolean): ImdbPlan {
+    return userPlan(redo, this.queue(), this.known());
+  }
+
+  /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
+  autoCheck(): boolean {
+    if (this.state.running) return false;
+    const p = autoPlan(this.meta, this.queue(), this.known(), this.d.nowSec());
+    if (planIsEmpty(p)) return false;
+    void this.run(p);
+    return true;
+  }
+
+  cancel(): void {
+    this.ctl?.abort();
+  }
+
+  private emit(): void {
+    this.d.onChange?.();
+  }
+
+  private urlOf(i: number): string {
+    const dir = this.d.localDir().trim();
+    if (dir && this.d.net.dev) return this.d.net.devFileUrl(dir.replace(/[\\/]+$/, '') + '/' + IMDB_FILES[i]);
+    return `${IMDB_BASE}/${IMDB_FILES[i]}`;
+  }
+
+  /** Executa um plano; os erros ficam em `state.error`. */
+  async run(plan: ImdbPlan): Promise<void> {
+    if (this.state.running) return;
+    this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.state = { running: true, mode: plan.full ? 'full' : 'ratings', fraction: 0, error: null, upToDate: false };
+    this.emit();
+    try {
+      if (plan.redo) {
+        this.raw.imdb_clear();
+        this.meta.fullAt = 0;
+      }
+      const now = this.d.nowSec();
+      let didFull = false;
+      if (plan.full && this.queue() > 0) {
+        await this.runFull(now);
+        didFull = true;
+      }
+      if (plan.ratings && !didFull && this.known() > 0) await this.runRatings(now);
+      else if (!didFull && !plan.ratings) this.state.upToDate = true;
+      await this.persist();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.state.error = msg === 'cancelado' ? null : msg;
+    } finally {
+      this.state.running = false;
+      this.state.mode = 'idle';
+      this.ctl = null;
+      this.emit();
+    }
+  }
+
+  private setFraction(f: number): void {
+    this.state.fraction = Math.max(0, Math.min(1, f));
+    this.emit();
+  }
+
+  /** Entrega o recurso `url` ao `sink`: por fluxo quando a TV tem; senão por faixas de 8 MB. */
+  private async pump(
+    url: string,
+    sink: (c: Uint8Array) => void,
+    onBytes: (n: number, total: number) => void,
+    onRes?: (r: ResponseLike) => void,
+  ): Promise<void> {
+    const signal = this.ctl?.signal;
+    const res = await this.d.net.open(url, { signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    onRes?.(res);
+    if (res.body?.getReader) return pumpStream(res, sink, { signal, onBytes });
+    // sem fluxo: descarta esta resposta e baixa por faixas
+    const range = this.d.range ?? xhrRange;
+    return pumpRanges(this.d.net.resolve(url), sink, { range, signal, onBytes });
+  }
+
+  private async runFull(now: number): Promise<void> {
+    const job = this.raw.imdb_job(new Date(now * 1000).getFullYear());
+    try {
+      const totals = [...IMDB_APPROX];
+      const sum = () => totals.reduce((a, b) => a + b, 0);
+      for (let i = 0; i < 3; i++) {
+        job.begin(i);
+        const before = totals.slice(0, i).reduce((a, b) => a + b, 0);
+        await this.pump(
+          this.urlOf(i),
+          (c) => job.push(c),
+          (n, total) => {
+            if (total > 0) totals[i] = total;
+            this.setFraction((before + Math.min(n, totals[i])) / sum());
+          },
+          // assinatura do arquivo de notas: o diferencial parte dela
+          i === 2 ? (r) => (this.meta.signature = signatureOf(r)) : undefined,
+        );
+        job.end();
+      }
+      const json = job.finish(now);
+      this.raw.imdb_merge(json);
+    } finally {
+      job.free?.();
+    }
+    this.meta.fullAt = now;
+    this.meta.checkedAt = now;
+    this.meta.updatedAt = now;
+    this.state.fraction = 1;
+  }
+
+  private async runRatings(now: number): Promise<void> {
+    this.state.mode = 'ratings';
+    const signal = this.ctl?.signal;
+    const local = !!this.d.localDir().trim() && this.d.net.dev;
+    const headers: Record<string, string> = {};
+    const [etag, lm] = this.meta.signature.split('|');
+    if (!local && etag) headers['If-None-Match'] = etag;
+    else if (!local && lm) headers['If-Modified-Since'] = lm;
+    const url = this.urlOf(2);
+    const res = await this.d.net.open(url, { signal, headers });
+    if (res.status === 304) {
+      this.meta.checkedAt = now;
+      this.state.upToDate = true;
+      this.state.fraction = 1;
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const job = this.raw.imdb_ratings_job();
+    try {
+      job.begin();
+      const onBytes = (n: number, total: number) => this.setFraction(n / (total || IMDB_APPROX[2]));
+      if (res.body?.getReader) await pumpStream(res, (c) => job.push(c), { signal, onBytes });
+      else await pumpRanges(this.d.net.resolve(url), (c) => job.push(c), { range: this.d.range ?? xhrRange, signal, onBytes });
+      job.end();
+      this.raw.imdb_apply_updates(job.finish());
+    } finally {
+      job.free?.();
+    }
+    this.meta.signature = signatureOf(res);
+    this.meta.checkedAt = now;
+    this.meta.updatedAt = now;
+    this.state.fraction = 1;
+  }
+}

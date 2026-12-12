@@ -696,9 +696,13 @@ dependencies = [
 name = "iptv_cli"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "iptv_app",
  "iptv_core",
+ "iptv_net",
+ "iptv_ratings",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -721,9 +725,11 @@ dependencies = [
 name = "iptv_ffi"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "iptv_app",
  "iptv_core",
  "iptv_net",
+ "iptv_ratings",
  "iptv_runtime",
  "iptv_store",
  "serde_json",
@@ -739,6 +745,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "iptv_core",
+ "iptv_ratings",
  "rustls",
  "serde",
  "serde_json",
@@ -750,12 +757,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "iptv_ratings"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "memchr",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "iptv_runtime"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "iptv_app",
  "iptv_core",
  "iptv_net",
+ "iptv_ratings",
  "iptv_store",
  "rand",
  "serde_json",
@@ -770,6 +790,7 @@ name = "iptv_store"
 version = "0.1.0"
 dependencies = [
  "iptv_core",
+ "iptv_ratings",
  "pbkdf2",
  "rand",
  "rusqlite",
@@ -787,6 +808,7 @@ dependencies = [
  "getrandom 0.4.4",
  "iptv_app",
  "iptv_core",
+ "iptv_ratings",
  "serde",
  "serde_json",
  "url",

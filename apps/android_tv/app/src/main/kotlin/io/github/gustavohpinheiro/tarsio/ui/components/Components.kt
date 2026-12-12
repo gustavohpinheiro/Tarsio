@@ -33,6 +33,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import io.github.gustavohpinheiro.tarsio.core.imdbRatingText
+import io.github.gustavohpinheiro.tarsio.core.imdbVotesText
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -131,6 +133,21 @@ fun RemoteImage(url: String?, modifier: Modifier = Modifier, fit: ContentScale =
     }
 }
 
+/** "★ 7.8 · 151 mil votos · IMDb" (ou "sem nota ainda" quando o item está na fila). */
+@Composable
+fun ImdbLine(item: MediaItem, language: String, modifier: Modifier = Modifier) {
+    val r = item.imdbRating
+    if (r != null) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            Text("★", color = TN.ImdbYellow, fontSize = 18.sp)
+            Text(" " + imdbRatingText(r), fontSize = 18.sp)
+            item.imdbVotes?.let { v -> Text("  ·  " + imdbVotesText(v.toLong(), language) + "  ·  IMDb", color = TN.Muted, fontSize = 14.sp) }
+        }
+    } else if (item.imdbPending) {
+        Text(stringResource(R.string.imdb_pending), color = TN.Muted, fontSize = 14.sp, modifier = modifier)
+    }
+}
+
 /** Cartão de pôster (filme/série/continuar assistindo). */
 @Composable
 fun PosterCard(
@@ -162,6 +179,17 @@ fun PosterCard(
                         fontSize = 11.sp, color = TN.Graphite,
                     )
                 }
+                item.imdbRating?.let { r ->
+                    // selo do IMDb: estrela amarela + nota (só texto: vale também no Modo leve)
+                    Row(
+                        Modifier.align(Alignment.TopEnd).padding(6.dp)
+                            .background(Color(0xB8000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("★", fontSize = 12.sp, color = TN.ImdbYellow)
+                        Text(" " + imdbRatingText(r), fontSize = 12.sp, color = Color.White)
+                    }
+                }
                 if (item.progressSecs > 0 && (item.durationSecs ?: 0) > 0) {
                     ProgressLine(
                         (item.progressSecs.toFloat() / item.durationSecs!!),
@@ -180,6 +208,12 @@ fun PosterCard(
                 Text(
                     stringResource(R.string.watched_count, count.first, count.second),
                     Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp), fontSize = 12.sp, color = TN.Turquoise,
+                )
+            }
+            if (item.imdbRating == null && item.imdbPending) {
+                Text(
+                    stringResource(R.string.imdb_pending), Modifier.padding(horizontal = 8.dp).padding(bottom = 4.dp),
+                    fontSize = 11.sp, color = TN.Muted, maxLines = 1,
                 )
             }
             if (!item.subtitle.isNullOrBlank()) {
