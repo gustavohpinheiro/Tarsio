@@ -1,0 +1,210 @@
+package io.github.gustavohpinheiro.tarsio
+
+import io.github.gustavohpinheiro.tarsio.vm.LiveViewModel
+import io.github.gustavohpinheiro.tarsio.vm.PlayerPort
+import io.github.gustavohpinheiro.tarsio.vm.PlayerViewModel
+import io.github.gustavohpinheiro.tarsio.vm.SearchViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.PlaybackInfo
+import uniffi.iptv_ffi.SearchResults
+
+class FakePlayer : PlayerPort {
+    val played = mutableListOf<PlaybackInfo>()
+    var stopped = false
+    var paused = 0
+    var seeked = 0L
+    var position = 0L
+    var duration = 0L
+    override fun play(info: PlaybackInfo) { played += info }
+    override fun stop() { stopped = true }
+    override fun togglePause() { paused++ }
+    override fun seekBy(deltaMs: Long) { seeked += deltaMs }
+    override fun positionMs() = position
+    override fun durationMs() = duration
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+abstract class VmTest {
+    protected val dispatcher = StandardTestDispatcher()
+
+    @Before fun setUp() = Dispatchers.setMain(dispatcher)
+
+    @After fun tearDown() = Dispatchers.resetMain()
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LiveViewModelTest : VmTest() {
+    private fun core(n: Int) = StubCore().apply {
+        live = (1..n).map { item("c$it", number = it.toUInt()).copy(categoryId = if (it % 2 == 0) "par" else "impar") }
+        categories = listOf(CategoryInfo("par", "Pares", locked = false, hidden = false), CategoryInfo("impar", "Ímpares", false, false))
+    }
+
+    @Test fun carregaCategoriasEPrimeiraPagina() = runTest(dispatcher) {
+        val vm = LiveViewModel(core(250), dispatcher)
+        vm.start(); advanceUntilIdle()
+        val s = vm.state.value
+        assertEquals(2, s.categories.size)
+        assertEquals(100, s.items.size)
+        assertEquals(250, s.total)
+        assertTrue(s.loaded)
+        assertEquals(100, vm.nowNext.value.size) // agora/a seguir dos canais carregados
+    }
+
+    @Test fun paginaSobDemandaSemDuplicar() = runTest(dispatcher) {
+        val vm = LiveViewModel(core(250), dispatcher)
+        vm.start(); advanceUntilIdle()
+        vm.loadMore(); advanceUntilIdle()
+        vm.loadMore(); advanceUntilIdle()
+        vm.loadMore(); advanceUntilIdle() // já completo: não pede mais
+        assertEquals(250, vm.state.value.items.size)
+        assertEquals(250, vm.state.value.items.map { it.id }.toSet().size)
+    }
+
+    @Test fun trocarCategoriaReiniciaALista() = runTest(dispatcher) {
+        val vm = LiveViewModel(core(10), dispatcher)
+        vm.start(); advanceUntilIdle()
+        vm.selectCategory("par"); advanceUntilIdle()
+        assertEquals(5, vm.state.value.items.size)
+        assertTrue(vm.state.value.items.all { it.categoryId == "par" })
+        vm.selectCategory(null); advanceUntilIdle()
+        assertEquals(10, vm.state.value.items.size)
+    }
+
+    @Test fun favoritoAtualizaAListaLocal() = runTest(dispatcher) {
+        val c = core(3)
+        val vm = LiveViewModel(c, dispatcher)
+        vm.start(); advanceUntilIdle()
+        vm.toggleFavorite(vm.state.value.items[0]); advanceUntilIdle()
+        assertTrue(vm.state.value.items[0].favorite)
+        assertTrue(c.calls.contains("fav:c1:true"))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SearchViewModelTest : VmTest() {
+    @Test fun debounceEUltimaConsultaVence() = runTest(dispatcher) {
+        val core = StubCore().apply {
+            searchImpl = { q -> SearchResults(listOf(item("r-$q")), emptyList(), emptyList()) }
+        }
+        val vm = SearchViewModel(core, dispatcher, debounceMs = 250)
+        vm.type("a"); vm.type("b"); vm.type("c")
+        advanceTimeBy(100)
+        assertNull(vm.state.value.results)
+        advanceUntilIdle()
+        assertEquals("abc", vm.state.value.query)
+        assertEquals(listOf("search:abc"), core.calls) // só uma busca, a da última tecla
+        assertEquals("r-abc", vm.state.value.results!!.channels.single().id)
+        assertFalse(vm.state.value.searching)
+    }
+
+    @Test fun apagarELimpar() = runTest(dispatcher) {
+        val vm = SearchViewModel(StubCore(), dispatcher)
+        vm.type("ab"); vm.backspace()
+        assertEquals("a", vm.state.value.query)
+        vm.clear(); advanceUntilIdle()
+        assertEquals("", vm.state.value.query)
+        assertNull(vm.state.value.results)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlayerViewModelTest : VmTest() {
+    private fun setup(): Triple<StubCore, FakePlayer, PlayerViewModel> {
+        val core = StubCore().apply { live = (1..5).map { item("c$it", number = (it * 10).toUInt()) } }
+        val port = FakePlayer()
+        var t = 0L
+        return Triple(core, port, PlayerViewModel(core, port, dispatcher) { t += 100; t })
+    }
+
+    @Test fun abreEZapeiaComCircularidade() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        assertEquals("http://x/c1", port.played.last().url)
+        vm.next(); advanceUntilIdle()
+        assertEquals("http://x/c2", port.played.last().url)
+        vm.previous(); vm.previous(); advanceUntilIdle()
+        assertEquals("http://x/c5", port.played.last().url) // volta circular
+    }
+
+    @Test fun canalAnterior() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        vm.next(); advanceUntilIdle()
+        vm.lastChannel(); advanceUntilIdle()
+        assertEquals("http://x/c1", port.played.last().url)
+    }
+
+    @Test fun digitosConfirmamPorTempo() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        vm.onDigit(3); vm.onDigit(0)
+        assertEquals("30", vm.state.value.entryText)
+        vm.tick(); advanceUntilIdle()
+        assertEquals("30", vm.state.value.entryText) // relógio ainda não passou do limite
+        repeat(30) { vm.tick() }
+        advanceUntilIdle()
+        assertEquals("", vm.state.value.entryText)
+        assertEquals("http://x/c3", port.played.last().url) // canal número 30
+    }
+
+    @Test fun canalInexistenteMostraAviso() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        vm.onDigit(9); vm.onDigit(9); vm.commitEntry(); advanceUntilIdle()
+        assertEquals("#99", vm.state.value.message)
+        assertEquals(1, port.played.size)
+    }
+
+    @Test fun progressoSoParaFilmesEEpisodios() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        port.position = 90_000; port.duration = 600_000
+        val movie = item("m1", MediaKind.MOVIE)
+        vm.open(movie); advanceUntilIdle()
+        vm.saveProgress(); advanceUntilIdle()
+        assertTrue(core.calls.contains("progress:m1:90"))
+        core.calls.clear()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        vm.saveProgress(); advanceUntilIdle()
+        assertTrue(core.calls.none { it.startsWith("progress:c1") })
+    }
+
+    @Test fun proximoEpisodioAoTerminar() = runTest(dispatcher) {
+        val (_, port, vm) = setup()
+        val eps = (1..3).map { item("e$it", MediaKind.EPISODE) }
+        vm.open(eps[0], eps); advanceUntilIdle()
+        vm.onEnded(); advanceUntilIdle()
+        assertEquals("http://x/e2", port.played.last().url)
+    }
+
+    @Test fun seekSoEmConteudoSobDemandaECloseParaOPlayer() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        vm.seek(10_000)
+        assertEquals(0L, port.seeked) // ao vivo: ignora
+        vm.open(item("m1", MediaKind.MOVIE)); advanceUntilIdle()
+        vm.seek(10_000)
+        assertEquals(10_000L, port.seeked)
+        vm.close()
+        assertTrue(port.stopped)
+        assertNull(vm.state.value.item)
+        assertNotNull(vm.state.value)
+    }
+}

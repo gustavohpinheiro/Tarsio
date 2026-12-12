@@ -1,0 +1,20 @@
+[package]
+name = "iptv_runtime"
+description = "Executor nativo de efeitos do Tarsio: liga iptv_app::reduce a iptv_store e iptv_net (threads, cancelamento por chave, reinjeção de Actions)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+iptv_core = { path = "../iptv_core" }
+iptv_app = { path = "../iptv_app" }
+iptv_store = { path = "../iptv_store" }
+iptv_net = { path = "../iptv_net" }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+rand = "0.10.5"
+url = "2.5.9"
+
+[dev-dependencies]
+tiny_http = "0.12.0"
+tempfile = "3.27.0"

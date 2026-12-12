@@ -1,0 +1,375 @@
+//! Testes do executor nativo com servidor HTTP local (tiny_http) e SQLite em arquivo temporário.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use iptv_app::{Action, Screen};
+use iptv_core::model::{CategoryKind, Source, SourceKind};
+use iptv_core::secrets::{MemorySecretStore, SecretStore};
+use iptv_net::NetConfig;
+use iptv_runtime::{Runtime, RuntimeEvent, PASSWORD_PLACEHOLDER};
+
+/// Servidor de testes: `handler(path_e_query) -> (status, corpo)`.
+struct Srv {
+    base: String,
+    hits: Arc<Mutex<Vec<String>>>,
+}
+
+fn serve(handler: impl Fn(&str) -> (u16, String) + Send + 'static) -> Srv {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}",
+        server.server_addr().to_ip().unwrap().port()
+    );
+    let hits = Arc::new(Mutex::new(Vec::new()));
+    let h2 = Arc::clone(&hits);
+    thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let url = req.url().to_string();
+            h2.lock().unwrap().push(url.clone());
+            let (status, body) = handler(&url);
+            let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(status));
+        }
+    });
+    Srv { base, hits }
+}
+
+const M3U: &str = "#EXTM3U url-tvg=\"http://epg.invalid/guia.xml\"\n\
+#EXTINF:-1 tvg-id=\"a.br\" tvg-chno=\"1\" group-title=\"Notícias\",Canal Um\nhttp://127.0.0.1:9/um.ts\n\
+#EXTINF:-1 group-title=\"Esportes\",Canal Dois\nhttp://127.0.0.1:9/dois.ts\n\
+#EXTINF:-1 group-title=\"Esportes\",Canal Três\nhttp://127.0.0.1:9/tres.ts\n";
+
+fn m3u_source(id: &str, url: &str) -> Source {
+    Source {
+        id: id.into(),
+        name: format!("Lista {id}"),
+        kind: SourceKind::M3uUrl,
+        url: url.into(),
+        username: None,
+        secret_ref: None,
+        user_agent: None,
+        refresh_hours: None,
+    }
+}
+
+fn open(dir: &std::path::Path, secrets: Arc<dyn SecretStore>) -> Runtime {
+    Runtime::open(&Runtime::db_path_in(dir), secrets, NetConfig::default()).unwrap()
+}
+
+fn idle(rt: &Runtime) {
+    assert!(
+        rt.wait_idle(Duration::from_secs(20)),
+        "trabalhos não terminaram"
+    );
+}
+
+#[test]
+fn adicionar_fonte_m3u_baixa_grava_e_reinjeta_actions() {
+    let srv = serve(|_| (200, M3U.to_string()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let ev = Arc::clone(&events);
+    rt.set_listener(Some(Arc::new(move |e| ev.lock().unwrap().push(e))));
+
+    rt.dispatch(Action::AddSource(m3u_source(
+        "s1",
+        &format!("{}/lista.m3u", srv.base),
+    )));
+    idle(&rt);
+
+    // catálogo no SQLite
+    let (n, cats) = rt.read(|st| {
+        (
+            st.channel_count("s1", None).unwrap(),
+            st.categories("s1", CategoryKind::Live, false).unwrap(),
+        )
+    });
+    assert_eq!(n, 3);
+    assert_eq!(cats.len(), 2);
+    // as URLs de EPG declaradas ficam guardadas, mas não são baixadas sozinhas
+    let epg = rt.read(|st| st.get_setting("epg_urls:s1").unwrap().unwrap());
+    assert!(epg.contains("epg.invalid"));
+    assert_eq!(srv.hits.lock().unwrap().len(), 1);
+
+    // PlaylistParsed foi reinjetado: o reduzidor pediu a página e o estado a recebeu
+    let snap = rt.snapshot();
+    assert_eq!(snap.catalog.total, 3);
+    assert_eq!(snap.catalog.visible.len(), 3);
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, RuntimeEvent::SourceRefreshed { channels: 3, .. })));
+
+    // fontes persistidas sobrevivem à reabertura
+    drop(rt);
+    let rt2 = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    assert_eq!(rt2.snapshot().sources.len(), 1);
+    assert_eq!(rt2.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    idle(&rt2);
+    assert_eq!(rt2.snapshot().catalog.total, 3);
+}
+
+#[test]
+fn configuracoes_persistem() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    rt.dispatch(Action::SetLightMode(true));
+    rt.dispatch(Action::SetLanguage(iptv_app::i18n::Lang::Es));
+    idle(&rt);
+    drop(rt);
+    let rt2 = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let s = rt2.snapshot();
+    assert!(s.settings.light_mode);
+    assert_eq!(s.settings.language, iptv_app::i18n::Lang::Es);
+    let _ = Screen::Home;
+}
+
+#[test]
+fn falha_http_gera_aviso_e_mantem_catalogo_anterior() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let f2 = Arc::clone(&fail);
+    let srv = serve(move |_| {
+        if f2.load(Ordering::Relaxed) {
+            (500, "erro".into())
+        } else {
+            (200, M3U.to_string())
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let src = m3u_source("s1", &format!("{}/l.m3u", srv.base));
+    rt.dispatch(Action::AddSource(src.clone()));
+    idle(&rt);
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+
+    fail.store(true, Ordering::Relaxed);
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    idle(&rt);
+    assert!(rt.last_error("s1").is_some());
+    assert!(matches!(
+        rt.snapshot().notice,
+        Some(iptv_app::state::Notice::FetchFailed { .. })
+    ));
+    // catálogo antigo intacto
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    assert!(rt.busy_sources().is_empty());
+}
+
+#[test]
+fn novo_trabalho_com_a_mesma_chave_cancela_o_anterior() {
+    // servidor lento: a primeira atualização é cancelada ao disparar a segunda
+    let calls = Arc::new(Mutex::new(0u32));
+    let c2 = Arc::clone(&calls);
+    let srv = serve(move |_| {
+        let n = {
+            let mut g = c2.lock().unwrap();
+            *g += 1;
+            *g
+        };
+        if n == 1 {
+            thread::sleep(Duration::from_millis(1500));
+        }
+        (200, M3U.to_string())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let src = m3u_source("s1", &format!("{}/l.m3u", srv.base));
+    rt.dispatch(Action::AddSource(src));
+    thread::sleep(Duration::from_millis(300));
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    idle(&rt);
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    // sem aviso de falha: o cancelamento não é erro
+    assert!(rt.snapshot().notice.is_none());
+}
+
+#[test]
+fn cancelar_pela_chave_interrompe_download() {
+    let srv = serve(|_| {
+        thread::sleep(Duration::from_millis(800));
+        (200, M3U.to_string())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    rt.dispatch(Action::AddSource(m3u_source(
+        "s1",
+        &format!("{}/l.m3u", srv.base),
+    )));
+    thread::sleep(Duration::from_millis(200));
+    rt.cancel("fetch:s1");
+    idle(&rt);
+    // o cancelamento só é observado entre leituras; o catálogo ou está completo ou ausente
+    let n = rt.read(|st| st.channel_count("s1", None).unwrap());
+    assert!(n == 0 || n == 3);
+    assert!(rt.last_error("s1").is_none());
+}
+
+fn xtream_handler(url: &str) -> (u16, String) {
+    let q = url.split('?').nth(1).unwrap_or("");
+    let has = |k: &str| q.contains(k);
+    if !has("password=segredo") {
+        return (200, r#"{"user_info":{"auth":0}}"#.into());
+    }
+    let body = if has("action=get_live_categories") {
+        r#"[{"category_id":"1","category_name":"Abertos"}]"#
+    } else if has("action=get_live_streams") {
+        r#"[{"num":7,"name":"Canal Xt","stream_id":101,"category_id":"1","epg_channel_id":"xt.br","tv_archive":1,"tv_archive_duration":3}]"#
+    } else if has("action=get_vod_categories") {
+        r#"[{"category_id":"20","category_name":"Drama"}]"#
+    } else if has("action=get_vod_streams") {
+        r#"[{"name":"Filme X","stream_id":5,"category_id":"20","container_extension":"mkv","rating":"7.5"}]"#
+    } else if has("action=get_series_categories") {
+        r#"[{"category_id":"30","category_name":"Séries"}]"#
+    } else if has("action=get_series_info") {
+        r#"{"info":{"plot":"Sinopse boa","cover":"http://c/capa.jpg"},"episodes":{"1":[{"id":"9001","episode_num":1,"title":"Piloto","container_extension":"mp4"},{"id":"9002","episode_num":2,"title":"Dois","container_extension":"mp4"}]}}"#
+    } else if has("action=get_series") {
+        r#"[{"series_id":77,"name":"Série Y","category_id":"30"}]"#
+    } else if has("action=get_vod_info") {
+        r#"{"info":{"plot":"Enredo","releasedate":"2019-05-01","duration_secs":3600}}"#
+    } else {
+        r#"{"user_info":{"auth":1,"status":"Active"},"server_info":{}}"#
+    };
+    (200, body.to_string())
+}
+
+fn xtream_source(base: &str) -> Source {
+    Source {
+        id: "xt".into(),
+        name: "Painel".into(),
+        kind: SourceKind::Xtream,
+        url: base.into(),
+        username: Some("joao".into()),
+        secret_ref: Some("source:xt:password".into()),
+        user_agent: None,
+        refresh_hours: None,
+    }
+}
+
+#[test]
+fn xtream_catalogo_completo_sem_senha_no_banco() {
+    let srv = serve(xtream_handler);
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    secrets.set("source:xt:password", "segredo").unwrap();
+    let rt = open(dir.path(), Arc::clone(&secrets));
+    rt.dispatch(Action::AddSource(xtream_source(&srv.base)));
+    idle(&rt);
+
+    let (ch, vod, series) = rt.read(|st| {
+        (
+            st.channels_page("xt", None, 0, 10).unwrap(),
+            st.vod_page("xt", None, 0, 10).unwrap(),
+            st.series_page("xt", None, 0, 10).unwrap(),
+        )
+    });
+    assert_eq!(ch.len(), 1);
+    assert_eq!(ch[0].number, Some(7));
+    assert_eq!(ch[0].group.as_deref(), Some("Abertos"));
+    assert_eq!(vod.len(), 1);
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0].id, "77");
+
+    // invariante I4: a senha não está nas URLs gravadas; só o marcador
+    assert!(ch[0].url.contains(PASSWORD_PLACEHOLDER));
+    assert!(!ch[0].url.contains("segredo"));
+    let real = rt.resolve_url("xt", &ch[0].url).unwrap();
+    assert!(real.contains("/live/joao/segredo/101.ts"), "{real}");
+
+    // detalhes sob demanda
+    rt.load_series_info_blocking("xt", "77").unwrap();
+    let eps = rt.read(|st| st.episodes("xt", "77").unwrap());
+    assert_eq!(eps.len(), 2);
+    assert!(eps[0].url.contains(PASSWORD_PLACEHOLDER));
+    let s = rt.read(|st| st.series("xt", "77").unwrap().unwrap());
+    assert_eq!(s.plot.as_deref(), Some("Sinopse boa"));
+    let vid = vod[0].id.clone();
+    rt.load_vod_info_blocking("xt", &vid).unwrap();
+    let v = rt.read(|st| st.vod("xt", &vid).unwrap().unwrap());
+    assert_eq!(v.plot.as_deref(), Some("Enredo"));
+    assert_eq!(v.year, Some(2019));
+}
+
+#[test]
+fn xtream_senha_errada_vira_falha_sem_vazar_credenciais() {
+    let srv = serve(xtream_handler);
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    secrets.set("source:xt:password", "errada").unwrap();
+    let rt = open(dir.path(), secrets);
+    rt.dispatch(Action::AddSource(xtream_source(&srv.base)));
+    idle(&rt);
+    let err = rt.last_error("xt").expect("deveria falhar");
+    assert!(!err.contains("errada"));
+    assert_eq!(rt.read(|st| st.channel_count("xt", None).unwrap()), 0);
+}
+
+#[test]
+fn importa_epg_em_lotes_e_consulta_agora_proximo() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let fmt = |t: i64| {
+        let c = iptv_core::timeutil::to_civil(t);
+        format!(
+            "{:04}{:02}{:02}{:02}{:02}{:02} +0000",
+            c.year, c.month, c.day, c.hour, c.minute, 0
+        )
+    };
+    let xml = format!(
+        "<?xml version=\"1.0\"?><tv><channel id=\"a.br\"><display-name>Canal Um</display-name></channel>\
+<programme start=\"{}\" stop=\"{}\" channel=\"a.br\"><title>Agora</title></programme>\
+<programme start=\"{}\" stop=\"{}\" channel=\"a.br\"><title>Depois</title></programme></tv>",
+        fmt(now - 600),
+        fmt(now + 600),
+        fmt(now + 600),
+        fmt(now + 3600)
+    );
+    let srv = serve(move |_| (200, xml.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let n = rt
+        .import_epg_url_blocking(&format!("{}/guia.xml", srv.base), &cancel)
+        .unwrap();
+    assert_eq!(n, 2);
+    let (cur, next) = rt.read(|st| st.now_next("a.br", now).unwrap());
+    assert_eq!(cur.unwrap().title, "Agora");
+    assert_eq!(next.unwrap().title, "Depois");
+}
+
+#[test]
+fn remover_fonte_apaga_catalogo_e_segredo() {
+    let srv = serve(xtream_handler);
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    secrets.set("source:xt:password", "segredo").unwrap();
+    let rt = open(dir.path(), Arc::clone(&secrets));
+    rt.dispatch(Action::AddSource(xtream_source(&srv.base)));
+    idle(&rt);
+    rt.dispatch(Action::RemoveSource("xt".into()));
+    idle(&rt);
+    assert!(rt.read(|st| st.source("xt").unwrap().is_none()));
+    assert!(secrets.get("source:xt:password").unwrap().is_none());
+}
+
+#[test]
+fn importar_m3u_por_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let src = Source {
+        kind: SourceKind::M3uFile,
+        url: "arquivo.m3u".into(),
+        ..m3u_source("f1", "x")
+    };
+    let stats = rt.import_m3u_bytes(&src, M3U.as_bytes()).unwrap();
+    assert_eq!(stats.channels, 3);
+    assert_eq!(
+        rt.read(|st| st.channel_by_number("f1", 1).unwrap().unwrap().name),
+        "Canal Um"
+    );
+}

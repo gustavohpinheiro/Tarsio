@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Listas e servidores IPTV costumam usar HTTP simples: o cleartext é permitido de propósito.
+     O núcleo Rust ainda restringe o HTTP simples aos hosts das fontes cadastradas. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

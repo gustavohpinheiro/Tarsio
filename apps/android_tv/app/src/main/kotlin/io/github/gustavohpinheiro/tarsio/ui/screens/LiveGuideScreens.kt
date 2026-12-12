@@ -1,0 +1,315 @@
+package io.github.gustavohpinheiro.tarsio.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.tv.material3.Text
+import io.github.gustavohpinheiro.tarsio.R
+import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.formatClock
+import io.github.gustavohpinheiro.tarsio.core.progressFraction
+import io.github.gustavohpinheiro.tarsio.player.PlaybackController
+import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
+import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
+import io.github.gustavohpinheiro.tarsio.ui.components.RemoteImage
+import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
+import io.github.gustavohpinheiro.tarsio.ui.theme.FocusBox
+import io.github.gustavohpinheiro.tarsio.ui.theme.TN
+import io.github.gustavohpinheiro.tarsio.vm.GuideViewModel
+import io.github.gustavohpinheiro.tarsio.vm.LiveViewModel
+import java.util.TimeZone
+import kotlinx.coroutines.delay
+import uniffi.iptv_ffi.MediaItem
+import uniffi.iptv_ffi.NowNext
+
+/** Superfície de vídeo (PlayerView) ligada ao reprodutor compartilhado, sem controles nativos. */
+@Composable
+fun VideoSurface(controller: PlaybackController, modifier: Modifier = Modifier) {
+    val aspect by controller.aspect.collectAsState()
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                setKeepContentOnPlayerReset(true)
+                player = controller.player
+            }
+        },
+        update = {
+            it.player = controller.player
+            it.resizeMode = when (aspect) {
+                1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+        },
+        onRelease = { it.player = null },
+        modifier = modifier,
+    )
+}
+
+private fun tzOffsetSecs(unix: Long) = TimeZone.getDefault().getOffset(unix * 1000) / 1000
+
+// ------------------------------------------------------------------------ ao vivo
+
+/**
+ * Ao vivo em três colunas: categorias | canais (número, logo, nome, agora) | prévia de vídeo
+ * com agora/a seguir. OK abre em tela cheia; o preview usa o mesmo reprodutor do player.
+ */
+@Composable
+fun LiveScreen(
+    core: TvCore,
+    vm: LiveViewModel,
+    controller: PlaybackController,
+    onPlay: (MediaItem, List<MediaItem>) -> Unit,
+    onAddSource: () -> Unit,
+) {
+    val snap by core.state.collectAsState()
+    val st by vm.state.collectAsState()
+    val nowNext by vm.nowNext.collectAsState()
+    val focused by vm.focused.collectAsState()
+    LaunchedEffect(Unit) { vm.start() }
+
+    if (snap.sources.isEmpty()) {
+        EmptyMessage(core.text("empty.title"), core.text("empty.body")) {
+            TvButton(stringResource(R.string.empty_add), onAddSource, primary = true)
+        }
+        return
+    }
+
+    // Prévia: toca o canal em foco depois de uma pausa (evita abrir um stream a cada tecla).
+    LaunchedEffect(focused?.id, snap.showPreview) {
+        val item = focused ?: return@LaunchedEffect
+        if (!snap.showPreview) return@LaunchedEffect
+        delay(900)
+        runCatching {
+            val info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                core.playbackRequest(item.kind, item.sourceId, item.id)
+            }
+            controller.play(info)
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { } }
+
+    Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 1) categorias
+        LazyColumn(Modifier.width(230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                CategoryRow(stringResource(R.string.live_all), st.selectedCategory == null) { vm.selectCategory(null) }
+            }
+            itemsIndexed(st.categories, key = { _, c -> c.id }) { _, c ->
+                CategoryRow((if (c.locked) "🔒 " else "") + c.name, st.selectedCategory == c.id) { vm.selectCategory(c.id) }
+            }
+        }
+
+        // 2) canais
+        Box(Modifier.weight(1.1f).fillMaxHeight()) {
+            when {
+                st.lockedCategory != null -> PinPrompt(st.pinError, vm::unlockWithPin)
+                st.items.isEmpty() && st.loaded && !st.loading ->
+                    EmptyMessage(stringResource(R.string.live_empty), stringResource(R.string.catalog_empty_body))
+                else -> {
+                    val list = rememberLazyListState()
+                    LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        itemsIndexed(st.items, key = { _, c -> c.id }) { idx, ch ->
+                            ChannelRow(
+                                ch, nowNext[ch.id], snap.showLogos,
+                                onFocus = {
+                                    vm.focusChannel(ch)
+                                    if (idx >= st.items.size - 15) vm.loadMore()
+                                },
+                                onClick = { onPlay(ch, vm.queue()) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) prévia + agora/a seguir
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.fillMaxWidth().height(200.dp).background(TN.Surface)) {
+                if (snap.showPreview && focused != null) {
+                    VideoSurface(controller, Modifier.fillMaxSize())
+                } else {
+                    Text(stringResource(R.string.live_press_ok), Modifier.align(Alignment.Center), color = TN.Muted)
+                }
+            }
+            val f = focused
+            if (f != null) {
+                Text(f.title, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                NowNextPanel(nowNext[f.id])
+                TvButton(
+                    stringResource(if (f.favorite) R.string.fav_remove else R.string.fav_add),
+                    { vm.toggleFavorite(f); vm.focusChannel(f.copy(favorite = !f.favorite)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryRow(label: String, selected: Boolean, onFocused: () -> Unit) {
+    FocusBox(
+        onClick = onFocused,
+        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) onFocused() },
+        selected = selected,
+    ) { Text(label, Modifier.padding(12.dp), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+@Composable
+private fun ChannelRow(ch: MediaItem, nn: NowNext?, showLogos: Boolean, onFocus: () -> Unit, onClick: () -> Unit) {
+    FocusBox(onClick, Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) onFocus() }) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(ch.number?.toString() ?: "", Modifier.width(46.dp), fontSize = 15.sp, color = TN.Turquoise)
+            if (showLogos) RemoteImage(ch.image, Modifier.size(40.dp), ContentScale.Fit)
+            Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                Text(ch.title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val now = nn?.now
+                if (now != null) {
+                    Text(now.title, fontSize = 12.sp, color = TN.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    ProgressLine(nn.progress, Modifier.padding(top = 3.dp))
+                }
+            }
+            if (ch.favorite) Text("★", color = TN.Turquoise)
+        }
+    }
+}
+
+@Composable
+private fun NowNextPanel(nn: NowNext?) {
+    val now = nn?.now
+    if (now == null) {
+        Text(stringResource(R.string.live_no_epg), color = TN.Muted, fontSize = 14.sp)
+        return
+    }
+    Text(
+        stringResource(R.string.live_now) + "  " + formatClock(now.start, tzOffsetSecs(now.start)) + "–" + formatClock(now.stop, tzOffsetSecs(now.stop)),
+        fontSize = 12.sp, color = TN.Turquoise,
+    )
+    Text(now.title, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    now.desc?.let { Text(it, fontSize = 13.sp, color = TN.Muted, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+    nn.next?.let {
+        Text(
+            stringResource(R.string.live_next) + "  " + formatClock(it.start, tzOffsetSecs(it.start)) + "  " + it.title,
+            fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+// -------------------------------------------------------------------------- guia
+
+private const val DP_PER_MIN = 4
+
+/** Grade tempo × canais; foco numa célula mostra a descrição; OK toca (ao vivo ou catch-up). */
+@Composable
+fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
+    val st by vm.state.collectAsState()
+    LaunchedEffect(Unit) { vm.load(null) }
+    val hscroll = rememberScrollState()
+    var info by remember { mutableStateOf<String?>(null) }
+    val nowSecs = System.currentTimeMillis() / 1000
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text(stringResource(R.string.guide_title), fontSize = 22.sp)
+        if (st.categories.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+                item { TvButton(stringResource(R.string.live_all), { vm.load(null) }, selected = st.selectedCategory == null) }
+                itemsIndexed(st.categories) { _, c -> TvButton(c.name, { vm.load(c.id) }, selected = st.selectedCategory == c.id) }
+            }
+        }
+        if (!st.loading && !st.hasEpg) {
+            Text(stringResource(R.string.guide_no_epg), color = TN.Muted, modifier = Modifier.padding(vertical = 6.dp))
+        }
+        // cabeçalho de horas (rola junto com a grade)
+        Row {
+            Box(Modifier.width(170.dp))
+            Row(Modifier.horizontalScroll(hscroll, enabled = false)) {
+                var t = st.windowStart
+                while (t < st.windowEnd) {
+                    Text(
+                        formatClock(t, tzOffsetSecs(t)),
+                        Modifier.width((30 * DP_PER_MIN).dp), fontSize = 13.sp, color = TN.Muted,
+                    )
+                    t += 1800
+                }
+            }
+        }
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            itemsIndexed(st.channels, key = { _, c -> c.id }) { _, ch ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FocusBox({ onPlay(ch) }, Modifier.width(166.dp).padding(end = 4.dp)) {
+                        Text((ch.number?.toString()?.plus("  ") ?: "") + ch.title, Modifier.padding(8.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(Modifier.horizontalScroll(hscroll)) {
+                        val progs = st.programmes[ch.id].orEmpty()
+                        if (progs.isEmpty()) {
+                            Text(stringResource(R.string.guide_no_info), Modifier.width((WINDOW_MIN * DP_PER_MIN).dp).padding(8.dp), fontSize = 13.sp, color = TN.Muted)
+                        }
+                        var cursor = st.windowStart
+                        progs.forEach { p ->
+                            val s = maxOf(p.start, cursor)
+                            val e = minOf(p.stop, st.windowEnd)
+                            if (e > s) {
+                                if (s > cursor) Box(Modifier.width(((s - cursor) / 60 * DP_PER_MIN).toInt().dp))
+                                val w = (((e - s) / 60).toInt() * DP_PER_MIN).coerceAtLeast(24)
+                                FocusBox(
+                                    { onPlay(ch) },
+                                    Modifier.width((w - 3).dp).padding(end = 3.dp).onFocusChanged {
+                                        if (it.isFocused) info = formatClock(p.start, tzOffsetSecs(p.start)) + " " + p.title + (p.desc?.let { d -> " — $d" } ?: "")
+                                    },
+                                    selected = nowSecs in p.start until p.stop,
+                                ) {
+                                    Text(p.title, Modifier.padding(6.dp), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (nowSecs in p.start until p.stop) {
+                                        ProgressLine(progressFraction(p.start, p.stop, nowSecs), Modifier.align(Alignment.BottomStart))
+                                    }
+                                }
+                                cursor = e
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(info ?: "", fontSize = 14.sp, color = TN.OnSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+private const val WINDOW_MIN = (GuideViewModel.WINDOW_SECS / 60).toInt()

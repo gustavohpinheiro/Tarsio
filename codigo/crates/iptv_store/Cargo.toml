@@ -8,7 +8,7 @@ license.workspace = true
 iptv_core = { path = "../iptv_core" }
 pbkdf2 = "0.13.0"
 rand = "0.10.5"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "functions"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 thiserror = "2.0.21"

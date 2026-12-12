@@ -1,0 +1,1333 @@
+//! Ponte UniFFI (Kotlin) do Tarsio: o objeto [`Engine`] implementa o contrato 13.2 do plano
+//! sobre `iptv_runtime` (SQLite + rede + reduzidor). O catálogo fica no SQLite: nada aqui
+//! serializa listas inteiras, apenas páginas e resultados limitados.
+//!
+//! As funções são bloqueantes: o Kotlin as chama em `Dispatchers.IO`. Mudanças de estado e
+//! eventos assíncronos chegam pelo [`StateListener`].
+
+mod types;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use iptv_app::i18n::{self, Lang};
+use iptv_app::{Action, Screen};
+use iptv_core::catchup::build_catchup_url;
+use iptv_core::config_export::{export_json, import_json, ConfigExport};
+use iptv_core::model::{CategoryKind, Programme, Source, SourceKind, StreamOptions};
+use iptv_core::secrets::secret_key_for_source;
+use iptv_net::NetConfig;
+use iptv_runtime::{Runtime, RuntimeEvent};
+use iptv_store::{Store, DEFAULT_PROFILE_ID};
+
+pub use types::*;
+
+uniffi::setup_scaffolding!();
+
+const SETTING_ACTIVE_SOURCE: &str = "active_source";
+const SETTING_EPG_URL: &str = "epg_url";
+const SETTING_EPG_LAST: &str = "epg_last_import";
+/// Reimporta o EPG se a última importação tem mais de 12 horas.
+const EPG_STALE_SECS: i64 = 12 * 3600;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+type Res<T> = Result<T, FfiError>;
+
+/// Núcleo do aplicativo exposto ao Android.
+#[derive(uniffi::Object)]
+pub struct Engine {
+    rt: Runtime,
+    data_dir: PathBuf,
+    active: Arc<Mutex<Option<String>>>,
+}
+
+fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
+    let s = rt.snapshot();
+    let busy = rt.busy_sources();
+    let sources = s
+        .sources
+        .iter()
+        .map(|src| SourceInfo {
+            id: src.id.clone(),
+            name: src.name.clone(),
+            kind: src.kind.into(),
+            url: src.url.clone(),
+            username: src.username.clone(),
+            user_agent: src.user_agent.clone(),
+            refresh_hours: src.refresh_hours,
+            busy: busy.contains(&src.id),
+            error: rt.last_error(&src.id),
+        })
+        .collect::<Vec<_>>();
+    let active_id = lock(active)
+        .clone()
+        .filter(|id| sources.iter().any(|x| &x.id == id))
+        .or_else(|| sources.first().map(|x| x.id.clone()));
+    let (notice, notice_source_id) = match &s.notice {
+        Some(n) => (
+            Some(n.key().to_string()),
+            match n {
+                iptv_app::state::Notice::FetchFailed { source_id } => Some(source_id.clone()),
+                _ => None,
+            },
+        ),
+        None => (None, None),
+    };
+    AppSnapshot {
+        screen: s.screen.into(),
+        onboarding_step: s.onboarding.step.into(),
+        onboarding_completed: s.settings.onboarding_completed,
+        language: s.settings.language.tag().to_string(),
+        light_mode: s.settings.light_mode,
+        show_logos: s.settings.logos_enabled(),
+        show_preview: s.settings.preview_enabled(),
+        buffer_ms: s.settings.playback.effective_buffer_ms(),
+        audio_passthrough: s.settings.playback.audio_passthrough,
+        epg_shift_hours: s.settings.epg_shift_hours,
+        sources,
+        notice,
+        notice_source_id,
+        profile_id: s.profile.id.parse().unwrap_or(DEFAULT_PROFILE_ID),
+        active_source_id: active_id,
+        page_size: s.settings.effective_page_size() as u32,
+    }
+}
+
+impl Engine {
+    fn profile_id(&self) -> i64 {
+        self.rt
+            .snapshot()
+            .profile
+            .id
+            .parse()
+            .unwrap_or(DEFAULT_PROFILE_ID)
+    }
+
+    /// Fonte ativa (a escolhida ou, na falta, a primeira).
+    fn active_source(&self) -> Res<String> {
+        let snap = self.rt.snapshot();
+        let chosen = lock(&self.active).clone();
+        chosen
+            .filter(|id| snap.sources.iter().any(|s| &s.id == id))
+            .or_else(|| snap.sources.first().map(|s| s.id.clone()))
+            .ok_or_else(|| FfiError::NotFound {
+                detail: "nenhuma fonte cadastrada".into(),
+            })
+    }
+
+    fn source_of(&self, source_id: &str) -> Option<Source> {
+        self.rt
+            .snapshot()
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .cloned()
+    }
+
+    fn shift_secs(&self, channel_shift_h: Option<f64>) -> i64 {
+        let g = self.rt.snapshot().settings.epg_shift_hours;
+        ((g + channel_shift_h.unwrap_or(0.0)) * 3600.0).round() as i64
+    }
+
+    fn headers(&self, source_id: &str, opts: &StreamOptions) -> Vec<HeaderPair> {
+        let src_ua = self
+            .source_of(source_id)
+            .and_then(|s| s.user_agent)
+            .filter(|u| !u.trim().is_empty());
+        let mut out = Vec::new();
+        if let Some(ua) = opts.user_agent.clone().or(src_ua) {
+            out.push(HeaderPair {
+                name: "User-Agent".into(),
+                value: ua,
+            });
+        }
+        if let Some(r) = &opts.referrer {
+            out.push(HeaderPair {
+                name: "Referer".into(),
+                value: r.clone(),
+            });
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn playback(
+        &self,
+        kind: MediaKind,
+        source_id: &str,
+        item_id: &str,
+        url: &str,
+        title: String,
+        opts: &StreamOptions,
+        resume_secs: i64,
+    ) -> Res<PlaybackInfo> {
+        let s = self.rt.snapshot();
+        Ok(PlaybackInfo {
+            url: self.rt.resolve_url(source_id, url)?,
+            headers: self.headers(source_id, opts),
+            title,
+            is_live: kind == MediaKind::Live,
+            resume_secs,
+            buffer_ms: s.settings.playback.effective_buffer_ms(),
+            audio_passthrough: s.settings.playback.audio_passthrough,
+            kind,
+            source_id: source_id.to_string(),
+            item_id: item_id.to_string(),
+        })
+    }
+
+    fn fav_set(&self, st: &Store, source_id: &str, kind: CategoryKind) -> HashSet<String> {
+        st.favorite_keys(self.profile_id(), source_id, kind)
+            .map(|v| v.into_iter().collect())
+            .unwrap_or_default()
+    }
+
+    fn register_source(&self, source: Source) -> String {
+        let id = source.id.clone();
+        self.rt.dispatch(Action::AddSource(source));
+        id
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// Abre o núcleo. `data_dir` é um diretório privado do app (banco e listas importadas).
+    #[uniffi::constructor]
+    pub fn new(
+        data_dir: String,
+        secrets: Arc<dyn SecretStore>,
+        user_agent: String,
+    ) -> Res<Arc<Self>> {
+        let dir = PathBuf::from(data_dir);
+        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store {
+            detail: e.to_string(),
+        })?;
+        let cfg = NetConfig {
+            user_agent,
+            ..NetConfig::default()
+        };
+        let rt = Runtime::open(
+            &Runtime::db_path_in(&dir),
+            Arc::new(VaultAdapter(secrets)),
+            cfg,
+        )?;
+        let active = rt.read(|st| st.get_setting(SETTING_ACTIVE_SOURCE).ok().flatten());
+        Ok(Arc::new(Self {
+            rt,
+            data_dir: dir,
+            active: Arc::new(Mutex::new(active)),
+        }))
+    }
+
+    // ------------------------------------------------------------ estado e eventos
+
+    /// Define (ou remove) o ouvinte de estado/eventos. Passe `None` ao encerrar o app para
+    /// liberar as referências cruzadas.
+    pub fn set_listener(&self, listener: Option<Arc<dyn StateListener>>) {
+        let Some(l) = listener else {
+            self.rt.set_listener(None);
+            return;
+        };
+        let rt = self.rt.clone();
+        let active = Arc::clone(&self.active);
+        self.rt.set_listener(Some(Arc::new(move |ev| match ev {
+            RuntimeEvent::StateChanged => l.on_state(build_snapshot(&rt, &active)),
+            RuntimeEvent::SourceRefreshStarted { source_id } => {
+                l.on_event(EngineEvent::SourceRefreshStarted { source_id });
+                l.on_state(build_snapshot(&rt, &active));
+            }
+            RuntimeEvent::SourceRefreshed {
+                source_id,
+                channels,
+                vod,
+                series,
+            } => {
+                l.on_event(EngineEvent::SourceRefreshed {
+                    source_id,
+                    channels,
+                    movies: vod,
+                    series,
+                });
+                l.on_state(build_snapshot(&rt, &active));
+            }
+            RuntimeEvent::SourceRefreshFailed { source_id, message } => {
+                l.on_event(EngineEvent::SourceRefreshFailed { source_id, message });
+                l.on_state(build_snapshot(&rt, &active));
+            }
+            RuntimeEvent::EpgImported { programmes } => {
+                l.on_event(EngineEvent::EpgImported { programmes })
+            }
+            RuntimeEvent::EpgFailed { message } => l.on_event(EngineEvent::EpgFailed { message }),
+            _ => {}
+        })));
+    }
+
+    pub fn snapshot(&self) -> AppSnapshot {
+        build_snapshot(&self.rt, &self.active)
+    }
+
+    /// Intenção do usuário que passa pelo reduzidor puro.
+    pub fn dispatch(&self, action: UiAction) {
+        let a = match action {
+            UiAction::Navigate { screen } => Action::Navigate(screen.into()),
+            UiAction::OnboardingNext => Action::OnboardingNext,
+            UiAction::OnboardingBack => Action::OnboardingBack,
+            UiAction::OnboardingSkip => Action::OnboardingSkip,
+            UiAction::RefreshSource { source_id } => Action::RefreshSource(source_id),
+            UiAction::RemoveSource { source_id } => Action::RemoveSource(source_id),
+            UiAction::SetLightMode { on } => Action::SetLightMode(on),
+            UiAction::SetLanguage { tag } => match Lang::parse(&tag) {
+                Some(l) => Action::SetLanguage(l),
+                None => return,
+            },
+            UiAction::KeyCode { code } => Action::KeyCode(code),
+            UiAction::Tick { now_ms } => Action::Tick { now_ms },
+        };
+        self.rt.dispatch(a);
+    }
+
+    /// Texto da interface no idioma atual (chaves do catálogo do núcleo).
+    pub fn text(&self, key: String) -> String {
+        i18n::t(self.rt.snapshot().settings.language, &key).to_string()
+    }
+
+    /// Idioma sugerido para uma etiqueta do sistema (`pt-BR`, `en-US`, ...).
+    pub fn suggested_language(&self, system_tag: String) -> String {
+        iptv_app::onboarding::suggested_language(&system_tag)
+            .tag()
+            .to_string()
+    }
+
+    // ---------------------------------------------------------------------- teclas
+
+    pub fn map_key(&self, code: u32) -> Option<KeyAction> {
+        self.rt
+            .snapshot()
+            .settings
+            .keys
+            .resolve(code)
+            .map(Into::into)
+    }
+
+    pub fn remap_key(&self, code: u32, key: KeyAction) {
+        self.rt.dispatch(Action::RemapKey {
+            code,
+            key: key.into(),
+        });
+    }
+
+    pub fn reset_keys(&self) {
+        self.rt.dispatch(Action::ResetKeys);
+    }
+
+    // ---------------------------------------------------------------------- fontes
+
+    /// Fonte M3U por URL. Devolve o id; a atualização roda em segundo plano.
+    pub fn add_source_m3u(
+        &self,
+        name: String,
+        url: String,
+        user_agent: Option<String>,
+        refresh_hours: Option<u32>,
+    ) -> Res<String> {
+        let url = url.trim().to_string();
+        if !url::is_http(&url) {
+            return Err(FfiError::Invalid {
+                detail: "informe uma URL http(s)".into(),
+            });
+        }
+        Ok(self.register_source(Source {
+            id: iptv_core::m3u::stable_id(&url),
+            name: name_or(name, &url),
+            kind: SourceKind::M3uUrl,
+            url,
+            username: None,
+            secret_ref: None,
+            user_agent: user_agent.filter(|u| !u.trim().is_empty()),
+            refresh_hours,
+        }))
+    }
+
+    /// Fonte M3U a partir de bytes (arquivo escolhido pelo usuário). Importa na hora.
+    pub fn add_source_m3u_bytes(&self, name: String, bytes: Vec<u8>) -> Res<String> {
+        let id = iptv_core::m3u::stable_id(&format!("bytes:{name}:{}", unix_now()));
+        let dir = self.data_dir.join("lists");
+        std::fs::create_dir_all(&dir).map_err(|e| FfiError::Store {
+            detail: e.to_string(),
+        })?;
+        let path = dir.join(format!("{id}.m3u"));
+        std::fs::write(&path, &bytes).map_err(|e| FfiError::Store {
+            detail: e.to_string(),
+        })?;
+        let source = Source {
+            id: id.clone(),
+            name: name_or(name, "Lista M3U"),
+            kind: SourceKind::M3uFile,
+            url: path.to_string_lossy().into_owned(),
+            username: None,
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        };
+        self.rt.import_m3u_bytes(&source, &bytes)?;
+        self.rt.reload_sources()?;
+        self.after_source_added();
+        Ok(id)
+    }
+
+    /// Fonte Xtream: a senha vai direto para o cofre (nunca para o banco).
+    pub fn add_source_xtream(
+        &self,
+        name: String,
+        base_url: String,
+        username: String,
+        password: String,
+        user_agent: Option<String>,
+        refresh_hours: Option<u32>,
+    ) -> Res<String> {
+        let base = base_url.trim().trim_end_matches('/').to_string();
+        if !url::is_http(&base) || username.trim().is_empty() {
+            return Err(FfiError::Invalid {
+                detail: "informe a URL http(s) do servidor e o usuário".into(),
+            });
+        }
+        let id = iptv_core::m3u::stable_id(&format!("{base}|{}", username.trim()));
+        let key = secret_key_for_source(&id);
+        self.rt
+            .secrets()
+            .set(&key, &password)
+            .map_err(|e| FfiError::Store {
+                detail: e.to_string(),
+            })?;
+        Ok(self.register_source(Source {
+            id,
+            name: name_or(name, &base),
+            kind: SourceKind::Xtream,
+            url: base,
+            username: Some(username.trim().to_string()),
+            secret_ref: Some(key),
+            user_agent: user_agent.filter(|u| !u.trim().is_empty()),
+            refresh_hours,
+        }))
+    }
+
+    /// Altera nome/URL/usuário/UA/intervalo de uma fonte e a atualiza. `password` só é
+    /// regravada no cofre se vier preenchida.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_source(
+        &self,
+        source_id: String,
+        name: String,
+        url: String,
+        username: Option<String>,
+        password: Option<String>,
+        user_agent: Option<String>,
+        refresh_hours: Option<u32>,
+    ) -> Res<()> {
+        let mut src = self
+            .source_of(&source_id)
+            .ok_or_else(|| FfiError::NotFound {
+                detail: format!("fonte {source_id}"),
+            })?;
+        src.name = name_or(name, &src.url);
+        src.url = url.trim().trim_end_matches('/').to_string();
+        if src.kind == SourceKind::Xtream {
+            src.username = username.map(|u| u.trim().to_string());
+            if let Some(p) = password.filter(|p| !p.is_empty()) {
+                let key = src
+                    .secret_ref
+                    .clone()
+                    .unwrap_or_else(|| secret_key_for_source(&src.id));
+                self.rt
+                    .secrets()
+                    .set(&key, &p)
+                    .map_err(|e| FfiError::Store {
+                        detail: e.to_string(),
+                    })?;
+                src.secret_ref = Some(key);
+            }
+        }
+        src.user_agent = user_agent.filter(|u| !u.trim().is_empty());
+        src.refresh_hours = refresh_hours;
+        self.rt.dispatch(Action::AddSource(src));
+        Ok(())
+    }
+
+    pub fn remove_source(&self, source_id: String) {
+        self.rt.dispatch(Action::RemoveSource(source_id));
+    }
+
+    pub fn refresh_source(&self, source_id: String) {
+        self.rt.dispatch(Action::RefreshSource(source_id));
+    }
+
+    pub fn refresh_all_sources(&self) {
+        for s in self.rt.snapshot().sources.clone() {
+            self.rt.dispatch(Action::RefreshSource(s.id));
+        }
+    }
+
+    pub fn cancel_refresh(&self, source_id: String) {
+        self.rt.cancel(&format!("fetch:{source_id}"));
+    }
+
+    pub fn source_stats(&self, source_id: String) -> Res<SourceStats> {
+        self.rt.read(|st| {
+            Ok(SourceStats {
+                channels: st.channel_count(&source_id, None)? as u32,
+                movies: st.vod_count(&source_id, None)? as u32,
+                series: st.series_count(&source_id, None)? as u32,
+                last_refresh: st.last_refresh(&source_id)?,
+            })
+        })
+    }
+
+    /// Fonte usada pelas consultas de catálogo.
+    pub fn set_active_source(&self, source_id: String) {
+        *lock(&self.active) = Some(source_id.clone());
+        self.rt
+            .write(|st| st.set_setting(SETTING_ACTIVE_SOURCE, &source_id).ok());
+    }
+
+    // -------------------------------------------------------------------- catálogo
+
+    pub fn categories(&self, kind: MediaKind) -> Res<Vec<CategoryInfo>> {
+        let src = self.active_source()?;
+        let list = self
+            .rt
+            .read(|st| st.categories(&src, kind.store_kind(), false))?;
+        Ok(list
+            .into_iter()
+            .map(|c| CategoryInfo {
+                id: c.id,
+                name: c.name,
+                locked: c.locked,
+                hidden: c.hidden,
+            })
+            .collect())
+    }
+
+    pub fn hide_category(&self, kind: MediaKind, category_id: String, hidden: bool) -> Res<()> {
+        let src = self.active_source()?;
+        Ok(self
+            .rt
+            .write(|st| st.hide_category(&src, kind.store_kind(), &category_id, hidden))?)
+    }
+
+    pub fn rename_category(
+        &self,
+        kind: MediaKind,
+        category_id: String,
+        name: Option<String>,
+    ) -> Res<()> {
+        let src = self.active_source()?;
+        Ok(self.rt.write(|st| {
+            st.rename_category(&src, kind.store_kind(), &category_id, name.as_deref())
+        })?)
+    }
+
+    /// Uma página de itens da fonte ativa (`category = None` = todos).
+    pub fn items_page(
+        &self,
+        kind: MediaKind,
+        category: Option<String>,
+        offset: u32,
+        limit: u32,
+    ) -> Res<ItemsPage> {
+        let src = self.active_source()?;
+        let (off, lim) = (offset as usize, (limit as usize).min(500));
+        let cat = category.as_deref();
+        self.rt.read(|st| match kind {
+            MediaKind::Live => {
+                let favs = self.fav_set(st, &src, CategoryKind::Live);
+                let items = st
+                    .channels_page(&src, cat, off, lim)?
+                    .into_iter()
+                    .map(|c| {
+                        let f = favs.contains(&c.id);
+                        MediaItem::from_channel(c, f)
+                    })
+                    .collect();
+                Ok(ItemsPage {
+                    items,
+                    total: st.channel_count(&src, cat)? as u32,
+                })
+            }
+            MediaKind::Movie => {
+                let favs = self.fav_set(st, &src, CategoryKind::Vod);
+                let items = st
+                    .vod_page(&src, cat, off, lim)?
+                    .into_iter()
+                    .map(|v| {
+                        let f = favs.contains(&v.id);
+                        MediaItem::from_vod(v, f, 0)
+                    })
+                    .collect();
+                Ok(ItemsPage {
+                    items,
+                    total: st.vod_count(&src, cat)? as u32,
+                })
+            }
+            MediaKind::Series => {
+                let favs = self.fav_set(st, &src, CategoryKind::Series);
+                let items = st
+                    .series_page(&src, cat, off, lim)?
+                    .into_iter()
+                    .map(|s| {
+                        let f = favs.contains(&s.id);
+                        MediaItem::from_series(s, f)
+                    })
+                    .collect();
+                Ok(ItemsPage {
+                    items,
+                    total: st.series_count(&src, cat)? as u32,
+                })
+            }
+            MediaKind::Episode => Err(FfiError::Invalid {
+                detail: "episódios são listados por série".into(),
+            }),
+        })
+    }
+
+    /// Página de canais de uma categoria bloqueada, mediante o PIN.
+    pub fn live_page_unlocked(
+        &self,
+        category: String,
+        offset: u32,
+        limit: u32,
+        pin: String,
+    ) -> Res<ItemsPage> {
+        let src = self.active_source()?;
+        self.rt.read(|st| {
+            let favs = self.fav_set(st, &src, CategoryKind::Live);
+            let items: Vec<MediaItem> = st
+                .channels_page_unlocked(
+                    &src,
+                    Some(&category),
+                    offset as usize,
+                    limit as usize,
+                    &pin,
+                )?
+                .into_iter()
+                .map(|c| {
+                    let f = favs.contains(&c.id);
+                    MediaItem::from_channel(c, f)
+                })
+                .collect();
+            let total = items.len() as u32;
+            Ok(ItemsPage { items, total })
+        })
+    }
+
+    /// Busca por nome (sem acentos/caixa) em canais, filmes e séries da fonte ativa.
+    pub fn search(&self, query: String, limit: u32) -> Res<SearchResults> {
+        let src = self.active_source()?;
+        let lim = (limit as usize).clamp(1, 200);
+        self.rt.read(|st| {
+            let cf = self.fav_set(st, &src, CategoryKind::Live);
+            let vf = self.fav_set(st, &src, CategoryKind::Vod);
+            let sf = self.fav_set(st, &src, CategoryKind::Series);
+            Ok(SearchResults {
+                channels: st
+                    .search_channels(&src, &query, lim)?
+                    .into_iter()
+                    .map(|c| {
+                        let f = cf.contains(&c.id);
+                        MediaItem::from_channel(c, f)
+                    })
+                    .collect(),
+                movies: st
+                    .search_vod(&src, &query, lim)?
+                    .into_iter()
+                    .map(|v| {
+                        let f = vf.contains(&v.id);
+                        MediaItem::from_vod(v, f, 0)
+                    })
+                    .collect(),
+                series: st
+                    .search_series(&src, &query, lim)?
+                    .into_iter()
+                    .map(|s| {
+                        let f = sf.contains(&s.id);
+                        MediaItem::from_series(s, f)
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    pub fn channel_by_number(&self, number: u32) -> Res<Option<MediaItem>> {
+        let src = self.active_source()?;
+        self.rt.read(|st| {
+            Ok(st.channel_by_number(&src, number)?.map(|c| {
+                let f = st
+                    .is_favorite(self.profile_id(), &src, CategoryKind::Live, &c.id)
+                    .unwrap_or(false);
+                MediaItem::from_channel(c, f)
+            }))
+        })
+    }
+
+    pub fn channel(&self, source_id: String, channel_id: String) -> Res<Option<MediaItem>> {
+        self.rt.read(|st| {
+            Ok(st.channel(&source_id, &channel_id)?.map(|c| {
+                let f = st
+                    .is_favorite(self.profile_id(), &source_id, CategoryKind::Live, &c.id)
+                    .unwrap_or(false);
+                MediaItem::from_channel(c, f)
+            }))
+        })
+    }
+
+    /// Detalhes de um filme; busca sinopse/ano no servidor (Xtream) se ainda não houver.
+    pub fn vod_info(&self, source_id: String, vod_id: String) -> Res<Option<MediaItem>> {
+        let local = self.rt.read(|st| st.vod(&source_id, &vod_id))?;
+        let Some(v) = local else { return Ok(None) };
+        if v.plot.is_none()
+            && self
+                .source_of(&source_id)
+                .is_some_and(|s| s.kind == SourceKind::Xtream)
+        {
+            // melhor esforço: sem rede, mostra o que há no catálogo
+            let _ = self.rt.load_vod_info_blocking(&source_id, &vod_id);
+        }
+        self.rt.read(|st| {
+            let pid = self.profile_id();
+            Ok(st.vod(&source_id, &vod_id)?.map(|v| {
+                let f = st
+                    .is_favorite(pid, &source_id, CategoryKind::Vod, &v.id)
+                    .unwrap_or(false);
+                let p = st
+                    .get_progress(pid, &source_id, CategoryKind::Vod, &v.id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.position_secs)
+                    .unwrap_or(0);
+                MediaItem::from_vod(v, f, p)
+            }))
+        })
+    }
+
+    /// Série com temporadas e episódios (carregados sob demanda no Xtream).
+    pub fn series_info(&self, source_id: String, series_id: String) -> Res<Option<SeriesDetails>> {
+        let has_eps = self
+            .rt
+            .read(|st| st.episodes(&source_id, &series_id).map(|e| !e.is_empty()))?;
+        if !has_eps {
+            let _ = self.rt.load_series_info_blocking(&source_id, &series_id);
+        }
+        self.rt.read(|st| {
+            let pid = self.profile_id();
+            let Some(s) = st.series(&source_id, &series_id)? else {
+                return Ok(None);
+            };
+            let fav = st
+                .is_favorite(pid, &source_id, CategoryKind::Series, &s.id)
+                .unwrap_or(false);
+            let mut seasons: Vec<SeasonInfo> = Vec::new();
+            for e in st.episodes(&source_id, &series_id)? {
+                let prog = st
+                    .get_progress(pid, &source_id, CategoryKind::Series, &e.id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.position_secs)
+                    .unwrap_or(0);
+                let season = e.season;
+                let item = MediaItem::from_episode(e, &source_id, prog);
+                match seasons.last_mut() {
+                    Some(last) if last.number == season => last.episodes.push(item),
+                    _ => seasons.push(SeasonInfo {
+                        number: season,
+                        episodes: vec![item],
+                    }),
+                }
+            }
+            Ok(Some(SeriesDetails {
+                item: MediaItem::from_series(s, fav),
+                seasons,
+            }))
+        })
+    }
+
+    // ------------------------------------------------------------------------ EPG
+
+    pub fn epg_url(&self) -> Option<String> {
+        self.rt
+            .read(|st| st.get_setting(SETTING_EPG_URL).ok().flatten())
+    }
+
+    /// Define a URL do guia (XMLTV); vazia remove. Importa em segundo plano.
+    pub fn set_epg_url(&self, url: Option<String>) {
+        let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        self.rt.write(|st| {
+            st.set_setting(SETTING_EPG_URL, url.as_deref().unwrap_or(""))
+                .ok();
+            st.set_setting(SETTING_EPG_LAST, "0").ok();
+        });
+        if let Some(u) = url {
+            self.import_epg(u);
+        }
+    }
+
+    /// URLs de EPG declaradas pelas listas M3U (sugestões; nada é baixado sozinho).
+    pub fn suggested_epg_urls(&self, source_id: String) -> Vec<String> {
+        self.rt
+            .read(|st| {
+                st.get_setting(&format!("epg_urls:{source_id}"))
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    /// Reimporta o guia se a última importação for antiga. Chame ao abrir o app.
+    pub fn refresh_epg_if_stale(&self) {
+        let Some(url) = self.epg_url().filter(|u| !u.is_empty()) else {
+            return;
+        };
+        let last: i64 = self
+            .rt
+            .read(|st| st.get_setting(SETTING_EPG_LAST).ok().flatten())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if unix_now() - last > EPG_STALE_SECS {
+            self.import_epg(url);
+        }
+    }
+
+    pub fn refresh_epg(&self) {
+        if let Some(u) = self.epg_url().filter(|u| !u.is_empty()) {
+            self.import_epg(u);
+        }
+    }
+
+    /// Importa um XMLTV (texto ou gzip) enviado como bytes. Devolve os programas gravados.
+    pub fn import_epg_bytes(&self, bytes: Vec<u8>) -> Res<u64> {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        Ok(self
+            .rt
+            .import_epg_reader(std::io::Cursor::new(bytes), &cancel)?)
+    }
+
+    /// Programa atual e o seguinte de cada canal (ids de canal da fonte ativa).
+    pub fn now_next(&self, channel_ids: Vec<String>) -> Res<Vec<NowNext>> {
+        let src = self.active_source()?;
+        let now = unix_now();
+        self.rt.read(|st| {
+            let mut out = Vec::with_capacity(channel_ids.len());
+            for id in channel_ids {
+                let mut nn = NowNext {
+                    channel_id: id.clone(),
+                    now: None,
+                    next: None,
+                    progress: 0.0,
+                };
+                if let Some(ch) = st.channel(&src, &id)? {
+                    if let Some(tvg) = ch.tvg_id.as_deref() {
+                        let shift = self.shift_secs(ch.tvg_shift);
+                        let (cur, next) = st.now_next(tvg, now - shift)?;
+                        if let Some(c) = &cur {
+                            nn.progress = iptv_core::epg::progress(c, now - shift) as f32;
+                        }
+                        nn.now = cur.map(|p| ProgrammeItem::from_programme(&id, p, shift));
+                        nn.next = next.map(|p| ProgrammeItem::from_programme(&id, p, shift));
+                    }
+                }
+                out.push(nn);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Programação dos canais no intervalo `[from, to)` (Unix, UTC), por canal e por início.
+    pub fn epg_window(
+        &self,
+        channel_ids: Vec<String>,
+        from: i64,
+        to: i64,
+    ) -> Res<Vec<ProgrammeItem>> {
+        let src = self.active_source()?;
+        self.rt.read(|st| {
+            let mut out = Vec::new();
+            for id in channel_ids {
+                let Some(ch) = st.channel(&src, &id)? else {
+                    continue;
+                };
+                let Some(tvg) = ch.tvg_id.as_deref() else {
+                    continue;
+                };
+                let shift = self.shift_secs(ch.tvg_shift);
+                for p in st.epg_window(&[tvg], from - shift, to - shift)? {
+                    out.push(ProgrammeItem::from_programme(&id, p, shift));
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    // ------------------------------------------------------------------ reprodução
+
+    pub fn playback_request(
+        &self,
+        kind: MediaKind,
+        source_id: String,
+        item_id: String,
+    ) -> Res<PlaybackInfo> {
+        let pid = self.profile_id();
+        let not_found = |what: &str| FfiError::NotFound {
+            detail: format!("{what} {item_id}"),
+        };
+        match kind {
+            MediaKind::Live => {
+                let c = self
+                    .rt
+                    .read(|st| st.channel(&source_id, &item_id))?
+                    .ok_or_else(|| not_found("canal"))?;
+                self.playback(
+                    kind,
+                    &source_id,
+                    &item_id,
+                    &c.url,
+                    c.name.clone(),
+                    &c.options,
+                    0,
+                )
+            }
+            MediaKind::Movie => {
+                let (v, p) = self.rt.read(|st| {
+                    Ok::<_, FfiError>((
+                        st.vod(&source_id, &item_id)?,
+                        st.get_progress(pid, &source_id, CategoryKind::Vod, &item_id)?,
+                    ))
+                })?;
+                let v = v.ok_or_else(|| not_found("filme"))?;
+                let resume = resume_point(
+                    p.map(|p| (p.position_secs, p.duration_secs)),
+                    v.duration_secs,
+                );
+                self.playback(
+                    kind,
+                    &source_id,
+                    &item_id,
+                    &v.url,
+                    v.title.clone(),
+                    &StreamOptions::default(),
+                    resume,
+                )
+            }
+            MediaKind::Episode => {
+                let (e, p) = self.rt.read(|st| {
+                    Ok::<_, FfiError>((
+                        st.episode(&source_id, &item_id)?,
+                        st.get_progress(pid, &source_id, CategoryKind::Series, &item_id)?,
+                    ))
+                })?;
+                let e = e.ok_or_else(|| not_found("episódio"))?;
+                let resume = resume_point(
+                    p.map(|p| (p.position_secs, p.duration_secs)),
+                    e.duration_secs,
+                );
+                self.playback(
+                    kind,
+                    &source_id,
+                    &item_id,
+                    &e.url,
+                    e.title.clone(),
+                    &StreamOptions::default(),
+                    resume,
+                )
+            }
+            MediaKind::Series => Err(FfiError::Invalid {
+                detail: "uma série não é reproduzível; escolha um episódio".into(),
+            }),
+        }
+    }
+
+    /// URL de catch-up de um programa passado de um canal (instantes Unix UTC).
+    pub fn catchup_url(
+        &self,
+        source_id: String,
+        channel_id: String,
+        start: i64,
+        stop: i64,
+    ) -> Res<PlaybackInfo> {
+        let ch = self
+            .rt
+            .read(|st| st.channel(&source_id, &channel_id))?
+            .ok_or_else(|| FfiError::NotFound {
+                detail: format!("canal {channel_id}"),
+            })?;
+        let cfg = ch.catchup.clone().ok_or_else(|| FfiError::Invalid {
+            detail: "este canal não tem catch-up".into(),
+        })?;
+        let prog = Programme {
+            channel_id: ch.tvg_id.clone().unwrap_or_else(|| ch.id.clone()),
+            start,
+            stop,
+            title: String::new(),
+            desc: None,
+            category: None,
+        };
+        let url =
+            build_catchup_url(&ch, &prog, unix_now(), &cfg).map_err(|e| FfiError::Invalid {
+                detail: e.to_string(),
+            })?;
+        let mut info = self.playback(
+            MediaKind::Live,
+            &source_id,
+            &channel_id,
+            url.as_str(),
+            ch.name.clone(),
+            &ch.options,
+            0,
+        )?;
+        info.is_live = false;
+        Ok(info)
+    }
+
+    // --------------------------------------------------- favoritos e progresso
+
+    pub fn set_favorite(
+        &self,
+        kind: MediaKind,
+        source_id: String,
+        item_id: String,
+        on: bool,
+    ) -> Res<()> {
+        let pid = self.profile_id();
+        let k = kind.store_kind();
+        Ok(self.rt.write(|st| {
+            if on {
+                st.add_favorite(pid, &source_id, k, &item_id)
+            } else {
+                st.remove_favorite(pid, &source_id, k, &item_id).map(|_| ())
+            }
+        })?)
+    }
+
+    pub fn favorites(&self, kind: MediaKind) -> Res<Vec<MediaItem>> {
+        let src = self.active_source()?;
+        let pid = self.profile_id();
+        self.rt.read(|st| match kind {
+            MediaKind::Live => Ok(st
+                .favorite_channels(pid, &src)?
+                .into_iter()
+                .map(|c| MediaItem::from_channel(c, true))
+                .collect()),
+            MediaKind::Movie => {
+                let mut out = Vec::new();
+                for k in st.favorite_keys(pid, &src, CategoryKind::Vod)? {
+                    if let Some(v) = st.vod(&src, &k)? {
+                        out.push(MediaItem::from_vod(v, true, 0));
+                    }
+                }
+                Ok(out)
+            }
+            MediaKind::Series => {
+                let mut out = Vec::new();
+                for k in st.favorite_keys(pid, &src, CategoryKind::Series)? {
+                    if let Some(s) = st.series(&src, &k)? {
+                        out.push(MediaItem::from_series(s, true));
+                    }
+                }
+                Ok(out)
+            }
+            MediaKind::Episode => Ok(Vec::new()),
+        })
+    }
+
+    /// Registra a posição (filmes e episódios; canais ao vivo são ignorados).
+    pub fn save_progress(
+        &self,
+        kind: MediaKind,
+        source_id: String,
+        item_id: String,
+        position_secs: i64,
+        duration_secs: Option<i64>,
+    ) -> Res<()> {
+        if matches!(kind, MediaKind::Live | MediaKind::Series) {
+            return Ok(());
+        }
+        let pid = self.profile_id();
+        Ok(self.rt.write(|st| {
+            st.set_progress(
+                pid,
+                &source_id,
+                kind.store_kind(),
+                &item_id,
+                position_secs,
+                duration_secs,
+            )
+        })?)
+    }
+
+    pub fn clear_progress(&self, kind: MediaKind, source_id: String, item_id: String) -> Res<()> {
+        let pid = self.profile_id();
+        Ok(self
+            .rt
+            .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?)
+    }
+
+    /// "Continuar assistindo": filmes e episódios com progresso, do mais recente ao mais antigo.
+    pub fn continue_watching(&self, limit: u32) -> Res<Vec<MediaItem>> {
+        let pid = self.profile_id();
+        self.rt.read(|st| {
+            let mut out = Vec::new();
+            for r in st.recent_progress(pid, limit as usize)? {
+                match r.kind {
+                    CategoryKind::Vod => {
+                        if let Some(v) = st.vod(&r.source_id, &r.item_key)? {
+                            out.push(MediaItem::from_vod(v, false, r.position_secs));
+                        }
+                    }
+                    CategoryKind::Series => {
+                        if let Some(e) = st.episode(&r.source_id, &r.item_key)? {
+                            let series = st.series(&r.source_id, &e.series_id)?;
+                            let mut m = MediaItem::from_episode(e, &r.source_id, r.position_secs);
+                            if let Some(s) = series {
+                                m.subtitle = Some(s.title);
+                                m.image = s.cover;
+                            }
+                            out.push(m);
+                        }
+                    }
+                    CategoryKind::Live => {}
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    // ----------------------------------------------------- perfis, PIN e parental
+
+    pub fn profiles(&self) -> Res<Vec<ProfileInfo>> {
+        Ok(self
+            .rt
+            .read(|st| st.profiles())?
+            .into_iter()
+            .map(|p| ProfileInfo {
+                id: p.id,
+                name: p.name,
+            })
+            .collect())
+    }
+
+    pub fn add_profile(&self, name: String) -> Res<i64> {
+        Ok(self.rt.write(|st| st.add_profile(&name))?)
+    }
+
+    pub fn remove_profile(&self, id: i64) -> Res<()> {
+        self.rt.write(|st| st.remove_profile(id))?;
+        if self.profile_id() == id {
+            self.select_profile(DEFAULT_PROFILE_ID)?;
+        }
+        Ok(())
+    }
+
+    pub fn select_profile(&self, id: i64) -> Res<()> {
+        let name = self
+            .rt
+            .read(|st| st.profiles())?
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| p.name)
+            .ok_or_else(|| FfiError::NotFound {
+                detail: format!("perfil {id}"),
+            })?;
+        self.rt.dispatch(Action::SelectProfile {
+            id: id.to_string(),
+            name,
+        });
+        Ok(())
+    }
+
+    pub fn has_pin(&self) -> Res<bool> {
+        Ok(self.rt.read(|st| st.has_pin())?)
+    }
+
+    pub fn set_pin(&self, pin: String) -> Res<()> {
+        Ok(self.rt.write(|st| st.set_pin(&pin))?)
+    }
+
+    pub fn change_pin(&self, current: String, new_pin: String) -> Res<()> {
+        Ok(self.rt.write(|st| st.change_pin(&current, &new_pin))?)
+    }
+
+    pub fn verify_pin(&self, pin: String) -> Res<bool> {
+        Ok(self.rt.read(|st| st.verify_pin(&pin))?)
+    }
+
+    pub fn clear_pin(&self, pin: String) -> Res<()> {
+        Ok(self.rt.write(|st| st.clear_pin(&pin))?)
+    }
+
+    pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {
+        let src = self.active_source()?;
+        Ok(self
+            .rt
+            .write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?)
+    }
+
+    pub fn unlock_category(&self, kind: MediaKind, category_id: String, pin: String) -> Res<()> {
+        let src = self.active_source()?;
+        Ok(self
+            .rt
+            .write(|st| st.unlock_category(&src, kind.store_kind(), &category_id, &pin))?)
+    }
+
+    // ----------------------------------------------------------------- configurações
+
+    pub fn set_language(&self, tag: String) {
+        self.dispatch(UiAction::SetLanguage { tag });
+    }
+
+    pub fn set_light_mode(&self, on: bool) {
+        self.rt.dispatch(Action::SetLightMode(on));
+    }
+
+    pub fn set_show_logos(&self, on: bool) {
+        self.rt.update_settings(|s| s.show_logos = on);
+    }
+
+    pub fn set_show_preview(&self, on: bool) {
+        self.rt.update_settings(|s| s.show_preview = on);
+    }
+
+    /// Buffer inicial em ms (limitado a 50 000).
+    pub fn set_buffer_ms(&self, ms: u32) {
+        self.rt
+            .update_settings(|s| s.playback.buffer_ms = ms.min(iptv_core::playback::MAX_BUFFER_MS));
+    }
+
+    pub fn set_audio_passthrough(&self, on: bool) {
+        self.rt
+            .update_settings(|s| s.playback.audio_passthrough = on);
+    }
+
+    pub fn set_epg_shift_hours(&self, hours: f64) {
+        self.rt
+            .update_settings(|s| s.epg_shift_hours = hours.clamp(-24.0, 24.0));
+    }
+
+    /// Hosts com HTTP simples liberados além das fontes (ex.: servidor de EPG).
+    pub fn set_allowed_cleartext_hosts(&self, hosts: Vec<String>) {
+        self.rt
+            .update_settings(|s| s.allowed_cleartext_hosts = hosts);
+    }
+
+    // ---------------------------------------------------------- exportar / importar
+
+    /// JSON de configuração (fontes sem senha + preferências).
+    pub fn export_config(&self) -> String {
+        let s = self.rt.snapshot();
+        export_json(&ConfigExport::new(&s.sources, s.settings.to_preferences()))
+    }
+
+    /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
+    pub fn import_config(&self, json: String) -> Res<ImportReport> {
+        let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })?;
+        let mut needing = Vec::new();
+        let n = cfg.sources.len() as u32;
+        self.rt
+            .update_settings(|s| s.apply_preferences(&cfg.preferences));
+        for exported in cfg.sources {
+            let needs = exported.secret_required;
+            let mut src = exported.into_source();
+            if needs && src.kind == SourceKind::Xtream {
+                src.secret_ref = Some(secret_key_for_source(&src.id));
+                needing.push(src.id.clone());
+            }
+            if src.kind == SourceKind::M3uFile {
+                continue; // arquivos locais não são portáveis entre aparelhos
+            }
+            self.rt.dispatch(Action::AddSource(src));
+        }
+        Ok(ImportReport {
+            sources: n,
+            sources_needing_password: needing,
+        })
+    }
+
+    /// Cancela trabalhos e solta o ouvinte (chame ao encerrar o processo).
+    pub fn shutdown(&self) {
+        self.rt.set_listener(None);
+        self.rt.cancel_all();
+    }
+
+    /// Espera os trabalhos em segundo plano terminarem (testes).
+    pub fn wait_idle(&self, timeout_ms: u64) -> bool {
+        self.rt
+            .wait_idle(std::time::Duration::from_millis(timeout_ms))
+    }
+}
+
+impl Engine {
+    fn import_epg(&self, url: String) {
+        let rt = self.rt.clone();
+        rt.import_epg_url_async(url);
+        // marca como importado já (evita reentradas em sequência); falhas reaparecem no evento
+        self.rt.write(|st| {
+            st.set_setting(SETTING_EPG_LAST, &unix_now().to_string())
+                .ok()
+        });
+    }
+
+    fn after_source_added(&self) {
+        let s = self.rt.snapshot();
+        if s.screen == Screen::Onboarding
+            && s.onboarding.step == iptv_app::onboarding::Step::AddSource
+        {
+            self.rt.dispatch(Action::OnboardingNext);
+        }
+    }
+}
+
+/// Retoma só se houver progresso relevante e ainda não concluído.
+fn resume_point(progress: Option<(i64, Option<i64>)>, fallback_duration: Option<i64>) -> i64 {
+    match progress {
+        Some((pos, dur)) if pos > 10 => match dur.or(fallback_duration) {
+            Some(d) if d > 0 && pos * 100 >= d * 95 => 0,
+            _ => pos,
+        },
+        _ => 0,
+    }
+}
+
+fn name_or(name: String, fallback: &str) -> String {
+    let n = name.trim();
+    if n.is_empty() {
+        url::host_of(fallback).unwrap_or_else(|| fallback.to_string())
+    } else {
+        n.to_string()
+    }
+}
+
+/// Pequenos utilitários de URL sem depender de mais uma crate.
+mod url {
+    pub fn is_http(s: &str) -> bool {
+        let l = s.to_ascii_lowercase();
+        (l.starts_with("http://") || l.starts_with("https://")) && l.len() > 8
+    }
+
+    pub fn host_of(s: &str) -> Option<String> {
+        let rest = s.split_once("://")?.1;
+        let host = rest.split(['/', '?', '#']).next()?;
+        let host = host.rsplit('@').next()?;
+        let host = host.split(':').next()?;
+        (!host.is_empty()).then(|| host.to_string())
+    }
+}

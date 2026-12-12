@@ -8,7 +8,9 @@ license.workspace = true
 iptv_core = { path = "../iptv_core" }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-ureq = "3.6.0"
+# TLS via rustls + ring (sem aws-lc-rs): necessario para compilacao cruzada Android.
+ureq = { version = "3.6.0", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 url = "2.5.9"
 
 flate2 = "1.1.11"

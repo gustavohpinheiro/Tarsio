@@ -63,12 +63,13 @@ pub struct RefreshStats {
     pub favorites_rebound: usize,
 }
 
-const CHANNEL_COLS: &str = "ch.id, ch.source_id, ch.name, ch.number, ch.logo, ch.grp, \
+pub(crate) const CHANNEL_COLS: &str = "ch.id, ch.source_id, ch.name, ch.number, ch.logo, ch.grp, \
     ch.category_id, ch.tvg_id, ch.tvg_name, ch.tvg_shift, ch.url, ch.catchup, ch.user_agent, \
     ch.referrer";
-const VOD_COLS: &str = "ch.id, ch.source_id, ch.title, ch.cover, ch.plot, ch.year, ch.rating, \
+pub(crate) const VOD_COLS: &str =
+    "ch.id, ch.source_id, ch.title, ch.cover, ch.plot, ch.year, ch.rating, \
     ch.duration_secs, ch.container, ch.category_id, ch.url";
-const SERIES_COLS: &str =
+pub(crate) const SERIES_COLS: &str =
     "ch.id, ch.source_id, ch.title, ch.cover, ch.plot, ch.rating, ch.category_id";
 
 pub(crate) fn channel_from_row(r: &Row<'_>) -> rusqlite::Result<Channel> {
@@ -99,7 +100,7 @@ pub(crate) fn channel_from_row(r: &Row<'_>) -> rusqlite::Result<Channel> {
     })
 }
 
-fn vod_from_row(r: &Row<'_>) -> rusqlite::Result<Vod> {
+pub(crate) fn vod_from_row(r: &Row<'_>) -> rusqlite::Result<Vod> {
     Ok(Vod {
         id: r.get(0)?,
         source_id: r.get(1)?,
@@ -115,7 +116,7 @@ fn vod_from_row(r: &Row<'_>) -> rusqlite::Result<Vod> {
     })
 }
 
-fn series_from_row(r: &Row<'_>) -> rusqlite::Result<Series> {
+pub(crate) fn series_from_row(r: &Row<'_>) -> rusqlite::Result<Series> {
     Ok(Series {
         id: r.get(0)?,
         source_id: r.get(1)?,
@@ -128,7 +129,7 @@ fn series_from_row(r: &Row<'_>) -> rusqlite::Result<Series> {
 }
 
 /// Nome da tabela de itens por tipo de categoria.
-fn table_of(kind: CategoryKind) -> &'static str {
+pub(crate) fn table_of(kind: CategoryKind) -> &'static str {
     match kind {
         CategoryKind::Live => "channels",
         CategoryKind::Vod => "vod",

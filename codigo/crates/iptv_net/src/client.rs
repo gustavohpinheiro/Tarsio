@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use iptv_core::m3u::{self, Playlist};
@@ -72,6 +74,9 @@ fn host_of(u: &Url) -> Option<String> {
 
 impl HttpClient {
     /// Cliente restrito aos hosts das `sources` (HTTP simples só para eles).
+    // `default_provider` do ring está marcado como obsoleto (sem criptografia pós-quântica);
+    // é o provedor que não exige aws-lc-rs, necessário na compilação cruzada Android.
+    #[allow(deprecated)]
     pub fn new(sources: &[Source], cfg: NetConfig) -> Self {
         let mut hosts = BTreeSet::new();
         for s in sources {
@@ -90,6 +95,15 @@ impl HttpClient {
             .user_agent(cfg.user_agent.clone())
             // Sem proxy implícito do ambiente: o destino é sempre o host da fonte.
             .proxy(None)
+            // TLS: rustls com provedor `ring` (sem aws-lc-rs), para compilar para Android.
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::Rustls)
+                    .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+                        rustls::crypto::ring::default_provider(),
+                    ))
+                    .build(),
+            )
             .build()
             .into();
         Self {
@@ -175,12 +189,35 @@ impl HttpClient {
         source: &Source,
         opts: &RequestOpts,
     ) -> Result<Playlist, NetError> {
+        self.fetch_m3u_inner(source, opts, None)
+    }
+
+    /// Como [`HttpClient::fetch_m3u`], mas interrompe o download quando `cancel` vira `true`
+    /// (o erro devolvido é `NetError::Io("cancelado")`).
+    pub fn fetch_m3u_cancel(
+        &self,
+        source: &Source,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Playlist, NetError> {
+        self.fetch_m3u_inner(source, &RequestOpts::for_source(source), Some(cancel))
+    }
+
+    fn fetch_m3u_inner(
+        &self,
+        source: &Source,
+        opts: &RequestOpts,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Playlist, NetError> {
         if source.kind != SourceKind::M3uUrl {
             return Err(NetError::Unsupported(
                 "fetch_m3u exige uma fonte M3U por URL".into(),
             ));
         }
         let body = self.get(&source.url, opts)?;
+        let body: Box<dyn Read + Send> = match cancel {
+            Some(flag) => Box::new(CancelReader::new(body, Arc::clone(flag))),
+            None => body,
+        };
         let mut r = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
         let mut bytes = Vec::new();
         r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
@@ -200,6 +237,28 @@ impl HttpClient {
     ) -> Result<Box<dyn BufRead + Send>, NetError> {
         let body = self.get(url, opts)?;
         maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))
+    }
+}
+
+/// Leitor que falha assim que o sinalizador de cancelamento é acionado.
+pub struct CancelReader<R> {
+    inner: R,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<R> CancelReader<R> {
+    pub fn new(inner: R, cancel: Arc<AtomicBool>) -> Self {
+        Self { inner, cancel }
+    }
+}
+
+impl<R: Read> Read for CancelReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            // `Other` (e não `Interrupted`, que `read_to_end` repetiria).
+            return Err(std::io::Error::other("cancelado"));
+        }
+        self.inner.read(buf)
     }
 }
 

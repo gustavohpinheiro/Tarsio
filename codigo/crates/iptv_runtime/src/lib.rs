@@ -1,0 +1,709 @@
+//! Executor nativo de efeitos (Android/desktop): liga `iptv_app::reduce` ao armazenamento
+//! SQLite (`iptv_store`) e à rede (`iptv_net`).
+//!
+//! * `dispatch(Action)` aplica `reduce`, publica o novo estado e executa os `Effect`s.
+//! * Efeitos pesados (rede, importação) rodam em threads próprias, com **cancelamento por
+//!   chave**: um novo trabalho com a mesma chave cancela o anterior (ex.: duas atualizações
+//!   da mesma fonte; páginas de catálogo obsoletas).
+//! * Efeitos de persistência passam por uma fila única e ordenada (nunca na thread da UI).
+//! * Resultados voltam como `Action`s (`PlaylistParsed`, `PageLoaded`, ...) e como
+//!   [`RuntimeEvent`]s para a casca.
+//! * Dois acessos ao SQLite (WAL): `reader` para a UI e `writer` para o trabalho em segundo
+//!   plano — a UI continua lendo o catálogo antigo enquanto uma atualização grava o novo.
+
+pub mod error;
+pub mod sync;
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use iptv_app::settings::Settings;
+use iptv_app::state::AppState;
+use iptv_app::{Action, Core, Effect};
+use iptv_core::model::Source;
+use iptv_core::playback::PlaybackRequest;
+use iptv_core::secrets::SecretStore;
+use iptv_core::xmltv::{self, XmltvItem};
+use iptv_net::{CancelReader, NetConfig, RequestOpts};
+use iptv_store::{RefreshStats, Store};
+
+pub use error::{Result, RuntimeError};
+pub use sync::{resolve_secret_url, PASSWORD_PLACEHOLDER};
+
+const SETTING_APP: &str = "app_settings";
+const SETTING_PROFILE: &str = "active_profile";
+
+/// Eventos para a casca (além dos snapshots de estado).
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeEvent {
+    /// O estado mudou: peça `snapshot()`.
+    StateChanged,
+    SourceRefreshStarted {
+        source_id: String,
+    },
+    SourceRefreshed {
+        source_id: String,
+        channels: u32,
+        vod: u32,
+        series: u32,
+    },
+    SourceRefreshFailed {
+        source_id: String,
+        message: String,
+    },
+    EpgImported {
+        programmes: u64,
+    },
+    EpgFailed {
+        message: String,
+    },
+    /// O reduzidor pediu para tocar (a casca decide se usa).
+    PlayRequested(PlaybackRequest),
+    StopRequested,
+    /// O reduzidor pediu o servidor de pareamento local (não há servidor nesta fase).
+    PairingServerRequested {
+        token: String,
+    },
+    PairingServerStopped,
+}
+
+pub type Listener = Arc<dyn Fn(RuntimeEvent) + Send + Sync>;
+
+struct Job {
+    id: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+struct Inner {
+    reader: Mutex<Store>,
+    writer: Mutex<Store>,
+    secrets: Arc<dyn SecretStore>,
+    net_cfg: NetConfig,
+    core: Mutex<Core>,
+    jobs: Mutex<HashMap<String, Job>>,
+    next_job: AtomicU64,
+    running: (Mutex<usize>, Condvar),
+    listener: Mutex<Option<Listener>>,
+    persist_tx: Mutex<Sender<Effect>>,
+    /// Fontes com atualização em andamento.
+    busy: Mutex<BTreeSet<String>>,
+    /// Último erro por fonte (limpo quando uma atualização termina bem).
+    errors: Mutex<HashMap<String, String>>,
+}
+
+/// Executor. Barato de clonar (contagem de referências).
+#[derive(Clone)]
+pub struct Runtime {
+    inner: Arc<Inner>,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Runtime {
+    /// Abre (ou cria) o banco em `db_path`, carrega configurações e fontes e as injeta no estado.
+    pub fn open(db_path: &Path, secrets: Arc<dyn SecretStore>, net_cfg: NetConfig) -> Result<Self> {
+        let writer = Store::open(db_path)?;
+        let reader = Store::open(db_path)?;
+        let (tx, rx) = channel::<Effect>();
+        let inner = Arc::new(Inner {
+            reader: Mutex::new(reader),
+            writer: Mutex::new(writer),
+            secrets,
+            net_cfg,
+            core: Mutex::new(Core::default()),
+            jobs: Mutex::new(HashMap::new()),
+            next_job: AtomicU64::new(1),
+            running: (Mutex::new(0), Condvar::new()),
+            listener: Mutex::new(None),
+            persist_tx: Mutex::new(tx),
+            busy: Mutex::new(BTreeSet::new()),
+            errors: Mutex::new(HashMap::new()),
+        });
+        // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.
+        let weak = Arc::downgrade(&inner);
+        std::thread::Builder::new()
+            .name("iptv-persist".into())
+            .spawn(move || {
+                while let Ok(fx) = rx.recv() {
+                    let Some(inner) = weak.upgrade() else { break };
+                    inner.persist(fx);
+                    inner.job_done_marker();
+                }
+            })
+            .map_err(|e| RuntimeError::Io(e.to_string()))?;
+        let rt = Runtime { inner };
+        rt.load_initial_state()?;
+        Ok(rt)
+    }
+
+    fn load_initial_state(&self) -> Result<()> {
+        let (settings, sources, profile) = {
+            let st = lock(&self.inner.reader);
+            let settings = st
+                .get_setting(SETTING_APP)?
+                .and_then(|j| serde_json::from_str::<Settings>(&j).ok());
+            (settings, st.sources()?, st.get_setting(SETTING_PROFILE)?)
+        };
+        if let Some(s) = settings {
+            self.dispatch(Action::SettingsLoaded(Box::new(s)));
+        }
+        self.dispatch(Action::SourcesLoaded(sources));
+        if let Some(id) = profile {
+            self.dispatch(Action::SelectProfile {
+                name: id.clone(),
+                id,
+            });
+        }
+        Ok(())
+    }
+
+    /// Define o ouvinte de eventos (substitui o anterior). Chamado em threads de trabalho.
+    pub fn set_listener(&self, l: Option<Listener>) {
+        *lock(&self.inner.listener) = l;
+    }
+
+    /// Estado atual (barato).
+    pub fn snapshot(&self) -> Arc<AppState> {
+        lock(&self.inner.core).snapshot()
+    }
+
+    /// Aplica a ação, publica o estado e executa os efeitos resultantes.
+    pub fn dispatch(&self, action: Action) {
+        self.inner.dispatch(action);
+    }
+
+    /// Leitura no banco (conexão da UI; nunca espera atualizações em segundo plano).
+    pub fn read<R>(&self, f: impl FnOnce(&Store) -> R) -> R {
+        f(&lock(&self.inner.reader))
+    }
+
+    /// Escrita curta no banco (favoritos, progresso, PIN...). A conexão de trabalho pesado é a
+    /// mesma; escritas curtas só esperam a transação de uma atualização em curso.
+    pub fn write<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
+        f(&mut lock(&self.inner.writer))
+    }
+
+    pub fn secrets(&self) -> &Arc<dyn SecretStore> {
+        &self.inner.secrets
+    }
+
+    pub fn net_config(&self) -> &NetConfig {
+        &self.inner.net_cfg
+    }
+
+    /// Hosts com HTTP simples liberados pelo usuário nas configurações.
+    pub fn allowed_hosts(&self) -> Vec<String> {
+        self.snapshot().settings.allowed_cleartext_hosts.clone()
+    }
+
+    /// Fontes em atualização neste momento.
+    pub fn busy_sources(&self) -> Vec<String> {
+        lock(&self.inner.busy).iter().cloned().collect()
+    }
+
+    /// Último erro de atualização da fonte, se houver.
+    pub fn last_error(&self, source_id: &str) -> Option<String> {
+        lock(&self.inner.errors).get(source_id).cloned()
+    }
+
+    /// Altera as configurações (cópia do estado atual), publica e persiste.
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
+        let mut s = self.snapshot().settings.clone();
+        f(&mut s);
+        self.dispatch(Action::SettingsLoaded(Box::new(s.clone())));
+        self.inner.execute(Effect::PersistSettings(Box::new(s)));
+    }
+
+    /// Recarrega a lista de fontes do banco para o estado (após importações diretas).
+    pub fn reload_sources(&self) -> Result<()> {
+        let sources = lock(&self.inner.reader).sources()?;
+        self.dispatch(Action::SourcesLoaded(sources));
+        Ok(())
+    }
+
+    /// Cancela o trabalho de chave `key` (ex.: `"fetch:ID"`).
+    pub fn cancel(&self, key: &str) {
+        if let Some(j) = lock(&self.inner.jobs).get(key) {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Cancela todos os trabalhos em andamento.
+    pub fn cancel_all(&self) {
+        for j in lock(&self.inner.jobs).values() {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Espera os trabalhos terminarem (testes e encerramento). `false` se estourou o prazo.
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        let (m, cv) = &self.inner.running;
+        let deadline = Instant::now() + timeout;
+        let mut n = lock(m);
+        while *n > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            n = cv
+                .wait_timeout(n, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
+
+    // ---------------------------------------------------------- operações diretas
+
+    /// Atualiza uma fonte de forma síncrona (a thread chamadora faz o trabalho).
+    pub fn refresh_source_blocking(
+        &self,
+        source: &Source,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<RefreshStats> {
+        self.inner.refresh_source(source, cancel)
+    }
+
+    /// Importa uma lista M3U a partir de bytes (arquivo escolhido pelo usuário).
+    pub fn import_m3u_bytes(&self, source: &Source, bytes: &[u8]) -> Result<RefreshStats> {
+        let fetched = sync::from_m3u_bytes(source, bytes);
+        self.inner.store_fetched(source, fetched)
+    }
+
+    /// Importa um XMLTV (corpo já aberto) em lotes; devolve o número de programas gravados.
+    pub fn import_epg_reader(
+        &self,
+        reader: impl std::io::BufRead,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<u64> {
+        self.inner.import_epg(reader, cancel)
+    }
+
+    /// Baixa e importa um XMLTV de `url` (o host é liberado por ser pedido explícito do usuário).
+    pub fn import_epg_url_blocking(&self, url: &str, cancel: &Arc<AtomicBool>) -> Result<u64> {
+        let sources = lock(&self.inner.reader).sources()?;
+        let mut http = iptv_net::HttpClient::new(&sources, self.inner.net_cfg.clone());
+        if let Some(h) = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(String::from))
+        {
+            http.allow_host(&h);
+        }
+        for h in self.allowed_hosts() {
+            http.allow_host(&h);
+        }
+        let body = http
+            .fetch_xmltv_with(url, &RequestOpts::default())
+            .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
+        let r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
+        self.inner.import_epg(r, cancel)
+    }
+
+    /// Dispara a importação de EPG em segundo plano (chave `epg`).
+    pub fn import_epg_url_async(&self, url: String) {
+        let me = self.clone();
+        self.inner.spawn_job("epg".into(), move |cancel| {
+            match me.import_epg_url_blocking(&url, cancel) {
+                Ok(n) => me.inner.emit(RuntimeEvent::EpgImported { programmes: n }),
+                Err(RuntimeError::Cancelled) => {}
+                Err(e) => me.inner.emit(RuntimeEvent::EpgFailed {
+                    message: e.user_message(),
+                }),
+            }
+        });
+    }
+
+    /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
+    pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
+        let source = lock(&self.inner.reader)
+            .source(source_id)?
+            .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let (eps, cover, plot) = sync::fetch_series_info(
+            &source,
+            series_id,
+            &self.inner.secrets,
+            &self.inner.net_cfg,
+            &self.allowed_hosts(),
+        )?;
+        let mut w = lock(&self.inner.writer);
+        if !eps.is_empty() {
+            w.replace_episodes(source_id, series_id, &eps)?;
+        }
+        w.update_series_details(source_id, series_id, cover.as_deref(), plot.as_deref())?;
+        Ok(())
+    }
+
+    /// Carrega detalhes (sinopse, ano...) de um filme Xtream sob demanda.
+    pub fn load_vod_info_blocking(&self, source_id: &str, vod_id: &str) -> Result<()> {
+        let source = lock(&self.inner.reader)
+            .source(source_id)?
+            .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let (cover, plot, year, dur) = sync::fetch_vod_info(
+            &source,
+            vod_id,
+            &self.inner.secrets,
+            &self.inner.net_cfg,
+            &self.allowed_hosts(),
+        )?;
+        lock(&self.inner.writer).update_vod_details(
+            source_id,
+            vod_id,
+            (cover.as_deref(), plot.as_deref(), year, dur),
+        )?;
+        Ok(())
+    }
+
+    /// Completa a URL de reprodução com a senha do cofre (catálogos Xtream).
+    pub fn resolve_url(&self, source_id: &str, url: &str) -> Result<String> {
+        if !url.contains(PASSWORD_PLACEHOLDER) {
+            return Ok(url.to_string());
+        }
+        let source = lock(&self.inner.reader)
+            .source(source_id)?
+            .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
+        let secret = self
+            .inner
+            .secrets
+            .get(&key)?
+            .ok_or(RuntimeError::MissingSecret)?;
+        Ok(resolve_secret_url(url, &secret))
+    }
+
+    /// Caminho padrão do banco dentro de um diretório de dados.
+    pub fn db_path_in(dir: &Path) -> PathBuf {
+        dir.join("tarsio.db")
+    }
+}
+
+impl Inner {
+    fn emit(&self, ev: RuntimeEvent) {
+        let l = lock(&self.listener).clone();
+        if let Some(l) = l {
+            l(ev);
+        }
+    }
+
+    fn job_done_marker(&self) {
+        let (m, cv) = &self.running;
+        let mut n = lock(m);
+        *n = n.saturating_sub(1);
+        cv.notify_all();
+    }
+
+    fn dispatch(self: &Arc<Self>, action: Action) {
+        let effects = lock(&self.core).dispatch(action);
+        self.emit(RuntimeEvent::StateChanged);
+        for fx in effects {
+            self.execute(fx);
+        }
+    }
+
+    /// Executa em uma thread própria, cancelando o trabalho anterior de mesma chave.
+    fn spawn_job(self: &Arc<Self>, key: String, f: impl FnOnce(&Arc<AtomicBool>) + Send + 'static) {
+        let id = self.next_job.fetch_add(1, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(old) = lock(&self.jobs).insert(
+            key.clone(),
+            Job {
+                id,
+                cancel: Arc::clone(&cancel),
+            },
+        ) {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        *lock(&self.running.0) += 1;
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name(format!("iptv-job-{key}"))
+            .spawn({
+                let me = Arc::clone(&me);
+                move || {
+                    f(&cancel);
+                    let mut jobs = lock(&me.jobs);
+                    if jobs.get(&key).is_some_and(|j| j.id == id) {
+                        jobs.remove(&key);
+                    }
+                    drop(jobs);
+                    me.job_done_marker();
+                }
+            });
+        if spawned.is_err() {
+            me.job_done_marker();
+        }
+    }
+
+    fn execute(self: &Arc<Self>, fx: Effect) {
+        match fx {
+            Effect::FetchSource { source } => {
+                let me = Arc::clone(self);
+                let key = format!("fetch:{}", source.id);
+                lock(&self.busy).insert(source.id.clone());
+                self.spawn_job(key, move |cancel| me.run_fetch(source, cancel));
+            }
+            Effect::ParseM3u { source_id, bytes } => {
+                let me = Arc::clone(self);
+                self.spawn_job(format!("parse:{source_id}"), move |_| {
+                    let source = lock(&me.reader).source(&source_id).ok().flatten();
+                    if let Some(source) = source {
+                        let fetched = sync::from_m3u_bytes(&source, &bytes);
+                        let (ch, w) = (fetched.catalog.channels.len(), fetched.warnings);
+                        if me.store_fetched(&source, fetched).is_ok() {
+                            me.dispatch(Action::PlaylistParsed {
+                                source_id,
+                                channels: ch,
+                                warnings: w,
+                            });
+                        }
+                    }
+                });
+            }
+            Effect::LoadPage {
+                seq,
+                query,
+                page,
+                page_size,
+                ..
+            } => {
+                let me = Arc::clone(self);
+                self.spawn_job("page".into(), move |cancel| {
+                    let (channels, total) = me.load_page(&query, page, page_size);
+                    if !cancel.load(Ordering::Relaxed) {
+                        me.dispatch(Action::PageLoaded {
+                            seq,
+                            page,
+                            total,
+                            channels,
+                        });
+                    }
+                });
+            }
+            Effect::ResolveChannel { number } => {
+                let me = Arc::clone(self);
+                self.spawn_job("resolve".into(), move |_| {
+                    let channel = {
+                        let st = lock(&me.reader);
+                        st.sources().ok().and_then(|ss| {
+                            ss.iter()
+                                .find_map(|s| st.channel_by_number(&s.id, number).ok().flatten())
+                        })
+                    };
+                    me.dispatch(Action::ChannelResolved { number, channel });
+                });
+            }
+            fx @ (Effect::PersistSettings(_)
+            | Effect::PersistSources(_)
+            | Effect::PersistActiveProfile { .. }) => {
+                *lock(&self.running.0) += 1;
+                if lock(&self.persist_tx).send(fx).is_err() {
+                    self.job_done_marker();
+                }
+            }
+            Effect::Play { request, .. } => self.emit(RuntimeEvent::PlayRequested(request)),
+            Effect::Stop { .. } => self.emit(RuntimeEvent::StopRequested),
+            Effect::GeneratePairingToken => {
+                let me = Arc::clone(self);
+                self.spawn_job("pairing-token".into(), move |_| {
+                    let entropy: u64 = rand::random();
+                    me.dispatch(Action::PairingTokenReady {
+                        token: iptv_app::pairing::token_from_entropy(entropy),
+                    });
+                });
+            }
+            Effect::StartPairingServer { token, .. } => {
+                self.emit(RuntimeEvent::PairingServerRequested { token })
+            }
+            Effect::StopPairingServer => self.emit(RuntimeEvent::PairingServerStopped),
+        }
+    }
+
+    // ------------------------------------------------------------- persistência
+
+    fn persist(&self, fx: Effect) {
+        let mut w = lock(&self.writer);
+        match fx {
+            Effect::PersistSettings(s) => {
+                if let Ok(json) = serde_json::to_string(&*s) {
+                    let _ = w.set_setting(SETTING_APP, &json);
+                }
+            }
+            Effect::PersistActiveProfile { profile_id } => {
+                let _ = w.set_setting(SETTING_PROFILE, &profile_id);
+            }
+            Effect::PersistSources(list) => {
+                let keep: BTreeSet<&str> = list.iter().map(|s| s.id.as_str()).collect();
+                if let Ok(old) = w.sources() {
+                    for s in old.iter().filter(|s| !keep.contains(s.id.as_str())) {
+                        let _ = w.remove_source(&s.id);
+                        if let Some(k) = &s.secret_ref {
+                            let _ = self.secrets.delete(k);
+                        }
+                    }
+                }
+                for s in &list {
+                    let _ = w.add_source(s);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ fontes
+
+    fn run_fetch(self: &Arc<Self>, source: Source, cancel: &Arc<AtomicBool>) {
+        self.emit(RuntimeEvent::SourceRefreshStarted {
+            source_id: source.id.clone(),
+        });
+        let result = self.refresh_source(&source, cancel);
+        lock(&self.busy).remove(&source.id);
+        match result {
+            Ok(stats) => {
+                lock(&self.errors).remove(&source.id);
+                self.emit(RuntimeEvent::SourceRefreshed {
+                    source_id: source.id.clone(),
+                    channels: stats.channels as u32,
+                    vod: stats.vod as u32,
+                    series: stats.series as u32,
+                });
+                self.dispatch(Action::PlaylistParsed {
+                    source_id: source.id,
+                    channels: stats.channels,
+                    warnings: 0,
+                });
+            }
+            Err(RuntimeError::Cancelled) => self.emit(RuntimeEvent::StateChanged),
+            Err(e) => {
+                let message = e.user_message();
+                lock(&self.errors).insert(source.id.clone(), message.clone());
+                self.emit(RuntimeEvent::SourceRefreshFailed {
+                    source_id: source.id.clone(),
+                    message,
+                });
+                self.dispatch(Action::SourceFetchFailed {
+                    source_id: source.id,
+                });
+            }
+        }
+    }
+
+    fn refresh_source(&self, source: &Source, cancel: &Arc<AtomicBool>) -> Result<RefreshStats> {
+        let hosts = lock(&self.core)
+            .snapshot()
+            .settings
+            .allowed_cleartext_hosts
+            .clone();
+        let fetched = sync::fetch_catalog(source, &self.secrets, &self.net_cfg, &hosts, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RuntimeError::Cancelled);
+        }
+        self.store_fetched(source, fetched)
+    }
+
+    fn store_fetched(&self, source: &Source, fetched: sync::Fetched) -> Result<RefreshStats> {
+        let mut w = lock(&self.writer);
+        w.add_source(source)?;
+        let stats = w.refresh_source(&source.id, &fetched.catalog)?;
+        let _ = w.set_setting(
+            &format!("epg_urls:{}", source.id),
+            &serde_json::to_string(&fetched.epg_urls).unwrap_or_else(|_| "[]".into()),
+        );
+        Ok(stats)
+    }
+
+    // --------------------------------------------------------------------- EPG
+
+    fn import_epg(&self, reader: impl std::io::BufRead, cancel: &Arc<AtomicBool>) -> Result<u64> {
+        const BATCH: usize = 5_000;
+        let mut channels = Vec::new();
+        let mut batch = Vec::with_capacity(BATCH);
+        let mut total = 0u64;
+        let mut failure: Option<RuntimeError> = None;
+        let mut flush = |batch: &mut Vec<iptv_core::model::Programme>| -> Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let n = lock(&self.writer).import_programmes(std::mem::take(batch))?;
+            total += n as u64;
+            Ok(())
+        };
+        let parsed = xmltv::for_each(reader, |item| {
+            if failure.is_some() {
+                return;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                failure = Some(RuntimeError::Cancelled);
+                return;
+            }
+            match item {
+                XmltvItem::Channel(c) => channels.push(c),
+                XmltvItem::Programme(p) => {
+                    batch.push(p);
+                    if batch.len() >= BATCH {
+                        if let Err(e) = flush(&mut batch) {
+                            failure = Some(e);
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(e) = failure {
+            return Err(e);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RuntimeError::Cancelled);
+        }
+        parsed.map_err(|e| RuntimeError::Io(e.to_string()))?;
+        flush(&mut batch)?;
+        let mut w = lock(&self.writer);
+        w.import_epg_channels(channels)?;
+        // programas que já terminaram há mais de um dia não interessam
+        let _ = w.purge_programmes_before(unix_now() - 86_400);
+        Ok(total)
+    }
+
+    // ----------------------------------------------------------------- páginas
+
+    /// Página do catálogo ao vivo da primeira fonte (ou resultados de busca, se `query`).
+    fn load_page(
+        &self,
+        query: &str,
+        page: usize,
+        page_size: usize,
+    ) -> (Vec<iptv_core::model::Channel>, usize) {
+        let st = lock(&self.reader);
+        let Some(source) = st.sources().ok().and_then(|s| s.into_iter().next()) else {
+            return (Vec::new(), 0);
+        };
+        let offset = page * page_size;
+        if query.trim().is_empty() {
+            let total = st.channel_count(&source.id, None).unwrap_or(0);
+            let items = st
+                .channels_page(&source.id, None, offset, page_size)
+                .unwrap_or_default();
+            (items, total)
+        } else {
+            // a busca devolve no máximo 1000 itens; a paginação é feita sobre esse recorte
+            let all = st
+                .search_channels(&source.id, query, 1000)
+                .unwrap_or_default();
+            let total = all.len();
+            (
+                all.into_iter().skip(offset).take(page_size).collect(),
+                total,
+            )
+        }
+    }
+}

@@ -1,0 +1,171 @@
+package io.github.gustavohpinheiro.tarsio.player
+
+import android.content.Context
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import io.github.gustavohpinheiro.tarsio.vm.PlayerPort
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import uniffi.iptv_ffi.PlaybackInfo
+
+/** Uma faixa (áudio ou legenda) selecionável. */
+data class TrackOption(val label: String, val selected: Boolean, val group: Int, val index: Int)
+
+data class PlayerStatus(
+    val playing: Boolean = false,
+    val buffering: Boolean = false,
+    val ended: Boolean = false,
+    val error: String? = null,
+    val audio: List<TrackOption> = emptyList(),
+    val text: List<TrackOption> = emptyList(),
+    val textEnabled: Boolean = false,
+)
+
+/**
+ * Reprodutor Media3 compartilhado pelo preview do "Ao vivo" e pelo player em tela cheia
+ * (uma única instância evita reconectar ao trocar de tela). Implementa [PlayerPort].
+ */
+class PlaybackController(private val context: Context) : PlayerPort {
+    private var exo: ExoPlayer? = null
+    private var currentBufferMs = 0
+
+    private val _status = MutableStateFlow(PlayerStatus())
+    val status: StateFlow<PlayerStatus> get() = _status
+
+    /** Proporção: 0 = ajustar, 1 = zoom, 2 = preencher (aplicado pelo PlayerView). */
+    private val _aspect = MutableStateFlow(0)
+    val aspect: StateFlow<Int> get() = _aspect
+
+    val player: ExoPlayer
+        get() = exo ?: create(2_500).also { exo = it }
+
+    private fun create(bufferMs: Int): ExoPlayer {
+        currentBufferMs = bufferMs
+        // Buffer inicial configurável (limite de 50 s no núcleo); "ao vivo" usa o mínimo para zapping rápido.
+        val load = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                maxOf(bufferMs, 15_000),
+                maxOf(bufferMs, 50_000),
+                bufferMs.coerceAtLeast(500),
+                (bufferMs * 2).coerceAtLeast(1_000),
+            )
+            .build()
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val p = ExoPlayer.Builder(context)
+            .setLoadControl(load)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(http))
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) = publish()
+            override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
+            override fun onTracksChanged(tracks: Tracks) = publish()
+            override fun onPlayerError(error: PlaybackException) {
+                _status.value = _status.value.copy(error = "${error.errorCodeName}", playing = false)
+            }
+        })
+        return p
+    }
+
+    private fun publish() {
+        val p = exo ?: return
+        val tracks = p.currentTracks
+        fun opts(type: Int) = tracks.groups.withIndex().filter { it.value.type == type }.flatMap { (gi, g) ->
+            (0 until g.length).map { ti ->
+                val f = g.getTrackFormat(ti)
+                val lang = f.language?.let { l -> java.util.Locale.forLanguageTag(l).displayLanguage }
+                val label = listOfNotNull(f.label ?: lang, f.codecs?.takeIf { type == C.TRACK_TYPE_AUDIO })
+                    .joinToString(" · ").ifBlank { "#${ti + 1}" }
+                TrackOption(label, g.isTrackSelected(ti), gi, ti)
+            }
+        }
+        _status.value = PlayerStatus(
+            playing = p.isPlaying,
+            buffering = p.playbackState == Player.STATE_BUFFERING,
+            ended = p.playbackState == Player.STATE_ENDED,
+            error = _status.value.error.takeIf { p.playerError != null },
+            audio = opts(C.TRACK_TYPE_AUDIO),
+            text = opts(C.TRACK_TYPE_TEXT),
+            textEnabled = !p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) &&
+                tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected },
+        )
+    }
+
+    override fun play(info: PlaybackInfo) {
+        // Recria o player se o buffer configurado mudou.
+        val wanted = info.bufferMs.toInt()
+        if (exo != null && wanted != currentBufferMs) release()
+        val p = exo ?: create(wanted).also { exo = it }
+        val ua = info.headers.firstOrNull { it.name.equals("User-Agent", true) }?.value
+        val extra = info.headers.filterNot { it.name.equals("User-Agent", true) }.associate { it.name to it.value }
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(extra)
+            .apply { if (ua != null) setUserAgent(ua) }
+        p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(info.url)))
+        _status.value = PlayerStatus(buffering = true)
+        p.prepare()
+        if (info.resumeSecs > 0) p.seekTo(info.resumeSecs * 1000)
+        p.playWhenReady = true
+    }
+
+    override fun stop() {
+        exo?.stop()
+        exo?.clearMediaItems()
+        _status.value = PlayerStatus()
+    }
+
+    override fun togglePause() {
+        exo?.let { it.playWhenReady = !it.playWhenReady }
+    }
+
+    override fun seekBy(deltaMs: Long) {
+        val p = exo ?: return
+        val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
+        p.seekTo((p.currentPosition + deltaMs).coerceIn(0, dur))
+    }
+
+    override fun positionMs(): Long = exo?.currentPosition ?: 0
+
+    override fun durationMs(): Long = exo?.duration?.takeIf { it != C.TIME_UNSET } ?: 0
+
+    fun selectAudio(o: TrackOption) = select(C.TRACK_TYPE_AUDIO, o)
+
+    fun selectText(o: TrackOption?) {
+        val p = exo ?: return
+        if (o == null) {
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            publish()
+        } else {
+            select(C.TRACK_TYPE_TEXT, o)
+        }
+    }
+
+    private fun select(type: Int, o: TrackOption) {
+        val p = exo ?: return
+        val group = p.currentTracks.groups.getOrNull(o.group) ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(type, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, o.index))
+            .build()
+        publish()
+    }
+
+    fun cycleAspect() {
+        _aspect.value = (_aspect.value + 1) % 3
+    }
+
+    fun release() {
+        exo?.release()
+        exo = null
+        _status.value = PlayerStatus()
+    }
+}

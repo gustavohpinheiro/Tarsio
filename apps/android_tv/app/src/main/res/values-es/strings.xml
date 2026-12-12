@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tarsio</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_live">En vivo</string>
+    <string name="nav_guide">Guía</string>
+    <string name="nav_movies">Películas</string>
+    <string name="nav_series">Series</string>
+    <string name="nav_favorites">Favoritos</string>
+    <string name="nav_search">Búsqueda</string>
+    <string name="nav_settings">Ajustes</string>
+    <string name="home_continue">Seguir viendo</string>
+    <string name="home_favorites">Favoritos</string>
+    <string name="home_nothing">Aún no hay nada.</string>
+    <string name="empty_add">Añadir fuente</string>
+    <string name="loading">Cargando…</string>
+    <string name="back">Volver</string>
+    <string name="save">Guardar</string>
+    <string name="cancel">Cancelar</string>
+    <string name="on">Activado</string>
+    <string name="off">Desactivado</string>
+    <string name="live_all">Todos los canales</string>
+    <string name="live_now">Ahora</string>
+    <string name="live_next">A continuación</string>
+    <string name="live_no_epg">Sin información de programación</string>
+    <string name="live_empty">Sin canales</string>
+    <string name="live_press_ok">Pulse OK para ver</string>
+    <string name="catalog_all">Todos</string>
+    <string name="catalog_empty_title">Nada que mostrar</string>
+    <string name="catalog_empty_body">Este catálogo está vacío. Añada o actualice una fuente en Ajustes.</string>
+    <string name="pin_title">Categoría bloqueada: introduzca el PIN</string>
+    <string name="pin_wrong">PIN incorrecto</string>
+    <string name="pin_unlock">Desbloquear</string>
+    <string name="kb_space">Espacio</string>
+    <string name="kb_delete">Borrar</string>
+    <string name="kb_clear">Limpiar</string>
+    <string name="search_hint">Escriba para buscar</string>
+    <string name="search_none">No se encontró nada.</string>
+    <string name="fav_add">Añadir a favoritos</string>
+    <string name="fav_remove">Quitar de favoritos</string>
+    <string name="detail_play">Ver</string>
+    <string name="detail_resume" formatted="true">Continuar desde %1$s</string>
+    <string name="detail_no_plot">Sin sinopsis disponible.</string>
+    <string name="detail_not_found">Elemento no encontrado</string>
+    <string name="detail_no_episodes">Sin episodios disponibles.</string>
+    <string name="season_n" formatted="true">Temporada %1$d</string>
+    <string name="guide_title">Guía de programación</string>
+    <string name="guide_no_epg">Sin datos de EPG. Configure la URL de la guía en Ajustes &gt; EPG.</string>
+    <string name="guide_no_info">Sin información</string>
+    <string name="player_options">Audio y subtítulos</string>
+    <string name="player_audio">Audio</string>
+    <string name="player_subtitles">Subtítulos</string>
+    <string name="player_off">Desactivado</string>
+    <string name="player_aspect">Relación de aspecto</string>
+    <string name="player_error">No se pudo reproducir</string>
+    <string name="player_retry">Reintentar</string>
+    <string name="settings_sources">Fuentes</string>
+    <string name="settings_no_sources">Aún no hay fuentes.</string>
+    <string name="settings_add_m3u">Añadir lista M3U</string>
+    <string name="settings_add_xtream">Añadir Xtream</string>
+    <string name="settings_refresh">Actualizar</string>
+    <string name="settings_refresh_all">Actualizar todas</string>
+    <string name="settings_remove">Quitar</string>
+    <string name="settings_updating">Actualizando…</string>
+    <string name="settings_added">Fuente añadida; actualizando.</string>
+    <string name="settings_saved">Guardado.</string>
+    <string name="settings_epg">Guía (EPG)</string>
+    <string name="settings_epg_url">URL de la guía XMLTV</string>
+    <string name="settings_epg_none">Sin configurar</string>
+    <string name="settings_player">Reproductor</string>
+    <string name="settings_buffer">Búfer inicial</string>
+    <string name="settings_passthrough">Audio passthrough (AC-3/DTS al receptor)</string>
+    <string name="settings_appearance">Apariencia e idioma</string>
+    <string name="settings_language">Idioma</string>
+    <string name="settings_light">Modo ligero (sin animaciones, logos ni vista previa)</string>
+    <string name="settings_logos">Mostrar logos y carteles</string>
+    <string name="settings_preview">Vista previa en En vivo</string>
+    <string name="settings_parental">Control parental</string>
+    <string name="settings_pin_set">Definir PIN</string>
+    <string name="settings_pin_change">Cambiar PIN</string>
+    <string name="settings_pin_current">PIN actual</string>
+    <string name="settings_pin_new">Nuevo PIN (4 a 8 dígitos)</string>
+    <string name="settings_pin_remove">Quitar PIN</string>
+    <string name="settings_pin_removed">PIN eliminado.</string>
+    <string name="settings_lock_hint">Seleccione una categoría en vivo para bloquearla.</string>
+    <string name="settings_lock">Bloquear</string>
+    <string name="settings_locked">Categoría bloqueada.</string>
+    <string name="settings_backup">Exportar e importar</string>
+    <string name="settings_export">Exportar configuración</string>
+    <string name="settings_exported" formatted="true">Exportado (sin contraseñas) en %1$s</string>
+    <string name="settings_import">Importar configuración</string>
+    <string name="settings_import_hint">Ruta del archivo JSON (vacío = archivo exportado)</string>
+    <string name="settings_imported" formatted="true">%1$d fuente(s) importada(s). Introduzca las contraseñas Xtream al editar cada fuente.</string>
+    <string name="settings_import_fail">No se pudo leer el archivo.</string>
+    <string name="settings_about">Tarsio es solo un reproductor: no proporciona contenido, canales ni listas.</string>
+    <string name="field_name">Nombre</string>
+    <string name="field_url">URL de la lista M3U</string>
+    <string name="field_server">Servidor (http://host:puerto)</string>
+    <string name="field_user">Usuario</string>
+    <string name="field_password">Contraseña</string>
+    <string name="field_password_keep">Contraseña (vacío = mantener)</string>
+    <string name="field_ua">User-Agent (opcional)</string>
+</resources>

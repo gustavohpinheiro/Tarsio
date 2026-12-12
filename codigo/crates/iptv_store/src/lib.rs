@@ -9,6 +9,7 @@
 mod catalog;
 mod epg;
 pub mod error;
+mod extras;
 pub mod migrations;
 mod user;
 
@@ -20,6 +21,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub use catalog::{Catalog, RefreshStats};
 pub use error::{Result, StoreError};
+pub use extras::RecentItem;
 pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
 
 /// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).
@@ -97,6 +99,7 @@ impl Store {
         // `journal_mode` devolve uma linha; em memória o resultado é "memory" (aceito).
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        extras::register_functions(&conn)?;
         migrations::migrate(&mut conn)?;
         Ok(Self { conn })
     }

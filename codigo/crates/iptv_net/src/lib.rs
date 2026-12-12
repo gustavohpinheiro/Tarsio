@@ -8,6 +8,6 @@ pub mod client;
 pub mod error;
 pub mod xtream_client;
 
-pub use client::{HttpClient, NetConfig, RequestOpts};
+pub use client::{CancelReader, HttpClient, NetConfig, RequestOpts};
 pub use error::NetError;
 pub use xtream_client::XtreamClient;

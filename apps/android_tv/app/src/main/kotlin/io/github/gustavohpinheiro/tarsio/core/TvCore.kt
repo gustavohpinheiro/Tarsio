@@ -1,0 +1,235 @@
+package io.github.gustavohpinheiro.tarsio.core
+
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import uniffi.iptv_ffi.AppSnapshot
+import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.EngineEvent
+import uniffi.iptv_ffi.EngineInterface
+import uniffi.iptv_ffi.ImportReport
+import uniffi.iptv_ffi.ItemsPage
+import uniffi.iptv_ffi.KeyAction
+import uniffi.iptv_ffi.MediaItem
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.NowNext
+import uniffi.iptv_ffi.PlaybackInfo
+import uniffi.iptv_ffi.ProfileInfo
+import uniffi.iptv_ffi.ProgrammeItem
+import uniffi.iptv_ffi.SearchResults
+import uniffi.iptv_ffi.SeriesDetails
+import uniffi.iptv_ffi.SourceStats
+import uniffi.iptv_ffi.StateListener
+import uniffi.iptv_ffi.UiAction
+
+/**
+ * Superfície do núcleo Rust usada pela UI. Existe para que ViewModels sejam testáveis na JVM
+ * (sem carregar a biblioteca nativa): o app usa [EngineCore]; os testes, um substituto.
+ *
+ * As funções são **bloqueantes** (SQLite/rede): chame-as fora da thread principal.
+ */
+interface TvCore {
+    /** Estado do aplicativo; atualizado pelo ouvinte do núcleo. */
+    val state: StateFlow<AppSnapshot>
+
+    /** Eventos assíncronos (atualização de fonte concluída/falha, EPG...). */
+    val events: SharedFlow<EngineEvent>
+
+    fun dispatch(action: UiAction)
+    fun text(key: String): String
+    fun suggestedLanguage(systemTag: String): String
+    fun mapKey(code: Int): TvKey?
+
+    // ---- catálogo
+    fun categories(kind: MediaKind): List<CategoryInfo>
+    fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int): ItemsPage
+    fun search(query: String, limit: Int): SearchResults
+    fun channelByNumber(number: Int): MediaItem?
+    fun vodInfo(sourceId: String, id: String): MediaItem?
+    fun seriesInfo(sourceId: String, id: String): SeriesDetails?
+    fun sourceStats(sourceId: String): SourceStats
+
+    // ---- EPG e reprodução
+    fun nowNext(channelIds: List<String>): List<NowNext>
+    fun epgWindow(channelIds: List<String>, from: Long, to: Long): List<ProgrammeItem>
+    fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
+    fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
+
+    // ---- usuário
+    fun setFavorite(item: MediaItem, on: Boolean)
+    fun favorites(kind: MediaKind): List<MediaItem>
+    fun continueWatching(limit: Int): List<MediaItem>
+    fun saveProgress(kind: MediaKind, sourceId: String, itemId: String, positionSecs: Long, durationSecs: Long?)
+
+    // ---- fontes
+    fun addSourceM3u(name: String, url: String, userAgent: String?): String
+    fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?): String
+    fun updateSource(
+        sourceId: String,
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+        userAgent: String?,
+    )
+    fun removeSource(sourceId: String)
+    fun refreshSource(sourceId: String)
+    fun refreshAllSources()
+    fun setActiveSource(sourceId: String)
+
+    // ---- configurações
+    fun setLanguage(tag: String)
+    fun setLightMode(on: Boolean)
+    fun setShowLogos(on: Boolean)
+    fun setShowPreview(on: Boolean)
+    fun setBufferMs(ms: Int)
+    fun setAudioPassthrough(on: Boolean)
+    fun epgUrl(): String?
+    fun setEpgUrl(url: String?)
+    fun refreshEpg()
+    fun refreshEpgIfStale()
+
+    // ---- parental e perfis
+    fun hasPin(): Boolean
+    fun setPin(pin: String)
+    fun changePin(current: String, new: String)
+    fun clearPin(pin: String)
+    fun verifyPin(pin: String): Boolean
+    fun lockCategory(kind: MediaKind, categoryId: String)
+    fun unlockCategory(kind: MediaKind, categoryId: String, pin: String)
+    fun profiles(): List<ProfileInfo>
+    fun addProfile(name: String): Long
+    fun selectProfile(id: Long)
+
+    // ---- backup
+    fun exportConfig(): String
+    fun importConfig(json: String): ImportReport
+}
+
+/** Implementação real: delega ao `Engine` gerado pelo UniFFI. */
+class EngineCore(private val engine: EngineInterface) : TvCore {
+    private val _state = MutableStateFlow(engine.snapshot())
+    private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
+
+    override val state: StateFlow<AppSnapshot> get() = _state
+    override val events: SharedFlow<EngineEvent> get() = _events
+
+    init {
+        engine.setListener(object : StateListener {
+            override fun onState(state: AppSnapshot) {
+                _state.value = state
+            }
+
+            override fun onEvent(event: EngineEvent) {
+                _events.tryEmit(event)
+            }
+        })
+        _state.value = engine.snapshot()
+    }
+
+    override fun dispatch(action: UiAction) = engine.dispatch(action)
+    override fun text(key: String) = engine.text(key)
+    override fun suggestedLanguage(systemTag: String) = engine.suggestedLanguage(systemTag)
+
+    override fun mapKey(code: Int): TvKey? = when (val k = engine.mapKey(code.toUInt())) {
+        null -> null
+        KeyAction.Up -> TvKey.Up
+        KeyAction.Down -> TvKey.Down
+        KeyAction.Left -> TvKey.Left
+        KeyAction.Right -> TvKey.Right
+        KeyAction.Ok -> TvKey.Ok
+        KeyAction.Back -> TvKey.Back
+        KeyAction.ChUp -> TvKey.ChannelUp
+        KeyAction.ChDown -> TvKey.ChannelDown
+        KeyAction.LastChannel -> TvKey.LastChannel
+        is KeyAction.Digit -> TvKey.Digit(k.value.toInt())
+    }
+
+    override fun categories(kind: MediaKind) = engine.categories(kind)
+    override fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int) =
+        engine.itemsPage(kind, category, offset.toUInt(), limit.toUInt())
+
+    override fun search(query: String, limit: Int) = engine.search(query, limit.toUInt())
+    override fun channelByNumber(number: Int) = engine.channelByNumber(number.toUInt())
+    override fun vodInfo(sourceId: String, id: String) = engine.vodInfo(sourceId, id)
+    override fun seriesInfo(sourceId: String, id: String) = engine.seriesInfo(sourceId, id)
+    override fun sourceStats(sourceId: String) = engine.sourceStats(sourceId)
+
+    override fun nowNext(channelIds: List<String>) = engine.nowNext(channelIds)
+    override fun epgWindow(channelIds: List<String>, from: Long, to: Long) =
+        engine.epgWindow(channelIds, from, to)
+
+    override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String) =
+        engine.playbackRequest(kind, sourceId, itemId)
+
+    override fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long) =
+        engine.catchupUrl(sourceId, channelId, start, stop)
+
+    override fun setFavorite(item: MediaItem, on: Boolean) =
+        engine.setFavorite(item.kind, item.sourceId, item.id, on)
+
+    override fun favorites(kind: MediaKind) = engine.favorites(kind)
+    override fun continueWatching(limit: Int) = engine.continueWatching(limit.toUInt())
+    override fun saveProgress(
+        kind: MediaKind,
+        sourceId: String,
+        itemId: String,
+        positionSecs: Long,
+        durationSecs: Long?,
+    ) = engine.saveProgress(kind, sourceId, itemId, positionSecs, durationSecs)
+
+    override fun addSourceM3u(name: String, url: String, userAgent: String?) =
+        engine.addSourceM3u(name, url, userAgent, null)
+
+    override fun addSourceXtream(
+        name: String,
+        baseUrl: String,
+        username: String,
+        password: String,
+        userAgent: String?,
+    ) = engine.addSourceXtream(name, baseUrl, username, password, userAgent, null)
+
+    override fun updateSource(
+        sourceId: String,
+        name: String,
+        url: String,
+        username: String?,
+        password: String?,
+        userAgent: String?,
+    ) = engine.updateSource(sourceId, name, url, username, password, userAgent, null)
+
+    override fun removeSource(sourceId: String) = engine.removeSource(sourceId)
+    override fun refreshSource(sourceId: String) = engine.refreshSource(sourceId)
+    override fun refreshAllSources() = engine.refreshAllSources()
+    override fun setActiveSource(sourceId: String) = engine.setActiveSource(sourceId)
+
+    override fun setLanguage(tag: String) = engine.setLanguage(tag)
+    override fun setLightMode(on: Boolean) = engine.setLightMode(on)
+    override fun setShowLogos(on: Boolean) = engine.setShowLogos(on)
+    override fun setShowPreview(on: Boolean) = engine.setShowPreview(on)
+    override fun setBufferMs(ms: Int) = engine.setBufferMs(ms.coerceAtLeast(0).toUInt())
+    override fun setAudioPassthrough(on: Boolean) = engine.setAudioPassthrough(on)
+    override fun epgUrl() = engine.epgUrl()
+    override fun setEpgUrl(url: String?) = engine.setEpgUrl(url)
+    override fun refreshEpg() = engine.refreshEpg()
+    override fun refreshEpgIfStale() = engine.refreshEpgIfStale()
+
+    override fun hasPin() = engine.hasPin()
+    override fun setPin(pin: String) = engine.setPin(pin)
+    override fun changePin(current: String, new: String) = engine.changePin(current, new)
+    override fun clearPin(pin: String) = engine.clearPin(pin)
+    override fun verifyPin(pin: String) = engine.verifyPin(pin)
+    override fun lockCategory(kind: MediaKind, categoryId: String) =
+        engine.lockCategory(kind, categoryId)
+
+    override fun unlockCategory(kind: MediaKind, categoryId: String, pin: String) =
+        engine.unlockCategory(kind, categoryId, pin)
+
+    override fun profiles() = engine.profiles()
+    override fun addProfile(name: String) = engine.addProfile(name)
+    override fun selectProfile(id: Long) = engine.selectProfile(id)
+
+    override fun exportConfig() = engine.exportConfig()
+    override fun importConfig(json: String) = engine.importConfig(json)
+}

@@ -134,6 +134,13 @@ impl<'a> XtreamClient<'a> {
         serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
     }
 
+    /// `get_vod_info`: JSON bruto (o formato varia muito entre painéis); o chamador extrai
+    /// `info.plot`, `info.releasedate`, `info.duration_secs`, `info.movie_image`.
+    pub fn vod_info_raw(&self, vod_id: i64) -> Result<serde_json::Value, NetError> {
+        let id = vod_id.to_string();
+        self.fetch_value(Some("get_vod_info"), &[("vod_id", &id)])
+    }
+
     pub fn short_epg(&self, stream_id: i64, limit: Option<u32>) -> Result<ShortEpg, NetError> {
         let id = stream_id.to_string();
         let lim = limit.map(|l| l.to_string());

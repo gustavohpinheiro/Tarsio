@@ -1,0 +1,231 @@
+package io.github.gustavohpinheiro.tarsio.ui.components
+
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import io.github.gustavohpinheiro.tarsio.ui.theme.FocusBox
+import io.github.gustavohpinheiro.tarsio.ui.theme.TN
+import uniffi.iptv_ffi.MediaItem
+import uniffi.iptv_ffi.MediaKind
+
+/** Botão de texto com foco visível (contorno + escala). */
+@Composable
+fun TvButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    selected: Boolean = false,
+) {
+    FocusBox(onClick, modifier, shape = RoundedCornerShape(10.dp), selected = selected) { focused ->
+        Box(
+            Modifier
+                .background(if (primary && !focused) TN.Turquoise.copy(alpha = 0.22f) else Color.Transparent)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text,
+                color = if (primary) TN.Turquoise else TN.OnSurface,
+                fontSize = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Item de lista de uma linha (categorias, ajustes). */
+@Composable
+fun ListRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    trailing: String? = null,
+    selected: Boolean = false,
+) {
+    FocusBox(onClick, modifier.fillMaxWidth(), selected = selected) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) {
+                    Text(subtitle, fontSize = 13.sp, color = TN.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (trailing != null) {
+                Text(trailing, fontSize = 15.sp, color = TN.Turquoise, modifier = Modifier.padding(start = 12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text, fontSize = 22.sp, color = TN.OnSurface, modifier = modifier.padding(vertical = 8.dp))
+}
+
+@Composable
+fun ProgressLine(fraction: Float, modifier: Modifier = Modifier) {
+    Box(modifier.height(4.dp).fillMaxWidth().clip(RoundedCornerShape(2.dp)).background(TN.SurfaceHigh)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(TN.Turquoise))
+    }
+}
+
+/** Imagem remota (logo/pôster) com fundo neutro; `url == null` mostra só o fundo. */
+@Composable
+fun RemoteImage(url: String?, modifier: Modifier = Modifier, fit: ContentScale = ContentScale.Crop) {
+    Box(modifier.background(TN.SurfaceHigh)) {
+        if (!url.isNullOrBlank()) {
+            AsyncImage(model = url, contentDescription = null, contentScale = fit, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** Cartão de pôster (filme/série/continuar assistindo). */
+@Composable
+fun PosterCard(
+    item: MediaItem,
+    showImages: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Int = 150,
+    onFocus: () -> Unit = {},
+) {
+    FocusBox(onClick, modifier.width(width.dp).onFocusChanged { if (it.isFocused) onFocus() }) {
+        Column {
+            Box(Modifier.fillMaxWidth().height((width * 3 / 2).dp)) {
+                RemoteImage(if (showImages) item.image else null, Modifier.fillMaxSize())
+                if (item.kind == MediaKind.LIVE && item.image.isNullOrBlank()) {
+                    Text(item.title.take(2).uppercase(), Modifier.align(Alignment.Center), fontSize = 28.sp, color = TN.Muted)
+                }
+                if (item.progressSecs > 0 && (item.durationSecs ?: 0) > 0) {
+                    ProgressLine(
+                        (item.progressSecs.toFloat() / item.durationSecs!!),
+                        Modifier.align(Alignment.BottomStart),
+                    )
+                }
+            }
+            Text(
+                item.title,
+                Modifier.padding(8.dp),
+                fontSize = 14.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!item.subtitle.isNullOrBlank()) {
+                Text(
+                    item.subtitle!!, Modifier.padding(horizontal = 8.dp).padding(bottom = 6.dp),
+                    fontSize = 12.sp, color = TN.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Campo de texto (abre o teclado do sistema na TV); foco visível por contorno. */
+@Composable
+fun TvTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    password: Boolean = false,
+    numeric: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    Column(modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, fontSize = 13.sp, color = TN.Muted)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(color = TN.OnSurface, fontSize = 18.sp),
+            cursorBrush = SolidColor(TN.Turquoise),
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = when {
+                    password -> KeyboardType.Password
+                    numeric -> KeyboardType.NumberPassword
+                    else -> KeyboardType.Uri
+                },
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(TN.Surface)
+                .border(if (focused) 3.dp else 1.dp, if (focused) TN.Turquoise else TN.SurfaceHigh, RoundedCornerShape(8.dp))
+                .onFocusChanged { focused = it.isFocused }
+                // D-pad Cima/Baixo saem do campo (o campo de texto os consumiria no controle remoto).
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        when (ev.key) {
+                            androidx.compose.ui.input.key.Key.DirectionDown ->
+                                focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down)
+                            androidx.compose.ui.input.key.Key.DirectionUp ->
+                                focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Up)
+                            else -> false
+                        }
+                    } else {
+                        ev.key == androidx.compose.ui.input.key.Key.DirectionDown || ev.key == androidx.compose.ui.input.key.Key.DirectionUp
+                    }
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        )
+    }
+}
+
+@Composable
+fun EmptyMessage(title: String, body: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
+    Column(
+        modifier.fillMaxSize().padding(48.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, fontSize = 26.sp, color = TN.OnSurface)
+        Text(body, fontSize = 16.sp, color = TN.Muted, modifier = Modifier.padding(vertical = 12.dp).width(560.dp))
+        action?.invoke()
+    }
+}
+
+@Composable
+fun BadgeBox(size: Int = 40, content: @Composable () -> Unit) {
+    Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) { content() }
+}

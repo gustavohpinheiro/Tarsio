@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Tarsio" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tn_graphite</item>
+        <item name="android:colorBackground">@color/tn_graphite</item>
+        <item name="android:colorAccent">@color/tn_turquoise</item>
+        <item name="android:statusBarColor">@color/tn_graphite</item>
+        <item name="android:navigationBarColor">@color/tn_graphite</item>
+        <item name="android:windowTranslucentStatus">false</item>
+    </style>
+</resources>

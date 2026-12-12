@@ -1,0 +1,133 @@
+package io.github.gustavohpinheiro.tarsio.vm
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.gustavohpinheiro.tarsio.core.TvCore
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.FfiException
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.ProfileInfo
+
+data class SettingsUi(
+    val epgUrl: String = "",
+    val hasPin: Boolean = false,
+    val profiles: List<ProfileInfo> = emptyList(),
+    val liveCategories: List<CategoryInfo> = emptyList(),
+    /** Mensagem de resultado da última operação (texto pronto para exibir). */
+    val message: String? = null,
+    val messageIsError: Boolean = false,
+)
+
+/** Configurações: fontes, EPG, parental, perfis e backup. Erros viram mensagens para a UI. */
+class SettingsViewModel(
+    private val core: TvCore,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
+    private val _ui = MutableStateFlow(SettingsUi())
+    val ui: StateFlow<SettingsUi> get() = _ui
+
+    fun load() {
+        viewModelScope.launch {
+            val s = withContext(io) {
+                runCatching {
+                    SettingsUi(
+                        epgUrl = core.epgUrl().orEmpty(),
+                        hasPin = core.hasPin(),
+                        profiles = core.profiles(),
+                        liveCategories = runCatching { core.categories(MediaKind.LIVE) }.getOrDefault(emptyList()),
+                    )
+                }.getOrDefault(SettingsUi())
+            }
+            _ui.update { s.copy(message = it.message, messageIsError = it.messageIsError) }
+        }
+    }
+
+    fun showMessage(text: String, error: Boolean = true) = _ui.update { it.copy(message = text, messageIsError = error) }
+
+    fun clearMessage() = _ui.update { it.copy(message = null) }
+
+    /** Executa [block] fora da UI; sucesso → [ok] (se houver); falha → mensagem de erro. */
+    private fun run(ok: String? = null, reload: Boolean = false, block: () -> Unit) {
+        viewModelScope.launch {
+            val err = withContext(io) {
+                try {
+                    block()
+                    null
+                } catch (e: FfiException) {
+                    e.message ?: e.toString()
+                } catch (e: Exception) {
+                    e.message ?: e.toString()
+                }
+            }
+            _ui.update { it.copy(message = err ?: ok, messageIsError = err != null) }
+            if (reload) load()
+        }
+    }
+
+    // ---- fontes
+    fun addM3u(name: String, url: String, userAgent: String?, ok: String) =
+        run(ok) { core.addSourceM3u(name, url, userAgent?.ifBlank { null }) }
+
+    fun addXtream(name: String, baseUrl: String, user: String, password: String, userAgent: String?, ok: String) =
+        run(ok) { core.addSourceXtream(name, baseUrl, user, password, userAgent?.ifBlank { null }) }
+
+    fun updateSource(
+        id: String,
+        name: String,
+        url: String,
+        user: String?,
+        password: String?,
+        userAgent: String?,
+        ok: String,
+    ) = run(ok) { core.updateSource(id, name, url, user, password, userAgent?.ifBlank { null }) }
+
+    fun removeSource(id: String) = run { core.removeSource(id) }
+    fun refreshSource(id: String) = run { core.refreshSource(id) }
+    fun refreshAll() = run { core.refreshAllSources() }
+
+    // ---- EPG
+    fun saveEpgUrl(url: String, ok: String) = run(ok, reload = true) { core.setEpgUrl(url.ifBlank { null }) }
+    fun refreshEpg(ok: String) = run(ok) { core.refreshEpg() }
+
+    // ---- parental
+    fun setPin(pin: String, ok: String) = run(ok, reload = true) { core.setPin(pin) }
+    fun changePin(current: String, new: String, ok: String) = run(ok, reload = true) { core.changePin(current, new) }
+    fun clearPin(pin: String, ok: String) = run(ok, reload = true) { core.clearPin(pin) }
+    fun lockCategory(id: String, ok: String) = run(ok, reload = true) { core.lockCategory(MediaKind.LIVE, id) }
+    fun unlockCategory(id: String, pin: String, ok: String) =
+        run(ok, reload = true) { core.unlockCategory(MediaKind.LIVE, id, pin) }
+
+    // ---- perfis
+    fun addProfile(name: String) = run(reload = true) { core.addProfile(name) }
+    fun selectProfile(id: Long) = run { core.selectProfile(id) }
+
+    // ---- preferências
+    fun setLanguage(tag: String) = run { core.setLanguage(tag) }
+    fun setLightMode(on: Boolean) = run { core.setLightMode(on) }
+    fun setShowLogos(on: Boolean) = run { core.setShowLogos(on) }
+    fun setShowPreview(on: Boolean) = run { core.setShowPreview(on) }
+    fun setBufferMs(ms: Int) = run { core.setBufferMs(ms) }
+    fun setPassthrough(on: Boolean) = run { core.setAudioPassthrough(on) }
+
+    // ---- backup
+    fun exportJson(): String = core.exportConfig()
+
+    fun importJson(json: String, ok: (Int) -> String) {
+        viewModelScope.launch {
+            val r = withContext(io) { runCatching { core.importConfig(json) } }
+            _ui.update {
+                r.fold(
+                    onSuccess = { rep -> it.copy(message = ok(rep.sources.toInt()), messageIsError = false) },
+                    onFailure = { e -> it.copy(message = e.message ?: e.toString(), messageIsError = true) },
+                )
+            }
+        }
+    }
+}

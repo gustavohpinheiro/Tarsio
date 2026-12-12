@@ -1,0 +1,565 @@
+//! Tipos expostos ao Kotlin (registros, enums, erros e interfaces de retorno de chamada).
+
+use iptv_core::model::{CategoryKind, Channel, Episode, Programme, Series, SourceKind, Vod};
+use iptv_core::secrets::{SecretError, SecretStore as CoreSecretStore};
+use iptv_runtime::RuntimeError;
+use iptv_store::StoreError;
+
+// ----------------------------------------------------------------------- erros
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("{detail}")]
+    Store { detail: String },
+    #[error("{detail}")]
+    Net { detail: String },
+    #[error("{detail}")]
+    Invalid { detail: String },
+    #[error("{detail}")]
+    NotFound { detail: String },
+    #[error("categoria bloqueada por PIN")]
+    Locked,
+    #[error("PIN incorreto")]
+    WrongPin,
+    #[error("nenhum PIN configurado")]
+    NoPin,
+    #[error("senha da fonte indisponível no cofre")]
+    MissingSecret,
+    #[error("autenticação recusada pelo servidor")]
+    AuthFailed,
+    #[error("operação cancelada")]
+    Cancelled,
+}
+
+impl From<StoreError> for FfiError {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::Locked => FfiError::Locked,
+            StoreError::WrongPin => FfiError::WrongPin,
+            StoreError::NoPin => FfiError::NoPin,
+            StoreError::InvalidPin => FfiError::Invalid {
+                detail: e.to_string(),
+            },
+            StoreError::NotFound(m) => FfiError::NotFound { detail: m },
+            StoreError::Invalid(m) => FfiError::Invalid { detail: m },
+            other => FfiError::Store {
+                detail: other.to_string(),
+            },
+        }
+    }
+}
+
+impl From<RuntimeError> for FfiError {
+    fn from(e: RuntimeError) -> Self {
+        match e {
+            RuntimeError::Store(s) => s.into(),
+            RuntimeError::MissingSecret => FfiError::MissingSecret,
+            RuntimeError::AuthFailed => FfiError::AuthFailed,
+            RuntimeError::Cancelled => FfiError::Cancelled,
+            RuntimeError::Invalid(m) => FfiError::Invalid { detail: m },
+            other @ RuntimeError::Net(_) => FfiError::Net {
+                detail: other.user_message(),
+            },
+            other => FfiError::Store {
+                detail: other.to_string(),
+            },
+        }
+    }
+}
+
+// -------------------------------------------------------------------- enums
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MediaKind {
+    Live,
+    Movie,
+    Series,
+    Episode,
+}
+
+impl MediaKind {
+    /// Tipo de categoria/progresso correspondente no armazenamento.
+    pub fn store_kind(self) -> CategoryKind {
+        match self {
+            MediaKind::Live => CategoryKind::Live,
+            MediaKind::Movie => CategoryKind::Vod,
+            MediaKind::Series | MediaKind::Episode => CategoryKind::Series,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SourceType {
+    M3uUrl,
+    M3uFile,
+    Xtream,
+}
+
+impl From<SourceKind> for SourceType {
+    fn from(k: SourceKind) -> Self {
+        match k {
+            SourceKind::M3uUrl => SourceType::M3uUrl,
+            SourceKind::M3uFile => SourceType::M3uFile,
+            SourceKind::Xtream => SourceType::Xtream,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ScreenId {
+    Onboarding,
+    Home,
+    Live,
+    Guide,
+    Movies,
+    Series,
+    Search,
+    Player,
+    Settings,
+}
+
+impl From<iptv_app::Screen> for ScreenId {
+    fn from(s: iptv_app::Screen) -> Self {
+        use iptv_app::Screen as S;
+        match s {
+            S::Onboarding => ScreenId::Onboarding,
+            S::Home => ScreenId::Home,
+            S::Live => ScreenId::Live,
+            S::Guide => ScreenId::Guide,
+            S::Movies => ScreenId::Movies,
+            S::Series => ScreenId::Series,
+            S::Search => ScreenId::Search,
+            S::Player => ScreenId::Player,
+            S::Settings => ScreenId::Settings,
+        }
+    }
+}
+
+impl From<ScreenId> for iptv_app::Screen {
+    fn from(s: ScreenId) -> Self {
+        use iptv_app::Screen as S;
+        match s {
+            ScreenId::Onboarding => S::Onboarding,
+            ScreenId::Home => S::Home,
+            ScreenId::Live => S::Live,
+            ScreenId::Guide => S::Guide,
+            ScreenId::Movies => S::Movies,
+            ScreenId::Series => S::Series,
+            ScreenId::Search => S::Search,
+            ScreenId::Player => S::Player,
+            ScreenId::Settings => S::Settings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OnboardingStep {
+    Welcome,
+    Language,
+    AddSource,
+    Done,
+}
+
+impl From<iptv_app::onboarding::Step> for OnboardingStep {
+    fn from(s: iptv_app::onboarding::Step) -> Self {
+        use iptv_app::onboarding::Step as S;
+        match s {
+            S::Welcome => OnboardingStep::Welcome,
+            S::Language => OnboardingStep::Language,
+            S::AddSource => OnboardingStep::AddSource,
+            S::Done => OnboardingStep::Done,
+        }
+    }
+}
+
+/// Tecla lógica (independente da plataforma).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KeyAction {
+    Up,
+    Down,
+    Left,
+    Right,
+    Ok,
+    Back,
+    ChUp,
+    ChDown,
+    Digit { value: u8 },
+    LastChannel,
+}
+
+impl From<iptv_app::keys::Key> for KeyAction {
+    fn from(k: iptv_app::keys::Key) -> Self {
+        use iptv_app::keys::Key as K;
+        match k {
+            K::Up => KeyAction::Up,
+            K::Down => KeyAction::Down,
+            K::Left => KeyAction::Left,
+            K::Right => KeyAction::Right,
+            K::Ok => KeyAction::Ok,
+            K::Back => KeyAction::Back,
+            K::ChUp => KeyAction::ChUp,
+            K::ChDown => KeyAction::ChDown,
+            K::Digit(d) => KeyAction::Digit { value: d },
+            K::LastChannel => KeyAction::LastChannel,
+        }
+    }
+}
+
+impl From<KeyAction> for iptv_app::keys::Key {
+    fn from(k: KeyAction) -> Self {
+        use iptv_app::keys::Key as K;
+        match k {
+            KeyAction::Up => K::Up,
+            KeyAction::Down => K::Down,
+            KeyAction::Left => K::Left,
+            KeyAction::Right => K::Right,
+            KeyAction::Ok => K::Ok,
+            KeyAction::Back => K::Back,
+            KeyAction::ChUp => K::ChUp,
+            KeyAction::ChDown => K::ChDown,
+            KeyAction::Digit { value } => K::Digit(value.min(9)),
+            KeyAction::LastChannel => K::LastChannel,
+        }
+    }
+}
+
+/// Subconjunto de intenções do usuário que passam pelo reduzidor (`dispatch`).
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum UiAction {
+    Navigate {
+        screen: ScreenId,
+    },
+    OnboardingNext,
+    OnboardingBack,
+    OnboardingSkip,
+    RefreshSource {
+        source_id: String,
+    },
+    RemoveSource {
+        source_id: String,
+    },
+    SetLightMode {
+        on: bool,
+    },
+    SetLanguage {
+        tag: String,
+    },
+    /// Código de tecla da plataforma (passa pelo mapa remapeável).
+    KeyCode {
+        code: u32,
+    },
+    Tick {
+        now_ms: i64,
+    },
+}
+
+// ------------------------------------------------------------------ registros
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SourceInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: SourceType,
+    pub url: String,
+    pub username: Option<String>,
+    pub user_agent: Option<String>,
+    pub refresh_hours: Option<u32>,
+    /// Atualização em andamento.
+    pub busy: bool,
+    /// Último erro de atualização (mensagem segura, sem credenciais).
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SourceStats {
+    pub channels: u32,
+    pub movies: u32,
+    pub series: u32,
+    /// Instante Unix da última atualização do catálogo.
+    pub last_refresh: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AppSnapshot {
+    pub screen: ScreenId,
+    pub onboarding_step: OnboardingStep,
+    pub onboarding_completed: bool,
+    pub language: String,
+    pub light_mode: bool,
+    pub show_logos: bool,
+    pub show_preview: bool,
+    pub buffer_ms: u32,
+    pub audio_passthrough: bool,
+    pub epg_shift_hours: f64,
+    pub sources: Vec<SourceInfo>,
+    /// Chave de texto do aviso transitório, se houver (use `Engine.text`).
+    pub notice: Option<String>,
+    pub notice_source_id: Option<String>,
+    pub profile_id: i64,
+    pub active_source_id: Option<String>,
+    pub page_size: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CategoryInfo {
+    pub id: String,
+    pub name: String,
+    pub locked: bool,
+    pub hidden: bool,
+}
+
+/// Item de catálogo genérico (canal, filme, série ou episódio).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MediaItem {
+    pub id: String,
+    pub source_id: String,
+    pub kind: MediaKind,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub image: Option<String>,
+    pub number: Option<u32>,
+    pub category_id: Option<String>,
+    pub group: Option<String>,
+    pub tvg_id: Option<String>,
+    pub plot: Option<String>,
+    pub year: Option<i32>,
+    pub rating: Option<f64>,
+    pub duration_secs: Option<i64>,
+    pub catchup_days: u32,
+    pub favorite: bool,
+    pub progress_secs: i64,
+    /// Série pai (episódios).
+    pub parent_id: Option<String>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+}
+
+impl MediaItem {
+    fn base(id: String, source_id: String, kind: MediaKind, title: String) -> Self {
+        Self {
+            id,
+            source_id,
+            kind,
+            title,
+            subtitle: None,
+            image: None,
+            number: None,
+            category_id: None,
+            group: None,
+            tvg_id: None,
+            plot: None,
+            year: None,
+            rating: None,
+            duration_secs: None,
+            catchup_days: 0,
+            favorite: false,
+            progress_secs: 0,
+            parent_id: None,
+            season: None,
+            episode: None,
+        }
+    }
+
+    pub fn from_channel(c: Channel, favorite: bool) -> Self {
+        let mut m = Self::base(c.id, c.source_id, MediaKind::Live, c.name);
+        m.image = c.logo;
+        m.number = c.number;
+        m.category_id = c.category_id;
+        m.group = c.group;
+        m.tvg_id = c.tvg_id;
+        m.catchup_days = c.catchup.map(|k| k.days).unwrap_or(0);
+        m.favorite = favorite;
+        m
+    }
+
+    pub fn from_vod(v: Vod, favorite: bool, progress_secs: i64) -> Self {
+        let mut m = Self::base(v.id, v.source_id, MediaKind::Movie, v.title);
+        m.image = v.cover;
+        m.category_id = v.category_id;
+        m.plot = v.plot;
+        m.year = v.year;
+        m.rating = v.rating;
+        m.duration_secs = v.duration_secs;
+        m.favorite = favorite;
+        m.progress_secs = progress_secs;
+        m
+    }
+
+    pub fn from_series(s: Series, favorite: bool) -> Self {
+        let mut m = Self::base(s.id, s.source_id, MediaKind::Series, s.title);
+        m.image = s.cover;
+        m.category_id = s.category_id;
+        m.plot = s.plot;
+        m.rating = s.rating;
+        m.favorite = favorite;
+        m
+    }
+
+    pub fn from_episode(e: Episode, source_id: &str, progress_secs: i64) -> Self {
+        let mut m = Self::base(e.id, source_id.to_string(), MediaKind::Episode, e.title);
+        m.parent_id = Some(e.series_id);
+        m.season = Some(e.season);
+        m.episode = Some(e.number);
+        m.duration_secs = e.duration_secs;
+        m.progress_secs = progress_secs;
+        m
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ItemsPage {
+    pub items: Vec<MediaItem>,
+    /// Total de itens visíveis na consulta (sem paginação).
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SearchResults {
+    pub channels: Vec<MediaItem>,
+    pub movies: Vec<MediaItem>,
+    pub series: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SeasonInfo {
+    pub number: u32,
+    pub episodes: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SeriesDetails {
+    pub item: MediaItem,
+    pub seasons: Vec<SeasonInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProgrammeItem {
+    pub channel_id: String,
+    pub title: String,
+    pub desc: Option<String>,
+    pub category: Option<String>,
+    pub start: i64,
+    pub stop: i64,
+}
+
+impl ProgrammeItem {
+    pub fn from_programme(channel_id: &str, p: Programme, shift_secs: i64) -> Self {
+        Self {
+            channel_id: channel_id.to_string(),
+            title: p.title,
+            desc: p.desc,
+            category: p.category,
+            start: p.start + shift_secs,
+            stop: p.stop + shift_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct NowNext {
+    pub channel_id: String,
+    pub now: Option<ProgrammeItem>,
+    pub next: Option<ProgrammeItem>,
+    /// Fração (0 a 1) já exibida do programa atual.
+    pub progress: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HeaderPair {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PlaybackInfo {
+    pub url: String,
+    pub headers: Vec<HeaderPair>,
+    pub title: String,
+    pub is_live: bool,
+    /// Onde retomar (segundos); 0 = do início.
+    pub resume_secs: i64,
+    pub buffer_ms: u32,
+    pub audio_passthrough: bool,
+    pub kind: MediaKind,
+    pub source_id: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProfileInfo {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ImportReport {
+    pub sources: u32,
+    /// Fontes que precisam que o usuário informe a senha de novo.
+    pub sources_needing_password: Vec<String>,
+}
+
+// --------------------------------------------------- retornos de chamada (Kotlin)
+
+/// Cofre de segredos implementado em Kotlin (Android Keystore). Não pode lançar exceções:
+/// devolva `false`/`None` em caso de falha.
+#[uniffi::export(with_foreign)]
+pub trait SecretStore: Send + Sync {
+    fn set(&self, key: String, secret: String) -> bool;
+    fn get(&self, key: String) -> Option<String>;
+    fn delete(&self, key: String) -> bool;
+}
+
+/// Ouvinte de mudanças. Chamado de threads de trabalho: publique na thread principal.
+#[uniffi::export(with_foreign)]
+pub trait StateListener: Send + Sync {
+    fn on_state(&self, state: AppSnapshot);
+    fn on_event(&self, event: EngineEvent);
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum EngineEvent {
+    SourceRefreshStarted {
+        source_id: String,
+    },
+    SourceRefreshed {
+        source_id: String,
+        channels: u32,
+        movies: u32,
+        series: u32,
+    },
+    SourceRefreshFailed {
+        source_id: String,
+        message: String,
+    },
+    EpgImported {
+        programmes: u64,
+    },
+    EpgFailed {
+        message: String,
+    },
+}
+
+/// Adaptador do cofre Kotlin para o trait do núcleo.
+pub struct VaultAdapter(pub std::sync::Arc<dyn SecretStore>);
+
+impl CoreSecretStore for VaultAdapter {
+    fn set(&self, key: &str, secret: &str) -> Result<(), SecretError> {
+        if self.0.set(key.to_string(), secret.to_string()) {
+            Ok(())
+        } else {
+            Err(SecretError::Unavailable("falha ao gravar no cofre".into()))
+        }
+    }
+
+    fn get(&self, key: &str) -> Result<Option<String>, SecretError> {
+        Ok(self.0.get(key.to_string()))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), SecretError> {
+        if self.0.delete(key.to_string()) {
+            Ok(())
+        } else {
+            Err(SecretError::Unavailable("falha ao apagar do cofre".into()))
+        }
+    }
+}
