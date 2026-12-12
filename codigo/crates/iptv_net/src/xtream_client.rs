@@ -1,0 +1,147 @@
+//! Cliente da API `player_api.php` (Xtream Codes) sobre [`HttpClient`].
+
+use iptv_core::model::{Source, SourceKind};
+use iptv_core::xtream::{
+    AuthResponse, ShortEpg, XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod,
+};
+use serde::de::DeserializeOwned;
+use url::Url;
+
+use crate::client::{HttpClient, RequestOpts};
+use crate::error::NetError;
+
+/// Cliente de um painel Xtream. A senha vem do cofre de segredos e fica só em memória.
+pub struct XtreamClient<'a> {
+    http: &'a HttpClient,
+    base: Url,
+    username: String,
+    password: String,
+    opts: RequestOpts,
+}
+
+impl<'a> XtreamClient<'a> {
+    pub fn new(http: &'a HttpClient, source: &Source, password: &str) -> Result<Self, NetError> {
+        if source.kind != SourceKind::Xtream {
+            return Err(NetError::Unsupported("a fonte não é Xtream".into()));
+        }
+        let base = Url::parse(source.url.trim().trim_end_matches('/'))
+            .map_err(|e| NetError::Parse(e.to_string()))?;
+        Ok(Self {
+            http,
+            base,
+            username: source.username.clone().unwrap_or_default(),
+            password: password.to_string(),
+            opts: RequestOpts::for_source(source),
+        })
+    }
+
+    /// Define o `Referer` enviado ao painel.
+    pub fn with_referer(mut self, referer: &str) -> Self {
+        self.opts.referer = Some(referer.to_string());
+        self
+    }
+
+    /// Monta `{base}/player_api.php?username=..&password=..[&action=..][&k=v...]`.
+    fn api_url(&self, action: Option<&str>, extra: &[(&str, &str)]) -> String {
+        let mut u = self.base.clone();
+        {
+            let mut segs = u
+                .path_segments_mut()
+                .expect("URL http(s) sempre tem segmentos");
+            segs.pop_if_empty().push("player_api.php");
+        }
+        {
+            let mut q = u.query_pairs_mut();
+            q.append_pair("username", &self.username);
+            q.append_pair("password", &self.password);
+            if let Some(a) = action {
+                q.append_pair("action", a);
+            }
+            for (k, v) in extra {
+                q.append_pair(k, v);
+            }
+        }
+        u.to_string()
+    }
+
+    fn fetch_value(
+        &self,
+        action: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> Result<serde_json::Value, NetError> {
+        let bytes = self
+            .http
+            .get_bytes(&self.api_url(action, extra), &self.opts)?;
+        serde_json::from_slice(&bytes).map_err(|e| NetError::Parse(e.to_string()))
+    }
+
+    /// Listas vazias aparecem como `[]`, `{}`, `false` ou `null`, conforme o painel.
+    fn fetch_list<T: DeserializeOwned>(
+        &self,
+        action: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<Vec<T>, NetError> {
+        match self.fetch_value(Some(action), extra)? {
+            v @ serde_json::Value::Array(_) => {
+                serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// `player_api.php` sem `action`: dados da conta e do servidor.
+    pub fn authenticate(&self) -> Result<AuthResponse, NetError> {
+        let v = self.fetch_value(None, &[])?;
+        serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
+    }
+
+    pub fn live_categories(&self) -> Result<Vec<XtCategory>, NetError> {
+        self.fetch_list("get_live_categories", &[])
+    }
+
+    pub fn live_streams(&self, category_id: Option<&str>) -> Result<Vec<XtLiveStream>, NetError> {
+        match category_id {
+            Some(c) => self.fetch_list("get_live_streams", &[("category_id", c)]),
+            None => self.fetch_list("get_live_streams", &[]),
+        }
+    }
+
+    pub fn vod_categories(&self) -> Result<Vec<XtCategory>, NetError> {
+        self.fetch_list("get_vod_categories", &[])
+    }
+
+    pub fn vod_streams(&self, category_id: Option<&str>) -> Result<Vec<XtVod>, NetError> {
+        match category_id {
+            Some(c) => self.fetch_list("get_vod_streams", &[("category_id", c)]),
+            None => self.fetch_list("get_vod_streams", &[]),
+        }
+    }
+
+    pub fn series_categories(&self) -> Result<Vec<XtCategory>, NetError> {
+        self.fetch_list("get_series_categories", &[])
+    }
+
+    pub fn series(&self, category_id: Option<&str>) -> Result<Vec<XtSeries>, NetError> {
+        match category_id {
+            Some(c) => self.fetch_list("get_series", &[("category_id", c)]),
+            None => self.fetch_list("get_series", &[]),
+        }
+    }
+
+    pub fn series_info(&self, series_id: i64) -> Result<XtSeriesInfo, NetError> {
+        let id = series_id.to_string();
+        let v = self.fetch_value(Some("get_series_info"), &[("series_id", &id)])?;
+        serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
+    }
+
+    pub fn short_epg(&self, stream_id: i64, limit: Option<u32>) -> Result<ShortEpg, NetError> {
+        let id = stream_id.to_string();
+        let lim = limit.map(|l| l.to_string());
+        let mut extra: Vec<(&str, &str)> = vec![("stream_id", &id)];
+        if let Some(l) = lim.as_deref() {
+            extra.push(("limit", l));
+        }
+        let v = self.fetch_value(Some("get_short_epg"), &extra)?;
+        serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
+    }
+}

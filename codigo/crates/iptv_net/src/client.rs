@@ -1,0 +1,219 @@
+//! Cliente HTTP bloqueante com política de rede aplicada antes de cada requisição.
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read};
+use std::time::Duration;
+
+use iptv_core::m3u::{self, Playlist};
+use iptv_core::model::{Source, SourceKind};
+use iptv_core::netpolicy::NetPolicy;
+use url::Url;
+
+use crate::error::{map_io, map_ureq, NetError};
+
+/// Limite do corpo de uma lista/EPG: 512 MiB.
+const MAX_BODY: u64 = 512 * 1024 * 1024;
+const MAX_REDIRECTS: u32 = 5;
+
+/// Configuração do cliente.
+#[derive(Debug, Clone)]
+pub struct NetConfig {
+    /// Tempo-limite total de uma requisição.
+    pub timeout: Duration,
+    pub connect_timeout: Duration,
+    /// User-agent padrão (cada fonte pode sobrescrever).
+    pub user_agent: String,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            connect_timeout: Duration::from_secs(10),
+            user_agent: "iptv-player/0.1".to_string(),
+        }
+    }
+}
+
+/// Cabeçalhos opcionais por requisição (normalmente vindos da fonte).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestOpts {
+    pub user_agent: Option<String>,
+    pub referer: Option<String>,
+}
+
+impl RequestOpts {
+    /// Usa o user-agent configurado na fonte.
+    pub fn for_source(source: &Source) -> Self {
+        Self {
+            user_agent: source.user_agent.clone(),
+            referer: None,
+        }
+    }
+
+    pub fn with_referer(mut self, referer: impl Into<String>) -> Self {
+        self.referer = Some(referer.into());
+        self
+    }
+}
+
+pub struct HttpClient {
+    agent: ureq::Agent,
+    policy: NetPolicy,
+    /// Únicos hosts (qualquer esquema) com os quais o cliente conversa.
+    hosts: BTreeSet<String>,
+    cfg: NetConfig,
+}
+
+fn host_of(u: &Url) -> Option<String> {
+    u.host_str()
+        .map(|h| h.trim_matches(['[', ']']).to_ascii_lowercase())
+}
+
+impl HttpClient {
+    /// Cliente restrito aos hosts das `sources` (HTTP simples só para eles).
+    pub fn new(sources: &[Source], cfg: NetConfig) -> Self {
+        let mut hosts = BTreeSet::new();
+        for s in sources {
+            if matches!(s.kind, SourceKind::M3uUrl | SourceKind::Xtream) {
+                if let Some(h) = Url::parse(&s.url).ok().as_ref().and_then(host_of) {
+                    hosts.insert(h);
+                }
+            }
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            // Redirecionamentos são tratados à mão para reaplicar a política a cada salto.
+            .max_redirects(0)
+            .timeout_global(Some(cfg.timeout))
+            .timeout_connect(Some(cfg.connect_timeout))
+            .user_agent(cfg.user_agent.clone())
+            // Sem proxy implícito do ambiente: o destino é sempre o host da fonte.
+            .proxy(None)
+            .build()
+            .into();
+        Self {
+            agent,
+            policy: NetPolicy::from_sources(sources),
+            hosts,
+            cfg,
+        }
+    }
+
+    /// Libera um host adicional (ex.: servidor de EPG), inclusive HTTP simples.
+    pub fn allow_host(&mut self, host: &str) {
+        let h = host.trim().to_ascii_lowercase();
+        self.policy.allow_host(&h);
+        self.hosts.insert(h);
+    }
+
+    pub fn config(&self) -> &NetConfig {
+        &self.cfg
+    }
+
+    /// Verifica política e escopo de hosts, sem tocar a rede.
+    pub fn check_url(&self, url: &str) -> Result<Url, NetError> {
+        self.policy.check(url)?;
+        let u = Url::parse(url).map_err(|e| NetError::Parse(e.to_string()))?;
+        let host = host_of(&u).ok_or_else(|| NetError::Parse("URL sem host".into()))?;
+        if !self.hosts.contains(&host) {
+            return Err(NetError::HostNotAllowed { host });
+        }
+        Ok(u)
+    }
+
+    /// GET com política, redirecionamentos validados e mapeamento de erros.
+    /// Devolve um leitor do corpo (já decodificado se `Content-Encoding: gzip`).
+    pub fn get(&self, url: &str, opts: &RequestOpts) -> Result<Box<dyn Read + Send>, NetError> {
+        let mut current = self.check_url(url)?;
+        for _ in 0..=MAX_REDIRECTS {
+            let mut req = self.agent.get(current.as_str());
+            if let Some(ua) = &opts.user_agent {
+                req = req.header("User-Agent", ua);
+            }
+            if let Some(r) = &opts.referer {
+                req = req.header("Referer", r);
+            }
+            let resp = req.call().map_err(map_ureq)?;
+            let status = resp.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let loc = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| NetError::Parse("redirecionamento sem Location".into()))?;
+                let next = current
+                    .join(loc)
+                    .map_err(|e| NetError::Parse(e.to_string()))?;
+                current = self.check_url(next.as_str())?;
+                continue;
+            }
+            if !(200..300).contains(&status) {
+                return Err(NetError::Http(status));
+            }
+            let reader = resp.into_body().into_with_config().limit(MAX_BODY).reader();
+            return Ok(Box::new(reader));
+        }
+        Err(NetError::TooManyRedirects)
+    }
+
+    /// Baixa o corpo inteiro (para respostas pequenas, como JSON Xtream).
+    pub fn get_bytes(&self, url: &str, opts: &RequestOpts) -> Result<Vec<u8>, NetError> {
+        let mut r = self.get(url, opts)?;
+        let mut buf = Vec::new();
+        r.read_to_end(&mut buf).map_err(|e| map_io(&e))?;
+        Ok(buf)
+    }
+
+    /// Baixa e interpreta uma lista M3U (descompacta se vier em gzip).
+    pub fn fetch_m3u(&self, source: &Source) -> Result<Playlist, NetError> {
+        self.fetch_m3u_with(source, &RequestOpts::for_source(source))
+    }
+
+    pub fn fetch_m3u_with(
+        &self,
+        source: &Source,
+        opts: &RequestOpts,
+    ) -> Result<Playlist, NetError> {
+        if source.kind != SourceKind::M3uUrl {
+            return Err(NetError::Unsupported(
+                "fetch_m3u exige uma fonte M3U por URL".into(),
+            ));
+        }
+        let body = self.get(&source.url, opts)?;
+        let mut r = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
+        let mut bytes = Vec::new();
+        r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
+        let base = Url::parse(&source.url).ok();
+        Ok(m3u::parse(&bytes, base.as_ref()))
+    }
+
+    /// Abre um XMLTV em fluxo; `.gz` é detectado pelos bytes mágicos.
+    pub fn fetch_xmltv(&self, url: &str) -> Result<Box<dyn BufRead + Send>, NetError> {
+        self.fetch_xmltv_with(url, &RequestOpts::default())
+    }
+
+    pub fn fetch_xmltv_with(
+        &self,
+        url: &str,
+        opts: &RequestOpts,
+    ) -> Result<Box<dyn BufRead + Send>, NetError> {
+        let body = self.get(url, opts)?;
+        maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))
+    }
+}
+
+/// Versão `Send` de `iptv_core::xmltv::maybe_gzip` (a do núcleo não exige `Send`).
+fn maybe_gzip_send<R: BufRead + Send + 'static>(
+    mut r: R,
+) -> std::io::Result<Box<dyn BufRead + Send>> {
+    let is_gz = {
+        let head = r.fill_buf()?;
+        head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
+    };
+    if is_gz {
+        Ok(Box::new(BufReader::new(flate2::read::GzDecoder::new(r))))
+    } else {
+        Ok(Box::new(r))
+    }
+}

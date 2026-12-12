@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv generator-info-name="sintetico">
+  <channel id="canal.um"><display-name>Canal Um HD</display-name></channel>
+  <channel id="canal.dois"><display-name>Canal Dois</display-name></channel>
+  <programme start="20261211190000 +0000" stop="20261211200000 +0000" channel="canal.um"><title>Manhã Exemplo</title></programme>
+  <programme start="20261211200000 +0000" stop="20261211210000 +0000" channel="canal.um"><title>Jornal Exemplo</title></programme>
+  <programme start="20261211210000 +0000" stop="20261211220000 +0000" channel="canal.um"><title>Filme Exemplo</title></programme>
+  <programme start="20261211200000 +0000" stop="20261211210000 +0000" channel="canal.dois"><title>Esporte Exemplo</title></programme>
+</tv>

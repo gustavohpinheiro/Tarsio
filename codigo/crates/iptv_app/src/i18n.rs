@@ -1,0 +1,334 @@
+//! Catálogos de textos (pt-BR, en, es) em tabelas estáticas.
+
+use serde::{Deserialize, Serialize};
+
+/// Idioma da interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum Lang {
+    #[default]
+    PtBr,
+    En,
+    Es,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 3] = [Lang::PtBr, Lang::En, Lang::Es];
+
+    /// Etiqueta BCP-47.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Lang::PtBr => "pt-BR",
+            Lang::En => "en",
+            Lang::Es => "es",
+        }
+    }
+
+    /// Interpreta uma etiqueta (`pt`, `pt-BR`, `en-US`, `es-419`...); `None` se desconhecida.
+    pub fn parse(tag: &str) -> Option<Lang> {
+        let t = tag.trim().to_ascii_lowercase().replace('_', "-");
+        match t.split('-').next()? {
+            "pt" => Some(Lang::PtBr),
+            "en" => Some(Lang::En),
+            "es" => Some(Lang::Es),
+            _ => None,
+        }
+    }
+
+    /// Próximo idioma, em ciclo (usado pelo seletor de idioma).
+    pub fn next(self) -> Lang {
+        match self {
+            Lang::PtBr => Lang::En,
+            Lang::En => Lang::Es,
+            Lang::Es => Lang::PtBr,
+        }
+    }
+}
+
+/// Todas as chaves de texto; cada idioma precisa ter exatamente este conjunto.
+pub const KEYS: &[&str] = &[
+    "app.name",
+    "nav.home",
+    "nav.live",
+    "nav.guide",
+    "nav.movies",
+    "nav.series",
+    "nav.search",
+    "nav.settings",
+    "empty.title",
+    "empty.body",
+    "empty.hint",
+    "empty.no_results",
+    "onboarding.welcome.title",
+    "onboarding.welcome.body",
+    "onboarding.language.title",
+    "onboarding.source.title",
+    "onboarding.source.body",
+    "onboarding.done.title",
+    "onboarding.done.body",
+    "onboarding.next",
+    "onboarding.back",
+    "onboarding.skip",
+    "onboarding.finish",
+    "settings.light_mode",
+    "settings.language",
+    "settings.pairing",
+    "settings.reset_keys",
+    "pairing.title",
+    "pairing.expires",
+    "notice.session_limit",
+    "notice.pairing_expired",
+    "notice.pairing_invalid",
+    "notice.pairing_locked",
+    "notice.fetch_failed",
+    "notice.config_imported",
+    "notice.channel_not_found",
+    "notice.playback_failed",
+    "action.add_source",
+    "action.refresh",
+];
+
+pub const PT_BR: &[(&str, &str)] = &[
+    ("app.name", "Player IPTV"),
+    ("nav.home", "Início"),
+    ("nav.live", "Ao vivo"),
+    ("nav.guide", "Guia"),
+    ("nav.movies", "Filmes"),
+    ("nav.series", "Séries"),
+    ("nav.search", "Busca"),
+    ("nav.settings", "Configurações"),
+    ("empty.title", "Nenhuma fonte configurada"),
+    (
+        "empty.body",
+        "Este aplicativo é apenas um player: ele não fornece conteúdo, canais nem listas. Você precisa de uma fonte própria e legítima.",
+    ),
+    (
+        "empty.hint",
+        "Para começar, abra Configurações > Fontes e adicione a URL de uma lista M3U, um arquivo M3U ou os dados Xtream do seu provedor.",
+    ),
+    ("empty.no_results", "Nada encontrado nesta página."),
+    ("onboarding.welcome.title", "Bem-vindo"),
+    (
+        "onboarding.welcome.body",
+        "Este player não inclui nenhum conteúdo. Você adiciona suas próprias fontes.",
+    ),
+    ("onboarding.language.title", "Escolha o idioma"),
+    ("onboarding.source.title", "Adicione sua fonte"),
+    (
+        "onboarding.source.body",
+        "Informe a URL ou o arquivo da sua lista M3U, ou os dados Xtream do seu provedor.",
+    ),
+    ("onboarding.done.title", "Tudo pronto"),
+    (
+        "onboarding.done.body",
+        "Você pode alterar tudo depois em Configurações.",
+    ),
+    ("onboarding.next", "Avançar"),
+    ("onboarding.back", "Voltar"),
+    ("onboarding.skip", "Pular"),
+    ("onboarding.finish", "Concluir"),
+    ("settings.light_mode", "Modo leve"),
+    ("settings.language", "Idioma"),
+    ("settings.pairing", "Configurar pelo celular"),
+    ("settings.reset_keys", "Restaurar teclas"),
+    ("pairing.title", "Código de pareamento"),
+    ("pairing.expires", "O código expira em poucos minutos."),
+    (
+        "notice.session_limit",
+        "Limite de 4 reproduções simultâneas atingido.",
+    ),
+    ("notice.pairing_expired", "O código de pareamento expirou."),
+    (
+        "notice.pairing_invalid",
+        "Código de pareamento ou configuração inválidos.",
+    ),
+    (
+        "notice.pairing_locked",
+        "Muitas tentativas. Gere um novo código.",
+    ),
+    ("notice.fetch_failed", "Não foi possível atualizar a fonte."),
+    ("notice.config_imported", "Configuração importada."),
+    ("notice.channel_not_found", "Canal não encontrado."),
+    ("notice.playback_failed", "Falha na reprodução."),
+    ("action.add_source", "Adicionar fonte"),
+    ("action.refresh", "Atualizar"),
+];
+
+pub const EN: &[(&str, &str)] = &[
+    ("app.name", "IPTV Player"),
+    ("nav.home", "Home"),
+    ("nav.live", "Live"),
+    ("nav.guide", "Guide"),
+    ("nav.movies", "Movies"),
+    ("nav.series", "Series"),
+    ("nav.search", "Search"),
+    ("nav.settings", "Settings"),
+    ("empty.title", "No source configured"),
+    (
+        "empty.body",
+        "This app is only a player: it does not provide content, channels or playlists. You need your own legitimate source.",
+    ),
+    (
+        "empty.hint",
+        "To start, open Settings > Sources and add an M3U playlist URL, an M3U file or the Xtream details from your provider.",
+    ),
+    ("empty.no_results", "Nothing found on this page."),
+    ("onboarding.welcome.title", "Welcome"),
+    (
+        "onboarding.welcome.body",
+        "This player includes no content. You add your own sources.",
+    ),
+    ("onboarding.language.title", "Choose a language"),
+    ("onboarding.source.title", "Add your source"),
+    (
+        "onboarding.source.body",
+        "Enter the URL or file of your M3U playlist, or the Xtream details from your provider.",
+    ),
+    ("onboarding.done.title", "All set"),
+    (
+        "onboarding.done.body",
+        "You can change everything later in Settings.",
+    ),
+    ("onboarding.next", "Next"),
+    ("onboarding.back", "Back"),
+    ("onboarding.skip", "Skip"),
+    ("onboarding.finish", "Finish"),
+    ("settings.light_mode", "Light mode"),
+    ("settings.language", "Language"),
+    ("settings.pairing", "Set up from phone"),
+    ("settings.reset_keys", "Reset keys"),
+    ("pairing.title", "Pairing code"),
+    ("pairing.expires", "The code expires in a few minutes."),
+    (
+        "notice.session_limit",
+        "Limit of 4 simultaneous playbacks reached.",
+    ),
+    ("notice.pairing_expired", "The pairing code has expired."),
+    (
+        "notice.pairing_invalid",
+        "Invalid pairing code or configuration.",
+    ),
+    (
+        "notice.pairing_locked",
+        "Too many attempts. Generate a new code.",
+    ),
+    ("notice.fetch_failed", "Could not update the source."),
+    ("notice.config_imported", "Configuration imported."),
+    ("notice.channel_not_found", "Channel not found."),
+    ("notice.playback_failed", "Playback failed."),
+    ("action.add_source", "Add source"),
+    ("action.refresh", "Refresh"),
+];
+
+pub const ES: &[(&str, &str)] = &[
+    ("app.name", "Reproductor IPTV"),
+    ("nav.home", "Inicio"),
+    ("nav.live", "En vivo"),
+    ("nav.guide", "Guía"),
+    ("nav.movies", "Películas"),
+    ("nav.series", "Series"),
+    ("nav.search", "Búsqueda"),
+    ("nav.settings", "Ajustes"),
+    ("empty.title", "Ninguna fuente configurada"),
+    (
+        "empty.body",
+        "Esta aplicación es solo un reproductor: no proporciona contenido, canales ni listas. Necesitas tu propia fuente legítima.",
+    ),
+    (
+        "empty.hint",
+        "Para empezar, abre Ajustes > Fuentes y añade la URL de una lista M3U, un archivo M3U o los datos Xtream de tu proveedor.",
+    ),
+    ("empty.no_results", "No se encontró nada en esta página."),
+    ("onboarding.welcome.title", "Bienvenido"),
+    (
+        "onboarding.welcome.body",
+        "Este reproductor no incluye contenido. Tú añades tus propias fuentes.",
+    ),
+    ("onboarding.language.title", "Elige el idioma"),
+    ("onboarding.source.title", "Añade tu fuente"),
+    (
+        "onboarding.source.body",
+        "Indica la URL o el archivo de tu lista M3U, o los datos Xtream de tu proveedor.",
+    ),
+    ("onboarding.done.title", "Todo listo"),
+    (
+        "onboarding.done.body",
+        "Puedes cambiarlo todo después en Ajustes.",
+    ),
+    ("onboarding.next", "Siguiente"),
+    ("onboarding.back", "Atrás"),
+    ("onboarding.skip", "Omitir"),
+    ("onboarding.finish", "Terminar"),
+    ("settings.light_mode", "Modo ligero"),
+    ("settings.language", "Idioma"),
+    ("settings.pairing", "Configurar desde el móvil"),
+    ("settings.reset_keys", "Restablecer teclas"),
+    ("pairing.title", "Código de emparejamiento"),
+    ("pairing.expires", "El código caduca en pocos minutos."),
+    (
+        "notice.session_limit",
+        "Se alcanzó el límite de 4 reproducciones simultáneas.",
+    ),
+    ("notice.pairing_expired", "El código de emparejamiento caducó."),
+    (
+        "notice.pairing_invalid",
+        "Código de emparejamiento o configuración no válidos.",
+    ),
+    (
+        "notice.pairing_locked",
+        "Demasiados intentos. Genera un código nuevo.",
+    ),
+    ("notice.fetch_failed", "No se pudo actualizar la fuente."),
+    ("notice.config_imported", "Configuración importada."),
+    ("notice.channel_not_found", "Canal no encontrado."),
+    ("notice.playback_failed", "Error de reproducción."),
+    ("action.add_source", "Añadir fuente"),
+    ("action.refresh", "Actualizar"),
+];
+
+fn table(lang: Lang) -> &'static [(&'static str, &'static str)] {
+    match lang {
+        Lang::PtBr => PT_BR,
+        Lang::En => EN,
+        Lang::Es => ES,
+    }
+}
+
+/// Texto da chave no idioma. Se faltar, tenta inglês e, por fim, devolve a própria chave.
+pub fn t(lang: Lang, key: &str) -> &str {
+    let find = |l: Lang| table(l).iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    find(lang).or_else(|| find(Lang::En)).unwrap_or(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn t_chaves_i18n_completas() {
+        let esperado: BTreeSet<&str> = KEYS.iter().copied().collect();
+        assert_eq!(esperado.len(), KEYS.len(), "KEYS tem duplicatas");
+        for lang in Lang::ALL {
+            let tabela = table(lang);
+            let chaves: BTreeSet<&str> = tabela.iter().map(|(k, _)| *k).collect();
+            assert_eq!(chaves.len(), tabela.len(), "{lang:?}: chaves duplicadas");
+            assert_eq!(chaves, esperado, "{lang:?}: conjunto de chaves difere");
+            for key in KEYS {
+                assert!(
+                    !t(lang, key).trim().is_empty() && t(lang, key) != *key,
+                    "{lang:?}: {key} sem texto"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn idioma_desconhecido_e_chave_ausente() {
+        assert_eq!(Lang::parse("pt_BR"), Some(Lang::PtBr));
+        assert_eq!(Lang::parse("en-US"), Some(Lang::En));
+        assert_eq!(Lang::parse("es-419"), Some(Lang::Es));
+        assert_eq!(Lang::parse("fr"), None);
+        assert_eq!(t(Lang::Es, "nao.existe"), "nao.existe");
+        assert_eq!(Lang::PtBr.next().next().next(), Lang::PtBr);
+    }
+}

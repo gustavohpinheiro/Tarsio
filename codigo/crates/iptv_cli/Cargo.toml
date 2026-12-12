@@ -1,0 +1,17 @@
+[package]
+name = "iptv_cli"
+description = "Binário de referência `iptv`: opera sobre arquivos locais usando iptv_core e iptv_app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "iptv"
+path = "src/main.rs"
+
+[dependencies]
+iptv_core = { path = "../iptv_core" }
+iptv_app = { path = "../iptv_app" }
+
+[dev-dependencies]
+serde_json = "1.0.157"

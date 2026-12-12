@@ -1,0 +1,8 @@
+#EXTM3U x-tvg-url="http://exemplo.invalid/guia.xml"
+#EXTINF:-1 tvg-id="canal.um" tvg-chno="1" group-title="Notícias" catchup="default" catchup-days="3" catchup-source="http://exemplo.invalid/arquivo/{utc}-{utcend}.m3u8",Canal Um HD
+http://exemplo.invalid/live/um.m3u8
+#EXTINF:-1 tvg-id="canal.dois" tvg-chno="2" group-title="Esportes",Canal Dois
+http://exemplo.invalid/live/dois.m3u8
+#EXTINF:-1 tvg-id="canal.tres" tvg-chno="3" group-title="Notícias",Jornal Três
+http://exemplo.invalid/live/tres.m3u8
+#EXTINF:-1 tvg-id="orfao",Sem URL

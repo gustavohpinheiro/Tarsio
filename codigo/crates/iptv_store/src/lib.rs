@@ -1,0 +1,215 @@
+//! Armazenamento local (SQLite) do player IPTV.
+//!
+//! * WAL + migrações por `PRAGMA user_version` ([`migrations`]).
+//! * Catálogo versionado por `generation`: a atualização de uma fonte é uma única transação
+//!   (A8), então leitores em outras conexões nunca veem um catálogo parcial ou misto.
+//! * Senhas de fontes **não** são guardadas: só `secret_ref` (ver `iptv_core::secrets`).
+//! * O PIN parental é guardado como PBKDF2-HMAC-SHA256 com sal aleatório.
+
+mod catalog;
+mod epg;
+pub mod error;
+pub mod migrations;
+mod user;
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use iptv_core::model::{CategoryKind, Source, SourceKind};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+pub use catalog::{Catalog, RefreshStats};
+pub use error::{Result, StoreError};
+pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
+
+/// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).
+pub struct Store {
+    pub(crate) conn: Connection,
+}
+
+pub(crate) fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn source_kind_str(k: SourceKind) -> &'static str {
+    match k {
+        SourceKind::M3uUrl => "m3u_url",
+        SourceKind::M3uFile => "m3u_file",
+        SourceKind::Xtream => "xtream",
+    }
+}
+
+fn parse_source_kind(s: &str) -> Result<SourceKind> {
+    match s {
+        "m3u_url" => Ok(SourceKind::M3uUrl),
+        "m3u_file" => Ok(SourceKind::M3uFile),
+        "xtream" => Ok(SourceKind::Xtream),
+        other => Err(StoreError::Invalid(format!(
+            "tipo de fonte desconhecido: {other}"
+        ))),
+    }
+}
+
+pub(crate) fn cat_kind_str(k: CategoryKind) -> &'static str {
+    match k {
+        CategoryKind::Live => "live",
+        CategoryKind::Vod => "vod",
+        CategoryKind::Series => "series",
+    }
+}
+
+fn source_from_row(r: &Row<'_>) -> rusqlite::Result<(Source, String)> {
+    let kind: String = r.get(2)?;
+    Ok((
+        Source {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            kind: SourceKind::M3uUrl,
+            url: r.get(3)?,
+            username: r.get(4)?,
+            secret_ref: r.get(5)?,
+            user_agent: r.get(6)?,
+            refresh_hours: r.get(7)?,
+        },
+        kind,
+    ))
+}
+
+const SOURCE_COLS: &str = "id, name, kind, url, username, secret_ref, user_agent, refresh_hours";
+
+impl Store {
+    /// Abre (ou cria) o banco em `path`, ativa WAL e aplica as migrações pendentes.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    /// Banco em memória (testes, modo efêmero). Sem WAL.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        // `journal_mode` devolve uma linha; em memória o resultado é "memory" (aceito).
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        migrations::migrate(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Versão do esquema do banco aberto.
+    pub fn schema_version(&self) -> Result<u32> {
+        migrations::current_version(&self.conn)
+    }
+
+    // ------------------------------------------------------------------ fontes
+
+    /// Cadastra (ou atualiza os metadados de) uma fonte. Não mexe no catálogo já importado.
+    pub fn add_source(&mut self, s: &Source) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sources (id, name, kind, url, username, secret_ref, user_agent, refresh_hours)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name, kind = excluded.kind, url = excluded.url,
+               username = excluded.username, secret_ref = excluded.secret_ref,
+               user_agent = excluded.user_agent, refresh_hours = excluded.refresh_hours",
+            params![
+                s.id,
+                s.name,
+                source_kind_str(s.kind),
+                s.url,
+                s.username,
+                s.secret_ref,
+                s.user_agent,
+                s.refresh_hours
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn source(&self, id: &str) -> Result<Option<Source>> {
+        let row = self
+            .conn
+            .query_row(
+                &format!("SELECT {SOURCE_COLS} FROM sources WHERE id = ?1"),
+                [id],
+                source_from_row,
+            )
+            .optional()?;
+        row.map(|(mut s, k)| {
+            s.kind = parse_source_kind(&k)?;
+            Ok(s)
+        })
+        .transpose()
+    }
+
+    pub fn sources(&self) -> Result<Vec<Source>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {SOURCE_COLS} FROM sources ORDER BY name, id"
+        ))?;
+        let rows = st.query_map([], source_from_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (mut s, k) = r?;
+            s.kind = parse_source_kind(&k)?;
+            out.push(s);
+        }
+        Ok(out)
+    }
+
+    /// Remove a fonte e todo o seu catálogo/categorias (favoritos e progresso ficam).
+    pub fn remove_source(&mut self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM sources WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    /// Geração atual do catálogo da fonte (0 = nunca importado).
+    pub fn generation(&self, source_id: &str) -> Result<i64> {
+        self.conn
+            .query_row(
+                "SELECT generation FROM sources WHERE id = ?1",
+                [source_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("fonte {source_id}")))
+    }
+
+    /// Instante Unix (UTC) da última atualização do catálogo, se houve.
+    pub fn last_refresh(&self, source_id: &str) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT last_refresh FROM sources WHERE id = ?1",
+                [source_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("fonte {source_id}")))
+    }
+
+    // ----------------------------------------------------------- configurações
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
