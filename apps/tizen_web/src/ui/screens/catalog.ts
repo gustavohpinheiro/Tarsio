@@ -1,17 +1,24 @@
-/** Filmes e Séries: categorias à esquerda e grade de pôsteres virtualizada. */
+/**
+ * Filmes e Séries: categorias à esquerda; à direita barra de busca (filtra a categoria atual ou
+ * todas) e grade de pôsteres (2:3) virtualizada, com título e barra de progresso.
+ */
 
 import type { LogicalKey } from '../../input/keys';
+import { isTizen } from '../../core/platform';
+import { ScopedSearch } from '../../core/catsearch';
 import { moveInGrid, PageCache, VirtualView } from '../virtual';
 import type { Item, Kind } from '../../types';
+import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
 import { MainScreen } from '../shell';
+import { SearchField } from '../searchfield';
 import { tr } from '../strings';
 
 const FAV = '__fav';
-const COLS = 4;
-const CELL_W = 290;
-const CELL_H = 430;
+const COLS = 5;
+const CELL_W = 248;
+const CELL_H = 424;
 
 interface CatRow {
   id: string;
@@ -20,23 +27,33 @@ interface CatRow {
   locked?: boolean;
 }
 
+type Sub = 'cats' | 'search' | 'toggle' | 'grid';
+
 export class CatalogScreen extends MainScreen {
   private cats: CatRow[] = [];
   private catView: VirtualView<CatRow>;
   private grid: VirtualView<Item>;
   private cache: PageCache<Item> | null = null;
-  private sub: 'cats' | 'grid' = 'grid';
+  private sub: Sub = 'grid';
   private catId = '';
+  private field: SearchField;
+  private toggle: HTMLElement;
+  private countEl: HTMLElement;
+  private empty: HTMLElement;
+  private allCats = false;
+  private results: Item[] | null = null;
+  private scoped: ScopedSearch;
+  private sig = '';
 
   constructor(
     ctx: Ctx,
     private readonly kind: Extract<Kind, 'vod' | 'series'>,
   ) {
     super(ctx, kind === 'vod' ? 'movies' : 'series');
-    const withLogos = ctx.snap().settings.logos;
+    this.scoped = new ScopedSearch({ page: (k, c, o, l) => ctx.core.page(k, c, o, l), search: (q, l) => ctx.core.search(q, l) }, kind);
     this.catView = new VirtualView<CatRow>({
       rowH: 64,
-      viewportH: 880,
+      viewportH: 860,
       render: (el, c) => {
         el.className = 'vcell row focusable';
         el.textContent = '';
@@ -45,101 +62,272 @@ export class CatalogScreen extends MainScreen {
         if (c.locked) el.appendChild(h('span', { class: 'badge tag-locked', text: '🔒' }));
         else if (c.count !== undefined) el.appendChild(h('span', { class: 'sub', text: String(c.count) }));
       },
+      onHover: (i) => {
+        this.enterContent();
+        this.setSub('cats');
+        this.catView.setFocus(i, false);
+      },
+      onPick: (i) => {
+        this.catView.setFocus(i, false);
+        this.pickCategory();
+      },
     });
     this.grid = new VirtualView<Item>({
       rowH: CELL_H,
       cellW: CELL_W,
       cols: COLS,
-      viewportH: 900,
+      viewportH: 848,
       cellClass: 'poster focusable',
-      render: (el, it) => {
-        el.textContent = '';
+      focusRerender: true,
+      render: (el, it, i) => {
         el.style.width = `${CELL_W - 24}px`;
         el.style.height = `${CELL_H - 16}px`;
-        if (!it) return;
-        const img = h('div', { class: 'img' });
-        if (it.cover && withLogos) img.style.backgroundImage = `url("${it.cover.replace(/"/g, '%22')}")`;
-        else img.textContent = it.name;
-        el.appendChild(img);
-        el.appendChild(h('div', { class: 'cap ell', text: (it.fav ? '★ ' : '') + it.name }));
-        if (it.pos && it.dur) el.appendChild(h('div', { class: 'pbar mini-progress' }, h('i', { style: { width: `${Math.min(100, (it.pos / it.dur) * 100)}%` } })));
+        if (!it) {
+          el.textContent = '';
+          return;
+        }
+        // Modo leve: o pôster só aparece no item focado
+        const light = this.ctx.isLight() && !(i === this.grid?.focusIndex && this.sub === 'grid');
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336, light });
+      },
+      onHover: (i) => {
+        this.enterContent();
+        this.setSub('grid');
+        this.grid.setFocus(i, false);
+      },
+      onPick: (i) => {
+        this.setSub('grid');
+        this.grid.setFocus(i, false);
+        this.openAt(i);
       },
     });
-    const left = h('div', { class: 'col', style: { width: '340px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
-    const right = h('div', { class: 'col', style: { flex: '1', padding: '12px 0' } }, this.grid.el);
+    this.field = new SearchField(
+      tr('search.in_cat'),
+      (q) => this.applyQuery(q),
+      ctx.isLight() ? 320 : 180,
+      () => {
+        this.enterContent();
+        this.setSub('search', false);
+      },
+    );
+    this.toggle = h('span', { class: 'chip focusable' });
+    this.toggle.addEventListener('mouseenter', () => {
+      this.enterContent();
+      this.setSub('toggle');
+    });
+    this.toggle.addEventListener('click', () => this.flipScope());
+    this.countEl = h('span', { class: 'muted bar-count' });
+    this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
+    this.empty.style.display = 'none';
+    const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
+    const left = h('div', { class: 'col', style: { width: '280px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
+    const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
     this.build();
   }
 
   refresh(): void {
+    const c = this.ctx.snap().counts;
+    const sig = `${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
+    if (sig === this.sig) return;
     this.build();
   }
 
   private build(): void {
+    const c = this.ctx.snap().counts;
+    this.sig = `${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
+    this.scoped.invalidate();
     const infos = this.ctx.core.categories(this.kind);
     this.cats = [
       { id: '', name: tr('common.all') },
       { id: FAV, name: tr('live.favorites_cat') },
-      ...infos.map((c) => ({ id: c.id, name: c.name, count: c.count, locked: c.locked })),
+      ...infos.map((c2) => ({ id: c2.id, name: c2.name, count: c2.count, locked: c2.locked })),
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
-    this.catView.setFocus(Math.max(0, this.cats.findIndex((c) => c.id === this.catId)));
+    this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
     this.selectCategory(this.catId);
+    this.updateToggle();
     this.paintFocus();
   }
 
   private selectCategory(id: string): void {
     this.catId = id;
-    const cache = new PageCache<Item>((o, l) => this.ctx.core.page(this.kind, id, o, l), 100);
+    const cache = new PageCache<Item>((o, l) => this.ctx.core.page(this.kind, id, o, l));
     cache.reset();
     const probe = this.ctx.core.page(this.kind, id, 0, 1);
     this.cache = cache;
     if (probe.locked) {
+      this.results = null;
       this.grid.setData(0, () => undefined);
       this.ctx.modal.pin(tr('live.locked'), (pin) => {
         if (this.ctx.core.raw.unlock(pin)) {
           this.ctx.refresh();
+          this.build();
           return;
         }
         return tr('set.pin_wrong');
       });
       return;
     }
-    this.grid.setData(cache.total, (i) => cache.get(i));
-    if (cache.total > 0) this.grid.setFocus(0);
+    this.applyQuery(this.field.value(), true);
+  }
+
+  /** Aplica o texto da busca (vazio = paginação normal da categoria). */
+  private applyQuery(q: string, keepFocus = false): void {
+    const cache = this.cache as PageCache<Item>;
+    this.results = this.scoped.run(q, this.catId, this.allCats);
+    const r = this.results;
+    if (r) {
+      this.grid.setData(r.length, (i) => r[i]);
+      this.countEl.textContent = tr('search.filter_count', r.length, this.allCats || this.catId === '' ? this.totalAll() : cache.total);
+    } else {
+      this.grid.setData(cache.total, (i) => cache.get(i));
+      this.countEl.textContent = '';
+    }
+    this.empty.style.display = r && r.length === 0 ? 'block' : 'none';
+    if (this.grid.itemCount > 0) this.grid.setFocus(keepFocus ? Math.max(0, this.grid.focusIndex) : 0);
+  }
+
+  private totalAll(): number {
+    const c = this.ctx.snap().counts;
+    return this.kind === 'vod' ? c.vod : c.series;
+  }
+
+  private updateToggle(): void {
+    this.toggle.textContent = this.allCats ? tr('search.all_cats') : tr('search.this_cat');
+    this.toggle.classList.toggle('on', this.allCats);
+  }
+
+  private flipScope(): void {
+    this.allCats = !this.allCats;
+    this.updateToggle();
+    this.applyQuery(this.field.value());
+  }
+
+  private item(i: number): Item | undefined {
+    return this.results ? this.results[i] : this.cache?.get(i);
   }
 
   protected zoneChanged(): void {
     this.paintFocus();
   }
 
+  private setSub(s: Sub, edit = true): void {
+    if (this.sub === s) return;
+    if (this.sub === 'search') this.field.stopEdit();
+    this.sub = s;
+    this.paintFocus();
+    // PC: o cursor já fica no campo (digita direto); na TV o IME só abre com OK
+    if (s === 'search' && edit && !isTizen()) this.field.edit();
+  }
+
   private paintFocus(): void {
-    this.catView.setActive(this.zone === 'content' && this.sub === 'cats');
-    this.grid.setActive(this.zone === 'content' && this.sub === 'grid');
+    const on = this.zone === 'content';
+    this.catView.setActive(on && this.sub === 'cats');
+    this.grid.setActive(on && this.sub === 'grid');
+    this.field.setFocused(on && this.sub === 'search');
+    this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
+    if (this.ctx.isLight()) this.grid.rerender(this.grid.focusIndex);
+  }
+
+  /** Letras do teclado físico fora do campo: vão para a busca. */
+  typeChar(ch: string): boolean {
+    if (this.zone !== 'content') this.setZone('content');
+    this.setSub('search', false);
+    this.field.setValue(this.field.value() + ch, true);
+    this.field.edit();
+    this.field.flush();
+    return true;
+  }
+
+  private pickCategory(): void {
+    const c = this.cats[this.catView.focusIndex];
+    if (c) this.selectCategory(c.id);
+    this.setSub('grid');
+  }
+
+  private openAt(i: number): void {
+    const it = this.item(i);
+    if (it) this.ctx.openDetail(it);
   }
 
   protected contentKey(k: LogicalKey): boolean {
-    if (this.sub === 'cats') {
-      const v = this.catView;
-      switch (k) {
-        case 'up':
-          v.setFocus(v.focusIndex - 1);
-          return true;
-        case 'down':
-          v.setFocus(v.focusIndex + 1);
-          return true;
-        case 'ok':
-        case 'right': {
-          const c = this.cats[v.focusIndex];
-          if (c) this.selectCategory(c.id);
-          if (this.grid.itemCount > 0) this.sub = 'grid';
-          this.paintFocus();
+    switch (this.sub) {
+      case 'cats': {
+        const v = this.catView;
+        switch (k) {
+          case 'up':
+            v.setFocus(v.focusIndex - 1);
+            return true;
+          case 'down':
+            v.setFocus(v.focusIndex + 1);
+            return true;
+          case 'ok':
+          case 'right':
+            this.pickCategory();
+            return true;
+          default:
+            return false;
+        }
+      }
+      case 'search':
+        return this.searchKey(k);
+      case 'toggle':
+        switch (k) {
+          case 'ok':
+            this.flipScope();
+            return true;
+          case 'left':
+            this.setSub('search', false);
+            return true;
+          case 'down':
+            if (this.grid.itemCount > 0) this.setSub('grid');
+            return true;
+          default:
+            return true;
+        }
+      default:
+        return this.gridKey(k);
+    }
+  }
+
+  private searchKey(k: LogicalKey): boolean {
+    const f = this.field;
+    switch (k) {
+      case 'ok':
+        if (f.editing) {
+          f.stopEdit();
+          f.flush();
+          if (this.grid.itemCount > 0) this.setSub('grid');
+        } else f.edit();
+        return true;
+      case 'down':
+        f.stopEdit();
+        f.flush();
+        if (this.grid.itemCount > 0) this.setSub('grid');
+        return true;
+      case 'back':
+        if (f.editing) {
+          f.stopEdit();
           return true;
         }
-        default:
-          return false;
-      }
+        this.setSub('cats');
+        return true;
+      case 'up':
+        f.stopEdit();
+        return true;
+      case 'right':
+        this.setSub('toggle');
+        return true;
+      case 'left':
+        this.setSub('cats');
+        return true;
+      default:
+        return true;
     }
+  }
+
+  private gridKey(k: LogicalKey): boolean {
     const g = this.grid;
     switch (k) {
       case 'up':
@@ -148,11 +336,8 @@ export class CatalogScreen extends MainScreen {
       case 'right': {
         const n = moveInGrid(g.focusIndex, k, COLS, g.itemCount);
         if (n === null) {
-          if (k === 'left') {
-            this.sub = 'cats';
-            this.paintFocus();
-            return true;
-          }
+          if (k === 'left') this.setSub('cats');
+          else if (k === 'up') this.setSub('search');
           return true;
         }
         g.setFocus(n);
@@ -162,13 +347,11 @@ export class CatalogScreen extends MainScreen {
       case 'ch_down':
         g.setFocus(g.focusIndex + (k === 'ch_up' ? -COLS * 2 : COLS * 2));
         return true;
-      case 'ok': {
-        const it = this.cache?.get(g.focusIndex);
-        if (it) this.ctx.openDetail(it);
+      case 'ok':
+        this.openAt(g.focusIndex);
         return true;
-      }
       case 'red': {
-        const it = this.cache?.get(g.focusIndex);
+        const it = this.item(g.focusIndex);
         if (!it) return true;
         const on = this.ctx.core.raw.toggle_favorite(it.id);
         this.ctx.persistUser();

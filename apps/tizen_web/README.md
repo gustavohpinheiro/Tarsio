@@ -16,23 +16,27 @@ npm run dev         # http://127.0.0.1:5173
 ```
 
 - O servidor de DEV oferece duas rotas que **não existem no build de produção**:
-  - `/__proxy?url=...&ua=...`: repassa GET http/https (contorna CORS; reescreve manifestos HLS para que os segmentos também passem pelo proxy).
+  - `/__proxy?url=...&ua=...&dns=...`: repassa GET http/https (contorna CORS; reescreve manifestos HLS para que os segmentos também passem pelo proxy, mantendo `ua` e `dns`). `dns` escolhe o resolvedor de nomes (ver "DNS próprio"). Falhas viram 502 com o cabeçalho `x-tn-error: dns|timeout|network` e uma linha no console do servidor (só host e tipo de erro, nunca o caminho com usuário/senha).
   - `/__dev/file?path=...`: serve um arquivo local do seu disco (`.m3u`, `.m3u8`, `.xml`, `.gz`), só se existir.
 - Em Configurações > Fontes: "Arquivo M3U local (dev)" aceita um caminho do disco (ou abre o seletor de arquivos do navegador).
 - No navegador o vídeo usa `<video>` + hls.js (HLS) e mpegts.js (MPEG-TS). Streams `http://` só tocam via proxy em DEV.
-- Teclado do PC: setas, Enter (OK), Backspace/Esc (voltar), F1–F4 (cores), PgUp/PgDn (CH±), 0–9, Espaço (play/pause), I (info), M (menu de faixas).
+- Teclado do PC: setas, Enter (OK), Backspace/Esc (voltar), F1–F4 (cores), PgUp/PgDn (CH±), 0–9, Espaço (play/pause), I (info), M (menu de faixas). Dentro de um campo de texto só Enter, Esc, cima e baixo navegam; o resto digita.
+- Mouse: ver "Mouse e ponteiro".
 
 ## Testes e build
 
 ```bash
-npm test            # vitest: teclas, virtualização, executor de efeitos (fetch simulado), textos, armazenamento
+npm test            # vitest: teclas, virtualização, executor de efeitos (fetch simulado), textos, armazenamento,
+                    # DNS/DoH, servidor alternativo, mensagens de erro, retomada, busca em categoria, imagens, benchmark
 npm run wasm:node   # (uma vez) gera o wasm alvo Node para o teste de integração de 100k canais
 npm run build       # tsc + vite build -> dist/ (ES2017, bundle IIFE)
 cd ../../codigo && cargo test -p iptv_wasm && cargo clippy -p iptv_wasm --all-targets -- -D warnings
 ```
 
 O teste de integração (`tests/wasm.integration.test.ts`) gera uma playlist sintética de 100 mil entradas e é
-pulado se `tests/wasm-node` não existir.
+pulado se `tests/wasm-node` não existir. O benchmark (`tests/bench.test.ts`, mesmo requisito) monta um catálogo
+sintético de 300 mil itens (100k canais, 120k filmes, 80k séries) e imprime no console (`BENCH {...}`) os tempos de
+carga, página de 100 itens, busca no índice, varredura e filtro por categoria; falha se passar dos orçamentos.
 
 ## Empacotar para a TV
 
@@ -56,10 +60,89 @@ pulado se `tests/wasm-node` não existir.
 - `src/core/`: carga do wasm (XHR, funciona em `file://`), `Core` tipado, executor de efeitos, `Net` (fetch com tempo-limite), carga de fontes M3U/Xtream/EPG, persistência (`localStorage` versionado, IndexedDB para playlist/EPG offline).
 - `src/player/`: `PlayerAdapter`, `AvPlayAdapter` (`webapis.avplay`) e `Html5Adapter`.
 - `src/input/`: mapa de teclas e `tizen.tvinputdevice.registerKey`.
-- `src/ui/`: telas (Início, Ao vivo, Player, Guia, Filmes/Séries/Detalhes, Favoritos, Busca, Configurações, Onboarding), listas virtualizadas, modais.
+- `src/ui/`: telas (Início, Ao vivo, Player, Guia, Filmes/Séries/Detalhes, Continuar assistindo, Favoritos, Busca, Configurações, Onboarding), listas/grades/faixas virtualizadas (`virtual.ts`, `rail.ts`), cartões (`cards.ts`), campo de busca (`searchfield.ts`), agendador de imagens (`img.ts`), modais.
+- `src/core/`: também `dns.ts`, `altserver.ts`, `errors.ts`, `resume.ts`, `catsearch.ts` e `perf.ts` (regras puras e testadas); `devtools/dev-dns.ts` é o resolvedor DoH/UDP do proxy de DEV.
 
 Regra de negócio fica no Rust: catálogo, busca, EPG, catch-up, favoritos/progresso, PIN, estado reativo
 (`dispatch`/`snapshot`). A casca executa efeitos e desenha.
+
+## DNS próprio
+
+Se o provedor da lista estiver indisponível do provedor de internet/roteador, o vídeo falha com
+"erro de mídia 4" (o proxy de DEV recebe `getaddrinfo ENOTFOUND`). Em **Configurações > Rede e DNS**:
+
+| Opção | O que faz (DEV no navegador) |
+| --- | --- |
+| Sistema (padrão) | resolvedor do computador |
+| Google (DoH) | DNS sobre HTTPS em `dns.google` (API JSON); conecta em 8.8.8.8/8.8.4.4 com `servername` |
+| Cloudflare (DoH) | `cloudflare-dns.com` por 1.1.1.1/1.0.0.1 (testa o segundo IP se o primeiro estiver bloqueado) |
+| Personalizado | um IPv4 de resolvedor (`dns.Resolver#setServers`) ou uma URL DoH `https://...` |
+
+- O proxy aceita `dns=google|cloudflare|ip:8.8.8.8|doh:<url>` e usa o resolvedor no primeiro pedido **e em todos os
+  redirecionamentos**; respostas ficam em cache pelo TTL; o parâmetro é mantido ao reescrever manifestos HLS.
+  A escolha vale também para o download de playlist/EPG em DEV (`Net.resolve` acrescenta `&dns=`).
+- **Na TV (Tizen) um app web não troca o resolvedor do AVPlay.** Lá a tela mostra a instrução: *Configurações > Geral >
+  Rede > Status da rede > Configurações de IP > DNS manual: 8.8.8.8*, e sugere o servidor alternativo abaixo.
+- **Servidor alternativo** (por fonte): em *Fontes*, OK na fonte > "Servidor alternativo…" (ou campo opcional ao
+  adicionar). Aceita `host`, `host:porta` ou URL base; troca esquema+host+porta das URLs de playlist e de stream
+  daquela fonte (caminho, consulta e credenciais do caminho ficam). Itens de listas M3U têm id em hash, então a
+  fonte é achada pelo host dos streams guardado quando a lista é carregada; em Xtream, pelo id e pela URL-base.
+  Fica nas preferências da casca (o núcleo Rust não conhece o campo).
+- Erros de reprodução viram texto em português ("Não foi possível acessar o servidor (DNS). Tente outro DNS em
+  Configurações."). Em DEV, depois de um erro de mídia o player consulta o proxy e, se ele respondeu
+  `x-tn-error: dns`, mostra a mensagem de DNS; senão o código 4 vira "formato não suportado ou servidor inacessível".
+- Streams sem extensão: `/live/u/p/id` é MPEG-TS; qualquer outro caminho sem extensão é identificado pelos primeiros
+  bytes (`#EXTM3U` = HLS, 0x47 a cada 188 B = MPEG-TS, senão nativo); se o servidor não deixar ler (CORS), cai no nativo.
+
+## Mouse e ponteiro
+
+PC e TVs com mouse (inclui o controle com ponteiro da Samsung): passar o mouse **foca** o item (sem rolar a lista),
+clique = OK, roda do mouse rola listas, grades e faixas, clique direito ou o botão "← Voltar" (aparece no menu quando
+o mouse é usado) = Voltar. Menu lateral, linhas de configuração, botões, campos e modais respondem a passar/clicar; no
+player há play/pause, ±10 s, barra de progresso clicável (VOD), faixas e voltar; clicar no vídeo pausa/retoma. O foco
+continua sendo uma só coisa (índices das telas): o mouse apenas move esse foco, então D-pad e mouse se misturam.
+Apertar uma tecla esconde os controles de mouse.
+
+## Busca
+
+- **Ao vivo / Filmes / Séries**: barra de busca com `<input>` real (o teclado físico digita direto; no PC o cursor já
+  entra no campo ao subir até ele; na TV, OK abre o IME do sistema) e o botão "Só esta categoria / Todas as
+  categorias". Com espera de 180 ms (320 ms no Modo leve). O índice do núcleo devolve no máximo 200 acertos globais;
+  por isso a categoria é varrida uma vez (páginas de 2 000 itens), os nomes são normalizados (sem acento, minúsculas)
+  e o filtro é feito em TS (`src/core/catsearch.ts`). Categorias com mais de 60 mil itens usam o índice global
+  filtrado por categoria.
+- **Busca**: campo no topo, resultados em grade de pôsteres; digitar já funciona sem escolher o teclado; o teclado de
+  tela continua disponível pelo botão "Teclado".
+
+## Retomar, "Continuar assistindo" e segurança contra travamentos
+
+- A posição do VOD é gravada em `localStorage` **de forma síncrona** a cada 5 s, ao pausar, ao sair, em erro, em
+  travamento e em `visibilitychange`/`pagehide`/`beforeunload` (também no esconder do app da TV): um desligamento
+  perde no máximo 5 s.
+- Ao abrir um item com ≥ 30 s assistidos: pergunta "Continuar de 12:34" (padrão) ou "Do início". Os botões do
+  detalhe e "Continuar assistindo" já escolhem direto.
+- Queda de rede durante a reprodução: 3 tentativas (1, 3 e 8 s) retomando da última posição, com "Reconectando…" na
+  tela. Travado por mais de 25 s também conta como queda.
+- ≥ 95 % = concluído (some da lista; episódio oferece o próximo, inclusive da temporada seguinte).
+- Canais ao vivo: o último canal é lembrado e oferecido ao abrir o app (opção em Idioma/aparência); "Canais
+  recentes" aparece no Início.
+- **Continuar assistindo** é uma entrada do menu e a primeira faixa do Início: itens em andamento (≥ 30 s e < 95 %),
+  mais recentes primeiro, pôster + barra de progresso + "S1E3" nos episódios; OK retoma, Vermelho (ou o ✕ no cartão)
+  remove da lista. Persistido em `tn:resume` (até 200 itens).
+
+## Modo leve e desempenho em TVs antigas
+
+"Modo leve" (Configurações > Idioma/aparência) liga sozinho na primeira execução em build wasm legado,
+`navigator.deviceMemory <= 1` ou Tizen <= 4.0 (`src/core/perf.ts`). No Modo leve: sem transições/animações, sombras,
+gradientes nem escala de foco (só contorno), sem pôsteres nas grades e sem logos nas listas (só no item focado), sem
+prévia de vídeo, sem imagem de fundo no Início, páginas menores (40 itens, 6 em cache) e 2 imagens simultâneas.
+
+Em qualquer modo: toda lista/grade/faixa é virtualizada (só o que cabe na tela + 1 linha de folga existe no DOM; as
+células são recicladas); mover o foco dentro da janela troca a classe de duas células (sem layout); o deslocamento é
+por `transform`; imagens são agendadas (`src/ui/img.ts`: no máximo 4 por vez, a mais recente primeiro, canceladas ao
+sair da tela, cache LRU das URLs já carregadas, `decoding=async` com largura/altura fixas — a TV não redimensiona
+imagens remotas, então o ganho vem de não decodificar o que não aparece).
+Medido no navegador de DEV com um catálogo de 300 mil itens: tecla -> layout p95 <= 4,3 ms (máx. 5,9 ms).
 
 ## Limitações e riscos
 

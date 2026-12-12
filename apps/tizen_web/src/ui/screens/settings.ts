@@ -2,6 +2,8 @@
 
 import type { LogicalKey } from '../../input/keys';
 import type { SourceRecord } from '../../types';
+import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
+import { normalizeAltServer } from '../../core/altserver';
 import { isTizen } from '../../core/platform';
 import { randomSalt, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
@@ -20,14 +22,17 @@ interface Row {
   run?: () => void;
   /** Tecla de cor (yellow = remover etc.). */
   color?: Partial<Record<LogicalKey, () => void>>;
+  /** Texto corrido (instruções): quebra linha e não recebe foco. */
+  note?: boolean;
 }
 
-type SectionId = 'sources' | 'epg' | 'player' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'sources' | 'epg' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'sources', key: 'set.sources' },
   { id: 'epg', key: 'set.epg' },
   { id: 'player', key: 'set.player' },
+  { id: 'network', key: 'set.network' },
   { id: 'parental', key: 'set.parental' },
   { id: 'look', key: 'set.language' },
   { id: 'backup', key: 'set.backup' },
@@ -73,8 +78,26 @@ export class SettingsScreen extends MainScreen {
     super(ctx, 'settings');
     if (section) this.secIdx = Math.max(0, SECTIONS.findIndex((s) => s.id === section));
     const list = h('div', { class: 'col', style: { width: '420px' } });
-    SECTIONS.forEach((s) => {
+    SECTIONS.forEach((s, i) => {
       const el = h('div', { class: 'setting focusable', text: tr(s.key) });
+      // mouse: passar por cima troca a seção; clicar entra nas linhas
+      el.addEventListener('mouseenter', () => {
+        this.enterContent();
+        if (this.area === 'sections' && this.secIdx === i) return;
+        this.area = 'sections';
+        this.secIdx = i;
+        this.buildRows();
+        this.paint();
+      });
+      el.addEventListener('click', () => {
+        this.secIdx = i;
+        this.buildRows();
+        if (this.rows.some((r) => r.run)) {
+          this.area = 'rows';
+          this.rowIdx = Math.max(0, this.rows.findIndex((r) => r.run));
+        }
+        this.paint();
+      });
       this.secEls.push(el);
       list.appendChild(el);
     });
@@ -108,7 +131,7 @@ export class SettingsScreen extends MainScreen {
             label: s.name,
             value: s.kind === 'xtream' ? 'Xtream' : s.kind === 'm3u_file' ? 'M3U (arquivo)' : 'M3U',
             hint: tr('set.source_actions', s.name),
-            run: () => this.ctx.dispatch({ type: 'refresh_source', id: s.id }),
+            run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
         }
@@ -187,6 +210,34 @@ export class SettingsScreen extends MainScreen {
         });
         break;
       }
+      case 'network': {
+        const p = this.ctx.prefs();
+        const names: Record<DnsMode, string> = { system: tr('set.dns_system'), google: tr('set.dns_google'), cloudflare: tr('set.dns_cloudflare'), custom: tr('set.dns_custom') };
+        rows.push({
+          label: tr('set.dns'),
+          value: names[p.dnsMode] + (p.dnsMode === 'custom' && p.dnsCustom ? ` (${p.dnsCustom})` : ''),
+          run: () =>
+            this.ctx.modal.choose(
+              tr('set.dns'),
+              DNS_MODES.map((m) => ({ label: names[m], value: m, selected: m === p.dnsMode })),
+              (m) => {
+                if (m === 'custom') this.askCustomDns();
+                else {
+                  this.ctx.savePrefs({ dnsMode: m });
+                  this.refresh();
+                }
+              },
+            ),
+        });
+        if (p.dnsMode === 'custom') rows.push({ label: tr('set.dns_custom_value'), value: p.dnsCustom || '—', run: () => this.askCustomDns() });
+        if (this.ctx.net.dev) rows.push({ label: tr('set.dns_dev_help'), note: true });
+        else {
+          rows.push({ label: tr('set.dns_tv_help1'), note: true });
+          rows.push({ label: tr('set.dns_tv_help2'), note: true });
+          rows.push({ label: tr('set.dns_tv_help3'), note: true });
+        }
+        break;
+      }
       case 'parental': {
         if (!snap.has_pin) {
           rows.push({ label: tr('set.pin_set'), run: () => this.setPin() });
@@ -216,10 +267,18 @@ export class SettingsScreen extends MainScreen {
         rows.push({
           label: tr('set.light'),
           value: snap.settings.light_mode ? tr('common.on') : tr('common.off'),
-          hint: tr('set.light_hint'),
+          hint: tr('set.light_hint2'),
           run: () => {
             this.ctx.dispatch({ type: 'set_light_mode', on: !snap.settings.light_mode });
             this.ctx.refresh();
+          },
+        });
+        rows.push({
+          label: tr('set.reopen_live'),
+          value: this.ctx.prefs().reopenLastLive ? tr('common.on') : tr('common.off'),
+          run: () => {
+            this.ctx.savePrefs({ reopenLastLive: !this.ctx.prefs().reopenLastLive });
+            this.refresh();
           },
         });
         break;
@@ -274,24 +333,90 @@ export class SettingsScreen extends MainScreen {
     });
     clear(this.panel);
     const box = h('div', { class: 'col', style: { height: '100%' } });
-    this.rows.forEach((r, i) => {
-      const line = h(
-        'div',
-        { class: 'setting focusable' + (this.zone === 'content' && this.area === 'rows' && i === this.rowIdx ? ' focus' : '') },
-        h('span', { class: 'ell', text: r.label }),
-        h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
-      );
-      box.appendChild(line);
-    });
+    this.rows.forEach((r, i) => box.appendChild(this.rowEl(r, i)));
     const cur = this.rows[this.rowIdx];
     if (this.area === 'rows' && cur?.hint) box.appendChild(h('div', { class: 'muted', style: { margin: '12px 8px', fontSize: '22px' }, text: cur.hint }));
     this.panel.appendChild(box);
   }
 
+  /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */
+  private rowEl(r: Row, i: number): HTMLElement {
+    if (r.note) return h('div', { class: 'note', text: r.label });
+    const focused = this.zone === 'content' && this.area === 'rows' && i === this.rowIdx;
+    const line = h(
+      'div',
+      { class: 'setting focusable' + (focused ? ' focus' : '') },
+      h('span', { class: 'ell', text: r.label }),
+      h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
+    );
+    if (r.run) {
+      line.addEventListener('mouseenter', () => {
+        this.enterContent();
+        if (this.area === 'rows' && this.rowIdx === i) return;
+        this.area = 'rows';
+        this.rowIdx = i;
+        this.paint();
+      });
+      line.addEventListener('click', () => {
+        this.area = 'rows';
+        this.rowIdx = i;
+        r.run?.();
+        this.paint();
+      });
+    }
+    return line;
+  }
+
   // ------------------------------------------------------------------ ações
+
+  /** OK na fonte: atualizar, servidor alternativo ou remover. */
+  private sourceMenu(id: string, name: string): void {
+    const alt = (this.ctx.prefs().altServers ?? {})[id];
+    this.ctx.modal.choose<'refresh' | 'alt' | 'remove'>(
+      `${tr('set.source_menu')}: ${name}`,
+      [
+        { label: tr('set.refresh_now'), value: 'refresh' },
+        { label: tr('set.alt_edit') + (alt ? `  (${tr('set.alt_value', alt)})` : ''), value: 'alt' },
+        { label: tr('common.remove'), value: 'remove' },
+      ],
+      (v) => {
+        if (v === 'refresh') this.ctx.dispatch({ type: 'refresh_source', id });
+        else if (v === 'alt') this.editAlt(id, name);
+        else this.removeSource(id, name);
+      },
+    );
+  }
+
+  private setAlt(id: string, alt: string | null): void {
+    const map = { ...(this.ctx.prefs().altServers ?? {}) };
+    if (alt) map[id] = alt;
+    else delete map[id];
+    this.ctx.savePrefs({ altServers: map });
+  }
+
+  private editAlt(id: string, name: string): void {
+    const cur = (this.ctx.prefs().altServers ?? {})[id] ?? '';
+    this.ctx.modal.form(`${tr('set.alt_edit')} — ${name}`, [{ key: 'alt', label: tr('form.alt'), value: cur }], tr('common.save'), (v) => {
+      const alt = normalizeAltServer(v.alt);
+      if (v.alt && !alt) return tr('set.alt_bad');
+      this.setAlt(id, alt);
+      this.ctx.toast(tr('set.alt_saved'));
+      this.refresh();
+    });
+  }
+
+  private askCustomDns(): void {
+    const p = this.ctx.prefs();
+    this.ctx.modal.form(tr('set.dns_custom_value'), [{ key: 'v', label: tr('set.dns_custom_value'), value: p.dnsCustom, required: true }], tr('common.save'), (v) => {
+      if (!customDnsKind(v.v)) return tr('set.dns_custom_bad');
+      this.ctx.savePrefs({ dnsMode: 'custom', dnsCustom: v.v.trim() });
+      this.refresh();
+    });
+  }
 
   private removeSource(id: string, name: string): void {
     this.ctx.modal.confirm(tr('confirm.remove', name), () => {
+      this.setAlt(id, null);
       this.ctx.dispatch({ type: 'remove_source', id });
       this.ctx.loader.forget(id);
       const secrets = this.ctx.store.load<Secrets>('secrets', {});
@@ -314,12 +439,17 @@ export class SettingsScreen extends MainScreen {
         { key: 'url', label: tr('form.url'), type: 'url', required: true },
         { key: 'ua', label: tr('form.ua') },
         { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+        { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
       (v) => {
         if (!/^https?:\/\//i.test(v.url)) return tr('form.required');
+        const alt = normalizeAltServer(v.alt);
+        if (v.alt && !alt) return tr('set.alt_bad');
+        const id = newId();
+        if (alt) this.setAlt(id, alt);
         this.commitSource({
-          id: newId(),
+          id,
           name: v.name,
           kind: 'm3u_url',
           url: v.url,
@@ -374,11 +504,15 @@ export class SettingsScreen extends MainScreen {
         { key: 'user', label: tr('form.user'), required: true },
         { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
         { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+        { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
       (v) => {
         if (!/^https?:\/\//i.test(v.server)) return tr('form.required');
+        const alt = normalizeAltServer(v.alt);
+        if (v.alt && !alt) return tr('set.alt_bad');
         const id = newId();
+        if (alt) this.setAlt(id, alt);
         const ref = 'src:' + id;
         const secrets = this.ctx.store.load<Secrets>('secrets', {});
         secrets[ref] = v.pass;
@@ -514,6 +648,13 @@ export class SettingsScreen extends MainScreen {
     });
   }
 
+  /** Próxima linha na direção `d`, pulando textos explicativos. */
+  private stepRow(d: number): number {
+    let i = this.rowIdx + d;
+    while (i >= 0 && i < this.rows.length && this.rows[i].note) i += d;
+    return i >= 0 && i < this.rows.length ? i : this.rowIdx;
+  }
+
   // ------------------------------------------------------------------- teclas
 
   protected contentKey(k: LogicalKey): boolean {
@@ -543,10 +684,10 @@ export class SettingsScreen extends MainScreen {
     }
     switch (k) {
       case 'up':
-        this.rowIdx = Math.max(0, this.rowIdx - 1);
+        this.rowIdx = this.stepRow(-1);
         break;
       case 'down':
-        this.rowIdx = Math.min(this.rows.length - 1, this.rowIdx + 1);
+        this.rowIdx = this.stepRow(1);
         break;
       case 'left':
       case 'back':

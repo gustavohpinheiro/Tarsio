@@ -1,0 +1,77 @@
+/** Cartões de pôster/canal compartilhados (Início, Continuar assistindo, catálogo, busca). */
+
+import type { ResumeStore, ResumeEntry } from '../core/resume';
+import { episodeTag, ratioOf } from '../core/resume';
+import type { Item } from '../types';
+import { h } from './dom';
+import { lazyImg, releaseImages } from './img';
+
+export interface CardData {
+  id: string;
+  name: string;
+  img?: string | null;
+  /** Logo de canal (quadrado, "contain") em vez de pôster. */
+  logo?: boolean;
+  sub?: string;
+  ratio?: number;
+  fav?: boolean;
+  num?: number | null;
+}
+
+export interface CardOpts {
+  /** Largura/altura da área da imagem (px). */
+  w: number;
+  imgH: number;
+  /** Modo leve: sem imagem (iniciais do título). */
+  light: boolean;
+}
+
+function initials(name: string): string {
+  const w = name.trim().split(/\s+/).slice(0, 2);
+  return w.map((x) => x.charAt(0)).join('').toUpperCase() || '·';
+}
+
+/** Preenche (ou reaproveita) o elemento do cartão. Idempotente: limpa o conteúdo anterior. */
+export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
+  releaseImages(el);
+  el.textContent = '';
+  el.classList.add('pcard');
+  const box = h('div', { class: 'pc-img' + (d.logo ? ' logo' : ''), style: { height: o.imgH + 'px' } });
+  if (d.img && !o.light) box.appendChild(lazyImg(d.img, o.w, o.imgH, 'pc-photo'));
+  else box.appendChild(h('span', { class: 'pc-ph', text: initials(d.name) }));
+  el.appendChild(box);
+  if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
+  el.appendChild(h('div', { class: 'pc-cap ell', text: (d.fav ? '★ ' : '') + (d.num ? d.num + '  ' : '') + d.name }));
+  if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
+}
+
+/** Dados de cartão de um item do núcleo (progresso vem do armazenamento de retomada, se houver). */
+export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
+  const e = resume?.get(it.id);
+  let ratio = 0;
+  if (e && !e.done) ratio = ratioOf(e);
+  else if (it.pos && it.dur) ratio = Math.min(1, it.pos / it.dur);
+  const live = it.kind === 'live';
+  return {
+    id: it.id,
+    name: it.name,
+    img: live ? it.logo : it.cover || it.logo,
+    logo: live,
+    ratio,
+    fav: it.fav,
+    num: live ? it.n : null,
+    sub: it.kind === 'episode' && it.season && it.number ? `S${it.season}E${it.number}` : it.year ? String(it.year) : '',
+  };
+}
+
+/** Dados de cartão de uma entrada de "Continuar assistindo" (episódio mostra série e "S1E3"). */
+export function cardOfResume(e: ResumeEntry): CardData {
+  const tag = episodeTag(e);
+  return {
+    id: e.id,
+    name: e.kind === 'episode' && e.series ? e.series : e.name,
+    img: e.img,
+    ratio: ratioOf(e),
+    sub: tag ? `${tag} · ${e.name}` : '',
+  };
+}

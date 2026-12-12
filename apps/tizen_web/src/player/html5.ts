@@ -1,7 +1,9 @@
 /** Reprodutor para navegador (desenvolvimento/testes): <video> + hls.js + mpegts.js. */
 
+import { DNS_MARK } from '../core/errors';
 import {
   Emitter,
+  sniffBytes,
   streamType,
   type AspectMode,
   type OpenOptions,
@@ -31,6 +33,47 @@ interface MpegtsLike {
   on(ev: string, cb: (...a: unknown[]) => void): void;
 }
 
+/** Lê só o início do stream (até 1 KB) e identifica o tipo. `null` se não der (CORS, rede). */
+async function sniffUrl(url: string): Promise<'hls' | 'ts' | 'file' | null> {
+  if (typeof fetch === 'undefined') return null;
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = setTimeout(() => ctl?.abort(), 6000);
+  try {
+    const r = await fetch(url, { headers: { range: 'bytes=0-1023' }, signal: ctl?.signal });
+    if (!r.ok) return null;
+    const reader = r.body?.getReader();
+    let bytes: Uint8Array;
+    if (reader) {
+      const first = await reader.read();
+      bytes = first.value ?? new Uint8Array(0);
+      void reader.cancel().catch(() => undefined);
+    } else bytes = new Uint8Array(await r.arrayBuffer()).subarray(0, 1024);
+    ctl?.abort();
+    return sniffBytes(bytes);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Pergunta ao proxy de DEV (cabeçalho `x-tn-error`) por que a URL falhou. */
+async function probeProxyError(url: string): Promise<string | null> {
+  if (typeof fetch === 'undefined') return null;
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = setTimeout(() => ctl?.abort(), 8000);
+  try {
+    const r = await fetch(url, { headers: { range: 'bytes=0-0' }, signal: ctl?.signal });
+    const k = r.headers.get('x-tn-error');
+    ctl?.abort();
+    return k;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 export class Html5Adapter implements PlayerAdapter {
   readonly name = 'html5';
   private ev = new Emitter();
@@ -39,6 +82,9 @@ export class Html5Adapter implements PlayerAdapter {
   private ts: MpegtsLike | null = null;
   private state: PlayerState = 'idle';
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
+  private url = '';
+  /** Evita que erros de uma abertura antiga (já trocada) contaminem a atual. */
+  private gen = 0;
 
   init(host: HTMLElement): void {
     const v = document.createElement('video');
@@ -58,10 +104,18 @@ export class Html5Adapter implements PlayerAdapter {
     v.addEventListener('timeupdate', () =>
       this.ev.emit('time', Math.floor(v.currentTime * 1000), this.duration()),
     );
-    v.addEventListener('error', () => {
-      this.setState('error');
-      this.ev.emit('error', v.error ? `erro de mídia ${v.error.code}` : 'erro de mídia');
-    });
+    v.addEventListener('error', () => this.fail(v.error ? `erro de mídia ${v.error.code}` : 'erro de mídia'));
+  }
+
+  /** Erro fatal. Se o proxy de DEV respondeu `x-tn-error: dns`, troca a mensagem por uma marca de DNS. */
+  private fail(message: string): void {
+    this.setState('error');
+    const url = this.url;
+    if (!url.includes('/__proxy?')) {
+      this.ev.emit('error', message);
+      return;
+    }
+    void probeProxyError(url).then((k) => this.ev.emit('error', k === 'dns' ? DNS_MARK : message));
   }
 
   private setState(s: PlayerState) {
@@ -87,7 +141,16 @@ export class Html5Adapter implements PlayerAdapter {
     if (!v) throw new Error('player não inicializado');
     this.teardown();
     this.setState('loading');
-    const type = streamType(url);
+    this.url = url;
+    const gen = ++this.gen;
+    let type = streamType(url);
+    if (type === 'unknown') {
+      // sem extensão: olha o conteúdo (HLS -> MPEG-TS -> nativo)
+      type = o.live ? 'ts' : 'file';
+      const sniffed = await sniffUrl(url);
+      if (gen !== this.gen) return;
+      if (sniffed) type = sniffed;
+    }
     const startMs = o.startMs && !o.live ? o.startMs : 0;
     const begin = () => {
       if (startMs) v.currentTime = startMs / 1000;
@@ -106,10 +169,7 @@ export class Html5Adapter implements PlayerAdapter {
         hls.on('hlsAudioTracksUpdated', () => this.ev.emit('tracks', this.tracks()));
         hls.on('hlsError', (_e: unknown, data: unknown) => {
           const d = data as { fatal?: boolean; details?: string };
-          if (d?.fatal) {
-            this.setState('error');
-            this.ev.emit('error', d.details ?? 'erro HLS');
-          }
+          if (d?.fatal) this.fail(d.details ?? 'erro HLS');
         });
         hls.attachMedia(v);
         hls.loadSource(url);
@@ -130,10 +190,7 @@ export class Html5Adapter implements PlayerAdapter {
       if (M.isSupported()) {
         const p = M.createPlayer({ type: 'mpegts', isLive: o.live, url }, { enableWorker: false, liveBufferLatencyChasing: o.live });
         this.ts = p;
-        p.on('error', (...a: unknown[]) => {
-          this.setState('error');
-          this.ev.emit('error', String(a[1] ?? 'erro MPEG-TS'));
-        });
+        p.on('error', (...a: unknown[]) => this.fail(String(a[1] ?? 'erro MPEG-TS')));
         p.attachMediaElement(v);
         p.load();
         const r = p.play();

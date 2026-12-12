@@ -40,7 +40,7 @@ export class GuideScreen extends MainScreen {
     const now = ctx.nowSec();
     this.winStart = alignWindow(now);
     this.cursor = now;
-    this.cache = new PageCache<Item>((o, l) => ctx.core.page('live', '', o, l), 100);
+    this.cache = new PageCache<Item>((o, l) => ctx.core.page('live', '', o, l));
     this.head = h('div', { class: 'guide-head' });
     this.nowLine = h('div', { class: 'now-line' });
     this.empty = h('div', { class: 'muted', style: { fontSize: '26px', margin: '12px 0' }, text: tr('guide.no_epg') });
@@ -48,6 +48,18 @@ export class GuideScreen extends MainScreen {
       rowH: 76,
       viewportH: 820,
       render: (el, it) => this.renderRow(el, it),
+      onHover: (i) => {
+        this.enterContent();
+        if (this.view.focusIndex !== i) {
+          this.view.setFocus(i, false);
+          this.view.refreshVisible();
+        }
+      },
+      onPick: (i) => {
+        this.enterContent();
+        this.view.setFocus(i, false);
+        this.contentKey('ok');
+      },
     });
     this.content.appendChild(h('h1', { text: tr('guide.title') }));
     this.content.appendChild(this.empty);

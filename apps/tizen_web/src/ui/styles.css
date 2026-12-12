@@ -53,12 +53,18 @@ body:not(.native-video) #av-player {
 }
 #video-host {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 0;
 }
 #ui {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 1;
 }
 
@@ -91,7 +97,10 @@ body.light .focus {
 
 .screen {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
 }
 .menu {
@@ -240,7 +249,8 @@ h2 {
 /* prévia */
 .preview {
   width: 100%;
-  aspect-ratio: 16 / 9;
+  height: 0;
+  padding-top: 56.25%;
   background: #000;
   border-radius: var(--radius);
   position: relative;
@@ -248,7 +258,10 @@ h2 {
 }
 .preview .ph {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -397,7 +410,10 @@ body.native-video .preview {
 /* player */
 .player {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 5;
 }
 .osd {
@@ -675,7 +691,10 @@ body.native-video .preview {
 
 .modal-bg {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: rgba(6, 8, 10, 0.78);
   z-index: 20;
   display: flex;
@@ -726,7 +745,10 @@ body.native-video .preview {
 }
 .splash {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -769,3 +791,456 @@ body.native-video .preview {
 .tag-locked {
   color: var(--warn);
 }
+
+/* ===================== v2: ponteiro, busca, cartões, início, player ===================== */
+body.pointer .focusable,
+body.pointer .pbtn,
+body.pointer .chip,
+body.pointer .menu-back {
+  cursor: pointer;
+}
+.vview-inner,
+.hrail-track,
+.rails-stack {
+  will-change: transform;
+}
+.menu-back {
+  margin-top: auto;
+  display: none;
+  align-items: center;
+  height: 56px;
+  padding: 0 18px;
+  border-radius: var(--radius);
+  background: var(--raised);
+  font-size: 24px;
+}
+body.pointer .menu-back {
+  display: flex;
+}
+.menu-back:hover {
+  background: var(--accent-dim);
+}
+
+/* barra de busca (Ao vivo / Filmes / Séries / Busca) */
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 6px;
+  margin-bottom: 12px;
+  min-width: 0;
+}
+.search-field {
+  flex: 1;
+  min-width: 0;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg);
+  border: 2px solid var(--line);
+  border-radius: 30px;
+  padding: 0 20px;
+}
+.search-bar.big .search-field {
+  max-width: 940px;
+  height: 68px;
+  border-radius: 34px;
+}
+.search-field.focus {
+  border-color: var(--accent);
+  transform: none;
+  outline: none;
+}
+.sf-icon {
+  color: var(--muted);
+  font-size: 28px;
+}
+.sf-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  font-size: 26px;
+  font-family: inherit;
+}
+.sf-clear {
+  display: none;
+  color: var(--muted);
+  font-size: 22px;
+  padding: 4px 8px;
+}
+.sf-input:not(:placeholder-shown) ~ .sf-clear {
+  display: inline;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 20px;
+  border-radius: 24px;
+  background: var(--raised);
+  font-size: 21px;
+  white-space: nowrap;
+  flex: none;
+}
+.chip.on {
+  background: var(--accent-dim);
+  color: #fff;
+}
+.chip.focus {
+  transform: none;
+}
+.bar-count {
+  font-size: 20px;
+  white-space: nowrap;
+}
+.empty-inline {
+  padding: 24px;
+  font-size: 24px;
+}
+.col-grid {
+  min-width: 0;
+}
+
+/* cartões */
+.poster {
+  background: var(--panel);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin: 8px 12px;
+  position: absolute;
+}
+.pcard {
+  position: relative;
+  overflow: hidden;
+  background: var(--panel);
+  border-radius: var(--radius);
+}
+.pc-img {
+  background: #0d0f12;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.pc-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.pc-img.logo .pc-photo {
+  object-fit: contain;
+  padding: 18px;
+  box-sizing: border-box;
+}
+.pc-ph {
+  color: var(--muted);
+  font-size: 46px;
+  font-weight: 700;
+  opacity: 0.7;
+}
+.pc-prog {
+  position: relative;
+  height: 6px;
+  margin-top: -6px;
+  border-radius: 0;
+  background: rgba(0, 0, 0, 0.55);
+}
+.pc-cap {
+  padding: 8px 10px 0;
+  font-size: 21px;
+}
+.pc-sub {
+  padding: 0 10px;
+  font-size: 18px;
+  color: var(--muted);
+}
+.card-x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background: rgba(0, 0, 0, 0.72);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  z-index: 4;
+}
+.poster.focus .card-x,
+body.pointer .poster:hover .card-x {
+  display: flex;
+}
+.card-x:hover {
+  background: var(--danger);
+}
+.hint-line {
+  font-size: 22px;
+  margin: 10px 4px;
+}
+
+/* início: hero + faixas */
+.hero {
+  position: relative;
+  height: 290px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: linear-gradient(120deg, #1b2229 0%, #151a1f 60%, #10201f 100%);
+}
+.hero-bg {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 62%;
+}
+.hero-bg::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: linear-gradient(to right, #151a1f 0%, rgba(21, 26, 31, 0) 65%);
+}
+.hero-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0.85;
+}
+.hero-info {
+  position: absolute;
+  left: 40px;
+  bottom: 30px;
+  width: 58%;
+  z-index: 1;
+}
+.hero-title {
+  font-size: 50px;
+  font-weight: 700;
+}
+.hero-meta {
+  font-size: 24px;
+  color: var(--accent);
+  margin-top: 6px;
+  min-height: 30px;
+}
+.hero-plot {
+  font-size: 23px;
+  line-height: 1.4;
+  color: var(--muted);
+  margin-top: 8px;
+  max-height: 96px;
+  overflow: hidden;
+}
+.rails-view {
+  height: 690px;
+  overflow: hidden;
+  margin-top: 16px;
+}
+.rails-stack {
+  transition: transform 0.18s ease;
+}
+.rail-block {
+  height: 390px;
+  box-sizing: border-box;
+}
+.rail-title {
+  font-size: 28px;
+  height: 34px;
+  margin: 0 0 6px 6px;
+  line-height: 34px;
+}
+.hrail {
+  position: relative;
+  overflow: hidden;
+}
+.hrail-track {
+  position: absolute;
+  left: 8px;
+  top: 0;
+  height: 100%;
+  width: 100%;
+}
+.rcard {
+  background: var(--panel);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.skel-row {
+  display: flex;
+  gap: 20px;
+  overflow: hidden;
+}
+.skel-card {
+  flex: none;
+  width: 168px;
+  height: 316px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  animation: skpulse 1.4s ease-in-out infinite;
+}
+.skel-title {
+  width: 220px;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--panel);
+  margin: 4px 0 14px 6px;
+  animation: skpulse 1.4s ease-in-out infinite;
+}
+@keyframes skpulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 140px;
+  color: var(--muted);
+  font-size: 28px;
+  text-align: center;
+  max-width: 800px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.empty-art {
+  font-size: 110px;
+  color: var(--accent-dim);
+  line-height: 1;
+}
+
+/* modais */
+.choose-list {
+  max-height: 720px;
+  overflow: hidden;
+  position: relative;
+}
+.numpad {
+  display: grid;
+  grid-template-columns: repeat(3, 110px);
+  gap: 10px;
+  justify-content: center;
+  margin-top: 16px;
+}
+.numpad .key {
+  height: 64px;
+}
+.note {
+  padding: 6px 12px;
+  font-size: 22px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+/* player: controles clicáveis */
+.ctl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 18px;
+  align-items: center;
+}
+.pbtn {
+  display: inline-flex;
+  align-items: center;
+  height: 54px;
+  padding: 0 24px;
+  border-radius: 27px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 22px;
+  user-select: none;
+}
+.pbtn:hover,
+.pbtn.main {
+  background: var(--accent);
+  color: #05100f;
+}
+.pbtn.back {
+  margin-left: auto;
+}
+.osd .bar {
+  height: 14px;
+}
+body.pointer .osd .bar {
+  cursor: pointer;
+}
+.player-status.err {
+  background: rgba(110, 28, 28, 0.88);
+  max-width: 1200px;
+  text-align: center;
+  line-height: 1.4;
+  font-size: 30px;
+}
+
+/* ===================== Modo leve: sem transições, sombras, gradientes nem escala ===================== */
+body.light *,
+body.light *::before,
+body.light *::after {
+  transition: none !important;
+  animation: none !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+}
+body.light .focus,
+body.light .focusable.focus {
+  transform: none;
+  outline-width: 4px;
+}
+body.light .hero {
+  background: var(--panel);
+}
+body.light .hero-bg {
+  display: none;
+}
+body.light .hero-info {
+  width: 90%;
+}
+body.light .osd {
+  background: rgba(8, 10, 12, 0.92);
+}
+body.light .skel-card,
+body.light .skel-title {
+  opacity: 0.8;
+}
+body.light .vview-inner,
+body.light .hrail-track,
+body.light .rails-stack {
+  will-change: auto;
+}
+
+/* fallback de `gap` em flexbox para Chromium < 84 (TVs Tizen antigas); ativado por main.ts */
+.no-flexgap .menu > * + * { margin-top: 8px; }
+.no-flexgap .brand > * + * { margin-left: 14px; }
+.no-flexgap .menu-item > * + * { margin-left: 16px; }
+.no-flexgap .cols > * + * { margin-left: 24px; }
+.no-flexgap .row > * + * { margin-left: 14px; }
+.no-flexgap .rail-row > * + * { margin-left: 22px; }
+.no-flexgap .btn > * + * { margin-left: 12px; }
+.no-flexgap .langs > * + * { margin-left: 18px; }
+.no-flexgap .osd .top > * + * { margin-left: 24px; }
+.no-flexgap .guide-ch > * + * { margin-left: 12px; }
+.no-flexgap .splash > * + * { margin-top: 24px; }
+.no-flexgap .detail > * + * { margin-left: 48px; }
+.no-flexgap .search-bar > * + * { margin-left: 14px; }
+.no-flexgap .search-field > * + * { margin-left: 10px; }
+.no-flexgap .skel-row > * + * { margin-left: 20px; }
+.no-flexgap .btns { margin-bottom: -10px; }
+.no-flexgap .btns > * { margin-bottom: 10px; }
+.no-flexgap .menu > .menu-back { margin-top: auto; }
+.no-flexgap .ctl > * { margin-right: 14px; margin-bottom: 10px; }

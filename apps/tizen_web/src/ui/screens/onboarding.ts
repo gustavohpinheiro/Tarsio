@@ -54,6 +54,13 @@ export class OnboardingScreen implements Screen {
     const acts = this.actions();
     this.idx = Math.min(this.idx, acts.length - 1);
     const btns = acts.map((a, i) => h('span', { class: 'btn focusable' + (a.primary ? ' primary' : '') + (i === this.idx ? ' focus' : ''), text: a.label }));
+    btns.forEach((b, i) => {
+      b.addEventListener('mouseenter', () => {
+        this.idx = i;
+        btns.forEach((x, j) => x.classList.toggle('focus', j === i));
+      });
+      b.addEventListener('click', () => acts[i].run());
+    });
     this.el.appendChild(
       h(
         'div',

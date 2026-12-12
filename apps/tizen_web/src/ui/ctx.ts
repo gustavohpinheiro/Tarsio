@@ -4,12 +4,13 @@ import type { Core } from '../core/engine';
 import type { Net } from '../core/net';
 import type { SourceLoader } from '../core/sources';
 import type { Prefs, Store } from '../core/storage';
+import type { ResumeStore } from '../core/resume';
 import type { LogicalKey } from '../input/keys';
 import type { Item, Snapshot } from '../types';
 import type { PlaybackController } from './playback';
 import type { ModalHost } from './modal';
 
-export type Route = 'home' | 'live' | 'movies' | 'series' | 'guide' | 'favorites' | 'search' | 'settings';
+export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'guide' | 'favorites' | 'search' | 'settings';
 
 export interface Ctx {
   core: Core;
@@ -18,6 +19,7 @@ export interface Ctx {
   loader: SourceLoader;
   playback: PlaybackController;
   modal: ModalHost;
+  resume: ResumeStore;
   snap(): Snapshot;
   dispatch(action: Record<string, unknown>): void;
   go(route: Route): void;
@@ -30,8 +32,12 @@ export interface Ctx {
   openDetail(item: Item): void;
   /** Reproduz um programa passado (catch-up) de um canal. */
   playCatchup(channelId: string, url: string): void;
-  /** Toca um item (filme/episódio/canal) pelo núcleo. */
-  playItem(id: string): void;
+  /** Toca um item (filme/episódio/canal) pelo núcleo. `choice` evita a pergunta "Continuar / Do início". */
+  playItem(id: string, choice?: 'resume' | 'start'): void;
+  /** Equivale a apertar Voltar (botão "← Voltar" e clique direito). */
+  pressBack(): void;
+  /** Modo leve ativo (sem posters nas listas, sem sombras/transições). */
+  isLight(): boolean;
   /** Re-lê o snapshot e redesenha a tela atual. */
   refresh(): void;
   /** Rect do #stage em coordenadas base -> tela (para o vídeo nativo). */

@@ -3,6 +3,8 @@
  * A matemática é pura (testável sem navegador); `VirtualView` apenas a aplica ao DOM.
  */
 
+import { releaseImages } from './img';
+import { profile } from './perfstate';
 
 export interface Window {
   /** Primeira linha a renderizar. */
@@ -78,8 +80,8 @@ export class PageCache<T> {
 
   constructor(
     private readonly fetchPage: (offset: number, limit: number) => { total: number; items: T[] },
-    readonly size = 100,
-    private readonly maxPages = 12,
+    readonly size = profile().pageSize,
+    private readonly maxPages = profile().maxPages,
   ) {}
 
   reset(): void {
@@ -123,16 +125,32 @@ export interface VirtualOptions<T> {
   overscan?: number;
   render: (el: HTMLElement, item: T | undefined, index: number) => void;
   cellClass?: string;
+  /** Ponteiro: o mouse entrou no item `i` (o foco deve ir para ele, sem rolar). */
+  onHover?: (i: number) => void;
+  /** Ponteiro: clique (equivale a OK) no item `i`. */
+  onPick?: (i: number) => void;
+  /** Redesenha o item que perde e o que ganha o foco (Modo leve: imagem só no item focado). */
+  focusRerender?: boolean;
 }
 
-/** Vista virtualizada (lista ou grade) com foco por índice. */
+/**
+ * Vista virtualizada (lista ou grade) com foco por índice. Só as células visíveis existem no DOM
+ * e elas são recicladas (sem criar/destruir nós ao rolar). Mover o foco dentro da janela atual só
+ * troca a classe de duas células, sem reflow.
+ */
 export class VirtualView<T> {
   readonly el: HTMLElement;
   private inner: HTMLElement;
   private rows = new Map<number, HTMLElement>();
+  private pool: HTMLElement[] = [];
   private scrollTop = 0;
   private count = 0;
   private focus = -1;
+  private from = -1;
+  private to = -1;
+  private firstRow = -1;
+  private tf = '';
+  private lastHover = -1;
   private get: (i: number) => T | undefined = () => undefined;
   private readonly cols: number;
   /** Quantidade de elementos criados no total (diagnóstico/testes). */
@@ -146,26 +164,80 @@ export class VirtualView<T> {
     this.inner = document.createElement('div');
     this.inner.className = 'vview-inner';
     this.el.appendChild(this.inner);
+    if (o.onHover) {
+      this.inner.addEventListener('mouseover', (e) => {
+        const i = this.indexOf(e.target as Node);
+        if (i >= 0 && i !== this.lastHover) {
+          this.lastHover = i;
+          o.onHover?.(i);
+        }
+      });
+    }
+    if (o.onPick) {
+      this.inner.addEventListener('click', (e) => {
+        const i = this.indexOf(e.target as Node);
+        if (i >= 0) o.onPick?.(i);
+      });
+    }
+    this.el.addEventListener(
+      'wheel',
+      (e) => {
+        const dy = (e as WheelEvent).deltaY;
+        if (!dy || this.maxScroll() <= 0) return;
+        e.preventDefault();
+        const steps = Math.max(1, Math.min(4, Math.round(Math.abs(dy) / 100)));
+        this.scrollBy((dy > 0 ? 1 : -1) * steps * this.o.rowH);
+      },
+      { passive: false },
+    );
+  }
+
+  /** Índice do item que contém o nó (ou -1). */
+  indexOf(node: Node | null): number {
+    let n: Node | null = node;
+    while (n && n.parentNode !== this.inner) n = n.parentNode;
+    if (!n) return -1;
+    const v = (n as HTMLElement).getAttribute('data-i');
+    return v === null ? -1 : Number(v);
+  }
+
+  private maxScroll(): number {
+    return Math.max(0, Math.ceil(this.count / this.cols) * this.o.rowH - this.o.viewportH);
+  }
+
+  /** Rolagem livre (roda do mouse): não mexe no foco. */
+  scrollBy(px: number): void {
+    const s = Math.min(this.maxScroll(), Math.max(0, this.scrollTop + px));
+    if (s === this.scrollTop) return;
+    this.scrollTop = s;
+    this.draw();
   }
 
   setData(count: number, get: (i: number) => T | undefined): void {
     this.count = count;
     this.get = get;
     this.focus = Math.min(this.focus, count - 1);
-    this.clear();
+    this.lastHover = -1;
     this.scrollTop = 0;
-    this.draw();
+    this.redraw();
   }
 
   /** Redesenha as células visíveis (p.ex. após mudar `fav` ou `agora`). */
   refreshVisible(): void {
-    this.clear();
+    this.redraw();
+  }
+
+  private redraw(): void {
+    this.rows.forEach((el) => this.release(el));
+    this.rows.clear();
+    this.from = this.to = this.firstRow = -1;
     this.draw();
   }
 
-  private clear() {
-    this.rows.forEach((el) => el.remove());
-    this.rows.clear();
+  private release(el: HTMLElement): void {
+    releaseImages(el);
+    el.remove();
+    if (this.pool.length < 80) this.pool.push(el);
   }
 
   get focusIndex(): number {
@@ -176,21 +248,41 @@ export class VirtualView<T> {
     return this.count;
   }
 
-  setFocus(i: number): void {
+  /** Foca o item; `scroll=false` (mouse) não rola para ele. */
+  setFocus(i: number, scroll = true): void {
     if (this.count === 0) {
       this.focus = -1;
       return;
     }
     i = Math.max(0, Math.min(this.count - 1, i));
+    const prev = this.focus;
     this.focus = i;
-    const row = Math.floor(i / this.cols);
-    const nrows = Math.ceil(this.count / this.cols);
-    this.scrollTop = scrollForRow(row, this.scrollTop, this.o.viewportH, this.o.rowH, nrows);
+    if (scroll) {
+      const row = Math.floor(i / this.cols);
+      const nrows = Math.ceil(this.count / this.cols);
+      this.scrollTop = scrollForRow(row, this.scrollTop, this.o.viewportH, this.o.rowH, nrows);
+    }
     this.draw();
+    if (this.o.focusRerender && prev !== i) {
+      this.rerender(prev);
+      this.rerender(i);
+    }
+    if (prev !== i) this.paintFocus(prev);
+    this.paintFocus(i);
+  }
+
+  /** Reexecuta `render` na célula visível do item `i` (se houver). */
+  rerender(i: number): void {
+    const el = this.rows.get(i);
+    if (!el) return;
+    releaseImages(el);
+    el.className = this.o.cellClass ?? 'vcell';
+    this.o.render(el, this.get(i), i);
   }
 
   clearFocusVisual(): void {
-    this.rows.forEach((el) => el.classList.remove('focus'));
+    const el = this.rows.get(this.focus);
+    if (el) el.classList.remove('focus');
   }
 
   showFocusVisual(): void {
@@ -198,28 +290,47 @@ export class VirtualView<T> {
     if (el) el.classList.add('focus');
   }
 
+  private paintFocus(i: number): void {
+    const el = this.rows.get(i);
+    if (el) el.classList.toggle('focus', i === this.focus && this.el.classList.contains('active'));
+  }
+
   /** Quantos elementos estão no DOM agora. */
   domCount(): number {
     return this.rows.size;
   }
 
+  private place(el: HTMLElement, i: number, firstRow: number): void {
+    const r = Math.floor(i / this.cols) - firstRow;
+    el.style.top = `${r * this.o.rowH}px`;
+    if (this.cols > 1) el.style.left = `${(i % this.cols) * (this.o.cellW ?? 200)}px`;
+  }
+
   private draw(): void {
     const nrows = Math.ceil(this.count / this.cols);
-    const w = computeWindow(this.scrollTop, this.o.viewportH, this.o.rowH, nrows, this.o.overscan ?? 2);
+    const w = computeWindow(this.scrollTop, this.o.viewportH, this.o.rowH, nrows, this.o.overscan ?? 1);
     const { from, to } = itemRange(w, this.cols, this.count);
-    const base = w.firstRow * this.o.rowH;
-    this.inner.style.transform = `translateY(${-(this.scrollTop - base)}px)`;
-    for (const [i, el] of this.rows) {
-      if (i < from || i >= to) {
-        el.remove();
-        this.rows.delete(i);
-      }
+    const tf = `translateY(${-(this.scrollTop - w.firstRow * this.o.rowH)}px)`;
+    if (tf !== this.tf) {
+      this.tf = tf;
+      this.inner.style.transform = tf;
     }
+    if (from === this.from && to === this.to && w.firstRow === this.firstRow) return;
+    const rebase = w.firstRow !== this.firstRow;
+    this.from = from;
+    this.to = to;
+    this.firstRow = w.firstRow;
+    this.rows.forEach((el, i) => {
+      if (i < from || i >= to) {
+        this.release(el);
+        this.rows.delete(i);
+      } else if (rebase) this.place(el, i, w.firstRow);
+    });
     for (let i = from; i < to; i++) {
-      let el = this.rows.get(i);
+      if (this.rows.has(i)) continue;
+      let el = this.pool.pop();
       if (!el) {
         el = document.createElement('div');
-        el.className = this.o.cellClass ?? 'vcell';
         el.style.position = 'absolute';
         el.style.height = `${this.o.rowH}px`;
         if (this.cols > 1) el.style.width = `${this.o.cellW ?? 200}px`;
@@ -227,15 +338,15 @@ export class VirtualView<T> {
           el.style.left = '0';
           el.style.right = '0';
         }
-        this.o.render(el, this.get(i), i);
-        this.inner.appendChild(el);
-        this.rows.set(i, el);
         this.created++;
       }
-      const r = Math.floor(i / this.cols) - w.firstRow;
-      el.style.top = `${r * this.o.rowH}px`;
-      if (this.cols > 1) el.style.left = `${(i % this.cols) * (this.o.cellW ?? 200)}px`;
-      el.classList.toggle('focus', i === this.focus && this.el.classList.contains('active'));
+      el.className = this.o.cellClass ?? 'vcell';
+      el.setAttribute('data-i', String(i));
+      this.o.render(el, this.get(i), i);
+      this.place(el, i, w.firstRow);
+      this.inner.appendChild(el);
+      this.rows.set(i, el);
+      if (i === this.focus && this.el.classList.contains('active')) el.classList.add('focus');
     }
   }
 
@@ -243,5 +354,6 @@ export class VirtualView<T> {
   setActive(active: boolean): void {
     this.el.classList.toggle('active', active);
     this.draw();
+    this.paintFocus(this.focus);
   }
 }

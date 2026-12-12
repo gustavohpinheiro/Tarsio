@@ -3,7 +3,11 @@
 import { Core } from '../core/engine';
 import { EffectExecutor } from '../core/effects';
 import { Net } from '../core/net';
+import { dnsParam } from '../core/dns';
+import { shouldAutoLight } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
+import { ResumeStore } from '../core/resume';
+import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, registerTizenKeys, type LogicalKey } from '../input/keys';
@@ -15,6 +19,7 @@ import { applyStage, rectMapperFor } from './layout';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
 import { CatalogScreen } from './screens/catalog';
+import { ContinueScreen } from './screens/continue';
 import { DetailScreen } from './screens/detail';
 import { FavoritesScreen } from './screens/favorites';
 import { GuideScreen } from './screens/guide';
@@ -25,12 +30,14 @@ import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
 import { SettingsScreen } from './screens/settings';
 import { setLang, tr, type Lang } from './strings';
+import { setLight } from './perfstate';
 
 const RUST_SCREEN: Record<Route, string> = {
   home: 'home',
   live: 'live',
   movies: 'movies',
   series: 'series',
+  continue: 'home',
   guide: 'guide',
   favorites: 'home',
   search: 'search',
@@ -43,6 +50,7 @@ export class App implements Ctx {
   net!: Net;
   loader!: SourceLoader;
   playback!: PlaybackController;
+  resume!: ResumeStore;
   modal!: ModalHost;
   core!: Core;
   private exec!: EffectExecutor;
@@ -57,6 +65,8 @@ export class App implements Ctx {
   private toastEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
   private t0 = Date.now();
+  private lightApplied: boolean | null = null;
+  private pointerOn = false;
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -68,7 +78,8 @@ export class App implements Ctx {
     this.core = core;
     clear(this.ui);
     const dev = isDevBrowser();
-    this.net = new Net({ dev });
+    this.resume = new ResumeStore(this.store, () => this.nowSec());
+    this.net = new Net({ dev, dns: () => this.dnsParamNow() });
     this.modal = new ModalHost(this.stage);
     this.loader = new SourceLoader({
       core,
@@ -90,6 +101,12 @@ export class App implements Ctx {
       toScreen: rectMapperFor(adapter.name),
       nowSec: () => this.nowSec(),
       onProgressSaved: () => this.persistUser(),
+      resume: this.resume,
+      altServers: () => {
+        const p = this.prefs();
+        return { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} };
+      },
+      tizen: isTizen(),
     });
     this.exec = new EffectExecutor({
       core,
@@ -115,10 +132,40 @@ export class App implements Ctx {
       }
     }
     setLang(core.snapshot().settings.language as Lang);
-    document.body.classList.toggle('light', core.snapshot().settings.light_mode);
+    // Modo leve automático (uma vez): build legado, <= 1 GB de RAM ou Tizen <= 4.0
+    if (!this.prefs().lightChecked) {
+      this.savePrefs({ lightChecked: true });
+      const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+      const auto = shouldAutoLight({ legacyWasm: detectWasmFlavor() === 'legacy', deviceMemory: mem, userAgent: navigator.userAgent });
+      if (auto && !core.snapshot().settings.light_mode) this.safeDispatch({ type: 'set_light_mode', on: true });
+    }
+    this.lightApplied = core.snapshot().settings.light_mode;
+    setLight(this.lightApplied);
 
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('resize', () => this.fit());
+    // mouse / ponteiro (PC e controle com ponteiro da Samsung): clique direito = voltar
+    window.addEventListener(
+      'mousemove',
+      () => {
+        if (!this.pointerOn) {
+          this.pointerOn = true;
+          document.body.classList.add('pointer');
+        }
+      },
+      { passive: true },
+    );
+    window.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this.pressBack();
+    });
+    // segurança dos dados: grava a posição ao sair/esconder o app (síncrono)
+    const flush = () => this.playback.saveProgress(true);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flush();
+    });
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
     this.fit();
     this.stage.appendChild(this.statusEl);
     registerTizenKeys();
@@ -128,8 +175,23 @@ export class App implements Ctx {
     void this.loader.loadAllFromCache(sources).then(() => {
       this.refresh();
       this.autoRefresh(sources);
+      this.offerLastLive();
     });
     setInterval(() => this.tick(), 500);
+  }
+
+  private dnsParamNow(): string {
+    const p = this.prefs();
+    return dnsParam(p.dnsMode, p.dnsCustom);
+  }
+
+  /** Ao iniciar: oferece reabrir o último canal assistido. */
+  private offerLastLive(): void {
+    const snap = this.core.snapshot();
+    if (!this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
+    const l = this.resume.lastLive();
+    if (!l || !this.core.item(l.id)) return;
+    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), true);
   }
 
   private fit(): void {
@@ -212,7 +274,7 @@ export class App implements Ctx {
 
   go(route: Route): void {
     this.closeOverlay();
-    this.override = route === 'favorites' ? 'favorites' : null;
+    this.override = route === 'favorites' || route === 'continue' ? route : null;
     this.dispatch({ type: 'navigate', screen: RUST_SCREEN[route] });
     this.lastRust = '';
     this.refresh();
@@ -257,8 +319,17 @@ export class App implements Ctx {
     }
   }
 
-  playItem(id: string): void {
+  playItem(id: string, choice?: 'resume' | 'start'): void {
+    this.playback.choice = choice ?? null;
     this.dispatch({ type: 'play_item', id });
+  }
+
+  pressBack(): void {
+    this.route('back');
+  }
+
+  isLight(): boolean {
+    return !!this.lightApplied;
   }
 
   playCatchup(channelId: string, url: string): void {
@@ -272,8 +343,9 @@ export class App implements Ctx {
 
   refresh(): void {
     const snap = this.core.snapshot();
-    if (document.body.classList.contains('light') !== snap.settings.light_mode) {
-      document.body.classList.toggle('light', snap.settings.light_mode);
+    if (this.lightApplied !== snap.settings.light_mode) {
+      this.lightApplied = snap.settings.light_mode;
+      setLight(snap.settings.light_mode);
     }
     if (snap.screen !== this.lastRust) {
       this.lastRust = snap.screen;
@@ -311,6 +383,9 @@ export class App implements Ctx {
         break;
       case 'series':
         s = new CatalogScreen(this, 'series');
+        break;
+      case 'continue':
+        s = new ContinueScreen(this);
         break;
       case 'guide':
         s = new GuideScreen(this);
@@ -352,18 +427,29 @@ export class App implements Ctx {
   // --------------------------------------------------------------------- teclas
 
   private onKeyDown(e: KeyboardEvent): void {
+    // o D-pad voltou a ser usado: esconde os controles de mouse
+    if (this.pointerOn) {
+      this.pointerOn = false;
+      document.body.classList.remove('pointer');
+    }
     const active = document.activeElement;
     const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
-    if (typing && e.keyCode === 8) return; // Backspace apaga texto no campo
     const k = mapKey(e);
+    if (typing) {
+      // dentro de um campo de texto só OK, Voltar (Esc/Return), cima/baixo e Sair são navegação;
+      // setas laterais, espaço, dígitos, Backspace e letras pertencem ao campo
+      const nav = k === 'ok' || k === 'up' || k === 'down' || k === 'exit' || (k === 'back' && e.keyCode !== 8);
+      if (!nav) return;
+    }
     if (k === 'exit') {
       this.exitApp();
       return;
     }
     if (!k) {
-      // letras: teclado físico na busca
-      if (!typing && e.key && e.key.length === 1 && /[a-z]/i.test(e.key) && this.screen instanceof SearchScreen) {
-        if (this.screen.typeChar(e.key)) e.preventDefault();
+      // letras com o foco fora de um campo: a tela de Busca joga no campo
+      const sc = this.screen as (Screen & { typeChar?: (c: string) => boolean }) | null;
+      if (!typing && !this.modal.open && e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && sc?.typeChar) {
+        if (sc.typeChar(e.key)) e.preventDefault();
       }
       return;
     }
@@ -388,7 +474,7 @@ export class App implements Ctx {
   }
 
   private exitApp(): void {
-    this.playback.saveProgress();
+    this.playback.saveProgress(true);
     const t = (window as unknown as { tizen?: { application?: { getCurrentApplication(): { exit(): void } } } }).tizen;
     try {
       if (t?.application) t.application.getCurrentApplication().exit();

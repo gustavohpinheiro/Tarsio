@@ -29,6 +29,15 @@ export class FavoritesScreen extends MainScreen {
         el.appendChild(h('span', { class: 'name ell', text: it.name }));
         el.appendChild(h('span', { class: 'sub', text: tr(KIND_LABEL[it.kind] ?? 'nav.live') }));
       },
+      onHover: (i) => {
+        this.enterContent();
+        this.view.setFocus(i, false);
+      },
+      onPick: (i) => {
+        this.view.setFocus(i, false);
+        const it = this.favs[i];
+        if (it) activateItem(this.ctx, it);
+      },
     });
     this.empty = h('div', { class: 'muted', style: { fontSize: '28px' }, text: tr('common.none') });
     this.content.appendChild(h('h1', { text: tr('nav.favorites') }));

@@ -16,6 +16,8 @@ export interface NetOptions {
   /** Ativa as rotas `/__proxy` e `/__dev/file` (somente DEV fora da TV). */
   dev?: boolean;
   defaultTimeoutMs?: number;
+  /** Valor atual do parâmetro `dns` do proxy de DEV ('' = resolvedor do sistema). Lido a cada pedido. */
+  dns?: () => string;
 }
 
 export interface FetchOpts {
@@ -39,18 +41,22 @@ export class Net {
   private readonly fetchImpl: FetchLike;
   readonly dev: boolean;
   private readonly defaultTimeoutMs: number;
+  private readonly dnsOf: () => string;
 
   constructor(opts: NetOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? ((u, i) => fetch(u, i as RequestInit) as unknown as Promise<ResponseLike>);
     this.dev = !!opts.dev;
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 30_000;
+    this.dnsOf = opts.dns ?? (() => '');
   }
 
-  /** URL efetiva: em DEV, http(s) externo passa pelo proxy do Vite. */
+  /** URL efetiva: em DEV, http(s) externo passa pelo proxy do Vite (com o DNS escolhido nas configurações). */
   resolve(url: string, userAgent?: string): string {
     if (this.dev && /^https?:\/\//i.test(url)) {
       let p = '/__proxy?url=' + encodeURIComponent(url);
       if (userAgent) p += '&ua=' + encodeURIComponent(userAgent);
+      const dns = this.dnsOf();
+      if (dns) p += '&dns=' + encodeURIComponent(dns);
       return p;
     }
     return url;

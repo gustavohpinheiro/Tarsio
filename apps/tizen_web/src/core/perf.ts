@@ -1,0 +1,42 @@
+/** Perfil de desempenho: decide o "Modo leve" automático e os tamanhos de página para TVs antigas. */
+
+export interface PerfEnv {
+  /** Build wasm legado (WebAssembly MVP): TV antiga. */
+  legacyWasm?: boolean;
+  /** `navigator.deviceMemory` (GB), quando existir. */
+  deviceMemory?: number;
+  /** User-Agent (para extrair a versão do Tizen). */
+  userAgent?: string;
+}
+
+/** Versão principal.menor do Tizen no UA (ex.: "Tizen 4.0" -> 4), ou `null`. */
+export function tizenVersion(ua: string | undefined): number | null {
+  const m = /Tizen[ /](\d+(?:\.\d+)?)/i.exec(ua ?? '');
+  return m ? parseFloat(m[1]) : null;
+}
+
+/** TVs Tizen até 4.0 (2018 e anteriores), build legado ou até 1 GB de RAM: Modo leve ligado de início. */
+export function shouldAutoLight(env: PerfEnv): boolean {
+  if (env.legacyWasm) return true;
+  if (env.deviceMemory !== undefined && env.deviceMemory <= 1) return true;
+  const v = tizenVersion(env.userAgent);
+  return v !== null && v < 5;
+}
+
+export interface PerfProfile {
+  light: boolean;
+  /** Itens por página pedida ao núcleo. */
+  pageSize: number;
+  /** Páginas mantidas em cache. */
+  maxPages: number;
+  /** Imagens decodificando ao mesmo tempo. */
+  imgConcurrency: number;
+  /** Capacidade do cache LRU de imagens já carregadas. */
+  imgCache: number;
+}
+
+export function perfProfile(light: boolean): PerfProfile {
+  return light
+    ? { light: true, pageSize: 40, maxPages: 6, imgConcurrency: 2, imgCache: 24 }
+    : { light: false, pageSize: 100, maxPages: 12, imgConcurrency: 4, imgCache: 120 };
+}

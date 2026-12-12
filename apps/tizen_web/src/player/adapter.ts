@@ -75,13 +75,39 @@ export class Emitter {
   }
 }
 
-/** Escolhe o tipo de fluxo pela URL (usado pelo adaptador HTML5). */
-export function streamType(url: string): 'hls' | 'ts' | 'file' {
+/** Extensões de contêiner tocadas direto pelo `<video>`. */
+const FILE_EXT = /\.(mp4|m4v|mkv|avi|mov|webm|mp3|aac|m4a|ogg|flv|wmv)$/;
+
+export type StreamType = 'hls' | 'ts' | 'file' | 'unknown';
+
+/**
+ * Escolhe o tipo de fluxo pela URL (usado pelo adaptador HTML5). `unknown` = sem extensão
+ * reconhecível: o adaptador identifica pelo conteúdo (HLS, depois MPEG-TS, depois nativo).
+ */
+export function streamType(url: string): StreamType {
   // em DEV a URL passa pelo proxy: o tipo vem da URL original no parâmetro `url`
   const proxied = /\/__proxy\?(?:.*&)?url=([^&]+)/.exec(url);
   if (proxied) return streamType(decodeURIComponent(proxied[1]));
-  const path = url.split(/[?#]/)[0].toLowerCase();
-  if (path.endsWith('.m3u8') || path.includes('/hls/')) return 'hls';
-  if (path.endsWith('.ts') || /\/live\/[^/]+\/[^/]+\/\d+$/.test(path)) return 'ts';
+  const [path, query = ''] = url.split('#')[0].split('?');
+  const p = path.toLowerCase();
+  if (p.endsWith('.m3u8') || p.includes('/hls/') || /(^|&)(output|type|extension|format)=m3u8/i.test(query)) return 'hls';
+  if (p.endsWith('.ts') || p.endsWith('.m2ts') || /(^|&)(output|type|extension|format)=(ts|mpegts)(&|$)/i.test(query)) return 'ts';
+  // Xtream: /live/usuario/senha/id sem extensão = MPEG-TS
+  if (/\/live\/[^/]+\/[^/]+\/[^/.]+$/.test(p)) return 'ts';
+  if (FILE_EXT.test(p)) return 'file';
+  const last = p.slice(p.lastIndexOf('/') + 1);
+  return last.includes('.') ? 'file' : 'unknown';
+}
+
+/** Identifica o fluxo pelos primeiros bytes: HLS (#EXTM3U), MPEG-TS (0x47 a cada 188 B) ou arquivo. */
+export function sniffBytes(b: Uint8Array): 'hls' | 'ts' | 'file' {
+  let i = 0;
+  if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) i = 3; // BOM
+  while (i < b.length && (b[i] === 0x20 || b[i] === 0x0a || b[i] === 0x0d || b[i] === 0x09)) i++;
+  const tag = '#EXTM3U';
+  let hls = b.length - i >= tag.length;
+  for (let k = 0; hls && k < tag.length; k++) if (b[i + k] !== tag.charCodeAt(k)) hls = false;
+  if (hls) return 'hls';
+  if (b.length > 0 && b[0] === 0x47 && (b.length <= 188 || b[188] === 0x47)) return 'ts';
   return 'file';
 }

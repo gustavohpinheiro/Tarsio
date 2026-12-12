@@ -1,27 +1,26 @@
-/** Busca com teclado de tela (D-pad) e resultados em tempo real; teclado físico também funciona. */
+/**
+ * Busca global: campo <input> real no topo (o teclado físico digita direto; na TV, OK abre o IME),
+ * teclado de tela como alternativa e resultados em grade de pôsteres. Busca com espera (debounce).
+ */
 
 import type { LogicalKey } from '../../input/keys';
-import { isDigit } from '../../input/keys';
+import { isTizen } from '../../core/platform';
 import type { Item } from '../../types';
+import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
-import { clear, h } from '../dom';
+import { h } from '../dom';
+import type { ModalBase } from '../modal';
+import { SearchField } from '../searchfield';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
-import { VirtualView } from '../virtual';
+import { moveInGrid, VirtualView } from '../virtual';
 import { activateItem } from './home';
 
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz0123456789'.split('');
-const COLS = 9;
-const KIND_LABEL: Record<string, string> = { live: 'nav.live', vod: 'nav.movies', series: 'nav.series', episode: 'nav.series' };
-
-type KeyDef = { label: string; action: 'char' | 'space' | 'back' | 'clear'; ch?: string; wide?: boolean };
-
-const KEYS: KeyDef[] = [
-  ...LETTERS.map((c) => ({ label: c, action: 'char' as const, ch: c })),
-  { label: 'space', action: 'space', wide: true },
-  { label: '⌫', action: 'back', wide: true },
-  { label: 'clear', action: 'clear', wide: true },
-];
+const KBD_COLS = 9;
+const COLS = 6;
+const CELL_W = 250;
+const CELL_H = 424;
 
 /** Chave da consulta: igual => não vale reexecutar a busca (mesmo texto e mesmo catálogo). */
 export function searchKey(q: string, counts: { live: number; vod: number; series: number }): string {
@@ -31,169 +30,279 @@ export function searchKey(q: string, counts: { live: number; vod: number; series
 /** Espera (ms) após a última tecla antes de buscar: evita enfileirar buscas a cada letra. */
 export const SEARCH_DEBOUNCE_MS = 180;
 
+type Zone2 = 'field' | 'kbd' | 'results';
+
 export class SearchScreen extends MainScreen {
   private lastKey: string | null = null;
-  private q = '';
-  private zone2: 'kbd' | 'results' = 'kbd';
-  private kIdx = 0;
-  private keyEls: HTMLElement[] = [];
-  private box: HTMLElement;
+  private zone2: Zone2 = 'field';
+  private field: SearchField;
+  private kbdBtn: HTMLElement;
   private info: HTMLElement;
   private view: VirtualView<Item>;
   private results: Item[] = [];
-  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(ctx: Ctx) {
     super(ctx, 'search');
-    this.box = h('div', { class: 'search-box' });
-    this.info = h('div', { class: 'muted', style: { margin: '14px 4px', fontSize: '24px' } });
-    const kbd = h('div', { class: 'kbd' });
-    KEYS.forEach((k) => {
-      const label = k.action === 'space' ? tr('search.space') : k.action === 'clear' ? tr('search.clear') : k.label;
-      const el = h('div', { class: 'key focusable' + (k.wide ? ' wide' : ''), text: label });
-      this.keyEls.push(el);
-      kbd.appendChild(el);
+    this.field = new SearchField(
+      tr('search.placeholder'),
+      () => this.runSearch(),
+      ctx.isLight() ? 320 : SEARCH_DEBOUNCE_MS,
+      () => {
+        this.enterContent();
+        this.setZone2('field', false);
+      },
+    );
+    this.kbdBtn = h('span', { class: 'chip focusable', text: '⌨ ' + tr('search.kbd') });
+    this.kbdBtn.addEventListener('mouseenter', () => {
+      this.enterContent();
+      this.setZone2('kbd');
     });
+    this.kbdBtn.addEventListener('click', () => this.openKeyboard());
+    this.info = h('div', { class: 'muted bar-count', text: tr('search.type_hint') });
     this.view = new VirtualView<Item>({
-      rowH: 70,
-      viewportH: 780,
-      render: (el, it) => {
-        el.className = 'vcell row focusable';
-        el.textContent = '';
-        if (!it) return;
-        el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
-        el.appendChild(h('span', { class: 'name ell', text: it.name }));
-        el.appendChild(h('span', { class: 'sub', text: tr(KIND_LABEL[it.kind] ?? 'nav.live') }));
+      rowH: CELL_H,
+      cellW: CELL_W,
+      cols: COLS,
+      viewportH: 848,
+      cellClass: 'poster focusable',
+      focusRerender: true,
+      render: (el, it, i) => {
+        el.style.width = `${CELL_W - 24}px`;
+        el.style.height = `${CELL_H - 16}px`;
+        if (!it) {
+          el.textContent = '';
+          return;
+        }
+        const light = this.ctx.isLight() && !(i === this.view?.focusIndex && this.zone2 === 'results');
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336, light });
+      },
+      onHover: (i) => {
+        this.enterContent();
+        this.setZone2('results');
+        this.view.setFocus(i, false);
+      },
+      onPick: (i) => {
+        this.setZone2('results');
+        this.view.setFocus(i, false);
+        this.open(i);
       },
     });
-    const left = h('div', { style: { width: '740px' } }, this.box, kbd, this.info);
-    const right = h('div', { class: 'col', style: { flex: '1', marginLeft: '36px', height: '800px' } }, this.view.el);
-    this.content.appendChild(h('div', { class: 'cols' }, left, right));
-    this.paintKbd();
-    this.update();
+    const bar = h('div', { class: 'search-bar big' }, this.field.el, this.kbdBtn, this.info);
+    this.content.appendChild(bar);
+    this.content.appendChild(this.view.el);
+    this.paint();
   }
 
-  private paintKbd(): void {
-    this.keyEls.forEach((el, i) => el.classList.toggle('focus', this.zone === 'content' && this.zone2 === 'kbd' && i === this.kIdx));
-    this.view.setActive(this.zone === 'content' && this.zone2 === 'results');
+  onShow(): void {
+    super.onShow();
+    // PC: o cursor já está no campo, dá para digitar sem apertar nada
+    if (!isTizen() && this.zone === 'content') this.field.edit();
+  }
+
+  onHide(): void {
+    this.field.stopEdit();
+  }
+
+  private paint(): void {
+    const on = this.zone === 'content';
+    this.field.setFocused(on && this.zone2 === 'field');
+    this.kbdBtn.classList.toggle('focus', on && this.zone2 === 'kbd');
+    this.view.setActive(on && this.zone2 === 'results');
+    if (this.ctx.isLight()) this.view.rerender(this.view.focusIndex);
   }
 
   protected zoneChanged(): void {
-    this.paintKbd();
+    this.paint();
+  }
+
+  private setZone2(z: Zone2, edit = true): void {
+    if (this.zone2 === z) return;
+    if (this.zone2 === 'field') this.field.stopEdit();
+    this.zone2 = z;
+    this.paint();
+    if (z === 'field' && edit && !isTizen()) this.field.edit();
   }
 
   refresh(): void {
     this.runSearch();
   }
 
-  private update(): void {
-    clear(this.box);
-    this.box.appendChild(h('span', { text: this.q || '' }));
-    if (!this.q) this.box.appendChild(h('span', { class: 'muted', text: tr('search.placeholder') }));
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.runSearch(), SEARCH_DEBOUNCE_MS);
-  }
-
   private runSearch(): void {
-    const key = searchKey(this.q, this.ctx.snap().counts);
+    const q = this.field.value();
+    const key = searchKey(q, this.ctx.snap().counts);
     if (key === this.lastKey) return; // consulta e catálogo iguais: nada a refazer
     this.lastKey = key;
-    this.results = this.q.trim() ? this.ctx.core.search(this.q, 80) : [];
+    this.results = q.trim() ? this.ctx.core.search(q, 200) : [];
     this.view.setData(this.results.length, (i) => this.results[i]);
-    this.view.setFocus(0);
-    this.info.textContent = this.q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : '';
-    this.view.setActive(this.zone === 'content' && this.zone2 === 'results');
+    if (this.results.length) this.view.setFocus(0);
+    this.info.textContent = q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : tr('search.type_hint');
+    this.paint();
   }
 
-  /** Digitação pelo teclado físico (letras) vinda da App. */
+  /** Letras do teclado físico fora do campo: caem no campo. */
   typeChar(ch: string): boolean {
-    if (this.zone !== 'content') return false;
-    this.q += ch.toLowerCase();
-    this.update();
+    if (this.zone !== 'content') this.setZone('content');
+    this.setZone2('field', false);
+    this.field.setValue(this.field.value() + ch, true);
+    this.field.edit();
+    this.field.flush();
     return true;
   }
 
-  private press(k: KeyDef): void {
-    if (k.action === 'char') this.q += k.ch;
-    else if (k.action === 'space' && this.q && !this.q.endsWith(' ')) this.q += ' ';
-    else if (k.action === 'back') this.q = this.q.slice(0, -1);
-    else if (k.action === 'clear') this.q = '';
-    this.update();
+  private open(i: number): void {
+    const it = this.results[i];
+    if (it) activateItem(this.ctx, it);
+  }
+
+  /** Teclado de tela (D-pad / mouse): alternativa ao IME. */
+  private openKeyboard(): void {
+    this.field.stopEdit();
+    const keys: { label: string; act: 'char' | 'space' | 'back' | 'clear' | 'done'; ch?: string }[] = [
+      ...LETTERS.map((c) => ({ label: c, act: 'char' as const, ch: c })),
+      { label: tr('search.space'), act: 'space' },
+      { label: '⌫', act: 'back' },
+      { label: tr('search.clear'), act: 'clear' },
+      { label: 'OK', act: 'done' },
+    ];
+    let idx = 0;
+    const box = h('div', { class: 'search-box' });
+    const els = keys.map((k, i) => {
+      const e = h('div', { class: 'key focusable' + (k.act === 'char' ? '' : ' wide'), text: k.label });
+      e.addEventListener('mouseenter', () => {
+        idx = i;
+        paint();
+      });
+      e.addEventListener('click', () => {
+        idx = i;
+        press();
+      });
+      return e;
+    });
+    const showText = () => (box.textContent = this.field.value() || tr('search.placeholder'));
+    const paint = () => els.forEach((e, i) => e.classList.toggle('focus', i === idx));
+    const done = () => {
+      this.ctx.modal.closeTop();
+      this.field.flush();
+      if (this.results.length) this.setZone2('results');
+    };
+    const press = () => {
+      const k = keys[idx];
+      const v = this.field.value();
+      if (k.act === 'char') this.field.setValue(v + k.ch, true);
+      else if (k.act === 'space' && v && !v.endsWith(' ')) this.field.setValue(v + ' ', true);
+      else if (k.act === 'back') this.field.setValue(v.slice(0, -1), true);
+      else if (k.act === 'clear') this.field.setValue('', true);
+      else if (k.act === 'done') return done();
+      showText();
+      this.field.flush();
+    };
+    const kbd = h('div', { class: 'kbd' }, ...els);
+    showText();
+    paint();
+    const modal: ModalBase = {
+      el: h('div', { class: 'modal' }, h('h2', { text: tr('search.kbd') }), box, kbd),
+      onKey: (k) => {
+        const n = keys.length;
+        switch (k) {
+          case 'left':
+            idx = Math.max(0, idx - 1);
+            break;
+          case 'right':
+            idx = Math.min(n - 1, idx + 1);
+            break;
+          case 'up':
+            idx = Math.max(0, idx - KBD_COLS);
+            break;
+          case 'down':
+            idx = Math.min(n - 1, idx + KBD_COLS);
+            break;
+          case 'ok':
+            press();
+            return true;
+          case 'back':
+            done();
+            return true;
+          default:
+            return true;
+        }
+        paint();
+        return true;
+      },
+    };
+    this.ctx.modal.show(modal);
   }
 
   protected contentKey(k: LogicalKey): boolean {
-    if (this.zone2 === 'results') {
-      const v = this.view;
-      if (k === 'up') {
-        if (v.focusIndex <= 0) {
-          this.zone2 = 'kbd';
-          this.paintKbd();
-        } else v.setFocus(v.focusIndex - 1);
-        return true;
-      }
-      if (k === 'down') {
-        v.setFocus(v.focusIndex + 1);
-        return true;
-      }
-      if (k === 'left') {
-        this.zone2 = 'kbd';
-        this.paintKbd();
-        return true;
-      }
-      if (k === 'ok') {
-        const it = this.results[v.focusIndex];
-        if (it) activateItem(this.ctx, it);
-        return true;
-      }
-      return false;
-    }
-    if (isDigit(k)) {
-      this.q += k;
-      this.update();
-      return true;
-    }
-    if (k === 'play_pause') {
-      this.press(KEYS[LETTERS.length]);
-      return true;
-    }
-    const n = KEYS.length;
-    const rowsOf = (i: number) => (i < LETTERS.length ? Math.floor(i / COLS) : 4);
-    switch (k) {
-      case 'left':
-        if (this.kIdx >= LETTERS.length) {
-          if (this.kIdx === LETTERS.length) return false;
-          this.kIdx -= 1;
-        } else if (this.kIdx % COLS === 0) return false;
-        else this.kIdx -= 1;
-        break;
-      case 'right':
-        if (this.kIdx >= LETTERS.length) {
-          if (this.kIdx < n - 1) this.kIdx += 1;
-          else if (this.results.length) this.zone2 = 'results';
-        } else if (this.kIdx % COLS === COLS - 1 || this.kIdx + 1 >= LETTERS.length) {
-          if (this.results.length) this.zone2 = 'results';
-        } else this.kIdx += 1;
-        break;
-      case 'up':
-        if (this.kIdx >= LETTERS.length) this.kIdx = Math.min(LETTERS.length - 1, 27 + (this.kIdx - LETTERS.length) * 3);
-        else if (rowsOf(this.kIdx) > 0) this.kIdx -= COLS;
-        break;
-      case 'down':
-        if (this.kIdx < LETTERS.length) {
-          const nxt = this.kIdx + COLS;
-          this.kIdx = nxt < LETTERS.length ? nxt : LETTERS.length + Math.min(2, Math.floor((this.kIdx % COLS) / 3));
+    const f = this.field;
+    switch (this.zone2) {
+      case 'field':
+        switch (k) {
+          case 'ok':
+            if (f.editing) {
+              f.stopEdit();
+              f.flush();
+              if (this.results.length) this.setZone2('results');
+            } else f.edit();
+            return true;
+          case 'down':
+            f.stopEdit();
+            f.flush();
+            if (this.results.length) this.setZone2('results');
+            return true;
+          case 'right':
+            this.setZone2('kbd');
+            return true;
+          case 'back':
+            if (f.editing) {
+              f.stopEdit();
+              return true;
+            }
+            return false;
+          case 'up':
+            f.stopEdit();
+            return true;
+          default:
+            return false;
         }
-        break;
-      case 'ok':
-        this.press(KEYS[this.kIdx]);
-        return true;
-      case 'blue':
-        if (this.results.length) this.zone2 = 'results';
-        break;
-      default:
-        return false;
+      case 'kbd':
+        switch (k) {
+          case 'ok':
+            this.openKeyboard();
+            return true;
+          case 'left':
+            this.setZone2('field', false);
+            return true;
+          case 'down':
+            if (this.results.length) this.setZone2('results');
+            return true;
+          default:
+            return k !== 'back';
+        }
+      default: {
+        const v = this.view;
+        switch (k) {
+          case 'up':
+          case 'down':
+          case 'left':
+          case 'right': {
+            const n = moveInGrid(v.focusIndex, k, COLS, v.itemCount);
+            if (n === null) {
+              if (k === 'up') this.setZone2('field');
+              else if (k === 'left') return false;
+              return true;
+            }
+            v.setFocus(n);
+            return true;
+          }
+          case 'ok':
+            this.open(v.focusIndex);
+            return true;
+          case 'blue':
+            return true;
+          default:
+            return false;
+        }
+      }
     }
-    this.paintKbd();
-    return true;
   }
 }

@@ -10,6 +10,7 @@ export const MENU: { route: Route; icon: string; key: string }[] = [
   { route: 'live', icon: 'live', key: 'nav.live' },
   { route: 'movies', icon: 'movies', key: 'nav.movies' },
   { route: 'series', icon: 'series', key: 'nav.series' },
+  { route: 'continue', icon: 'play', key: 'nav.continue' },
   { route: 'guide', icon: 'guide', key: 'nav.guide' },
   { route: 'favorites', icon: 'favorites', key: 'nav.favorites' },
   { route: 'search', icon: 'search', key: 'nav.search' },
@@ -31,10 +32,26 @@ export abstract class MainScreen implements Screen {
     this.menuIdx = Math.max(0, MENU.findIndex((m) => m.route === route));
     this.content = h('div', { class: 'content' });
     const menu = h('div', { class: 'menu' }, h('div', { class: 'brand', html: LOGO_SVG + '<span>Tarsio</span>' }));
-    for (const m of MENU) {
+    MENU.forEach((m, i) => {
       const it = h('div', { class: 'menu-item focusable', html: `${ICONS[m.icon]}<span>${tr(m.key)}</span>` });
+      // mouse: passar por cima foca; clicar abre (o D-pad continua valendo: o foco é um só)
+      it.addEventListener('mouseenter', () => {
+        if (this.zone === 'menu' && this.menuIdx === i) return;
+        this.menuIdx = i;
+        this.setZone('menu');
+      });
+      it.addEventListener('click', () => {
+        this.menuIdx = i;
+        if (m.route === this.route) this.setZone('content');
+        else this.ctx.go(m.route);
+      });
       this.items.push(it);
       menu.appendChild(it);
+    });
+    if (route !== 'home') {
+      const back = h('div', { class: 'menu-back', text: tr('nav.back_btn') });
+      back.addEventListener('click', () => this.ctx.pressBack());
+      menu.appendChild(back);
     }
     this.el = h('div', { class: 'screen' }, menu, this.content);
     if (startInMenu) this.zone = 'menu';
@@ -45,6 +62,11 @@ export abstract class MainScreen implements Screen {
     this.zone = z;
     this.paintMenu();
     this.zoneChanged();
+  }
+
+  /** O ponteiro entrou na área de conteúdo: o foco passa para lá (sem rolar nada). */
+  protected enterContent(): void {
+    if (this.zone !== 'content') this.setZone('content');
   }
 
   /** Há algo na área de conteúdo que possa receber foco? */
@@ -70,10 +92,11 @@ export abstract class MainScreen implements Screen {
   }
 
   private paintMenu(): void {
-    this.items.forEach((it, i) => {
+    for (let i = 0; i < this.items.length; i++) {
+      const it = this.items[i];
       it.classList.toggle('current', MENU[i].route === this.route);
       it.classList.toggle('focus', this.zone === 'menu' && i === this.menuIdx);
-    });
+    }
   }
 
   /** Tecla na área de conteúdo; `false` deixa a base tratar (esquerda/voltar -> menu). */

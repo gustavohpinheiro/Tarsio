@@ -2,7 +2,7 @@
 
 import type { LogicalKey } from '../input/keys';
 import { isDigit } from '../input/keys';
-import { clear, h } from './dom';
+import { h } from './dom';
 import { tr } from './strings';
 
 export interface FormField {
@@ -66,11 +66,27 @@ export class ModalHost {
 
   // ---------------------------------------------------------------- atalhos
 
-  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok')): void {
+  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false): void {
     const items = [yesLabel, tr('common.cancel')];
-    let idx = 1; // padrão: cancelar (ação destrutiva exige escolher)
-    const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 ? ' danger' : ''), text: t }));
+    let idx = defaultYes ? 0 : 1; // padrão: cancelar (ação destrutiva exige escolher)
+    const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 && !defaultYes ? ' danger' : i === 0 ? ' primary' : ''), text: t }));
     const paint = () => btns.forEach((b, i) => b.classList.toggle('focus', i === idx));
+    const act = () => {
+      this.closeTop();
+      if (idx === 0) onYes();
+    };
+    btns.forEach((b, i) => {
+      b.addEventListener('mouseenter', () => {
+        if (idx !== i) {
+          idx = i;
+          paint();
+        }
+      });
+      b.addEventListener('click', () => {
+        idx = i;
+        act();
+      });
+    });
     const el = h('div', { class: 'modal' }, h('h2', { text: text }), h('div', { class: 'btns' }, ...btns));
     paint();
     this.show({
@@ -79,25 +95,45 @@ export class ModalHost {
         if (k === 'left' || k === 'right') {
           idx = idx === 0 ? 1 : 0;
           paint();
-        } else if (k === 'ok') {
-          this.closeTop();
-          if (idx === 0) onYes();
-        } else if (k === 'back') this.closeTop();
+        } else if (k === 'ok') act();
+        else if (k === 'back') this.closeTop();
         return true;
       },
     });
   }
 
-  /** Lista de opções (OK escolhe). */
-  choose<T>(title: string, options: { label: string; value: T; selected?: boolean }[], onPick: (v: T) => void): void {
+  /** Lista de opções (OK escolhe; clique também). */
+  choose<T>(title: string, options: { label: string; value: T; selected?: boolean }[], onPick: (v: T) => void, onCancel?: () => void): void {
     let idx = Math.max(0, options.findIndex((o) => o.selected));
-    const list = h('div', {});
+    const list = h('div', { class: 'choose-list' });
+    const rows = options.map((o, i) => {
+      const r = h('div', { class: 'setting focusable', text: (o.selected ? '● ' : '') + o.label });
+      r.addEventListener('mouseenter', () => {
+        if (idx !== i) {
+          idx = i;
+          paint();
+        }
+      });
+      r.addEventListener('click', () => {
+        idx = i;
+        pick();
+      });
+      list.appendChild(r);
+      return r;
+    });
     const paint = () => {
-      clear(list);
-      options.forEach((o, i) =>
-        list.appendChild(h('div', { class: 'setting focusable' + (i === idx ? ' focus' : ''), text: (o.selected ? '● ' : '') + o.label })),
-      );
+      rows.forEach((r, i) => r.classList.toggle('focus', i === idx));
+      const cur = rows[idx];
+      if (cur) list.scrollTop = Math.max(0, cur.offsetTop - 160);
     };
+    const pick = () => {
+      this.closeTop();
+      onPick(options[idx].value);
+    };
+    list.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      list.scrollTop += (e as WheelEvent).deltaY;
+    });
     paint();
     this.show({
       el: h('div', { class: 'modal' }, h('h2', { text: title }), list),
@@ -105,11 +141,11 @@ export class ModalHost {
         if (k === 'up') idx = Math.max(0, idx - 1);
         else if (k === 'down') idx = Math.min(options.length - 1, idx + 1);
         else if (k === 'ok') {
-          this.closeTop();
-          onPick(options[idx].value);
+          pick();
           return true;
         } else if (k === 'back') {
           this.closeTop();
+          onCancel?.();
           return true;
         }
         paint();
@@ -169,6 +205,39 @@ export class ModalHost {
         editing = false;
       }
     };
+    // mouse: o foco do campo vira o foco do formulário; botões respondem a passar/clicar
+    inputs.forEach((inp, i) => {
+      inp.addEventListener('focus', () => {
+        idx = i;
+        editing = !(inp instanceof HTMLSelectElement);
+        paint();
+      });
+      inp.addEventListener('blur', () => {
+        if (idx === i) editing = false;
+      });
+    });
+    wraps.forEach((w, i) =>
+      w.addEventListener('mouseenter', () => {
+        if (!editing && idx !== i) {
+          idx = i;
+          paint();
+        }
+      }),
+    );
+    submitBtn.addEventListener('mouseenter', () => {
+      if (!editing) {
+        idx = fields.length;
+        paint();
+      }
+    });
+    cancelBtn.addEventListener('mouseenter', () => {
+      if (!editing) {
+        idx = fields.length + 1;
+        paint();
+      }
+    });
+    submitBtn.addEventListener('click', () => submit());
+    cancelBtn.addEventListener('click', () => this.closeTop());
     const submit = () => {
       const vals: Record<string, string> = {};
       fields.forEach((f, i) => (vals[f.key] = inputs[i].value.trim()));
@@ -243,8 +312,15 @@ export class ModalHost {
     const msg = h('div', { class: 'warn' });
     const paint = () => (box.textContent = '•'.repeat(value.length) || '——');
     paint();
-    const el = h('div', { class: 'modal' }, h('h2', { text: title }), box, msg, h('div', { class: 'hint', text: `${minLen}–${maxLen} · OK` }));
-    this.show({
+    const press = (k: LogicalKey) => modal.onKey(k);
+    const pad = h('div', { class: 'numpad' });
+    for (const d of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'OK']) {
+      const b = h('span', { class: 'key focusable', text: d });
+      b.addEventListener('click', () => press(d === '⌫' ? 'left' : d === 'OK' ? 'ok' : (d as LogicalKey)));
+      pad.appendChild(b);
+    }
+    const el = h('div', { class: 'modal' }, h('h2', { text: title }), box, msg, pad, h('div', { class: 'hint', text: `${minLen}–${maxLen} · OK` }));
+    const modal: ModalBase = {
       el,
       onKey: (k) => {
         if (isDigit(k) && value.length < maxLen) value += k;
@@ -265,6 +341,7 @@ export class ModalHost {
         paint();
         return true;
       },
-    });
+    };
+    this.show(modal);
   }
 }

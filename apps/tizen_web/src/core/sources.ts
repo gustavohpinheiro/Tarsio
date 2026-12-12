@@ -5,6 +5,7 @@ import type { Net } from './net';
 import type { BlobStore, Prefs, Secrets, Store } from './storage';
 import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { SourceRecord } from '../types';
+import { applyAltServer, playlistHosts } from './altserver';
 
 export interface StatusEvent {
   phase: 'download' | 'parse' | 'epg' | 'done' | 'error';
@@ -81,17 +82,32 @@ export class SourceLoader {
     }
     const blob = await this.d.blobs.get(`playlist:${s.id}`);
     if (!blob) return false;
+    this.rememberHosts(s.id, blob);
     this.d.core.raw.load_m3u(s.id, blob, this.baseOf(s));
     return true;
   }
 
+  /** Guarda os hosts dos streams da playlist (o servidor alternativo é escolhido pelo host do item). */
+  private rememberHosts(sourceId: string, bytes: Uint8Array): void {
+    const hosts = playlistHosts(dec(bytes.subarray(0, 262144)));
+    const p = this.prefs();
+    const cur = p.srcHosts?.[sourceId];
+    if (cur && cur.join() === hosts.join()) return;
+    this.d.store.save('prefs', { ...DEFAULT_PREFS, ...p, srcHosts: { ...(p.srcHosts ?? {}), [sourceId]: hosts } });
+  }
+
+  /** Servidor alternativo da fonte (preferências da casca; o núcleo não conhece este campo). */
+  private alt(s: SourceRecord): string | undefined {
+    return this.prefs().altServers?.[s.id];
+  }
+
   private baseOf(s: SourceRecord): string | null {
-    return /^https?:\/\//i.test(s.url) ? s.url : null;
+    return /^https?:\/\//i.test(s.url) ? applyAltServer(s.url, this.alt(s)) : null;
   }
 
   private account(s: SourceRecord): { base: string; user: string; pass: string } {
     const pass = s.secret_ref ? (this.secrets()[s.secret_ref] ?? '') : '';
-    return { base: s.url.replace(/\/+$/, ''), user: s.username ?? '', pass };
+    return { base: applyAltServer(s.url.replace(/\/+$/, ''), this.alt(s)), user: s.username ?? '', pass };
   }
 
   /** Guarda bytes de um arquivo escolhido pelo usuário (M3U local) como se fosse a playlist. */
@@ -114,7 +130,7 @@ export class SourceLoader {
         if (up) bytes = up;
         else bytes = await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
       } else {
-        bytes = await this.d.net.fetchBytes(source.url, {
+        bytes = await this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
           timeoutMs: 60_000,
           userAgent: ua,
           onProgress: (loaded, total) =>
@@ -122,6 +138,7 @@ export class SourceLoader {
         });
       }
       await this.d.blobs.put(`playlist:${id}`, bytes);
+      this.rememberHosts(id, bytes);
       this.status({ phase: 'parse', sourceId: id, message: source.name });
       await nextFrame();
       const res = JSON.parse(this.d.core.raw.load_m3u(id, bytes, this.baseOf(source))) as {

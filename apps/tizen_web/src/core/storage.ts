@@ -92,6 +92,17 @@ export interface Prefs {
   userAgent: string;
   lastLiveCategory: string;
   volume: number;
+  /** DNS (sistema | google | cloudflare | custom) e valor do modo personalizado (IPv4 ou URL DoH). */
+  dnsMode: 'system' | 'google' | 'cloudflare' | 'custom';
+  dnsCustom: string;
+  /** Servidor alternativo por fonte (id da fonte -> host[:porta] ou URL base). */
+  altServers: Record<string, string>;
+  /** Hosts dos streams de cada fonte M3U (para achar a fonte do item pelo host). */
+  srcHosts: Record<string, string[]>;
+  /** O Modo leve automático já foi avaliado neste aparelho. */
+  lightChecked: boolean;
+  /** Dica "reabrir último canal" já recusada nesta sessão não é persistida; guarda só o ligar/desligar. */
+  reopenLastLive: boolean;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -102,6 +113,12 @@ export const DEFAULT_PREFS: Prefs = {
   userAgent: '',
   lastLiveCategory: '',
   volume: 100,
+  dnsMode: 'system',
+  dnsCustom: '',
+  altServers: {},
+  srcHosts: {},
+  lightChecked: false,
+  reopenLastLive: true,
 };
 
 export function loadPrefs(store: Store): Prefs {

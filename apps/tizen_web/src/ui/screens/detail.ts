@@ -5,6 +5,7 @@ import type { Item } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h } from '../dom';
+import { MIN_RESUME_SEC } from '../../core/resume';
 import { fmtDuration, tr } from '../strings';
 import { VirtualView } from '../virtual';
 
@@ -15,6 +16,7 @@ export class DetailScreen implements Screen {
   private btnIdx = 0;
   private zone: 'buttons' | 'seasons' | 'episodes' = 'buttons';
   private seasonIdx = 0;
+  private epFocus = 0;
   private epView: VirtualView<Item> | null = null;
   private episodes: Item[] = [];
   private loadingEps = false;
@@ -53,12 +55,12 @@ export class DetailScreen implements Screen {
   private buttons(): { label: string; run: () => void; primary?: boolean }[] {
     const b: { label: string; run: () => void; primary?: boolean }[] = [];
     if (this.item.kind === 'vod') {
-      const pos = this.item.pos ?? 0;
-      b.push({
-        label: pos > 30 ? tr('detail.resume', fmtDuration(pos)) : tr('detail.watch'),
-        primary: true,
-        run: () => this.ctx.playItem(this.item.id),
-      });
+      const e = this.ctx.resume.get(this.item.id);
+      const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);
+      if (pos >= MIN_RESUME_SEC) {
+        b.push({ label: tr('detail.continue_from', fmtDuration(pos)), primary: true, run: () => this.ctx.playItem(this.item.id, 'resume') });
+        b.push({ label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
+      } else b.push({ label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
     }
     b.push({
       label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
@@ -88,9 +90,18 @@ export class DetailScreen implements Screen {
     const meta = [it.year ? String(it.year) : '', it.rating ? `★ ${it.rating}` : '', it.dur ? fmtDuration(it.dur) : ''].filter(Boolean).join('  ·  ');
     const btns = this.buttons();
     this.btnIdx = Math.min(this.btnIdx, btns.length - 1);
-    const btnEls = btns.map((b, i) =>
-      h('span', { class: 'btn focusable' + (b.primary ? ' primary' : '') + (this.zone === 'buttons' && i === this.btnIdx ? ' focus' : ''), text: b.label }),
-    );
+    const btnEls = btns.map((b, i) => {
+      const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : '') + (this.zone === 'buttons' && i === this.btnIdx ? ' focus' : ''), text: b.label });
+      el.addEventListener('mouseenter', () => {
+        if (this.zone === 'buttons' && this.btnIdx === i) return;
+        this.zone = 'buttons';
+        this.btnIdx = i;
+        btnEls.forEach((x, j) => x.classList.toggle('focus', j === i));
+        this.epView?.setActive(false);
+      });
+      el.addEventListener('click', () => b.run());
+      return el;
+    });
     const info = h(
       'div',
       { class: 'info' },
@@ -119,11 +130,23 @@ export class DetailScreen implements Screen {
     }
     this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
     const sl = h('div', { style: { width: '300px' } }, h('div', { class: 'col-title', text: tr('detail.seasons') }));
-    seasons.forEach((s, i) =>
-      sl.appendChild(
-        h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } }, h('span', { class: 'name', text: tr('detail.season', s.season) })),
-      ),
-    );
+    seasons.forEach((s, i) => {
+      const row = h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } }, h('span', { class: 'name', text: tr('detail.season', s.season) }));
+      row.addEventListener('mouseenter', () => {
+        if (this.zone === 'seasons' && this.seasonIdx === i) return;
+        this.zone = 'seasons';
+        this.seasonIdx = i;
+        this.epFocus = 0;
+        this.render();
+      });
+      row.addEventListener('click', () => {
+        this.seasonIdx = i;
+        this.zone = 'episodes';
+        this.epFocus = 0;
+        this.render();
+      });
+      sl.appendChild(row);
+    });
     this.episodes = seasons[this.seasonIdx].episodes;
     const ev = new VirtualView<Item>({
       rowH: 64,
@@ -134,11 +157,29 @@ export class DetailScreen implements Screen {
         if (!e) return;
         el.appendChild(h('span', { class: 'num', text: String(e.number ?? '') }));
         el.appendChild(h('span', { class: 'name ell', text: e.name }));
-        if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
+        const r = this.ctx.resume.get(e.id);
+        if (r && r.done) el.appendChild(h('span', { class: 'sub', text: '✓' }));
+        else if (r && r.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((r.pos / r.dur) * 100)}%` }));
+        else if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
+      },
+      onHover: (i) => {
+        if (this.zone !== 'episodes') {
+          this.zone = 'episodes';
+          this.epFocus = i;
+          this.render();
+        } else {
+          this.epFocus = i;
+          this.epView?.setFocus(i, false);
+        }
+      },
+      onPick: (i) => {
+        this.epFocus = i;
+        const e = this.episodes[i];
+        if (e) this.ctx.playItem(e.id);
       },
     });
     ev.setData(this.episodes.length, (i) => this.episodes[i]);
-    ev.setFocus(this.epView && this.zone === 'episodes' ? this.epView.focusIndex : 0);
+    ev.setFocus(Math.min(this.epFocus, Math.max(0, this.episodes.length - 1)));
     ev.setActive(this.zone === 'episodes');
     this.epView = ev;
     wrap.appendChild(sl);
@@ -182,8 +223,12 @@ export class DetailScreen implements Screen {
     if (k === 'up') {
       if (ev.focusIndex === 0) this.zone = 'buttons';
       else ev.setFocus(ev.focusIndex - 1);
+      this.epFocus = Math.max(0, ev.focusIndex);
       if (this.zone === 'buttons') this.render();
-    } else if (k === 'down') ev.setFocus(ev.focusIndex + 1);
+    } else if (k === 'down') {
+      ev.setFocus(ev.focusIndex + 1);
+      this.epFocus = ev.focusIndex;
+    }
     else if (k === 'left') {
       this.zone = 'seasons';
       this.render();
