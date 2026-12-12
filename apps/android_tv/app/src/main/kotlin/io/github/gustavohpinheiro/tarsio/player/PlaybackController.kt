@@ -7,11 +7,13 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.gustavohpinheiro.tarsio.vm.PlayerPort
+import okhttp3.Call
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.iptv_ffi.PlaybackInfo
@@ -23,7 +25,8 @@ data class PlayerStatus(
     val playing: Boolean = false,
     val buffering: Boolean = false,
     val ended: Boolean = false,
-    val error: String? = null,
+    /** Falha classificada (DNS, HTTP, codec...); a UI a transforma em mensagem. */
+    val fault: PlayerFault? = null,
     val audio: List<TrackOption> = emptyList(),
     val text: List<TrackOption> = emptyList(),
     val textEnabled: Boolean = false,
@@ -33,7 +36,11 @@ data class PlayerStatus(
  * Reprodutor Media3 compartilhado pelo preview do "Ao vivo" e pelo player em tela cheia
  * (uma única instância evita reconectar ao trocar de tela). Implementa [PlayerPort].
  */
-class PlaybackController(private val context: Context) : PlayerPort {
+class PlaybackController(
+    private val context: Context,
+    /** Cliente HTTP compartilhado (DNS próprio e redirecionamentos entre protocolos). */
+    private val calls: Call.Factory,
+) : PlayerPort {
     private var exo: ExoPlayer? = null
     private var currentBufferMs = 0
 
@@ -58,7 +65,7 @@ class PlaybackController(private val context: Context) : PlayerPort {
                 (bufferMs * 2).coerceAtLeast(1_000),
             )
             .build()
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val http = OkHttpDataSource.Factory(calls)
         val p = ExoPlayer.Builder(context)
             .setLoadControl(load)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(http))
@@ -68,10 +75,17 @@ class PlaybackController(private val context: Context) : PlayerPort {
             override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
             override fun onTracksChanged(tracks: Tracks) = publish()
             override fun onPlayerError(error: PlaybackException) {
-                _status.value = _status.value.copy(error = "${error.errorCodeName}", playing = false)
+                _status.value = _status.value.copy(fault = classify(error), playing = false, buffering = false)
             }
         })
         return p
+    }
+
+    /** Traduz o erro do Media3 para [PlayerFault] (procura o status HTTP e as causas). */
+    private fun classify(e: PlaybackException): PlayerFault {
+        val causes = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
+        val http = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        return PlayerFaults.classify(e.errorCode, http, causes)
     }
 
     private fun publish() {
@@ -90,7 +104,7 @@ class PlaybackController(private val context: Context) : PlayerPort {
             playing = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
             ended = p.playbackState == Player.STATE_ENDED,
-            error = _status.value.error.takeIf { p.playerError != null },
+            fault = _status.value.fault.takeIf { p.playerError != null },
             audio = opts(C.TRACK_TYPE_AUDIO),
             text = opts(C.TRACK_TYPE_TEXT),
             textEnabled = !p.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) &&
@@ -105,8 +119,7 @@ class PlaybackController(private val context: Context) : PlayerPort {
         val p = exo ?: create(wanted).also { exo = it }
         val ua = info.headers.firstOrNull { it.name.equals("User-Agent", true) }?.value
         val extra = info.headers.filterNot { it.name.equals("User-Agent", true) }.associate { it.name to it.value }
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
+        val http = OkHttpDataSource.Factory(calls)
             .setDefaultRequestProperties(extra)
             .apply { if (ua != null) setUserAgent(ua) }
         p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(info.url)))
@@ -130,6 +143,10 @@ class PlaybackController(private val context: Context) : PlayerPort {
         val p = exo ?: return
         val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
         p.seekTo((p.currentPosition + deltaMs).coerceIn(0, dur))
+    }
+
+    override fun seekTo(positionMs: Long) {
+        exo?.seekTo(positionMs)
     }
 
     override fun positionMs(): Long = exo?.currentPosition ?: 0

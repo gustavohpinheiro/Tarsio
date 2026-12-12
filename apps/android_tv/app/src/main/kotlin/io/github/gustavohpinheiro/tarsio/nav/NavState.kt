@@ -5,6 +5,7 @@ sealed interface Route {
     val isRoot: Boolean get() = false
 
     data object Home : Route { override val isRoot = true }
+    data object Continue : Route { override val isRoot = true }
     data object Live : Route { override val isRoot = true }
     data object Guide : Route { override val isRoot = true }
     data object Movies : Route { override val isRoot = true }

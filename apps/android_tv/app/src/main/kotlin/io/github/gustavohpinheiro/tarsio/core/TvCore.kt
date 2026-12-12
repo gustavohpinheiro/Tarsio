@@ -1,5 +1,6 @@
 package io.github.gustavohpinheiro.tarsio.core
 
+import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -45,6 +46,10 @@ interface TvCore {
     fun categories(kind: MediaKind): List<CategoryInfo>
     fun itemsPage(kind: MediaKind, category: String?, offset: Int, limit: Int): ItemsPage
     fun search(query: String, limit: Int): SearchResults
+
+    /** Busca por nome dentro de uma categoria (`null` = todas) de um tipo de mídia. */
+    fun searchIn(kind: MediaKind, category: String?, query: String, limit: Int): List<MediaItem>
+    fun channel(sourceId: String, id: String): MediaItem?
     fun channelByNumber(number: Int): MediaItem?
     fun vodInfo(sourceId: String, id: String): MediaItem?
     fun seriesInfo(sourceId: String, id: String): SeriesDetails?
@@ -61,6 +66,22 @@ interface TvCore {
     fun favorites(kind: MediaKind): List<MediaItem>
     fun continueWatching(limit: Int): List<MediaItem>
     fun saveProgress(kind: MediaKind, sourceId: String, itemId: String, positionSecs: Long, durationSecs: Long?)
+    fun clearProgress(kind: MediaKind, sourceId: String, itemId: String)
+
+    // ---- assistidos (>= 95% ou marcados à mão)
+    fun watchedIds(kind: MediaKind): Set<String>
+    fun setWatched(item: MediaItem, watched: Boolean)
+
+    /** Episódios assistidos por série: id da série -> (assistidos, total). */
+    fun seriesWatchCounts(): Map<String, Pair<Int, Int>>
+
+    // ---- rede: DNS, servidor alternativo e preferências pequenas
+    fun dnsSettings(): DnsChoice
+    fun setDns(choice: DnsChoice)
+    fun altServer(sourceId: String): String?
+    fun setAltServer(sourceId: String, value: String?)
+    fun prefGet(key: String): String?
+    fun prefSet(key: String, value: String?)
 
     // ---- fontes
     fun addSourceM3u(name: String, url: String, userAgent: String?): String
@@ -108,7 +129,11 @@ interface TvCore {
 }
 
 /** Implementação real: delega ao `Engine` gerado pelo UniFFI. */
-class EngineCore(private val engine: EngineInterface) : TvCore {
+class EngineCore(
+    private val engine: EngineInterface,
+    /** Chamado na abertura e a cada troca de DNS (aplica o mesmo DNS ao player e às imagens). */
+    private val onDnsChanged: (DnsChoice) -> Unit = {},
+) : TvCore {
     private val _state = MutableStateFlow(engine.snapshot())
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
 
@@ -126,6 +151,7 @@ class EngineCore(private val engine: EngineInterface) : TvCore {
             }
         })
         _state.value = engine.snapshot()
+        onDnsChanged(dnsSettings())
     }
 
     override fun dispatch(action: UiAction) = engine.dispatch(action)
@@ -151,6 +177,10 @@ class EngineCore(private val engine: EngineInterface) : TvCore {
         engine.itemsPage(kind, category, offset.toUInt(), limit.toUInt())
 
     override fun search(query: String, limit: Int) = engine.search(query, limit.toUInt())
+    override fun searchIn(kind: MediaKind, category: String?, query: String, limit: Int) =
+        engine.searchIn(kind, category, query, limit.toUInt())
+
+    override fun channel(sourceId: String, id: String) = engine.channel(sourceId, id)
     override fun channelByNumber(number: Int) = engine.channelByNumber(number.toUInt())
     override fun vodInfo(sourceId: String, id: String) = engine.vodInfo(sourceId, id)
     override fun seriesInfo(sourceId: String, id: String) = engine.seriesInfo(sourceId, id)
@@ -178,6 +208,28 @@ class EngineCore(private val engine: EngineInterface) : TvCore {
         positionSecs: Long,
         durationSecs: Long?,
     ) = engine.saveProgress(kind, sourceId, itemId, positionSecs, durationSecs)
+
+    override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) =
+        engine.clearProgress(kind, sourceId, itemId)
+
+    override fun watchedIds(kind: MediaKind) = engine.watchedIds(kind).toSet()
+    override fun setWatched(item: MediaItem, watched: Boolean) =
+        engine.setWatched(item.kind, item.sourceId, item.id, watched, item.durationSecs)
+
+    override fun seriesWatchCounts() =
+        engine.seriesWatchCounts().associate { it.seriesId to (it.watched.toInt() to it.total.toInt()) }
+
+    override fun dnsSettings(): DnsChoice = engine.dnsSettings().let { DnsChoice(it.mode, it.custom) }
+
+    override fun setDns(choice: DnsChoice) {
+        engine.setDns(choice.mode, choice.custom)
+        onDnsChanged(dnsSettings())
+    }
+
+    override fun altServer(sourceId: String) = engine.altServer(sourceId)
+    override fun setAltServer(sourceId: String, value: String?) = engine.setAltServer(sourceId, value)
+    override fun prefGet(key: String) = engine.prefGet(key)
+    override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
 
     override fun addSourceM3u(name: String, url: String, userAgent: String?) =
         engine.addSourceM3u(name, url, userAgent, null)

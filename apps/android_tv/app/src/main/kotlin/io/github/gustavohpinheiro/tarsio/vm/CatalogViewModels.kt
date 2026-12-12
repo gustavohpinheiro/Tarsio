@@ -6,6 +6,7 @@ import io.github.gustavohpinheiro.tarsio.core.TvCore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.FfiException
+import uniffi.iptv_ffi.ItemsPage
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.NowNext
@@ -31,7 +33,13 @@ data class CatalogState(
     /** Já houve a primeira carga (distingue "carregando" de "vazio"). */
     val loaded: Boolean = false,
     val pinError: Boolean = false,
-)
+    /** Texto da busca dentro do catálogo (vazio = lista normal por categoria). */
+    val query: String = "",
+    /** `true` = a busca ignora a categoria selecionada e procura em todas. */
+    val searchAll: Boolean = false,
+) {
+    val searching: Boolean get() = query.isNotBlank()
+}
 
 /**
  * Base das telas de catálogo: categorias à esquerda, itens paginados (o catálogo fica no SQLite
@@ -42,12 +50,17 @@ open class PagedCatalogViewModel(
     private val kind: MediaKind,
     protected val io: CoroutineDispatcher = Dispatchers.IO,
     private val pageSize: Int = 100,
+    private val debounceMs: Long = 300,
 ) : ViewModel() {
 
     protected val _state = MutableStateFlow(CatalogState())
     val state: StateFlow<CatalogState> get() = _state
 
     private var pageJob: Job? = null
+    private var searchJob: Job? = null
+
+    /** Páginas menores no Modo leve (aparelhos com pouca memória). */
+    private fun effectivePageSize() = if (core.state.value.lightMode) minOf(pageSize, LIGHT_PAGE) else pageSize
 
     private var started = false
 
@@ -81,10 +94,30 @@ open class PagedCatalogViewModel(
         pageJob = viewModelScope.launch { loadPage(reset = true) }
     }
 
+    /** Busca (com debounce) dentro da categoria atual ou em todas; texto vazio volta à lista. */
+    fun setQuery(q: String) {
+        _state.update { it.copy(query = q) }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            if (q.isNotBlank()) delay(debounceMs)
+            pageJob?.cancel()
+            loadPage(reset = true)
+        }
+    }
+
+    /** Alterna "Todas as categorias" na busca. */
+    fun toggleSearchAll() {
+        _state.update { it.copy(searchAll = !it.searchAll) }
+        if (_state.value.searching) {
+            searchJob?.cancel()
+            searchJob = viewModelScope.launch { pageJob?.cancel(); loadPage(reset = true) }
+        }
+    }
+
     /** Pede a próxima página quando o foco chega perto do fim da lista. */
     fun loadMore() {
         val s = _state.value
-        if (s.loading || s.items.size >= s.total) return
+        if (s.loading || s.searching || s.items.size >= s.total) return
         pageJob = viewModelScope.launch { loadPage(reset = false) }
     }
 
@@ -93,7 +126,15 @@ open class PagedCatalogViewModel(
         val offset = if (reset) 0 else _state.value.items.size
         _state.update { it.copy(loading = true, error = null) }
         try {
-            val page = withContext(io) { core.itemsPage(kind, category, offset, pageSize) }
+            val query = _state.value.query.trim()
+            val page = if (query.isNotEmpty()) {
+                // busca no núcleo, restrita à categoria (a menos que "Todas as categorias" esteja ligado)
+                val scope = if (_state.value.searchAll) null else category
+                val found = withContext(io) { core.searchIn(kind, scope, query, SEARCH_LIMIT) }
+                ItemsPage(found, found.size.toUInt())
+            } else {
+                withContext(io) { core.itemsPage(kind, category, offset, effectivePageSize()) }
+            }
             _state.update {
                 it.copy(
                     items = if (reset) page.items else it.items + page.items,
@@ -145,6 +186,11 @@ open class PagedCatalogViewModel(
                 st.copy(items = st.items.map { if (it.id == item.id) it.copy(favorite = !item.favorite) else it })
             }
         }
+    }
+
+    private companion object {
+        const val LIGHT_PAGE = 30
+        const val SEARCH_LIMIT = 300
     }
 }
 

@@ -37,6 +37,8 @@ class FakePlayer : PlayerPort {
     override fun stop() { stopped = true }
     override fun togglePause() { paused++ }
     override fun seekBy(deltaMs: Long) { seeked += deltaMs }
+    var seekedTo = -1L
+    override fun seekTo(positionMs: Long) { seekedTo = positionMs }
     override fun positionMs() = position
     override fun durationMs() = duration
 }

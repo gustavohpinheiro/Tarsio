@@ -331,6 +331,7 @@ impl Runtime {
         let source = lock(&self.inner.reader)
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let source = self.inner.with_alt(&source);
         let (eps, cover, plot) = sync::fetch_series_info(
             &source,
             series_id,
@@ -351,6 +352,7 @@ impl Runtime {
         let source = lock(&self.inner.reader)
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let source = self.inner.with_alt(&source);
         let (cover, plot, year, dur) = sync::fetch_vod_info(
             &source,
             vod_id,
@@ -366,21 +368,46 @@ impl Runtime {
         Ok(())
     }
 
-    /// Completa a URL de reprodução com a senha do cofre (catálogos Xtream).
+    /// Completa a URL de reprodução com a senha do cofre (catálogos Xtream) e aplica o
+    /// "servidor alternativo" da fonte, se houver.
     pub fn resolve_url(&self, source_id: &str, url: &str) -> Result<String> {
-        if !url.contains(PASSWORD_PLACEHOLDER) {
-            return Ok(url.to_string());
+        let url = if url.contains(PASSWORD_PLACEHOLDER) {
+            let source = lock(&self.inner.reader)
+                .source(source_id)?
+                .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+            let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
+            let secret = self
+                .inner
+                .secrets
+                .get(&key)?
+                .ok_or(RuntimeError::MissingSecret)?;
+            resolve_secret_url(url, &secret)
+        } else {
+            url.to_string()
+        };
+        Ok(iptv_core::altserver::apply_alt_server_or_same(
+            &url,
+            self.alt_server(source_id).as_deref(),
+        ))
+    }
+
+    /// Servidor alternativo configurado para a fonte (`host[:porta]` ou URL base).
+    pub fn alt_server(&self, source_id: &str) -> Option<String> {
+        self.inner.alt_server(source_id)
+    }
+
+    /// Define (ou remove, com `None`/vazio) o servidor alternativo da fonte. O valor é validado.
+    pub fn set_alt_server(&self, source_id: &str, value: Option<&str>) -> Result<()> {
+        let key = iptv_core::altserver::setting_key(source_id);
+        let v = value.map(str::trim).unwrap_or("");
+        if v.is_empty() {
+            lock(&self.inner.writer).set_setting(&key, "")?;
+            return Ok(());
         }
-        let source = lock(&self.inner.reader)
-            .source(source_id)?
-            .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
-        let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
-        let secret = self
-            .inner
-            .secrets
-            .get(&key)?
-            .ok_or(RuntimeError::MissingSecret)?;
-        Ok(resolve_secret_url(url, &secret))
+        iptv_core::altserver::parse_alt_server(v)
+            .map_err(|e| RuntimeError::Invalid(e.to_string()))?;
+        lock(&self.inner.writer).set_setting(&key, v)?;
+        Ok(())
     }
 
     /// Caminho padrão do banco dentro de um diretório de dados.
@@ -390,6 +417,26 @@ impl Runtime {
 }
 
 impl Inner {
+    fn alt_server(&self, source_id: &str) -> Option<String> {
+        lock(&self.reader)
+            .get_setting(&iptv_core::altserver::setting_key(source_id))
+            .ok()
+            .flatten()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// Cópia da fonte com a URL trocada pelo servidor alternativo (só para baixar; o que vai
+    /// para o banco continua sendo a fonte original).
+    fn with_alt(&self, source: &Source) -> Source {
+        let mut s = source.clone();
+        s.url = iptv_core::altserver::apply_alt_server_or_same(
+            &source.url,
+            self.alt_server(&source.id).as_deref(),
+        );
+        s
+    }
+
     fn emit(&self, ev: RuntimeEvent) {
         let l = lock(&self.listener).clone();
         if let Some(l) = l {
@@ -605,7 +652,9 @@ impl Inner {
             .settings
             .allowed_cleartext_hosts
             .clone();
-        let fetched = sync::fetch_catalog(source, &self.secrets, &self.net_cfg, &hosts, cancel)?;
+        let effective = self.with_alt(source);
+        let fetched =
+            sync::fetch_catalog(&effective, &self.secrets, &self.net_cfg, &hosts, cancel)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(RuntimeError::Cancelled);
         }

@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,7 +30,9 @@ import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
+import io.github.gustavohpinheiro.tarsio.ui.components.ScreenHeader
 import io.github.gustavohpinheiro.tarsio.ui.components.SectionTitle
+import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
@@ -45,6 +49,7 @@ private sealed interface Form {
     data object Pin : Form
     data object Epg : Form
     data object Import : Form
+    data object DnsCustom : Form
 }
 
 private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
@@ -59,7 +64,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
     LaunchedEffect(snap.sources.size) { vm.load() }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        item { SectionTitle(stringResource(R.string.nav_settings)) }
+        item(key = "title") { ScreenHeader(stringResource(R.string.nav_settings)) }
         ui.message?.let { m ->
             item { Text(m, color = if (ui.messageIsError) TN.Error else TN.Turquoise, fontSize = 15.sp, modifier = Modifier.padding(bottom = 6.dp)) }
         }
@@ -90,6 +95,25 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
         item { SectionTitle(stringResource(R.string.settings_epg)) }
         item { ListRow(stringResource(R.string.settings_epg_url), { form = Form.Epg }, subtitle = ui.epgUrl.ifBlank { stringResource(R.string.settings_epg_none) }) }
 
+        // ---- DNS
+        item { SectionTitle(stringResource(R.string.settings_dns)) }
+        item { Text(stringResource(R.string.dns_hint), color = TN.Muted, fontSize = 14.sp) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.dns_label), color = TN.Muted, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val saved = ctx.getString(R.string.dns_saved)
+                    TvButton(stringResource(R.string.dns_system), { vm.setDns(DnsChoice("system"), saved) }, selected = ui.dns.mode == "system")
+                    TvButton(stringResource(R.string.dns_google), { vm.setDns(DnsChoice("google"), saved) }, selected = ui.dns.mode == "google")
+                    TvButton(stringResource(R.string.dns_cloudflare), { vm.setDns(DnsChoice("cloudflare"), saved) }, selected = ui.dns.mode == "cloudflare")
+                    TvButton(
+                        stringResource(R.string.dns_custom) + if (ui.dns.mode == "custom") ": " + ui.dns.custom.take(28) else "",
+                        { form = Form.DnsCustom }, selected = ui.dns.mode == "custom",
+                    )
+                }
+            }
+        }
+
         // ---- player
         item { SectionTitle(stringResource(R.string.settings_player)) }
         item {
@@ -111,6 +135,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
             }
         }
         item { Toggle(stringResource(R.string.settings_light), snap.lightMode, vm::setLightMode) }
+        item { Text(stringResource(R.string.settings_light_auto), color = TN.Muted, fontSize = 13.sp) }
         item { Toggle(stringResource(R.string.settings_logos), snap.showLogos, vm::setShowLogos) }
         item { Toggle(stringResource(R.string.settings_preview), snap.showPreview, vm::setShowPreview) }
 
@@ -148,14 +173,17 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
 
     when (val f = form) {
         Form.None -> {}
-        Form.NewM3u -> SourceDialog(null, false, { form = Form.None }) { name, url, _, _, ua ->
-            vm.addM3u(name, url, ua, ctx.getString(R.string.settings_added)); form = Form.None
+        Form.NewM3u -> SourceDialog(null, false, "", { form = Form.None }) { name, url, _, _, ua, alt ->
+            vm.addM3u(name, url, ua, ctx.getString(R.string.settings_added), alt); form = Form.None
         }
-        Form.NewXtream -> SourceDialog(null, true, { form = Form.None }) { name, url, user, pw, ua ->
-            vm.addXtream(name, url, user, pw, ua, ctx.getString(R.string.settings_added)); form = Form.None
+        Form.NewXtream -> SourceDialog(null, true, "", { form = Form.None }) { name, url, user, pw, ua, alt ->
+            vm.addXtream(name, url, user, pw, ua, ctx.getString(R.string.settings_added), alt); form = Form.None
         }
-        is Form.Edit -> SourceDialog(f.source, f.source.kind == SourceType.XTREAM, { form = Form.None }) { name, url, user, pw, ua ->
-            vm.updateSource(f.source.id, name, url, user.ifBlank { null }, pw.ifBlank { null }, ua, ctx.getString(R.string.settings_saved)); form = Form.None
+        is Form.Edit -> SourceDialog(f.source, f.source.kind == SourceType.XTREAM, ui.altServers[f.source.id].orEmpty(), { form = Form.None }) { name, url, user, pw, ua, alt ->
+            vm.updateSource(f.source.id, name, url, user.ifBlank { null }, pw.ifBlank { null }, ua, ctx.getString(R.string.settings_saved), alt ?: ""); form = Form.None
+        }
+        Form.DnsCustom -> TextDialog(stringResource(R.string.dns_custom_label), ui.dns.custom, { form = Form.None }) { v ->
+            vm.setDns(DnsChoice(if (v.isBlank()) "system" else "custom", v), ctx.getString(R.string.dns_saved)); form = Form.None
         }
         Form.Pin -> PinDialog(ui.hasPin, { form = Form.None }) { cur, new, remove ->
             when {
@@ -201,16 +229,21 @@ private fun Toggle(label: String, on: Boolean, set: (Boolean) -> Unit) {
 private fun SourceDialog(
     source: SourceInfo?,
     xtream: Boolean,
+    initialAlt: String,
     onDismiss: () -> Unit,
-    onSave: (name: String, url: String, user: String, password: String, userAgent: String?) -> Unit,
+    onSave: (name: String, url: String, user: String, password: String, userAgent: String?, altServer: String?) -> Unit,
 ) {
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
     var url by remember { mutableStateOf(source?.url.orEmpty()) }
     var user by remember { mutableStateOf(source?.username.orEmpty()) }
     var pw by remember { mutableStateOf("") }
     var ua by remember { mutableStateOf(source?.userAgent.orEmpty()) }
+    var alt by remember { mutableStateOf(initialAlt) }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(560.dp).background(TN.Graphite).padding(24.dp)) {
+        Column(
+            Modifier.width(560.dp).heightIn(max = 560.dp).background(TN.Graphite)
+                .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp),
+        ) {
             Text(stringResource(if (xtream) R.string.settings_add_xtream else R.string.settings_add_m3u), fontSize = 22.sp)
             TvTextField(stringResource(R.string.field_name), name, { name = it })
             TvTextField(stringResource(if (xtream) R.string.field_server else R.string.field_url), url, { url = it })
@@ -219,8 +252,9 @@ private fun SourceDialog(
                 TvTextField(stringResource(if (source != null) R.string.field_password_keep else R.string.field_password), pw, { pw = it }, password = true)
             }
             TvTextField(stringResource(R.string.field_ua), ua, { ua = it })
+            TvTextField(stringResource(R.string.field_alt_server), alt, { alt = it })
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvButton(stringResource(R.string.save), { onSave(name, url, user, pw, ua.ifBlank { null }) }, primary = true)
+                TvButton(stringResource(R.string.save), { onSave(name, url, user, pw, ua.ifBlank { null }, alt.trim()) }, primary = true)
                 TvButton(stringResource(R.string.cancel), onDismiss)
             }
         }

@@ -69,7 +69,7 @@ impl Store {
         &self,
         kind: CategoryKind,
         (cols, name_col): (&str, &str),
-        (source_id, query, limit): (&str, &str, usize),
+        (source_id, category, query, limit): (&str, Option<&str>, &str, usize),
         map: RowMap<T>,
     ) -> Result<Vec<T>> {
         let q = fold(query);
@@ -83,6 +83,7 @@ impl Store {
              WHERE ch.source_id = ?1
                AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
                AND fold(ch.{name_col}) LIKE ?2 ESCAPE '\\'
+               AND (?5 IS NULL OR ch.category_id = ?5)
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
@@ -97,7 +98,8 @@ impl Store {
                 source_id,
                 like_pattern(&q, false),
                 like_pattern(&q, true),
-                limit as i64
+                limit as i64,
+                category
             ],
             map,
         )?;
@@ -111,28 +113,61 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Channel>> {
+        self.search_channels_in(source_id, None, query, limit)
+    }
+
+    /// Como [`Store::search_channels`], restrita a uma categoria (`None` = todas).
+    pub fn search_channels_in(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Channel>> {
         self.search_items(
             CategoryKind::Live,
             (CHANNEL_COLS, "name"),
-            (source_id, query, limit),
+            (source_id, category, query, limit),
             channel_from_row,
         )
     }
 
     pub fn search_vod(&self, source_id: &str, query: &str, limit: usize) -> Result<Vec<Vod>> {
+        self.search_vod_in(source_id, None, query, limit)
+    }
+
+    /// Filmes cujo título casa com `query`, restritos a uma categoria (`None` = todas).
+    pub fn search_vod_in(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Vod>> {
         self.search_items(
             CategoryKind::Vod,
             (VOD_COLS, "title"),
-            (source_id, query, limit),
+            (source_id, category, query, limit),
             vod_from_row,
         )
     }
 
     pub fn search_series(&self, source_id: &str, query: &str, limit: usize) -> Result<Vec<Series>> {
+        self.search_series_in(source_id, None, query, limit)
+    }
+
+    /// Séries cujo título casa com `query`, restritas a uma categoria (`None` = todas).
+    pub fn search_series_in(
+        &self,
+        source_id: &str,
+        category: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Series>> {
         self.search_items(
             CategoryKind::Series,
             (SERIES_COLS, "title"),
-            (source_id, query, limit),
+            (source_id, category, query, limit),
             series_from_row,
         )
     }
@@ -335,5 +370,71 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Marca/desmarca um item como assistido. Marcar grava posição = duração (ou 1/1 sem
+    /// duração conhecida), o que passa do limite de 95% e some de "continuar assistindo".
+    pub fn set_watched(
+        &mut self,
+        profile_id: i64,
+        source_id: &str,
+        kind: CategoryKind,
+        item_key: &str,
+        watched: bool,
+        duration_secs: Option<i64>,
+    ) -> Result<()> {
+        if watched {
+            let d = duration_secs.filter(|d| *d > 0).unwrap_or(1);
+            self.set_progress(profile_id, source_id, kind, item_key, d, Some(d))
+        } else {
+            self.clear_progress(profile_id, source_id, kind, item_key)
+        }
+    }
+
+    /// Chaves dos itens assistidos (posição a partir de 95% da duração).
+    pub fn watched_keys(
+        &self,
+        profile_id: i64,
+        source_id: &str,
+        kind: CategoryKind,
+    ) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT item_key FROM progress
+             WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3
+               AND duration_secs > 0 AND position_secs * 100 >= duration_secs * 95",
+        )?;
+        let rows = st.query_map(params![profile_id, source_id, cat_kind_str(kind)], |r| {
+            r.get::<_, String>(0)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Por série (com episódios já carregados): `(id, assistidos, total)`; só as com algum assistido.
+    pub fn series_watch_counts(
+        &self,
+        profile_id: i64,
+        source_id: &str,
+    ) -> Result<Vec<(String, u32, u32)>> {
+        let mut st = self.conn.prepare(
+            "SELECT e.series_id, COUNT(*),
+                    SUM(CASE WHEN p.duration_secs > 0
+                              AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END)
+             FROM episodes e
+             LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = e.source_id
+                                 AND p.kind = 'series' AND p.item_key = e.id
+             WHERE e.source_id = ?2
+               AND e.generation = (SELECT generation FROM sources WHERE id = ?2)
+             GROUP BY e.series_id
+             HAVING SUM(CASE WHEN p.duration_secs > 0
+                              AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END) > 0",
+        )?;
+        let rows = st.query_map(params![profile_id, source_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, u32>(1)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

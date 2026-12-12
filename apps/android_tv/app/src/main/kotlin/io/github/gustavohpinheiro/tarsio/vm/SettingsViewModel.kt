@@ -3,6 +3,7 @@ package io.github.gustavohpinheiro.tarsio.vm
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,9 @@ data class SettingsUi(
     val hasPin: Boolean = false,
     val profiles: List<ProfileInfo> = emptyList(),
     val liveCategories: List<CategoryInfo> = emptyList(),
+    val dns: DnsChoice = DnsChoice(),
+    /** Servidor alternativo por id de fonte (só as que têm um configurado). */
+    val altServers: Map<String, String> = emptyMap(),
     /** Mensagem de resultado da última operação (texto pronto para exibir). */
     val message: String? = null,
     val messageIsError: Boolean = false,
@@ -42,6 +46,9 @@ class SettingsViewModel(
                         hasPin = core.hasPin(),
                         profiles = core.profiles(),
                         liveCategories = runCatching { core.categories(MediaKind.LIVE) }.getOrDefault(emptyList()),
+                        dns = core.dnsSettings(),
+                        altServers = core.state.value.sources
+                            .mapNotNull { src -> core.altServer(src.id)?.let { src.id to it } }.toMap(),
                     )
                 }.getOrDefault(SettingsUi())
             }
@@ -72,11 +79,32 @@ class SettingsViewModel(
     }
 
     // ---- fontes
-    fun addM3u(name: String, url: String, userAgent: String?, ok: String) =
-        run(ok) { core.addSourceM3u(name, url, userAgent?.ifBlank { null }) }
+    fun addM3u(name: String, url: String, userAgent: String?, ok: String, altServer: String? = null) =
+        run(ok, reload = true) {
+            val id = core.addSourceM3u(name, url, userAgent?.ifBlank { null })
+            applyAltServer(id, altServer, current = null)
+        }
 
-    fun addXtream(name: String, baseUrl: String, user: String, password: String, userAgent: String?, ok: String) =
-        run(ok) { core.addSourceXtream(name, baseUrl, user, password, userAgent?.ifBlank { null }) }
+    fun addXtream(
+        name: String,
+        baseUrl: String,
+        user: String,
+        password: String,
+        userAgent: String?,
+        ok: String,
+        altServer: String? = null,
+    ) = run(ok, reload = true) {
+        val id = core.addSourceXtream(name, baseUrl, user, password, userAgent?.ifBlank { null })
+        applyAltServer(id, altServer, current = null)
+    }
+
+    /** Grava o servidor alternativo e, se mudou, atualiza a fonte para baixar pelo novo endereço. */
+    private fun applyAltServer(id: String, value: String?, current: String?) {
+        val v = value?.trim().orEmpty()
+        if (v == current.orEmpty()) return
+        core.setAltServer(id, v.ifEmpty { null })
+        core.refreshSource(id)
+    }
 
     fun updateSource(
         id: String,
@@ -86,11 +114,18 @@ class SettingsViewModel(
         password: String?,
         userAgent: String?,
         ok: String,
-    ) = run(ok) { core.updateSource(id, name, url, user, password, userAgent?.ifBlank { null }) }
+        altServer: String? = null,
+    ) = run(ok, reload = true) {
+        core.updateSource(id, name, url, user, password, userAgent?.ifBlank { null })
+        applyAltServer(id, altServer, current = core.altServer(id))
+    }
 
     fun removeSource(id: String) = run { core.removeSource(id) }
     fun refreshSource(id: String) = run { core.refreshSource(id) }
     fun refreshAll() = run { core.refreshAllSources() }
+
+    // ---- DNS
+    fun setDns(choice: DnsChoice, ok: String) = run(ok, reload = true) { core.setDns(choice) }
 
     // ---- EPG
     fun saveEpgUrl(url: String, ok: String) = run(ok, reload = true) { core.setEpgUrl(url.ifBlank { null }) }

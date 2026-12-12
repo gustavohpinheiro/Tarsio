@@ -146,3 +146,52 @@ fn episodios_sob_demanda_e_continuar_assistindo() {
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].item_key, "v1");
 }
+
+#[test]
+fn busca_restrita_a_categoria() {
+    let st = setup();
+    // "acao" aparece em dois canais da categoria Filmes; em News não há nenhum
+    let r = st
+        .search_channels_in("s1", Some("Filmes"), "acao", 10)
+        .unwrap();
+    assert_eq!(r.len(), 2);
+    assert!(st
+        .search_channels_in("s1", Some("News"), "acao", 10)
+        .unwrap()
+        .is_empty());
+    let r = st
+        .search_channels_in("s1", Some("News"), "noticias", 10)
+        .unwrap();
+    assert_eq!(r.len(), 1);
+    // sem categoria = todas (mesmo resultado da busca global)
+    assert_eq!(
+        st.search_channels_in("s1", None, "acao", 10).unwrap().len(),
+        st.search_channels("s1", "acao", 10).unwrap().len()
+    );
+    // filmes e séries
+    assert_eq!(
+        st.search_vod_in("s1", Some("V"), "ultimo", 5)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(st
+        .search_vod_in("s1", Some("X"), "ultimo", 5)
+        .unwrap()
+        .is_empty());
+    assert!(st
+        .search_series_in("s1", Some("inexistente"), "serie", 5)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn busca_em_categoria_oculta_continua_vazia() {
+    let mut st = setup();
+    st.hide_category("s1", CategoryKind::Live, "News", true)
+        .unwrap();
+    assert!(st
+        .search_channels_in("s1", Some("News"), "noticias", 10)
+        .unwrap()
+        .is_empty());
+}

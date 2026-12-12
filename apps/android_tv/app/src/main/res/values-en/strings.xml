@@ -100,4 +100,62 @@
     <string name="field_password">Password</string>
     <string name="field_password_keep">Password (empty = keep)</string>
     <string name="field_ua">User-Agent (optional)</string>
+    <string name="nav_continue">Continue</string>
+    <string name="action_remove">Remove</string>
+    <string name="continue_empty_title">Nothing in progress</string>
+    <string name="continue_empty_body">When you stop a movie or episode halfway, it shows up here so you can resume it.</string>
+    <string name="continue_left" formatted="true">%1$s left</string>
+    <string name="back_button">← Back</string>
+    <string name="search_in_category">Search this category</string>
+    <string name="search_in_all">Search everything</string>
+    <string name="search_all_cats">All categories</string>
+    <string name="search_no_results" formatted="true">No results for \"%1$s\".</string>
+    <string name="search_type_here">Type here (keyboard or remote)</string>
+    <string name="resume_title">Keep watching?</string>
+    <string name="resume_start">From the start</string>
+    <string name="player_reconnecting" formatted="true">Reconnecting… (try %1$d of %2$d)</string>
+    <string name="player_next_episode">Next episode</string>
+    <string name="player_close">Close</string>
+    <string name="player_play_pause">Pause / play</string>
+    <string name="fault_dns">Could not reach the server (DNS). Try another DNS in Settings.</string>
+    <string name="fault_http_auth" formatted="true">The server denied access (error %1$d). Check username, password and subscription.</string>
+    <string name="fault_http_4xx" formatted="true">The server could not find this content (error %1$d).</string>
+    <string name="fault_http_5xx" formatted="true">The server is having problems (error %1$d). Try again shortly.</string>
+    <string name="fault_http_other">The server answered with an error.</string>
+    <string name="fault_codec">This device cannot play this video or audio format (codec).</string>
+    <string name="fault_network">Connection to the server failed. Check your internet.</string>
+    <string name="fault_timeout">The server took too long to respond.</string>
+    <string name="fault_other">This content could not be played.</string>
+    <string name="last_live_title">Reopen the last channel?</string>
+    <string name="last_live_body" formatted="true">You were watching %1$s.</string>
+    <string name="last_live_open">Reopen</string>
+    <string name="last_live_no">Not now</string>
+    <string name="home_recent_live">Recent channels</string>
+    <string name="home_movies">Movies</string>
+    <string name="home_series">Series</string>
+    <string name="home_hero_play">Watch</string>
+    <string name="home_hero_continue">Continue</string>
+    <string name="home_hero_tag">Featured</string>
+    <string name="home_row_empty_fav">Mark movies, series and channels with ★ to see them here.</string>
+    <string name="home_row_empty_continue">Nothing in progress. Start a movie or episode.</string>
+    <string name="home_row_empty_live">Channels you watch show up here.</string>
+    <string name="settings_dns">DNS</string>
+    <string name="dns_system">System</string>
+    <string name="dns_google">Google (DoH)</string>
+    <string name="dns_cloudflare">Cloudflare (DoH)</string>
+    <string name="dns_custom">Custom</string>
+    <string name="dns_custom_label">Resolver IPv4 (e.g. 8.8.8.8) or DoH URL (https://…)</string>
+    <string name="dns_hint">If your indisponível, pick Google or Cloudflare (DNS over HTTPS). Applies to playlists, guide and video.</string>
+    <string name="dns_saved">DNS saved.</string>
+    <string name="dns_label">Resolver</string>
+    <string name="field_alt_server">Alternate server (host[:port] or base URL) — optional</string>
+    <string name="settings_light_auto">Light mode turns on by itself on first run on low-memory devices.</string>
+    <string name="settings_alt_server_saved">Alternate server saved.</string>
+    <string name="watched_badge">Watched</string>
+    <string name="watched_count" formatted="true">%1$d/%2$d watched</string>
+    <string name="mark_watched">Mark as watched</string>
+    <string name="unmark_watched">Unmark watched</string>
+    <string name="filter_all">All</string>
+    <string name="filter_unwatched">Unwatched</string>
+    <string name="filter_watched">Watched</string>
 </resources>

@@ -1,22 +1,73 @@
 package io.github.gustavohpinheiro.tarsio
 
+import android.app.ActivityManager
 import android.app.Application
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import io.github.gustavohpinheiro.tarsio.core.EngineCore
 import io.github.gustavohpinheiro.tarsio.core.KeystoreSecretStore
+import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.net.HttpClients
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
 import uniffi.iptv_ffi.Engine
 
-/** Application: cria o núcleo Rust e o reprodutor uma única vez. */
-class TarsioApp : Application() {
+/** Application: cria o núcleo Rust, o cliente HTTP e o reprodutor uma única vez. */
+class TarsioApp : Application(), ImageLoaderFactory {
+    /** Cliente HTTP único (player e imagens), com o DNS escolhido pelo usuário. */
+    val http: HttpClients by lazy { HttpClients() }
+
     val core: TvCore by lazy {
         val engine = Engine(
             filesDir.resolve("nucleo").absolutePath,
             KeystoreSecretStore(this),
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
-        EngineCore(engine)
+        EngineCore(engine, onDnsChanged = http::applyDns).also { applyAutoLightMode(it) }
     }
 
-    val playback: PlaybackController by lazy { PlaybackController(this) }
+    val playback: PlaybackController by lazy { PlaybackController(this, http.okHttp) }
+
+    /** Aparelho com pouca memória (≈1 GB ou marcado como "low RAM" pelo sistema). */
+    val isLowEnd: Boolean by lazy {
+        val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        am.isLowRamDevice || am.memoryClass <= LOW_MEMORY_CLASS_MB
+    }
+
+    /** Na primeira execução liga o "Modo leve" sozinho em aparelhos fracos (o usuário pode desligar). */
+    private fun applyAutoLightMode(core: TvCore) {
+        if (core.prefGet(PrefKeys.LIGHT_AUTO_DONE) != null) return
+        runCatching {
+            if (isLowEnd) core.setLightMode(true)
+            core.prefSet(PrefKeys.LIGHT_AUTO_DONE, "1")
+        }
+    }
+
+    /** Imagens: cache pequeno e decodificação enxuta; em aparelho fraco, RGB565 e cache menor. */
+    override fun newImageLoader(): ImageLoader {
+        val low = isLowEnd
+        return ImageLoader.Builder(this)
+            .okHttpClient(http.okHttp)
+            .memoryCache {
+                MemoryCache.Builder(this).maxSizePercent(if (low) 0.08 else 0.2).build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("imagens"))
+                    .maxSizeBytes(if (low) 32L * 1024 * 1024 else 96L * 1024 * 1024)
+                    .build()
+            }
+            .allowRgb565(low)
+            .bitmapConfig(if (low) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+            .crossfade(false)
+            .respectCacheHeaders(false)
+            .build()
+    }
+
+    private companion object {
+        const val LOW_MEMORY_CLASS_MB = 96
+    }
 }

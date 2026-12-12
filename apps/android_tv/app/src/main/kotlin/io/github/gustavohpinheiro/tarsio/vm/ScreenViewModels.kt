@@ -2,7 +2,9 @@ package io.github.gustavohpinheiro.tarsio.vm
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.parseRecents
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,12 +28,20 @@ data class HomeState(
     val favoriteChannels: List<MediaItem> = emptyList(),
     val favoriteMovies: List<MediaItem> = emptyList(),
     val favoriteSeries: List<MediaItem> = emptyList(),
+    val recentLive: List<MediaItem> = emptyList(),
+    val movies: List<MediaItem> = emptyList(),
+    val series: List<MediaItem> = emptyList(),
+    /** Último canal ao vivo assistido (oferecido ao abrir o app). */
+    val lastLive: MediaItem? = null,
     val loaded: Boolean = false,
 ) {
     val favorites: List<MediaItem> get() = favoriteChannels + favoriteMovies + favoriteSeries
+
+    /** Destaque do topo: o que está em andamento; senão o primeiro filme ou série. */
+    val hero: MediaItem? get() = continueWatching.firstOrNull() ?: movies.firstOrNull() ?: series.firstOrNull()
 }
 
-/** Faixas "Continuar assistindo" e "Favoritos" da tela inicial. */
+/** Início: destaque e faixas (continuar assistindo, favoritos, canais recentes, filmes, séries). */
 class HomeViewModel(
     private val core: TvCore,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -41,18 +51,60 @@ class HomeViewModel(
 
     fun refresh() {
         viewModelScope.launch {
+            val light = core.state.value.lightMode
+            val rowSize = if (light) 10 else ROW_SIZE
             val s = withContext(io) {
                 runCatching {
+                    val recents = parseRecents(core.prefGet(PrefKeys.RECENT_LIVE)).take(rowSize)
+                        .mapNotNull { (src, id) -> runCatching { core.channel(src, id) }.getOrNull() }
+                    val last = parseRecents(core.prefGet(PrefKeys.LAST_LIVE)).firstOrNull()
+                        ?.let { (src, id) -> runCatching { core.channel(src, id) }.getOrNull() }
                     HomeState(
-                        continueWatching = core.continueWatching(20),
+                        continueWatching = core.continueWatching(rowSize),
                         favoriteChannels = core.favorites(MediaKind.LIVE),
                         favoriteMovies = core.favorites(MediaKind.MOVIE),
                         favoriteSeries = core.favorites(MediaKind.SERIES),
+                        recentLive = recents,
+                        movies = runCatching { core.itemsPage(MediaKind.MOVIE, null, 0, rowSize).items }.getOrDefault(emptyList()),
+                        series = runCatching { core.itemsPage(MediaKind.SERIES, null, 0, rowSize).items }.getOrDefault(emptyList()),
+                        lastLive = last,
                         loaded = true,
                     )
                 }.getOrDefault(HomeState(loaded = true))
             }
             _state.value = s
+        }
+    }
+
+    private companion object {
+        const val ROW_SIZE = 20
+    }
+}
+
+// ------------------------------------------------------------- Continuar assistindo
+
+data class ContinueState(val items: List<MediaItem> = emptyList(), val loaded: Boolean = false)
+
+/** Tela "Continuar assistindo": filmes e episódios em andamento (30 s a 95%), mais recentes primeiro. */
+class ContinueViewModel(
+    private val core: TvCore,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
+    private val _state = MutableStateFlow(ContinueState())
+    val state: StateFlow<ContinueState> get() = _state
+
+    fun refresh() {
+        viewModelScope.launch {
+            val items = withContext(io) { runCatching { core.continueWatching(60) }.getOrDefault(emptyList()) }
+            _state.value = ContinueState(items, loaded = true)
+        }
+    }
+
+    /** Tira o item da lista (apaga a posição salva). */
+    fun remove(item: MediaItem) {
+        _state.update { st -> st.copy(items = st.items.filterNot { it.id == item.id && it.kind == item.kind }) }
+        viewModelScope.launch {
+            withContext(io) { runCatching { core.clearProgress(item.kind, item.sourceId, item.id) } }
         }
     }
 }

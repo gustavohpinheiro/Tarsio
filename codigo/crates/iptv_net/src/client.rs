@@ -11,6 +11,7 @@ use iptv_core::model::{Source, SourceKind};
 use iptv_core::netpolicy::NetPolicy;
 use url::Url;
 
+use crate::dns::{tls_config, ConfigurableResolver, DnsHandle};
 use crate::error::{map_io, map_ureq, NetError};
 
 /// Limite do corpo de uma lista/EPG: 512 MiB.
@@ -25,6 +26,8 @@ pub struct NetConfig {
     pub connect_timeout: Duration,
     /// User-agent padrão (cada fonte pode sobrescrever).
     pub user_agent: String,
+    /// DNS usado em todas as conexões (compartilhado: trocar o modo vale para todos os clientes).
+    pub dns: DnsHandle,
 }
 
 impl Default for NetConfig {
@@ -33,6 +36,7 @@ impl Default for NetConfig {
             timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
             user_agent: "iptv-player/0.1".to_string(),
+            dns: DnsHandle::default(),
         }
     }
 }
@@ -74,9 +78,6 @@ fn host_of(u: &Url) -> Option<String> {
 
 impl HttpClient {
     /// Cliente restrito aos hosts das `sources` (HTTP simples só para eles).
-    // `default_provider` do ring está marcado como obsoleto (sem criptografia pós-quântica);
-    // é o provedor que não exige aws-lc-rs, necessário na compilação cruzada Android.
-    #[allow(deprecated)]
     pub fn new(sources: &[Source], cfg: NetConfig) -> Self {
         let mut hosts = BTreeSet::new();
         for s in sources {
@@ -86,7 +87,7 @@ impl HttpClient {
                 }
             }
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             // Redirecionamentos são tratados à mão para reaplicar a política a cada salto.
             .max_redirects(0)
@@ -96,16 +97,14 @@ impl HttpClient {
             // Sem proxy implícito do ambiente: o destino é sempre o host da fonte.
             .proxy(None)
             // TLS: rustls com provedor `ring` (sem aws-lc-rs), para compilar para Android.
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::Rustls)
-                    .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-                        rustls::crypto::ring::default_provider(),
-                    ))
-                    .build(),
-            )
-            .build()
-            .into();
+            .tls_config(tls_config())
+            .build();
+        // Resolvedor próprio: DNS do sistema ou DoH/UDP escolhido pelo usuário.
+        let agent = ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            ConfigurableResolver::new(cfg.dns.clone()),
+        );
         Self {
             agent,
             policy: NetPolicy::from_sources(sources),

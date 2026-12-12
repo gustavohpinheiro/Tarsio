@@ -3,6 +3,7 @@
 //! Todos os módulos recebem dados já lidos (bytes, `&str`, `BufRead`) e devolvem
 //! estruturas de domínio. Efeitos colaterais ficam a cargo das camadas superiores.
 
+pub mod altserver;
 pub mod catchup;
 pub mod config_export;
 pub mod diagnostics;

@@ -70,6 +70,12 @@ android {
     }
 }
 
+// Os tipos gerados pelo UniFFI (data classes) são tratados como estáveis pelo Compose: sem isso
+// cada recomposição reavalia cartões/linhas inteiros por causa dos `var`/`List` dos bindings.
+composeCompiler {
+    stabilityConfigurationFile.set(layout.projectDirectory.file("compose_stability.conf"))
+}
+
 // ---------------------------------------------------------------- Rust (cargo-ndk)
 
 val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
@@ -130,6 +136,13 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    // Reprodução pela pilha OkHttp: permite DNS próprio (DoH/UDP) e redirecionamentos entre hosts.
+    implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    val okhttp = "4.12.0"
+    implementation("com.squareup.okhttp3:okhttp:$okhttp")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:$okhttp")
+    // Aplica o perfil de classes quentes (baseline-prof.txt) na primeira execução (builds release).
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
 
@@ -137,5 +150,6 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:$okhttp")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

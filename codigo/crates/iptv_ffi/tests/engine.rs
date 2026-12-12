@@ -336,6 +336,54 @@ fn xtream_series_filmes_e_progresso() {
     let cw = e.continue_watching(10).unwrap();
     assert_eq!(cw.len(), 1);
     assert_eq!(cw[0].subtitle.as_deref(), Some("Minha Série"));
+    // menos de 30 s assistidos não conta como "em andamento"
+    e.save_progress(
+        MediaKind::Episode,
+        id.clone(),
+        ep.id.clone(),
+        10,
+        Some(1200),
+    )
+    .unwrap();
+    assert!(e.continue_watching(10).unwrap().is_empty());
+    // marcar como assistido manualmente: aparece em watched_ids, some de continuar e desmarca
+    e.save_progress(
+        MediaKind::Episode,
+        id.clone(),
+        ep.id.clone(),
+        300,
+        Some(1200),
+    )
+    .unwrap();
+    assert!(e.watched_ids(MediaKind::Episode).unwrap().is_empty());
+    e.set_watched(
+        MediaKind::Episode,
+        id.clone(),
+        ep.id.clone(),
+        true,
+        Some(1200),
+    )
+    .unwrap();
+    assert_eq!(
+        e.watched_ids(MediaKind::Episode).unwrap(),
+        vec![ep.id.clone()]
+    );
+    assert!(e.continue_watching(10).unwrap().is_empty());
+    let w = e.series_watch_counts().unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!((w[0].watched, w[0].total), (1, 2));
+    e.set_watched(MediaKind::Episode, id.clone(), ep.id.clone(), false, None)
+        .unwrap();
+    assert!(e.watched_ids(MediaKind::Episode).unwrap().is_empty());
+    assert!(e.series_watch_counts().unwrap().is_empty());
+    e.save_progress(
+        MediaKind::Episode,
+        id.clone(),
+        ep.id.clone(),
+        300,
+        Some(1200),
+    )
+    .unwrap();
     // concluído (acima de 95%) sai da lista e retoma do início
     e.save_progress(
         MediaKind::Episode,
@@ -409,4 +457,68 @@ fn m3u_por_bytes_funciona_offline() {
         e.add_source_m3u("x".into(), "ftp://x".into(), None, None),
         Err(FfiError::Invalid { .. })
     ));
+}
+
+#[test]
+fn busca_dentro_da_categoria() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, _id) = with_m3u(dir.path());
+    // "canal" casa com os três; restrito a Esportes, só dois
+    let todos = e
+        .search_in(MediaKind::Live, None, "canal".into(), 50)
+        .unwrap();
+    assert_eq!(todos.len(), 3);
+    let esp = e
+        .search_in(MediaKind::Live, Some("Esportes".into()), "canal".into(), 50)
+        .unwrap();
+    assert_eq!(esp.len(), 2);
+    let um = e
+        .search_in(MediaKind::Live, Some("Esportes".into()), "dois".into(), 50)
+        .unwrap();
+    assert_eq!(um.len(), 1);
+    assert_eq!(um[0].title, "Canal Dois");
+    assert!(e
+        .search_in(MediaKind::Live, Some("Notícias".into()), "dois".into(), 50)
+        .unwrap()
+        .is_empty());
+    assert!(e
+        .search_in(MediaKind::Movie, None, "x".into(), 5)
+        .unwrap()
+        .is_empty());
+    assert!(matches!(
+        e.search_in(MediaKind::Episode, None, "x".into(), 5),
+        Err(FfiError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn dns_e_servidor_alternativo_persistem() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, id) = with_m3u(dir.path());
+    assert_eq!(e.dns_settings().mode, "system");
+    e.set_dns("custom".into(), "9.9.9.9".into()).unwrap();
+    assert_eq!(e.dns_settings().mode, "custom");
+    assert_eq!(e.dns_settings().custom, "9.9.9.9");
+    e.set_dns("google".into(), "ignorado".into()).unwrap();
+    assert_eq!(e.dns_settings().custom, "");
+
+    assert!(e.alt_server(id.clone()).is_none());
+    assert!(e.set_alt_server(id.clone(), Some("a b".into())).is_err());
+    e.set_alt_server(id.clone(), Some("10.1.1.1:8080".into()))
+        .unwrap();
+    let pb = e
+        .playback_request(MediaKind::Live, id.clone(), "x".into())
+        .err();
+    assert!(pb.is_some()); // canal inexistente, mas o servidor alternativo não quebra nada
+    e.pref_set("ultimo".into(), Some("canal-1".into())).unwrap();
+    assert_eq!(e.pref_get("ultimo".into()).as_deref(), Some("canal-1"));
+    e.pref_set("ultimo".into(), None).unwrap();
+    assert_eq!(e.pref_get("ultimo".into()), None);
+    e.shutdown();
+    drop(e);
+
+    // reabrir mantém DNS e servidor alternativo
+    let e2 = engine(dir.path());
+    assert_eq!(e2.dns_settings().mode, "google");
+    assert_eq!(e2.alt_server(id).as_deref(), Some("10.1.1.1:8080"));
 }

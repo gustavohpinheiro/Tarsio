@@ -43,7 +43,10 @@ import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.formatClock
 import io.github.gustavohpinheiro.tarsio.core.progressFraction
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
+import io.github.gustavohpinheiro.tarsio.ui.components.BackButton
 import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
+import io.github.gustavohpinheiro.tarsio.ui.components.ScreenHeader
+import io.github.gustavohpinheiro.tarsio.ui.components.SearchBar
 import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
 import io.github.gustavohpinheiro.tarsio.ui.components.RemoteImage
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
@@ -128,34 +131,46 @@ fun LiveScreen(
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { } }
 
     Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 1) categorias
-        LazyColumn(Modifier.width(230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            item {
-                CategoryRow(stringResource(R.string.live_all), st.selectedCategory == null) { vm.selectCategory(null) }
-            }
-            itemsIndexed(st.categories, key = { _, c -> c.id }) { _, c ->
-                CategoryRow((if (c.locked) "🔒 " else "") + c.name, st.selectedCategory == c.id) { vm.selectCategory(c.id) }
+        // 1) voltar + categorias
+        Column(Modifier.width(230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            BackButton(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                item(key = "all", contentType = "cat") {
+                    CategoryRow(stringResource(R.string.live_all), st.selectedCategory == null) { vm.selectCategory(null) }
+                }
+                itemsIndexed(st.categories, key = { _, c -> c.id }, contentType = { _, _ -> "cat" }) { _, c ->
+                    CategoryRow((if (c.locked) "🔒 " else "") + c.name, st.selectedCategory == c.id) { vm.selectCategory(c.id) }
+                }
             }
         }
 
-        // 2) canais
-        Box(Modifier.weight(1.1f).fillMaxHeight()) {
-            when {
-                st.lockedCategory != null -> PinPrompt(st.pinError, vm::unlockWithPin)
-                st.items.isEmpty() && st.loaded && !st.loading ->
-                    EmptyMessage(stringResource(R.string.live_empty), stringResource(R.string.catalog_empty_body))
-                else -> {
-                    val list = rememberLazyListState()
-                    LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        itemsIndexed(st.items, key = { _, c -> c.id }) { idx, ch ->
-                            ChannelRow(
-                                ch, nowNext[ch.id], snap.showLogos,
-                                onFocus = {
-                                    vm.focusChannel(ch)
-                                    if (idx >= st.items.size - 15) vm.loadMore()
-                                },
-                                onClick = { onPlay(ch, vm.queue()) },
-                            )
+        // 2) busca + canais
+        Column(Modifier.weight(1.1f).fillMaxHeight()) {
+            SearchBar(
+                st.query, vm::setQuery,
+                stringResource(if (st.searchAll || st.selectedCategory == null) R.string.search_in_all else R.string.search_in_category),
+                allCategories = st.searchAll, onToggleAll = vm::toggleSearchAll,
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    st.lockedCategory != null -> PinPrompt(st.pinError, vm::unlockWithPin)
+                    st.items.isEmpty() && st.loaded && !st.loading && st.searching ->
+                        EmptyMessage(stringResource(R.string.live_empty), stringResource(R.string.search_no_results, st.query.trim()))
+                    st.items.isEmpty() && st.loaded && !st.loading ->
+                        EmptyMessage(stringResource(R.string.live_empty), stringResource(R.string.catalog_empty_body))
+                    else -> {
+                        val list = rememberLazyListState()
+                        LazyColumn(Modifier.fillMaxSize(), state = list, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            itemsIndexed(st.items, key = { _, c -> c.id }, contentType = { _, _ -> "channel" }) { idx, ch ->
+                                ChannelRow(
+                                    ch, nowNext[ch.id], snap.showLogos,
+                                    onFocus = {
+                                        vm.focusChannel(ch)
+                                        if (idx >= st.items.size - 15) vm.loadMore()
+                                    },
+                                    onClick = { onPlay(ch, vm.queue()) },
+                                )
+                            }
                         }
                     }
                 }
@@ -247,7 +262,7 @@ fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
     val nowSecs = System.currentTimeMillis() / 1000
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text(stringResource(R.string.guide_title), fontSize = 22.sp)
+        ScreenHeader(stringResource(R.string.guide_title))
         if (st.categories.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
                 item { TvButton(stringResource(R.string.live_all), { vm.load(null) }, selected = st.selectedCategory == null) }

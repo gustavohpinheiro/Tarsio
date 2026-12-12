@@ -47,6 +47,18 @@ import io.github.gustavohpinheiro.tarsio.core.formatClock
 import io.github.gustavohpinheiro.tarsio.core.formatDuration
 import io.github.gustavohpinheiro.tarsio.core.progressFraction
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
+import io.github.gustavohpinheiro.tarsio.player.PlayerFault
+import io.github.gustavohpinheiro.tarsio.player.messageRes
+import io.github.gustavohpinheiro.tarsio.ui.components.BackButton
+import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
+import io.github.gustavohpinheiro.tarsio.ui.components.SeekBar
+import io.github.gustavohpinheiro.tarsio.vm.ResumeChoice
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalToggleWatched
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalWatched
 import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
 import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
@@ -68,7 +80,7 @@ private fun vmFactory(make: () -> androidx.lifecycle.ViewModel) = object : andro
 // -------------------------------------------------------------------- filme
 
 @Composable
-fun MovieDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (MediaItem) -> Unit, onBack: () -> Unit) {
+fun MovieDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (MediaItem, ResumeChoice) -> Unit, onBack: () -> Unit) {
     val vm: MovieDetailViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         key = "movie-$sourceId-$id",
         factory = vmFactory { MovieDetailViewModel(core, sourceId, id) },
@@ -82,23 +94,35 @@ fun MovieDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Media
         }
         return
     }
+    val watchedState = LocalWatched.current
+    val toggleWatched = LocalToggleWatched.current
+    val isWatched = watchedState.isWatched(item)
     Row(Modifier.fillMaxSize().padding(40.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-        RemoteImage(item.image, Modifier.width(260.dp).height(390.dp))
+        RemoteImage(item.image, Modifier.width(260.dp).height(390.dp).alpha(if (isWatched) 0.5f else 1f))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BackButton()
             Text(item.title, fontSize = 32.sp)
+            if (isWatched) Text("✓ " + stringResource(R.string.watched_badge), color = TN.Turquoise, fontSize = 16.sp)
             Text(
                 listOfNotNull(item.year?.toString(), item.rating?.let { "★ %.1f".format(it) }, item.durationSecs?.let { formatDuration(it) }).joinToString("  ·  "),
                 color = TN.Turquoise, fontSize = 16.sp,
             )
             Text(item.plot ?: stringResource(R.string.detail_no_plot), color = TN.Muted, fontSize = 16.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            val dur = item.durationSecs ?: 0
+            if (item.progressSecs > 10 && dur > 0 && !isWatched) ProgressLine(item.progressSecs.toFloat() / dur, Modifier.width(320.dp))
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (item.progressSecs > 10) {
-                    TvButton(stringResource(R.string.detail_resume, formatDuration(item.progressSecs)), { onPlay(item) }, primary = true)
+                if (item.progressSecs > 10 && !isWatched) {
+                    TvButton(stringResource(R.string.detail_resume, formatDuration(item.progressSecs)), { onPlay(item, ResumeChoice.Resume) }, primary = true)
+                    TvButton(stringResource(R.string.resume_start), { onPlay(item, ResumeChoice.Restart) })
                 } else {
-                    TvButton(stringResource(R.string.detail_play), { onPlay(item) }, primary = true)
+                    TvButton(stringResource(R.string.detail_play), { onPlay(item, ResumeChoice.Ask) }, primary = true)
                 }
                 TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
             }
+            TvButton(
+                stringResource(if (isWatched) R.string.unmark_watched else R.string.mark_watched),
+                { toggleWatched(item) },
+            )
         }
     }
 }
@@ -120,30 +144,38 @@ fun SeriesDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Medi
         }
         return
     }
+    val watchedState = LocalWatched.current
+    val toggleWatched = LocalToggleWatched.current
     Row(Modifier.fillMaxSize().padding(40.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
         Column(Modifier.width(240.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BackButton()
             RemoteImage(d.item.image, Modifier.width(240.dp).height(340.dp))
             TvButton(stringResource(if (d.item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Text(d.item.title, fontSize = 30.sp)
+            val epWatched = d.seasons.sumOf { sn -> sn.episodes.count { watchedState.isWatched(it) } }
+            val epTotal = d.seasons.sumOf { it.episodes.size }
+            if (epTotal > 0) Text(stringResource(R.string.watched_count, epWatched, epTotal), color = TN.Turquoise, fontSize = 14.sp)
             Text(d.item.plot ?: stringResource(R.string.detail_no_plot), color = TN.Muted, fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 8.dp))
             if (d.seasons.isEmpty()) {
                 Text(stringResource(R.string.detail_no_episodes), color = TN.Muted)
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(d.seasons, key = { it.number.toInt() }) { s ->
+                    items(d.seasons, key = { it.number.toInt() }, contentType = { "season" }) { s ->
                         TvButton(stringResource(R.string.season_n, s.number.toInt()), { vm.selectSeason(s.number.toInt()) }, selected = st.selectedSeason == s.number.toInt())
                     }
                 }
                 val eps = st.episodes
                 LazyColumn(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(eps, key = { it.id }) { e ->
+                    items(eps, key = { it.id }, contentType = { "episode" }) { e ->
                         ListRow(
                             "${e.episode ?: ""}. ${e.title}",
                             { onPlay(e, eps) },
                             subtitle = e.durationSecs?.let { formatDuration(it) },
-                            trailing = if (e.progressSecs > 10) formatDuration(e.progressSecs) else null,
+                            trailing = if (watchedState.isWatched(e)) stringResource(R.string.watched_badge) else if (e.progressSecs > 10) formatDuration(e.progressSecs) else null,
+                            watched = watchedState.isWatched(e),
+                            onLongClick = { toggleWatched(e) },
                         )
                     }
                 }
@@ -156,7 +188,9 @@ fun SeriesDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Medi
 
 /**
  * Player em tela cheia. Sem OSD: Cima/Baixo/CH± trocam de canal, dígitos digitam o número,
- * Esquerda/Direita avançam (filmes), OK abre o OSD. Com OSD: botões focáveis (opções, favorito).
+ * Esquerda/Direita avançam (filmes), OK abre o OSD. Com OSD: botões focáveis/clicáveis (CH±,
+ * avançar/voltar, pausa, opções, favorito, fechar) e barra de progresso clicável. Com mouse, o
+ * OSD aparece ao mover o ponteiro e um clique no vídeo o alterna.
  */
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit) {
@@ -173,13 +207,14 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         onDispose { view.keepScreenOn = false }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    // relógio do player: posição, entrada de dígitos e gravação periódica do progresso
+    // relógio do player: posição, entrada de dígitos e gravação do progresso a cada 5 s
     LaunchedEffect(Unit) {
         var n = 0
+        val every = (PlayerViewModel.SAVE_EVERY_MS / 250).toInt()
         while (true) {
             position = controller.positionMs(); duration = controller.durationMs()
             vm.tick()
-            if (++n % 60 == 0) vm.saveProgress()
+            if (++n % every == 0) vm.saveProgress()
             delay(250)
         }
     }
@@ -190,8 +225,13 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             vm.hideOsd()
         }
     }
-    LaunchedEffect(st.osdVisible) { if (!st.osdVisible) runCatching { focus.requestFocus() } }
+    LaunchedEffect(st.osdVisible, st.resumePrompt) {
+        if (!st.osdVisible && st.resumePrompt == null) runCatching { focus.requestFocus() }
+    }
     LaunchedEffect(status.ended) { if (status.ended) vm.onEnded() }
+    // falhas do Media3 viram reconexão automática (3 tentativas) ou uma mensagem amigável
+    LaunchedEffect(status.fault) { status.fault?.let { vm.onFault(it) } }
+    LaunchedEffect(status.playing) { if (status.playing) vm.onPlaying() }
 
     Box(
         Modifier
@@ -199,8 +239,19 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             .background(androidx.compose.ui.graphics.Color.Black)
             .focusRequester(focus)
             .focusable()
+            // mouse/toque: clique alterna o OSD; mover o mouse o mostra
+            .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleOsd() }) }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.type == PointerEventType.Move) vm.showOsd()
+                    }
+                }
+            }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (st.resumePrompt != null) return@onPreviewKeyEvent false // o diálogo trata as teclas
                 val k = mapper.map(ev.key.nativeKeyCode) ?: return@onPreviewKeyEvent false
                 if (st.osdVisible && (k == TvKey.Ok || k == TvKey.Left || k == TvKey.Right || k == TvKey.Up || k == TvKey.Down || k == TvKey.Menu)) {
                     // com OSD aberto, as setas navegam entre os botões; Menu alterna as opções
@@ -230,16 +281,29 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
     ) {
         VideoSurface(controller, Modifier.fillMaxSize())
 
-        if (st.loading || status.buffering) {
+        if ((st.loading || status.buffering) && st.reconnecting == 0 && st.fault == null) {
             Text(stringResource(R.string.loading), Modifier.align(Alignment.Center), fontSize = 18.sp, color = TN.Muted)
         }
-        val err = status.error ?: st.message
+        if (st.reconnecting > 0) {
+            Text(
+                stringResource(R.string.player_reconnecting, st.reconnecting, PlayerViewModel.MAX_RETRIES),
+                Modifier.align(Alignment.TopCenter).padding(top = 28.dp).background(TN.Surface.copy(alpha = 0.92f))
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                fontSize = 18.sp, color = TN.Turquoise,
+            )
+        }
+        val fault = st.fault
+        val faultText = fault?.let { stringResource(it.messageRes(), (it as? PlayerFault.Http)?.code ?: 0) }
+        val err = faultText ?: st.message
         if (err != null) {
-            Column(Modifier.align(Alignment.Center).background(TN.Surface).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                Modifier.align(Alignment.Center).width(520.dp).background(TN.Surface).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(stringResource(R.string.player_error), fontSize = 20.sp, color = TN.Error)
-                Text(err, color = TN.Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                Text(err, color = TN.Muted, fontSize = 15.sp, modifier = Modifier.padding(vertical = 10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvButton(stringResource(R.string.player_retry), { st.item?.let { vm.open(it, listOf(it)) } }, primary = true)
+                    TvButton(stringResource(R.string.player_retry), { vm.retry() }, primary = true)
                     TvButton(stringResource(R.string.back), onExit)
                 }
             }
@@ -249,19 +313,38 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             Text(st.entryText, Modifier.align(Alignment.TopEnd).padding(32.dp).background(TN.Surface).padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 40.sp, color = TN.Turquoise)
         }
 
-        if (st.osdVisible) {
-            Osd(vm, controller, position, duration, Modifier.align(Alignment.BottomCenter))
+        if (st.nextEpisode != null && !st.osdVisible) {
+            TvButton(
+                stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode,
+                Modifier.align(Alignment.BottomEnd).padding(32.dp), primary = true,
+            )
+        }
+
+        if (st.osdVisible && st.resumePrompt == null) {
+            Osd(vm, controller, onExit, position, duration, Modifier.align(Alignment.BottomCenter))
         }
         if (st.optionsOpen) {
             OptionsPanel(vm, controller, Modifier.align(Alignment.CenterEnd))
         }
+    }
+
+    st.resumePrompt?.let { info ->
+        ChoiceDialog(
+            title = stringResource(R.string.resume_title),
+            body = st.item?.title,
+            primaryLabel = stringResource(R.string.detail_resume, formatDuration(info.resumeSecs)),
+            onPrimary = { vm.chooseResume(fromStart = false) },
+            secondaryLabel = stringResource(R.string.resume_start),
+            onSecondary = { vm.chooseResume(fromStart = true) },
+            onDismiss = onExit,
+        )
     }
 }
 
 private fun tz(unix: Long) = TimeZone.getDefault().getOffset(unix * 1000) / 1000
 
 @Composable
-private fun Osd(vm: PlayerViewModel, controller: PlaybackController, position: Long, duration: Long, modifier: Modifier) {
+private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit, position: Long, duration: Long, modifier: Modifier) {
     val st by vm.state.collectAsState()
     val item = st.item ?: return
     Column(modifier.fillMaxWidth().background(TN.Graphite.copy(alpha = 0.88f)).padding(horizontal = 40.dp, vertical = 20.dp)) {
@@ -281,14 +364,23 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, position: L
             ProgressLine(nn.progress, Modifier.padding(vertical = 6.dp))
             nn.next?.let { Text(stringResource(R.string.live_next) + ": " + formatClock(it.start, tz(it.start)) + " " + it.title, color = TN.Muted, fontSize = 14.sp) }
         } else if (!st.isLive && duration > 0) {
-            ProgressLine(progressFraction(0, duration, position), Modifier.padding(vertical = 8.dp))
+            // barra clicável: clicar em qualquer ponto pula para ele
+            SeekBar(progressFraction(0, duration, position), { f -> vm.seekTo((f * duration).toLong()) }, Modifier.padding(vertical = 4.dp))
             Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TN.Muted, fontSize = 14.sp)
         }
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous)
+            if (!st.isLive) {
+                TvButton("−10 s", { vm.seek(-10_000) })
+                TvButton("⏯", vm::togglePause)
+                TvButton("+10 s", { vm.seek(10_000) })
+            }
+            if (st.isLive || st.queueSize > 1) TvButton("⏭", vm::next)
             TvButton(stringResource(R.string.player_options), vm::toggleOptions, primary = true)
             TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
-            if (!st.isLive) TvButton("⏯", vm::togglePause)
             TvButton(stringResource(R.string.player_aspect), controller::cycleAspect)
+            if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
+            TvButton(stringResource(R.string.player_close), onExit)
         }
     }
 }

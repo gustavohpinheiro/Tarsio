@@ -2,6 +2,7 @@ package io.github.gustavohpinheiro.tarsio
 
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.TvKey
+import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -67,6 +68,12 @@ open class StubCore : TvCore {
         return ItemsPage(all.drop(offset).take(limit), all.size.toUInt())
     }
     override fun search(query: String, limit: Int): SearchResults { calls += "search:$query"; return searchImpl(query) }
+    var searchInImpl: (MediaKind, String?, String) -> List<MediaItem> = { _, _, _ -> emptyList() }
+    override fun searchIn(kind: MediaKind, category: String?, query: String, limit: Int): List<MediaItem> {
+        calls += "searchIn:$kind:$category:$query"
+        return searchInImpl(kind, category, query)
+    }
+    override fun channel(sourceId: String, id: String): MediaItem? = live.firstOrNull { it.id == id }
     override fun channelByNumber(number: Int) = live.firstOrNull { it.number == number.toUInt() }
     override fun vodInfo(sourceId: String, id: String): MediaItem? = null
     override fun seriesInfo(sourceId: String, id: String): SeriesDetails? = null
@@ -75,17 +82,36 @@ open class StubCore : TvCore {
     override fun epgWindow(channelIds: List<String>, from: Long, to: Long) = emptyList<ProgrammeItem>()
     override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String) = PlaybackInfo(
         url = "http://x/$itemId", headers = listOf(HeaderPair("User-Agent", "t")), title = itemId,
-        isLive = kind == MediaKind.LIVE, resumeSecs = 0, bufferMs = 2500u, audioPassthrough = false,
+        isLive = kind == MediaKind.LIVE, resumeSecs = if (kind == MediaKind.LIVE) 0 else resumeSecs, bufferMs = 2500u, audioPassthrough = false,
         kind = kind, sourceId = sourceId, itemId = itemId,
     )
     override fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long) =
         playbackRequest(MediaKind.LIVE, sourceId, "catchup-$channelId")
     override fun setFavorite(item: MediaItem, on: Boolean) { calls += "fav:${item.id}:$on" }
     override fun favorites(kind: MediaKind) = emptyList<MediaItem>()
-    override fun continueWatching(limit: Int) = emptyList<MediaItem>()
+    override fun continueWatching(limit: Int) = continueItems
     override fun saveProgress(kind: MediaKind, sourceId: String, itemId: String, positionSecs: Long, durationSecs: Long?) {
         calls += "progress:$itemId:$positionSecs"
     }
+    var continueItems: List<MediaItem> = emptyList()
+    var resumeSecs = 0L
+    override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) { calls += "clear:$itemId" }
+    val watched = mutableSetOf<String>()
+    override fun watchedIds(kind: MediaKind): Set<String> = watched
+    override fun setWatched(item: MediaItem, watched: Boolean) {
+        calls += "watched:${item.id}:$watched"
+        if (watched) this.watched += item.id else this.watched -= item.id
+    }
+    override fun seriesWatchCounts(): Map<String, Pair<Int, Int>> = emptyMap()
+    var dnsChoice = DnsChoice()
+    override fun dnsSettings() = dnsChoice
+    override fun setDns(choice: DnsChoice) { dnsChoice = choice; calls += "dns:${choice.mode}" }
+    val alt = mutableMapOf<String, String>()
+    override fun altServer(sourceId: String) = alt[sourceId]
+    override fun setAltServer(sourceId: String, value: String?) { if (value == null) alt.remove(sourceId) else alt[sourceId] = value }
+    val prefs = mutableMapOf<String, String>()
+    override fun prefGet(key: String) = prefs[key]
+    override fun prefSet(key: String, value: String?) { if (value == null) prefs.remove(key) else prefs[key] = value }
     override fun addSourceM3u(name: String, url: String, userAgent: String?) = "id"
     override fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?) = "id"
     override fun updateSource(sourceId: String, name: String, url: String, username: String?, password: String?, userAgent: String?) {}

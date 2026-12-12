@@ -17,7 +17,7 @@ use iptv_core::catchup::build_catchup_url;
 use iptv_core::config_export::{export_json, import_json, ConfigExport};
 use iptv_core::model::{CategoryKind, Programme, Source, SourceKind, StreamOptions};
 use iptv_core::secrets::secret_key_for_source;
-use iptv_net::NetConfig;
+use iptv_net::{DnsMode, NetConfig};
 use iptv_runtime::{Runtime, RuntimeEvent};
 use iptv_store::{Store, DEFAULT_PROFILE_ID};
 
@@ -28,6 +28,10 @@ uniffi::setup_scaffolding!();
 const SETTING_ACTIVE_SOURCE: &str = "active_source";
 const SETTING_EPG_URL: &str = "epg_url";
 const SETTING_EPG_LAST: &str = "epg_last_import";
+const SETTING_DNS_MODE: &str = "dns_mode";
+const SETTING_DNS_CUSTOM: &str = "dns_custom";
+/// "Continuar assistindo" só lista itens com pelo menos 30 s assistidos.
+const MIN_RESUME_SECS: i64 = 30;
 /// Reimporta o EPG se a última importação tem mais de 12 horas.
 const EPG_STALE_SECS: i64 = 12 * 3600;
 
@@ -50,6 +54,7 @@ pub struct Engine {
     rt: Runtime,
     data_dir: PathBuf,
     active: Arc<Mutex<Option<String>>>,
+    dns: iptv_net::DnsHandle,
 }
 
 fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
@@ -217,16 +222,29 @@ impl Engine {
             user_agent,
             ..NetConfig::default()
         };
+        let dns = cfg.dns.clone();
         let rt = Runtime::open(
             &Runtime::db_path_in(&dir),
             Arc::new(VaultAdapter(secrets)),
             cfg,
         )?;
         let active = rt.read(|st| st.get_setting(SETTING_ACTIVE_SOURCE).ok().flatten());
+        // DNS escolhido pelo usuário, restaurado antes de qualquer download
+        let (mode, custom) = rt.read(|st| {
+            (
+                st.get_setting(SETTING_DNS_MODE).ok().flatten(),
+                st.get_setting(SETTING_DNS_CUSTOM).ok().flatten(),
+            )
+        });
+        dns.set_mode(DnsMode::from_settings(
+            mode.as_deref().unwrap_or(""),
+            custom.as_deref().unwrap_or(""),
+        ));
         Ok(Arc::new(Self {
             rt,
             data_dir: dir,
             active: Arc::new(Mutex::new(active)),
+            dns,
         }))
     }
 
@@ -667,6 +685,58 @@ impl Engine {
         })
     }
 
+    /// Busca por nome dentro de uma categoria (`None` = todas) de um tipo de mídia da fonte
+    /// ativa. Usada pelo campo de busca das telas Ao vivo, Filmes e Séries.
+    pub fn search_in(
+        &self,
+        kind: MediaKind,
+        category: Option<String>,
+        query: String,
+        limit: u32,
+    ) -> Res<Vec<MediaItem>> {
+        let src = self.active_source()?;
+        let lim = (limit as usize).clamp(1, 500);
+        let cat = category.as_deref();
+        self.rt.read(|st| match kind {
+            MediaKind::Live => {
+                let favs = self.fav_set(st, &src, CategoryKind::Live);
+                Ok(st
+                    .search_channels_in(&src, cat, &query, lim)?
+                    .into_iter()
+                    .map(|c| {
+                        let f = favs.contains(&c.id);
+                        MediaItem::from_channel(c, f)
+                    })
+                    .collect())
+            }
+            MediaKind::Movie => {
+                let favs = self.fav_set(st, &src, CategoryKind::Vod);
+                Ok(st
+                    .search_vod_in(&src, cat, &query, lim)?
+                    .into_iter()
+                    .map(|v| {
+                        let f = favs.contains(&v.id);
+                        MediaItem::from_vod(v, f, 0)
+                    })
+                    .collect())
+            }
+            MediaKind::Series => {
+                let favs = self.fav_set(st, &src, CategoryKind::Series);
+                Ok(st
+                    .search_series_in(&src, cat, &query, lim)?
+                    .into_iter()
+                    .map(|s| {
+                        let f = favs.contains(&s.id);
+                        MediaItem::from_series(s, f)
+                    })
+                    .collect())
+            }
+            MediaKind::Episode => Err(FfiError::Invalid {
+                detail: "episódios não têm busca por categoria".into(),
+            }),
+        })
+    }
+
     pub fn channel_by_number(&self, number: u32) -> Res<Option<MediaItem>> {
         let src = self.active_source()?;
         self.rt.read(|st| {
@@ -1080,12 +1150,69 @@ impl Engine {
             .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?)
     }
 
+    /// Marca ou desmarca um filme/episódio como assistido (persistente).
+    pub fn set_watched(
+        &self,
+        kind: MediaKind,
+        source_id: String,
+        item_id: String,
+        watched: bool,
+        duration_secs: Option<i64>,
+    ) -> Res<()> {
+        if matches!(kind, MediaKind::Live | MediaKind::Series) {
+            return Ok(());
+        }
+        let pid = self.profile_id();
+        Ok(self.rt.write(|st| {
+            st.set_watched(
+                pid,
+                &source_id,
+                kind.store_kind(),
+                &item_id,
+                watched,
+                duration_secs,
+            )
+        })?)
+    }
+
+    /// Ids assistidos (>= 95% ou marcados) de filmes ou episódios da fonte ativa.
+    pub fn watched_ids(&self, kind: MediaKind) -> Res<Vec<String>> {
+        if matches!(kind, MediaKind::Live | MediaKind::Series) {
+            return Ok(Vec::new());
+        }
+        let src = self.active_source()?;
+        let pid = self.profile_id();
+        Ok(self
+            .rt
+            .read(|st| st.watched_keys(pid, &src, kind.store_kind()))?)
+    }
+
+    /// Contagem de episódios assistidos por série (da fonte ativa).
+    pub fn series_watch_counts(&self) -> Res<Vec<SeriesWatch>> {
+        let src = self.active_source()?;
+        let pid = self.profile_id();
+        let v = self.rt.read(|st| st.series_watch_counts(pid, &src))?;
+        Ok(v.into_iter()
+            .map(|(series_id, watched, total)| SeriesWatch {
+                series_id,
+                watched,
+                total,
+            })
+            .collect())
+    }
+
     /// "Continuar assistindo": filmes e episódios com progresso, do mais recente ao mais antigo.
     pub fn continue_watching(&self, limit: u32) -> Res<Vec<MediaItem>> {
         let pid = self.profile_id();
         self.rt.read(|st| {
             let mut out = Vec::new();
-            for r in st.recent_progress(pid, limit as usize)? {
+            for r in st.recent_progress(pid, (limit as usize).saturating_mul(2).max(1))? {
+                if r.position_secs < MIN_RESUME_SECS {
+                    continue;
+                }
+                if out.len() >= limit as usize {
+                    break;
+                }
                 match r.kind {
                     CategoryKind::Vod => {
                         if let Some(v) = st.vod(&r.source_id, &r.item_key)? {
@@ -1188,6 +1315,53 @@ impl Engine {
     }
 
     // ----------------------------------------------------------------- configurações
+
+    // ------------------------------------------------- DNS, servidor alternativo, ajustes
+
+    /// Escolhe o DNS das requisições do núcleo: `system`, `google`, `cloudflare` ou `custom`
+    /// (IPv4 de resolvedor ou URL DoH em `custom`). Vale já para os próximos downloads.
+    pub fn set_dns(&self, mode: String, custom: String) -> Res<()> {
+        let m = DnsMode::from_settings(&mode, &custom);
+        let (id, text) = (m.id().to_string(), m.custom_text().to_string());
+        self.dns.set_mode(m);
+        self.rt.write(|st| {
+            st.set_setting(SETTING_DNS_MODE, &id)?;
+            st.set_setting(SETTING_DNS_CUSTOM, &text)
+        })?;
+        Ok(())
+    }
+
+    pub fn dns_settings(&self) -> DnsSettings {
+        let m = self.dns.mode();
+        DnsSettings {
+            mode: m.id().to_string(),
+            custom: m.custom_text().to_string(),
+        }
+    }
+
+    /// Servidor alternativo (`host[:porta]` ou URL base) da fonte, se houver.
+    pub fn alt_server(&self, source_id: String) -> Option<String> {
+        self.rt.alt_server(&source_id)
+    }
+
+    /// Define o servidor alternativo da fonte (`None`/vazio remove). O valor é validado.
+    pub fn set_alt_server(&self, source_id: String, value: Option<String>) -> Res<()> {
+        Ok(self.rt.set_alt_server(&source_id, value.as_deref())?)
+    }
+
+    /// Leitura/gravação de pequenas preferências da casca (ex.: último canal visto).
+    pub fn pref_get(&self, key: String) -> Option<String> {
+        self.rt
+            .read(|st| st.get_setting(&format!("pref:{key}")).ok().flatten())
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn pref_set(&self, key: String, value: Option<String>) -> Res<()> {
+        let v = value.unwrap_or_default();
+        Ok(self
+            .rt
+            .write(|st| st.set_setting(&format!("pref:{key}"), &v))?)
+    }
 
     pub fn set_language(&self, tag: String) {
         self.dispatch(UiAction::SetLanguage { tag });

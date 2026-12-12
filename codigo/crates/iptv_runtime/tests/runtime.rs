@@ -373,3 +373,38 @@ fn importar_m3u_por_bytes() {
         "Canal Um"
     );
 }
+
+#[test]
+fn servidor_alternativo_baixa_lista_e_troca_url_de_reproducao() {
+    let srv = serve(|_| (200, M3U.to_string()));
+    let alt = srv.base.trim_start_matches("http://").to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    // domínio "bloqueado": só o servidor alternativo responde
+    let blocked = "http://dominio-bloqueado.invalid:8080/lista.m3u";
+    rt.dispatch(Action::AddSource(m3u_source("s1", blocked)));
+    idle(&rt);
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 0);
+
+    assert!(rt.set_alt_server("s1", Some("http://")).is_err());
+    rt.set_alt_server("s1", Some(&alt)).unwrap();
+    assert_eq!(rt.alt_server("s1").as_deref(), Some(alt.as_str()));
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    idle(&rt);
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    // o banco mantém a URL original da fonte
+    assert_eq!(rt.read(|st| st.source("s1").unwrap().unwrap().url), blocked);
+    // a URL de reprodução usa o host alternativo
+    let play = rt
+        .resolve_url("s1", "http://dominio-bloqueado.invalid:8080/live/1.ts")
+        .unwrap();
+    assert_eq!(play, format!("http://{alt}/live/1.ts"));
+
+    // remover volta ao comportamento original
+    rt.set_alt_server("s1", None).unwrap();
+    assert_eq!(rt.alt_server("s1"), None);
+    assert_eq!(
+        rt.resolve_url("s1", "http://x.invalid/a").unwrap(),
+        "http://x.invalid/a"
+    );
+}

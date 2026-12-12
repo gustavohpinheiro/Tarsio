@@ -1,0 +1,25 @@
+package io.github.gustavohpinheiro.tarsio.core
+
+/** Chaves das preferências do núcleo usadas para "último canal" e "canais recentes". */
+object PrefKeys {
+    const val LAST_LIVE = "last_live"
+    const val RECENT_LIVE = "recent_live"
+    const val LIGHT_AUTO_DONE = "light_auto_done"
+}
+
+/** Identifica um item como `fonte|id` (formato gravado nas preferências). */
+fun itemKey(sourceId: String, id: String) = "$sourceId|$id"
+
+fun splitItemKey(key: String): Pair<String, String>? {
+    val i = key.indexOf('|')
+    return if (i <= 0 || i == key.lastIndex) null else key.substring(0, i) to key.substring(i + 1)
+}
+
+/** Lista de chaves (uma por linha) com [key] na frente, sem repetidos e limitada a [max]. */
+fun pushRecent(current: String?, key: String, max: Int = 20): String =
+    (listOf(key) + current.orEmpty().lines().filter { it.isNotBlank() && it != key })
+        .take(max)
+        .joinToString("\n")
+
+fun parseRecents(text: String?): List<Pair<String, String>> =
+    text.orEmpty().lines().mapNotNull { splitItemKey(it.trim()) }

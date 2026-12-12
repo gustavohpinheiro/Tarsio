@@ -406,6 +406,22 @@ impl MediaItem {
     }
 }
 
+/// Episódios assistidos de uma série (`watched` de `total` carregados).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SeriesWatch {
+    pub series_id: String,
+    pub watched: u32,
+    pub total: u32,
+}
+
+/// Configuração de DNS (`mode`: `system|google|cloudflare|custom`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DnsSettings {
+    pub mode: String,
+    /// IPv4 do resolvedor (`1.1.1.1`) ou URL DoH; só vale no modo `custom`.
+    pub custom: String,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ItemsPage {
     pub items: Vec<MediaItem>,

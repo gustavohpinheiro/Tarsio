@@ -100,4 +100,62 @@
     <string name="field_password">Senha</string>
     <string name="field_password_keep">Senha (vazio = manter)</string>
     <string name="field_ua">User-Agent (opcional)</string>
+    <string name="nav_continue">Continuar</string>
+    <string name="action_remove">Remover</string>
+    <string name="continue_empty_title">Nada em andamento</string>
+    <string name="continue_empty_body">Quando você parar um filme ou episódio no meio, ele aparece aqui para continuar depois.</string>
+    <string name="continue_left" formatted="true">faltam %1$s</string>
+    <string name="back_button">← Voltar</string>
+    <string name="search_in_category">Buscar nesta categoria</string>
+    <string name="search_in_all">Buscar em tudo</string>
+    <string name="search_all_cats">Todas as categorias</string>
+    <string name="search_no_results" formatted="true">Nenhum resultado para \"%1$s\".</string>
+    <string name="search_type_here">Digite aqui (teclado ou controle)</string>
+    <string name="resume_title">Continuar assistindo?</string>
+    <string name="resume_start">Do início</string>
+    <string name="player_reconnecting" formatted="true">Reconectando… (tentativa %1$d de %2$d)</string>
+    <string name="player_next_episode">Próximo episódio</string>
+    <string name="player_close">Fechar</string>
+    <string name="player_play_pause">Pausar / continuar</string>
+    <string name="fault_dns">Não foi possível acessar o servidor (DNS). Tente outro DNS em Configurações.</string>
+    <string name="fault_http_auth" formatted="true">O servidor negou o acesso (erro %1$d). Confira usuário, senha e a validade da assinatura.</string>
+    <string name="fault_http_4xx" formatted="true">O servidor não encontrou este conteúdo (erro %1$d).</string>
+    <string name="fault_http_5xx" formatted="true">O servidor está com problemas (erro %1$d). Tente de novo em instantes.</string>
+    <string name="fault_http_other">O servidor respondeu com erro.</string>
+    <string name="fault_codec">Este aparelho não reproduz o formato (codec) deste vídeo ou áudio.</string>
+    <string name="fault_network">Falha de conexão com o servidor. Verifique a internet.</string>
+    <string name="fault_timeout">O servidor demorou demais para responder.</string>
+    <string name="fault_other">Não foi possível reproduzir este conteúdo.</string>
+    <string name="last_live_title">Reabrir o último canal?</string>
+    <string name="last_live_body" formatted="true">Você estava assistindo %1$s.</string>
+    <string name="last_live_open">Reabrir</string>
+    <string name="last_live_no">Agora não</string>
+    <string name="home_recent_live">Canais recentes</string>
+    <string name="home_movies">Filmes</string>
+    <string name="home_series">Séries</string>
+    <string name="home_hero_play">Assistir</string>
+    <string name="home_hero_continue">Continuar</string>
+    <string name="home_hero_tag">Em destaque</string>
+    <string name="home_row_empty_fav">Marque filmes, séries e canais com ★ para vê-los aqui.</string>
+    <string name="home_row_empty_continue">Nada em andamento. Comece um filme ou episódio.</string>
+    <string name="home_row_empty_live">Os canais que você assistir aparecem aqui.</string>
+    <string name="settings_dns">DNS</string>
+    <string name="dns_system">Sistema</string>
+    <string name="dns_google">Google (DoH)</string>
+    <string name="dns_cloudflare">Cloudflare (DoH)</string>
+    <string name="dns_custom">Personalizado</string>
+    <string name="dns_custom_label">IPv4 do resolvedor (ex.: 8.8.8.8) ou URL DoH (https://…)</string>
+    <string name="dns_hint">Se o seu indisponível da fonte, escolha Google ou Cloudflare (DNS sobre HTTPS). Vale para listas, guia e vídeo.</string>
+    <string name="dns_saved">DNS salvo.</string>
+    <string name="dns_label">Resolvedor</string>
+    <string name="field_alt_server">Servidor alternativo (host[:porta] ou URL base) — opcional</string>
+    <string name="settings_light_auto">O Modo leve liga sozinho na primeira execução em aparelhos com pouca memória.</string>
+    <string name="settings_alt_server_saved">Servidor alternativo salvo.</string>
+    <string name="watched_badge">Assistido</string>
+    <string name="watched_count" formatted="true">%1$d/%2$d assistidos</string>
+    <string name="mark_watched">Marcar como assistido</string>
+    <string name="unmark_watched">Desmarcar assistido</string>
+    <string name="filter_all">Todos</string>
+    <string name="filter_unwatched">Não assistidos</string>
+    <string name="filter_watched">Assistidos</string>
 </resources>

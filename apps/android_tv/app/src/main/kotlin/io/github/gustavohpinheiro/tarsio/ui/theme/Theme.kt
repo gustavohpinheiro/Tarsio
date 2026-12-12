@@ -3,7 +3,8 @@ package io.github.gustavohpinheiro.tarsio.ui.theme
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,7 +17,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,8 +45,18 @@ object TN {
 /** Animações (escala do foco) desligadas no modo leve. */
 val LocalAnimations = compositionLocalOf { true }
 
+/** Pôsteres/logos de rede ligados? (desligados no Modo leve ou nas configurações). */
+val LocalShowImages = compositionLocalOf { true }
+
+/** Itens assistidos e a ação de marcar/desmarcar (long-press nos cartões). */
+val LocalWatched = compositionLocalOf { io.github.gustavohpinheiro.tarsio.vm.WatchedState() }
+val LocalToggleWatched = compositionLocalOf<(uniffi.iptv_ffi.MediaItem) -> Unit> { {} }
+
+/** Ação do botão "Voltar" visível nas telas (fornecida pela navegação). */
+val LocalBack = compositionLocalOf<() -> Unit> { {} }
+
 @Composable
-fun TarsioTheme(animations: Boolean = true, content: @Composable () -> Unit) {
+fun TarsioTheme(animations: Boolean = true, showImages: Boolean = true, content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = TN.Turquoise,
@@ -55,7 +70,12 @@ fun TarsioTheme(animations: Boolean = true, content: @Composable () -> Unit) {
             error = TN.Error,
         ),
     ) {
-        CompositionLocalProvider(LocalAnimations provides animations, LocalContentColor provides TN.OnSurface, content = content)
+        CompositionLocalProvider(
+            LocalAnimations provides animations,
+            LocalShowImages provides showImages,
+            LocalContentColor provides TN.OnSurface,
+            content = content,
+        )
     }
 }
 
@@ -63,17 +83,22 @@ fun TarsioTheme(animations: Boolean = true, content: @Composable () -> Unit) {
  * Superfície focável por D-pad: foco = contorno turquesa + escala 1,06. É a base de todos os
  * botões, cartões e itens de lista.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FocusBox(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(10.dp),
     selected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val requester = remember { FocusRequester() }
     val anim = LocalAnimations.current
-    val scale by animateFloatAsState(if (focused && anim) TN.FocusScale else 1f, label = "foco")
+    // Sem animação (modo leve) a escala é aplicada direto, sem interpolar a cada quadro.
+    val target = if (focused) TN.FocusScale else 1f
+    val scale = if (anim) animateFloatAsState(target, label = "foco").value else target
     Box(
         modifier
             .graphicsLayer {
@@ -93,7 +118,17 @@ fun FocusBox(
                 color = if (focused) TN.Turquoise else TN.Turquoise.copy(alpha = 0.55f),
                 shape = shape,
             )
+            .focusRequester(requester)
             .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick),
+            // Mouse: passar o ponteiro por cima move o foco (igual ao D-pad); o clique ativa.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        if (ev.type == PointerEventType.Enter) runCatching { requester.requestFocus() }
+                    }
+                }
+            }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) { content(focused) }
 }

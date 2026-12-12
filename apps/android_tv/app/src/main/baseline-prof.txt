@@ -1,0 +1,9 @@
+# Perfil de linha de base (regras com curinga): compila antecipadamente o caminho de partida
+# do app, do Compose e do Media3. Aplicado pelo ProfileInstaller em builds release.
+HSPLio/github/gustavohpinheiro/tarsio/**->**(**)**
+Lio/github/gustavohpinheiro/tarsio/**;
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/ui/**->**(**)**
+HSPLandroidx/compose/foundation/**->**(**)**
+HSPLandroidx/tv/material3/**->**(**)**
+HSPLandroidx/media3/exoplayer/**->**(**)**

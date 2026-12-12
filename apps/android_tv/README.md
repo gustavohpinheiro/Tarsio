@@ -41,6 +41,20 @@ Onboarding (aviso de que o app não fornece conteúdo, idioma, primeira fonte) �
 
 No player: **OK** abre o OSD (botões: áudio/legendas, favorito, proporção); **Cima/Baixo ou CH±** trocam de canal; **dígitos** digitam o número (confirma por OK ou após 2 s); **Esquerda/Direita** retrocedem/avançam 10 s em filmes/episódios; **Menu** abre as faixas; **Voltar** fecha OSD e depois o player.
 
+## DNS próprio e servidor alternativo
+
+Se o provedor de internet indisponível da fonte (erro "host não encontrado"), use **Configurações > DNS**: `Sistema` (padrão), `Google (DoH)`, `Cloudflare (DoH)` ou `Personalizado` (IPv4 de um resolvedor, ex. `8.8.8.8`, ou URL DoH `https://…/dns-query`). A escolha vale para tudo: vídeo (Media3 sobre OkHttp, `DnsOverHttps`, com redirecionamentos http/https entre hosts resolvidos pelo mesmo DNS), imagens (Coil) e downloads do núcleo Rust (lista, EPG, API Xtream: resolvedor próprio do `ureq` com DoH JSON, cache por TTL e queda para o DNS do sistema). Cada fonte aceita ainda um **Servidor alternativo** (`host[:porta]` ou URL base) que troca esquema/host/porta das URLs da fonte (função pura `iptv_core::altserver`). Erros de reprodução aparecem em português (DNS, HTTP 4xx/5xx, codec) e falhas de rede reconectam sozinhas (3 tentativas, retomando da última posição).
+
+## Mouse, toque e Modo leve
+
+Todo cartão, linha e botão é clicável; passar o mouse move o foco; a roda rola as listas; as telas têm botão "← Voltar"; no player o OSD (CH±, ±10 s, pausa, barra de progresso clicável, fechar) responde ao mouse e um clique no vídeo o alterna. Cartões de filme aceitam clique longo (ou OK longo) para marcar como assistido.
+
+O **Modo leve** (Configurações > Aparência) desliga animações, pôsteres/logos e prévia e usa páginas menores; liga sozinho na primeira execução em aparelhos com pouca RAM (`isLowRamDevice` ou `memoryClass` <= 96 MB). Listas são preguiçosas com chaves estáveis, o catálogo é paginado pelo núcleo (nunca carregado inteiro), imagens usam cache limitado e RGB565 em aparelho fraco, e há `baseline-prof.txt` (efetivo em builds release).
+
+## Continuar assistindo e assistidos
+
+A posição é gravada no núcleo a cada 5 s, ao pausar, voltar, em erros e em `onPause`/`onStop`. Ao reabrir pergunta "Continuar de mm:ss" ou "Do início". Itens de 30 s a 95 % aparecem na tela **Continuar** e na primeira faixa do Início (OK retoma, "Remover" apaga). Acima de 95 % (ou marcado à mão) o item fica **assistido** (✓, pôster esmaecido, "X/Y assistidos" nas séries); o próximo episódio pula os assistidos; Filmes/Séries têm filtro Todos/Não assistidos/Assistidos. O último canal ao vivo é oferecido ao abrir o app.
+
 ## Limitações conhecidas
 
 - **Sem `decoder-ffmpeg`**: o Media3 não publica a extensão FFmpeg no Maven. AC-3/E-AC-3/DTS dependem dos decodificadores do aparelho (ou do passthrough para um receiver). Em aparelhos sem decodificador, o vídeo toca sem áudio. Compilar a extensão FFmpeg fica como pendência (parcial).
