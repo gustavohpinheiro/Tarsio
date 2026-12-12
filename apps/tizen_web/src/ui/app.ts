@@ -86,7 +86,8 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
-      toScreen: toScreenRect,
+      // AVPlay desenha em coordenadas reais da tela; o <video> do HTML5 já fica no palco escalado por CSS
+      toScreen: adapter.name === 'avplay' ? toScreenRect : (r) => r,
       nowSec: () => this.nowSec(),
       onProgressSaved: () => this.persistUser(),
     });

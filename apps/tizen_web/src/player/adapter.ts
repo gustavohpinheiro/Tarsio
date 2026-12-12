@@ -77,6 +77,9 @@ export class Emitter {
 
 /** Escolhe o tipo de fluxo pela URL (usado pelo adaptador HTML5). */
 export function streamType(url: string): 'hls' | 'ts' | 'file' {
+  // em DEV a URL passa pelo proxy: o tipo vem da URL original no parâmetro `url`
+  const proxied = /\/__proxy\?(?:.*&)?url=([^&]+)/.exec(url);
+  if (proxied) return streamType(decodeURIComponent(proxied[1]));
   const path = url.split(/[?#]/)[0].toLowerCase();
   if (path.endsWith('.m3u8') || path.includes('/hls/')) return 'hls';
   if (path.endsWith('.ts') || /\/live\/[^/]+\/[^/]+\/\d+$/.test(path)) return 'ts';
