@@ -1,0 +1,28 @@
+{
+  "name": "tarsio-tizen",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tarsio para TVs Samsung (Tizen): UI TypeScript sobre o núcleo Rust em WebAssembly.",
+  "type": "module",
+  "scripts": {
+    "wasm": "wasm-pack build ../../codigo/crates/iptv_wasm --target web --release --out-dir ../../../apps/tizen_web/src/wasm --out-name iptv_wasm",
+    "wasm:node": "wasm-pack build ../../codigo/crates/iptv_wasm --target nodejs --release --out-dir ../../../apps/tizen_web/tests/wasm-node --out-name iptv_wasm",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "package:tizen": "node scripts/package-tizen.mjs"
+  },
+  "dependencies": {
+    "hls.js": "1.5.20",
+    "mpegts.js": "1.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "binaryen": "^123.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}

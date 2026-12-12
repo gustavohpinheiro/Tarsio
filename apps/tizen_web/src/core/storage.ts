@@ -1,0 +1,210 @@
+/**
+ * Persistência: `localStorage` versionado (config, fontes, favoritos) e IndexedDB (bytes de
+ * playlist/EPG para uso offline). Tudo atrás de interfaces para permitir testes sem navegador.
+ */
+
+export const SCHEMA_VERSION = 1;
+const PREFIX = 'tn:';
+
+export interface KV {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+/** Armazenamento em memória (testes e fallback quando `localStorage` não existe). */
+export class MemoryKV implements KV {
+  private m = new Map<string, string>();
+  getItem(key: string): string | null {
+    return this.m.has(key) ? (this.m.get(key) as string) : null;
+  }
+  setItem(key: string, value: string): void {
+    this.m.set(key, value);
+  }
+  removeItem(key: string): void {
+    this.m.delete(key);
+  }
+}
+
+interface Envelope<T> {
+  v: number;
+  data: T;
+}
+
+/** Migrações por versão de origem; cada uma devolve os dados na versão seguinte. */
+export type Migration = (data: unknown) => unknown;
+
+export class Store {
+  constructor(
+    private readonly kv: KV,
+    private readonly migrations: Record<number, Migration> = {},
+  ) {}
+
+  load<T>(key: string, fallback: T): T {
+    let raw: string | null = null;
+    try {
+      raw = this.kv.getItem(PREFIX + key);
+    } catch {
+      return fallback;
+    }
+    if (raw == null) return fallback;
+    try {
+      const env = JSON.parse(raw) as Envelope<unknown>;
+      if (typeof env !== 'object' || env === null || typeof env.v !== 'number') return fallback;
+      // dados de uma versão futura não são interpretados nem sobrescritos
+      if (env.v > SCHEMA_VERSION) return fallback;
+      let data = env.data;
+      for (let v = env.v; v < SCHEMA_VERSION; v++) {
+        const m = this.migrations[v];
+        if (m) data = m(data);
+      }
+      return data as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  save<T>(key: string, data: T): boolean {
+    try {
+      const env: Envelope<T> = { v: SCHEMA_VERSION, data };
+      this.kv.setItem(PREFIX + key, JSON.stringify(env));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  remove(key: string): void {
+    try {
+      this.kv.removeItem(PREFIX + key);
+    } catch {
+      /* ignora */
+    }
+  }
+}
+
+/** Preferências da casca que não pertencem ao núcleo. */
+export interface Prefs {
+  epgUrl: string;
+  epgAutoUrl: string;
+  epgRefreshHours: number;
+  lastEpgAt: number;
+  userAgent: string;
+  lastLiveCategory: string;
+  volume: number;
+}
+
+export const DEFAULT_PREFS: Prefs = {
+  epgUrl: '',
+  epgAutoUrl: '',
+  epgRefreshHours: 12,
+  lastEpgAt: 0,
+  userAgent: '',
+  lastLiveCategory: '',
+  volume: 100,
+};
+
+export function loadPrefs(store: Store): Prefs {
+  return { ...DEFAULT_PREFS, ...store.load<Partial<Prefs>>('prefs', {}) };
+}
+
+/** Senhas das fontes Xtream (sem cofre nativo no Tizen: ficam só no armazenamento do widget). */
+export type Secrets = Record<string, string>;
+
+export function randomSalt(): string {
+  const a = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(a);
+  else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+  return Array.prototype.map.call(a, (b: number) => ('0' + b.toString(16)).slice(-2)).join('');
+}
+
+// ---------------------------------------------------------------- blobs (IndexedDB)
+
+export interface BlobStore {
+  put(key: string, bytes: Uint8Array): Promise<void>;
+  get(key: string): Promise<Uint8Array | null>;
+  delete(key: string): Promise<void>;
+}
+
+export class MemoryBlobStore implements BlobStore {
+  private m = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array): Promise<void> {
+    this.m.set(key, bytes);
+  }
+  async get(key: string): Promise<Uint8Array | null> {
+    return this.m.get(key) ?? null;
+  }
+  async delete(key: string): Promise<void> {
+    this.m.delete(key);
+  }
+}
+
+const DB_NAME = 'tarsio';
+const STORE_NAME = 'blobs';
+
+export class IdbBlobStore implements BlobStore {
+  private dbp: Promise<IDBDatabase> | null = null;
+
+  private db(): Promise<IDBDatabase> {
+    if (!this.dbp) {
+      this.dbp = new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE_NAME);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    return this.dbp;
+  }
+
+  private async run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+    const db = await this.db();
+    return new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, mode);
+      const req = fn(tx.objectStore(STORE_NAME));
+      tx.oncomplete = () => resolve(req.result as T);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  async put(key: string, bytes: Uint8Array): Promise<void> {
+    // guarda um ArrayBuffer exato (sem a janela do Uint8Array original)
+    const buf = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer
+      : bytes.slice().buffer;
+    await this.run('readwrite', (s) => s.put(buf, key));
+  }
+
+  async get(key: string): Promise<Uint8Array | null> {
+    const v = await this.run<ArrayBuffer | undefined>('readonly', (s) => s.get(key));
+    return v ? new Uint8Array(v) : null;
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.run('readwrite', (s) => s.delete(key));
+  }
+}
+
+/** IndexedDB quando existir; senão memória (a UI continua funcional, sem modo offline). */
+export function createBlobStore(): BlobStore {
+  try {
+    if (typeof indexedDB !== 'undefined') return new IdbBlobStore();
+  } catch {
+    /* cai no fallback */
+  }
+  return new MemoryBlobStore();
+}
+
+export function createKV(): KV {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('tn:probe', '1');
+      localStorage.removeItem('tn:probe');
+      return localStorage;
+    }
+  } catch {
+    /* privado/bloqueado */
+  }
+  return new MemoryKV();
+}

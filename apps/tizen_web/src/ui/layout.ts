@@ -1,0 +1,54 @@
+/** Escala do palco 1920x1080 para o viewport e conversão de coordenadas para o vídeo nativo. */
+
+import type { Rect } from '../player/adapter';
+
+export const BASE_W = 1920;
+export const BASE_H = 1080;
+
+export interface StageMetrics {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+let metrics: StageMetrics = { scale: 1, offsetX: 0, offsetY: 0 };
+
+export function computeMetrics(vw: number, vh: number): StageMetrics {
+  const scale = Math.min(vw / BASE_W, vh / BASE_H) || 1;
+  return {
+    scale,
+    offsetX: Math.round((vw - BASE_W * scale) / 2),
+    offsetY: Math.round((vh - BASE_H * scale) / 2),
+  };
+}
+
+export function applyStage(stage: HTMLElement, vw: number, vh: number): StageMetrics {
+  metrics = computeMetrics(vw, vh);
+  stage.style.transform = `translate(${metrics.offsetX}px, ${metrics.offsetY}px) scale(${metrics.scale})`;
+  return metrics;
+}
+
+export function stageMetrics(): StageMetrics {
+  return metrics;
+}
+
+/** Retângulo base (1920x1080) -> tela real (para `setDisplayRect` do AVPlay). */
+export function toScreenRect(r: Rect, m: StageMetrics = metrics): Rect {
+  return {
+    x: Math.round(r.x * m.scale + m.offsetX),
+    y: Math.round(r.y * m.scale + m.offsetY),
+    w: Math.round(r.w * m.scale),
+    h: Math.round(r.h * m.scale),
+  };
+}
+
+/** Retângulo de um elemento em coordenadas base do palco. */
+export function baseRectOf(el: Element, m: StageMetrics = metrics): Rect {
+  const b = el.getBoundingClientRect();
+  return {
+    x: Math.round((b.left - m.offsetX) / m.scale),
+    y: Math.round((b.top - m.offsetY) / m.scale),
+    w: Math.round(b.width / m.scale),
+    h: Math.round(b.height / m.scale),
+  };
+}

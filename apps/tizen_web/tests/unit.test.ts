@@ -1,0 +1,240 @@
+import { describe, expect, it, vi } from 'vitest';
+import { EffectExecutor } from '../src/core/effects';
+import { Net, NetError, type FetchLike } from '../src/core/net';
+import { MemoryKV, Store } from '../src/core/storage';
+import { mapKey, registerTizenKeys, TIZEN_KEYS_TO_REGISTER, RETURN_CODE } from '../src/input/keys';
+import { allKeys, rowOf } from '../src/ui/strings';
+import { computeWindow, itemRange, moveInGrid, PageCache, scrollForRow } from '../src/ui/virtual';
+import { alignWindow, slotLayout } from '../src/ui/screens/guide';
+import { streamType } from '../src/player/adapter';
+import { computeMetrics, toScreenRect } from '../src/ui/layout';
+import type { Effect } from '../src/types';
+
+describe('mapa de teclas', () => {
+  it('traduz setas, OK e voltar (Return 10009, Backspace, Escape)', () => {
+    expect(mapKey({ keyCode: 38 })).toBe('up');
+    expect(mapKey({ keyCode: 40 })).toBe('down');
+    expect(mapKey({ keyCode: 37 })).toBe('left');
+    expect(mapKey({ keyCode: 39 })).toBe('right');
+    expect(mapKey({ keyCode: 13 })).toBe('ok');
+    for (const c of [RETURN_CODE, 8, 27]) expect(mapKey({ keyCode: c })).toBe('back');
+  });
+
+  it('traduz cores, mídia, canal e dígitos', () => {
+    expect([403, 404, 405, 406].map((c) => mapKey({ keyCode: c }))).toEqual(['red', 'green', 'yellow', 'blue']);
+    expect(mapKey({ keyCode: 10252 })).toBe('play_pause');
+    expect(mapKey({ keyCode: 427 })).toBe('ch_up');
+    expect(mapKey({ keyCode: 428 })).toBe('ch_down');
+    expect(mapKey({ keyCode: 48 })).toBe('0');
+    expect(mapKey({ keyCode: 57 })).toBe('9');
+    expect(mapKey({ keyCode: 101 })).toBe('5'); // teclado numérico
+    expect(mapKey({ keyCode: 9999 })).toBeNull();
+  });
+
+  it('registra as teclas extras via tizen.tvinputdevice quando disponível', () => {
+    const registered: string[] = [];
+    const n = registerTizenKeys({ tvinputdevice: { registerKey: (k: string) => void registered.push(k) } });
+    expect(n).toBe(TIZEN_KEYS_TO_REGISTER.length);
+    expect(registered).toContain('ColorF0Red');
+    expect(registered).toContain('ChannelUp');
+    expect(registerTizenKeys(undefined)).toBe(0);
+  });
+});
+
+describe('virtualização', () => {
+  it('renderiza só a janela visível em 100k itens', () => {
+    const w = computeWindow(50_000 * 76, 820, 76, 100_000, 2);
+    expect(w.endRow - w.firstRow).toBeLessThan(20);
+    expect(w.firstRow).toBeGreaterThan(49_990);
+    const { from, to } = itemRange(computeWindow(0, 900, 430, 25_000, 1), 4, 100_000);
+    expect(from).toBe(0);
+    expect(to).toBeLessThanOrEqual(4 * 5);
+  });
+
+  it('limita a janela nas bordas e com lista vazia', () => {
+    expect(computeWindow(0, 800, 76, 0)).toEqual({ firstRow: 0, endRow: 0, rows: 0 });
+    const w = computeWindow(1e9, 800, 76, 10, 2);
+    expect(w.endRow).toBe(10);
+    expect(w.firstRow).toBeLessThanOrEqual(w.endRow);
+  });
+
+  it('rola o mínimo para manter o foco visível', () => {
+    expect(scrollForRow(0, 0, 800, 100, 50)).toBe(0);
+    expect(scrollForRow(30, 0, 800, 100, 50, 1)).toBe((30 + 1 + 1) * 100 - 800);
+    expect(scrollForRow(49, 0, 800, 100, 50)).toBe(50 * 100 - 800);
+  });
+
+  it('navega em grade com bordas e última linha incompleta', () => {
+    expect(moveInGrid(0, 'left', 4, 10)).toBeNull();
+    expect(moveInGrid(3, 'right', 4, 10)).toBeNull();
+    expect(moveInGrid(1, 'down', 4, 10)).toBe(5);
+    expect(moveInGrid(7, 'down', 4, 10)).toBe(9); // vai ao último item
+    expect(moveInGrid(9, 'down', 4, 10)).toBeNull();
+    expect(moveInGrid(5, 'up', 4, 10)).toBe(1);
+  });
+
+  it('PageCache busca por blocos e descarta os mais antigos', () => {
+    const calls: number[] = [];
+    const cache = new PageCache<number>(
+      (off, lim) => {
+        calls.push(off);
+        const items = Array.from({ length: Math.min(lim, 1000 - off) }, (_, i) => off + i);
+        return { total: 1000, items };
+      },
+      100,
+      2,
+    );
+    cache.reset();
+    expect(cache.get(5)).toBe(5);
+    expect(cache.get(250)).toBe(250);
+    expect(cache.get(7)).toBe(7); // ainda em cache
+    expect(cache.get(999)).toBe(999);
+    expect(cache.cachedPages()).toBe(2);
+    expect(cache.get(5000)).toBeUndefined();
+  });
+});
+
+describe('guia', () => {
+  it('alinha a janela e posiciona programas', () => {
+    expect(alignWindow(3600 * 10 + 900) % 1800).toBe(0);
+    expect(slotLayout({ s: 0, e: 100 }, 1000)).toBeNull();
+    const l = slotLayout({ s: 900, e: 4500 }, 1800)!;
+    expect(l.left).toBe(0);
+    expect(l.width).toBeGreaterThan(0);
+  });
+});
+
+describe('player', () => {
+  it('detecta o tipo de fluxo', () => {
+    expect(streamType('http://x/a/index.m3u8?t=1')).toBe('hls');
+    expect(streamType('http://x/live/u/p/12.ts')).toBe('ts');
+    expect(streamType('http://x/live/u/p/12')).toBe('ts');
+    expect(streamType('http://x/movie/a.mp4')).toBe('file');
+  });
+});
+
+describe('layout', () => {
+  it('escala 1920x1080 e converte retângulos para o vídeo nativo', () => {
+    const m = computeMetrics(1280, 720);
+    expect(m.scale).toBeCloseTo(2 / 3);
+    expect(toScreenRect({ x: 0, y: 0, w: 1920, h: 1080 }, m)).toEqual({ x: 0, y: 0, w: 1280, h: 720 });
+    const wide = computeMetrics(2000, 720);
+    expect(wide.offsetX).toBeGreaterThan(0);
+  });
+});
+
+describe('textos', () => {
+  it('todas as chaves têm pt-BR, en e es', () => {
+    for (const k of allKeys()) {
+      const r = rowOf(k)!;
+      expect(r.length).toBe(3);
+      for (const t of r) expect(t.trim().length, k).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('armazenamento versionado', () => {
+  it('guarda, migra e ignora versões futuras', () => {
+    const kv = new MemoryKV();
+    const s = new Store(kv);
+    expect(s.load('x', 7)).toBe(7);
+    s.save('x', { a: 1 });
+    expect(s.load('x', null)).toEqual({ a: 1 });
+    kv.setItem('tn:fut', JSON.stringify({ v: 99, data: 'novo' }));
+    expect(s.load('fut', 'padrão')).toBe('padrão');
+    kv.setItem('tn:lixo', '{não é json');
+    expect(s.load('lixo', 'ok')).toBe('ok');
+  });
+});
+
+function resp(body: string, ok = true, status = 200): ReturnType<FetchLike> {
+  const bytes = new TextEncoder().encode(body);
+  return Promise.resolve({
+    ok,
+    status,
+    headers: { get: () => String(bytes.length) },
+    body: null,
+    arrayBuffer: () => Promise.resolve(bytes.buffer.slice(0) as ArrayBuffer),
+  });
+}
+
+describe('rede (fetch simulado)', () => {
+  it('baixa bytes e usa o proxy somente em DEV', async () => {
+    const urls: string[] = [];
+    const f: FetchLike = (u) => {
+      urls.push(u);
+      return resp('#EXTM3U');
+    };
+    const prod = new Net({ fetchImpl: f, dev: false });
+    expect(new TextDecoder().decode(await prod.fetchBytes('http://a/b.m3u'))).toBe('#EXTM3U');
+    const dev = new Net({ fetchImpl: f, dev: true });
+    await dev.fetchBytes('http://a/b.m3u', { userAgent: 'UA x' });
+    expect(urls[0]).toBe('http://a/b.m3u');
+    expect(urls[1]).toBe('/__proxy?url=http%3A%2F%2Fa%2Fb.m3u&ua=UA%20x');
+    expect(() => prod.devFileUrl('/x.m3u')).toThrow(NetError);
+    expect(dev.devFileUrl('C:/x.m3u')).toBe('/__dev/file?path=C%3A%2Fx.m3u');
+  });
+
+  it('classifica erro HTTP e tempo esgotado', async () => {
+    const bad = new Net({ fetchImpl: () => resp('', false, 503) });
+    await expect(bad.fetchBytes('http://a')).rejects.toMatchObject({ kind: 'http', status: 503 });
+    const slow = new Net({
+      fetchImpl: (_u, init) =>
+        new Promise((_res, rej) => {
+          init?.signal?.addEventListener('abort', () => rej(new Error('abort')));
+        }),
+    });
+    await expect(slow.fetchBytes('http://a', { timeoutMs: 20 })).rejects.toMatchObject({ kind: 'timeout' });
+  });
+});
+
+describe('executor de efeitos', () => {
+  function setup(refresh: () => Promise<unknown>) {
+    const store = new Store(new MemoryKV());
+    const played: string[] = [];
+    const dispatched: Record<string, unknown>[] = [];
+    const toasts: string[] = [];
+    const core = {
+      dispatch: (a: Record<string, unknown>) => {
+        dispatched.push(a);
+        return [] as Effect[];
+      },
+      snapshot: () => ({ sources: [] }),
+    };
+    const ex = new EffectExecutor({
+      core: core as never,
+      store,
+      loader: { refresh, forget: () => undefined } as never,
+      player: { play: (_s, url) => void played.push(url), stop: () => undefined },
+      onChange: () => undefined,
+      toast: (t) => void toasts.push(t),
+      failText: (n, e) => `${n}: ${e}`,
+    });
+    return { ex, store, played, dispatched, toasts };
+  }
+
+  it('persiste configurações e fontes e inicia a reprodução', () => {
+    const { ex, store, played } = setup(() => Promise.resolve());
+    ex.execute([
+      { type: 'persist_settings', settings: { light_mode: true } },
+      { type: 'persist_sources', sources: [{ id: 's1' } as never] },
+      { type: 'play', session: 1, url: 'http://x/1.m3u8', headers: {} },
+    ]);
+    expect(store.load('settings', null)).toEqual({ light_mode: true });
+    expect(store.load<unknown[]>('sources', [])).toHaveLength(1);
+    expect(played).toEqual(['http://x/1.m3u8']);
+  });
+
+  it('falha de fonte vira ação do núcleo e aviso, sem duplicar pedidos em andamento', async () => {
+    const refresh = vi.fn(() => Promise.reject(new Error('HTTP 500')));
+    const { ex, dispatched, toasts } = setup(refresh);
+    const src = { id: 's1', name: 'Lista' } as never;
+    const p1 = ex.fetchSource(src);
+    const p2 = ex.fetchSource(src);
+    await Promise.all([p1, p2]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(dispatched).toContainEqual({ type: 'source_fetch_failed', source_id: 's1' });
+    expect(toasts[0]).toBe('Lista: HTTP 500');
+    expect(ex.isLoading()).toBe(false);
+  });
+});

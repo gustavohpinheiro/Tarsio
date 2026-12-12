@@ -1,0 +1,542 @@
+/** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
+
+import type { LogicalKey } from '../../input/keys';
+import type { SourceRecord } from '../../types';
+import { isTizen } from '../../core/platform';
+import { randomSalt, type Secrets } from '../../core/storage';
+import type { Ctx } from '../ctx';
+import type { ModalBase } from '../modal';
+import { clear, h } from '../dom';
+import { MainScreen } from '../shell';
+import { setLang, tr, type Lang } from '../strings';
+import { VirtualView } from '../virtual';
+
+export const APP_VERSION = '0.1.0';
+
+interface Row {
+  label: string;
+  value?: string;
+  hint?: string;
+  run?: () => void;
+  /** Tecla de cor (yellow = remover etc.). */
+  color?: Partial<Record<LogicalKey, () => void>>;
+}
+
+type SectionId = 'sources' | 'epg' | 'player' | 'parental' | 'look' | 'backup' | 'about';
+
+const SECTIONS: { id: SectionId; key: string }[] = [
+  { id: 'sources', key: 'set.sources' },
+  { id: 'epg', key: 'set.epg' },
+  { id: 'player', key: 'set.player' },
+  { id: 'parental', key: 'set.parental' },
+  { id: 'look', key: 'set.language' },
+  { id: 'backup', key: 'set.backup' },
+  { id: 'about', key: 'set.about' },
+];
+
+const BUFFERS = [1000, 2500, 5000, 10000, 20000, 30000, 50000];
+
+function newId(): string {
+  return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+}
+
+function isHttp(url: string): boolean {
+  return /^http:\/\//i.test(url.trim());
+}
+
+export class SettingsScreen extends MainScreen {
+  private secIdx = 0;
+  private rowIdx = 0;
+  private area: 'sections' | 'rows' = 'sections';
+  private secEls: HTMLElement[] = [];
+  private panel = h('div', { style: { flex: '1', minWidth: '0' } });
+  private rows: Row[] = [];
+
+  constructor(ctx: Ctx, section?: SectionId) {
+    super(ctx, 'settings');
+    if (section) this.secIdx = Math.max(0, SECTIONS.findIndex((s) => s.id === section));
+    const list = h('div', { class: 'col', style: { width: '420px' } });
+    SECTIONS.forEach((s) => {
+      const el = h('div', { class: 'setting focusable', text: tr(s.key) });
+      this.secEls.push(el);
+      list.appendChild(el);
+    });
+    this.content.appendChild(h('h1', { text: tr('nav.settings') }));
+    this.content.appendChild(h('div', { class: 'cols', style: { height: '860px' } }, list, this.panel));
+    this.buildRows();
+    this.paint();
+  }
+
+  refresh(): void {
+    this.buildRows();
+    this.paint();
+  }
+
+  protected zoneChanged(): void {
+    this.paint();
+  }
+
+  // ------------------------------------------------------------------ linhas
+
+  private buildRows(): void {
+    const snap = this.ctx.snap();
+    const id = SECTIONS[this.secIdx].id;
+    const rows: Row[] = [];
+    const set = (patch: Record<string, unknown>) => this.ctx.dispatch({ type: 'set_settings', patch });
+    switch (id) {
+      case 'sources': {
+        if (snap.sources.length === 0) rows.push({ label: tr('set.no_sources') });
+        for (const s of snap.sources) {
+          rows.push({
+            label: s.name,
+            value: s.kind === 'xtream' ? 'Xtream' : s.kind === 'm3u_file' ? 'M3U (arquivo)' : 'M3U',
+            hint: tr('set.source_actions', s.name),
+            run: () => this.ctx.dispatch({ type: 'refresh_source', id: s.id }),
+            color: { yellow: () => this.removeSource(s.id, s.name) },
+          });
+        }
+        rows.push({ label: '+ ' + tr('set.add_m3u_url'), run: () => this.addM3u() });
+        if (!isTizen()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
+        rows.push({ label: '+ ' + tr('set.add_xtream'), run: () => this.addXtream() });
+        break;
+      }
+      case 'epg': {
+        const p = this.ctx.prefs();
+        rows.push({
+          label: tr('set.epg_url'),
+          value: p.epgUrl || p.epgAutoUrl || '—',
+          run: () =>
+            this.ctx.modal.form(tr('set.epg_url'), [{ key: 'url', label: 'URL', value: p.epgUrl, type: 'url' }], tr('common.save'), (v) => {
+              this.ctx.savePrefs({ epgUrl: v.url });
+              this.refresh();
+            }),
+        });
+        rows.push({
+          label: tr('set.epg_load'),
+          run: () => {
+            const u = this.ctx.prefs().epgUrl || this.ctx.prefs().epgAutoUrl;
+            if (!u) return this.ctx.toast(tr('set.epg_url'));
+            this.ctx.loader.refreshEpg(u).then(
+              () => this.ctx.refresh(),
+              (e) => this.ctx.toast('EPG: ' + (e instanceof Error ? e.message : String(e))),
+            );
+          },
+        });
+        rows.push({
+          label: tr('set.epg_shift'),
+          value: String(snap.settings.epg_shift_hours),
+          run: () =>
+            this.ctx.modal.form(tr('set.epg_shift'), [{ key: 'h', label: tr('set.epg_shift'), value: String(snap.settings.epg_shift_hours), type: 'number' }], tr('common.save'), (v) => {
+              const n = Number(v.h.replace(',', '.'));
+              if (!Number.isFinite(n) || n < -24 || n > 24) return tr('form.required');
+              set({ epg_shift_hours: n });
+              this.ctx.refresh();
+            }),
+        });
+        rows.push({ label: tr('set.epg_status', snap.counts.epg_matched) });
+        break;
+      }
+      case 'player': {
+        rows.push({
+          label: tr('set.buffer'),
+          value: `${snap.settings.buffer_ms / 1000} s`,
+          run: () =>
+            this.ctx.modal.choose(
+              tr('set.buffer'),
+              BUFFERS.map((b) => ({ label: `${b / 1000} s`, value: b, selected: b === snap.settings.buffer_ms })),
+              (b) => {
+                set({ playback: { buffer_ms: b } });
+                this.ctx.refresh();
+              },
+            ),
+        });
+        rows.push({
+          label: tr('set.passthrough'),
+          value: snap.settings.audio_passthrough ? tr('common.on') : tr('common.off'),
+          run: () => {
+            set({ playback: { audio_passthrough: !snap.settings.audio_passthrough } });
+            this.ctx.refresh();
+          },
+        });
+        const ua = this.ctx.prefs().userAgent;
+        rows.push({
+          label: tr('set.user_agent'),
+          value: ua || '—',
+          run: () =>
+            this.ctx.modal.form(tr('set.user_agent'), [{ key: 'ua', label: 'User-Agent', value: ua }], tr('common.save'), (v) => {
+              this.ctx.savePrefs({ userAgent: v.ua });
+              this.refresh();
+            }),
+        });
+        break;
+      }
+      case 'parental': {
+        if (!snap.has_pin) {
+          rows.push({ label: tr('set.pin_set'), run: () => this.setPin() });
+        } else {
+          rows.push({ label: snap.unlocked ? tr('set.pin_lock') : tr('set.pin_unlock'), run: () => this.toggleLock() });
+          rows.push({ label: tr('set.pin_change'), run: () => this.withPin(() => this.setPin()) });
+          rows.push({ label: tr('set.pin_cats'), run: () => this.withPin(() => this.lockCategories()) });
+          rows.push({ label: tr('set.pin_remove'), run: () => this.withPin(() => this.removePin()) });
+        }
+        break;
+      }
+      case 'look': {
+        rows.push({
+          label: tr('set.language'),
+          value: snap.settings.language,
+          run: () =>
+            this.ctx.modal.choose(
+              tr('set.language'),
+              (['pt-BR', 'en', 'es'] as Lang[]).map((l) => ({ label: l === 'pt-BR' ? 'Português (Brasil)' : l === 'en' ? 'English' : 'Español', value: l, selected: l === snap.settings.language })),
+              (l) => {
+                this.ctx.dispatch({ type: 'set_language', lang: l });
+                setLang(l);
+                this.ctx.go('settings');
+              },
+            ),
+        });
+        rows.push({
+          label: tr('set.light'),
+          value: snap.settings.light_mode ? tr('common.on') : tr('common.off'),
+          hint: tr('set.light_hint'),
+          run: () => {
+            this.ctx.dispatch({ type: 'set_light_mode', on: !snap.settings.light_mode });
+            this.ctx.refresh();
+          },
+        });
+        break;
+      }
+      case 'backup': {
+        rows.push({ label: tr('set.export'), run: () => this.exportConfig() });
+        rows.push({
+          label: tr('set.import_url'),
+          run: () =>
+            this.ctx.modal.form(tr('set.import_url'), [{ key: 'url', label: 'URL', type: 'url', required: true }], tr('common.ok'), (v) => {
+              this.ctx.net.fetchText(v.url, { timeoutMs: 20_000 }).then(
+                (txt) => this.importConfig(txt),
+                (e) => this.ctx.toast(String(e instanceof Error ? e.message : e)),
+              );
+            }),
+        });
+        rows.push({
+          label: tr('set.import_last'),
+          run: () => {
+            const j = this.ctx.store.load<string>('backup', '');
+            if (!j) this.ctx.toast(tr('common.none'));
+            else this.importConfig(j);
+          },
+        });
+        rows.push({ label: tr('set.backup_note') });
+        break;
+      }
+      case 'about': {
+        rows.push({ label: tr('set.version', APP_VERSION) });
+        rows.push({
+          label: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }),
+        });
+        rows.push({ label: tr('set.clear_cache'), run: () => this.clearCache() });
+        break;
+      }
+    }
+    this.rows = rows;
+    this.rowIdx = Math.min(this.rowIdx, Math.max(0, rows.length - 1));
+  }
+
+  private paint(): void {
+    this.secEls.forEach((el, i) => {
+      el.classList.toggle('focus', this.zone === 'content' && this.area === 'sections' && i === this.secIdx);
+      el.style.color = i === this.secIdx ? 'var(--accent)' : '';
+    });
+    clear(this.panel);
+    const box = h('div', { class: 'col', style: { height: '100%' } });
+    this.rows.forEach((r, i) => {
+      const line = h(
+        'div',
+        { class: 'setting focusable' + (this.zone === 'content' && this.area === 'rows' && i === this.rowIdx ? ' focus' : '') },
+        h('span', { class: 'ell', text: r.label }),
+        h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
+      );
+      box.appendChild(line);
+    });
+    const cur = this.rows[this.rowIdx];
+    if (this.area === 'rows' && cur?.hint) box.appendChild(h('div', { class: 'muted', style: { margin: '12px 8px', fontSize: '22px' }, text: cur.hint }));
+    this.panel.appendChild(box);
+  }
+
+  // ------------------------------------------------------------------ ações
+
+  private removeSource(id: string, name: string): void {
+    this.ctx.modal.confirm(tr('confirm.remove', name), () => {
+      this.ctx.dispatch({ type: 'remove_source', id });
+      this.ctx.loader.forget(id);
+      const secrets = this.ctx.store.load<Secrets>('secrets', {});
+      delete secrets['src:' + id];
+      this.ctx.store.save('secrets', secrets);
+      this.ctx.refresh();
+    });
+  }
+
+  private commitSource(src: SourceRecord): void {
+    this.ctx.dispatch({ type: 'add_source', source: src });
+    this.ctx.refresh();
+  }
+
+  addM3u(): void {
+    this.ctx.modal.form(
+      tr('set.add_m3u_url'),
+      [
+        { key: 'name', label: tr('form.name'), required: true },
+        { key: 'url', label: tr('form.url'), type: 'url', required: true },
+        { key: 'ua', label: tr('form.ua') },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+      ],
+      tr('form.submit'),
+      (v) => {
+        if (!/^https?:\/\//i.test(v.url)) return tr('form.required');
+        this.commitSource({
+          id: newId(),
+          name: v.name,
+          kind: 'm3u_url',
+          url: v.url,
+          username: null,
+          secret_ref: null,
+          user_agent: v.ua || null,
+          refresh_hours: Number(v.hours) > 0 ? Number(v.hours) : null,
+        });
+      },
+      isHttp('http://') ? tr('form.cleartext') : undefined,
+    );
+  }
+
+  /** Arquivo local: em DEV por caminho do disco; fora da TV também por seletor de arquivo do navegador. */
+  private addM3uFile(): void {
+    const dev = this.ctx.net.dev;
+    const fields = [{ key: 'name', label: tr('form.name'), required: true }];
+    if (dev) fields.push({ key: 'path', label: tr('form.path'), required: false } as never);
+    this.ctx.modal.form(tr('set.add_m3u_file'), fields, tr('form.submit'), (v) => {
+      const id = newId();
+      if (dev && v.path) {
+        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: null });
+        return;
+      }
+      this.pickFile(id, v.name);
+    });
+  }
+
+  private pickFile(id: string, name: string): void {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.m3u,.m3u8,.txt';
+    input.style.display = 'none';
+    input.onchange = () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      void f.arrayBuffer().then(async (buf) => {
+        await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
+        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: null });
+      });
+    };
+    document.body.appendChild(input);
+    input.click();
+  }
+
+  addXtream(): void {
+    this.ctx.modal.form(
+      tr('set.add_xtream'),
+      [
+        { key: 'name', label: tr('form.name'), required: true },
+        { key: 'server', label: tr('form.server'), type: 'url', required: true },
+        { key: 'user', label: tr('form.user'), required: true },
+        { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+      ],
+      tr('form.submit'),
+      (v) => {
+        if (!/^https?:\/\//i.test(v.server)) return tr('form.required');
+        const id = newId();
+        const ref = 'src:' + id;
+        const secrets = this.ctx.store.load<Secrets>('secrets', {});
+        secrets[ref] = v.pass;
+        this.ctx.store.save('secrets', secrets);
+        this.commitSource({
+          id,
+          name: v.name,
+          kind: 'xtream',
+          url: v.server.replace(/\/+$/, ''),
+          username: v.user,
+          secret_ref: ref,
+          user_agent: null,
+          refresh_hours: Number(v.hours) > 0 ? Number(v.hours) : null,
+        });
+      },
+    );
+  }
+
+  // --------------------------------------------------------------- parental
+
+  private withPin(then: () => void): void {
+    this.ctx.modal.pin(tr('set.pin_unlock'), (pin) => {
+      if (this.ctx.core.raw.unlock(pin)) {
+        then();
+        return;
+      }
+      return tr('set.pin_wrong');
+    });
+  }
+
+  private setPin(): void {
+    this.ctx.modal.pin(tr('set.pin_new'), (pin) => {
+      try {
+        this.ctx.core.raw.set_pin(pin, randomSalt());
+        this.ctx.core.raw.unlock(pin);
+        this.ctx.persistUser();
+        this.ctx.refresh();
+      } catch (e) {
+        return String(e instanceof Error ? e.message : e);
+      }
+    });
+  }
+
+  private removePin(): void {
+    this.ctx.core.raw.set_pin('', '');
+    this.ctx.persistUser();
+    this.ctx.refresh();
+  }
+
+  private toggleLock(): void {
+    const snap = this.ctx.snap();
+    if (snap.unlocked) {
+      this.ctx.core.raw.lock_now();
+      this.ctx.refresh();
+    } else this.withPin(() => this.ctx.refresh());
+  }
+
+  private lockCategories(): void {
+    const all: { label: string; id: string; locked: boolean }[] = [];
+    for (const [k, key] of [['live', 'nav.live'], ['vod', 'nav.movies'], ['series', 'nav.series']] as const) {
+      for (const c of this.ctx.core.categories(k)) all.push({ label: `${tr(key)} · ${c.name}`, id: c.id, locked: c.locked });
+    }
+    let idx = 0;
+    const view = new VirtualView<(typeof all)[number]>({
+      rowH: 60,
+      viewportH: 700,
+      render: (el, c) => {
+        el.className = 'vcell row focusable';
+        el.textContent = '';
+        if (!c) return;
+        el.appendChild(h('span', { class: 'name ell', text: (c.locked ? '🔒 ' : '☐ ') + c.label }));
+      },
+    });
+    view.setData(all.length, (i) => all[i]);
+    view.setFocus(0);
+    view.setActive(true);
+    const modal: ModalBase = {
+      el: h('div', { class: 'modal' }, h('h2', { text: tr('set.pin_cats') }), view.el),
+      onKey: (k) => {
+        if (k === 'up') idx = Math.max(0, idx - 1);
+        else if (k === 'down') idx = Math.min(all.length - 1, idx + 1);
+        else if (k === 'ok' && all[idx]) {
+          all[idx].locked = !all[idx].locked;
+          this.ctx.core.raw.set_category_locked(all[idx].id, all[idx].locked);
+          this.ctx.persistUser();
+          view.refreshVisible();
+        } else if (k === 'back') {
+          this.ctx.modal.closeTop();
+          return true;
+        }
+        view.setFocus(idx);
+        return true;
+      },
+    };
+    if (all.length === 0) {
+      this.ctx.toast(tr('common.none'));
+      return;
+    }
+    this.ctx.modal.show(modal);
+  }
+
+  // ----------------------------------------------------------------- backup
+
+  private exportConfig(): void {
+    const json = this.ctx.core.raw.export_config();
+    this.ctx.store.save('backup', json);
+    if (!isTizen() && typeof Blob !== 'undefined') {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      a.download = 'tarsio-config.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    this.ctx.toast(tr('set.exported'));
+  }
+
+  private importConfig(text: string): void {
+    try {
+      this.ctx.dispatch({ type: 'import_config', json: text });
+      this.ctx.toast(tr('set.imported'));
+    } catch (e) {
+      this.ctx.toast(String(e instanceof Error ? e.message : e));
+    }
+  }
+
+  private clearCache(): void {
+    this.ctx.modal.confirm(tr('confirm.clear'), () => {
+      for (const s of this.ctx.snap().sources) this.ctx.loader.forget(s.id);
+      this.ctx.core.raw.clear_epg();
+      this.ctx.toast(tr('set.exported').replace(/.*/, 'OK'));
+      this.ctx.refresh();
+    });
+  }
+
+  // ------------------------------------------------------------------- teclas
+
+  protected contentKey(k: LogicalKey): boolean {
+    if (this.area === 'sections') {
+      switch (k) {
+        case 'up':
+          this.secIdx = Math.max(0, this.secIdx - 1);
+          this.buildRows();
+          break;
+        case 'down':
+          this.secIdx = Math.min(SECTIONS.length - 1, this.secIdx + 1);
+          this.buildRows();
+          break;
+        case 'right':
+        case 'ok':
+          if (this.rows.length > 0) {
+            this.area = 'rows';
+            this.rowIdx = Math.min(this.rowIdx, this.rows.length - 1);
+          }
+          break;
+        default:
+          return false;
+      }
+      this.paint();
+      return true;
+    }
+    switch (k) {
+      case 'up':
+        this.rowIdx = Math.max(0, this.rowIdx - 1);
+        break;
+      case 'down':
+        this.rowIdx = Math.min(this.rows.length - 1, this.rowIdx + 1);
+        break;
+      case 'left':
+      case 'back':
+        this.area = 'sections';
+        break;
+      case 'ok':
+        this.rows[this.rowIdx]?.run?.();
+        break;
+      default: {
+        const fn = this.rows[this.rowIdx]?.color?.[k];
+        if (!fn) return false;
+        fn();
+      }
+    }
+    this.paint();
+    return true;
+  }
+}

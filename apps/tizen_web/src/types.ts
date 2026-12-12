@@ -1,0 +1,197 @@
+/** Tipos compartilhados entre o núcleo (ponte Rust/wasm) e a UI. */
+
+export type Kind = 'live' | 'vod' | 'series';
+
+/** Item resumido devolvido pelo núcleo (páginas, busca, favoritos). */
+export interface Item {
+  id: string;
+  kind: Kind | 'episode';
+  name: string;
+  n?: number | null;
+  logo?: string | null;
+  cover?: string | null;
+  cat?: string | null;
+  tvg?: string | null;
+  catchup?: number;
+  year?: number | null;
+  rating?: number | null;
+  plot?: string | null;
+  dur?: number | null;
+  pos?: number | null;
+  fav?: boolean;
+  season?: number;
+  number?: number;
+  series?: string;
+  container?: string | null;
+}
+
+export interface Page {
+  total: number;
+  items: Item[];
+  locked?: boolean;
+}
+
+export interface CategoryInfo {
+  id: string;
+  name: string;
+  count: number;
+  locked: boolean;
+}
+
+export interface ProgramInfo {
+  /** título */
+  t: string;
+  /** início (Unix s) */
+  s: number;
+  /** fim (Unix s) */
+  e: number;
+  d?: string | null;
+  /** progresso 0..1 (só em agora/próximo) */
+  p?: number;
+}
+
+export interface NowNext {
+  now?: ProgramInfo | null;
+  next?: ProgramInfo | null;
+}
+
+export type ScreenName =
+  | 'onboarding'
+  | 'home'
+  | 'live'
+  | 'guide'
+  | 'movies'
+  | 'series'
+  | 'search'
+  | 'player'
+  | 'settings';
+
+export type SourceKind = 'm3u_url' | 'm3u_file' | 'xtream';
+
+export interface SourceInfo {
+  id: string;
+  name: string;
+  kind: SourceKind;
+  url: string;
+  username?: string | null;
+  user_agent?: string | null;
+  refresh_hours?: number | null;
+}
+
+/** Fonte como o núcleo Rust a modela (cruza a ponte em `add_source`). */
+export interface SourceRecord extends SourceInfo {
+  secret_ref: string | null;
+}
+
+export interface Snapshot {
+  screen: ScreenName;
+  return_screen: ScreenName;
+  onboarding: { step: string; title: string; body: string; last: boolean };
+  sources: SourceInfo[];
+  settings: {
+    language: 'pt-BR' | 'en' | 'es';
+    light_mode: boolean;
+    show_logos: boolean;
+    show_preview: boolean;
+    epg_shift_hours: number;
+    buffer_ms: number;
+    audio_passthrough: boolean;
+    onboarding_completed: boolean;
+    logos: boolean;
+    preview: boolean;
+    animations: boolean;
+    allowed_cleartext_hosts: string[];
+  };
+  notice: { key: string; text: string; source_id?: string; number?: number } | null;
+  entry: string | null;
+  session: {
+    id: number;
+    channel: {
+      id: string;
+      name: string;
+      logo?: string | null;
+      number?: number | null;
+      live: boolean;
+      catchup_days: number;
+    };
+  } | null;
+  sessions: number;
+  last_channel: string | null;
+  now_ms: number;
+  counts: { live: number; vod: number; series: number; epg_channels: number; epg_matched: number };
+  has_pin: boolean;
+  unlocked: boolean;
+}
+
+export interface PlayRequest {
+  url: string;
+  headers: Record<string, string>;
+  name?: string;
+  live?: boolean;
+}
+
+/** Efeitos que o núcleo pede à casca. */
+export type Effect =
+  | { type: 'fetch_source'; source: SourceRecord }
+  | { type: 'persist_settings'; settings: unknown }
+  | { type: 'persist_sources'; sources: SourceRecord[] }
+  | { type: 'persist_profile'; profile_id: string }
+  | { type: 'play'; session: number; url: string; headers: Record<string, string> }
+  | { type: 'stop'; session: number }
+  | { type: 'config_imported'; sources: { id: string; secret_required: boolean }[] };
+
+/** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
+export interface EngineApi {
+  load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
+  load_xtream(
+    source_id: string,
+    base: string,
+    username: string,
+    password: string,
+    kind: string,
+    categories_json: string,
+    items_json: string,
+  ): string;
+  load_series_info(series_id: string, info_json: string): number;
+  remove_source_items(source_id: string): void;
+  counts(): string;
+  categories(kind: string): string;
+  items_page(kind: string, category: string, offset: number, limit: number): string;
+  item(id: string): string | undefined;
+  search(q: string, limit: number): string;
+  channel_by_number(n: number): string | undefined;
+  vod_info(id: string): string | undefined;
+  series_info(id: string): string | undefined;
+  set_live_context(category: string): void;
+  import_xmltv(bytes: Uint8Array, keep_from: number, keep_to: number): string;
+  clear_epg(): void;
+  now_next(ids_json: string, now: number): string;
+  epg_window(ids_json: string, from: number, to: number): string;
+  playback_request(id: string): string;
+  catchup_url(channel_id: string, start: number, stop: number, now: number): string;
+  toggle_favorite(id: string): boolean;
+  set_progress(id: string, pos: number, dur: number, now: number): void;
+  continue_watching(limit: number): string;
+  favorites(limit: number): string;
+  user_json(): string;
+  load_user_json(json: string): void;
+  has_pin(): boolean;
+  set_pin(pin: string, salt: string): void;
+  unlock(pin: string): boolean;
+  lock_now(): void;
+  set_category_locked(id: string, locked: boolean): void;
+  dispatch(action_json: string): string;
+  snapshot_json(): string;
+  settings_json(): string;
+  sources_json(): string;
+  export_config(): string;
+  t(key: string): string;
+}
+
+export type XtreamApiUrl = (
+  base: string,
+  user: string,
+  pass: string,
+  action: string | null,
+  extra: Record<string, string>,
+) => string;

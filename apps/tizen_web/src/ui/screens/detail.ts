@@ -1,0 +1,202 @@
+/** Detalhes de filme/série: sinopse, retomar, favoritar; séries: temporadas e episódios. */
+
+import type { LogicalKey } from '../../input/keys';
+import type { Item } from '../../types';
+import type { SeriesInfo } from '../../core/engine';
+import type { Ctx, Screen } from '../ctx';
+import { clear, h } from '../dom';
+import { fmtDuration, tr } from '../strings';
+import { VirtualView } from '../virtual';
+
+export class DetailScreen implements Screen {
+  readonly el: HTMLElement;
+  private item: Item;
+  private info: SeriesInfo | null = null;
+  private btnIdx = 0;
+  private zone: 'buttons' | 'seasons' | 'episodes' = 'buttons';
+  private seasonIdx = 0;
+  private epView: VirtualView<Item> | null = null;
+  private episodes: Item[] = [];
+  private loadingEps = false;
+  private body = h('div', { class: 'detail' });
+
+  constructor(
+    private readonly ctx: Ctx,
+    item: Item,
+    private readonly close: () => void,
+  ) {
+    this.item = item;
+    this.el = h('div', { class: 'screen', style: { background: 'var(--bg)', zIndex: '8' } }, h('div', { class: 'content', style: { padding: '48px 64px' } }, this.body));
+    this.load();
+  }
+
+  private load(): void {
+    if (this.item.kind === 'series') {
+      this.info = this.ctx.core.seriesInfo(this.item.id);
+      if (this.info && !this.info.loaded) {
+        this.loadingEps = true;
+        this.ctx.loader
+          .ensureSeriesInfo(this.item.id)
+          .catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)))
+          .then(() => {
+            this.loadingEps = false;
+            this.info = this.ctx.core.seriesInfo(this.item.id);
+            this.render();
+          });
+      }
+    } else {
+      this.item = this.ctx.core.vodInfo(this.item.id) ?? this.item;
+    }
+    this.render();
+  }
+
+  private buttons(): { label: string; run: () => void; primary?: boolean }[] {
+    const b: { label: string; run: () => void; primary?: boolean }[] = [];
+    if (this.item.kind === 'vod') {
+      const pos = this.item.pos ?? 0;
+      b.push({
+        label: pos > 30 ? tr('detail.resume', fmtDuration(pos)) : tr('detail.watch'),
+        primary: true,
+        run: () => this.ctx.playItem(this.item.id),
+      });
+    }
+    b.push({
+      label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
+      run: () => this.toggleFav(),
+    });
+    b.push({ label: tr('common.back'), run: () => this.close() });
+    return b;
+  }
+
+  private toggleFav(): void {
+    const on = this.ctx.core.raw.toggle_favorite(this.item.id);
+    this.item = { ...this.item, fav: on };
+    this.ctx.persistUser();
+    this.ctx.toast(on ? tr('toast.fav_on') : tr('toast.fav_off'));
+    this.render();
+  }
+
+  private seasonList(): { season: number; episodes: Item[] }[] {
+    return this.info?.seasons ?? [];
+  }
+
+  private render(): void {
+    clear(this.body);
+    const it = this.item;
+    const cover = h('div', { class: 'cover' });
+    if (it.cover && this.ctx.snap().settings.logos) cover.style.backgroundImage = `url("${it.cover.replace(/"/g, '%22')}")`;
+    const meta = [it.year ? String(it.year) : '', it.rating ? `★ ${it.rating}` : '', it.dur ? fmtDuration(it.dur) : ''].filter(Boolean).join('  ·  ');
+    const btns = this.buttons();
+    this.btnIdx = Math.min(this.btnIdx, btns.length - 1);
+    const btnEls = btns.map((b, i) =>
+      h('span', { class: 'btn focusable' + (b.primary ? ' primary' : '') + (this.zone === 'buttons' && i === this.btnIdx ? ' focus' : ''), text: b.label }),
+    );
+    const info = h(
+      'div',
+      { class: 'info' },
+      h('h1', { text: it.name }),
+      h('div', { class: 'meta', text: meta }),
+      h('div', { class: 'plot', text: it.plot ?? '' }),
+      h('div', { class: 'btns' }, ...btnEls),
+    );
+    if (it.kind === 'series') {
+      info.appendChild(this.seriesBlock());
+    }
+    this.body.appendChild(cover);
+    this.body.appendChild(info);
+  }
+
+  private seriesBlock(): HTMLElement {
+    const wrap = h('div', { style: { marginTop: '24px', display: 'flex', gap: '24px' } });
+    if (this.loadingEps) {
+      wrap.appendChild(h('div', { class: 'muted', text: tr('detail.loading_eps') }));
+      return wrap;
+    }
+    const seasons = this.seasonList();
+    if (seasons.length === 0) {
+      wrap.appendChild(h('div', { class: 'muted', text: tr('common.none') }));
+      return wrap;
+    }
+    this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
+    const sl = h('div', { style: { width: '300px' } }, h('div', { class: 'col-title', text: tr('detail.seasons') }));
+    seasons.forEach((s, i) =>
+      sl.appendChild(
+        h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } }, h('span', { class: 'name', text: tr('detail.season', s.season) })),
+      ),
+    );
+    this.episodes = seasons[this.seasonIdx].episodes;
+    const ev = new VirtualView<Item>({
+      rowH: 64,
+      viewportH: 380,
+      render: (el, e) => {
+        el.className = 'vcell row focusable';
+        el.textContent = '';
+        if (!e) return;
+        el.appendChild(h('span', { class: 'num', text: String(e.number ?? '') }));
+        el.appendChild(h('span', { class: 'name ell', text: e.name }));
+        if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
+      },
+    });
+    ev.setData(this.episodes.length, (i) => this.episodes[i]);
+    ev.setFocus(this.epView && this.zone === 'episodes' ? this.epView.focusIndex : 0);
+    ev.setActive(this.zone === 'episodes');
+    this.epView = ev;
+    wrap.appendChild(sl);
+    wrap.appendChild(h('div', { style: { flex: '1', minWidth: '0' } }, ev.el));
+    return wrap;
+  }
+
+  onKey(k: LogicalKey): boolean {
+    if (k === 'back') {
+      if (this.zone !== 'buttons') {
+        this.zone = 'buttons';
+        this.render();
+      } else this.close();
+      return true;
+    }
+    if (this.zone === 'buttons') {
+      const btns = this.buttons();
+      if (k === 'left') this.btnIdx = Math.max(0, this.btnIdx - 1);
+      else if (k === 'right') this.btnIdx = Math.min(btns.length - 1, this.btnIdx + 1);
+      else if (k === 'ok') {
+        btns[this.btnIdx].run();
+        return true;
+      } else if (k === 'down' && this.item.kind === 'series' && this.seasonList().length) {
+        this.zone = 'seasons';
+      } else return true;
+      this.render();
+      return true;
+    }
+    if (this.zone === 'seasons') {
+      const n = this.seasonList().length;
+      if (k === 'up') {
+        if (this.seasonIdx === 0) this.zone = 'buttons';
+        else this.seasonIdx--;
+      } else if (k === 'down') this.seasonIdx = Math.min(n - 1, this.seasonIdx + 1);
+      else if (k === 'right' || k === 'ok') this.zone = 'episodes';
+      this.render();
+      return true;
+    }
+    const ev = this.epView;
+    if (!ev) return true;
+    if (k === 'up') {
+      if (ev.focusIndex === 0) this.zone = 'buttons';
+      else ev.setFocus(ev.focusIndex - 1);
+      if (this.zone === 'buttons') this.render();
+    } else if (k === 'down') ev.setFocus(ev.focusIndex + 1);
+    else if (k === 'left') {
+      this.zone = 'seasons';
+      this.render();
+    } else if (k === 'ok') {
+      const e = this.episodes[ev.focusIndex];
+      if (e) this.ctx.playItem(e.id);
+    }
+    return true;
+  }
+
+  refresh(): void {
+    if (this.item.kind === 'vod') this.item = this.ctx.core.vodInfo(this.item.id) ?? this.item;
+    else this.info = this.ctx.core.seriesInfo(this.item.id);
+    this.render();
+  }
+}

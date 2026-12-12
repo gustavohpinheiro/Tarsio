@@ -1,0 +1,1270 @@
+//! Motor da ponte: lógica pura em Rust (sem tipos `wasm_bindgen`), testável nativamente.
+//! A casca TypeScript só chama estes métodos (via `lib.rs`) e desenha o resultado.
+
+use std::collections::{HashMap, HashSet};
+
+use iptv_app::action::Action;
+use iptv_app::effect::Effect;
+use iptv_app::i18n::{t, Lang};
+use iptv_app::keys::Key;
+use iptv_app::selectors;
+use iptv_app::sessions::SessionId;
+use iptv_app::settings::Settings;
+use iptv_app::state::{Notice, Screen};
+use iptv_app::Core;
+use iptv_core::catchup::build_catchup_url;
+use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
+use iptv_core::m3u::{self, stable_id};
+use iptv_core::model::{Category, Channel, Programme, Series, Source, StreamOptions, Vod};
+use iptv_core::playback::PlaybackRequest;
+use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use url::Url;
+
+use crate::guide::Guide;
+use crate::store::{Account, Kind, Store};
+
+/// Tamanho dos blocos em que uma playlist grande é analisada (limita o pico de memória).
+const M3U_CHUNK: usize = 4 * 1024 * 1024;
+const PIN_NAMESPACE: &str = "tarsio-pin";
+/// Pseudo-categoria de favoritos.
+pub const FAVORITES: &str = "__fav";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Progress {
+    pub pos: i64,
+    pub dur: i64,
+    pub at: i64,
+}
+
+/// Dados do usuário que a casca persiste (`localStorage`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct UserData {
+    pub version: u32,
+    pub favorites: Vec<String>,
+    pub progress: HashMap<String, Progress>,
+    pub pin_salt: String,
+    pub pin_hash: String,
+    pub locked_categories: Vec<String>,
+}
+
+pub struct Engine {
+    core: Core,
+    store: Store,
+    guide: Guide,
+    user: UserData,
+    unlocked: bool,
+    live_context: Option<String>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn kind_of_url(url: &str) -> Kind {
+    if url.contains("/movie/") || url.contains("/series/") {
+        Kind::Vod
+    } else {
+        Kind::Live
+    }
+}
+
+fn extension_of(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let last = path.rsplit('/').next()?;
+    let (_, ext) = last.rsplit_once('.')?;
+    (!ext.is_empty() && ext.len() <= 5).then(|| ext.to_ascii_lowercase())
+}
+
+/// Intervalos dos blocos, sempre cortados em fronteira `\n#EXTINF`.
+fn chunk_ranges(bytes: &[u8], size: usize) -> Vec<(usize, usize)> {
+    const MARK: &[u8] = b"\n#EXTINF";
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let target = start.saturating_add(size);
+        if target >= bytes.len() {
+            out.push((start, bytes.len()));
+            break;
+        }
+        let end = bytes[target..]
+            .windows(MARK.len())
+            .position(|w| w == MARK)
+            .map_or(bytes.len(), |p| target + p + 1);
+        out.push((start, end));
+        start = end;
+    }
+    out
+}
+
+impl Engine {
+    pub fn new() -> Self {
+        Self {
+            core: Core::default(),
+            store: Store::default(),
+            guide: Guide::default(),
+            user: UserData {
+                version: 1,
+                ..UserData::default()
+            },
+            unlocked: false,
+            live_context: None,
+        }
+    }
+
+    // ------------------------------------------------------------------ carga
+
+    fn add_category(&mut self, seen: &mut HashSet<String>, kind: Kind, id: &str, name: &str) {
+        if seen.insert(id.to_string()) {
+            let order = self.store.cats[kind as usize].len() as u32;
+            let locked = self.user.locked_categories.iter().any(|l| l == id);
+            self.store.cats[kind as usize].push(Category {
+                id: id.to_string(),
+                name: name.to_string(),
+                kind: kind.category_kind(),
+                order,
+                hidden: false,
+                locked,
+            });
+        }
+    }
+
+    /// Carrega uma playlist M3U (substitui os itens anteriores da fonte).
+    pub fn load_m3u(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        base: Option<&str>,
+    ) -> Result<Value, String> {
+        self.load_m3u_chunked(source_id, bytes, base, M3U_CHUNK)
+    }
+
+    pub fn load_m3u_chunked(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        base: Option<&str>,
+        chunk: usize,
+    ) -> Result<Value, String> {
+        let base_url = match base.filter(|b| !b.is_empty()) {
+            Some(b) => Some(Url::parse(b).map_err(|e| format!("base_url inválida: {e}"))?),
+            None => None,
+        };
+        self.store.drop_items(source_id);
+        let mut seen: HashSet<String> = self
+            .store
+            .cats
+            .iter()
+            .flat_map(|v| v.iter().map(|c| c.id.clone()))
+            .collect();
+        let (mut n_live, mut n_vod, mut warnings) = (0usize, 0usize, 0usize);
+        let mut header = Default::default();
+        let mut epg_urls: Vec<String> = Vec::new();
+
+        for (i, (a, b)) in chunk_ranges(bytes, chunk).into_iter().enumerate() {
+            let pl = if i == 0 {
+                m3u::parse(&bytes[a..b], base_url.as_ref())
+            } else {
+                let mut buf = Vec::with_capacity(b - a + 8);
+                buf.extend_from_slice(b"#EXTM3U\n");
+                buf.extend_from_slice(&bytes[a..b]);
+                m3u::parse(&buf, base_url.as_ref())
+            };
+            if i == 0 {
+                header = pl.header_attrs.clone();
+                epg_urls = pl.epg_urls();
+            }
+            warnings += pl.warnings.len();
+            for e in &pl.entries {
+                let kind = kind_of_url(&e.url);
+                let cat_id = e.group.as_deref().filter(|g| !g.is_empty()).map(|g| {
+                    let id = stable_id(&format!("grp|{}|{g}", kind.name()));
+                    self.add_category(&mut seen, kind, &id, g);
+                    id
+                });
+                match kind {
+                    Kind::Live => {
+                        let mut ch = m3u::entry_to_channel(e, source_id, &header);
+                        ch.category_id = cat_id;
+                        self.store.live.push(ch);
+                        n_live += 1;
+                    }
+                    _ => {
+                        self.store.vod.push(Vod {
+                            id: stable_id(&e.url),
+                            source_id: source_id.to_string(),
+                            title: e.title.clone(),
+                            cover: e.attrs.get("tvg-logo").filter(|s| !s.is_empty()).cloned(),
+                            plot: None,
+                            year: None,
+                            rating: None,
+                            duration_secs: None,
+                            container: extension_of(&e.url),
+                            category_id: cat_id,
+                            url: e.url.clone(),
+                        });
+                        n_vod += 1;
+                    }
+                }
+            }
+        }
+        self.store.reindex();
+        Ok(json!({
+            "live": n_live, "vod": n_vod, "warnings": warnings, "epg_urls": epg_urls
+        }))
+    }
+
+    /// Carrega categorias + itens Xtream já baixados pelo JS (`kind`: live|vod|series).
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_xtream(
+        &mut self,
+        source_id: &str,
+        base: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+        categories_json: &str,
+        items_json: &str,
+    ) -> Result<Value, String> {
+        let kind = Kind::parse(kind).ok_or_else(|| format!("tipo desconhecido: {kind}"))?;
+        let cats: Vec<XtCategory> = serde_json::from_str(categories_json)
+            .map_err(|e| format!("categorias inválidas: {e}"))?;
+        self.store.accounts.insert(
+            source_id.to_string(),
+            Account {
+                base: base.to_string(),
+                username: username.to_string(),
+                password: password.to_string(),
+            },
+        );
+        match kind {
+            Kind::Live => self.store.live.retain(|c| c.source_id != source_id),
+            Kind::Vod => self.store.vod.retain(|c| c.source_id != source_id),
+            Kind::Series => {
+                self.store.series.retain(|c| c.source_id != source_id);
+                let prefix = format!("{source_id}:");
+                self.store.episodes.retain(|k, _| !k.starts_with(&prefix));
+            }
+        }
+        let mut seen: HashSet<String> = self.store.cats[kind as usize]
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let prefixed = |raw: &str| format!("{source_id}:{raw}");
+        for c in &cats {
+            if let (Some(id), Some(name)) = (&c.category_id, &c.category_name) {
+                self.add_category(&mut seen, kind, &prefixed(id), name);
+            }
+        }
+        let acc = XtreamAccount {
+            base,
+            username,
+            password,
+        };
+        let remap = |c: Option<String>| c.map(|raw| prefixed(&raw));
+        let count = match kind {
+            Kind::Live => {
+                let items: Vec<XtLiveStream> = serde_json::from_str(items_json)
+                    .map_err(|e| format!("streams inválidos: {e}"))?;
+                for it in &items {
+                    if let Some(mut ch) = it.to_channel(source_id, &acc) {
+                        ch.category_id = remap(ch.category_id.take());
+                        self.store.live.push(ch);
+                    }
+                }
+                items.len()
+            }
+            Kind::Vod => {
+                let items: Vec<XtVod> = serde_json::from_str(items_json)
+                    .map_err(|e| format!("filmes inválidos: {e}"))?;
+                for it in &items {
+                    if let Some(mut v) = it.to_vod(source_id, &acc) {
+                        v.category_id = remap(v.category_id.take());
+                        self.store.vod.push(v);
+                    }
+                }
+                items.len()
+            }
+            Kind::Series => {
+                let items: Vec<XtSeries> = serde_json::from_str(items_json)
+                    .map_err(|e| format!("séries inválidas: {e}"))?;
+                for it in &items {
+                    let Some(id) = it.series_id else { continue };
+                    self.store.series.push(Series {
+                        id: format!("{source_id}:{id}"),
+                        source_id: source_id.to_string(),
+                        title: it.name.clone().unwrap_or_default(),
+                        cover: it.cover.clone(),
+                        plot: it.plot.clone(),
+                        rating: it.rating,
+                        category_id: remap(it.category_id.clone()),
+                    });
+                }
+                items.len()
+            }
+        };
+        self.store.reindex();
+        Ok(json!({ "kind": kind.name(), "items": count }))
+    }
+
+    /// Episódios de uma série (resposta de `get_series_info`).
+    pub fn load_series_info(&mut self, series_id: &str, info_json: &str) -> Result<usize, String> {
+        let (_, pos) = *self
+            .store
+            .by_id
+            .get(series_id)
+            .filter(|(k, _)| *k == Kind::Series)
+            .ok_or("série desconhecida")?;
+        let source_id = self.store.series[pos as usize].source_id.clone();
+        let a = self
+            .store
+            .accounts
+            .get(&source_id)
+            .ok_or("fonte sem conta Xtream")?
+            .clone();
+        let info: XtSeriesInfo =
+            serde_json::from_str(info_json).map_err(|e| format!("info inválida: {e}"))?;
+        let acc = XtreamAccount {
+            base: &a.base,
+            username: &a.username,
+            password: &a.password,
+        };
+        let mut eps = info.to_episodes(series_id, &acc);
+        for e in &mut eps {
+            e.id = format!("ep:{series_id}:{}", e.id);
+        }
+        let n = eps.len();
+        if let Some(i) = info.info.as_ref() {
+            let s = &mut self.store.series[pos as usize];
+            if s.plot.is_none() {
+                s.plot = i.plot.clone();
+            }
+        }
+        self.store.episodes.insert(series_id.to_string(), eps);
+        Ok(n)
+    }
+
+    /// URL da API `player_api.php` (a casca só faz o GET e devolve o JSON).
+    pub fn xtream_api_url(
+        base: &str,
+        username: &str,
+        password: &str,
+        action: Option<&str>,
+        extra: &[(String, String)],
+    ) -> Result<String, String> {
+        let mut u = Url::parse(base.trim()).map_err(|e| format!("base inválida: {e}"))?;
+        u.path_segments_mut()
+            .map_err(|_| "base inválida".to_string())?
+            .pop_if_empty()
+            .push("player_api.php");
+        {
+            let mut q = u.query_pairs_mut();
+            q.clear().append_pair("username", username);
+            q.append_pair("password", password);
+            if let Some(a) = action.filter(|a| !a.is_empty()) {
+                q.append_pair("action", a);
+            }
+            for (k, v) in extra {
+                q.append_pair(k, v);
+            }
+        }
+        Ok(u.to_string())
+    }
+
+    pub fn remove_source_items(&mut self, source_id: &str) {
+        self.store.remove_source(source_id);
+        self.guide.map.retain(|k, _| !k.starts_with(source_id));
+    }
+
+    // ---------------------------------------------------------------- catálogo
+
+    fn locked(&self, kind: Kind, pos: u32) -> bool {
+        if self.unlocked || self.user.locked_categories.is_empty() {
+            return false;
+        }
+        self.store
+            .category_of(kind, pos)
+            .is_some_and(|c| self.user.locked_categories.iter().any(|l| l == c))
+    }
+
+    fn is_fav(&self, id: &str) -> bool {
+        self.user.favorites.iter().any(|f| f == id)
+    }
+
+    /// Resumo compacto de um item (usado em páginas, busca, favoritos e "continuar").
+    fn summary(&self, kind: Kind, pos: u32) -> Value {
+        let p = pos as usize;
+        let (id, mut v) = match kind {
+            Kind::Live => {
+                let c = &self.store.live[p];
+                (
+                    c.id.clone(),
+                    json!({
+                        "id": c.id, "kind": "live", "name": c.name, "n": c.number,
+                        "logo": c.logo, "cat": c.category_id, "tvg": c.tvg_id,
+                        "catchup": c.catchup.as_ref().map_or(0, |x| x.days),
+                    }),
+                )
+            }
+            Kind::Vod => {
+                let c = &self.store.vod[p];
+                (
+                    c.id.clone(),
+                    json!({
+                        "id": c.id, "kind": "vod", "name": c.title, "cover": c.cover,
+                        "year": c.year, "rating": c.rating, "cat": c.category_id,
+                        "plot": c.plot, "dur": c.duration_secs,
+                    }),
+                )
+            }
+            Kind::Series => {
+                let c = &self.store.series[p];
+                (
+                    c.id.clone(),
+                    json!({
+                        "id": c.id, "kind": "series", "name": c.title, "cover": c.cover,
+                        "rating": c.rating, "cat": c.category_id, "plot": c.plot,
+                    }),
+                )
+            }
+        };
+        v["fav"] = json!(self.is_fav(&id));
+        if let Some(pr) = self.user.progress.get(&id) {
+            v["pos"] = json!(pr.pos);
+            if kind != Kind::Live && pr.dur > 0 {
+                v["dur"] = json!(pr.dur);
+            }
+        }
+        v
+    }
+
+    pub fn counts(&self) -> Value {
+        json!({
+            "live": self.store.live.len(),
+            "vod": self.store.vod.len(),
+            "series": self.store.series.len(),
+            "epg_channels": self.guide.programmes.len(),
+            "epg_matched": self.guide.map.len(),
+        })
+    }
+
+    pub fn categories(&self, kind: &str) -> Result<Value, String> {
+        let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        let out: Vec<Value> = self.store.cats[k as usize]
+            .iter()
+            .filter(|c| !c.hidden)
+            .map(|c| {
+                let count = self.store.by_cat[k as usize].get(&c.id).map_or(0, Vec::len);
+                json!({
+                    "id": c.id, "name": c.name, "count": count,
+                    "locked": self.user.locked_categories.iter().any(|l| l == &c.id),
+                })
+            })
+            .collect();
+        Ok(Value::Array(out))
+    }
+
+    /// Página de itens. `category`: "" = todos, `__fav` = favoritos, ou id da categoria.
+    pub fn items_page(
+        &self,
+        kind: &str,
+        category: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        let limit = limit.min(500);
+        let locked_cat = !self.unlocked
+            && !category.is_empty()
+            && self.user.locked_categories.iter().any(|l| l == category);
+        if locked_cat {
+            return Ok(json!({"total": 0, "items": [], "locked": true}));
+        }
+        let fav_positions: Vec<u32>;
+        let slice: Option<&[u32]> = if category == FAVORITES {
+            fav_positions = self
+                .user
+                .favorites
+                .iter()
+                .filter_map(|id| self.store.by_id.get(id))
+                .filter(|(kk, _)| *kk == k)
+                .map(|(_, p)| *p)
+                .collect();
+            Some(&fav_positions)
+        } else if category.is_empty() {
+            None
+        } else {
+            Some(
+                self.store.by_cat[k as usize]
+                    .get(category)
+                    .map_or(&[][..], Vec::as_slice),
+            )
+        };
+        let all_len = self.store.len(k) as u32;
+        let it: Box<dyn Iterator<Item = u32> + '_> = match slice {
+            None => Box::new(0..all_len),
+            Some(l) => Box::new(l.iter().copied()),
+        };
+        let check_locks =
+            category.is_empty() && !self.unlocked && !self.user.locked_categories.is_empty();
+        let mut total = 0usize;
+        let mut items = Vec::new();
+        for p in it.filter(|p| !check_locks || !self.locked(k, *p)) {
+            if total >= offset && items.len() < limit {
+                items.push(self.summary(k, p));
+            }
+            total += 1;
+        }
+        Ok(json!({"total": total, "items": items}))
+    }
+
+    /// Resumo de um item pelo id (qualquer tipo, inclusive episódio).
+    pub fn item(&self, id: &str) -> Option<Value> {
+        if let Some((k, p)) = self.store.by_id.get(id) {
+            return Some(self.summary(*k, *p));
+        }
+        self.find_episode(id).map(|e| {
+            json!({"id": e.id, "kind": "episode", "name": e.title, "season": e.season,
+                   "number": e.number, "dur": e.duration_secs, "series": e.series_id})
+        })
+    }
+
+    fn find_episode(&self, id: &str) -> Option<&iptv_core::model::Episode> {
+        let rest = id.strip_prefix("ep:")?;
+        let series = self
+            .store
+            .episodes
+            .keys()
+            .find(|s| rest.starts_with(&format!("{s}:")))?;
+        self.store.episodes.get(series)?.iter().find(|e| e.id == id)
+    }
+
+    pub fn search(&mut self, q: &str, limit: usize) -> Value {
+        let hits: Vec<String> = self
+            .store
+            .search_index()
+            .search(q, limit.min(200) * 2)
+            .into_iter()
+            .map(|h| h.item.id.clone())
+            .collect();
+        let mut out = Vec::new();
+        for id in hits {
+            if let Some((k, p)) = self.store.by_id.get(&id).copied() {
+                if self.locked(k, p) {
+                    continue;
+                }
+                out.push(self.summary(k, p));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Value::Array(out)
+    }
+
+    pub fn channel_by_number(&self, n: u32) -> Option<Value> {
+        let p = *self.store.by_number.get(&n)?;
+        Some(self.summary(Kind::Live, p))
+    }
+
+    pub fn vod_info(&self, id: &str) -> Option<Value> {
+        let (k, p) = *self.store.by_id.get(id)?;
+        (k == Kind::Vod).then(|| {
+            let v = &self.store.vod[p as usize];
+            let mut s = self.summary(Kind::Vod, p);
+            s["container"] = json!(v.container);
+            s
+        })
+    }
+
+    pub fn series_info(&self, id: &str) -> Option<Value> {
+        let (k, p) = *self.store.by_id.get(id)?;
+        if k != Kind::Series {
+            return None;
+        }
+        let mut out = self.summary(Kind::Series, p);
+        match self.store.episodes.get(id) {
+            None => out["loaded"] = json!(false),
+            Some(eps) => {
+                out["loaded"] = json!(true);
+                let mut seasons: Vec<(u32, Vec<Value>)> = Vec::new();
+                for e in eps {
+                    let ev = json!({
+                        "id": e.id, "kind": "episode", "name": e.title, "number": e.number,
+                        "season": e.season, "dur": e.duration_secs,
+                        "pos": self.user.progress.get(&e.id).map(|p| p.pos),
+                    });
+                    match seasons.last_mut().filter(|(s, _)| *s == e.season) {
+                        Some((_, l)) => l.push(ev),
+                        None => seasons.push((e.season, vec![ev])),
+                    }
+                }
+                out["seasons"] = Value::Array(
+                    seasons
+                        .into_iter()
+                        .map(|(s, l)| json!({"season": s, "episodes": l}))
+                        .collect(),
+                );
+            }
+        }
+        Some(out)
+    }
+
+    // --------------------------------------------------------------------- EPG
+
+    pub fn import_xmltv(
+        &mut self,
+        bytes: &[u8],
+        keep_from: i64,
+        keep_to: i64,
+    ) -> Result<Value, String> {
+        let st = self
+            .guide
+            .import(bytes, &self.store.live, keep_from, keep_to)?;
+        Ok(json!({
+            "epg_channels": st.epg_channels, "programmes": st.programmes, "kept": st.kept,
+            "matched": st.matched, "skipped_invalid": st.skipped_invalid,
+        }))
+    }
+
+    pub fn clear_epg(&mut self) {
+        self.guide.clear();
+    }
+
+    fn shift_secs(&self, ch: &Channel) -> i64 {
+        let g = self.core.snapshot().settings.epg_shift_hours;
+        ((ch.tvg_shift.unwrap_or(0.0) + g) * 3600.0).round() as i64
+    }
+
+    fn prog_json(p: &Programme, now: i64) -> Value {
+        json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc,
+               "p": iptv_core::epg::progress(p, now)})
+    }
+
+    pub fn now_next(&self, ids: &[String], now: i64) -> Value {
+        let mut out = serde_json::Map::new();
+        for id in ids {
+            let Some((Kind::Live, pos)) = self.store.by_id.get(id) else {
+                continue;
+            };
+            let ch = &self.store.live[*pos as usize];
+            let (cur, next) = self.guide.now_next(id, now, self.shift_secs(ch));
+            if cur.is_none() && next.is_none() {
+                continue;
+            }
+            out.insert(
+                id.clone(),
+                json!({
+                    "now": cur.as_ref().map(|p| Self::prog_json(p, now)),
+                    "next": next.as_ref().map(|p| Self::prog_json(p, now)),
+                }),
+            );
+        }
+        Value::Object(out)
+    }
+
+    pub fn epg_window(&self, ids: &[String], from: i64, to: i64) -> Value {
+        let mut out = serde_json::Map::new();
+        for id in ids {
+            let Some((Kind::Live, pos)) = self.store.by_id.get(id) else {
+                continue;
+            };
+            let ch = &self.store.live[*pos as usize];
+            let list = self.guide.window(id, from, to, self.shift_secs(ch));
+            out.insert(
+                id.clone(),
+                Value::Array(
+                    list.iter()
+                        .map(|p| json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc}))
+                        .collect(),
+                ),
+            );
+        }
+        Value::Object(out)
+    }
+
+    // -------------------------------------------------------------- reprodução
+
+    /// Converte qualquer item reproduzível em `Channel` (formato que o núcleo de estado entende).
+    fn as_channel(&self, id: &str) -> Option<Channel> {
+        let plain = |id: &str, source: &str, name: &str, url: &str, logo: Option<String>| Channel {
+            id: id.to_string(),
+            source_id: source.to_string(),
+            name: name.to_string(),
+            number: None,
+            logo,
+            group: None,
+            category_id: None,
+            tvg_id: None,
+            tvg_name: None,
+            tvg_shift: None,
+            url: url.to_string(),
+            catchup: None,
+            options: StreamOptions::default(),
+        };
+        match self.store.by_id.get(id) {
+            Some((Kind::Live, p)) => Some(self.store.live[*p as usize].clone()),
+            Some((Kind::Vod, p)) => {
+                let v = &self.store.vod[*p as usize];
+                Some(plain(
+                    &v.id,
+                    &v.source_id,
+                    &v.title,
+                    &v.url,
+                    v.cover.clone(),
+                ))
+            }
+            Some((Kind::Series, _)) => None,
+            None => {
+                let e = self.find_episode(id)?;
+                let source = self
+                    .store
+                    .by_id
+                    .get(&e.series_id)
+                    .map(|(_, p)| self.store.series[*p as usize].source_id.clone())
+                    .unwrap_or_default();
+                Some(plain(&e.id, &source, &e.title, &e.url, None))
+            }
+        }
+    }
+
+    fn request_for(&self, ch: &Channel) -> PlaybackRequest {
+        let mut req = PlaybackRequest::for_channel(ch);
+        if !req.headers.contains_key("User-Agent") {
+            let snap = self.core.snapshot();
+            if let Some(ua) = snap
+                .sources
+                .iter()
+                .find(|s| s.id == ch.source_id)
+                .and_then(|s| s.user_agent.clone())
+            {
+                req.headers.insert("User-Agent".into(), ua);
+            }
+        }
+        req
+    }
+
+    pub fn playback_request(&self, id: &str) -> Result<Value, String> {
+        let ch = self.as_channel(id).ok_or("item não reproduzível")?;
+        let req = self.request_for(&ch);
+        Ok(
+            json!({"url": req.url, "headers": req.headers, "name": ch.name,
+                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _)))}),
+        )
+    }
+
+    pub fn catchup_url(
+        &self,
+        channel_id: &str,
+        start: i64,
+        stop: i64,
+        now: i64,
+    ) -> Result<String, String> {
+        let Some((Kind::Live, p)) = self.store.by_id.get(channel_id) else {
+            return Err("canal desconhecido".into());
+        };
+        let ch = &self.store.live[*p as usize];
+        let cfg = ch.catchup.as_ref().ok_or("canal sem catch-up")?;
+        let prog = Programme {
+            channel_id: String::new(),
+            start,
+            stop,
+            title: String::new(),
+            desc: None,
+            category: None,
+        };
+        build_catchup_url(ch, &prog, now, cfg)
+            .map(|u| u.to_string())
+            .map_err(|e| e.to_string())
+    }
+
+    // ------------------------------------------------------------ dados do usuário
+
+    pub fn toggle_favorite(&mut self, id: &str) -> bool {
+        if let Some(i) = self.user.favorites.iter().position(|f| f == id) {
+            self.user.favorites.remove(i);
+            false
+        } else {
+            self.user.favorites.push(id.to_string());
+            true
+        }
+    }
+
+    pub fn set_progress(&mut self, id: &str, pos: i64, dur: i64, now: i64) {
+        // concluído (>95%): limpa para não ficar em "continuar assistindo"
+        if dur > 0 && pos * 100 >= dur * 95 {
+            self.user.progress.remove(id);
+        } else if pos > 0 {
+            self.user
+                .progress
+                .insert(id.to_string(), Progress { pos, dur, at: now });
+        }
+    }
+
+    pub fn continue_watching(&self, limit: usize) -> Value {
+        let mut list: Vec<(&String, &Progress)> = self.user.progress.iter().collect();
+        list.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
+        Value::Array(
+            list.into_iter()
+                .filter_map(|(id, _)| self.item(id))
+                .filter(|v| v["kind"] != "live")
+                .take(limit)
+                .collect(),
+        )
+    }
+
+    pub fn favorites(&self, limit: usize) -> Value {
+        Value::Array(
+            self.user
+                .favorites
+                .iter()
+                .filter_map(|id| self.item(id))
+                .take(limit)
+                .collect(),
+        )
+    }
+
+    pub fn user_json(&self) -> String {
+        serde_json::to_string(&self.user).expect("UserData serializável")
+    }
+
+    pub fn load_user_json(&mut self, json: &str) -> Result<(), String> {
+        let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        u.version = 1;
+        self.user = u;
+        Ok(())
+    }
+
+    pub fn has_pin(&self) -> bool {
+        !self.user.pin_hash.is_empty()
+    }
+
+    fn pin_hash(salt: &str, pin: &str) -> String {
+        stable_id(&format!("{PIN_NAMESPACE}|{salt}|{pin}"))
+    }
+
+    /// Define (ou remove, com PIN vazio) o PIN parental. `salt` vem da casca (aleatório).
+    pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
+        if pin.is_empty() {
+            self.user.pin_hash.clear();
+            self.user.pin_salt.clear();
+            self.user.locked_categories.clear();
+            self.unlocked = false;
+            return Ok(());
+        }
+        if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("o PIN deve ter de 4 a 8 dígitos".into());
+        }
+        self.user.pin_salt = salt.to_string();
+        self.user.pin_hash = Self::pin_hash(salt, pin);
+        Ok(())
+    }
+
+    /// Libera o conteúdo bloqueado até `lock_now`.
+    pub fn unlock(&mut self, pin: &str) -> bool {
+        let ok = self.has_pin() && Self::pin_hash(&self.user.pin_salt, pin) == self.user.pin_hash;
+        if ok {
+            self.unlocked = true;
+        }
+        ok
+    }
+
+    pub fn lock_now(&mut self) {
+        self.unlocked = false;
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.unlocked || !self.has_pin()
+    }
+
+    pub fn set_category_locked(&mut self, id: &str, locked: bool) {
+        self.user.locked_categories.retain(|c| c != id);
+        if locked {
+            self.user.locked_categories.push(id.to_string());
+        }
+        for cats in &mut self.store.cats {
+            for c in cats.iter_mut().filter(|c| c.id == id) {
+                c.locked = locked;
+            }
+        }
+    }
+
+    pub fn set_live_context(&mut self, category: &str) {
+        self.live_context = (!category.is_empty()).then(|| category.to_string());
+    }
+
+    // --------------------------------------------------------------- estado/ações
+
+    pub fn translate(&self, key: &str) -> String {
+        t(self.core.snapshot().settings.language, key).to_string()
+    }
+
+    pub fn settings_json(&self) -> String {
+        serde_json::to_string(&self.core.snapshot().settings).expect("Settings serializável")
+    }
+
+    pub fn sources_json(&self) -> String {
+        serde_json::to_string(&self.core.snapshot().sources).expect("Source serializável")
+    }
+
+    pub fn export_config(&self) -> String {
+        let snap = self.core.snapshot();
+        export_json(&ConfigExport::new(
+            &snap.sources,
+            snap.settings.to_preferences(),
+        ))
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let s = self.core.snapshot();
+        let screen = |sc: Screen| match sc {
+            Screen::Onboarding => "onboarding",
+            Screen::Home => "home",
+            Screen::Live => "live",
+            Screen::Guide => "guide",
+            Screen::Movies => "movies",
+            Screen::Series => "series",
+            Screen::Search => "search",
+            Screen::Player => "player",
+            Screen::Settings => "settings",
+        };
+        let step = format!("{:?}", s.onboarding.step).to_lowercase();
+        let (tk, bk) = s.onboarding.step.text_keys();
+        let lang = s.settings.language;
+        let sources: Vec<Value> = s
+            .sources
+            .iter()
+            .map(|x| {
+                json!({
+                    "id": x.id, "name": x.name, "kind": x.kind, "url": redact_url(&x.url).0,
+                    "username": x.username, "user_agent": x.user_agent,
+                    "refresh_hours": x.refresh_hours,
+                })
+            })
+            .collect();
+        let session = selectors::active_session(&s).map(|se| {
+            json!({"id": se.id.0, "channel": {
+                "id": se.channel.id, "name": se.channel.name, "logo": se.channel.logo,
+                "number": se.channel.number,
+                "live": matches!(self.store.by_id.get(&se.channel.id), Some((Kind::Live, _))),
+                "catchup_days": se.channel.catchup.as_ref().map_or(0, |c| c.days),
+            }})
+        });
+        let notice = s.notice.as_ref().map(|n| {
+            let mut v = json!({"key": n.key(), "text": t(lang, n.key())});
+            match n {
+                Notice::FetchFailed { source_id } => v["source_id"] = json!(source_id),
+                Notice::ChannelNotFound { number } => v["number"] = json!(number),
+                Notice::ConfigImported { sources } => v["sources"] = json!(sources),
+                _ => {}
+            }
+            v
+        });
+        let st = &s.settings;
+        json!({
+            "screen": screen(s.screen),
+            "return_screen": screen(s.return_screen),
+            "onboarding": {"step": step, "title": t(lang, tk), "body": t(lang, bk),
+                           "last": s.onboarding.is_last()},
+            "sources": sources,
+            "settings": {
+                "language": lang.tag(), "light_mode": st.light_mode,
+                "show_logos": st.show_logos, "show_preview": st.show_preview,
+                "epg_shift_hours": st.epg_shift_hours,
+                "buffer_ms": st.playback.effective_buffer_ms(),
+                "audio_passthrough": st.playback.audio_passthrough,
+                "onboarding_completed": st.onboarding_completed,
+                "logos": st.logos_enabled(), "preview": st.preview_enabled(),
+                "animations": st.animations_enabled(),
+                "allowed_cleartext_hosts": st.allowed_cleartext_hosts,
+            },
+            "notice": notice,
+            "entry": selectors::channel_entry_text(&s),
+            "session": session,
+            "sessions": s.sessions.len(),
+            "last_channel": s.last_channel.as_ref().map(|c| c.id.clone()),
+            "now_ms": s.now_ms,
+            "counts": self.counts(),
+            "has_pin": self.has_pin(),
+            "unlocked": self.is_unlocked(),
+        })
+    }
+
+    fn effect_json(e: &Effect) -> Option<Value> {
+        Some(match e {
+            Effect::FetchSource { source } => json!({"type": "fetch_source", "source": source}),
+            Effect::PersistSettings(s) => json!({"type": "persist_settings", "settings": s}),
+            Effect::PersistSources(s) => json!({"type": "persist_sources", "sources": s}),
+            Effect::PersistActiveProfile { profile_id } => {
+                json!({"type": "persist_profile", "profile_id": profile_id})
+            }
+            Effect::Play { session, request } => json!({
+                "type": "play", "session": session.0,
+                "url": request.url, "headers": request.headers,
+            }),
+            Effect::Stop { session } => json!({"type": "stop", "session": session.0}),
+            // sem equivalente na web: pareamento por servidor local e parse já tratados aqui
+            _ => return None,
+        })
+    }
+
+    fn page_for_query(&self, query: &str, page: usize, size: usize) -> (usize, Vec<Channel>) {
+        if query.trim().is_empty() {
+            let total = self.store.live.len();
+            let a = (page * size).min(total);
+            let b = (a + size).min(total);
+            return (total, self.store.live[a..b].to_vec());
+        }
+        let q = iptv_core::epg::fold(query);
+        let all: Vec<&Channel> = self
+            .store
+            .live
+            .iter()
+            .filter(|c| iptv_core::epg::fold(&c.name).contains(&q))
+            .collect();
+        let a = (page * size).min(all.len());
+        let b = (a + size).min(all.len());
+        (all.len(), all[a..b].iter().map(|c| (*c).clone()).collect())
+    }
+
+    /// Aplica a ação ao núcleo e resolve internamente os efeitos que dependem do catálogo.
+    fn run(&mut self, action: Action) -> Vec<Value> {
+        let mut queue = vec![action];
+        let mut out = Vec::new();
+        let mut guard = 0;
+        while let Some(a) = queue.pop() {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            for e in self.core.dispatch(a) {
+                match &e {
+                    Effect::LoadPage {
+                        seq,
+                        query,
+                        page,
+                        page_size,
+                        ..
+                    } => {
+                        let (total, channels) = self.page_for_query(query, *page, *page_size);
+                        queue.push(Action::PageLoaded {
+                            seq: *seq,
+                            page: *page,
+                            total,
+                            channels,
+                        });
+                    }
+                    Effect::ResolveChannel { number } => {
+                        let channel = self
+                            .store
+                            .by_number
+                            .get(number)
+                            .map(|p| self.store.live[*p as usize].clone());
+                        queue.push(Action::ChannelResolved {
+                            number: *number,
+                            channel,
+                        });
+                    }
+                    other => {
+                        if let Some(v) = Self::effect_json(other) {
+                            out.push(v);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn step_channel(&mut self, delta: i64) -> Vec<Value> {
+        let snap = self.core.snapshot();
+        let Some(cur) = snap.sessions.active().map(|s| s.channel.id.clone()) else {
+            return Vec::new();
+        };
+        let list: Vec<u32> = match &self.live_context {
+            Some(c) => self.store.by_cat[0].get(c).cloned().unwrap_or_default(),
+            None => (0..self.store.live.len() as u32).collect(),
+        };
+        let pos = list
+            .iter()
+            .position(|p| self.store.live[*p as usize].id == cur);
+        let Some(i) = pos else { return Vec::new() };
+        let n = list.len() as i64;
+        let next = list[(i as i64 + delta).rem_euclid(n) as usize];
+        let ch = self.store.live[next as usize].clone();
+        self.run(Action::PlayChannel(ch))
+    }
+
+    fn parse_key(s: &str) -> Option<Key> {
+        Some(match s {
+            "up" => Key::Up,
+            "down" => Key::Down,
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "ok" => Key::Ok,
+            "back" => Key::Back,
+            "ch_up" => Key::ChUp,
+            "ch_down" => Key::ChDown,
+            "last" => Key::LastChannel,
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                Key::Digit(d.as_bytes()[0] - b'0')
+            }
+            _ => return None,
+        })
+    }
+
+    fn parse_screen(s: &str) -> Option<Screen> {
+        Some(match s {
+            "home" => Screen::Home,
+            "live" => Screen::Live,
+            "guide" => Screen::Guide,
+            "movies" => Screen::Movies,
+            "series" => Screen::Series,
+            "search" => Screen::Search,
+            "player" => Screen::Player,
+            "settings" => Screen::Settings,
+            _ => return None,
+        })
+    }
+
+    /// Ponto de entrada de `dispatch(action_json) -> effects_json`.
+    pub fn dispatch(&mut self, action_json: &str) -> Result<String, String> {
+        let v: Value = serde_json::from_str(action_json).map_err(|e| format!("JSON: {e}"))?;
+        let ty = v["type"].as_str().ok_or("ação sem `type`")?.to_string();
+        let need = |k: &str| {
+            v[k].as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("campo `{k}` ausente em `{ty}`"))
+        };
+        let session_id = || -> Result<SessionId, String> {
+            Ok(SessionId(
+                v["session"].as_u64().ok_or("session ausente")? as u32
+            ))
+        };
+        let mut extra: Vec<Value> = Vec::new();
+
+        let action: Option<Action> = match ty.as_str() {
+            "key" => {
+                let name = need("key")?;
+                let key = Self::parse_key(&name).ok_or("tecla desconhecida")?;
+                let on_player = self.core.snapshot().screen == Screen::Player;
+                if on_player && matches!(key, Key::ChUp | Key::ChDown) {
+                    let d = if key == Key::ChUp { 1 } else { -1 };
+                    extra = self.step_channel(d);
+                    None
+                } else {
+                    Some(Action::Key(key))
+                }
+            }
+            "navigate" => Some(Action::Navigate(
+                Self::parse_screen(&need("screen")?).ok_or("tela desconhecida")?,
+            )),
+            "add_source" => {
+                let src: Source = serde_json::from_value(v["source"].clone())
+                    .map_err(|e| format!("fonte inválida: {e}"))?;
+                Some(Action::AddSource(src))
+            }
+            "remove_source" => {
+                let id = need("id")?;
+                self.remove_source_items(&id);
+                Some(Action::RemoveSource(id))
+            }
+            "refresh_source" => Some(Action::RefreshSource(need("id")?)),
+            "set_search_query" => Some(Action::SetSearchQuery(need("query")?)),
+            "next_page" => Some(Action::NextPage),
+            "prev_page" => Some(Action::PrevPage),
+            "play" | "play_item" => {
+                let id = need("id")?;
+                let ch = self.as_channel(&id).ok_or("item não reproduzível")?;
+                Some(Action::PlayChannel(ch))
+            }
+            "close_session" => Some(Action::CloseSession(session_id()?)),
+            "playback_failed" => Some(Action::PlaybackFailed {
+                session: session_id()?,
+            }),
+            "set_light_mode" => Some(Action::SetLightMode(v["on"].as_bool().unwrap_or(false))),
+            "set_language" => {
+                let l = Lang::parse(&need("lang")?).ok_or("idioma desconhecido")?;
+                Some(Action::SetLanguage(l))
+            }
+            "onboarding_next" => Some(Action::OnboardingNext),
+            "onboarding_back" => Some(Action::OnboardingBack),
+            "onboarding_skip" => Some(Action::OnboardingSkip),
+            "tick" => Some(Action::Tick {
+                now_ms: v["now_ms"].as_i64().unwrap_or(0),
+            }),
+            "settings_loaded" => {
+                let s: Settings = serde_json::from_value(v["settings"].clone())
+                    .map_err(|e| format!("configurações inválidas: {e}"))?;
+                Some(Action::SettingsLoaded(Box::new(s)))
+            }
+            "sources_loaded" => {
+                let s: Vec<Source> = serde_json::from_value(v["sources"].clone())
+                    .map_err(|e| format!("fontes inválidas: {e}"))?;
+                Some(Action::SourcesLoaded(s))
+            }
+            "source_fetch_failed" => Some(Action::SourceFetchFailed {
+                source_id: need("source_id")?,
+            }),
+            "playlist_parsed" => Some(Action::PlaylistParsed {
+                source_id: need("source_id")?,
+                channels: v["channels"].as_u64().unwrap_or(0) as usize,
+                warnings: v["warnings"].as_u64().unwrap_or(0) as usize,
+            }),
+            "set_settings" => {
+                let mut cur = serde_json::to_value(&self.core.snapshot().settings)
+                    .map_err(|e| e.to_string())?;
+                if let Some(patch) = v["patch"].as_object() {
+                    for (k, val) in patch {
+                        match (k.as_str(), val.as_object()) {
+                            ("playback", Some(p)) => {
+                                for (pk, pv) in p {
+                                    cur["playback"][pk] = pv.clone();
+                                }
+                            }
+                            _ => cur[k] = val.clone(),
+                        }
+                    }
+                }
+                let s: Settings = serde_json::from_value(cur)
+                    .map_err(|e| format!("configurações inválidas: {e}"))?;
+                extra.push(json!({"type": "persist_settings", "settings": s}));
+                Some(Action::SettingsLoaded(Box::new(s)))
+            }
+            "import_config" => {
+                let cfg = import_json(&need("json")?).map_err(|e| e.to_string())?;
+                let snap = self.core.snapshot();
+                let mut sources = snap.sources.clone();
+                let mut ids = Vec::new();
+                for ex in cfg.sources {
+                    let secret_required = ex.secret_required;
+                    let src = ex.into_source();
+                    ids.push(json!({"id": src.id, "secret_required": secret_required}));
+                    match sources.iter_mut().find(|s| s.id == src.id) {
+                        Some(slot) => *slot = src,
+                        None => sources.push(src),
+                    }
+                }
+                let mut settings = snap.settings.clone();
+                settings.apply_preferences(&cfg.preferences);
+                extra.extend(self.run(Action::SettingsLoaded(Box::new(settings.clone()))));
+                extra.push(json!({"type": "persist_settings", "settings": settings}));
+                extra.extend(self.run(Action::SourcesLoaded(sources.clone())));
+                extra.push(json!({"type": "persist_sources", "sources": sources}));
+                extra.push(json!({"type": "config_imported", "sources": ids}));
+                None
+            }
+            other => return Err(format!("ação desconhecida: {other}")),
+        };
+        let mut effects = match action {
+            Some(a) => self.run(a),
+            None => Vec::new(),
+        };
+        effects.extend(extra);
+        serde_json::to_string(&effects).map_err(|e| e.to_string())
+    }
+}
