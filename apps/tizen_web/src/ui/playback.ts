@@ -255,7 +255,7 @@ export class PlaybackController implements PlayerPort {
     const sid = e?.seriesId ?? seriesIdOfEpisode(id, (s) => this.d.core.item(s) !== null);
     if (!sid) return null;
     const info = this.d.core.seriesInfo(sid);
-    return info?.seasons ? nextEpisode(info.seasons, id) : null;
+    return info?.seasons ? nextEpisode(info.seasons, id, (x) => this.d.resume.isWatched(x)) : null;
   }
 
   // ------------------------------------------------------------------ abertura

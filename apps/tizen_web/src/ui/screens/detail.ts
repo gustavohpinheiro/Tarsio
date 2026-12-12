@@ -6,6 +6,7 @@ import type { SeriesInfo } from '../../core/engine';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h } from '../dom';
 import { MIN_RESUME_SEC } from '../../core/resume';
+import { toggleWatched } from '../watched';
 import { fmtDuration, tr } from '../strings';
 import { VirtualView } from '../virtual';
 
@@ -62,6 +63,15 @@ export class DetailScreen implements Screen {
         b.push({ label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
       } else b.push({ label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
     }
+    if (this.item.kind === 'vod' || this.item.kind === 'series') {
+      b.push({
+        label: this.ctx.resume.isWatched(this.item.id) ? tr('watched.unmark') : tr('watched.mark'),
+        run: () => {
+          toggleWatched(this.ctx, this.item);
+          this.render();
+        },
+      });
+    }
     b.push({
       label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
       run: () => this.toggleFav(),
@@ -105,7 +115,8 @@ export class DetailScreen implements Screen {
     const info = h(
       'div',
       { class: 'info' },
-      h('h1', { text: it.name }),
+      h('h1', { text: (this.ctx.resume.isWatched(it.id) ? '✓ ' : '') + it.name }),
+      this.ctx.resume.isWatched(it.id) ? h('div', { class: 'watched-tag', text: tr('watched.badge') }) : null,
       h('div', { class: 'meta', text: meta }),
       h('div', { class: 'plot', text: it.plot ?? '' }),
       h('div', { class: 'btns' }, ...btnEls),
@@ -130,8 +141,11 @@ export class DetailScreen implements Screen {
     }
     this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
     const sl = h('div', { style: { width: '300px' } }, h('div', { class: 'col-title', text: tr('detail.seasons') }));
+    const total = seasons.reduce((n, s) => n + s.episodes.length, 0);
+    this.ctx.resume.setSeriesTotal(this.item.id, total);
     seasons.forEach((s, i) => {
-      const row = h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } }, h('span', { class: 'name', text: tr('detail.season', s.season) }));
+      const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
+      const row = h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } }, h('span', { class: 'name', text: tr('detail.season_n', s.season, done, s.episodes.length) }));
       row.addEventListener('mouseenter', () => {
         if (this.zone === 'seasons' && this.seasonIdx === i) return;
         this.zone = 'seasons';
@@ -158,7 +172,7 @@ export class DetailScreen implements Screen {
         el.appendChild(h('span', { class: 'num', text: String(e.number ?? '') }));
         el.appendChild(h('span', { class: 'name ell', text: e.name }));
         const r = this.ctx.resume.get(e.id);
-        if (r && r.done) el.appendChild(h('span', { class: 'sub', text: '✓' }));
+        if (this.ctx.resume.isWatched(e.id)) el.appendChild(h('span', { class: 'ok-mark', text: '✓' }));
         else if (r && r.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((r.pos / r.dur) * 100)}%` }));
         else if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
       },
@@ -228,6 +242,12 @@ export class DetailScreen implements Screen {
     } else if (k === 'down') {
       ev.setFocus(ev.focusIndex + 1);
       this.epFocus = ev.focusIndex;
+    } else if (k === 'yellow') {
+      const e = this.episodes[ev.focusIndex];
+      if (e) {
+        this.ctx.resume.setWatched(e.id, !this.ctx.resume.isWatched(e.id));
+        this.render();
+      }
     }
     else if (k === 'left') {
       this.zone = 'seasons';

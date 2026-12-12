@@ -533,3 +533,75 @@ describe('Modo leve automático', () => {
     expect(tizenVersion('nada')).toBeNull();
   });
 });
+
+// ------------------------------------------------------------------ assistidos
+import { applyWatchFilter } from '../src/ui/watched';
+import { seriesOfEpisodeId } from '../src/core/resume';
+
+describe('assistidos: marcação, séries e filtro', () => {
+  const mk = () => {
+    const kv = new MemoryKV();
+    let now = 1;
+    return { kv, rs: new ResumeStore(new Store(kv), () => now++) };
+  };
+
+  it('>= 95 % conta como assistido; reassistir desfaz; persiste entre reinícios', () => {
+    const { kv, rs } = mk();
+    rs.save(meta('f'), 60, 600);
+    expect(rs.isWatched('f')).toBe(false);
+    rs.save(meta('f'), 580, 600);
+    expect(rs.isWatched('f')).toBe(true);
+    expect(new ResumeStore(new Store(kv), () => 9).isWatched('f')).toBe(true);
+    rs.save(meta('f'), 100, 600);
+    expect(rs.isWatched('f')).toBe(false);
+  });
+
+  it('marcar à mão tira de Continuar assistindo; desmarcar limpa o concluído', () => {
+    const { kv, rs } = mk();
+    rs.save(meta('a'), 100, 600);
+    expect(rs.continueList()).toHaveLength(1);
+    rs.setWatched('a', true);
+    expect(rs.isWatched('a')).toBe(true);
+    expect(rs.continueList()).toHaveLength(0);
+    expect(new ResumeStore(new Store(kv), () => 9).isWatched('a')).toBe(true);
+    rs.setWatched('a', false);
+    expect(rs.isWatched('a')).toBe(false);
+    rs.setWatched('b', true); // sem progresso prévio
+    rs.save(meta('b'), 570, 600);
+    rs.setWatched('b', false);
+    expect(rs.isWatched('b')).toBe(false);
+    expect(rs.get('b')).toBeUndefined();
+  });
+
+  it('série: contagem X/Y, concluída quando todos os episódios foram vistos', () => {
+    const { rs } = mk();
+    rs.setSeriesTotal('s:1', 3);
+    rs.setWatchedMany(['ep:s:1:1', 'ep:s:1:2'], true);
+    expect(rs.watchedCount('s:1')).toBe(2);
+    expect(rs.seriesTotal('s:1')).toBe(3);
+    expect(rs.isWatched('s:1')).toBe(false);
+    rs.save(meta('ep:s:1:3', { kind: 'episode' }), 590, 600); // concluído por reprodução
+    expect(rs.watchedCount('s:1')).toBe(3);
+    expect(rs.isWatched('s:1')).toBe(true);
+    rs.setWatchedMany(['ep:s:1:1', 'ep:s:1:2', 'ep:s:1:3'], false);
+    expect(rs.watchedCount('s:1')).toBe(0);
+    expect(seriesOfEpisodeId('ep:s:1:3')).toBe('s:1');
+  });
+
+  it('próximo episódio pula os assistidos', () => {
+    const seasons = [{ season: 1, episodes: [{ id: 'e1' }, { id: 'e2' }, { id: 'e3' }] }];
+    const seen = new Set(['e2']);
+    expect(nextEpisode(seasons, 'e1', (id) => seen.has(id))?.id).toBe('e3');
+    seen.add('e3');
+    expect(nextEpisode(seasons, 'e1', (id) => seen.has(id))).toBeNull();
+  });
+
+  it('filtro Todos / Não assistidos / Assistidos', () => {
+    const { rs } = mk();
+    rs.setWatched('b', true);
+    const list: Item[] = ['a', 'b', 'c'].map((id) => ({ id, kind: 'vod', name: id }));
+    expect(applyWatchFilter(list, 'all', rs)).toHaveLength(3);
+    expect(applyWatchFilter(list, 'watched', rs).map((i) => i.id)).toEqual(['b']);
+    expect(applyWatchFilter(list, 'unwatched', rs).map((i) => i.id)).toEqual(['a', 'c']);
+  });
+});

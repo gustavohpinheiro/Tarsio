@@ -26,7 +26,7 @@ export class FavoritesScreen extends MainScreen {
         el.textContent = '';
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
-        el.appendChild(h('span', { class: 'name ell', text: it.name }));
+        el.appendChild(h('span', { class: 'name ell', text: (this.ctx.resume.isWatched(it.id) && it.kind !== 'live' ? '✓ ' : '') + it.name }));
         el.appendChild(h('span', { class: 'sub', text: tr(KIND_LABEL[it.kind] ?? 'nav.live') }));
       },
       onHover: (i) => {

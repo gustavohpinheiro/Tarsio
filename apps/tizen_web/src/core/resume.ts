@@ -64,11 +64,26 @@ export function episodeTag(e: Pick<ResumeEntry, 'season' | 'number'>): string {
 }
 
 /** Próximo episódio depois de `currentId`, passando para a temporada seguinte se preciso. */
-export function nextEpisode<T extends { id: string }>(seasons: { season: number; episodes: T[] }[], currentId: string): T | null {
+export function nextEpisode<T extends { id: string }>(
+  seasons: { season: number; episodes: T[] }[],
+  currentId: string,
+  /** Episódios já assistidos são pulados. */
+  skip?: (id: string) => boolean,
+): T | null {
   const flat: T[] = [];
   for (const s of [...seasons].sort((a, b) => a.season - b.season)) for (const e of s.episodes) flat.push(e);
   const i = flat.findIndex((e) => e.id === currentId);
-  return i >= 0 && i + 1 < flat.length ? flat[i + 1] : null;
+  if (i < 0) return null;
+  for (let k = i + 1; k < flat.length; k++) if (!skip || !skip(flat[k].id)) return flat[k];
+  return null;
+}
+
+/** Id da série pelo id do episódio (`ep:<série>:<n>`), sem consultar o núcleo. */
+export function seriesOfEpisodeId(episodeId: string): string | null {
+  if (!episodeId.startsWith('ep:')) return null;
+  const rest = episodeId.slice(3);
+  const i = rest.lastIndexOf(':');
+  return i > 0 ? rest.slice(0, i) : null;
 }
 
 /** Id da série a partir do id do episódio (`ep:<série>:<n>`; a série pode conter ':'). */
@@ -92,9 +107,115 @@ export class ResumeStore {
     private readonly nowSec: () => number,
   ) {}
 
+  /** Cópia em memória (evita reler/parsear o JSON a cada célula desenhada). */
+  private cache: Data | null = null;
+  /** Marcados à mão como assistidos (Set em memória; gravado em `tn:watched`). */
+  private manual: Set<string> | null = null;
+  /** Totais de episódios por série (gravados quando a série é aberta). */
+  private totals: Record<string, number> | null = null;
+
   private load(): Data {
+    if (this.cache) return this.cache;
     const d = this.store.load<Data>('resume', { entries: {} });
-    return d && d.entries ? d : { entries: {} };
+    return (this.cache = d && d.entries ? d : { entries: {} });
+  }
+
+  private manualSet(): Set<string> {
+    if (!this.manual) {
+      const a = this.store.load<string[]>('watched', []);
+      this.manual = new Set(Array.isArray(a) ? a : []);
+    }
+    return this.manual;
+  }
+
+  private saveManual(): void {
+    this.store.save('watched', Array.from(this.manualSet()));
+  }
+
+  private totalsMap(): Record<string, number> {
+    if (!this.totals) this.totals = this.store.load<Record<string, number>>('seriestotals', {}) ?? {};
+    return this.totals;
+  }
+
+  // ---------------------------------------------------------------- assistidos
+
+  /** Assistido: concluído (>= 95 %) ou marcado à mão. Série: marcada ou com todos os episódios assistidos. */
+  isWatched(id: string): boolean {
+    if (this.manualSet().has(id)) return true;
+    const e = this.load().entries[id];
+    if (e && e.done) return true;
+    const t = this.totalsMap()[id];
+    return !!t && this.watchedCount(id) >= t;
+  }
+
+  /** Episódios assistidos de uma série (varre só os assistidos, nunca o catálogo). */
+  watchedCount(seriesId: string): number {
+    const prefix = 'ep:' + seriesId + ':';
+    let n = 0;
+    this.manualSet().forEach((id) => {
+      if (id.startsWith(prefix)) n++;
+    });
+    const ent = this.load().entries;
+    for (const id of Object.keys(ent)) if (ent[id].done && id.startsWith(prefix) && !this.manualSet().has(id)) n++;
+    return n;
+  }
+
+  seriesTotal(seriesId: string): number {
+    return this.totalsMap()[seriesId] ?? 0;
+  }
+
+  setSeriesTotal(seriesId: string, total: number): void {
+    const t = this.totalsMap();
+    if (t[seriesId] === total) return;
+    t[seriesId] = total;
+    this.store.save('seriestotals', t);
+  }
+
+  /** Todos os ids assistidos (marcados + concluídos). */
+  watchedIds(): string[] {
+    const out = new Set<string>(this.manualSet());
+    const ent = this.load().entries;
+    for (const id of Object.keys(ent)) if (ent[id].done) out.add(id);
+    return Array.from(out);
+  }
+
+  /** Marca/desmarca. Marcar tira o item de "Continuar assistindo"; desmarcar limpa o "concluído". */
+  setWatched(id: string, on: boolean): void {
+    const m = this.manualSet();
+    const d = this.load();
+    if (on) {
+      m.add(id);
+      const e = d.entries[id];
+      if (e) {
+        d.entries[id] = { ...e, done: true, pos: 0, at: this.nowSec() };
+        this.store.save('resume', d);
+      }
+    } else {
+      m.delete(id);
+      if (d.entries[id]) {
+        delete d.entries[id];
+        this.store.save('resume', d);
+      }
+    }
+    this.saveManual();
+  }
+
+  /** Marca/desmarca vários de uma vez (episódios de uma série), com uma única gravação. */
+  setWatchedMany(ids: string[], on: boolean): void {
+    for (const id of ids) {
+      const m = this.manualSet();
+      const d = this.load();
+      if (on) {
+        m.add(id);
+        const e = d.entries[id];
+        if (e) d.entries[id] = { ...e, done: true, pos: 0, at: this.nowSec() };
+      } else {
+        m.delete(id);
+        delete d.entries[id];
+      }
+    }
+    this.store.save('resume', this.load());
+    this.saveManual();
   }
 
   get(id: string): ResumeEntry | undefined {
@@ -126,6 +247,8 @@ export class ResumeStore {
       done,
     };
     d.entries[meta.id] = entry;
+    // reassistindo (< 95 %): deixa de contar como marcado à mão
+    if (!done && this.manualSet().delete(meta.id)) this.saveManual();
     this.trim(d);
     this.store.save('resume', d);
     return entry;

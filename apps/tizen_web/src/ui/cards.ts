@@ -5,6 +5,7 @@ import { episodeTag, ratioOf } from '../core/resume';
 import type { Item } from '../types';
 import { h } from './dom';
 import { lazyImg, releaseImages } from './img';
+import { tr } from './strings';
 
 export interface CardData {
   id: string;
@@ -16,6 +17,10 @@ export interface CardData {
   ratio?: number;
   fav?: boolean;
   num?: number | null;
+  /** Assistido: selo ✓ e pôster esmaecido. */
+  watched?: boolean;
+  /** Mostra o botão ✓ (marcar/desmarcar) ao passar o mouse. */
+  toggle?: boolean;
 }
 
 export interface CardOpts {
@@ -40,6 +45,9 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   if (d.img && !o.light) box.appendChild(lazyImg(d.img, o.w, o.imgH, 'pc-photo'));
   else box.appendChild(h('span', { class: 'pc-ph', text: initials(d.name) }));
   el.appendChild(box);
+  el.classList.toggle('watched', !!d.watched);
+  if (d.watched) el.appendChild(h('span', { class: 'pc-badge', text: '✓ ' + tr('watched.badge') }));
+  if (d.toggle) el.appendChild(h('span', { class: 'card-w', text: d.watched ? '↺' : '✓', attrs: { title: d.watched ? tr('watched.unmark') : tr('watched.mark') } }));
   if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
   el.appendChild(h('div', { class: 'pc-cap ell', text: (d.fav ? '★ ' : '') + (d.num ? d.num + '  ' : '') + d.name }));
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
@@ -52,7 +60,17 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
   if (e && !e.done) ratio = ratioOf(e);
   else if (it.pos && it.dur) ratio = Math.min(1, it.pos / it.dur);
   const live = it.kind === 'live';
+  const watched = !live && !!resume?.isWatched(it.id);
+  if (watched) ratio = 0;
+  let sub = it.kind === 'episode' && it.season && it.number ? `S${it.season}E${it.number}` : it.year ? String(it.year) : '';
+  if (it.kind === 'series' && resume) {
+    const n = resume.watchedCount(it.id);
+    const t = resume.seriesTotal(it.id);
+    if (!watched && n > 0) sub = t ? tr('watched.n_of', n, t) : tr('watched.n', n);
+  }
   return {
+    watched,
+    toggle: !live,
     id: it.id,
     name: it.name,
     img: live ? it.logo : it.cover || it.logo,
@@ -60,7 +78,7 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     ratio,
     fav: it.fav,
     num: live ? it.n : null,
-    sub: it.kind === 'episode' && it.season && it.number ? `S${it.season}E${it.number}` : it.year ? String(it.year) : '',
+    sub,
   };
 }
 

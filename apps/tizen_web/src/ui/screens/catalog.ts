@@ -14,6 +14,8 @@ import { h } from '../dom';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
 import { tr } from '../strings';
+import { applyWatchFilter, filterLabel, toggleWatched, watchedCandidates, watchToggleClick, WATCH_FILTERS, type WatchFilter } from '../watched';
+import { loadGroup } from '../../core/catsearch';
 
 const FAV = '__fav';
 const COLS = 5;
@@ -27,7 +29,7 @@ interface CatRow {
   locked?: boolean;
 }
 
-type Sub = 'cats' | 'search' | 'toggle' | 'grid';
+type Sub = 'cats' | 'search' | 'toggle' | 'filter' | 'grid';
 
 export class CatalogScreen extends MainScreen {
   private cats: CatRow[] = [];
@@ -38,6 +40,8 @@ export class CatalogScreen extends MainScreen {
   private catId = '';
   private field: SearchField;
   private toggle: HTMLElement;
+  private filterChip: HTMLElement;
+  private filter: WatchFilter = 'all';
   private countEl: HTMLElement;
   private empty: HTMLElement;
   private allCats = false;
@@ -116,10 +120,17 @@ export class CatalogScreen extends MainScreen {
       this.setSub('toggle');
     });
     this.toggle.addEventListener('click', () => this.flipScope());
+    this.filterChip = h('span', { class: 'chip focusable' });
+    this.filterChip.addEventListener('mouseenter', () => {
+      this.enterContent();
+      this.setSub('filter');
+    });
+    this.filterChip.addEventListener('click', () => this.flipFilter());
     this.countEl = h('span', { class: 'muted bar-count' });
     this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
     this.empty.style.display = 'none';
-    const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
+    const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.filterChip, this.countEl);
+    watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
     const left = h('div', { class: 'col', style: { width: '280px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
     const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
@@ -175,7 +186,12 @@ export class CatalogScreen extends MainScreen {
   /** Aplica o texto da busca (vazio = paginação normal da categoria). */
   private applyQuery(q: string, keepFocus = false): void {
     const cache = this.cache as PageCache<Item>;
-    this.results = this.scoped.run(q, this.catId, this.allCats);
+    let base = this.scoped.run(q, this.catId, this.allCats);
+    if (this.filter !== 'all') {
+      if (base === null) base = this.filterBase();
+      base = applyWatchFilter(base, this.filter, this.ctx.resume);
+    }
+    this.results = base;
     const r = this.results;
     if (r) {
       this.grid.setData(r.length, (i) => r[i]);
@@ -193,7 +209,30 @@ export class CatalogScreen extends MainScreen {
     return this.kind === 'vod' ? c.vod : c.series;
   }
 
+  /** Lista base quando há filtro de assistidos e nenhum texto (sem varrer o catálogo inteiro). */
+  private filterBase(): Item[] {
+    if (this.filter === 'watched') return watchedCandidates(this.ctx, this.kind, this.allCats ? '' : this.catId);
+    const cat = this.allCats ? '' : this.catId;
+    return loadGroup((o, l) => this.ctx.core.page(this.kind, cat, o, l), 2000, 60000).items;
+  }
+
+  private flipFilter(): void {
+    this.filter = WATCH_FILTERS[(WATCH_FILTERS.indexOf(this.filter) + 1) % WATCH_FILTERS.length];
+    this.updateToggle();
+    this.applyQuery(this.field.value());
+  }
+
+  private toggleAt(i: number): void {
+    const it = this.item(i);
+    if (!it) return;
+    toggleWatched(this.ctx, it);
+    if (this.filter === 'all') this.grid.rerender(i);
+    else this.applyQuery(this.field.value(), true);
+  }
+
   private updateToggle(): void {
+    this.filterChip.textContent = filterLabel(this.filter);
+    this.filterChip.classList.toggle('on', this.filter !== 'all');
     this.toggle.textContent = this.allCats ? tr('search.all_cats') : tr('search.this_cat');
     this.toggle.classList.toggle('on', this.allCats);
   }
@@ -227,6 +266,7 @@ export class CatalogScreen extends MainScreen {
     this.grid.setActive(on && this.sub === 'grid');
     this.field.setFocused(on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
+    this.filterChip.classList.toggle('focus', on && this.sub === 'filter');
     if (this.ctx.isLight()) this.grid.rerender(this.grid.focusIndex);
   }
 
@@ -279,6 +319,23 @@ export class CatalogScreen extends MainScreen {
             return true;
           case 'left':
             this.setSub('search', false);
+            return true;
+          case 'right':
+            this.setSub('filter');
+            return true;
+          case 'down':
+            if (this.grid.itemCount > 0) this.setSub('grid');
+            return true;
+          default:
+            return true;
+        }
+      case 'filter':
+        switch (k) {
+          case 'ok':
+            this.flipFilter();
+            return true;
+          case 'left':
+            this.setSub('toggle');
             return true;
           case 'down':
             if (this.grid.itemCount > 0) this.setSub('grid');
@@ -349,6 +406,9 @@ export class CatalogScreen extends MainScreen {
         return true;
       case 'ok':
         this.openAt(g.focusIndex);
+        return true;
+      case 'yellow':
+        this.toggleAt(g.focusIndex);
         return true;
       case 'red': {
         const it = this.item(g.focusIndex);

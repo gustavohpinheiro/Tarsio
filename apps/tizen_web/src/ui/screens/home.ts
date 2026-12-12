@@ -14,6 +14,7 @@ import { lazyImg, releaseImages } from '../img';
 import { HRail } from '../rail';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
+import { toggleWatched } from '../watched';
 
 const CARD_W = 168;
 const IMG_H = 252;
@@ -96,7 +97,7 @@ export class HomeScreen extends MainScreen {
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
-    return [snap.sources.length, c.live, c.vod, c.series, this.ctx.isLoading() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec].join('|');
+    return [snap.sources.length, c.live, c.vod, c.series, this.ctx.isLoading() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.resume.watchedIds().length].join('|');
   }
 
   private build(): void {
@@ -308,6 +309,15 @@ export class HomeScreen extends MainScreen {
       case 'ok':
         this.activate();
         return true;
+      case 'yellow': {
+        const it = this.current();
+        if (it && it.item && it.item.kind !== 'live') {
+          toggleWatched(this.ctx, it.item);
+          this.sig = '';
+          this.build();
+        }
+        return true;
+      }
       case 'red': {
         const rs = this.rails[this.r];
         const it = this.current();

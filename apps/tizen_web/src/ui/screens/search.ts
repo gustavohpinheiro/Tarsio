@@ -14,6 +14,7 @@ import { SearchField } from '../searchfield';
 import { MainScreen } from '../shell';
 import { tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
+import { toggleWatched, watchToggleClick } from '../watched';
 import { activateItem } from './home';
 
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz0123456789'.split('');
@@ -88,6 +89,7 @@ export class SearchScreen extends MainScreen {
       },
     });
     const bar = h('div', { class: 'search-bar big' }, this.field.el, this.kbdBtn, this.info);
+    watchToggleClick(this.view.el, (n) => this.view.indexOf(n), (i) => this.toggleAt(i));
     this.content.appendChild(bar);
     this.content.appendChild(this.view.el);
     this.paint();
@@ -147,6 +149,13 @@ export class SearchScreen extends MainScreen {
     this.field.edit();
     this.field.flush();
     return true;
+  }
+
+  private toggleAt(i: number): void {
+    const it = this.results[i];
+    if (!it || it.kind === 'live') return;
+    toggleWatched(this.ctx, it);
+    this.view.rerender(i);
   }
 
   private open(i: number): void {
@@ -296,6 +305,9 @@ export class SearchScreen extends MainScreen {
           }
           case 'ok':
             this.open(v.focusIndex);
+            return true;
+          case 'yellow':
+            this.toggleAt(v.focusIndex);
             return true;
           case 'blue':
             return true;
