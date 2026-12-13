@@ -44,6 +44,12 @@
     <string name="detail_not_found">Item not found</string>
     <string name="detail_no_episodes">No episodes available.</string>
     <string name="season_n" formatted="true">Season %1$d</string>
+    <plurals name="season_episodes">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
+    <string name="season_progress" formatted="true">%1$d of %2$d watched</string>
+    <string name="season_all_watched">✓ Watched</string>
     <string name="guide_title">Programme guide</string>
     <string name="guide_no_epg">No EPG data. Set the guide URL in Settings &gt; EPG.</string>
     <string name="guide_no_info">No information</string>

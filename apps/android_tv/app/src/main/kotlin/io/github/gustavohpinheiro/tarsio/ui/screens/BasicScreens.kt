@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -209,10 +210,12 @@ fun CatalogScreen(vm: PagedCatalogViewModel, title: String, onOpen: (MediaItem) 
             }
         }
         if (st.categories.isNotEmpty()) {
+            // nomes sem o prefixo repetido ("FILMES | ..."); só exibição, o id não muda
+            val catNames = androidx.compose.runtime.remember(st.categories) { io.github.gustavohpinheiro.tarsio.core.CategoryNames.display(st.categories.map { it.name }) }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp)) {
                 item(key = "all", contentType = "cat") { TvButton(stringResource(R.string.catalog_all), { vm.selectCategory(null) }, selected = st.selectedCategory == null) }
-                items(st.categories, key = { it.id }, contentType = { "cat" }) { c ->
-                    TvButton((if (c.locked) "🔒 " else "") + c.name, { vm.selectCategory(c.id) }, selected = st.selectedCategory == c.id)
+                itemsIndexed(st.categories, key = { _, c -> c.id }, contentType = { _, _ -> "cat" }) { i, c ->
+                    TvButton((if (c.locked) "🔒 " else "") + catNames.getOrElse(i) { c.name }, { vm.selectCategory(c.id) }, selected = st.selectedCategory == c.id)
                 }
             }
         }

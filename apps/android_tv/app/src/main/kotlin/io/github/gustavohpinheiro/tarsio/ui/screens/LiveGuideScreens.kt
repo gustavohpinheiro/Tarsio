@@ -132,14 +132,16 @@ fun LiveScreen(
 
     Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         // 1) voltar + categorias
-        Column(Modifier.width(230.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // nomes sem o prefixo repetido ("FILMES | ..."); só exibição, o id não muda
+            val catNames = androidx.compose.runtime.remember(st.categories) { io.github.gustavohpinheiro.tarsio.core.CategoryNames.display(st.categories.map { it.name }) }
+        Column(Modifier.width(260.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BackButton(Modifier.fillMaxWidth())
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "all", contentType = "cat") {
                     CategoryRow(stringResource(R.string.live_all), st.selectedCategory == null) { vm.selectCategory(null) }
                 }
-                itemsIndexed(st.categories, key = { _, c -> c.id }, contentType = { _, _ -> "cat" }) { _, c ->
-                    CategoryRow((if (c.locked) "🔒 " else "") + c.name, st.selectedCategory == c.id) { vm.selectCategory(c.id) }
+                itemsIndexed(st.categories, key = { _, c -> c.id }, contentType = { _, _ -> "cat" }) { i, c ->
+                    CategoryRow((if (c.locked) "🔒 " else "") + catNames.getOrElse(i) { c.name }, st.selectedCategory == c.id) { vm.selectCategory(c.id) }
                 }
             }
         }
@@ -205,7 +207,7 @@ private fun CategoryRow(label: String, selected: Boolean, onFocused: () -> Unit)
         onClick = onFocused,
         Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) onFocused() },
         selected = selected,
-    ) { Text(label, Modifier.padding(12.dp), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    ) { Text(label, Modifier.padding(12.dp), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
 }
 
 @Composable
@@ -264,9 +266,10 @@ fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         ScreenHeader(stringResource(R.string.guide_title))
         if (st.categories.isNotEmpty()) {
+            val catNames = androidx.compose.runtime.remember(st.categories) { io.github.gustavohpinheiro.tarsio.core.CategoryNames.display(st.categories.map { it.name }) }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
                 item { TvButton(stringResource(R.string.live_all), { vm.load(null) }, selected = st.selectedCategory == null) }
-                itemsIndexed(st.categories) { _, c -> TvButton(c.name, { vm.load(c.id) }, selected = st.selectedCategory == c.id) }
+                itemsIndexed(st.categories) { i, c -> TvButton(catNames.getOrElse(i) { c.name }, { vm.load(c.id) }, selected = st.selectedCategory == c.id) }
             }
         }
         if (!st.loading && !st.hasEpg) {

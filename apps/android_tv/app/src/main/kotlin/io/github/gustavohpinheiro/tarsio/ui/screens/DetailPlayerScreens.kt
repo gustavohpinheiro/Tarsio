@@ -34,6 +34,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,7 +167,16 @@ fun SeriesDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Medi
             } else {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(d.seasons, key = { it.number.toInt() }, contentType = { "season" }) { s ->
-                        TvButton(stringResource(R.string.season_n, s.number.toInt()), { vm.selectSeason(s.number.toInt()) }, selected = st.selectedSeason == s.number.toInt())
+                        val seen = s.episodes.count { watchedState.isWatched(it) }
+                        val total = s.episodes.size
+                        // "Temporada 1 · 24 episódios" / "· 3 de 24 vistos" / "· ✓ Vista"
+                        val status = when {
+                            total == 0 -> null
+                            seen == 0 -> pluralStringResource(R.plurals.season_episodes, total, total)
+                            seen >= total -> stringResource(R.string.season_all_watched)
+                            else -> stringResource(R.string.season_progress, seen, total)
+                        }
+                        TvButton(stringResource(R.string.season_n, s.number.toInt()) + (status?.let { " · $it" } ?: ""), { vm.selectSeason(s.number.toInt()) }, selected = st.selectedSeason == s.number.toInt())
                     }
                 }
                 val eps = st.episodes
