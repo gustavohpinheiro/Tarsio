@@ -107,7 +107,11 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(20_000)
         if (core.state.value.screen != ScreenId.PLAYER) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { core.imdbAutoCheck() } }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                // a chave do TMDb precisa estar na sessão antes da verificação automática
+                runCatching { core.tmdbLoadStoredKey() }
+                runCatching { core.imdbAutoCheck() }
+            }
         }
     }
 

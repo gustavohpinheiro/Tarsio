@@ -10,6 +10,7 @@ import type {
   PlayRequest,
   ProgramInfo,
   Snapshot,
+  TmdbSessionApi,
   XtreamApiUrl,
 } from '../types';
 
@@ -25,6 +26,8 @@ export class Core {
     readonly xtreamUrl: XtreamApiUrl,
     /** Compressão dos blobs do IndexedDB (ausente em testes com núcleo simulado). */
     readonly codec?: BlobCodec,
+    /** Abre a conferência de um item pela capa (ausente em builds sem TMDb e em núcleos simulados). */
+    readonly tmdbSession?: (itemJson: string) => TmdbSessionApi,
   ) {}
 
   snapshot(): Snapshot {

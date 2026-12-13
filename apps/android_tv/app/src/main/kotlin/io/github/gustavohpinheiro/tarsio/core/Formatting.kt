@@ -60,3 +60,12 @@ fun imdbVotesText(v: Long, lang: String = "pt-BR"): String {
 /** Tamanho legível do índice local ("6,1 MB"). */
 fun formatBytesMb(bytes: Long): String =
     String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0).replace('.', ',')
+
+/** Texto mascarado da chave do TMDb: só bolinhas (nunca o texto, nem os últimos caracteres); vazio sem chave. */
+fun tmdbMaskText(hasKey: Boolean): String = if (hasKey) "••••••••" else ""
+
+/** "~4 min", "~1 h 05 min" (estimativa da primeira conferência pelo TMDb; mínimo 1 min). */
+fun tmdbEstimateText(secs: Int): String {
+    val min = maxOf(1, (secs + 59) / 60)
+    return if (min < 60) "~$min min" else "~${min / 60} h ${"%02d".format(min % 60)} min"
+}

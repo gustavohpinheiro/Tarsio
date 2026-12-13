@@ -9,10 +9,45 @@ import { lookupFor, proxyErrorKind } from './devtools/dev-dns';
 /** Extensões que a rota de arquivo local (somente DEV) aceita servir. */
 const DEV_FILE_EXT = new Set(['.m3u', '.m3u8', '.xml', '.gz']);
 
+/** Raiz do repositório (este arquivo fica em apps/tizen_web). */
+const REPO_ROOT = path.resolve(__dirname, '../../..');
+const DEV_ENV_FILE = path.join(REPO_ROOT, '.tarsio-local', 'teste.env');
+
+/** Lê `CHAVE=valor` (com `#` de comentário e aspas opcionais) de `.tarsio-local/teste.env`; `null` se não existir. */
+function readDevEnv(): Record<string, string> | null {
+  let txt: string;
+  try {
+    txt = fs.readFileSync(DEV_ENV_FILE, 'utf8');
+  } catch {
+    return null;
+  }
+  const out: Record<string, string> = {};
+  for (const raw of txt.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    let v = line.slice(eq + 1).trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    out[line.slice(0, eq).trim()] = v;
+  }
+  return out;
+}
+
+/** Só aceita pedidos vindos do próprio computador (socket local e cabeçalho Host local). */
+function isLocalRequest(req: http.IncomingMessage): boolean {
+  const addr = req.socket.remoteAddress ?? '';
+  if (!(addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1')) return false;
+  const host = String(req.headers.host ?? '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
 /**
  * Middleware exclusivo de desenvolvimento:
  *  - `/__proxy?url=...&ua=...&dns=...` repassa GET http/https (contorna CORS no navegador; `dns` escolhe o resolvedor);
- *  - `/__dev/file?path=...` serve um arquivo local do desenvolvedor (.m3u/.m3u8/.xml/.gz).
+ *  - `/__dev/file?path=...` serve um arquivo local do desenvolvedor (.m3u/.m3u8/.xml/.gz);
+ *  - `/__dev/config` e `/__dev/playlist`: configuração local de testes (`.tarsio-local/teste.env`: chave do TMDb e
+ *    playlist de teste). Só localhost; 404 se o arquivo não existir. Nunca registram o conteúdo.
  * `apply: 'serve'` garante que nada disso exista no build de produção.
  */
 function devTools(): Plugin {
@@ -59,6 +94,8 @@ function devTools(): Plugin {
           // requisição condicional (notas do IMDb: ETag / Last-Modified)
           if (req.headers['if-none-match']) headers['if-none-match'] = String(req.headers['if-none-match']);
           if (req.headers['if-modified-since']) headers['if-modified-since'] = String(req.headers['if-modified-since']);
+          // API do TMDb com token v4 (Authorization: Bearer): só repassa para esse host
+          if (req.headers.authorization && hostOf(urlStr) === 'api.themoviedb.org') headers.authorization = String(req.headers.authorization);
           const opts: http.RequestOptions = { headers, timeout: 25_000 };
           if (lookup) opts.lookup = lookup;
           const up = lib.get(urlStr, opts, (r) => {
@@ -109,6 +146,34 @@ function devTools(): Plugin {
           res.on('close', () => up.destroy());
         };
         doGet(target, 0);
+      });
+
+      server.middlewares.use('/__dev/config', (req, res) => {
+        const env = isLocalRequest(req) ? readDevEnv() : null;
+        if (!env) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        const pl = env.TEST_PLAYLIST ?? '';
+        const hasPlaylist = !!pl && DEV_FILE_EXT.has(path.extname(pl).toLowerCase()) && fs.existsSync(pl) && fs.statSync(pl).isFile();
+        res.setHeader('content-type', 'application/json');
+        res.setHeader('cache-control', 'no-store');
+        res.end(JSON.stringify({ tmdbKey: env.TMDB_API_KEY ?? '', playlistName: pl ? path.basename(pl) : '', hasPlaylist }));
+      });
+
+      server.middlewares.use('/__dev/playlist', (req, res) => {
+        const env = isLocalRequest(req) ? readDevEnv() : null;
+        const p = env?.TEST_PLAYLIST ?? '';
+        if (!env || !p || !DEV_FILE_EXT.has(path.extname(p).toLowerCase()) || !fs.existsSync(p) || !fs.statSync(p).isFile()) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.setHeader('content-type', 'application/octet-stream');
+        res.setHeader('content-length', String(fs.statSync(p).size));
+        res.setHeader('cache-control', 'no-store');
+        fs.createReadStream(p).pipe(res);
       });
 
       server.middlewares.use('/__dev/file', (req, res) => {

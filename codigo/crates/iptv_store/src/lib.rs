@@ -15,6 +15,7 @@ pub mod migrations;
 mod prefix;
 mod ratings;
 mod reclass;
+mod tmdb;
 mod user;
 
 use std::path::Path;
@@ -28,6 +29,7 @@ pub use error::{Result, StoreError};
 pub use extras::RecentItem;
 pub use ratings::ImdbRating;
 pub use reclass::ReclassStats;
+pub use tmdb::TmdbApplied;
 pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
 
 /// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).

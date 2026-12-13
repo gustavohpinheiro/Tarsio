@@ -8,9 +8,10 @@ pub mod client;
 pub mod dns;
 pub mod error;
 pub mod imdb;
+pub mod tmdb;
 pub mod xtream_client;
 
-pub use client::{CancelReader, Fetched, HttpClient, NetConfig, RemoteMeta, RequestOpts};
+pub use client::{ApiReply, CancelReader, Fetched, HttpClient, NetConfig, RemoteMeta, RequestOpts};
 pub use dns::{ConfigurableResolver, DnsHandle, DnsMode};
 pub use error::NetError;
 pub use xtream_client::XtreamClient;

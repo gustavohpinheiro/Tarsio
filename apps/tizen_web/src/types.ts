@@ -164,6 +164,19 @@ export interface ImdbRatingsJobApi {
   free?(): void;
 }
 
+/** Conferência de um item pela capa do TMDb (wasm `TmdbSession`). */
+export interface TmdbSessionApi {
+  /** Próximo GET (caminho + consulta, sem `api_key`); `""` = terminou. */
+  step(): string;
+  feed(body: string): void;
+  /** 404. */
+  feed_missing(): void;
+  requests(): number;
+  /** JSON `{rec, title, year}` (só depois de `step() == ""`). */
+  result_json(now: number): string;
+  free?(): void;
+}
+
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
   load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
@@ -190,6 +203,15 @@ export interface EngineApi {
   items_page_sorted(kind: string, category: string, offset: number, limit: number, sort: string, min_rating10: number): string;
   imdb_job(year: number): ImdbJobApi;
   imdb_ratings_job(): ImdbRatingsJobApi;
+  /** Trabalho de notas só para os ids dados (JSON `["tt..."]`). */
+  imdb_ratings_job_for(ids_json: string): ImdbRatingsJobApi;
+  /** Itens com capa do TMDb a conferir (JSON `[{k,key,title,year,poster}]`). */
+  tmdb_queue_json(all: boolean): string;
+  tmdb_merge(json: string): number;
+  tmdb_ids_without_rating_json(): string;
+  tmdb_apply(updates_json: string, now: number): string;
+  tmdb_counts_json(): string;
+  tmdb_clear(): void;
   imdb_queue_count(): number;
   imdb_set_state(json: string): number;
   imdb_state_json(): string;

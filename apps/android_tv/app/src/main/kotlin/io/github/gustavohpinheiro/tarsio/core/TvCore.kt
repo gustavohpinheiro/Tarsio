@@ -18,6 +18,8 @@ import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.NowNext
 import uniffi.iptv_ffi.PlaybackInfo
+import uniffi.iptv_ffi.SecretStore
+import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.ProgrammeItem
 import uniffi.iptv_ffi.SearchResults
@@ -107,6 +109,26 @@ interface TvCore {
     /** Casa já os itens à vista pelo índice local (se existir); devolve quantas notas novas. */
     fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int
 
+    // ---- TMDb (opcional): confirmação de filme/série pela capa; a chave fica no Keystore
+    fun tmdbStatus(): TmdbStatus
+    fun tmdbStart(force: Boolean)
+    fun tmdbCancel()
+    fun tmdbSetAuto(on: Boolean)
+    fun tmdbSetVerifyAll(on: Boolean)
+    fun tmdbAttribution(): String
+
+    /** Grava a chave no cofre (Keystore) e a entrega ao núcleo; chave vazia equivale a remover. */
+    fun tmdbSaveKey(key: String): Boolean
+
+    /** Apaga a chave do cofre e do núcleo. */
+    fun tmdbClearKey()
+
+    /** Lê a chave do cofre (se houver) e a entrega ao núcleo. Chamar antes de [imdbAutoCheck]. */
+    fun tmdbLoadStoredKey(): Boolean
+
+    /** Testa a chave informada (ou a guardada, se `null`); lança [uniffi.iptv_ffi.FfiException] se recusada. Bloqueante. */
+    fun tmdbTestKey(key: String?)
+
     // ---- fontes
     fun addSourceM3u(name: String, url: String, userAgent: String?): String
     fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?): String
@@ -157,6 +179,8 @@ class EngineCore(
     private val engine: EngineInterface,
     /** Chamado na abertura e a cada troca de DNS (aplica o mesmo DNS ao player e às imagens). */
     private val onDnsChanged: (DnsChoice) -> Unit = {},
+    /** Cofre (Keystore) onde fica a chave do TMDb; `null` = sem cofre (a chave não é guardada). */
+    private val secrets: SecretStore? = null,
 ) : TvCore {
     private val _state = MutableStateFlow(engine.snapshot())
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
@@ -257,6 +281,37 @@ class EngineCore(
     override fun setAltServer(sourceId: String, value: String?) = engine.setAltServer(sourceId, value)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
+
+    override fun tmdbStatus() = engine.tmdbStatus()
+    override fun tmdbStart(force: Boolean) = engine.tmdbStart(force)
+    override fun tmdbCancel() = engine.tmdbCancel()
+    override fun tmdbSetAuto(on: Boolean) = engine.tmdbSetAuto(on)
+    override fun tmdbSetVerifyAll(on: Boolean) = engine.tmdbSetVerifyAll(on)
+    override fun tmdbAttribution() = engine.tmdbAttribution()
+
+    override fun tmdbSaveKey(key: String): Boolean {
+        val k = key.trim()
+        if (k.isEmpty()) { tmdbClearKey(); return true }
+        val saved = secrets?.set(PrefKeys.TMDB_KEY, k) ?: false
+        engine.tmdbSetKey(k)
+        return saved
+    }
+
+    override fun tmdbClearKey() {
+        secrets?.delete(PrefKeys.TMDB_KEY)
+        engine.tmdbSetKey("")
+    }
+
+    override fun tmdbLoadStoredKey(): Boolean {
+        val k = secrets?.get(PrefKeys.TMDB_KEY)?.takeIf { it.isNotBlank() } ?: return false
+        engine.tmdbSetKey(k)
+        return true
+    }
+
+    override fun tmdbTestKey(key: String?) {
+        val k = key?.trim()?.takeIf { it.isNotEmpty() } ?: secrets?.get(PrefKeys.TMDB_KEY).orEmpty()
+        engine.tmdbTestKey(k)
+    }
 
     override fun imdbStatus() = engine.imdbStatus()
     override fun imdbStart(redo: Boolean) = engine.imdbStart(redo)

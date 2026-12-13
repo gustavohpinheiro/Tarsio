@@ -14,8 +14,10 @@ iptv_core = { path = "../iptv_core" }
 iptv_app = { path = "../iptv_app" }
 iptv_net = { path = "../iptv_net" }
 iptv_ratings = { path = "../iptv_ratings" }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
 [dev-dependencies]
 flate2 = "1.1.11"
 tempfile = "3.27.0"
+tiny_http = "0.12.0"

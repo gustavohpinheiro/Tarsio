@@ -1,9 +1,9 @@
-import initModern, { Engine as EngineModern, Packer as PackerModern, blob_unpack as blobUnpackModern } from '../wasm/iptv_wasm.js';
+import initModern, { Engine as EngineModern, Packer as PackerModern, blob_unpack as blobUnpackModern, tmdb_session as tmdbSessionModern } from '../wasm/iptv_wasm.js';
 import modernUrl from '../wasm/iptv_wasm_bg.wasm?url';
 import { Core } from './engine';
 import type { BlobCodec } from './blobs';
 import { detectWasmFlavor, missingWasmFeatures } from './wasmfeatures';
-import type { EngineApi, XtreamApiUrl } from '../types';
+import type { EngineApi, TmdbSessionApi, XtreamApiUrl } from '../types';
 
 /** Lê o .wasm por XMLHttpRequest (funciona em file:// do widget Tizen, onde fetch() falha). */
 function readBinary(url: string): Promise<ArrayBuffer> {
@@ -26,6 +26,8 @@ interface WasmGlue {
   Engine: { new (): unknown; xtream_api_url(base: string, u: string, p: string, a: string | undefined, extra: string): string };
   Packer: new (level: number) => { push(c: Uint8Array): Uint8Array; finish(): Uint8Array; free?(): void };
   blob_unpack(b: Uint8Array): Uint8Array;
+  /** Ausente em pacotes legados antigos (sem a confirmação pela capa). */
+  tmdb_session?: (itemJson: string) => TmdbSessionApi;
 }
 
 // Build "legado" (wasm MVP, `npm run build:legacy`): opcional; só entra no pacote se existir.
@@ -59,7 +61,7 @@ export async function loadCore(): Promise<Core> {
   let glue: WasmGlue;
   if (flavor === 'modern') {
     await initModern({ module_or_path: await readBinary(modernUrl) });
-    glue = { Engine: EngineModern, Packer: PackerModern, blob_unpack: blobUnpackModern } as unknown as WasmGlue;
+    glue = { Engine: EngineModern, Packer: PackerModern, blob_unpack: blobUnpackModern, tmdb_session: tmdbSessionModern } as unknown as WasmGlue;
   } else {
     glue = await loadLegacy();
   }
@@ -71,5 +73,6 @@ export async function loadCore(): Promise<Core> {
     packer: (level) => new glue.Packer(level),
     unpack: (b) => glue.blob_unpack(b),
   };
-  return new Core(engine, xtreamUrl, codec);
+  const session = glue.tmdb_session;
+  return new Core(engine, xtreamUrl, codec, session ? (j) => session(j) : undefined);
 }

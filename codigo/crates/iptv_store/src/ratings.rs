@@ -133,6 +133,10 @@ impl Store {
                  (kind, k, imdb_id, rating10, votes, confidence, matched_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
+            // a nota veio do casamento por título: a confirmação pela capa (se houver) precisa
+            // ser aplicada de novo por cima
+            let mut re =
+                tx.prepare("UPDATE tmdb_matches SET applied = 0 WHERE kind = ?1 AND k = ?2")?;
             for r in records {
                 ins.execute(params![
                     r.k,
@@ -143,6 +147,7 @@ impl Store {
                     r.confidence,
                     if r.matched_at > 0 { r.matched_at } else { now }
                 ])?;
+                re.execute(params![r.k, r.key])?;
             }
             // `imdb_seen` é só o cache negativo: chaves com nota já estão em `imdb_ratings`, então
             // não gravam o texto de novo (uma cópia a menos por item casado)
@@ -176,6 +181,8 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM imdb_ratings", [])?;
         tx.execute("DELETE FROM imdb_seen", [])?;
+        // a identidade confirmada pela capa continua valendo: só precisa ser aplicada de novo
+        tx.execute("UPDATE tmdb_matches SET applied = 0", [])?;
         tx.commit()?;
         Ok(())
     }

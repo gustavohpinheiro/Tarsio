@@ -1,0 +1,275 @@
+//! Confirmação pela capa de ponta a ponta: TMDb falso (busca, detalhes, 401, 429), bases do IMDb
+//! falsas só com `title.ratings`, catálogo no SQLite e a troca da nota errada pela certa.
+
+use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use iptv_core::model::{Category, CategoryKind, Source, SourceKind, Vod};
+use iptv_core::secrets::MemorySecretStore;
+use iptv_net::NetConfig;
+use iptv_ratings::{Kind, RatingRecord};
+use iptv_runtime::ratings::SETTING_BASE;
+use iptv_runtime::tmdb::SETTING_API_BASE;
+use iptv_runtime::Runtime;
+use iptv_store::Catalog;
+
+fn gz(text: &str) -> Vec<u8> {
+    let mut e = GzEncoder::new(Vec::new(), Compression::fast());
+    e.write_all(text.as_bytes()).unwrap();
+    e.finish().unwrap()
+}
+
+const RATINGS: &str =
+    "tconst\taverageRating\tnumVotes\ntt0000002\t5.0\t100\ntt9843402\t7.1\t900\ntt5035240\t6.4\t120\n";
+
+struct Fake {
+    base: String,
+    tmdb_hits: Arc<AtomicUsize>,
+}
+
+/// Um servidor que faz de TMDb (`/3/...`) e de espelho do IMDb (`/title.ratings.tsv.gz`).
+fn serve(first_429: bool) -> Fake {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}",
+        server.server_addr().to_ip().unwrap().port()
+    );
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let url = req.url().to_string();
+            if url.starts_with("/title.ratings") {
+                let _ = req.respond(tiny_http::Response::from_data(gz(RATINGS)));
+                continue;
+            }
+            let n = h.fetch_add(1, Ordering::SeqCst);
+            if !url.contains("api_key=boa") {
+                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(401));
+                continue;
+            }
+            if first_429 && n == 0 {
+                let r = tiny_http::Response::from_string("{}")
+                    .with_status_code(429)
+                    .with_header(tiny_http::Header::from_bytes("Retry-After", "1").unwrap());
+                let _ = req.respond(r);
+                continue;
+            }
+            let body = if url.starts_with("/3/configuration") {
+                "{}".to_string()
+            } else if url.starts_with("/3/search/movie?query=Ch%C3%A3o") {
+                r#"{"results":[{"id":1,"poster_path":"/outro.jpg"},{"id":2,"poster_path":"/chao.jpg"}]}"#
+                    .to_string()
+            } else if url.starts_with("/3/search/movie?query=O%20Espelho") {
+                r#"{"results":[{"id":3,"poster_path":"/a.jpg"},{"id":4,"poster_path":"/b.jpg"}]}"#
+                    .to_string()
+            } else if url.starts_with("/3/movie/2?") {
+                r#"{"id":2,"title":"Chão","imdb_id":"tt9843402"}"#.to_string()
+            } else if url.starts_with("/3/movie/3?") {
+                r#"{"id":3,"images":{"posters":[{"file_path":"/a.jpg"}]},"imdb_id":"tt0000009"}"#
+                    .to_string()
+            } else if url.starts_with("/3/movie/4?") {
+                r#"{"id":4,"images":{"posters":[{"file_path":"/b.jpg"},{"file_path":"/espelho.jpg"}]},
+                    "external_ids":{"imdb_id":"tt5035240"}}"#
+                    .to_string()
+            } else {
+                "{}".to_string()
+            };
+            let _ = req.respond(tiny_http::Response::from_string(body));
+        }
+    });
+    Fake {
+        base,
+        tmdb_hits: hits,
+    }
+}
+
+fn vod(id: &str, title: &str, cover: &str) -> Vod {
+    Vod {
+        id: id.into(),
+        source_id: "s".into(),
+        title: title.into(),
+        cover: Some(cover.into()),
+        plot: None,
+        year: None,
+        rating: None,
+        duration_secs: None,
+        container: None,
+        category_id: Some("d".into()),
+        url: format!("http://exemplo.invalid/{id}.mp4"),
+    }
+}
+
+fn open(dir: &std::path::Path, f: &Fake) -> Runtime {
+    let rt = Runtime::open(
+        &Runtime::db_path_in(dir),
+        Arc::new(MemorySecretStore::new()),
+        NetConfig::default(),
+    )
+    .unwrap();
+    rt.write(|st| {
+        st.add_source(&Source {
+            id: "s".into(),
+            name: "S".into(),
+            kind: SourceKind::Xtream,
+            url: "http://exemplo.invalid".into(),
+            username: None,
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        })
+        .unwrap();
+        st.refresh_source(
+            "s",
+            &Catalog {
+                categories: vec![Category {
+                    id: "d".into(),
+                    name: "FILMES | DRAMA".into(),
+                    kind: CategoryKind::Vod,
+                    order: 0,
+                    hidden: false,
+                    locked: false,
+                }],
+                vod: vec![
+                    vod("1", "Chão", "https://image.tmdb.org/t/p/w500/chao.jpg"),
+                    vod(
+                        "2",
+                        "O Espelho",
+                        "https://image.tmdb.org/t/p/w500/espelho.jpg",
+                    ),
+                    vod("3", "Sem capa do TMDb", "https://exemplo.invalid/x.jpg"),
+                ],
+                ..Catalog::default()
+            },
+        )
+        .unwrap();
+        // casamento por título errado ("popular") para "Chão"; "O Espelho" ficou sem nota
+        st.merge_imdb_matches(
+            &[RatingRecord {
+                k: "m".into(),
+                key: "chao|0".into(),
+                imdb_id: "tt0000002".into(),
+                rating10: 50,
+                votes: 100,
+                confidence: 4,
+                matched_at: 1,
+            }],
+            &[],
+            1,
+        )
+        .unwrap();
+        st.set_setting(SETTING_BASE, &f.base).unwrap();
+        st.set_setting(SETTING_API_BASE, &format!("{}/3", f.base))
+            .unwrap();
+    });
+    rt
+}
+
+fn rating_of(rt: &Runtime, title: &str) -> Option<(String, u16, u8)> {
+    rt.read(|s| s.imdb_for(Kind::Movie, title, None))
+        .unwrap()
+        .map(|r| (r.imdb_id, r.rating10, r.confidence))
+}
+
+#[test]
+fn sem_chave_nada_acontece() {
+    let f = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    assert!(!rt.tmdb_has_key());
+    rt.tmdb_start(false);
+    assert!(rt.wait_idle(Duration::from_secs(10)));
+    assert_eq!(f.tmdb_hits.load(Ordering::SeqCst), 0);
+    assert!(rt.tmdb_status().state.error.is_some());
+    assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt0000002");
+}
+
+#[test]
+fn chave_boa_e_ruim() {
+    let f = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    assert!(rt.tmdb_test_key("boa").is_ok());
+    let e = rt.tmdb_test_key("ruim").unwrap_err().to_string();
+    assert!(e.contains("recusada"), "{e}");
+    assert!(!e.contains("ruim"), "a chave não aparece em mensagens");
+}
+
+#[test]
+fn confirma_pela_capa_troca_a_nota_errada_e_nao_repete() {
+    let f = serve(true); // a primeira requisição leva 429
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    rt.tmdb_set_key(Some("boa"));
+    let st = rt.tmdb_status();
+    assert_eq!((st.queue, st.confirmed), (2, 0));
+    assert!(st.estimate_secs <= 1);
+
+    rt.tmdb_start(false);
+    assert!(rt.wait_idle(Duration::from_secs(60)));
+    let s = rt.tmdb_status();
+    assert_eq!(s.state.error, None);
+    assert_eq!((s.confirmed, s.checked, s.queue), (2, 2, 0));
+
+    // sobreposto: era tt0000002 (popular, 5.0); a capa diz tt9843402 (7.1)
+    assert_eq!(
+        rating_of(&rt, "Chão"),
+        Some(("tt9843402".into(), 71, 5)),
+        "capa vence o casamento por título"
+    );
+    // acrescentado: não tinha nota
+    assert_eq!(
+        rating_of(&rt, "O Espelho"),
+        Some(("tt5035240".into(), 64, 5))
+    );
+    assert!(rating_of(&rt, "Sem capa do TMDb").is_none());
+
+    // segunda vez: nada na fila, nenhuma requisição ao TMDb
+    let hits = f.tmdb_hits.load(Ordering::SeqCst);
+    rt.tmdb_start(false);
+    assert!(rt.wait_idle(Duration::from_secs(10)));
+    assert_eq!(
+        f.tmdb_hits.load(Ordering::SeqCst),
+        hits,
+        "cache: sem repetir"
+    );
+
+    // "Conferir de novo" refaz tudo
+    rt.tmdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(60)));
+    assert!(f.tmdb_hits.load(Ordering::SeqCst) > hits);
+    assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt9843402");
+}
+
+#[test]
+fn chave_recusada_vira_mensagem_e_nao_grava() {
+    let f = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    rt.tmdb_set_key(Some("ruim"));
+    rt.tmdb_start(false);
+    assert!(rt.wait_idle(Duration::from_secs(10)));
+    let s = rt.tmdb_status();
+    assert!(s.state.error.unwrap().contains("recusada"));
+    assert_eq!(s.checked, 0);
+    assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt0000002");
+}
+
+#[test]
+fn automatico_so_depois_da_primeira_passagem_do_imdb() {
+    let f = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    rt.tmdb_set_key(Some("boa"));
+    // `merge_imdb_matches` já gravou a data da última atualização
+    assert!(rt.tmdb_auto_check());
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt9843402");
+    assert!(!rt.tmdb_auto_check(), "sem nada novo não faz nada");
+    rt.tmdb_set_auto(false);
+    assert!(!rt.tmdb_auto_check());
+}

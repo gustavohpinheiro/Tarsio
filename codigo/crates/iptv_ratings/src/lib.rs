@@ -12,6 +12,7 @@ pub mod gz;
 pub mod job;
 pub mod matcher;
 pub mod text;
+pub mod tmdb;
 
 pub use genres::{hints_for, is_skipped_category, Hints};
 pub use job::{
@@ -21,6 +22,7 @@ pub use job::{
 };
 pub use matcher::{pick, Candidate, Confidence, Kind};
 pub use text::{clean_title, index_key, normalize, series_name, Cleaned};
+pub use tmdb::{TmdbItem, TmdbRecord};
 
 /// Texto de atribuição exigido pelo IMDb onde as notas aparecem.
 pub const ATTRIBUTION: &str =

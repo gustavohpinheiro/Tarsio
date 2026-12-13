@@ -16,6 +16,7 @@ import uniffi.iptv_ffi.FfiException
 import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.ProfileInfo
+import uniffi.iptv_ffi.TmdbStatus
 
 data class SettingsUi(
     val epgUrl: String = "",
@@ -32,6 +33,11 @@ data class SettingsUi(
     val imdb: ImdbStatus? = null,
     /** Download estimado (MB) do botão "Buscar notas" agora. */
     val imdbEstimateMb: Int = 0,
+    /** Situação da confirmação pela capa (TMDb); `null` = ainda não lida. */
+    val tmdb: TmdbStatus? = null,
+    /** Resultado do "Testar chave" (texto pronto; nunca contém a chave). */
+    val tmdbTestResult: String? = null,
+    val tmdbTestIsError: Boolean = false,
 )
 
 /** Configurações: fontes, EPG, parental, perfis e backup. Erros viram mensagens para a UI. */
@@ -56,10 +62,16 @@ class SettingsViewModel(
                             .mapNotNull { src -> core.altServer(src.id)?.let { src.id to it } }.toMap(),
                         imdb = runCatching { core.imdbStatus() }.getOrNull(),
                         imdbEstimateMb = runCatching { core.imdbEstimateMb(false) }.getOrDefault(0),
+                        tmdb = runCatching { core.tmdbStatus() }.getOrNull(),
                     )
                 }.getOrDefault(SettingsUi())
             }
-            _ui.update { s.copy(message = it.message, messageIsError = it.messageIsError) }
+            _ui.update {
+                s.copy(
+                    message = it.message, messageIsError = it.messageIsError,
+                    tmdbTestResult = it.tmdbTestResult, tmdbTestIsError = it.tmdbTestIsError,
+                )
+            }
         }
     }
 
@@ -70,6 +82,52 @@ class SettingsViewModel(
                 runCatching { core.imdbStatus() to core.imdbEstimateMb(false) }.getOrNull()
             } ?: return@launch
             _ui.update { it.copy(imdb = st, imdbEstimateMb = mb) }
+        }
+    }
+
+    /** Relê só a situação do TMDb (evento `TmdbChanged` e abertura da tela). */
+    fun refreshTmdb() {
+        viewModelScope.launch {
+            val st = withContext(io) { runCatching { core.tmdbStatus() }.getOrNull() } ?: return@launch
+            _ui.update { it.copy(tmdb = st) }
+        }
+    }
+
+    // ---- TMDb (opcional)
+    fun tmdbStart(force: Boolean) = run { core.tmdbStart(force) }.also { refreshTmdb() }
+    fun tmdbCancel() = run { core.tmdbCancel() }.also { refreshTmdb() }
+    fun tmdbSetAuto(on: Boolean) = run(reload = true) { core.tmdbSetAuto(on) }
+    fun tmdbSetVerifyAll(on: Boolean) = run(reload = true) { core.tmdbSetVerifyAll(on) }
+
+    /** Guarda a chave no cofre e a entrega ao núcleo (a chave não é mantida no estado da tela). */
+    fun tmdbSaveKey(key: String, ok: String, fail: String) {
+        viewModelScope.launch {
+            val saved = withContext(io) { runCatching { core.tmdbSaveKey(key) }.getOrDefault(false) }
+            _ui.update { it.copy(message = if (saved) ok else fail, messageIsError = !saved, tmdbTestResult = null) }
+            load()
+        }
+    }
+
+    fun tmdbClearKey(ok: String) {
+        viewModelScope.launch {
+            withContext(io) { runCatching { core.tmdbClearKey() } }
+            _ui.update { it.copy(message = ok, messageIsError = false, tmdbTestResult = null) }
+            load()
+        }
+    }
+
+    /** Testa a chave digitada (ou a guardada, se `key` for nulo/vazio) fora da thread principal. */
+    fun tmdbTestKey(key: String?, ok: String) {
+        viewModelScope.launch {
+            val err = withContext(io) {
+                try {
+                    core.tmdbTestKey(key)
+                    null
+                } catch (e: Exception) {
+                    e.message ?: "erro"
+                }
+            }
+            _ui.update { it.copy(tmdbTestResult = err ?: ok, tmdbTestIsError = err != null) }
         }
     }
 

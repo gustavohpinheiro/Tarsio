@@ -248,6 +248,49 @@ impl Engine {
         self.inner.imdb_clear();
     }
 
+    // ---- confirmação pela capa (TMDb)
+
+    /// Itens a conferir pela capa (JSON). `all` inclui os casamentos `ano`/`único`.
+    pub fn tmdb_queue_json(&self, all: bool) -> String {
+        self.inner.tmdb_queue_json(all)
+    }
+
+    /// Guarda as conferências feitas (JSON `[TmdbRecord]`).
+    pub fn tmdb_merge(&mut self, json: &str) -> Result<u32, JsError> {
+        self.inner.tmdb_merge(json).map(|n| n as u32).map_err(js)
+    }
+
+    /// `imdb_id` confirmados cuja nota é preciso buscar em `title.ratings` (JSON).
+    pub fn tmdb_ids_without_rating_json(&self) -> String {
+        self.inner.tmdb_ids_without_rating_json()
+    }
+
+    /// Trabalho de nota para ids dados (JSON `["tt..."]`): o mesmo `ImdbRatingsJob`.
+    pub fn imdb_ratings_job_for(&self, ids_json: &str) -> Result<ImdbRatingsJob, JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        Ok(ImdbRatingsJob {
+            inner: Some(iptv_ratings::RatingsOnlyJob::new(
+                ids.iter().map(String::as_str),
+            )),
+        })
+    }
+
+    /// Aplica as confirmações pendentes sobre as notas. Devolve JSON
+    /// `{overridden,added,removed,confirmed}`.
+    pub fn tmdb_apply(&mut self, updates_json: &str, now: f64) -> Result<String, JsError> {
+        self.inner.tmdb_apply(updates_json, now as i64).map_err(js)
+    }
+
+    /// JSON `{confirmed, checked, unapplied}`.
+    pub fn tmdb_counts_json(&self) -> String {
+        self.inner.tmdb_counts_json()
+    }
+
+    /// "Conferir de novo": esquece as conferências.
+    pub fn tmdb_clear(&mut self) {
+        self.inner.tmdb_clear();
+    }
+
     pub fn imdb_rating_count(&self) -> u32 {
         self.inner.imdb_rating_count() as u32
     }
@@ -453,6 +496,63 @@ impl ImdbJob {
             .ok_or_else(|| js("trabalho já concluído".into()))?;
         let r = job.finish(now as i64).map_err(js)?;
         serde_json::to_string(&r).map_err(|e| js(e.to_string()))
+    }
+}
+
+/// Conferência de um item pela capa: a casca pergunta `step()` (caminho a buscar no TMDb, sem a
+/// chave; vazio = terminou), faz o GET (pela camada de rede/DNS do app, no máx. 20/s) e entrega o
+/// corpo em `feed` (`feed_missing` para 404). `result_json(now)` devolve o `TmdbRecord`.
+#[wasm_bindgen]
+pub struct TmdbSession {
+    inner: iptv_ratings::tmdb::Session,
+}
+
+/// Abre a conferência de um item (JSON `{k,key,title,year,poster}` de `tmdb_queue_json`).
+#[wasm_bindgen]
+pub fn tmdb_session(item_json: &str) -> Result<TmdbSession, JsError> {
+    let j: iptv_ratings::tmdb::TmdbItemJson =
+        serde_json::from_str(item_json).map_err(|e| js(e.to_string()))?;
+    let item = j.to_item().ok_or_else(|| js("tipo inválido".into()))?;
+    Ok(TmdbSession {
+        inner: iptv_ratings::tmdb::Session::new(item),
+    })
+}
+
+#[wasm_bindgen]
+impl TmdbSession {
+    /// Próxima requisição (caminho com consulta) ou `""` se terminou.
+    pub fn step(&self) -> String {
+        match self.inner.step() {
+            iptv_ratings::tmdb::Step::Fetch(p) => p,
+            iptv_ratings::tmdb::Step::Done(_) => String::new(),
+        }
+    }
+
+    pub fn feed(&mut self, body: &str) {
+        self.inner.feed(body);
+    }
+
+    /// 404.
+    pub fn feed_missing(&mut self) {
+        self.inner.feed_missing();
+    }
+
+    pub fn requests(&self) -> u32 {
+        self.inner.requests()
+    }
+
+    /// JSON `{rec: TmdbRecord, title, year}` (só depois de `step() == ""`).
+    pub fn result_json(&self, now: f64) -> String {
+        let outcome = match self.inner.step() {
+            iptv_ratings::tmdb::Step::Done(o) => o,
+            _ => iptv_ratings::tmdb::Outcome::NotFound,
+        };
+        let rec = iptv_ratings::TmdbRecord::from_outcome(self.inner.item(), &outcome, now as i64);
+        let (title, year) = match &outcome {
+            iptv_ratings::tmdb::Outcome::Confirmed(c) => (c.title.clone(), c.year),
+            _ => (String::new(), None),
+        };
+        serde_json::json!({"rec": rec, "title": title, "year": year}).to_string()
     }
 }
 

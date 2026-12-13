@@ -815,7 +815,106 @@ impl Engine {
 
     /// "Refazer casamento": esquece notas e cache negativo.
     pub fn imdb_clear(&mut self) {
-        let _ = self.ratings.set_json("[]");
+        self.ratings.clear_matches();
+    }
+
+    // ------------------------------------------------- confirmação pela capa (TMDb)
+
+    /// Itens com capa do TMDb a conferir (JSON `[{k,key,title,year,poster}]`): sem nota, `dica` e
+    /// `popular` (com `all`, também `ano`/`único`), ainda não conferidos com esta capa.
+    pub fn tmdb_queue_json(&self, all: bool) -> String {
+        use iptv_ratings::tmdb::{make_item, needs_check, poster_hash, CONFIDENCE_POSTER};
+        use iptv_ratings::{is_skipped_category, Kind as RK, TmdbItem};
+        let mut seen: HashSet<(char, String)> = HashSet::new();
+        let mut out: Vec<iptv_ratings::tmdb::TmdbItemJson> = Vec::new();
+        let mut consider = |rk: RK, item: Option<TmdbItem>, ratings: &Ratings| {
+            let Some(it) = item else { return };
+            let c = rk.as_char();
+            let ph = poster_hash(&it.poster);
+            let done = ratings.tmdb_done(c, &it.key, ph);
+            if done == Some(true) {
+                return;
+            }
+            let conf = ratings.confidence(c, &it.key);
+            let orphan = conf == Some(CONFIDENCE_POSTER);
+            if done.is_none() && !orphan && !needs_check(conf, all) {
+                return;
+            }
+            if seen.insert((c, it.key.clone())) {
+                out.push((&it).into());
+            }
+        };
+        for (kind, rk) in [(Kind::Vod, RK::Movie), (Kind::Series, RK::Series)] {
+            let names: HashMap<&str, &str> = self.store.cats[kind as usize]
+                .iter()
+                .map(|c| (c.id.as_str(), c.name.as_str()))
+                .collect();
+            let group_of =
+                |cat: Option<&str>| cat.and_then(|c| names.get(c).copied()).unwrap_or("");
+            match kind {
+                Kind::Vod => {
+                    for v in &self.store.vod {
+                        if is_skipped_category(group_of(v.category_id.as_deref())) {
+                            continue;
+                        }
+                        let it = v
+                            .cover
+                            .as_deref()
+                            .and_then(|c| make_item(rk, &v.title, v.year, c));
+                        consider(rk, it, &self.ratings);
+                    }
+                }
+                _ => {
+                    for s in &self.store.series {
+                        if is_skipped_category(group_of(s.category_id.as_deref())) {
+                            continue;
+                        }
+                        let it = s
+                            .cover
+                            .as_deref()
+                            .and_then(|c| make_item(rk, &s.title, None, c));
+                        consider(rk, it, &self.ratings);
+                    }
+                }
+            }
+        }
+        serde_json::to_string(&out).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Guarda conferências (JSON `[TmdbRecord]`); devolve quantas.
+    pub fn tmdb_merge(&mut self, json: &str) -> Result<usize, String> {
+        let recs: Vec<iptv_ratings::TmdbRecord> =
+            serde_json::from_str(json).map_err(|e| format!("conferências inválidas: {e}"))?;
+        Ok(self.ratings.tmdb_merge(recs))
+    }
+
+    /// `imdb_id` confirmados cuja nota é preciso buscar (JSON `["tt..."]`).
+    pub fn tmdb_ids_without_rating_json(&self) -> String {
+        serde_json::to_string(&self.ratings.tmdb_ids_without_rating())
+            .unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Aplica as confirmações (`updates` = JSON `[{imdb_id,rating10,votes}]`); devolve o resumo
+    /// JSON `{overridden,added,removed,confirmed}`.
+    pub fn tmdb_apply(&mut self, updates_json: &str, now: i64) -> Result<String, String> {
+        let ups: Vec<iptv_ratings::RatingUpdate> =
+            serde_json::from_str(updates_json).map_err(|e| format!("atualização inválida: {e}"))?;
+        let (o, a, r, c) = self.ratings.tmdb_apply(&ups, now);
+        Ok(json!({"overridden": o, "added": a, "removed": r, "confirmed": c}).to_string())
+    }
+
+    /// `{confirmed, checked, unapplied}`.
+    pub fn tmdb_counts_json(&self) -> String {
+        json!({
+            "confirmed": self.ratings.tmdb_confirmed(),
+            "checked": self.ratings.tmdb_checked(),
+            "unapplied": self.ratings.tmdb_unapplied(),
+        })
+        .to_string()
+    }
+
+    pub fn tmdb_clear(&mut self) {
+        self.ratings.tmdb_clear();
     }
 
     pub fn imdb_rating_count(&self) -> usize {

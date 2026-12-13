@@ -250,6 +250,24 @@ INSERT OR REPLACE INTO settings (key, value)
     SELECT 'needs_fts', '1' WHERE EXISTS (SELECT 1 FROM sources);
 ";
 
+/// Migração 7: confirmação pela capa (TMDb). Uma linha por item conferido (chave `título|ano`):
+/// `tmdb_id = 0` é o cache negativo ("capa não encontrada"); `ph` é o hash do arquivo da capa
+/// (se a capa mudar, o item é conferido de novo); `by` = 1 (capa); `applied` = 0 enquanto o
+/// `imdb_id` ainda não foi aplicado a `imdb_ratings`.
+const V7_CONFIRMACAO_PELA_CAPA: &str = "
+CREATE TABLE tmdb_matches (
+    kind    TEXT NOT NULL,        -- 'm' filme, 's' série
+    k       TEXT NOT NULL,        -- chave `título|ano`
+    tmdb_id INTEGER NOT NULL DEFAULT 0,
+    imdb_id TEXT NOT NULL DEFAULT '',
+    ph      INTEGER NOT NULL,
+    at      INTEGER NOT NULL DEFAULT 0,
+    by      INTEGER NOT NULL DEFAULT 0,
+    applied INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, k)
+) WITHOUT ROWID;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -258,11 +276,20 @@ pub const MIGRATIONS: &[&str] = &[
     V4_CATALOGO_COMPACTO,
     V5_SEEN_SO_NEGATIVO,
     V6_LISTAS_RAPIDAS_E_BUSCA,
+    V7_CONFIRMACAO_PELA_CAPA,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
 type Hook = fn(&rusqlite::Transaction<'_>) -> Result<(), StoreError>;
-const HOOKS: &[Option<Hook>] = &[None, None, None, Some(compact_legacy_rows), None, None];
+const HOOKS: &[Option<Hook>] = &[
+    None,
+    None,
+    None,
+    Some(compact_legacy_rows),
+    None,
+    None,
+    None,
+];
 
 /// Versão mais recente do esquema.
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;

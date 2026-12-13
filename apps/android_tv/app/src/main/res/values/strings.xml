@@ -184,4 +184,26 @@
     <string name="imdb_sort_default">padrão</string>
     <string name="imdb_sort_rating">melhor nota</string>
     <string name="imdb_sort_rating7">nota 7+</string>
+    <string name="tmdb_title">TMDb (opcional)</string>
+    <string name="tmdb_key_label">Chave do TMDb (opcional)</string>
+    <string name="tmdb_key_none">não definida</string>
+    <string name="tmdb_key_set">Definir / trocar chave</string>
+    <string name="tmdb_key_remove">Remover chave</string>
+    <string name="tmdb_key_saved">Chave do TMDb guardada no cofre do aparelho.</string>
+    <string name="tmdb_key_save_failed">Não foi possível guardar a chave no cofre; ela vale só nesta sessão.</string>
+    <string name="tmdb_key_removed">Chave do TMDb removida.</string>
+    <string name="tmdb_test">Testar chave</string>
+    <string name="tmdb_test_ok">Chave aceita pelo TMDb.</string>
+    <string name="tmdb_test_error" formatted="true">Erro: %1$s</string>
+    <string name="tmdb_attribution">Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.</string>
+    <string name="tmdb_link">TMDb (themoviedb.org)</string>
+    <string name="tmdb_confirmed" formatted="true">Confirmados pela capa: %1$d</string>
+    <string name="tmdb_running" formatted="true">Conferindo capas… %1$d de %2$d</string>
+    <string name="tmdb_running_ratings">Baixando as notas dos confirmados…</string>
+    <string name="tmdb_check_now">Conferir capas agora</string>
+    <string name="tmdb_check_again">Conferir de novo</string>
+    <string name="tmdb_auto">Conferir automaticamente após atualizar as notas</string>
+    <string name="tmdb_verify_all">Verificar todos pela capa</string>
+    <string name="tmdb_verify_all_hint">Também reconfere os casamentos que o título já considera seguros; demora mais.</string>
+    <string name="tmdb_estimate" formatted="true">Primeira conferência: ~%1$d itens, cerca de %2$s</string>
 </resources>

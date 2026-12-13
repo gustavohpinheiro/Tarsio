@@ -14,6 +14,7 @@
 pub mod error;
 pub mod ratings;
 pub mod sync;
+pub mod tmdb;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -72,6 +73,8 @@ pub enum RuntimeEvent {
     PairingServerStopped,
     /// O estado do trabalho de notas do IMDb mudou (progresso, fim ou erro): peça `imdb_status()`.
     ImdbChanged,
+    /// O estado da conferência pela capa (TMDb) mudou: peça `tmdb_status()`.
+    TmdbChanged,
 }
 
 pub type Listener = Arc<dyn Fn(RuntimeEvent) + Send + Sync>;
@@ -98,6 +101,9 @@ struct Inner {
     errors: Mutex<HashMap<String, String>>,
     /// Trabalho de notas do IMDb.
     imdb: Mutex<ratings::ImdbRuntimeState>,
+    /// Conferência pela capa (TMDb) e a chave da sessão (só na memória).
+    tmdb: Mutex<tmdb::TmdbRuntimeState>,
+    tmdb_key: Mutex<Option<String>>,
     /// Índice local compacto do IMDb (ao lado do banco).
     index_path: PathBuf,
 }
@@ -144,6 +150,8 @@ impl Runtime {
             busy: Mutex::new(BTreeSet::new()),
             errors: Mutex::new(HashMap::new()),
             imdb: Mutex::new(ratings::ImdbRuntimeState::default()),
+            tmdb: Mutex::new(tmdb::TmdbRuntimeState::default()),
+            tmdb_key: Mutex::new(None),
             index_path: db_path.with_file_name("imdb_index.tsv.gz"),
         });
         // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.

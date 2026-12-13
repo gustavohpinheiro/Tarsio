@@ -5,9 +5,19 @@
 use std::cell::{Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use iptv_ratings::{item_key, RatingRecord, RatingUpdate, RatingsResult};
+use iptv_ratings::tmdb::{decide_apply, ApplyEffect, ApplyOp, CONFIDENCE_POSTER};
+use iptv_ratings::{item_key, RatingRecord, RatingUpdate, RatingsResult, TmdbRecord};
 
 use crate::store::{Kind, Store};
+
+/// Conferência pela capa guardada (`ap` = já aplicada às notas).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TmdbState {
+    #[serde(flatten)]
+    rec: TmdbRecord,
+    #[serde(default)]
+    ap: bool,
+}
 
 /// Nota de um item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +37,8 @@ pub struct Ratings {
     /// Chaves já processadas (com nota ou no cache negativo).
     seen: HashSet<(char, String)>,
     version: u64,
+    /// Conferências pela capa (TMDb): registro e se já foi aplicado às notas.
+    tmdb: HashMap<(char, String), (TmdbRecord, bool)>,
     /// Por tipo (filmes, séries): (época do catálogo, versão das notas, nota por posição).
     cache: [Cache; 2],
 }
@@ -48,16 +60,25 @@ impl Ratings {
             records: Vec<RatingRecord>,
             #[serde(default)]
             seen: Vec<(String, String)>,
+            #[serde(default)]
+            tmdb: Vec<TmdbState>,
         }
         let st: State = match serde_json::from_str::<State>(json) {
             Ok(w) => w,
             Err(_) => State {
                 records: serde_json::from_str(json).map_err(|e| format!("notas inválidas: {e}"))?,
                 seen: Vec::new(),
+                tmdb: Vec::new(),
             },
         };
         self.map.clear();
         self.seen.clear();
+        self.tmdb.clear();
+        for t in st.tmdb {
+            if let Some(c) = t.rec.k.chars().next() {
+                self.tmdb.insert((c, t.rec.key.clone()), (t.rec, t.ap));
+            }
+        }
         for r in st.records {
             self.put(r);
         }
@@ -108,13 +129,28 @@ impl Ratings {
             .map(|(c, k)| (c.to_string(), k.clone()))
             .collect();
         seen.sort();
-        serde_json::json!({"records": records, "seen": seen}).to_string()
+        let mut tmdb: Vec<TmdbState> = self
+            .tmdb
+            .values()
+            .map(|(r, ap)| TmdbState {
+                rec: r.clone(),
+                ap: *ap,
+            })
+            .collect();
+        tmdb.sort_by(|a, b| (&a.rec.k, &a.rec.key).cmp(&(&b.rec.k, &b.rec.key)));
+        serde_json::json!({"records": records, "seen": seen, "tmdb": tmdb}).to_string()
     }
 
     /// Funde o resultado de um casamento (notas novas + chaves processadas).
     pub fn merge(&mut self, res: RatingsResult) -> usize {
         let n = res.records.len();
         for r in res.records {
+            // a nota veio do casamento por título: a capa (se houver) é aplicada de novo por cima
+            if let Some(c) = r.k.chars().next() {
+                if let Some(t) = self.tmdb.get_mut(&(c, r.key.clone())) {
+                    t.1 = false;
+                }
+            }
             self.put(r);
         }
         for (k, key) in res.processed {
@@ -124,6 +160,144 @@ impl Ratings {
         }
         self.version += 1;
         n
+    }
+
+    /// "Refazer casamento": esquece notas e cache negativo; a identidade confirmada pela capa
+    /// continua e volta a ser aplicada.
+    pub fn clear_matches(&mut self) {
+        self.map.clear();
+        self.seen.clear();
+        for t in self.tmdb.values_mut() {
+            t.1 = false;
+        }
+        self.version += 1;
+    }
+
+    /// A conferência guardada (se houver) foi feita com esta capa (`ph` igual)?
+    pub fn tmdb_done(&self, kind: char, key: &str, ph: i64) -> Option<bool> {
+        self.tmdb
+            .get(&(kind, key.to_string()))
+            .map(|(r, _)| r.ph == ph)
+    }
+
+    /// `imdb_id` do casamento atual.
+    pub fn lookup_id(&self, kind: char, key: &str) -> Option<String> {
+        self.map.get(&(kind, key.to_string())).map(|r| r.id.clone())
+    }
+
+    /// Confiança do casamento atual (None = sem nota).
+    pub fn confidence(&self, kind: char, key: &str) -> Option<u8> {
+        self.map.get(&(kind, key.to_string())).map(|r| r.confidence)
+    }
+
+    /// Guarda conferências novas (substituem as antigas e voltam a precisar de aplicação).
+    pub fn tmdb_merge(&mut self, recs: Vec<TmdbRecord>) -> usize {
+        let n = recs.len();
+        for r in recs {
+            if let Some(c) = r.k.chars().next() {
+                self.tmdb.insert((c, r.key.clone()), (r, false));
+            }
+        }
+        n
+    }
+
+    /// `imdb_id` confirmados ainda sem aplicar cuja nota não é conhecida.
+    pub fn tmdb_ids_without_rating(&self) -> Vec<String> {
+        let have: HashSet<&str> = self.map.values().map(|r| r.id.as_str()).collect();
+        let mut v: Vec<String> = self
+            .tmdb
+            .values()
+            .filter(|(r, ap)| !*ap && !r.imdb_id.is_empty() && !have.contains(r.imdb_id.as_str()))
+            .map(|(r, _)| r.imdb_id.clone())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn tmdb_unapplied(&self) -> usize {
+        self.tmdb
+            .values()
+            .filter(|(r, ap)| !*ap && !r.imdb_id.is_empty())
+            .count()
+    }
+
+    pub fn tmdb_confirmed(&self) -> usize {
+        self.tmdb.values().filter(|(r, _)| r.confirmed()).count()
+    }
+
+    pub fn tmdb_checked(&self) -> usize {
+        self.tmdb.len()
+    }
+
+    /// Esquece as conferências ("conferir de novo").
+    pub fn tmdb_clear(&mut self) {
+        self.tmdb.clear();
+    }
+
+    /// Aplica as confirmações pendentes (a capa vence o casamento por título). `ratings` traz a
+    /// nota dos ids novos. Devolve (trocadas, acrescentadas, removidas, confirmadas).
+    pub fn tmdb_apply(&mut self, ratings: &[RatingUpdate], now: i64) -> (u32, u32, u32, u32) {
+        let fresh: HashMap<&str, (u16, u32)> = ratings
+            .iter()
+            .map(|u| (u.imdb_id.as_str(), (u.rating10, u.votes)))
+            .collect();
+        let known: HashMap<String, (u16, u32)> = self
+            .map
+            .values()
+            .map(|r| (r.id.clone(), (r.rating10, r.votes)))
+            .collect();
+        let pending: Vec<(char, String, String)> = self
+            .tmdb
+            .iter()
+            .filter(|(_, (r, ap))| !*ap && !r.imdb_id.is_empty())
+            .map(|((c, k), (r, _))| (*c, k.clone(), r.imdb_id.clone()))
+            .collect();
+        let (mut over, mut added, mut removed, mut conf) = (0, 0, 0, 0);
+        for (c, key, imdb) in pending {
+            let rating = fresh
+                .get(imdb.as_str())
+                .copied()
+                .or_else(|| known.get(&imdb).copied());
+            let current = self.map.get(&(c, key.clone())).map(|r| r.id.clone());
+            let (op, effect) = decide_apply(current.as_deref(), &imdb, rating);
+            match op {
+                ApplyOp::Put(r, v) => {
+                    self.seen.insert((c, key.clone()));
+                    self.map.insert(
+                        (c, key.clone()),
+                        Rated {
+                            rating10: r,
+                            votes: v,
+                            id: imdb.clone(),
+                            confidence: CONFIDENCE_POSTER,
+                            matched_at: now,
+                        },
+                    );
+                }
+                ApplyOp::Mark => {
+                    if let Some(r) = self.map.get_mut(&(c, key.clone())) {
+                        r.confidence = CONFIDENCE_POSTER;
+                    }
+                }
+                ApplyOp::Delete => {
+                    self.map.remove(&(c, key.clone()));
+                }
+                ApplyOp::Nothing => {}
+            }
+            match effect {
+                ApplyEffect::Overridden => over += 1,
+                ApplyEffect::Added => added += 1,
+                ApplyEffect::Removed => removed += 1,
+                ApplyEffect::Confirmed => conf += 1,
+                ApplyEffect::Nothing => {}
+            }
+            if let Some(t) = self.tmdb.get_mut(&(c, key)) {
+                t.1 = true;
+            }
+        }
+        self.version += 1;
+        (over, added, removed, conf)
     }
 
     pub fn is_seen(&self, kind: char, key: &str) -> bool {
@@ -205,5 +379,67 @@ impl Ratings {
         Ref::map(self.cache[idx].borrow(), |c| {
             &c.as_ref().expect("cache preenchido acima").2
         })
+    }
+}
+
+#[cfg(test)]
+mod tmdb_tests {
+    use super::*;
+
+    fn rec(key: &str, imdb: &str) -> TmdbRecord {
+        TmdbRecord {
+            k: "m".into(),
+            key: key.into(),
+            tmdb_id: 7,
+            imdb_id: imdb.into(),
+            ph: 1,
+            at: 1,
+            by: 1,
+        }
+    }
+
+    #[test]
+    fn capa_sobrepoe_guarda_no_estado_e_reaplica_depois_de_refazer() {
+        let mut r = Ratings::default();
+        r.set_json(
+            r#"{"records":[{"k":"m","key":"chao|0","imdb_id":"tt1","rating10":50,"votes":10,"confidence":4}],"seen":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r.tmdb_merge(vec![rec("chao|0", "tt2"), rec("novo|0", "tt3")]),
+            2
+        );
+        assert_eq!(r.tmdb_ids_without_rating(), ["tt2", "tt3"]);
+        let ups = [
+            RatingUpdate {
+                imdb_id: "tt2".into(),
+                rating10: 71,
+                votes: 9,
+            },
+            RatingUpdate {
+                imdb_id: "tt3".into(),
+                rating10: 64,
+                votes: 8,
+            },
+        ];
+        assert_eq!(r.tmdb_apply(&ups, 5), (1, 1, 0, 0));
+        assert_eq!(r.confidence('m', "chao|0"), Some(CONFIDENCE_POSTER));
+        assert_eq!(
+            (r.tmdb_confirmed(), r.tmdb_checked(), r.tmdb_unapplied()),
+            (2, 2, 0)
+        );
+        // o estado persistido leva a conferência junto
+        let json = r.state_json();
+        let mut r2 = Ratings::default();
+        r2.set_json(&json).unwrap();
+        assert_eq!((r2.tmdb_confirmed(), r2.tmdb_unapplied()), (2, 0));
+        assert_eq!(r2.lookup_id('m', "chao|0").as_deref(), Some("tt2"));
+        // "refazer casamento" apaga as notas mas a capa volta a ser aplicada
+        r2.clear_matches();
+        assert!(r2.is_empty());
+        assert_eq!(r2.tmdb_unapplied(), 2);
+        assert_eq!(r2.tmdb_apply(&ups, 6), (0, 2, 0, 0));
+        assert_eq!(r2.tmdb_done('m', "chao|0", 1), Some(true));
+        assert_eq!(r2.tmdb_done('m', "chao|0", 2), Some(false));
     }
 }

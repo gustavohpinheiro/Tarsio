@@ -10,6 +10,7 @@ import { ResumeStore } from '../core/resume';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
 import { ImdbManager } from '../core/imdb';
+import { TmdbManager } from '../core/tmdb';
 import { PackedBlobStore } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, registerTizenKeys, type LogicalKey } from '../input/keys';
@@ -54,6 +55,7 @@ export class App implements Ctx {
   playback!: PlaybackController;
   resume!: ResumeStore;
   imdb!: ImdbManager;
+  tmdb!: TmdbManager;
   modal!: ModalHost;
   core!: Core;
   private exec!: EffectExecutor;
@@ -94,6 +96,14 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       localDir: () => this.prefs().imdbDir ?? '',
       onChange: () => this.onImdbChange(),
+    });
+    this.tmdb = new TmdbManager({
+      core,
+      net: this.net,
+      store: this.store,
+      imdb: this.imdb,
+      nowSec: () => this.nowSec(),
+      onChange: () => this.onTmdbChange(),
     });
     this.loader = new SourceLoader({
       core,
@@ -152,7 +162,11 @@ export class App implements Ctx {
       if (n > 0) this.refresh();
       // atualização automática só em momento ocioso (passados 20 s e sem vídeo tocando)
       window.setTimeout(() => {
-        if (this.core.snapshot().screen !== 'player') this.imdb.autoCheck();
+        if (this.core.snapshot().screen !== 'player') {
+          this.imdb.autoCheck();
+          // com o IMDb em andamento a conferência espera o fim dele (onImdbChange)
+          this.tmdb.autoCheck();
+        }
       }, 20_000);
     });
     // Modo leve automático (uma vez): build legado, <= 1 GB de RAM ou Tizen <= 4.0
@@ -199,6 +213,17 @@ export class App implements Ctx {
       this.refresh();
       this.autoRefresh(sources);
       this.offerLastLive();
+      // só no `npm run dev`: o Vite troca `import.meta.env.DEV` por `false` e remove este bloco do build
+      if (import.meta.env.DEV && isDevBrowser() && sources.length === 0) {
+        void import('../core/devbootstrap').then((m) =>
+          m.devBootstrap({
+            loader: this.loader,
+            tmdb: this.tmdb,
+            addSource: (src) => this.dispatch({ type: 'add_source', source: src }),
+            hasSources: () => this.core.snapshot().sources.length > 0,
+          }),
+        );
+      }
     });
     setInterval(() => this.tick(), 500);
   }
@@ -280,11 +305,24 @@ export class App implements Ctx {
   /** O trabalho de notas do IMDb mudou: redesenha a tela de configurações/listas ao terminar. */
   private onImdbChange(): void {
     const s = this.imdb.state;
-    if (this.lastImdbRunning && !s.running) this.refresh();
+    const justFinished = this.lastImdbRunning && !s.running;
+    if (justFinished) this.refresh();
     this.lastImdbRunning = s.running;
     if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
     else if (!s.error) this.refresh();
+    // terminou sem erro (nem cancelamento): confere pelas capas o que ficou incerto
+    if (justFinished && !s.error) this.tmdb.autoCheck();
   }
+
+  /** A conferência pelas capas mudou: progresso na tela de configurações; ao terminar, redesenha as listas. */
+  private onTmdbChange(): void {
+    const s = this.tmdb.state;
+    if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
+    else if (this.lastTmdbRunning) this.refresh();
+    this.lastTmdbRunning = s.running;
+  }
+
+  private lastTmdbRunning = false;
 
   private lastImdbRunning = false;
 

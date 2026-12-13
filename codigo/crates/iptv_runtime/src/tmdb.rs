@@ -1,0 +1,355 @@
+//! Confirmação pela capa (TMDb) no aparelho: depois de uma passagem do IMDb, os itens com capa do
+//! TMDb cujo casamento por título é incerto (sem nota, `dica`, `popular`; com "verificar todos",
+//! todos) são conferidos pela capa. O TMDb só resolve a identidade (`imdb_id`); a nota continua
+//! vindo de `title.ratings` do IMDb.
+//!
+//! Sem chave nada disto roda e o app funciona como antes. A chave fica só na memória do
+//! executor: quem a guarda (cofre do Android, `secrets` da web) a entrega por
+//! [`Runtime::tmdb_set_key`].
+//!
+//! Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use iptv_net::imdb::{dataset_client, fetch_ratings_only, ImdbError, RatingsFetch};
+use iptv_net::tmdb::{check_items, TmdbClient, TmdbError};
+use iptv_ratings::tmdb::{estimate_secs, Outcome, TmdbRecord};
+use iptv_ratings::DEFAULT_BASE;
+
+use crate::error::RuntimeError;
+use crate::ratings::SETTING_BASE;
+use crate::{lock, unix_now, Runtime, RuntimeEvent};
+
+const SETTING_AUTO: &str = "tmdb.auto";
+const SETTING_ALL: &str = "tmdb.all";
+/// Base alternativa da API (testes; vazio = oficial).
+pub const SETTING_API_BASE: &str = "tmdb.base_url";
+/// Trabalhadores em paralelo (o limite de 20 requisições/s vale para todos juntos).
+const WORKERS: usize = 6;
+/// Resultados juntados antes de gravar no banco.
+const FLUSH_EVERY: usize = 200;
+
+/// Fase do trabalho em curso.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TmdbPhase {
+    #[default]
+    Idle = 0,
+    /// Conferindo as capas no TMDb.
+    Checking = 1,
+    /// Baixando as notas dos títulos confirmados (`title.ratings`, ~9 MB).
+    Ratings = 2,
+}
+
+/// Estado volátil do trabalho.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TmdbRuntimeState {
+    pub running: bool,
+    pub phase: TmdbPhase,
+    /// Itens conferidos nesta execução e total da fila.
+    pub done: u32,
+    pub total: u32,
+    /// Confirmados (com IMDb) por esta execução.
+    pub confirmed: u32,
+    /// Notas trocadas ou acrescentadas pela capa nesta execução.
+    pub overridden: u32,
+    /// Erro da última execução (texto pt-BR), se houve.
+    pub error: Option<String>,
+}
+
+/// Situação completa para a tela de configurações.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TmdbStatus {
+    pub state: TmdbRuntimeState,
+    pub has_key: bool,
+    pub auto_enabled: bool,
+    pub verify_all: bool,
+    /// Itens confirmados pela capa (guardados).
+    pub confirmed: u32,
+    /// Itens já conferidos (positivos e negativos).
+    pub checked: u32,
+    /// Itens que a próxima execução conferiria (0 enquanto roda).
+    pub queue: u32,
+    /// Tempo estimado dessa execução, em segundos.
+    pub estimate_secs: u32,
+}
+
+fn user_error(e: &TmdbError) -> Option<String> {
+    match e {
+        TmdbError::Cancelled => None,
+        TmdbError::InvalidKey => {
+            Some("Chave do TMDb recusada. Confira a chave nas configurações.".into())
+        }
+        TmdbError::Net(m) => Some(format!("TMDb: {m}")),
+    }
+}
+
+impl Runtime {
+    /// Define (ou apaga, com `None`/vazio) a chave do TMDb usada nesta sessão.
+    pub fn tmdb_set_key(&self, key: Option<&str>) {
+        let k = key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(String::from);
+        *lock(&self.inner.tmdb_key) = k;
+        self.inner.emit(RuntimeEvent::TmdbChanged);
+    }
+
+    pub fn tmdb_has_key(&self) -> bool {
+        lock(&self.inner.tmdb_key).is_some()
+    }
+
+    fn tmdb_key(&self) -> Option<String> {
+        lock(&self.inner.tmdb_key).clone()
+    }
+
+    fn tmdb_api_base(&self) -> String {
+        self.read(|s| s.get_setting(SETTING_API_BASE).ok().flatten())
+            .filter(|b| !b.trim().is_empty())
+            .unwrap_or_else(|| iptv_ratings::tmdb::API_BASE.to_string())
+    }
+
+    fn tmdb_client(&self, key: &str, cancel: Arc<AtomicBool>) -> TmdbClient {
+        TmdbClient::with_base(
+            self.net_config(),
+            key,
+            cancel,
+            &self.tmdb_api_base(),
+            iptv_ratings::tmdb::MAX_REQUESTS_PER_SEC,
+        )
+    }
+
+    /// "Testar chave": uma requisição barata. Bloqueia (chame de uma thread de fundo).
+    pub fn tmdb_test_key(&self, key: &str) -> Result<(), RuntimeError> {
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(RuntimeError::Invalid("informe a chave do TMDb".into()));
+        }
+        let c = self.tmdb_client(key, Arc::new(AtomicBool::new(false)));
+        c.test_key().map_err(|e| {
+            RuntimeError::Invalid(user_error(&e).unwrap_or_else(|| "cancelado".into()))
+        })
+    }
+
+    /// Liga/desliga a conferência automática depois das passagens do IMDb.
+    pub fn tmdb_set_auto(&self, on: bool) {
+        self.write(|st| {
+            st.set_setting(SETTING_AUTO, if on { "1" } else { "0" })
+                .ok()
+        });
+    }
+
+    /// "Verificar todos pela capa": inclui também os casamentos `ano`/`único`.
+    pub fn tmdb_set_verify_all(&self, on: bool) {
+        self.write(|st| st.set_setting(SETTING_ALL, if on { "1" } else { "0" }).ok());
+    }
+
+    fn tmdb_flags(&self) -> (bool, bool) {
+        self.read(|s| {
+            (
+                s.get_setting(SETTING_AUTO).ok().flatten().as_deref() != Some("0"),
+                s.get_setting(SETTING_ALL).ok().flatten().as_deref() == Some("1"),
+            )
+        })
+    }
+
+    /// Situação atual (a fila só é calculada com o trabalho parado).
+    pub fn tmdb_status(&self) -> TmdbStatus {
+        let state = lock(&self.inner.tmdb).clone();
+        let (auto, all) = self.tmdb_flags();
+        let (confirmed, checked) = self.read(|s| {
+            (
+                s.tmdb_confirmed_count().unwrap_or(0) as u32,
+                s.tmdb_checked_count().unwrap_or(0) as u32,
+            )
+        });
+        let queue = if state.running {
+            0
+        } else {
+            self.read(|s| s.tmdb_queue(all).map(|q| q.len()).unwrap_or(0)) as u32
+        };
+        TmdbStatus {
+            has_key: self.tmdb_has_key(),
+            auto_enabled: auto,
+            verify_all: all,
+            confirmed,
+            checked,
+            queue,
+            estimate_secs: estimate_secs(queue),
+            state,
+        }
+    }
+
+    /// Pedido do usuário. `force` ("Conferir de novo") esquece as conferências e refaz tudo.
+    pub fn tmdb_start(&self, force: bool) {
+        self.tmdb_run(force);
+    }
+
+    pub fn tmdb_cancel(&self) {
+        self.cancel("tmdb");
+    }
+
+    /// Política automática (momentos ociosos): há chave, a conferência automática está ligada,
+    /// nada do IMDb roda e há o que conferir ou aplicar. Devolve `true` se iniciou algo.
+    pub fn tmdb_auto_check(&self) -> bool {
+        if !self.tmdb_has_key() || lock(&self.inner.imdb).running || lock(&self.inner.tmdb).running
+        {
+            return false;
+        }
+        let (auto, all) = self.tmdb_flags();
+        // só depois de uma primeira passagem do IMDb (a conferência complementa o casamento)
+        if !auto || self.read(|s| s.imdb_updated_at().ok().flatten()).is_none() {
+            return false;
+        }
+        let work = self.read(|s| {
+            s.tmdb_unapplied_count().unwrap_or(0) > 0
+                || s.tmdb_queue(all).map(|q| !q.is_empty()).unwrap_or(false)
+        });
+        if work {
+            self.tmdb_run(false);
+        }
+        work
+    }
+
+    /// Chamado ao fim de cada trabalho do IMDb bem-sucedido.
+    pub(crate) fn tmdb_after_imdb(&self) {
+        self.tmdb_auto_check();
+    }
+
+    fn tmdb_run(&self, force: bool) {
+        let Some(key) = self.tmdb_key() else {
+            lock(&self.inner.tmdb).error =
+                Some("Informe a chave do TMDb nas configurações.".into());
+            self.inner.emit(RuntimeEvent::TmdbChanged);
+            return;
+        };
+        {
+            let mut s = lock(&self.inner.tmdb);
+            if s.running {
+                return;
+            }
+            *s = TmdbRuntimeState {
+                running: true,
+                phase: TmdbPhase::Checking,
+                ..TmdbRuntimeState::default()
+            };
+        }
+        self.inner.emit(RuntimeEvent::TmdbChanged);
+        let me = self.clone();
+        self.inner.spawn_job("tmdb".into(), move |cancel| {
+            let r = me.run_tmdb(&key, cancel, force);
+            {
+                let mut s = lock(&me.inner.tmdb);
+                s.running = false;
+                s.phase = TmdbPhase::Idle;
+                match r {
+                    Ok(()) | Err(RuntimeError::Cancelled) => s.error = None,
+                    Err(e) => s.error = Some(e.user_message()),
+                }
+            }
+            me.inner.emit(RuntimeEvent::TmdbChanged);
+            // as notas mudaram: a casca recarrega as listas
+            me.inner.emit(RuntimeEvent::ImdbChanged);
+        });
+    }
+
+    fn run_tmdb(
+        &self,
+        key: &str,
+        cancel: &Arc<AtomicBool>,
+        force: bool,
+    ) -> Result<(), RuntimeError> {
+        let (_, all) = self.tmdb_flags();
+        if force {
+            self.write(|s| s.tmdb_clear())?;
+        }
+        let queue = self.read(|s| s.tmdb_queue(all))?;
+        lock(&self.inner.tmdb).total = queue.len() as u32;
+        self.inner.emit(RuntimeEvent::TmdbChanged);
+
+        let mut result: Result<(), RuntimeError> = Ok(());
+        if !queue.is_empty() {
+            let client = self.tmdb_client(key, Arc::clone(cancel));
+            let mut buf: Vec<TmdbRecord> = Vec::new();
+            let mut last_pct = -1i32;
+            let total = queue.len().max(1);
+            let now = unix_now();
+            let out = check_items(&client, queue, WORKERS, &mut |item, outcome, _| {
+                buf.push(TmdbRecord::from_outcome(item, outcome, now));
+                let done = {
+                    let mut s = lock(&self.inner.tmdb);
+                    s.done += 1;
+                    if matches!(outcome, Outcome::Confirmed(c) if c.imdb_id.is_some()) {
+                        s.confirmed += 1;
+                    }
+                    s.done
+                };
+                if buf.len() >= FLUSH_EVERY {
+                    let batch = std::mem::take(&mut buf);
+                    let _ = self.write(|s| s.tmdb_save(&batch));
+                }
+                let pct = (done as usize * 200 / total) as i32;
+                if pct != last_pct {
+                    last_pct = pct;
+                    self.inner.emit(RuntimeEvent::TmdbChanged);
+                }
+            });
+            // o que já foi conferido vale, mesmo se o trabalho parou
+            if !buf.is_empty() {
+                self.write(|s| s.tmdb_save(&buf))?;
+            }
+            if let Err(e) = out {
+                result = Err(match e {
+                    TmdbError::Cancelled => RuntimeError::Cancelled,
+                    other => RuntimeError::Invalid(user_error(&other).unwrap_or_default()),
+                });
+            }
+        }
+        // aplica as confirmações pendentes (inclusive de execuções anteriores); cancelado também
+        // aplica o que já foi confirmado (a nota vem de um arquivo pequeno, ~9 MB)
+        if self.read(|s| s.tmdb_unapplied_count())? > 0 {
+            let fresh = Arc::new(AtomicBool::new(false));
+            let applied = self.apply_tmdb(if result.is_err() { &fresh } else { cancel });
+            if result.is_ok() {
+                result = applied;
+            }
+        }
+        result
+    }
+
+    /// Pede a nota dos títulos confirmados que o banco não conhece e aplica as confirmações.
+    fn apply_tmdb(&self, cancel: &Arc<AtomicBool>) -> Result<(), RuntimeError> {
+        let now = unix_now();
+        let ids = self.read(|s| s.tmdb_ids_without_rating())?;
+        let mut updates = Vec::new();
+        if !ids.is_empty() {
+            lock(&self.inner.tmdb).phase = TmdbPhase::Ratings;
+            self.inner.emit(RuntimeEvent::TmdbChanged);
+            let mut client = dataset_client(self.net_config());
+            let base = self
+                .read(|s| s.get_setting(SETTING_BASE).ok().flatten())
+                .filter(|b| !b.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_BASE.to_string());
+            if let Some(h) = url::Url::parse(&base)
+                .ok()
+                .and_then(|u| u.host_str().map(String::from))
+            {
+                client.allow_host(&h);
+            }
+            let r = fetch_ratings_only(&client, &base, &ids, None, cancel, &mut |_| {}).map_err(
+                |e| match e {
+                    ImdbError::Cancelled => RuntimeError::Cancelled,
+                    ImdbError::Net(n) => RuntimeError::from_net_cancelable(n, cancel),
+                    ImdbError::Data(m) => RuntimeError::Io(m),
+                },
+            )?;
+            if let RatingsFetch::Updated { updates: u, .. } = r {
+                updates = u;
+            }
+        }
+        let stats = self.write(|s| s.tmdb_apply(&updates, now))?;
+        lock(&self.inner.tmdb).overridden = stats.overridden + stats.added;
+        Ok(())
+    }
+}

@@ -236,7 +236,8 @@ export class ImdbManager {
     }
   }
 
-  private async persist(): Promise<void> {
+  /** Grava metas e o estado do núcleo (notas + conferências do TMDb) no IndexedDB. */
+  async persist(): Promise<void> {
     this.d.store.save(META_KEY, this.meta);
     try {
       await this.d.blobs.put(BLOB_KEY, new TextEncoder().encode(this.raw.imdb_state_json()));
@@ -327,8 +328,9 @@ export class ImdbManager {
     sink: (c: Uint8Array) => void,
     onBytes: (n: number, total: number) => void,
     onRes?: (r: ResponseLike) => void,
+    sig?: AbortSignal,
   ): Promise<void> {
-    const signal = this.ctl?.signal;
+    const signal = sig ?? this.ctl?.signal;
     const res = await this.d.net.open(url, { signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     onRes?.(res);
@@ -336,6 +338,28 @@ export class ImdbManager {
     // sem fluxo: descarta esta resposta e baixa por faixas
     const range = this.d.range ?? xhrRange;
     return pumpRanges(this.d.net.resolve(url), sink, { range, signal, onBytes });
+  }
+
+  /**
+   * Baixa `title.ratings` (~9 MB, em fluxo) só para os ids dados e devolve o JSON de atualizações
+   * (para `tmdb_apply`). Usada pela confirmação pela capa; respeita a pasta local de DEV.
+   */
+  async ratingsFor(ids: string[], o: { signal?: AbortSignal; onFraction?: (f: number) => void } = {}): Promise<string> {
+    const job = this.raw.imdb_ratings_job_for(JSON.stringify(ids));
+    try {
+      job.begin();
+      await this.pump(
+        this.urlOf(2),
+        (c) => job.push(c),
+        (n, total) => o.onFraction?.(Math.min(1, n / (total || IMDB_APPROX[2]))),
+        undefined,
+        o.signal,
+      );
+      job.end();
+      return job.finish();
+    } finally {
+      job.free?.();
+    }
   }
 
   private async runFull(now: number): Promise<void> {

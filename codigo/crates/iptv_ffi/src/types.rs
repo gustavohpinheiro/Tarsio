@@ -461,6 +461,33 @@ pub struct ImdbStatus {
     pub index_enabled: bool,
 }
 
+/// Situação da confirmação pela capa (TMDb).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TmdbStatus {
+    pub running: bool,
+    /// 0 = parado, 1 = conferindo capas no TMDb, 2 = baixando as notas dos confirmados (~9 MB).
+    pub phase: u32,
+    /// Itens conferidos nesta execução e total da fila dela.
+    pub done: u32,
+    pub total: u32,
+    /// Texto do último erro (já em português), se houve.
+    pub error: Option<String>,
+    /// Há chave do TMDb nesta sessão.
+    pub has_key: bool,
+    /// Conferir sozinho depois das passagens do IMDb.
+    pub auto_enabled: bool,
+    /// "Verificar todos pela capa" (inclui os casamentos `ano`/`único`).
+    pub verify_all: bool,
+    /// Itens confirmados pela capa (guardados).
+    pub confirmed: u32,
+    /// Itens já conferidos (confirmados e capas não encontradas).
+    pub checked: u32,
+    /// Itens que a próxima execução conferiria (0 enquanto roda).
+    pub queue: u32,
+    /// Tempo estimado dessa execução, em segundos.
+    pub estimate_secs: u32,
+}
+
 /// Configuração de DNS (`mode`: `system|google|cloudflare|custom`).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DnsSettings {
@@ -605,6 +632,8 @@ pub enum EngineEvent {
     },
     /// O trabalho de notas do IMDb mudou (progresso, fim ou erro): leia `imdb_status()`.
     ImdbChanged,
+    /// A confirmação pela capa (TMDb) mudou (progresso, fim ou erro): leia `tmdb_status()`.
+    TmdbChanged,
 }
 
 /// Adaptador do cofre Kotlin para o trait do núcleo.

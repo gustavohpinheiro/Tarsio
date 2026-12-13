@@ -71,6 +71,15 @@ pub struct RemoteMeta {
     pub length: Option<u64>,
 }
 
+/// Resposta de uma API JSON (pequena): o status vira dado, não erro.
+#[derive(Debug, Clone)]
+pub struct ApiReply {
+    pub status: u16,
+    /// `Retry-After` (segundos), quando o servidor manda.
+    pub retry_after: Option<u64>,
+    pub body: Vec<u8>,
+}
+
 /// Resposta de uma requisição condicional.
 pub enum Fetched {
     NotModified,
@@ -248,6 +257,36 @@ impl HttpClient {
             return Ok(Fetched::Body { reader, meta });
         }
         Err(NetError::TooManyRedirects)
+    }
+
+    /// GET de uma API JSON (sem seguir redirecionamentos). Qualquer status HTTP volta em
+    /// [`ApiReply`] (o chamador decide: 404, 429 com `Retry-After`...). `headers` são extras
+    /// (ex.: `Authorization`); nada deles aparece em mensagens de erro. Corpo limitado a 8 MiB.
+    pub fn get_api(&self, url: &str, headers: &[(&str, &str)]) -> Result<ApiReply, NetError> {
+        let u = self.check_url(url)?;
+        let mut req = self.agent.get(u.as_str());
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req.call().map_err(map_ureq)?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok());
+        let mut body = Vec::new();
+        resp.into_body()
+            .into_with_config()
+            .limit(8 * 1024 * 1024)
+            .reader()
+            .read_to_end(&mut body)
+            .map_err(|e| map_io(&e))?;
+        Ok(ApiReply {
+            status,
+            retry_after,
+            body,
+        })
     }
 
     /// Baixa o corpo inteiro (para respostas pequenas, como JSON Xtream).

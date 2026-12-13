@@ -21,12 +21,17 @@ class TarsioApp : Application(), ImageLoaderFactory {
     val http: HttpClients by lazy { HttpClients() }
 
     val core: TvCore by lazy {
+        val secrets = KeystoreSecretStore(this)
         val engine = Engine(
             filesDir.resolve("nucleo").absolutePath,
-            KeystoreSecretStore(this),
+            secrets,
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
-        EngineCore(engine, onDnsChanged = http::applyDns).also { applyAutoLightMode(it) }
+        EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
+            applyAutoLightMode(it)
+            // A chave do TMDb (se houver) entra na sessão já na abertura, antes de qualquer imdbAutoCheck().
+            runCatching { it.tmdbLoadStoredKey() }
+        }
     }
 
     val playback: PlaybackController by lazy { PlaybackController(this, http.okHttp) }

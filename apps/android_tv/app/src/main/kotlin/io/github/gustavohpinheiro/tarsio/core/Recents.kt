@@ -5,6 +5,9 @@ object PrefKeys {
     const val LAST_LIVE = "last_live"
     const val RECENT_LIVE = "recent_live"
     const val LIGHT_AUTO_DONE = "light_auto_done"
+
+    /** Nome da chave do TMDb no cofre (Keystore); nunca vai para o SQLite nem para o backup. */
+    const val TMDB_KEY = "tmdb_api_key"
 }
 
 /** Identifica um item como `fonte|id` (formato gravado nas preferências). */

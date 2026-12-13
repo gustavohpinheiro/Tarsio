@@ -212,7 +212,8 @@ impl Runtime {
     pub fn imdb_auto_check(&self) -> bool {
         let plan = self.imdb_auto_plan();
         if plan.is_empty() {
-            return false;
+            // nada do IMDb a fazer: ainda pode haver itens novos para conferir pela capa
+            return self.tmdb_auto_check();
         }
         self.imdb_run(plan);
         true
@@ -234,6 +235,7 @@ impl Runtime {
         let me = self.clone();
         self.inner.spawn_job("imdb".into(), move |cancel| {
             let r = me.run_imdb(cancel, plan);
+            let mut ok = false;
             {
                 let mut s = lock(&me.inner.imdb);
                 s.running = false;
@@ -243,12 +245,18 @@ impl Runtime {
                         s.error = None;
                         s.up_to_date = up_to_date;
                         s.fraction = 1.0;
+                        ok = true;
                     }
                     Err(RuntimeError::Cancelled) => s.error = None,
                     Err(e) => s.error = Some(e.user_message()),
                 }
             }
             me.inner.emit(RuntimeEvent::ImdbChanged);
+            // depois de uma passagem do IMDb (completa, local ou diferencial) vem a conferência
+            // pela capa, se houver chave
+            if ok {
+                me.tmdb_after_imdb();
+            }
         });
     }
 

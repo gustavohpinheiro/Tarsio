@@ -1,5 +1,7 @@
 //! `iptv`: CLI de referência. Opera somente sobre arquivos locais (sem rede).
 
+mod tmdb_cmd;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::BufReader;
@@ -27,9 +29,15 @@ comandos:
   export-config [--lang TAG] [nome=url ...]     JSON de configuração (sem senhas)
   imdb-ratings <arquivo.m3u> (--imdb-dir PASTA | --download | --index ARQ) [--out ratings.json]
                        [--build-index ARQ] [--year AAAA]
+                       [--tmdb-key-env VAR | --dev-local] [--tmdb-cache ARQ] [--tmdb-all]
+                       [--tmdb-limit N] [--tmdb-examples N]
                                                 notas do IMDb para filmes e séries da lista; lê as
                                                 bases .gz da PASTA ou baixa em fluxo (nada é gravado);
-                                                imprime a cobertura
+                                                imprime a cobertura. Com chave do TMDb (variável de
+                                                ambiente VAR ou `.tarsio-local/teste.env` em --dev-local;
+                                                sem --dev-local a lista é obrigatória) confirma pela
+                                                capa os casamentos incertos e mostra antes/depois;
+                                                --tmdb-cache guarda as respostas (fora do repositório)
 ";
 
 type CliResult = Result<String, String>;
@@ -315,12 +323,47 @@ fn imdb_ratings(args: &[String]) -> CliResult {
     use std::sync::atomic::AtomicBool;
 
     let download = args.iter().any(|a| a == "--download");
+    let dev_local = args.iter().any(|a| a == "--dev-local");
+    let tmdb_all = args.iter().any(|a| a == "--tmdb-all");
     let rest: Vec<String> = args
         .iter()
-        .filter(|a| *a != "--download")
+        .filter(|a| !["--download", "--dev-local", "--tmdb-all"].contains(&a.as_str()))
         .cloned()
         .collect();
-    let (pos, flags) = split_flags(&rest, &["imdb-dir", "out", "year", "index", "build-index"])?;
+    let (mut pos, flags) = split_flags(
+        &rest,
+        &[
+            "imdb-dir",
+            "out",
+            "year",
+            "index",
+            "build-index",
+            "tmdb-key-env",
+            "tmdb-cache",
+            "tmdb-limit",
+            "tmdb-examples",
+            "tmdb-base",
+        ],
+    )?;
+    // chave do TMDb (opcional): variável de ambiente ou `.tarsio-local/teste.env`
+    let mut tmdb_key: Option<String> = None;
+    if let Some(var) = flags.get("tmdb-key-env") {
+        tmdb_key = Some(
+            std::env::var(var)
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| format!("a variável de ambiente {var} está vazia ou ausente"))?,
+        );
+    }
+    if dev_local {
+        let (key, list) = tmdb_cmd::read_dev_local()?;
+        if tmdb_key.is_none() {
+            tmdb_key = key;
+        }
+        if pos.is_empty() {
+            pos.extend(list);
+        }
+    }
     expect_args(
         &pos,
         1,
@@ -340,17 +383,29 @@ fn imdb_ratings(args: &[String]) -> CliResult {
     let pl = m3u::parse(&bytes, None);
     let mut needed = NeededSet::new();
     let mut raw: std::collections::HashSet<(Kind, String)> = Default::default();
+    // capas do TMDb (a primeira de cada título, como o catálogo faz com a série)
+    let mut posters: Vec<iptv_ratings::TmdbItem> = Vec::new();
+    let mut poster_keys: std::collections::HashSet<(Kind, String)> = Default::default();
     for e in &pl.entries {
         if let Some((kind, name)) = classify_entry(&e.url, &e.title) {
             raw.insert((kind, name.clone()));
             needed.add(kind, &name, None, e.group.as_deref().unwrap_or(""));
+            if tmdb_key.is_some() {
+                if let Some(logo) = e.attrs.get("tvg-logo") {
+                    if let Some(it) = iptv_ratings::tmdb::make_item(kind, &name, None, logo) {
+                        if poster_keys.insert((kind, it.key.clone())) {
+                            posters.push(it);
+                        }
+                    }
+                }
+            }
         }
     }
     let n_movies = raw.iter().filter(|(k, _)| *k == Kind::Movie).count();
     let n_series = raw.len() - n_movies;
     let now = system_now();
     let needed_len;
-    let res;
+    let mut res;
     if let Some(idx) = flags.get("index") {
         // casamento local contra o índice compacto: sem rede e sem as bases grandes
         needed_len = needed.len();
@@ -397,7 +452,33 @@ fn imdb_ratings(args: &[String]) -> CliResult {
             res = job.finish(now)?;
         }
     }
-    let s = &res.stats;
+    let before_stats = res.stats.clone();
+    let mut tmdb_report = String::new();
+    if let Some(key) = tmdb_key {
+        let opts = tmdb_cmd::Opts {
+            key,
+            cache: flags.get("tmdb-cache").map(std::path::PathBuf::from),
+            all: tmdb_all,
+            limit: match flags.get("tmdb-limit") {
+                Some(n) => Some(
+                    n.parse()
+                        .map_err(|_| format!("--tmdb-limit inválido: {n}"))?,
+                ),
+                None => None,
+            },
+            examples: match flags.get("tmdb-examples") {
+                Some(n) => n
+                    .parse()
+                    .map_err(|_| format!("--tmdb-examples inválido: {n}"))?,
+                None => 15,
+            },
+            imdb_dir: flags.get("imdb-dir").map(std::path::PathBuf::from),
+            download,
+            base: flags.get("tmdb-base").cloned(),
+        };
+        tmdb_report = tmdb_cmd::run(posters, &mut res, &opts)?;
+    }
+    let s = &before_stats;
     let pct = |a: u32, b: u32| {
         if b == 0 {
             0.0
@@ -443,6 +524,7 @@ fn imdb_ratings(args: &[String]) -> CliResult {
             res.records.len()
         );
     }
+    out += &tmdb_report;
     out += "Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.
 ";
     Ok(out)

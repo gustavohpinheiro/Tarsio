@@ -11,6 +11,7 @@ import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
 import { MainScreen } from '../shell';
 import { estimateMb } from '../../core/imdb';
+import { TMDB_SITE } from '../../core/tmdb';
 import { setLang, tr, type Lang } from '../strings';
 import { VirtualView } from '../virtual';
 
@@ -27,12 +28,13 @@ interface Row {
   note?: boolean;
 }
 
-type SectionId = 'sources' | 'epg' | 'imdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'sources' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'sources', key: 'set.sources' },
   { id: 'epg', key: 'set.epg' },
   { id: 'imdb', key: 'imdb.title' },
+  { id: 'tmdb', key: 'tmdb.title' },
   { id: 'player', key: 'set.player' },
   { id: 'network', key: 'set.network' },
   { id: 'parental', key: 'set.parental' },
@@ -75,6 +77,8 @@ export class SettingsScreen extends MainScreen {
   private secEls: HTMLElement[] = [];
   private panel = h('div', { style: { flex: '1', minWidth: '0' } });
   private rows: Row[] = [];
+  /** Resultado da última "Testar chave" (texto pronto; nunca contém a chave). */
+  private tmdbTest: string | null = null;
 
   constructor(ctx: Ctx, section?: SectionId) {
     super(ctx, 'settings');
@@ -134,6 +138,50 @@ export class SettingsScreen extends MainScreen {
   /** Progresso do trabalho em curso (chamado pelo App a cada passo). */
   onImdb(): void {
     if (SECTIONS[this.secIdx].id === 'imdb') this.refresh();
+  }
+
+  /** Progresso da conferência pelas capas (chamado pelo App a cada passo). */
+  onTmdb(): void {
+    if (SECTIONS[this.secIdx].id === 'tmdb') this.refresh();
+  }
+
+  /** Pede a chave (campo mascarado, sem valor inicial) e a guarda no cofre de segredos. */
+  private askTmdbKey(): void {
+    const tm = this.ctx.tmdb;
+    this.ctx.modal.form(tr(tm.hasKey() ? 'tmdb.key_replace' : 'tmdb.key_set'), [{ key: 'key', label: tr('tmdb.key_field'), type: 'password', required: true }], tr('common.save'), (v) => {
+      if (!v.key.trim()) return tr('tmdb.key_empty');
+      tm.setKey(v.key);
+      this.tmdbTest = null;
+      this.ctx.toast(tr('tmdb.key_saved'));
+      this.refresh();
+    });
+  }
+
+  private removeTmdbKey(): void {
+    this.ctx.modal.confirm(tr('tmdb.key_remove') + '?', () => {
+      this.ctx.tmdb.clearKey();
+      this.tmdbTest = null;
+      this.ctx.toast(tr('tmdb.key_removed'));
+      this.refresh();
+    });
+  }
+
+  private testTmdbKey(): void {
+    this.tmdbTest = tr('tmdb.testing');
+    this.refresh();
+    void this.ctx.tmdb.testKey().then((r) => {
+      this.tmdbTest = r.ok ? tr('tmdb.test_ok') : tr('tmdb.test_fail', r.error ?? '');
+      this.refresh();
+    });
+  }
+
+  private runTmdb(force: boolean): void {
+    void this.ctx.tmdb.run(force).then(() => {
+      const s = this.ctx.tmdb.state;
+      this.ctx.toast(s.error ? s.error : tr('tmdb.done'));
+      this.ctx.refresh();
+    });
+    this.refresh();
   }
 
   refresh(): void {
@@ -252,6 +300,77 @@ export class SettingsScreen extends MainScreen {
         if (isTizen()) rows.push({ label: tr('imdb.tizen_note'), note: true });
         rows.push({ label: tr('imdb.attribution'), note: true });
         rows.push({ label: tr('imdb.noncommercial'), note: true });
+        break;
+      }
+      case 'tmdb': {
+        const tm = this.ctx.tmdb;
+        const st = tm.state;
+        rows.push({ label: tr('tmdb.about'), note: true });
+        if (!tm.supported) {
+          rows.push({ label: tr('tmdb.unsupported'), note: true });
+        } else if (st.running) {
+          rows.push({
+            label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
+            note: true,
+          });
+          rows.push({ label: tr('tmdb.cancel'), run: () => tm.cancel() });
+        } else {
+          const has = tm.hasKey();
+          // a chave nunca é mostrada: só bolinhas
+          rows.push({
+            label: tr('tmdb.key'),
+            value: has ? '••••••••' : '—',
+            run: () => this.askTmdbKey(),
+          });
+          if (has) {
+            rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
+            rows.push({ label: tr('tmdb.test'), run: () => this.testTmdbKey() });
+            if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true });
+            const c = tm.counts;
+            rows.push({ label: tr('tmdb.confirmed', c.confirmed), note: true });
+            const q = tm.queueCount(tm.meta.all);
+            if (q > 0) {
+              const mins = Math.max(1, Math.ceil(tm.estimateSecs(q) / 60));
+              rows.push({ label: tr('tmdb.estimate', q, mins), note: true });
+            } else rows.push({ label: tr('tmdb.estimate_none'), note: true });
+            rows.push({ label: tr('tmdb.run'), run: () => this.runTmdb(false) });
+            rows.push({
+              label: tr('tmdb.redo'),
+              hint: tr('tmdb.redo_hint'),
+              run: () => this.ctx.modal.confirm(tr('tmdb.redo_hint'), () => this.runTmdb(true), tr('tmdb.redo')),
+            });
+            rows.push({
+              label: tr('tmdb.auto'),
+              value: tm.meta.auto ? tr('common.on') : tr('common.off'),
+              run: () => {
+                tm.setAuto(!tm.meta.auto);
+                this.refresh();
+              },
+            });
+            rows.push({
+              label: tr('tmdb.all'),
+              value: tm.meta.all ? tr('common.on') : tr('common.off'),
+              hint: tr('tmdb.all_hint'),
+              run: () => {
+                tm.setAll(!tm.meta.all);
+                this.refresh();
+              },
+            });
+          }
+          if (st.error) rows.push({ label: tr('status.error', tr('tmdb.title'), st.error), note: true });
+        }
+        rows.push({ label: tr('tmdb.attribution'), note: true });
+        rows.push({
+          label: tr('tmdb.link'),
+          value: tr('tmdb.link_hint'),
+          run: () => {
+            try {
+              window.open(TMDB_SITE, '_blank', 'noopener');
+            } catch {
+              /* sem navegador (TV): o endereço fica visível ao lado */
+            }
+          },
+        });
         break;
       }
       case 'player': {

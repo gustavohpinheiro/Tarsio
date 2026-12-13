@@ -701,8 +701,10 @@ dependencies = [
  "iptv_core",
  "iptv_net",
  "iptv_ratings",
+ "serde",
  "serde_json",
  "tempfile",
+ "tiny_http",
 ]
 
 [[package]]

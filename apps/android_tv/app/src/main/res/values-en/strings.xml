@@ -184,4 +184,26 @@
     <string name="imdb_sort_default">default</string>
     <string name="imdb_sort_rating">best rating</string>
     <string name="imdb_sort_rating7">rating 7+</string>
+    <string name="tmdb_title">TMDb (optional)</string>
+    <string name="tmdb_key_label">TMDb key (optional)</string>
+    <string name="tmdb_key_none">not set</string>
+    <string name="tmdb_key_set">Set / change key</string>
+    <string name="tmdb_key_remove">Remove key</string>
+    <string name="tmdb_key_saved">TMDb key stored in the device keystore.</string>
+    <string name="tmdb_key_save_failed">Could not store the key in the keystore; it only lasts for this session.</string>
+    <string name="tmdb_key_removed">TMDb key removed.</string>
+    <string name="tmdb_test">Test key</string>
+    <string name="tmdb_test_ok">Key accepted by TMDb.</string>
+    <string name="tmdb_test_error" formatted="true">Error: %1$s</string>
+    <string name="tmdb_attribution">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+    <string name="tmdb_link">TMDb (themoviedb.org)</string>
+    <string name="tmdb_confirmed" formatted="true">Confirmed by poster: %1$d</string>
+    <string name="tmdb_running" formatted="true">Checking posters… %1$d of %2$d</string>
+    <string name="tmdb_running_ratings">Downloading ratings of confirmed items…</string>
+    <string name="tmdb_check_now">Check posters now</string>
+    <string name="tmdb_check_again">Check again</string>
+    <string name="tmdb_auto">Check automatically after updating ratings</string>
+    <string name="tmdb_verify_all">Verify all by poster</string>
+    <string name="tmdb_verify_all_hint">Also re-checks matches the title match considers safe; takes longer.</string>
+    <string name="tmdb_estimate" formatted="true">First check: ~%1$d items, about %2$s</string>
 </resources>

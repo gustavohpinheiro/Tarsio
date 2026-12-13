@@ -37,6 +37,8 @@ import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
 import io.github.gustavohpinheiro.tarsio.core.formatBytesMb
+import io.github.gustavohpinheiro.tarsio.core.tmdbEstimateText
+import io.github.gustavohpinheiro.tarsio.core.tmdbMaskText
 import io.github.gustavohpinheiro.tarsio.vm.SettingsViewModel
 import uniffi.iptv_ffi.EngineEvent
 import java.io.File
@@ -53,6 +55,7 @@ private sealed interface Form {
     data object Import : Form
     data object DnsCustom : Form
     data class ImdbConfirm(val redo: Boolean) : Form
+    data object TmdbKey : Form
 }
 
 private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
@@ -65,9 +68,17 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
     var form by remember { mutableStateOf<Form>(Form.None) }
     val ctx = LocalContext.current
     LaunchedEffect(snap.sources.size) { vm.load() }
+    LaunchedEffect(Unit) { vm.refreshTmdb() }
+    val keySavedMsg = stringResource(R.string.tmdb_key_saved)
+    val keyFailMsg = stringResource(R.string.tmdb_key_save_failed)
+    val keyRemovedMsg = stringResource(R.string.tmdb_key_removed)
+    val testOkMsg = stringResource(R.string.tmdb_test_ok)
     // progresso/fim do trabalho de notas do IMDb
     LaunchedEffect(Unit) {
-        core.events.collect { if (it is EngineEvent.ImdbChanged) vm.refreshImdb() }
+        core.events.collect {
+            if (it is EngineEvent.ImdbChanged) vm.refreshImdb()
+            if (it is EngineEvent.TmdbChanged) vm.refreshTmdb()
+        }
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -156,6 +167,71 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
         item { Text(stringResource(R.string.imdb_attribution), color = TN.Muted, fontSize = 13.sp) }
         item { Text(stringResource(R.string.imdb_noncommercial), color = TN.Muted, fontSize = 13.sp) }
 
+        // ---- TMDb (opcional): confirma filme/série pela capa
+        item { SectionTitle(stringResource(R.string.tmdb_title)) }
+        val tm = ui.tmdb
+        val hasKey = tm?.hasKey == true
+        item {
+            ListRow(
+                stringResource(R.string.tmdb_key_label), { form = Form.TmdbKey },
+                subtitle = tmdbMaskText(hasKey).ifEmpty { stringResource(R.string.tmdb_key_none) },
+                trailing = stringResource(R.string.tmdb_key_set),
+            )
+        }
+        if (hasKey) {
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvButton(stringResource(R.string.tmdb_test), { vm.tmdbTestKey(null, testOkMsg) })
+                    TvButton(stringResource(R.string.tmdb_key_remove), { vm.tmdbClearKey(keyRemovedMsg) })
+                }
+            }
+        }
+        ui.tmdbTestResult?.let { r ->
+            item {
+                Text(
+                    if (ui.tmdbTestIsError) stringResource(R.string.tmdb_test_error, r) else r,
+                    color = if (ui.tmdbTestIsError) TN.Error else TN.Turquoise, fontSize = 14.sp,
+                )
+            }
+        }
+        item { Text(stringResource(R.string.tmdb_attribution), color = TN.Muted, fontSize = 13.sp) }
+        // Sem navegador garantido na TV: o endereço aparece como texto focável (OK não abre nada).
+        item { ListRow(stringResource(R.string.tmdb_link), {}, subtitle = "https://www.themoviedb.org") }
+        if (tm != null) {
+            item { Text(stringResource(R.string.tmdb_confirmed, tm.confirmed.toInt()), color = TN.Muted, fontSize = 14.sp) }
+            tm.error?.let { e -> item { Text(e, color = TN.Error, fontSize = 14.sp) } }
+            if (hasKey) {
+                if (tm.running) {
+                    item {
+                        Text(
+                            if (tm.phase.toInt() == 2) stringResource(R.string.tmdb_running_ratings)
+                            else stringResource(R.string.tmdb_running, tm.done.toInt(), tm.total.toInt()),
+                            color = TN.Turquoise, fontSize = 15.sp,
+                        )
+                    }
+                    item { TvButton(stringResource(R.string.cancel), vm::tmdbCancel) }
+                } else {
+                    if (tm.queue > 0u) {
+                        item {
+                            Text(
+                                stringResource(R.string.tmdb_estimate, tm.queue.toInt(), tmdbEstimateText(tm.estimateSecs.toInt())),
+                                color = TN.Muted, fontSize = 14.sp,
+                            )
+                        }
+                    }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TvButton(stringResource(R.string.tmdb_check_now), { vm.tmdbStart(false) }, primary = true)
+                            TvButton(stringResource(R.string.tmdb_check_again), { vm.tmdbStart(true) })
+                        }
+                    }
+                    item { Toggle(stringResource(R.string.tmdb_auto), tm.autoEnabled, vm::tmdbSetAuto) }
+                    item { Toggle(stringResource(R.string.tmdb_verify_all), tm.verifyAll, vm::tmdbSetVerifyAll) }
+                    item { Text(stringResource(R.string.tmdb_verify_all_hint), color = TN.Muted, fontSize = 13.sp) }
+                }
+            }
+        }
+
         // ---- DNS
         item { SectionTitle(stringResource(R.string.settings_dns)) }
         item { Text(stringResource(R.string.dns_hint), color = TN.Muted, fontSize = 14.sp) }
@@ -243,6 +319,11 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
         is Form.Edit -> SourceDialog(f.source, f.source.kind == SourceType.XTREAM, ui.altServers[f.source.id].orEmpty(), { form = Form.None }) { name, url, user, pw, ua, alt ->
             vm.updateSource(f.source.id, name, url, user.ifBlank { null }, pw.ifBlank { null }, ua, ctx.getString(R.string.settings_saved), alt ?: ""); form = Form.None
         }
+        is Form.TmdbKey -> TmdbKeyDialog(
+            onDismiss = { form = Form.None },
+            onSave = { k -> vm.tmdbSaveKey(k, keySavedMsg, keyFailMsg); form = Form.None },
+            onTest = { k -> vm.tmdbTestKey(k, testOkMsg); form = Form.None },
+        )
         is Form.ImdbConfirm -> ImdbConfirmDialog(
             redo = f.redo, mb = if (f.redo) 770 else ui.imdbEstimateMb,
             onDismiss = { form = Form.None },
@@ -320,6 +401,24 @@ private fun SourceDialog(
             TvTextField(stringResource(R.string.field_alt_server), alt, { alt = it })
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.save), { onSave(name, url, user, pw, ua.ifBlank { null }, alt.trim()) }, primary = true)
+                TvButton(stringResource(R.string.cancel), onDismiss)
+            }
+        }
+    }
+}
+
+/** Entrada da chave do TMDb: sempre mascarada; o texto digitado some ao fechar e nunca é exibido de volta. */
+@Composable
+private fun TmdbKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit, onTest: (String) -> Unit) {
+    var key by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.width(560.dp).background(TN.Graphite).padding(24.dp)) {
+            Text(stringResource(R.string.tmdb_title), fontSize = 22.sp)
+            TvTextField(stringResource(R.string.tmdb_key_label), key, { key = it.trim() }, password = true)
+            Text(stringResource(R.string.tmdb_attribution), color = TN.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton(stringResource(R.string.save), { onSave(key) }, primary = true)
+                TvButton(stringResource(R.string.tmdb_test), { onTest(key) })
                 TvButton(stringResource(R.string.cancel), onDismiss)
             }
         }

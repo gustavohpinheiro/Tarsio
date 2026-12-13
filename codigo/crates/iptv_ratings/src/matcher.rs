@@ -38,6 +38,8 @@ pub enum Confidence {
     Hint = 3,
     /// Desempate só por popularidade (votos).
     Popular = 4,
+    /// Confirmado pela capa (TMDb): sobrepõe o casamento por título.
+    Poster = 5,
 }
 
 impl Confidence {
@@ -47,6 +49,7 @@ impl Confidence {
             2 => Some(Confidence::Unique),
             3 => Some(Confidence::Hint),
             4 => Some(Confidence::Popular),
+            5 => Some(Confidence::Poster),
             _ => None,
         }
     }

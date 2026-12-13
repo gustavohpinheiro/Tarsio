@@ -184,4 +184,26 @@
     <string name="imdb_sort_default">predeterminado</string>
     <string name="imdb_sort_rating">mejor nota</string>
     <string name="imdb_sort_rating7">nota 7+</string>
+    <string name="tmdb_title">TMDb (opcional)</string>
+    <string name="tmdb_key_label">Clave de TMDb (opcional)</string>
+    <string name="tmdb_key_none">sin definir</string>
+    <string name="tmdb_key_set">Definir / cambiar clave</string>
+    <string name="tmdb_key_remove">Quitar clave</string>
+    <string name="tmdb_key_saved">Clave de TMDb guardada en el almacén del dispositivo.</string>
+    <string name="tmdb_key_save_failed">No se pudo guardar la clave en el almacén; solo vale en esta sesión.</string>
+    <string name="tmdb_key_removed">Clave de TMDb quitada.</string>
+    <string name="tmdb_test">Probar clave</string>
+    <string name="tmdb_test_ok">Clave aceptada por TMDb.</string>
+    <string name="tmdb_test_error" formatted="true">Error: %1$s</string>
+    <string name="tmdb_attribution">Este producto usa la API de TMDB, pero no está respaldado ni certificado por TMDB.</string>
+    <string name="tmdb_link">TMDb (themoviedb.org)</string>
+    <string name="tmdb_confirmed" formatted="true">Confirmados por la carátula: %1$d</string>
+    <string name="tmdb_running" formatted="true">Comprobando carátulas… %1$d de %2$d</string>
+    <string name="tmdb_running_ratings">Descargando las notas de los confirmados…</string>
+    <string name="tmdb_check_now">Comprobar carátulas ahora</string>
+    <string name="tmdb_check_again">Comprobar de nuevo</string>
+    <string name="tmdb_auto">Comprobar automáticamente tras actualizar las notas</string>
+    <string name="tmdb_verify_all">Verificar todos por la carátula</string>
+    <string name="tmdb_verify_all_hint">También revisa las coincidencias que el título ya considera seguras; tarda más.</string>
+    <string name="tmdb_estimate" formatted="true">Primera comprobación: ~%1$d elementos, unos %2$s</string>
 </resources>

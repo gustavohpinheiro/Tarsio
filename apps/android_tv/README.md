@@ -71,6 +71,18 @@ Cache persistente (SQLite): cada chave de item guarda `{imdb_id, nota, votos, co
 
 Casamento (`iptv_ratings`, testado): limpeza do título (tags `[L]`, `4K`, ano), chaves normalizadas (sem acento) de título principal, original e AKAs BR/PT; com ano aceita o mais votado com diferença <= 1 ano (senão recusa); sem ano pontua `log10(votos)` + gênero da categoria + "nacional"/"lançamentos" e só aceita com vantagem >= 1,5; sem recorte de subtítulo. A tabela de categorias -> gêneros é dados (`crates/iptv_ratings/src/genres.rs`). CLI: `iptv imdb-ratings lista.m3u --imdb-dir PASTA [--build-index idx.tsv.gz] [--out notas.json]`, `--index idx.tsv.gz` (casa só com o índice) ou `--download`.
 
+## TMDb (opcional): confirmação pela capa
+
+Com uma chave própria do TMDb, o núcleo confere pela capa se o filme/série casado com o IMDb é mesmo o item da lista, melhorando as notas. É totalmente opcional: sem chave tudo funciona como antes. Em **Configurações > TMDb (opcional)**: "Chave do TMDb" (sempre exibida mascarada), "Testar chave", "Remover chave", "Conferir capas agora" / "Conferir de novo", conferência automática após atualizar as notas, "Verificar todos pela capa" (mais lento), contagem "Confirmados pela capa" e estimativa da primeira conferência.
+
+A chave fica **só no Android Keystore** (mesmo cofre `KeystoreSecretStore` das senhas Xtream, nome `tmdb_api_key`) e é entregue ao núcleo com `tmdbSetKey` na abertura do app, antes de `imdbAutoCheck()`; o núcleo a mantém apenas em memória. Ela nunca vai para o SQLite, para o JSON exportado, para logs, `BuildConfig`, recursos ou assets. Atribuição exibida: "Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB." (https://www.themoviedb.org).
+
+### Testar no emulador sem embutir nada no APK
+
+1. Envie a sua própria lista: `adb push <arquivo.m3u> /sdcard/Download/`
+2. No app: Configurações > Adicionar M3U e use a fonte de arquivo local apontando para o arquivo em Download.
+3. Digite a chave do TMDb em Configurações > TMDb (opcional) pelo teclado do emulador. Nunca coloque chave, lista ou credencial no código, em `BuildConfig`, recursos ou assets.
+
 ## Banco de dados compacto
 
 Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u banco.db` (lê só o arquivo local informado; imprime tempos, tamanhos e o pico de memória do processo no Windows). Lista real de ~296 mil entradas (82 MB) importada **só como canais** (versão anterior à classificação; os números atuais estão na seção seguinte):

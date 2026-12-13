@@ -1,0 +1,460 @@
+/**
+ * Confirmação pela capa (TMDb), opcional: itens com capa do TMDb (`image.tmdb.org/t/p/<tam>/<arquivo>`)
+ * cujo casamento só pelo IMDb é incerto são conferidos: busca no TMDb pelo título, compara o arquivo
+ * da capa e, achando, pega o `imdb_id` (`/movie/{id}?append_to_response=external_ids`). A NOTA continua
+ * vindo dos dados do IMDb. Sem chave nada muda.
+ *
+ * A lógica de cada item (que caminho consultar, como comparar) fica no núcleo (`TmdbSession`); aqui
+ * só há rede (mesma camada `Net` do app: DNS/proxy), limite de taxa, tentativas e persistência.
+ *
+ * Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
+ */
+
+import type { Secrets, Store } from './storage';
+import type { ImdbManager } from './imdb';
+import type { Net } from './net';
+import type { Core } from './engine';
+import type { EngineApi } from '../types';
+import { tr } from '../ui/strings';
+
+export const TMDB_API = 'https://api.themoviedb.org/3';
+export const TMDB_SITE = 'https://www.themoviedb.org';
+export const TMDB_ATTRIBUTION = 'Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.';
+/** Chave no armazenamento de segredos (o mesmo das senhas Xtream; nunca nas preferências). */
+export const SECRET_REF = 'tmdb:key';
+export const WORKERS = 6;
+export const RATE_PER_SEC = 20;
+export const FLUSH_EVERY = 200;
+export const MAX_TRIES = 6;
+/** Segundos por item na primeira conferência (≈ pedidos por item ÷ limite de taxa). */
+const SECS_PER_ITEM = 2.6;
+
+export interface TmdbMeta {
+  /** Conferir sozinho depois de atualizar as notas. */
+  auto: boolean;
+  /** Verificar todos pela capa (inclui casamentos `ano`/`único`). */
+  all: boolean;
+}
+
+export const DEFAULT_TMDB_META: TmdbMeta = { auto: true, all: false };
+
+export type TmdbPhase = 'idle' | 'checking' | 'ratings';
+
+export interface TmdbState {
+  running: boolean;
+  phase: TmdbPhase;
+  done: number;
+  total: number;
+  confirmed: number;
+  error: string | null;
+}
+
+export interface TmdbCounts {
+  confirmed: number;
+  checked: number;
+  unapplied: number;
+}
+
+export interface TmdbQueueItem {
+  k: string;
+  key: string;
+  title: string;
+  year?: number | null;
+  poster: string;
+}
+
+/** Estimativa em segundos de `n` itens: `ceil(n * 2,6 / 20)`. */
+export function estimateSecs(n: number): number {
+  return Math.ceil((n * SECS_PER_ITEM) / RATE_PER_SEC);
+}
+
+/** Espera `Retry-After` (segundos ou data); senão 2·2^tentativa; limitada a 60 s. */
+export function retryDelaySecs(header: string | null, attempt: number): number {
+  const n = header == null ? NaN : Number(header);
+  if (Number.isFinite(n) && n >= 0) return Math.min(60, Math.ceil(n));
+  if (header) {
+    const t = Date.parse(header);
+    if (Number.isFinite(t)) return Math.min(60, Math.max(0, Math.ceil((t - Date.now()) / 1000)));
+  }
+  return Math.min(60, 2 * Math.pow(2, attempt));
+}
+
+export type SleepFn = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+export const realSleep: SleepFn = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('cancelado'));
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error('cancelado'));
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort);
+  });
+
+/** Balde de fichas: no máximo `perSec` pedidos por segundo, somando todos os trabalhadores. */
+export class RateLimiter {
+  private tokens: number;
+  private last: number;
+
+  constructor(
+    private readonly perSec: number,
+    private readonly now: () => number = () => Date.now(),
+    private readonly sleep: SleepFn = realSleep,
+  ) {
+    this.tokens = perSec;
+    this.last = now();
+  }
+
+  async take(signal?: AbortSignal): Promise<void> {
+    for (;;) {
+      if (signal?.aborted) throw new Error('cancelado');
+      const t = this.now();
+      this.tokens = Math.min(this.perSec, this.tokens + ((t - this.last) / 1000) * this.perSec);
+      this.last = t;
+      if (this.tokens >= 1) {
+        this.tokens -= 1;
+        return;
+      }
+      await this.sleep(Math.ceil(((1 - this.tokens) / this.perSec) * 1000), signal);
+    }
+  }
+}
+
+/** A chave foi recusada (401): aborta a execução inteira. */
+class TmdbAuthError extends Error {}
+/** Esgotou as tentativas deste item: ele é pulado (não é gravado, tenta de novo na próxima vez). */
+class TmdbSkip extends Error {}
+
+type Reply = { status: 'ok'; body: string } | { status: 'missing' };
+
+export interface TmdbDeps {
+  core: Core;
+  net: Net;
+  store: Store;
+  imdb: ImdbManager;
+  nowSec: () => number;
+  onChange?: () => void;
+  /** Substituíveis nos testes. */
+  sleep?: SleepFn;
+  ratePerSec?: number;
+  workers?: number;
+}
+
+const META_KEY = 'tmdb';
+
+/** Tira URLs e a chave de um texto de erro (nada disso vai para a tela nem para o console). */
+export function scrub(msg: string, key: string): string {
+  let s = msg;
+  if (key) s = s.split(key).join('…');
+  return s.replace(/https?:\/\/\S+/gi, '…').replace(/api_key=[^&\s]*/gi, 'api_key=…');
+}
+
+export class TmdbManager {
+  state: TmdbState = { running: false, phase: 'idle', done: 0, total: 0, confirmed: 0, error: null };
+  meta: TmdbMeta;
+  private ctl: AbortController | null = null;
+  /** `rec` já em JSON (texto): o `ph` é um i64 de 64 bits e perderia precisão num JSON.parse/stringify. */
+  private pending: string[] = [];
+  /** A chave foi recusada nesta sessão: a conferência automática não insiste. */
+  private authFailed = false;
+  private readonly sleep: SleepFn;
+
+  constructor(private readonly d: TmdbDeps) {
+    this.meta = { ...DEFAULT_TMDB_META, ...d.store.load<Partial<TmdbMeta>>(META_KEY, {}) };
+    this.sleep = d.sleep ?? realSleep;
+  }
+
+  private get raw(): EngineApi {
+    return this.d.core.raw;
+  }
+
+  /** O núcleo carregado sabe conferir pela capa (builds antigos do wasm não sabem). */
+  get supported(): boolean {
+    return typeof this.d.core.tmdbSession === 'function' && typeof this.raw.tmdb_queue_json === 'function';
+  }
+
+  // ------------------------------------------------------------------ chave
+
+  private secrets(): Secrets {
+    return this.d.store.load<Secrets>('secrets', {});
+  }
+
+  private key(): string {
+    return (this.secrets()[SECRET_REF] ?? '').trim();
+  }
+
+  hasKey(): boolean {
+    return this.key() !== '';
+  }
+
+  setKey(key: string): void {
+    const k = key.trim();
+    if (!k) return this.clearKey();
+    const s = this.secrets();
+    s[SECRET_REF] = k;
+    this.d.store.save('secrets', s);
+    this.authFailed = false;
+    this.state.error = null;
+    this.emit();
+  }
+
+  clearKey(): void {
+    const s = this.secrets();
+    delete s[SECRET_REF];
+    this.d.store.save('secrets', s);
+    this.authFailed = false;
+    this.emit();
+  }
+
+  /** `GET /configuration` com a chave dada (ou a guardada); não grava nada. */
+  async testKey(key?: string): Promise<{ ok: boolean; error?: string }> {
+    const k = (key ?? this.key()).trim();
+    if (!k) return { ok: false, error: tr('tmdb.key_empty') };
+    try {
+      await this.request('/configuration', k, undefined, 1);
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof TmdbAuthError) return { ok: false, error: tr('tmdb.key_rejected') };
+      return { ok: false, error: tr('tmdb.net_error') };
+    }
+  }
+
+  // ---------------------------------------------------------- estado/contagens
+
+  setAuto(on: boolean): void {
+    this.meta.auto = on;
+    this.d.store.save(META_KEY, this.meta);
+  }
+
+  setAll(on: boolean): void {
+    this.meta.all = on;
+    this.d.store.save(META_KEY, this.meta);
+  }
+
+  queueItems(all: boolean): TmdbQueueItem[] {
+    if (!this.supported) return [];
+    try {
+      return JSON.parse(this.raw.tmdb_queue_json(all)) as TmdbQueueItem[];
+    } catch {
+      return [];
+    }
+  }
+
+  queueCount(all: boolean = this.meta.all): number {
+    return this.queueItems(all).length;
+  }
+
+  estimateSecs(n: number): number {
+    return estimateSecs(n);
+  }
+
+  get counts(): TmdbCounts {
+    if (!this.supported) return { confirmed: 0, checked: 0, unapplied: 0 };
+    try {
+      return JSON.parse(this.raw.tmdb_counts_json()) as TmdbCounts;
+    } catch {
+      return { confirmed: 0, checked: 0, unapplied: 0 };
+    }
+  }
+
+  cancel(): void {
+    this.ctl?.abort();
+  }
+
+  private emit(): void {
+    this.d.onChange?.();
+  }
+
+  /** Política automática (momentos ociosos). Devolve `true` se iniciou. */
+  autoCheck(): boolean {
+    if (!this.supported || this.state.running || this.authFailed) return false;
+    if (!this.hasKey() || !this.meta.auto) return false;
+    const im = this.d.imdb;
+    if (im.meta.updatedAt <= 0 || im.state.running) return false;
+    if (this.queueCount(this.meta.all) <= 0 && this.counts.unapplied <= 0) return false;
+    void this.run(false);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ rede
+
+  /**
+   * GET na API do TMDb com a chave (parâmetro `api_key`, ou `Authorization: Bearer` se a chave for um
+   * token v4 `eyJ…`). 200 devolve o texto; 404 `missing`; 401 aborta tudo; 429 espera `Retry-After`;
+   * o resto tem recuo exponencial e, esgotado, `TmdbSkip`. Nenhuma mensagem leva URL ou chave.
+   */
+  private async request(path: string, key: string, signal: AbortSignal | undefined, tries: number = MAX_TRIES, limiter?: RateLimiter): Promise<Reply> {
+    const bearer = key.startsWith('eyJ');
+    const url = TMDB_API + path + (bearer ? '' : (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
+    const headers: Record<string, string> = bearer ? { Authorization: 'Bearer ' + key, Accept: 'application/json' } : { Accept: 'application/json' };
+    for (let attempt = 0; attempt < tries; attempt++) {
+      if (signal?.aborted) throw new Error('cancelado');
+      if (limiter) await limiter.take(signal);
+      let status = 0;
+      let retryAfter: string | null = null;
+      let body = '';
+      try {
+        const res = await this.d.net.open(url, { signal, headers });
+        status = res.status;
+        retryAfter = res.headers.get('retry-after');
+        if (status === 200 || res.ok) body = new TextDecoder('utf-8').decode(await res.arrayBuffer());
+      } catch {
+        if (signal?.aborted) throw new Error('cancelado');
+        status = 0; // falha de rede: tenta de novo com recuo
+      }
+      if (status === 200 || (status >= 200 && status < 300)) return { status: 'ok', body };
+      if (status === 404) return { status: 'missing' };
+      if (status === 401) throw new TmdbAuthError(tr('tmdb.key_rejected'));
+      if (attempt + 1 >= tries) break;
+      const secs = status === 429 ? retryDelaySecs(retryAfter, attempt) : Math.min(8, 0.5 * Math.pow(2, attempt));
+      await this.sleep(secs * 1000, signal);
+    }
+    throw new TmdbSkip('falha');
+  }
+
+  // ------------------------------------------------------------------- run
+
+  /** Confere os itens da fila (com `force`, esquece as conferências antes). Erros ficam em `state.error`. */
+  async run(force = false): Promise<void> {
+    if (this.state.running) return;
+    const key = this.key();
+    if (!this.supported || !key) return;
+    this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.state = { running: true, phase: 'checking', done: 0, total: 0, confirmed: 0, error: null };
+    this.pending = [];
+    this.emit();
+    let err: unknown = null;
+    try {
+      if (force) this.raw.tmdb_clear();
+      const queue = this.queueItems(this.meta.all);
+      this.state.total = queue.length;
+      this.emit();
+      await this.checkAll(queue, key);
+    } catch (e) {
+      err = e;
+    }
+    // o que já foi conferido fica guardado mesmo se a execução parou no meio
+    try {
+      await this.flush();
+    } catch (e) {
+      err = err ?? e;
+    }
+    // cancelado também aplica o que já foi confirmado (a nota vem de um arquivo pequeno, ~9 MB)
+    const cancelled = err instanceof Error && err.message === 'cancelado';
+    if (!err || cancelled) {
+      try {
+        await this.ratingsPhase(cancelled);
+      } catch (e) {
+        err = err ?? e;
+      }
+    }
+    if (err) {
+      if (err instanceof TmdbAuthError) {
+        this.authFailed = true;
+        this.state.error = tr('tmdb.key_rejected');
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.state.error = msg === 'cancelado' ? null : scrub(msg, key);
+      }
+    }
+    this.state.running = false;
+    this.state.phase = 'idle';
+    this.state.confirmed = this.counts.confirmed;
+    this.ctl = null;
+    this.emit();
+  }
+
+  private async checkAll(queue: TmdbQueueItem[], key: string): Promise<void> {
+    const signal = this.ctl?.signal;
+    const limiter = new RateLimiter(this.d.ratePerSec ?? RATE_PER_SEC, undefined, this.sleep);
+    let next = 0;
+    let stop: unknown = null;
+    let fails = 0;
+    let oks = 0;
+    const worker = async () => {
+      while (stop === null) {
+        if (signal?.aborted) {
+          stop = new Error('cancelado');
+          return;
+        }
+        const i = next++;
+        if (i >= queue.length) return;
+        try {
+          const rec = await this.checkOne(queue[i], key, signal, limiter);
+          fails = 0;
+          oks++;
+          this.pending.push(rec);
+          if (/"tmdb_id":[1-9]/.test(rec) && /"imdb_id":"tt/.test(rec)) this.state.confirmed++;
+          if (this.pending.length >= FLUSH_EVERY) await this.flush();
+        } catch (e) {
+          if (e instanceof TmdbSkip) {
+            // sem acesso nenhum depois de vários itens seguidos: não adianta insistir
+            if (++fails >= 20 && oks === 0) {
+              stop = new Error(tr('tmdb.net_error'));
+              return;
+            }
+          } else {
+            stop = e;
+            return;
+          }
+        }
+        this.state.done++;
+        this.emit();
+      }
+    };
+    const n = Math.max(1, Math.min(this.d.workers ?? WORKERS, queue.length));
+    const all: Promise<void>[] = [];
+    for (let i = 0; i < n; i++) all.push(worker());
+    await Promise.all(all);
+    if (stop !== null) throw stop;
+  }
+
+  /** Conduz a `TmdbSession` de um item até terminar e devolve o `rec`. */
+  private async checkOne(item: TmdbQueueItem, key: string, signal: AbortSignal | undefined, limiter: RateLimiter): Promise<string> {
+    const make = this.d.core.tmdbSession;
+    if (!make) throw new TmdbSkip('sem suporte');
+    const session = make(JSON.stringify(item));
+    try {
+      for (let guard = 0; guard < 40; guard++) {
+        const path = session.step();
+        if (path === '') {
+          // `{"rec":{...},"title":...}`: extrai o `rec` como texto, sem passar por número JS
+          const m = /^\{"rec":(\{.*?\}),"title":/.exec(session.result_json(this.d.nowSec()));
+          if (!m) throw new TmdbSkip('resposta inesperada');
+          return m[1];
+        }
+        const r = await this.request(path, key, signal, MAX_TRIES, limiter);
+        if (r.status === 'missing') session.feed_missing();
+        else session.feed(r.body);
+      }
+      throw new TmdbSkip('muitos pedidos');
+    } finally {
+      session.free?.();
+    }
+  }
+
+  /** Entrega as conferências pendentes ao núcleo e grava o estado. */
+  private async flush(): Promise<void> {
+    if (this.pending.length === 0) return;
+    const recs = this.pending;
+    this.pending = [];
+    this.raw.tmdb_merge('[' + recs.join(',') + ']');
+    await this.d.imdb.persist();
+  }
+
+  /** Baixa `title.ratings` só dos ids confirmados que ainda não têm nota, aplica e grava. */
+  private async ratingsPhase(ignoreCancel = false): Promise<void> {
+    const signal = ignoreCancel ? undefined : this.ctl?.signal;
+    this.state.phase = 'ratings';
+    this.emit();
+    const ids = JSON.parse(this.raw.tmdb_ids_without_rating_json()) as string[];
+    let updates = '[]';
+    if (ids.length > 0) updates = await this.d.imdb.ratingsFor(ids, { signal });
+    this.raw.tmdb_apply(updates, this.d.nowSec());
+    await this.d.imdb.persist();
+  }
+}

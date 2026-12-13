@@ -18,6 +18,7 @@ npm run dev         # http://127.0.0.1:5173
 - O servidor de DEV oferece duas rotas que **não existem no build de produção**:
   - `/__proxy?url=...&ua=...&dns=...`: repassa GET http/https (contorna CORS; reescreve manifestos HLS para que os segmentos também passem pelo proxy, mantendo `ua` e `dns`). `dns` escolhe o resolvedor de nomes (ver "DNS próprio"). Falhas viram 502 com o cabeçalho `x-tn-error: dns|timeout|network` e uma linha no console do servidor (só host e tipo de erro, nunca o caminho com usuário/senha).
   - `/__dev/file?path=...`: serve um arquivo local do seu disco (`.m3u`, `.m3u8`, `.xml`, `.gz`), só se existir.
+- **Configuração local de testes (só DEV)**: se existir `<raiz do repositório>/.tarsio-local/teste.env` (fora do Git), o servidor de DEV oferece `GET /__dev/config` (chave do TMDb, nome e existência da playlist) e `GET /__dev/playlist` (a lista, em fluxo), só para pedidos vindos de localhost; sem o arquivo respondem 404. Chaves do arquivo: `TMDB_API_KEY` e `TEST_PLAYLIST` (caminho absoluto de um `.m3u` local). Na primeira execução **sem fontes**, o app (apenas com `npm run dev`; o código sai do build de produção) adiciona a playlist como "Playlist de teste (DEV)" pelo mesmo caminho do arquivo local importado e guarda a chave no cofre de segredos. A chave nunca é impressa nem registrada.
 - Em Configurações > Fontes: "Arquivo M3U local (dev)" aceita um caminho do disco (ou abre o seletor de arquivos do navegador).
 - No navegador o vídeo usa `<video>` + hls.js (HLS) e mpegts.js (MPEG-TS). Streams `http://` só tocam via proxy em DEV.
 - Teclado do PC: setas, Enter (OK), Backspace/Esc (voltar), F1–F4 (cores), PgUp/PgDn (CH±), 0–9, Espaço (play/pause), I (info), M (menu de faixas). Dentro de um campo de texto só Enter, Esc, cima e baixo navegam; o resto digita.
@@ -102,6 +103,14 @@ o mouse é usado) = Voltar. Menu lateral, linhas de configuração, botões, cam
 player há play/pause, ±10 s, barra de progresso clicável (VOD), faixas e voltar; clicar no vídeo pausa/retoma. O foco
 continua sendo uma só coisa (índices das telas): o mouse apenas move esse foco, então D-pad e mouse se misturam.
 Apertar uma tecla esconde os controles de mouse.
+
+## Confirmação pela capa (TMDb, opcional)
+
+Em **Configurações > TMDb (opcional)** o usuário pode informar uma chave da API do TMDb (v3, ou token v4 que começa com `eyJ`; fica no cofre de segredos da casca, mascarada, nunca nas preferências). Com chave, os filmes/séries com capa do TMDb (`image.tmdb.org/t/p/<tam>/<arquivo>`) cujo casamento só pelo IMDb é incerto são conferidos: busca no TMDb pelo título, compara o arquivo da capa e pega o `imdb_id` (`/movie/{id}?append_to_response=external_ids`). A nota continua vindo das bases do IMDb. Sem chave nada muda.
+
+- `src/core/tmdb.ts` (`TmdbManager`): 6 trabalhadores com limite global de 20 pedidos/s, `Retry-After` no 429 (até 6 tentativas), 401 aborta com "Chave do TMDb recusada…", outras falhas têm recuo e o item é pulado (tenta de novo na próxima vez). A lógica de cada item (`TmdbSession`) é do núcleo Rust; os pedidos passam pela mesma camada `Net` (DNS/proxy). O estado vai junto com o das notas (`imdb-state`).
+- Automático (`autoCheck`): só com chave, opção ligada, notas do IMDb já buscadas alguma vez e algo a conferir; roda depois da atualização do IMDb.
+- Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
 
 ## Busca
 

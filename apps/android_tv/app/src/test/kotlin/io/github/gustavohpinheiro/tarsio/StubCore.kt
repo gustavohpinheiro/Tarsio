@@ -23,6 +23,7 @@ import uniffi.iptv_ffi.PlaybackInfo
 import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.ProgrammeItem
 import uniffi.iptv_ffi.ScreenId
+import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.SearchResults
 import uniffi.iptv_ffi.SeriesDetails
 import uniffi.iptv_ffi.SourceStats
@@ -91,6 +92,21 @@ open class StubCore : TvCore {
     override fun itemsPageSorted(kind: MediaKind, category: String?, cursor: String?, limit: Int, sort: ItemSort, minRating10: Int): ItemsPage {
         calls += "sorted:$sort:$minRating10"
         return sortedImpl(sort, minRating10)
+    }
+    var tmdb = TmdbStatus(false, 0u, 0u, 0u, null, false, false, false, 0u, 0u, 0u, 0u)
+    var tmdbTestError: String? = null
+    override fun tmdbStatus() = tmdb
+    override fun tmdbStart(force: Boolean) { calls += "tmdbStart:$force" }
+    override fun tmdbCancel() { calls += "tmdbCancel" }
+    override fun tmdbSetAuto(on: Boolean) { calls += "tmdbAuto:$on" }
+    override fun tmdbSetVerifyAll(on: Boolean) { calls += "tmdbVerifyAll:$on" }
+    override fun tmdbAttribution() = "attrib"
+    override fun tmdbSaveKey(key: String): Boolean { calls += "tmdbSave:${key.length}"; return true }
+    override fun tmdbClearKey() { calls += "tmdbClear" }
+    override fun tmdbLoadStoredKey() = false
+    override fun tmdbTestKey(key: String?) {
+        calls += "tmdbTest"
+        tmdbTestError?.let { throw uniffi.iptv_ffi.FfiException.Invalid(it) }
     }
     override fun imdbStatus() = imdb
     override fun imdbStart(redo: Boolean) { calls += "imdbStart:$redo" }

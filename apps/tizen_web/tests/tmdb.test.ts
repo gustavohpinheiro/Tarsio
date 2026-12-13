@@ -1,0 +1,381 @@
+import { describe, expect, it } from 'vitest';
+import { gzipSync } from 'node:zlib';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { Core } from '../src/core/engine';
+import { ImdbManager } from '../src/core/imdb';
+import { estimateSecs, RateLimiter, retryDelaySecs, scrub, SECRET_REF, TmdbManager, type SleepFn } from '../src/core/tmdb';
+import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
+import { allKeys, rowOf } from '../src/ui/strings';
+import type { EngineApi, TmdbSessionApi } from '../src/types';
+
+const NOW = 1_800_000_000;
+const KEY = 'chave-de-teste';
+
+describe('regras puras', () => {
+  it('estimativa: ceil(n * 2,6 / 20)', () => {
+    expect(estimateSecs(0)).toBe(0);
+    expect(estimateSecs(100)).toBe(13);
+    expect(estimateSecs(20)).toBe(3);
+  });
+
+  it('Retry-After: segundos, padrão 2·2^tentativa, teto de 60 s', () => {
+    expect(retryDelaySecs('3', 0)).toBe(3);
+    expect(retryDelaySecs('999', 0)).toBe(60);
+    expect(retryDelaySecs(null, 0)).toBe(2);
+    expect(retryDelaySecs(null, 2)).toBe(8);
+    expect(retryDelaySecs(null, 9)).toBe(60);
+  });
+
+  it('limitador: no máximo `perSec` pedidos por segundo', async () => {
+    let t = 0;
+    const slept: number[] = [];
+    const sleep: SleepFn = async (ms) => {
+      slept.push(ms);
+      t += ms;
+    };
+    const rl = new RateLimiter(20, () => t, sleep);
+    for (let i = 0; i < 20; i++) await rl.take(); // balde cheio: sem espera
+    expect(slept).toEqual([]);
+    for (let i = 0; i < 20; i++) await rl.take();
+    expect(t).toBeGreaterThanOrEqual(950); // mais 20 pedidos custam ~1 s
+    expect(t).toBeLessThanOrEqual(1100);
+  });
+
+  it('scrub tira chave e URLs', () => {
+    const m = scrub(`falhou https://api.themoviedb.org/3/x?api_key=${KEY} com ${KEY}`, KEY);
+    expect(m).not.toContain(KEY);
+    expect(m).not.toContain('themoviedb');
+  });
+
+  it('textos tmdb.* existem nos três idiomas e a atribuição é a exigida', () => {
+    const ks = allKeys().filter((k) => k.startsWith('tmdb.'));
+    expect(ks.length).toBeGreaterThan(20);
+    for (const k of ks) expect(rowOf(k)!.every((s) => s.length > 0), k).toBe(true);
+    expect(rowOf('tmdb.attribution')![0]).toBe('Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.');
+    expect(rowOf('tmdb.title')![0]).toBe('TMDb (opcional)');
+  });
+});
+
+// ------------------------------------------------------------------------- wasm real (Node)
+
+const wasmDir = path.resolve(__dirname, 'wasm-node');
+const has = fs.existsSync(path.join(wasmDir, 'iptv_wasm.js'));
+
+const gz = (s: string) => new Uint8Array(gzipSync(Buffer.from(s, 'utf8')));
+const AKAS = 'titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n';
+const BASICS =
+  'tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n' +
+  'tt0000001\tmovie\tFilme Bom\tFilme Bom\t0\t2020\t\\N\t100\tDrama\n' +
+  'tt0000002\tmovie\tFilme Bom Original\tFilme Bom Original\t0\t2020\t\\N\t100\tDrama\n';
+const RATINGS = 'tconst\taverageRating\tnumVotes\ntt0000001\t6.0\t1000\ntt0000002\t8.8\t200000\n';
+const poster = (f: string) => `https://image.tmdb.org/t/p/w300/${f}`;
+const M3U =
+  '#EXTM3U\n' +
+  `#EXTINF:-1 tvg-logo="${poster('abc.jpg')}" group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n` +
+  `#EXTINF:-1 tvg-logo="${poster('zzz.jpg')}" group-title="FILMES | DRAMA",Sem Registro No Tmdb (2019)\nhttp://h/movie/u/p/2.mp4\n`;
+
+interface Call {
+  url: string;
+  headers?: Record<string, string>;
+}
+
+type Reply = { status: number; body?: string; headers?: Record<string, string> };
+type Handler = (url: URL, n: number) => Reply | Promise<Reply>;
+
+/** Rede falsa: IMDb (title.ratings em fluxo) e TMDb (JSON enlatado pelo `tmdb`). */
+function fakeNet(tmdb: Handler) {
+  const calls: Call[] = [];
+  const hits = new Map<string, number>();
+  const net = {
+    dev: false,
+    resolve: (u: string) => u,
+    devFileUrl: (p: string) => 'dev:' + p,
+    open: async (url: string, o: { signal?: AbortSignal; headers?: Record<string, string> } = {}) => {
+      calls.push({ url, headers: o.headers });
+      if (o.signal?.aborted) throw new Error('cancelado');
+      if (url.includes('datasets.imdbws.com')) {
+        const bytes = gz(RATINGS);
+        let i = 0;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          arrayBuffer: async () => bytes.buffer,
+          body: { getReader: () => ({ read: async () => (i++ === 0 ? { done: false, value: bytes } : { done: true }) }) },
+        };
+      }
+      const u = new URL(url);
+      const n = (hits.get(u.pathname) ?? 0) + 1;
+      hits.set(u.pathname, n);
+      const r = await tmdb(u, n);
+      const enc = new TextEncoder().encode(r.body ?? '{}');
+      return {
+        ok: r.status >= 200 && r.status < 300,
+        status: r.status,
+        headers: { get: (h: string) => r.headers?.[h.toLowerCase()] ?? null },
+        arrayBuffer: async () => enc.buffer.slice(enc.byteOffset, enc.byteOffset + enc.byteLength),
+        body: null,
+      };
+    },
+  };
+  const tmdbCalls = () => calls.filter((c) => c.url.includes('api.themoviedb.org'));
+  return { net: net as never, calls, tmdbCalls };
+}
+
+/** TMDb falso: "Filme Bom" -> id 100 com a capa /abc.jpg e `imdb_id` tt0000002; o resto não existe. */
+const goodTmdb: Handler = (u) => {
+  if (u.pathname === '/3/search/movie') {
+    const q = u.searchParams.get('query') ?? '';
+    if (q.startsWith('Filme Bom')) return { status: 200, body: JSON.stringify({ results: [{ id: 100, poster_path: '/abc.jpg' }] }) };
+    return { status: 200, body: JSON.stringify({ results: [] }) };
+  }
+  if (u.pathname === '/3/movie/100') {
+    return {
+      status: 200,
+      body: JSON.stringify({ id: 100, poster_path: '/abc.jpg', title: 'Filme Bom', release_date: '2020-05-01', external_ids: { imdb_id: 'tt0000002' } }),
+    };
+  }
+  if (u.pathname === '/3/configuration') return { status: 200, body: '{"images":{}}' };
+  return { status: 404 };
+};
+
+describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
+  const req = createRequire(import.meta.url);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const wasm = req(path.join(wasmDir, 'iptv_wasm.js')) as {
+    Engine: new () => EngineApi;
+    tmdb_session: (j: string) => TmdbSessionApi;
+  };
+
+  /** Núcleo com a lista carregada e o IMDb já casado (Filme Bom -> tt0000001, por título/ano). */
+  function setup(tmdb: Handler, o: { ratePerSec?: number } = {}) {
+    const e = new wasm.Engine();
+    e.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
+    const job = e.imdb_job(2026);
+    [AKAS, BASICS, RATINGS].forEach((t, i) => {
+      job.begin(i);
+      job.push(gz(t));
+      job.end();
+    });
+    e.imdb_merge(job.finish(NOW));
+    const core = new Core(e, (() => '') as never, undefined, (j) => wasm.tmdb_session(j));
+    const n = fakeNet(tmdb);
+    const kv = new MemoryKV();
+    const store = new Store(kv);
+    const blobs = new MemoryBlobStore();
+    const imdb = new ImdbManager({ core, net: n.net, store, blobs, nowSec: () => NOW, localDir: () => '' });
+    imdb.meta.updatedAt = NOW - 10;
+    const sleeps: number[] = [];
+    const tm = new TmdbManager({
+      core,
+      net: n.net,
+      store,
+      imdb,
+      nowSec: () => NOW,
+      sleep: async (ms, signal) => {
+        sleeps.push(ms);
+        if (signal?.aborted) throw new Error('cancelado');
+      },
+      ratePerSec: o.ratePerSec ?? 100_000,
+    });
+    const items = () => (JSON.parse(e.items_page('vod', '', 0, 20)) as { items: { name: string; imdb?: { r: number; id: string } }[] }).items;
+    return { e, core, tm, imdb, n, kv, store, blobs, sleeps, items };
+  }
+
+  it('sem chave nada muda: não consulta nada e a fila não dispara', async () => {
+    const s = setup(goodTmdb);
+    expect(s.tm.hasKey()).toBe(false);
+    expect(s.tm.autoCheck()).toBe(false);
+    await s.tm.run(false);
+    expect(s.n.tmdbCalls()).toHaveLength(0);
+    expect(s.items().find((i) => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe('tt0000001');
+  });
+
+  it('confirmação pela capa sobrepõe o casamento por título (ponta a ponta) e a chave fica só no cofre', async () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    expect(s.tm.hasKey()).toBe(true);
+    s.tm.setAll(true); // o casamento por título/ano parecia certo: só entra com "verificar todos"
+    expect(s.tm.queueCount(true)).toBe(2);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.tm.state.running).toBe(false);
+
+    const filme = s.items().find((i) => i.name.startsWith('Filme Bom'))!;
+    expect(filme.imdb).toMatchObject({ id: 'tt0000002', r: 8.8 });
+    expect(s.tm.counts.confirmed).toBe(1);
+    expect(s.tm.counts.unapplied).toBe(0);
+
+    // a chave viajou como api_key e não ficou em nenhum outro lugar do armazenamento
+    const urls = s.n.tmdbCalls().map((c) => c.url);
+    expect(urls.every((u) => u.includes('api_key=' + KEY))).toBe(true);
+    expect(JSON.parse(s.kv.getItem('tn:secrets')!).data[SECRET_REF]).toBe(KEY);
+    for (const k of ['tn:tmdb', 'tn:imdb', 'tn:prefs']) expect(s.kv.getItem(k) ?? '').not.toContain(KEY);
+    // o estado persistido (IndexedDB) leva as conferências, sem a chave
+    const blob = await s.blobs.get('imdb-state');
+    expect(blob).not.toBeNull();
+    expect(new TextDecoder().decode(blob!)).not.toContain(KEY);
+  });
+
+  it('cache negativo e sem nova consulta na segunda execução', async () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    await s.tm.run(false);
+    const first = s.n.tmdbCalls().length;
+    expect(first).toBeGreaterThan(2);
+    // "Sem Registro" não existe: ficou gravado como não encontrado
+    expect(s.tm.counts.checked).toBe(2);
+    expect(s.tm.queueCount(true)).toBe(0);
+    await s.tm.run(false);
+    expect(s.n.tmdbCalls()).toHaveLength(first);
+    expect(s.tm.autoCheck()).toBe(false); // nada a conferir nem a aplicar
+    // "Conferir de novo" esquece e consulta tudo outra vez
+    await s.tm.run(true);
+    expect(s.n.tmdbCalls().length).toBeGreaterThanOrEqual(first * 2);
+  });
+
+  it('404 vira "não encontrado" (feed_missing) e fica no cache negativo', async () => {
+    const s = setup(() => ({ status: 404 }));
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.tm.counts.checked).toBe(2);
+    expect(s.tm.counts.confirmed).toBe(0);
+    expect(s.tm.queueCount(true)).toBe(0);
+  });
+
+  it('429: espera o Retry-After uma vez e depois conclui', async () => {
+    let first = true;
+    const s = setup((u, n) => {
+      if (first && u.pathname === '/3/search/movie') {
+        first = false;
+        return { status: 429, headers: { 'retry-after': '3' } };
+      }
+      return goodTmdb(u, n);
+    });
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.sleeps).toContain(3000);
+    expect(s.tm.counts.confirmed).toBe(1);
+  });
+
+  it('401 aborta a execução com mensagem clara, sem a chave e sem insistir no modo automático', async () => {
+    const s = setup(() => ({ status: 401, body: '{"status_message":"Invalid API key"}' }));
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toMatch(/Chave do TMDb recusada/);
+    expect(s.tm.state.error).not.toContain(KEY);
+    expect(s.tm.state.running).toBe(false);
+    expect(s.tm.counts.checked).toBe(0);
+    expect(s.tm.autoCheck()).toBe(false);
+    expect(s.tm.queueCount(true)).toBe(2); // nada foi gravado: tenta de novo com chave nova
+    // trocar a chave libera de novo
+    s.tm.setKey('outra-chave-de-teste');
+    expect(s.tm.state.error).toBeNull();
+  });
+
+  it('falhas de rede com a chave na mensagem: nada vaza e o item é pulado (não gravado)', async () => {
+    const s = setup(() => ({ status: 500 }));
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    const net = s.n as unknown as { open: (u: string, o: unknown) => Promise<unknown> };
+    const real = net.open;
+    net.open = async (u: string, o: unknown) => {
+      if (u.includes('themoviedb')) throw new Error(`fetch failed ${u}`);
+      return real(u, o);
+    };
+    await s.tm.run(false);
+    expect(JSON.stringify(s.tm.state)).not.toContain(KEY);
+    expect(s.tm.counts.checked).toBe(0); // pulados: tentam de novo na próxima vez
+    expect(s.tm.queueCount(true)).toBe(2);
+    const t = await s.tm.testKey();
+    expect(t.ok).toBe(false);
+    expect(JSON.stringify(t)).not.toContain(KEY);
+    expect(JSON.stringify(t)).not.toContain('themoviedb');
+  });
+
+  it('token v4 (eyJ…) vai no cabeçalho Authorization e não na URL', async () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey('eyJ-token-de-teste');
+    s.tm.setAll(true);
+    await s.tm.run(false);
+    const calls = s.n.tmdbCalls();
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) {
+      expect(c.headers?.Authorization).toBe('Bearer eyJ-token-de-teste');
+      expect(c.url).not.toContain('api_key');
+    }
+    expect(s.tm.counts.confirmed).toBe(1);
+  });
+
+  it('testKey: 200 ok, 401 recusada', async () => {
+    const ok = setup(goodTmdb);
+    expect(await ok.tm.testKey(KEY)).toEqual({ ok: true });
+    expect(ok.n.tmdbCalls()[0].url).toContain('/configuration?api_key=' + KEY);
+    const bad = setup(() => ({ status: 401 }));
+    const r = await bad.tm.testKey(KEY);
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/recusada/);
+    expect(r.error).not.toContain(KEY);
+    expect((await ok.tm.testKey('')).ok).toBe(false);
+  });
+
+  it('cancelar interrompe sem erro e guarda o que já estava pronto', async () => {
+    let release: (() => void) | null = null;
+    const s = setup(async (u, n) => {
+      if (u.pathname === '/3/search/movie' && (u.searchParams.get('query') ?? '').startsWith('Sem')) {
+        // segura o 2º item até o cancelamento
+        await new Promise<void>((r) => (release = r));
+      }
+      return goodTmdb(u, n);
+    });
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    const p = s.tm.run(false);
+    for (let i = 0; i < 200 && !release; i++) await new Promise((r) => setTimeout(r, 5));
+    expect(release).not.toBeNull();
+    s.tm.cancel();
+    (release as unknown as () => void)();
+    await p;
+    expect(s.tm.state.running).toBe(false);
+    expect(s.tm.state.error).toBeNull();
+    // o item que terminou antes do cancelamento foi gravado; o outro continua na fila
+    expect(s.tm.counts.checked).toBeLessThanOrEqual(1);
+    expect(s.tm.queueCount(true)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('autoCheck: exige chave, "automático", notas do IMDb já buscadas e algo a conferir', async () => {
+    const s = setup(goodTmdb);
+    expect(s.tm.autoCheck()).toBe(false); // sem chave
+    s.tm.setKey(KEY);
+    s.imdb.meta.updatedAt = 0;
+    expect(s.tm.autoCheck()).toBe(false); // IMDb nunca rodou
+    s.imdb.meta.updatedAt = NOW;
+    s.tm.setAuto(false);
+    expect(s.tm.autoCheck()).toBe(false);
+    s.tm.setAuto(true);
+    s.tm.setAll(true);
+    s.imdb.state.running = true;
+    expect(s.tm.autoCheck()).toBe(false); // IMDb em andamento
+    s.imdb.state.running = false;
+    expect(s.tm.autoCheck()).toBe(true);
+    expect(s.tm.autoCheck()).toBe(false); // já em execução
+    while (s.tm.state.running) await new Promise((r) => setTimeout(r, 5));
+    expect(s.tm.counts.confirmed).toBe(1);
+  });
+
+  it('clearKey remove a chave do cofre', () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    s.tm.clearKey();
+    expect(s.tm.hasKey()).toBe(false);
+    expect(s.kv.getItem('tn:secrets')).not.toContain(KEY);
+  });
+});

@@ -289,6 +289,7 @@ impl Engine {
             }
             RuntimeEvent::EpgFailed { message } => l.on_event(EngineEvent::EpgFailed { message }),
             RuntimeEvent::ImdbChanged => l.on_event(EngineEvent::ImdbChanged),
+            RuntimeEvent::TmdbChanged => l.on_event(EngineEvent::TmdbChanged),
             _ => {}
         })));
     }
@@ -849,6 +850,63 @@ impl Engine {
     /// Texto de atribuição exigido pelo IMDb.
     pub fn imdb_attribution(&self) -> String {
         iptv_ratings::ATTRIBUTION.to_string()
+    }
+
+    // ------------------------------------------------------ confirmação pela capa (TMDb)
+
+    /// Entrega a chave do TMDb (guardada pela casca no cofre) a esta sessão; vazio apaga.
+    /// A chave nunca é gravada no banco.
+    pub fn tmdb_set_key(&self, key: String) {
+        self.rt.tmdb_set_key(Some(&key));
+    }
+
+    /// Situação da confirmação pela capa.
+    pub fn tmdb_status(&self) -> TmdbStatus {
+        let s = self.rt.tmdb_status();
+        TmdbStatus {
+            running: s.state.running,
+            phase: s.state.phase as u32,
+            done: s.state.done,
+            total: s.state.total,
+            error: s.state.error,
+            has_key: s.has_key,
+            auto_enabled: s.auto_enabled,
+            verify_all: s.verify_all,
+            confirmed: s.confirmed,
+            checked: s.checked,
+            queue: s.queue,
+            estimate_secs: s.estimate_secs,
+        }
+    }
+
+    /// Pedido do usuário: confere as capas pendentes e aplica o `imdb_id` confirmado às notas.
+    /// `force` ("Conferir de novo") esquece as conferências e refaz tudo.
+    pub fn tmdb_start(&self, force: bool) {
+        self.rt.tmdb_start(force);
+    }
+
+    pub fn tmdb_cancel(&self) {
+        self.rt.tmdb_cancel();
+    }
+
+    pub fn tmdb_set_auto(&self, on: bool) {
+        self.rt.tmdb_set_auto(on);
+    }
+
+    pub fn tmdb_set_verify_all(&self, on: bool) {
+        self.rt.tmdb_set_verify_all(on);
+    }
+
+    /// "Testar chave": uma requisição ao TMDb (chame fora da thread principal).
+    pub fn tmdb_test_key(&self, key: String) -> Res<()> {
+        self.rt.tmdb_test_key(&key).map_err(|e| FfiError::Invalid {
+            detail: e.user_message(),
+        })
+    }
+
+    /// Texto de atribuição exigido pelo TMDb.
+    pub fn tmdb_attribution(&self) -> String {
+        iptv_ratings::tmdb::ATTRIBUTION.to_string()
     }
 
     pub fn channel_by_number(&self, number: u32) -> Res<Option<MediaItem>> {
