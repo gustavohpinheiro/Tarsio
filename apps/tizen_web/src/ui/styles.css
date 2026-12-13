@@ -1323,3 +1323,53 @@ body.pointer .poster:hover .card-w {
 .imdb-line .muted {
   font-size: 20px;
 }
+
+/* Menu recolhido (Filmes, Séries, Ao vivo): só ícones; com foco abre por cima do conteúdo,
+   sem mudar a largura das colunas (nada é recalculado nas grades virtuais). */
+.screen.compact-menu .menu {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 104px;
+  padding: 36px 16px;
+  z-index: 20;
+  overflow: hidden;
+}
+.screen.compact-menu .content {
+  margin-left: 104px;
+}
+.screen.compact-menu .menu-item,
+.screen.compact-menu .brand {
+  white-space: nowrap;
+}
+.screen.compact-menu:not(.menu-open) .menu-item span,
+.screen.compact-menu:not(.menu-open) .brand span,
+.screen.compact-menu:not(.menu-open) .menu-back {
+  display: none;
+}
+.screen.compact-menu:not(.menu-open) .menu-item {
+  justify-content: center;
+  padding: 0;
+}
+.screen.compact-menu:not(.menu-open) .brand {
+  justify-content: center;
+  padding: 0 0 28px;
+}
+.screen.compact-menu.menu-open .menu {
+  width: 280px;
+  box-shadow: 24px 0 48px rgba(0, 0, 0, 0.55);
+}
+
+/* categoria: nome em até duas linhas (nada de reticências no meio do nome) */
+.row.cat-row {
+  font-size: 24px;
+  line-height: 1.2;
+}
+.row .cat-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-word;
+}

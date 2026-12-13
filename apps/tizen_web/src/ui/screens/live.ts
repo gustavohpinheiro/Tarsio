@@ -10,6 +10,7 @@ import type { CategoryInfo, Item, NowNext } from '../../types';
 import { fmtClock, tr } from '../strings';
 import type { Ctx } from '../ctx';
 import { clear, h } from '../dom';
+import { displayCategoryNames } from '../catnames';
 import { lazyImg } from '../img';
 import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
@@ -48,16 +49,18 @@ export class LiveScreen extends MainScreen {
   private sig = '';
 
   constructor(ctx: Ctx) {
-    super(ctx, 'live');
+    super(ctx, 'live', false, true);
     this.scoped = new ScopedSearch({ page: (k, c, o, l) => ctx.core.page(k, c, o, l), search: (q, l) => ctx.core.search(q, l) }, 'live');
     this.catView = new VirtualView<CatRow>({
-      rowH: 64,
+      rowH: 76,
       viewportH: 820,
       render: (el, c) => {
         el.className = 'vcell row focusable';
         el.textContent = '';
         if (!c) return;
-        el.appendChild(h('span', { class: 'name ell', text: c.name }));
+        el.className = 'vcell row cat-row focusable';
+        el.title = c.name;
+        el.appendChild(h('span', { class: 'name cat-name', text: c.name }));
         if (c.locked) el.appendChild(h('span', { class: 'badge tag-locked', text: '🔒' }));
         else if (c.count !== undefined) el.appendChild(h('span', { class: 'sub', text: String(c.count) }));
       },
@@ -130,7 +133,7 @@ export class LiveScreen extends MainScreen {
     this.previewBox = h('div', { class: 'preview' }, h('div', { class: 'ph', text: tr('live.press_ok') }));
     this.epgBox = h('div', { class: 'epg-card' });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
-    const left = h('div', { class: 'col', style: { width: '320px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '440px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
     const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.empty);
     const right = h('div', { class: 'col', style: { flex: '1' } }, this.previewBox, this.epgBox);
     this.content.appendChild(h('div', { class: 'cols' }, left, mid, right));
@@ -157,7 +160,7 @@ export class LiveScreen extends MainScreen {
     this.cats = [
       { id: '', name: tr('common.all') },
       { id: FAV, name: tr('live.favorites_cat') },
-      ...infos.map((c) => ({ id: c.id, name: c.name, count: c.count, locked: c.locked })),
+      ...((names) => infos.map((c, i) => ({ id: c.id, name: names[i], count: c.count, locked: c.locked })))(displayCategoryNames(infos.map((c) => c.name))),
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
   }

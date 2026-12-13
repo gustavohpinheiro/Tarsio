@@ -28,6 +28,8 @@ export abstract class MainScreen implements Screen {
     protected readonly ctx: Ctx,
     readonly route: Route,
     startInMenu = false,
+    /** Menu só com ícones (abre por cima do conteúdo ao receber foco): sobra largura para colunas. */
+    compactMenu = false,
   ) {
     this.menuIdx = Math.max(0, MENU.findIndex((m) => m.route === route));
     this.content = h('div', { class: 'content' });
@@ -53,7 +55,9 @@ export abstract class MainScreen implements Screen {
       back.addEventListener('click', () => this.ctx.pressBack());
       menu.appendChild(back);
     }
-    this.el = h('div', { class: 'screen' }, menu, this.content);
+    this.el = h('div', { class: compactMenu ? 'screen compact-menu' : 'screen' }, menu, this.content);
+    // mouse: sair do menu recolhido o fecha (o foco volta ao conteúdo)
+    if (compactMenu) menu.addEventListener('mouseleave', () => this.enterContent());
     if (startInMenu) this.zone = 'menu';
     this.paintMenu();
   }
@@ -92,6 +96,7 @@ export abstract class MainScreen implements Screen {
   }
 
   private paintMenu(): void {
+    this.el?.classList.toggle('menu-open', this.zone === 'menu');
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
       it.classList.toggle('current', MENU[i].route === this.route);

@@ -11,6 +11,7 @@ import type { Item, Kind } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
+import { displayCategoryNames } from '../catnames';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
 import { tr } from '../strings';
@@ -64,16 +65,18 @@ export class CatalogScreen extends MainScreen {
     ctx: Ctx,
     private readonly kind: Extract<Kind, 'vod' | 'series'>,
   ) {
-    super(ctx, kind === 'vod' ? 'movies' : 'series');
+    super(ctx, kind === 'vod' ? 'movies' : 'series', false, true);
     this.scoped = new ScopedSearch({ page: (k, c, o, l) => ctx.core.page(k, c, o, l), search: (q, l) => ctx.core.search(q, l) }, kind);
     this.catView = new VirtualView<CatRow>({
-      rowH: 64,
+      rowH: 76,
       viewportH: 860,
       render: (el, c) => {
         el.className = 'vcell row focusable';
         el.textContent = '';
         if (!c) return;
-        el.appendChild(h('span', { class: 'name ell', text: c.name }));
+        el.className = 'vcell row cat-row focusable';
+        el.title = c.name;
+        el.appendChild(h('span', { class: 'name cat-name', text: c.name }));
         if (c.locked) el.appendChild(h('span', { class: 'badge tag-locked', text: '🔒' }));
         else if (c.count !== undefined) el.appendChild(h('span', { class: 'sub', text: String(c.count) }));
       },
@@ -148,7 +151,7 @@ export class CatalogScreen extends MainScreen {
     this.empty.style.display = 'none';
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.sortChip, this.filterChip, this.countEl);
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
-    const left = h('div', { class: 'col', style: { width: '280px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
+    const left = h('div', { class: 'col', style: { width: '456px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
     const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
     this.build();
@@ -169,7 +172,7 @@ export class CatalogScreen extends MainScreen {
     this.cats = [
       { id: '', name: tr('common.all') },
       { id: FAV, name: tr('live.favorites_cat') },
-      ...infos.map((c2) => ({ id: c2.id, name: c2.name, count: c2.count, locked: c2.locked })),
+      ...((names) => infos.map((c2, i) => ({ id: c2.id, name: names[i], count: c2.count, locked: c2.locked })))(displayCategoryNames(infos.map((c2) => c2.name))),
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));

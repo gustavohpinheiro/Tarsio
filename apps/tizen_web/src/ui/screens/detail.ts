@@ -156,7 +156,11 @@ export class DetailScreen implements Screen {
     this.ctx.resume.setSeriesTotal(this.item.id, total);
     seasons.forEach((s, i) => {
       const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
-      const row = h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } }, h('span', { class: 'name', text: tr('detail.season_n', s.season, done, s.episodes.length) }));
+      const row = h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } },
+        h('span', { class: 'name', text: tr('detail.season', s.season) }),
+        // "0/24" parecia erro: mostra o total e só fala em vistos quando houver algum
+        h('span', { class: 'muted', style: { marginLeft: 'auto', paddingLeft: '12px', fontSize: '18px', whiteSpace: 'nowrap' }, text: done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length) }),
+      );
       row.addEventListener('mouseenter', () => {
         if (this.zone === 'seasons' && this.seasonIdx === i) return;
         this.zone = 'seasons';
