@@ -193,9 +193,25 @@ function devTools(): Plugin {
   };
 }
 
-export default defineConfig({
+/**
+ * Build de teste para a TV do desenvolvedor (`vite build --mode teste`): embute a URL da playlist de
+ * teste servida na rede local (`TN_TEST_PLAYLIST_URL`, posta por `scripts/teste-tv.mjs`) e a chave do
+ * TMDb de `.tarsio-local/teste.env`. Só sai em `dist/` (ignorado pelo Git); nos demais modos é `null`.
+ */
+function testConfig(mode: string): { playlistUrl: string; playlistName: string; tmdbKey: string } | null {
+  if (mode !== 'teste') return null;
+  const env = readDevEnv() ?? {};
+  return {
+    playlistUrl: process.env.TN_TEST_PLAYLIST_URL ?? '',
+    playlistName: env.TEST_PLAYLIST ? path.basename(env.TEST_PLAYLIST) : 'teste.m3u',
+    tmdbKey: env.TMDB_API_KEY ?? '',
+  };
+}
+
+export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [devTools()],
+  define: { __TN_TEST__: JSON.stringify(testConfig(mode)) },
   server: { port: 5173, strictPort: false, host: '127.0.0.1' },
   build: {
     target: 'es2017',
@@ -214,4 +230,4 @@ export default defineConfig({
     include: ['tests/**/*.test.ts'],
     environment: 'node',
   },
-});
+}));

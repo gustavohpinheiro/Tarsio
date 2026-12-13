@@ -223,6 +223,14 @@ export class App implements Ctx {
             hasSources: () => this.core.snapshot().sources.length > 0,
           }),
         );
+      } else if (__TN_TEST__ && sources.length === 0) {
+        // build de teste (`npm run teste:tv`): já abre com a playlist do PC e a chave do TMDb
+        if (__TN_TEST__.tmdbKey) this.tmdb.setKey(__TN_TEST__.tmdbKey);
+        if (__TN_TEST__.playlistUrl)
+          this.dispatch({
+            type: 'add_source',
+            source: { id: 'stest', name: 'Playlist de teste', kind: 'm3u_url', url: __TN_TEST__.playlistUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: null },
+          });
       }
     });
     setInterval(() => this.tick(), 500);
