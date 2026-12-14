@@ -83,6 +83,14 @@ impl Engine {
         iptv_core::playback::seek_step_ms(repetitions)
     }
 
+    pub fn video_resolution(&self, width: f64, height: f64) -> String { iptv_core::playback::video_resolution(width, height).to_owned() }
+    pub fn video_codec(&self, codec: &str) -> String { iptv_core::playback::video_codec(codec).to_owned() }
+    pub fn video_hdr(&self, info: &str) -> bool { serde_json::from_str(info).is_ok_and(|v| iptv_core::playback::video_hdr(&v)) }
+    pub fn video_layout(&self, rect: &str, mode: &str, width: f64, height: f64, sar: Option<f64>, automatic: bool) -> Result<String, JsError> {
+        let rect = serde_json::from_str(rect).map_err(|e| js(format!("{e}")))?;
+        serde_json::to_string(&iptv_core::playback::video_layout(rect, mode, width, height, sar, automatic)).map_err(|e| js(format!("{e}")))
+    }
+
     pub fn xtream_preferred_format(
         &self,
         account: Option<String>,

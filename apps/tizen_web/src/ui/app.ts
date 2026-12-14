@@ -274,7 +274,7 @@ export class App implements Ctx {
         show();
       }),
     });
-    const adapter = createPlayer();
+    const adapter = createPlayer(core.raw);
     const host = document.getElementById('video-host') as HTMLElement;
     adapter.init(host);
     document.body.classList.toggle('native-video', adapter.name === 'avplay');

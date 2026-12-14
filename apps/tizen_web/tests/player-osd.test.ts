@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
-import { aspectRect, classifyQuality, codecName, letterboxRect, pixelAspect, automaticVideoRect, parsePixelAspect } from '../src/player/adapter';
+import { videoLayout, pixelAspect, parsePixelAspect, type Rect, type AspectMode } from '../src/player/adapter';
+const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const core = new Engine();
+const aspectRect = (r: Rect, mode: AspectMode) => videoLayout(core, r, mode).rect;
+const classifyQuality = (q: {width: number; height: number} | null) => q ? core.video_resolution(q.width, q.height) || null : null;
+const codecName = (s: string) => core.video_codec(s);
+const automaticVideoRect = (r: Rect, w: number, h: number, sar: number | null) => videoLayout(core, r, 'auto', w, h, sar, true).rect;
+const letterboxRect = (r: Rect, w: number, h: number, sar = 1) => automaticVideoRect(r, w, h, sar);
 import { detectKeyProfile, mapKey, isBackCode, remapKey } from '../src/input/keys';
 describe('key profiles', () => {
   it('detects platforms and applies overrides', () => {
@@ -36,6 +43,8 @@ describe('qualidade real', () => {
     expect(classifyQuality(null)).toBeNull();
     expect(codecName('hvc1')).toBe('HEVC');
     expect(codecName('avc1')).toBe('H.264');
+    expect(core.video_hdr(JSON.stringify({ transfer: 'SMPTE-2084' }))).toBe(true);
+    expect(core.video_hdr(JSON.stringify({ hdr: false }))).toBe(false);
   });
 });
 

@@ -89,12 +89,90 @@ pub fn seek_step_ms(repetitions: u32) -> u32 {
     [10_000, 30_000, 60_000, 120_000, 300_000][(repetitions / 3).min(4) as usize]
 }
 
+/// Resolução efetiva informada pelo decodificador, não pelo título da lista.
+pub fn video_resolution(width: f64, height: f64) -> &'static str {
+    if width == 0.0 || height == 0.0 { "" }
+    else if width >= 3800.0 || height >= 2000.0 { "4K" }
+    else if width >= 1900.0 || height >= 1000.0 { "FULL HD" }
+    else if width >= 1200.0 || height >= 700.0 { "HD" }
+    else { "SD" }
+}
+
+pub fn video_codec(codec: &str) -> &'static str {
+    let s = codec.to_ascii_lowercase();
+    if ["hevc", "hvc1", "hev1", "h.265", "h265"].iter().any(|v| s.contains(v)) { "HEVC" }
+    else if ["avc", "h.264", "h264"].iter().any(|v| s.contains(v)) { "H.264" }
+    else { "" }
+}
+
+pub fn video_hdr(info: &serde_json::Value) -> bool {
+    fn marker(s: &str, prefix: &str, suffix: &str) -> bool {
+        s.match_indices(prefix).any(|(i, _)| {
+            let rest = &s[i + prefix.len()..];
+            rest.starts_with(suffix) || rest.chars().next().is_some_and(|c| rest[c.len_utf8()..].starts_with(suffix))
+        })
+    }
+    info.as_object().is_some_and(|o| o.iter().any(|(key, value)| {
+        let s = match value { serde_json::Value::String(s) => s.clone(), _ => value.to_string() }.to_ascii_lowercase();
+        (key.eq_ignore_ascii_case("hdr") && ["true", "1", "hdr"].contains(&s.as_str()))
+            || s.contains("hdr10") || s.contains("hlg") || marker(&s, "smpte", "2084") || s.match_indices("arib").any(|(i, _)| {
+                let rest = &s[i + 4..];
+                [rest, rest.chars().next().map_or(rest, |c| &rest[c.len_utf8()..])].iter().any(|r| r.strip_prefix("std").is_some_and(|tail| tail.starts_with("b67") || tail.chars().next().is_some_and(|c| tail[c.len_utf8()..].starts_with("b67"))))
+            })
+    }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VideoRect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+#[derive(Debug, Serialize)]
+pub struct VideoLayout { pub rect: VideoRect, pub avplay_method: &'static str, pub object_fit: &'static str }
+
+fn js_round(n: f64) -> f64 { (n + 0.5).floor() }
+
+fn fit_rect(r: VideoRect, ratio: f64) -> VideoRect {
+    let w = js_round(r.w.min(r.h * ratio));
+    let h = js_round(r.h.min(r.w / ratio));
+    VideoRect { x: js_round(r.x + (r.w - w) / 2.0), y: js_round(r.y + (r.h - h) / 2.0), w, h }
+}
+
+/// Geometria e métodos lógicos; a casca aplica os valores à API de vídeo.
+pub fn video_layout(r: VideoRect, mode: &str, width: f64, height: f64, sar: Option<f64>, automatic: bool) -> VideoLayout {
+    let ratio = match mode { "16:9" => 16.0 / 9.0, "4:3" => 4.0 / 3.0, "21:9" => 2.39, _ => 0.0 };
+    let anamorphic = (height <= 576.0 && [720.0, 704.0, 544.0, 528.0, 480.0, 352.0].contains(&width))
+        || (height == 1080.0 && [1440.0, 960.0, 1280.0].contains(&width));
+    let rect = if mode == "auto" && automatic && width > 0.0 && height > 0.0 && !(sar.is_none() && anamorphic) {
+        let sar = sar.unwrap_or(1.0);
+        if sar > 0.0 { fit_rect(r, width * sar / height) } else { r }
+    } else if ratio > 0.0 { fit_rect(r, ratio) } else { r };
+    let avplay_method = if mode == "auto" && rect == r { "letterbox" } else if mode == "zoom" { "auto_aspect" } else { "fullscreen" };
+    let object_fit = match mode { "zoom" => "cover", "fill" => "fill", _ => "contain" };
+    VideoLayout { rect, avplay_method, object_fit }
+}
+
 #[cfg(test)]
 mod seek_tests {
     #[test]
     fn degraus_do_avanco() {
         assert_eq!([0, 2, 3, 5, 6, 9, 12, 30, u32::MAX].map(super::seek_step_ms),
                    [10_000, 10_000, 30_000, 30_000, 60_000, 120_000, 300_000, 300_000, 300_000]);
+    }
+
+    #[test]
+    fn qualidade_e_aspecto_preservam_os_limiares_da_web() {
+        use super::*;
+        assert_eq!([(3840., 1600.), (1920., 800.), (1280., 720.), (720., 480.), (0., 480.)].map(|(w, h)| video_resolution(w, h)), ["4K", "FULL HD", "HD", "SD", ""]);
+        assert_eq!(video_codec("hvc1"), "HEVC");
+        assert_eq!(video_codec("AVC1"), "H.264");
+        assert!(video_hdr(&serde_json::json!({"transfer": "SMPTE-2084"})));
+        assert!(!video_hdr(&serde_json::json!({"hdr": false})));
+        let r = VideoRect { x: 0., y: 0., w: 1920., h: 1080. };
+        assert_eq!(video_layout(r, "4:3", 0., 0., None, false).rect, VideoRect { x: 240., y: 0., w: 1440., h: 1080. });
+        assert_eq!(video_layout(r, "auto", 720., 576., None, true).rect, r);
+        assert_eq!(video_layout(r, "auto", 1920., 800., None, true).rect, VideoRect { x: 0., y: 140., w: 1920., h: 800. });
+        assert_eq!(video_layout(r, "auto", 720., 576., Some(1.), true).rect, VideoRect { x: 285., y: 0., w: 1350., h: 1080. });
+        assert_eq!(video_layout(r, "auto", 720., 576., None, true).avplay_method, "letterbox");
+        assert_eq!(video_layout(r, "zoom", 0., 0., None, false).object_fit, "cover");
     }
 }
 

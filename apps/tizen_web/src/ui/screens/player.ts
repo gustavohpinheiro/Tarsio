@@ -8,7 +8,7 @@ import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
-import { classifyQuality, streamType, type AspectMode } from '../../player/adapter';
+import { streamType, type AspectMode } from '../../player/adapter';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
@@ -276,7 +276,7 @@ export class PlayerScreen implements Screen {
     const tag = entry ? episodeTag(entry) : '';
     this.set('name', this.chName, tag ? `${ch.name}  ·  ${tag}` : ch.name);
     const quality = pb.adapter.videoQuality?.() || null;
-    const grade = classifyQuality(quality);
+    const grade = quality ? this.ctx.core.raw.video_resolution(quality.width, quality.height) || null : null;
     const signature = [grade, quality?.hdr, quality?.codec].join('|');
     if (this.last.quality !== signature) {
       this.last.quality = signature;

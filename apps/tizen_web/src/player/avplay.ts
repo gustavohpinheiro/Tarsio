@@ -2,10 +2,9 @@
 
 import {
   Emitter,
-  codecName,
-  automaticVideoRect,
+  videoLayout,
+  type VideoRules,
   parsePixelAspect,
-  aspectRect,
   type AspectMode,
   type OpenOptions,
   type PlayerAdapter,
@@ -51,15 +50,6 @@ export interface AvPlayApi {
   setSilentSubtitle?(silent: boolean): void;
 }
 
-const ASPECT: Record<AspectMode, string> = {
-  auto: 'PLAYER_DISPLAY_MODE_LETTER_BOX',
-  '16:9': 'PLAYER_DISPLAY_MODE_LETTER_BOX',
-  '4:3': 'PLAYER_DISPLAY_MODE_LETTER_BOX',
-  '21:9': 'PLAYER_DISPLAY_MODE_LETTER_BOX',
-  zoom: 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO',
-  fill: 'PLAYER_DISPLAY_MODE_FULL_SCREEN',
-};
-
 function parseLang(extra: string): string {
   try {
     const o = JSON.parse(extra) as { language?: string; track_lang?: string };
@@ -84,7 +74,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   private qualityCheckedAt = -Infinity;
   private bufferingPercent: number | null = null;
 
-  constructor(private readonly api: AvPlayApi) {}
+  constructor(private readonly api: AvPlayApi, private readonly core: VideoRules) {}
 
   init(_host: HTMLElement): void {
     // a camada de vídeo é o <object type="application/avplayer"> declarado em index.html
@@ -268,13 +258,9 @@ export class AvPlayAdapter implements PlayerAdapter {
       const info = JSON.parse(v.extra_info) as Record<string, unknown>;
       const width = Number(info.Width || info.width || 0), height = Number(info.Height || info.height || 0);
       if (!width || !height) return null;
-      const hdr = Object.keys(info).some(key => {
-        const value = info[key];
-        if (/^hdr$/i.test(key) && (value === true || value === 1 || /^(true|1|hdr)$/i.test(String(value)))) return true;
-        return /HDR10|HLG|SMPTE.?2084|ARIB.?STD.?B67/i.test(String(value));
-      });
+      const hdr = this.core.video_hdr(JSON.stringify(info));
       const bitrate = Number(info.Bitrate || info.bitrate || info.bit_rate || 0);
-      return { width, height, bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : undefined, sar: parsePixelAspect(info.SAR ?? info.sar ?? info.PixelAspectRatio ?? info.pixel_aspect_ratio), codec: codecName(String(info.fourCC || info.fourcc || info.codec || '')), hdr };
+      return { width, height, bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : undefined, sar: parsePixelAspect(info.SAR ?? info.sar ?? info.PixelAspectRatio ?? info.pixel_aspect_ratio), codec: this.core.video_codec(String(info.fourCC || info.fourcc || info.codec || '')), hdr };
     } catch { return null; }
   }
 
@@ -318,14 +304,11 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   private applyAspect(): void {
     const q = this.quality;
-    const r = this.aspect === 'auto' && q ? automaticVideoRect(this.rect, q.width, q.height, q.sar) : aspectRect(this.rect, this.aspect);
-    // Samsung documenta a área seguida do método e o estado READY após prepareAsync:
-    // https://developer.samsung.com/smarttv/develop/guides/multimedia/media-playback/using-avplay.html
+    const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
+    const r = layout.rect;
     this.api.setDisplayRect(r.x, r.y, r.w, r.h);
-    const whole = r.x === this.rect.x && r.y === this.rect.y && r.w === this.rect.w && r.h === this.rect.h;
-    const method = this.aspect === 'auto' ? (whole ? 'PLAYER_DISPLAY_MODE_LETTER_BOX' : 'PLAYER_DISPLAY_MODE_FULL_SCREEN')
-      : this.aspect === 'zoom' ? ASPECT.zoom : 'PLAYER_DISPLAY_MODE_FULL_SCREEN';
-    this.api.setDisplayMethod(method);
+    const methods: Record<string, string> = { letterbox: 'PLAYER_DISPLAY_MODE_LETTER_BOX', auto_aspect: 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO', fullscreen: 'PLAYER_DISPLAY_MODE_FULL_SCREEN' };
+    this.api.setDisplayMethod(methods[layout.avplay_method]);
     this.aspectSignature = q ? `${q.width}:${q.height}:${q.sar}` : '';
   }
 

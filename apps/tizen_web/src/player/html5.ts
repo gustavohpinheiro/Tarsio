@@ -3,7 +3,8 @@
 import { DNS_MARK } from '../core/errors';
 import {
   Emitter,
-  aspectRect,
+  videoLayout,
+  type VideoRules,
   sniffBytes,
   streamType,
   type AspectMode,
@@ -89,6 +90,8 @@ export class Html5Adapter implements PlayerAdapter {
   private aspect: AspectMode = 'auto';
   /** Evita que erros de uma abertura antiga (já trocada) contaminem a atual. */
   private gen = 0;
+
+  constructor(private readonly core: VideoRules) {}
 
   init(host: HTMLElement): void {
     const v = document.createElement('video');
@@ -321,12 +324,13 @@ export class Html5Adapter implements PlayerAdapter {
     const v = this.video;
     if (!v) return;
     // coordenadas na resolução base 1920x1080; o contêiner já é escalado por CSS
-    const r = aspectRect(this.rect, this.aspect);
+    const layout = videoLayout(this.core, this.rect, this.aspect);
+    const r = layout.rect;
     v.style.left = `${r.x}px`;
     v.style.top = `${r.y}px`;
     v.style.width = `${r.w}px`;
     v.style.height = `${r.h}px`;
-    v.style.objectFit = this.aspect === 'zoom' ? 'cover' : this.aspect === 'fill' ? 'fill' : 'contain';
+    v.style.objectFit = layout.object_fit;
   }
 
   setAspect(mode: AspectMode): void {
