@@ -256,4 +256,8 @@
     <string name="fault_account_expired">A assinatura desta conta expirou.</string>
     <string name="fault_account_disabled">Esta conta está desativada ou bloqueada.</string>
     <string name="fault_playlist_invalid">A lista está vazia ou inválida.</string>
+    <string name="aspect_auto">Automático</string>
+    <string name="aspect_zoom">Zoom</string>
+    <string name="duration_seconds">%1$s s</string>
+    <string name="duration_minutes">%1$s min</string>
 </resources>

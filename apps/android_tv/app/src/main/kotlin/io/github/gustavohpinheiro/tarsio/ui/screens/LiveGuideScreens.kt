@@ -304,13 +304,13 @@ fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
                 item { TvButton(stringResource(R.string.guide_add_source), { vm.addSource(sourceName, sourceUrl); sourceName = ""; sourceUrl = "" }) }
                 itemsIndexed(st.sources, key = { _, source -> source.id }) { _, source ->
                     Column {
-                        Text(source.name + "  " + source.offsetMinutes + " min" + (source.lastError?.let { " · $it" } ?: ""))
+                        Text(source.name + "  " + stringResource(R.string.duration_minutes, source.offsetMinutes.toString()) + (source.lastError?.let { " · $it" } ?: ""))
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TvButton(if (source.enabled) "✓" else "○", { vm.enableSource(source.id, !source.enabled) })
                             TvButton("↑", { vm.moveSource(source.id, -1) })
                             TvButton("↓", { vm.moveSource(source.id, 1) })
-                            TvButton("−30 min", { vm.offsetSource(source.id, source.offsetMinutes - 30) })
-                            TvButton("+30 min", { vm.offsetSource(source.id, source.offsetMinutes + 30) })
+                            TvButton("−" + stringResource(R.string.duration_minutes, "30"), { vm.offsetSource(source.id, source.offsetMinutes - 30) })
+                            TvButton("+" + stringResource(R.string.duration_minutes, "30"), { vm.offsetSource(source.id, source.offsetMinutes + 30) })
                             TvButton("↻", { vm.refreshSource(source.id) })
                             TvButton("✕", { vm.removeSource(source.id) })
                         }
@@ -327,7 +327,7 @@ fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
                 item { TvTextField(stringResource(R.string.guide_keyword), wish, { wish = it }) }
                 item { TvButton(stringResource(R.string.guide_add_wish), { vm.addWish(wish); wish = "" }) }
                 itemsIndexed(st.wishlist) { _, word -> TvButton("✕  $word", { vm.removeWish(word) }) }
-                itemsIndexed(st.alerts) { _, alert -> TvButton(alert.programmeTitle + " · " + alert.channelName + " · " + alert.minutesUntil + " min", { vm.dismissAlert(alert.alertKey) }) }
+                itemsIndexed(st.alerts) { _, alert -> TvButton(alert.programmeTitle + " · " + alert.channelName + " · " + stringResource(R.string.duration_minutes, alert.minutesUntil.toString()), { vm.dismissAlert(alert.alertKey) }) }
                 st.bindingChannel?.let { ch ->
                     item { Text(stringResource(R.string.guide_bind) + ": " + ch.title, color = TN.Turquoise) }
                     item { TvButton(stringResource(R.string.guide_clear_binding), vm::clearBinding) }

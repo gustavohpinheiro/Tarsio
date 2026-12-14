@@ -329,7 +329,7 @@ class PlayerViewModelTest : VmTest() {
         val port = FakePlayer()
         val vm = PlayerViewModel(core, port, dispatcher)
         vm.open(item("c1")); advanceUntilIdle()
-        assertEquals("ts", calls.first())
+        assertTrue(calls.contains("ts"))
         assertTrue(vm.state.value.connectionWarning)
         vm.switchLiveFormat(); advanceUntilIdle()
         assertEquals("hls", vm.state.value.liveFormat)

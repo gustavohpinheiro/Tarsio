@@ -256,4 +256,8 @@
     <string name="fault_account_expired">This account subscription has expired.</string>
     <string name="fault_account_disabled">This account is disabled or blocked.</string>
     <string name="fault_playlist_invalid">The playlist is empty or invalid.</string>
+    <string name="aspect_auto">Auto</string>
+    <string name="aspect_zoom">Zoom</string>
+    <string name="duration_seconds">%1$s sec</string>
+    <string name="duration_minutes">%1$s min</string>
 </resources>

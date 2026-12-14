@@ -63,7 +63,7 @@ data class PlayerUiState(
     val catchup: Boolean = false,
     /** Aguardando a escolha "Continuar de mm:ss" / "Do início". */
     val resumePrompt: PlaybackInfo? = null,
-    /** Tentativa de reconexão em andamento (1..[PlayerViewModel.MAX_RETRIES]); 0 = nenhuma. */
+    /** Tentativa de reconexão em andamento; 0 = nenhuma. */
     val reconnecting: Int = 0,
     val reconnectMax: Int = 0,
     /** Falha definitiva (depois das tentativas) para mostrar ao usuário. */
@@ -481,7 +481,7 @@ class PlayerViewModel(
 
     /**
      * Falha do reprodutor: grava a posição e, se for falha de rede, tenta de novo (até
-     * [MAX_RETRIES] vezes, com espera crescente) retomando de onde parou.
+     * até o limite definido pelo núcleo, retomando de onde parou.
      */
     fun onFault(fault: PlayerFault, online: Boolean = true) {
         val item = _state.value.item ?: return
@@ -596,8 +596,6 @@ class PlayerViewModel(
 
     companion object {
         private const val CONNECTION_CACHE_SECS = 60.0
-
-        const val MAX_RETRIES = 3
 
         /** Só pergunta "Continuar de…" se há pelo menos isto assistido. */
         const val MIN_PROMPT_SECS = 10L

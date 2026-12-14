@@ -418,15 +418,15 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous, Modifier.focusRequester(firstControl))
             if (!st.isLive) {
-                TvButton("−${st.jumpSeconds} s", { vm.seek(-st.jumpSeconds * 1000L) }, if (st.queueSize <= 1) Modifier.focusRequester(firstControl) else Modifier)
+                TvButton("−" + stringResource(R.string.duration_seconds, st.jumpSeconds.toString()), { vm.seek(-st.jumpSeconds * 1000L) }, if (st.queueSize <= 1) Modifier.focusRequester(firstControl) else Modifier)
                 TvButton("⏯", vm::togglePause)
-                TvButton("+${st.jumpSeconds} s", { vm.seek(st.jumpSeconds * 1000L) })
+                TvButton("+" + stringResource(R.string.duration_seconds, st.jumpSeconds.toString()), { vm.seek(st.jumpSeconds * 1000L) })
             }
             if (st.isLive || st.queueSize > 1) TvButton("⏭", vm::next)
             if (st.isLive) TvButton("↩", vm::lastChannel)
             TvButton(stringResource(R.string.player_options), vm::toggleOptions, primary = true)
             TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
-            TvButton(stringResource(R.string.player_aspect) + ": " + listOf("Auto", "16:9", "4:3", "21:9", "Zoom", stringResource(R.string.aspect_fill))[aspect], controller::cycleAspect)
+            TvButton(stringResource(R.string.player_aspect) + ": " + listOf(stringResource(R.string.aspect_auto), "16:9", "4:3", "21:9", stringResource(R.string.aspect_zoom), stringResource(R.string.aspect_fill))[aspect], controller::cycleAspect)
             if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
             st.introTargetMs?.let { TvButton(stringResource(R.string.skip_intro), vm::skipIntro) }
             TvButton(stringResource(R.string.player_close), onExit)
@@ -464,11 +464,11 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         }
         item { Text(stringResource(R.string.sleep_timer), color = TN.Turquoise) }
         items(listOf(0, 15, 30, 60, 120)) { minutes ->
-            ListRow(if (minutes == 0) stringResource(R.string.player_off) else "$minutes min", { vm.setSleep(minutes) }, selected = playerState.sleepMinutes == minutes)
+            ListRow(if (minutes == 0) stringResource(R.string.player_off) else stringResource(R.string.duration_minutes, minutes.toString()), { vm.setSleep(minutes) }, selected = playerState.sleepMinutes == minutes)
         }
         item { Text(stringResource(R.string.player_jump_step), color = TN.Turquoise) }
         items(listOf(5, 10, 30, 60)) { seconds ->
-            ListRow("$seconds s", { vm.setJumpSeconds(seconds) }, selected = playerState.jumpSeconds == seconds)
+            ListRow(stringResource(R.string.duration_seconds, seconds.toString()), { vm.setJumpSeconds(seconds) }, selected = playerState.jumpSeconds == seconds)
         }
         item { Text(stringResource(R.string.player_audio), fontSize = 18.sp, color = TN.Turquoise) }
         if (status.audio.isEmpty()) item { Text("—", color = TN.Muted) }
@@ -511,7 +511,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         items(status.text) { o -> ListRow(o.label, { controller.selectText(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
         item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TvButton("−", { controller.setSubtitleStyle(subtitle.copy(delayMs = subtitle.delayMs - 500)) })
-            Text(stringResource(R.string.subtitle_delay) + ": " + (subtitle.delayMs / 1000f) + " s", modifier = Modifier.padding(top = 12.dp))
+            Text(stringResource(R.string.subtitle_delay) + ": " + stringResource(R.string.duration_seconds, (subtitle.delayMs / 1000f).toString()), modifier = Modifier.padding(top = 12.dp))
             TvButton("+", { controller.setSubtitleStyle(subtitle.copy(delayMs = subtitle.delayMs + 500)) })
         } }
         item { ListRow(stringResource(R.string.subtitle_size) + ": " + (subtitle.size + 1), { controller.setSubtitleStyle(subtitle.copy(size = (subtitle.size + 1) % 3)) }) }
