@@ -1,3 +1,4 @@
+import coreWorkerUrl from './core-worker.ts?worker&url';
 /** Transporte de mensagens para chamadas ao núcleo fora da interface. */
 import { recordTiming, type TimingEntry } from './timings';
 export interface WorkerPort {
@@ -91,12 +92,19 @@ export class WorkerRpc {
 /** Flag de build: o núcleo em segundo plano permanece experimental e desligado por padrão. */
 export const EXPERIMENTAL_BACKGROUND_CORE = import.meta.env.VITE_TN_EXPERIMENTAL_BACKGROUND_CORE === '1';
 
+/**
+ * Resolved once while the bundle is loading: in the IIFE build `import.meta.url` becomes
+ * `document.currentScript.src`, which is null later on, and the fallback (`document.baseURI`)
+ * points at the app root instead of `assets/` on the Tizen widget (file:///index.html).
+ */
+const CORE_WORKER_URL = coreWorkerUrl;
+
 /** Cria o transporte experimental; a ligação com a interface ainda não está implementada. */
 export function createCoreWorker(allowBackgroundRefresh = false): WorkerRpc {
   if (!allowBackgroundRefresh && !EXPERIMENTAL_BACKGROUND_CORE) throw new Error('Núcleo em segundo plano experimental desativado');
   const worker = import.meta.env.DEV
-    ? new Worker(new URL('./core-worker.ts', import.meta.url), { type: 'module' })
-    : new Worker(new URL('./core-worker.ts', import.meta.url));
+    ? new Worker(CORE_WORKER_URL, { type: 'module' })
+    : new Worker(CORE_WORKER_URL);
   return new WorkerRpc(worker);
 }
 
