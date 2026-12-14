@@ -28,20 +28,43 @@ if (realPath) {
   });
   await new Promise(resolve => playlistServer.listen(0, '127.0.0.1', resolve));
 }
-await evaljs(`(async () => {
+const seedStats = await evaljs(`(async () => {
   const src = { id:'bench', name:'Synthetic', kind:${realPath && process.env.BENCH_REFRESH === '1' ? "'m3u_url'" : "'m3u_file'"}, url:${realPath && process.env.BENCH_REFRESH === '1' ? `'http://127.0.0.1:${playlistServer.address().port}/playlist.m3u'` : "'synthetic.m3u'"}, username:null, secret_ref:null, user_agent:null, refresh_hours:12 };
   localStorage.setItem('tn:sources', JSON.stringify({v:1,data:[src]}));
   localStorage.setItem('tn:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
   localStorage.setItem('tn:source_attempts', JSON.stringify({v:1,data:{}}));
   const rows=['#EXTM3U'];
-  for(let i=0;i<3032;i++) rows.push('#EXTINF:-1 group-title="LIVE",Channel '+i+'\\nhttp://example.invalid/live/u/p/'+i+'.ts');
-  for(let i=0;i<31449;i++) rows.push('#EXTINF:-1 group-title="FILMES | CAT '+(i%20)+'",Movie '+i+' (2020)\\nhttp://example.invalid/movie/u/p/'+i+'.mp4');
-  for(let i=0;i<6917;i++) rows.push('#EXTINF:-1 group-title="SÉRIES | CAT '+(i%20)+'",Series '+i+' S01E01\\nhttp://example.invalid/series/u/p/'+i+'.mkv');
+  const totals = { name:0, url:0, cover:0, group:0, extinf:0 };
+  function synthetic(kind, id, title, seq) {
+    const n = kind === 'live' ? 'LIVE' : kind === 'movie' ? 'FILMES' : 'SERIES';
+    const group = (n + ' CAT ' + (id % 20)).padEnd(seq % 5 === 0 ? 16 : 17, 'G');
+    const coverEnd = '/' + id + '.jpg';
+    const cover = 'http://img.invalid/' + 'c'.repeat((seq % 2 ? 77 : 76) - 19 - coverEnd.length) + coverEnd;
+    const urlEnd = '/' + id + (kind === 'live' ? '.ts' : '.mp4');
+    const prefix = 'http://example.invalid/' + kind + '/';
+    const stream = prefix + 'x'.repeat((seq % 10 === 0 ? 52 : 53) - prefix.length - urlEnd.length) + urlEnd;
+    const before = '#EXTINF:-1 tvg-id="" tvg-logo="' + cover + '" group-title="' + group + '"';
+    const after = ',' + title;
+    const target = seq % 5 < 2 ? 219 : 218;
+    const padding = ' tvg-name="' + 'n'.repeat(target - before.length - after.length - 12) + '"';
+    const extinf = before + padding + after;
+    totals.name += title.length; totals.url += stream.length; totals.cover += cover.length;
+    totals.group += group.length; totals.extinf += extinf.length;
+    rows.push(extinf + '\\n' + stream);
+  }
+  for(let i=0;i<3032;i++) synthetic('live', i, ('Channel '+i).padEnd(37, 'C'), i);
+  for(let i=0;i<31449;i++) synthetic('movie', i, ('Movie '+i).padEnd(30, 'M')+' (2020)', i + 3032);
+  for(let i=0;i<261551;i++) {
+    const series = i % 6917, episode = Math.floor(i / 6917) + 1;
+    synthetic('series', i, ('Series '+series).padEnd(30, 'S')+' S01E'+String(episode).padStart(2, '0'), i + 34481);
+  }
   const bytes=${realPath ? `new Uint8Array(await (await fetch('http://127.0.0.1:${playlistServer.address().port}/')).arrayBuffer())` : `new TextEncoder().encode(rows.join('\\n')+'\\n')`};
   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('tarsio',1);r.onupgradeneeded=()=>r.result.createObjectStore('blobs');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
   const seed=${process.env.BENCH_BLOB === '1' ? "new Blob([bytes])" : "bytes.buffer"};
   await new Promise((resolve,reject)=>{const t=db.transaction('blobs','readwrite');const store=t.objectStore('blobs');store.clear();store.put(seed,'upload:bench');t.oncomplete=resolve;t.onerror=()=>reject(t.error)});db.close();
+  return ${realPath ? 'null' : `{entries: rows.length-1, bytes: bytes.length, means: Object.fromEntries(Object.entries(totals).map(([key, value])=>[key, value/(rows.length-1)]))}`};
 })()`);
+if (seedStats) console.log(JSON.stringify({ synthetic: seedStats }));
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `${process.env.BENCH_LEGACY === '1' ? 'WebAssembly.validate = () => false;' : ''} window.__longTasks=[]; new PerformanceObserver(l=>window.__longTasks.push(...l.getEntries().map(e=>({start:e.startTime,duration:e.duration})))).observe({entryTypes:['longtask']});` });
 await send('Emulation.setCPUThrottlingRate', { rate: 6 });
 await send('Profiler.enable');
