@@ -726,7 +726,7 @@ export class App implements Ctx {
         const ok = this.unlockPin(pin);
         if (!ok) return tr('set.pin_wrong');
         this.go(route);
-      }, 4, 4);
+      }, 4, 8);
       return;
     }
     const generation = ++this.navigationGeneration;

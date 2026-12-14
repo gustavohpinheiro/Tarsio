@@ -322,7 +322,7 @@
     <string name="profile_child_categories">Categorias permitidas</string>
     <string name="profile_child_pin_required">PIN parental necessário.</string>
     <string name="profile_child_locked">Ação bloqueada no modo infantil. Troque de perfil.</string>
-    <string name="profile_enter_pin">Digite o PIN de 4 dígitos</string>
+    <string name="profile_enter_pin">Digite o PIN (4 a 8 dígitos)</string>
     <string name="profile_pin_4">PIN (4 a 8 dígitos)</string>
     <string name="profile_name">Nome do perfil</string>
     <string name="profile_error">Não foi possível alterar o perfil.</string>

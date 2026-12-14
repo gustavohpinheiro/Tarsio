@@ -322,7 +322,7 @@
     <string name="profile_child_categories">Allowed categories</string>
     <string name="profile_child_pin_required">Parental PIN required.</string>
     <string name="profile_child_locked">Blocked in kids mode. Switch profiles.</string>
-    <string name="profile_enter_pin">Enter 4-digit PIN</string>
+    <string name="profile_enter_pin">Enter PIN (4 to 8 digits)</string>
     <string name="profile_pin_4">PIN (4 to 8 digits)</string>
     <string name="profile_name">Profile name</string>
     <string name="profile_error">Could not change profile.</string>

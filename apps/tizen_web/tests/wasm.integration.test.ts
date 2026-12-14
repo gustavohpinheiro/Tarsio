@@ -73,6 +73,8 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     first.add_profile('ana', 'Ana');
     first.set_profile_pin('ana', '123456', '4321', true);
     expect(() => first.select_profile('ana')).toThrow();
+    expect(() => first.dispatch(JSON.stringify({ type: 'select_profile', id: 'ana' }))).toThrow();
+    expect(JSON.parse(first.profiles()).active).toBe('default');
     first.select_profile_with_pin('ana', '4321');
     const second = new Engine();
     second.load_user_json(first.user_json());
