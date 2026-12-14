@@ -124,6 +124,19 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn importacao_mescla_historico_legado_sem_duplicar_uso_existente() {
+        let mut e = Engine::new();
+        e.user.cache_uses.push(CacheUse { kind: "vod".into(), at: 100, id: "filme".into() });
+        let data = json!([
+            {"id":"filme", "kind":"vod", "at":90},
+            {"id":"canal", "kind":"live", "at":99}
+        ]).to_string();
+        assert!(e.cache_import_history(&data).unwrap());
+        assert_eq!(e.user.cache_uses.len(), 2);
+        assert_eq!(e.cache_kind_order(101), json!(["vod", "live", "series"]));
+    }
+
+    #[test]
     fn detalhes_antecipados_reconstroem_sinopses_sem_alterar_o_catalogo() {
         let mut original = Engine::new();
         original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/a.mp4\n#EXTINF:-1,Serie S01E01\nhttp://x/series/a.mp4\n", None).unwrap();
@@ -262,6 +275,7 @@ pub struct UserData {
     pub progress: HashMap<String, Progress>,
     pub recommendation_history: HashMap<String, Progress>,
     pub cache_uses: Vec<CacheUse>,
+    pub cache_history_migrated: bool,
     pub cache_recommendations: Vec<String>,
     pub votes: HashMap<String, i8>,
     pub recommendation_cleared_at: i64,
@@ -302,6 +316,7 @@ pub struct PersonalData {
     progress: HashMap<String, Progress>,
     recommendation_history: HashMap<String, Progress>,
     cache_uses: Vec<CacheUse>,
+    cache_history_migrated: bool,
     cache_recommendations: Vec<String>,
     votes: HashMap<String, i8>,
     recommendation_cleared_at: i64,
@@ -998,13 +1013,18 @@ impl Engine {
 
     /// Converte o histórico anterior a esta versão quando o catálogo já está disponível.
     pub fn cache_seed_history(&mut self) {
-        if !self.user.cache_uses.is_empty() { return; }
+        let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
         let mut events: Vec<CacheUse> = self.user.progress.iter().chain(self.user.recommendation_history.iter())
             .filter_map(|(id, progress)| {
+                if known.contains(id) { return None; }
                 let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
                     .or_else(|| self.find_episode(id).map(|_| Kind::Series))?;
                 Some(CacheUse { kind: kind.name().into(), at: progress.at, id: id.clone() })
             }).collect();
+        events.sort_by(|a, b| b.at.cmp(&a.at));
+        let mut seen = HashSet::new();
+        events.retain(|event| seen.insert(event.id.clone()));
+        events.append(&mut self.user.cache_uses);
         events.sort_by_key(|item| item.at);
         if events.len() > 128 { events.drain(..events.len() - 128); }
         self.user.cache_uses = events;
@@ -1012,11 +1032,12 @@ impl Engine {
 
     /// Importa tipos e datas já conhecidos pela retomada anterior, sem precisar do catálogo.
     pub fn cache_import_history(&mut self, data: &str) -> Result<bool, String> {
-        if !self.user.cache_uses.is_empty() { return Ok(false); }
+        if self.user.cache_history_migrated { return Ok(false); }
         let input: Vec<CacheUse> = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
         let mut events: Vec<_> = input.into_iter().filter_map(|mut event| {
             event.kind = match event.kind.as_str() { "episode" | "series" => "series", "vod" => "vod", "live" => "live", _ => return None }.into();
-            (!event.id.is_empty() && event.at > 0).then_some(event)
+            (!event.id.is_empty() && event.at > 0 && !known.contains(&event.id)).then_some(event)
         }).collect();
         events.sort_by_key(|event| event.at);
         let mut seen = HashSet::new();
@@ -1024,8 +1045,11 @@ impl Engine {
         events.retain(|event| seen.insert(event.id.clone()));
         events.truncate(128);
         events.reverse();
-        if events.is_empty() { return Ok(false); }
+        events.append(&mut self.user.cache_uses);
+        events.sort_by_key(|event| event.at);
+        if events.len() > 128 { events.drain(..events.len() - 128); }
         self.user.cache_uses = events;
+        self.user.cache_history_migrated = true;
         Ok(true)
     }
 
@@ -4755,6 +4779,7 @@ impl Engine {
             progress: std::mem::take(&mut self.user.progress),
             recommendation_history: std::mem::take(&mut self.user.recommendation_history),
             cache_uses: std::mem::take(&mut self.user.cache_uses),
+            cache_history_migrated: self.user.cache_history_migrated,
             cache_recommendations: std::mem::take(&mut self.user.cache_recommendations),
             votes: std::mem::take(&mut self.user.votes),
             recommendation_cleared_at: self.user.recommendation_cleared_at,
@@ -4768,6 +4793,7 @@ impl Engine {
         self.user.progress = next.progress;
         self.user.recommendation_history = next.recommendation_history;
         self.user.cache_uses = next.cache_uses;
+        self.user.cache_history_migrated = next.cache_history_migrated;
         self.user.cache_recommendations = next.cache_recommendations;
         self.user.votes = next.votes;
         self.user.recommendation_cleared_at = next.recommendation_cleared_at;
