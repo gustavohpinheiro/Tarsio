@@ -91,9 +91,9 @@ export class SourceLoader {
     if (this.d.isCancelled?.()) throw new DOMException('Cancelado', 'AbortError');
   }
 
-  private async waitUntilIdle(): Promise<void> {
+  private async waitUntilIdle(current?: () => boolean): Promise<void> {
     this.checkCancelled();
-    while (this.d.isPlaying?.()) { await new Promise<void>((resolve) => setTimeout(resolve, 250)); this.checkCancelled(); }
+    while (this.d.isPlaying?.()) { if (current && !current()) throw new Error('geração alterada'); await new Promise<void>((resolve) => setTimeout(resolve, 250)); this.checkCancelled(); }
   }
 
   /** Compara em lotes pequenos e cede o navegador antes de continuar. */
@@ -228,6 +228,15 @@ export class SourceLoader {
     return (hash >>> 0).toString(16);
   }
 
+  private async playlistGeneration(id: string): Promise<string> {
+    const bytes = await this.d.blobs.get(`parsed-generation:${id}`);
+    return bytes ? dec(bytes) : '';
+  }
+
+  private async advancePlaylistGeneration(id: string): Promise<void> {
+    await this.d.blobs.put(`parsed-generation:${id}`, enc(`${Date.now()}-${Math.random().toString(36).slice(2)}`));
+  }
+
   private async invalidateParsed(id: string): Promise<void> {
     await this.cancelParsedWrite(id);
     const prefix = `parsed:${id}:part:`;
@@ -272,7 +281,8 @@ export class SourceLoader {
     const epoch = raw.parsed_cache_epoch();
     const manifestBytes = await this.d.blobs.get(`parsed:${s.id}:manifest`);
     if (!manifestBytes) return;
-    const manifest = JSON.parse(dec(manifestBytes)) as { signature?: string; parts?: { key?: string }[] };
+    const manifest = JSON.parse(dec(manifestBytes)) as { signature?: string; generation?: string; parts?: { key?: string }[] };
+    if ((manifest.generation ?? '') !== await this.playlistGeneration(s.id)) return;
     const anchor = manifest.parts?.[0]?.key;
     if (manifest.signature !== this.parsedSignature(s) || !anchor?.startsWith(`parsed:${s.id}:part:`)) return;
     const payload = raw.cache_home_page(s.id, JSON.stringify((this.d.homeIds?.() ?? []).slice(0, 4096)));
@@ -313,7 +323,8 @@ export class SourceLoader {
     try {
       const manifestBytes = await this.d.blobs.get(`parsed:${s.id}:manifest`);
       if (!manifestBytes) return false;
-      const manifest = JSON.parse(dec(manifestBytes)) as { signature?: string; parts?: { key?: string }[] };
+      const manifest = JSON.parse(dec(manifestBytes)) as { signature?: string; generation?: string; parts?: { key?: string }[] };
+      if ((manifest.generation ?? '') !== await this.playlistGeneration(s.id)) return false;
       const anchor = manifest.parts?.[0]?.key;
       if (!anchor?.startsWith(`parsed:${s.id}:part:`)) return false;
       const homeBytes = await this.d.blobs.get(`parsed-home:${s.id}:${anchor.slice(`parsed:${s.id}:part:`.length)}`);
@@ -331,7 +342,8 @@ export class SourceLoader {
     if (!data) { recordTiming('cache.parsed.missing', 0); return false; }
     let begun = false;
     try {
-      const m = JSON.parse(dec(data)) as { version: number; signature: string; template?: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+      const m = JSON.parse(dec(data)) as { version: number; signature: string; generation?: string; template?: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+      if ((m.generation ?? '') !== await this.playlistGeneration(s.id)) return false;
       const expectedKinds = m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : m.version === 4 ? ['metadata', 'vod', 'live', 'episodes'] : m.version === 7 ? ['metadata', 'vod', 'live', 'series', 'details', 'episodes'] : ['metadata', 'vod', 'live', 'series', 'episodes'];
       if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4, 5, 6, 7].includes(m.version) || (m.version >= 6 && (typeof m.template !== 'string' || !raw.parsed_cache_push_compact)) || (m.version === 7 && !raw.parsed_cache_push_plots) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version === 7 ? 6 : m.version >= 5 ? 5 : m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata', 'details'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== expectedKinds.length || expectedKinds.some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
@@ -460,6 +472,7 @@ export class SourceLoader {
     const sidecar = !!(compact && raw.parsed_cache_page_light && raw.parsed_cache_plot_page && raw.parsed_cache_push_plots);
     const template = compact ? raw.parsed_cache_template!(s.id) : '';
     const gen = this.parsedGeneration.get(s.id) ?? 0;
+    const playlistGeneration = await this.playlistGeneration(s.id);
     const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const parts: { key: string; kind: string }[] = [];
     const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
@@ -469,6 +482,7 @@ export class SourceLoader {
       for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', ...(sidecar ? ['detail_vod', 'detail_series'] : []), 'episodes']) {
         let offset = 0, done = false, emitted = false;
         while (!done) {
+          if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
           if (!published) this.checkCancelled();
           if (!current()) throw new Error('geração alterada');
           // Episódios têm representação tipada compacta; índices visíveis usam fatias menores.
@@ -483,6 +497,7 @@ export class SourceLoader {
           await tick();
         }
         if (kind === 'meta_series' || kind === 'vod' || kind === 'live' || kind === 'series' || kind === 'detail_series' || kind === 'episodes') {
+          if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
           if (!current()) throw new Error('geração alterada');
           const key = `parsed:${s.id}:part:${nonce}:${parts.length}`;
           const bytes = await bundle.finish();
@@ -492,10 +507,10 @@ export class SourceLoader {
           bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
         }
       }
-      if (!current()) throw new Error('geração alterada');
+      if (!current() || await this.playlistGeneration(s.id) !== playlistGeneration) throw new Error('geração alterada');
       const previous = await this.d.blobs.get(`parsed:${s.id}:manifest`);
-      if (!current()) throw new Error('geração alterada');
-      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: sidecar ? 7 : compact ? 6 : 5, ...(compact ? { template } : {}), signature: this.parsedSignature(s), counts, parts })));
+      if (!current() || await this.playlistGeneration(s.id) !== playlistGeneration) throw new Error('geração alterada');
+      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: sidecar ? 7 : compact ? 6 : 5, ...(compact ? { template } : {}), signature: this.parsedSignature(s), generation: playlistGeneration, counts, parts })));
       if (!current()) {
         const saved = await this.d.blobs.get(`parsed:${s.id}:manifest`);
         if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) { if (previous) await this.d.blobs.put(`parsed:${s.id}:manifest`, previous); else await this.d.blobs.delete(`parsed:${s.id}:manifest`); } } catch { /* manifesto inválido */ } }
@@ -623,7 +638,7 @@ export class SourceLoader {
     }
     if (await this.readParsed(s)) return true;
     recordTiming('cache.playlist.fallback', 0);
-    const found = await timeAsync('cache.playlist.read', () => this.readPlaylist(s.id));
+    const found = await timeAsync('cache.playlist.read', () => this.readPlaylist(s.id, s.kind === 'm3u_file'));
     if (!found) return false;
     const { key, bytes } = found;
     const ps = this.packedStore();
@@ -674,9 +689,9 @@ export class SourceLoader {
   }
 
   /** Bytes da playlist como gravados: `playlist:` (baixada) ou `upload:` (arquivo escolhido). */
-  private async readPlaylist(id: string): Promise<{ key: string; bytes: Uint8Array } | null> {
+  private async readPlaylist(id: string, preferUpload = false): Promise<{ key: string; bytes: Uint8Array } | null> {
     const ps = this.packedStore();
-    for (const key of [`playlist:${id}`, `upload:${id}`]) {
+    for (const key of preferUpload ? [`upload:${id}`, `playlist:${id}`] : [`playlist:${id}`, `upload:${id}`]) {
       const bytes = ps ? await ps.getStored(key) : await this.d.blobs.get(key);
       if (bytes) return { key, bytes };
     }
@@ -711,8 +726,11 @@ export class SourceLoader {
     return result;
   }
 
-  private async waitUntilIdleAfterCommit(): Promise<void> {
-    while (this.d.isPlaying?.()) await new Promise<void>(resolve => setTimeout(resolve, 250));
+  private async waitUntilIdleAfterCommit(current?: () => boolean): Promise<void> {
+    while (this.d.isPlaying?.()) {
+      if (current && !current()) throw new Error('geração alterada');
+      await new Promise<void>(resolve => setTimeout(resolve, 250));
+    }
   }
 
   private async cleanupRetired(waitIdle = false): Promise<void> {
@@ -809,6 +827,7 @@ export class SourceLoader {
   /** Guarda bytes de um arquivo escolhido pelo usuário (M3U local) como se fosse a playlist. */
   async storeUpload(sourceId: string, bytes: Uint8Array): Promise<void> {
     await this.cancelParsedWrite(sourceId);
+    await this.advancePlaylistGeneration(sourceId);
     this.touch(`upload:${sourceId}`);
     await this.d.blobs.put(`upload:${sourceId}`, bytes);
   }
@@ -989,6 +1008,7 @@ export class SourceLoader {
           finished = true;
           checkCurrent();
           await this.cancelParsedWrite(id);
+          await this.advancePlaylistGeneration(id);
           await timeAsync('update.put_stored', () => ps.putStored(`playlist:${id}`, packed));
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
@@ -1030,7 +1050,7 @@ export class SourceLoader {
         pendingNews = newsKeys;
         checkCurrent();
         await this.cancelParsedWrite(id);
-        if (!fromUpload) await timeAsync('update.put_stored', () => this.d.blobs.put(`playlist:${id}`, bytes));
+        if (!fromUpload) { await this.advancePlaylistGeneration(id); await timeAsync('update.put_stored', () => this.d.blobs.put(`playlist:${id}`, bytes)); }
         await this.waitUntilIdle();
         checkCurrent();
         raw = await timeAsync('update.commit', () => this.commitPreparedM3u(checkCurrent, true));
@@ -1279,6 +1299,7 @@ export class SourceLoader {
     this.pendingParsed.delete(sourceId);
     void this.invalidateParsed(sourceId).then(() => this.homeWrites).then(async () => {
       for (const key of await this.d.blobs.listKeys?.(`parsed-home:${sourceId}:`) ?? []) await this.d.blobs.delete(key);
+      await this.d.blobs.delete(`parsed-generation:${sourceId}`);
     });
     this.d.core.raw.cache_home_clear?.();
     this.removed.set(sourceId, (this.removed.get(sourceId) ?? 0) + 1);
