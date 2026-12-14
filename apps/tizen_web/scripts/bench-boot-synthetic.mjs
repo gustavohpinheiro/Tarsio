@@ -45,6 +45,9 @@ await send('Emulation.setCPUThrottlingRate', { rate: 6 });
 await send('Profiler.enable');
 await send('Performance.enable');
 for (let run=1;run<=2;run++) {
+  if (process.env.BENCH_TRACE === '1') {
+    await send('Tracing.start', { categories: 'devtools.timeline,v8.execute,disabled-by-default-devtools.timeline.stack', transferMode: 'ReturnAsStream' });
+  }
   await send('Profiler.start');
   await send('Page.navigate', {url});
   let summary=[]; let manifest=false; let movieOpen=null; let movieDataAt=null;
@@ -66,6 +69,29 @@ for (let run=1;run<=2;run++) {
   const metrics=await send('Performance.getMetrics');
   const timestamp=metrics.result.metrics.find(metric => metric.name === 'Timestamp').value;
   const profile = await send('Profiler.stop');
+  if (process.env.BENCH_TRACE === '1') {
+    // O fluxo é gravado em partes para não montar o trace inteiro na interface medida.
+    const complete = new Promise(resolve => {
+      const previous = ws.onmessage;
+      ws.onmessage = e => {
+        const message = JSON.parse(e.data);
+        if (message.method === 'Tracing.tracingComplete') { ws.onmessage = previous; resolve(message.params.stream); }
+        else previous(e);
+      };
+    });
+    await send('Tracing.end');
+    const stream = await complete;
+    const { open } = await import('node:fs/promises');
+    const file = await open(join(tmpdir(), `tarsio-boot-${run}.trace.json`), 'w');
+    try {
+      for (;;) {
+        const response = await send('IO.read', { handle: stream, size: 1048576 });
+        const part = response.result;
+        await file.write(part.base64Encoded ? Buffer.from(part.data, 'base64') : part.data);
+        if (part.eof) break;
+      }
+    } finally { await file.close(); await send('IO.close', { handle: stream }); }
+  }
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.cpuprofile`), JSON.stringify(profile.result.profile));
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.tasks.json`), JSON.stringify({tasks, offset: timestamp - now / 1000}));
   console.log(JSON.stringify({run,summary,counts,manifest,partCount,movieOpen,movieDataAt,longTasks:tasks.length,maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
