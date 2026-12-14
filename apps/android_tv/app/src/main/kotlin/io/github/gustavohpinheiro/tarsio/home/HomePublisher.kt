@@ -35,11 +35,9 @@ object HomePublisher {
     private var context: Context? = null
     private var engine: EngineInterface? = null
     @Volatile private var onAccessChanged: ((Boolean) -> Unit)? = null
-    @Volatile private var playbackAccessBlocked = false
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     fun setPlaybackAccessHandler(handler: ((Boolean) -> Unit)?) { onAccessChanged = handler }
-    fun playbackAccessReady(): Boolean = !playbackAccessBlocked
 
     private fun supported(context: Context): Boolean = Build.VERSION.SDK_INT >= 26 &&
         context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
@@ -55,15 +53,13 @@ object HomePublisher {
                 } catch (error: Exception) {
                     android.util.Log.w("TarsioHome", "Falha ao limpar permissões", error)
                     // Uma mudança restritiva ainda pode prosseguir sem callback posterior.
-                    // Bloqueia novas aberturas até uma próxima mudança completar com sucesso.
-                    playbackAccessBlocked = true
+                    // Para o player atual; novas aberturas seguem pelo ticket do núcleo (confirmPlayback).
                     mainHandler.post { onPlayerAccessChanged(true); onAccessChanged?.invoke(true) }
                     lock.release()
                     false
                 }
             }
             override fun afterAccessChange(revision: ULong, changed: Boolean) {
-                playbackAccessBlocked = false
                 if (changed) mainHandler.post { onPlayerAccessChanged(false); onAccessChanged?.invoke(false) }
                 try {
                     this@HomePublisher.context?.let { c ->

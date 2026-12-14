@@ -186,7 +186,7 @@ class PlaybackController(
     @androidx.annotation.MainThread
     override fun play(info: PlaybackInfo): Boolean {
         // A prévia também chega por esta porta; a confirmação e o início rodam na thread principal.
-        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady() || !runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) {
+        if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) {
             stop()
             return false
         }
@@ -201,10 +201,10 @@ class PlaybackController(
             .apply { if (ua != null) setUserAgent(ua) }
         p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(info.url)))
         _status.value = PlayerStatus(buffering = true)
-        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady() || !runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
+        if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.prepare()
         if (info.resumeSecs > 0) p.seekTo(info.resumeSecs * 1000)
-        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady() || !runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
+        if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.playWhenReady = true
         currentInfo = info
         return true
@@ -221,7 +221,6 @@ class PlaybackController(
     /** Revalida com ticket novo: uma revisão pode mudar sem bloquear o item atual. */
     @androidx.annotation.MainThread
     fun revalidateAccess(): Boolean {
-        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady()) { stop(); return false }
         val info = currentInfo ?: return true
         val fresh = runCatching { core.playbackRequest(info.kind, info.sourceId, info.itemId) }.getOrNull()
         val allowed = fresh != null && runCatching { core.confirmPlayback(fresh.kind, fresh.sourceId, fresh.itemId, fresh.accessTicket) }.getOrDefault(false)
