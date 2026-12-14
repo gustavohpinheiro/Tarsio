@@ -126,10 +126,14 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
   it('permite sair do infantil sem PIN parental', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
     const e = new Engine();
+    e.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="G",Canal\nhttp://x/1.ts\n'), null);
+    const item = JSON.parse(e.items_page('live', '', 0, 10)).items[0].id as string;
     e.add_profile('kids', 'Kids');
     e.configure_child('kids', true, '');
     e.select_profile('kids');
+    expect(e.item(item)).toBeFalsy();
     e.select_profile('default');
+    expect(e.item(item)).toBeTruthy();
     expect(JSON.parse(e.profiles()).active).toBe('default');
   });
   it('comuta listas sem apagar conteúdo e escolhe versão', () => {
