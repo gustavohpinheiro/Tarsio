@@ -115,6 +115,10 @@ class PlayerViewModel(
     private var retryJob: Job? = null
     private var startJob: Job? = null
     private var formatJob: Job? = null
+    private var connectionJob: Job? = null
+    private var checkingSource: String? = null
+    private data class ConnectionSample(val active: Long?, val maximum: Long?, val checkedAt: Double)
+    private val connectionSamples = mutableMapOf<String, ConnectionSample>()
     private var playingSince = 0L
     private var watchedEpisodes: Set<String> = emptySet()
 
@@ -134,12 +138,7 @@ class PlayerViewModel(
             }
         }
         start(item, resumeCatchup = null, resume = resume)
-        if (item.kind == MediaKind.LIVE) viewModelScope.launch {
-            val counts = withContext(io) { runCatching { core.xtreamConnections(item.sourceId) }.getOrNull() }
-            val now = clockMs() / 1000.0
-            if (counts != null && _state.value.item?.id == item.id && core.connectionWarning(false, counts.second.toDouble(), counts.first.toDouble(), now, now))
-                _state.update { it.copy(connectionWarning = true) }
-        }
+
     }
 
     private fun start(item: MediaItem, resumeCatchup: ProgrammeItem?, resume: ResumeChoice = ResumeChoice.Ask) {
@@ -171,6 +170,7 @@ class PlayerViewModel(
                 resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null,
             )
         }
+        if (xtream) checkConnections(item.sourceId)
         startJob = viewModelScope.launch {
             val result = withContext(io) {
                 runCatching {
@@ -197,6 +197,36 @@ class PlayerViewModel(
                 val message = e.message?.takeIf { it.isNotBlank() }
                 _state.update { it.copy(loading = false, message = message, fault = if (message == null) PlayerFault.Other else null, diagnosticKind = diagnostic) }
             }
+        }
+    }
+
+    /** A consulta de conta é compartilhada entre zappings e expira rapidamente. */
+    private fun checkConnections(sourceId: String) {
+        val now = clockMs() / 1000.0
+        val cached = connectionSamples[sourceId]
+        if (cached != null && now - cached.checkedAt in 0.0..CONNECTION_CACHE_SECS) {
+            showConnectionWarning(sourceId, cached, now)
+            return
+        }
+        if (checkingSource == sourceId && connectionJob?.isActive == true) return
+        connectionJob?.cancel()
+        checkingSource = sourceId
+        connectionJob = viewModelScope.launch {
+            val counts = withContext(io) { runCatching { core.xtreamConnections(sourceId) }.getOrNull() }
+            val checkedAt = clockMs() / 1000.0
+            val sample = ConnectionSample(counts?.first, counts?.second, checkedAt)
+            connectionSamples[sourceId] = sample
+            checkingSource = null
+            showConnectionWarning(sourceId, sample, checkedAt)
+        }
+    }
+
+    private fun showConnectionWarning(sourceId: String, sample: ConnectionSample, now: Double) {
+        val active = sample.active ?: return
+        val maximum = sample.maximum ?: return
+        if (_state.value.item?.sourceId == sourceId &&
+            core.connectionWarning(false, maximum.toDouble(), active.toDouble(), sample.checkedAt, now)) {
+            _state.update { it.copy(connectionWarning = true) }
         }
     }
 
@@ -552,6 +582,8 @@ class PlayerViewModel(
         retryJob?.cancel()
         startJob?.cancel()
         formatJob?.cancel()
+        connectionJob?.cancel()
+        checkingSource = null
         seekJob?.cancel()
         seekTarget = null
         seekRepeats = 0
@@ -563,6 +595,8 @@ class PlayerViewModel(
     }
 
     companion object {
+        private const val CONNECTION_CACHE_SECS = 60.0
+
         const val MAX_RETRIES = 3
 
         /** Só pergunta "Continuar de…" se há pelo menos isto assistido. */

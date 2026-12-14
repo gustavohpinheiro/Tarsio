@@ -287,6 +287,26 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("unsupported", vm.state.value.diagnosticKind)
     }
 
+    @Test fun avisoDeConexoesAcompanhaZappingSemNovaAutenticacao() = runTest(dispatcher) {
+        var calls = 0
+        var now = 100_000L
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val core = object : StubCore() {
+            override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
+            override fun xtreamConnections(sourceId: String): Pair<Long, Long> { calls++; return 1L to 1L }
+            override fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double) = active >= max
+        }
+        val vm = PlayerViewModel(core, FakePlayer(), dispatcher) { now }
+        val channels = listOf(item("c1"), item("c2"))
+        vm.open(channels[0], channels); advanceUntilIdle()
+        assertTrue(vm.state.value.connectionWarning)
+        vm.dismissConnectionWarning(); vm.next(); advanceUntilIdle()
+        assertTrue(vm.state.value.connectionWarning)
+        assertEquals(1, calls)
+        now += 61_000; vm.previous(); advanceUntilIdle()
+        assertEquals(2, calls)
+    }
+
     @Test fun formatoEAlertaSaoDelegadosAoNucleoSemBloquear() = runTest(dispatcher) {
         val calls = mutableListOf<String>()
         val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
