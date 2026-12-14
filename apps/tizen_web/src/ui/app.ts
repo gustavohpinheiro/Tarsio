@@ -826,8 +826,8 @@ export class App implements Ctx {
       const recent = this.store.load<{ id: string }[]>(prefix + 'recentlive', []);
       if (Array.isArray(recent)) for (const item of recent) if (typeof item.id === 'string') ids.push(item.id);
       const resume = this.store.load<{ entries?: Record<string, { seriesId?: string; at?: number }> }>(prefix + 'resume', {});
-      const entries = Object.entries(resume.entries ?? {}).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 50);
-      for (const [id, entry] of entries) { ids.push(id); if (entry.seriesId) ids.push(entry.seriesId); }
+      const entries = Object.entries(resume?.entries ?? {}).filter(([, entry]) => !!entry && typeof entry === 'object').sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 50);
+      for (const [id, entry] of entries) { ids.push(id); if (typeof entry.seriesId === 'string') ids.push(entry.seriesId); }
     }
     return ids;
   }
@@ -838,12 +838,12 @@ export class App implements Ctx {
     const prefix = profile === 'default' ? '' : 'profile:' + profile + ':';
     const resume = this.store.load<{ entries?: Record<string, { kind?: string; at?: number }> }>(prefix + 'resume', {});
     const events: { id: string; kind: string; at: number }[] = [];
-    for (const [id, entry] of Object.entries(resume.entries ?? {})) {
-      if (entry && (entry.kind === 'vod' || entry.kind === 'episode') && typeof entry.at === 'number') events.push({ id, kind: entry.kind, at: entry.at });
+    for (const [id, entry] of Object.entries(resume?.entries ?? {})) {
+      if (entry && (entry.kind === 'vod' || entry.kind === 'episode') && Number.isSafeInteger(entry.at)) events.push({ id, kind: entry.kind, at: entry.at! });
     }
     const recent = this.store.load<{ id: string; at: number }[]>(prefix + 'recentlive', []);
-    if (Array.isArray(recent)) for (const item of recent) if (item && typeof item.id === 'string' && typeof item.at === 'number') events.push({ id: item.id, kind: 'live', at: item.at });
-    if (importHistory.call(this.core.raw, JSON.stringify(events))) this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+    if (Array.isArray(recent)) for (const item of recent) if (item && typeof item.id === 'string' && Number.isSafeInteger(item.at)) events.push({ id: item.id, kind: 'live', at: item.at });
+    try { if (importHistory.call(this.core.raw, JSON.stringify(events))) this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>); } catch { /* histórico antigo inválido não impede o boot */ }
   }
 
   unlockPin(pin: string): boolean {
