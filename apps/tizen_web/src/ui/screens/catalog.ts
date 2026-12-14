@@ -100,6 +100,7 @@ export class CatalogScreen extends MainScreen {
       cellW: CELL_W,
       cols: COLS,
       viewportH: 848,
+      overscan: 0,
       cellClass: 'poster focusable',
       focusRerender: true,
       showPosition: true,
