@@ -78,7 +78,7 @@ fn fluxo_vod_xtream_tmdb_recomendacoes_e_cache_wasm() {
         "backdrop_path": "/alpha_bg.jpg",
         "genres": [{ "id": 18, "name": "Drama" }, { "id": 53, "name": "Suspense" }],
         "credits": {
-            "cast": [{ "name": "Carlos Ator", "character": "Heroi", "profile_path": "/c1.jpg" }],
+            "cast": [{ "id": 123, "name": "Carlos Ator", "character": "Heroi", "profile_path": "/c1.jpg" }],
             "crew": [{ "job": "Director", "name": "Ana Diretora" }]
         },
         "videos": {

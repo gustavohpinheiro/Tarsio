@@ -19,5 +19,6 @@ export function verticalNeighbor(rects: SpatialRect[], current: number, directio
 }
 
 export function verticalElement(elements: HTMLElement[], current: number, direction: 'up' | 'down'): number {
+  if (elements.some(el => typeof el.getBoundingClientRect !== 'function')) return -1;
   return verticalNeighbor(elements.map(el => el.getBoundingClientRect()), current, direction);
 }
