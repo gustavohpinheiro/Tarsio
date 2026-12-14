@@ -303,6 +303,59 @@ fn previa_de_canais_e_series_antes_do_commit() {
 }
 
 #[test]
+fn inicio_por_ids_respeita_bloqueio_e_funciona_antes_do_catalogo() {
+    let mut original = loaded();
+    let item = page(&original, "vod", "", 0, 1)["items"][0].clone();
+    let id = item["id"].as_str().unwrap();
+    let category = item["cat"].as_str().unwrap();
+    assert!(original.toggle_favorite(id));
+    assert!(original.cache_recommendations_set(vec![id.into()]));
+    let data = original.cache_home_page("s1", &[]).to_string();
+    let mut restored = Engine::new();
+    restored.load_user_json(&original.user_json()).unwrap();
+    assert_eq!(restored.cache_home_load("s1", &data).unwrap(), 1);
+    assert_eq!(restored.item(id).unwrap()["id"], id);
+    assert_eq!(restored.favorites(12)[0]["id"], id);
+    assert_eq!(restored.cache_recommendations()[0]["id"], id);
+    assert_eq!(restored.playback_request(id).unwrap()["url"], original.playback_request(id).unwrap()["url"]);
+    restored.set_category_locked(category, true);
+    assert!(restored.item(id).is_none());
+    assert!(restored.playback_request(id).is_err());
+    assert!(restored.favorites(12).as_array().unwrap().is_empty());
+    assert!(restored.cache_recommendations().as_array().unwrap().is_empty());
+    restored.cache_home_clear();
+    assert!(restored.item(id).is_none());
+    let mut child = Engine::new();
+    child.load_user_json(&original.user_json()).unwrap();
+    child.set_pin("1234", "sal").unwrap();
+    child.add_profile("kid", "Criança").unwrap();
+    child.configure_child("kid", true, "1234").unwrap();
+    child.select_profile("kid").unwrap();
+    child.cache_home_load("s1", &data).unwrap();
+    assert!(child.item(id).is_none());
+    assert!(child.playback_request(id).is_err());
+}
+
+#[test]
+fn inicio_por_ids_conserva_itens_pessoais_de_cada_perfil() {
+    let mut original = loaded();
+    let items = page(&original, "live", "", 0, 2);
+    let a = items["items"][0]["id"].as_str().unwrap().to_string();
+    let b = items["items"][1]["id"].as_str().unwrap().to_string();
+    assert!(original.toggle_favorite(&a));
+    original.add_profile("outro", "Outro").unwrap();
+    original.select_profile("outro").unwrap();
+    assert!(original.toggle_favorite(&b));
+    let data = original.cache_home_page("s1", &[]).to_string();
+    let mut restored = Engine::new();
+    restored.load_user_json(&original.user_json()).unwrap();
+    assert_eq!(restored.cache_home_load("s1", &data).unwrap(), 2);
+    assert_eq!(restored.favorites(12)[0]["id"], b);
+    restored.select_profile("default").unwrap();
+    assert_eq!(restored.favorites(12)[0]["id"], a);
+}
+
+#[test]
 fn previa_nao_expoe_catalogo_a_perfil_infantil() {
     let original = loaded();
     let payload = original.parsed_cache_page("s1", "vod", 0, 64).unwrap().to_string();
@@ -318,6 +371,34 @@ fn previa_nao_expoe_catalogo_a_perfil_infantil() {
     assert_eq!(page(&restored, "vod", "", 0, 10)["total"], 0);
     assert!(restored.item(&id).is_none());
     assert!(restored.playback_request(&id).is_err());
+}
+
+#[test]
+fn indice_parcial_infantil_mostra_apenas_categoria_autorizada() {
+    let original = loaded();
+    let film = page(&original, "vod", "", 0, 1)["items"][0].clone();
+    let id = film["id"].as_str().unwrap();
+    let category = film["cat"].as_str().unwrap();
+    let mut restored = Engine::new();
+    restored.set_pin("1234", "sal").unwrap();
+    restored.add_profile("kid", "Criança").unwrap();
+    restored.configure_child("kid", true, "1234").unwrap();
+    restored.set_child_grant("kid", "s1", "vod", category, true, "1234").unwrap();
+    restored.select_profile("kid").unwrap();
+    restored.parsed_cache_begin("s1").unwrap();
+    for kind in ["meta_live", "meta_vod", "live", "vod"] {
+        let payload = original.parsed_cache_page("s1", kind, 0, 64).unwrap();
+        restored.parsed_cache_push(kind, &payload.to_string()).unwrap();
+    }
+    assert_eq!(restored.counts()["vod"], 1);
+    assert_eq!(restored.counts()["live"], 0);
+    assert_eq!(restored.item(id).unwrap()["id"], id);
+    assert!(restored.playback_request(id).is_ok());
+    assert!(page(&restored, "live", "", 0, 10)["items"].as_array().unwrap().is_empty());
+    restored.set_child_grant("kid", "s1", "vod", category, false, "1234").unwrap();
+    assert_eq!(restored.counts()["vod"], 0);
+    assert!(restored.item(id).is_none());
+    assert!(restored.playback_request(id).is_err());
 }
 
 #[test]
@@ -1246,6 +1327,35 @@ fn cache_analisado_restaura_catalogo_e_episodios_sem_parser() {
     assert!(restored
         .parsed_cache_push("metadata", r#"{"cats":"inválido"}"#)
         .is_err());
+}
+
+#[test]
+fn cache_compacto_equivale_ao_formato_anterior() {
+    let playlist = format!("{}#EXTINF:-1 group-title=\"Séries\",Exemplo S01 E01\nhttp://srv.example/series/u/p/50.mp4\n", M3U);
+    let mut original = Engine::new();
+    original.load_m3u("s1", playlist.as_bytes(), None).unwrap();
+    let template = original.parsed_cache_template("s1");
+    let mut restored = Engine::new();
+    restored.parsed_cache_begin("s1").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series", "episodes"] {
+        let mut offset = 0;
+        loop {
+            let page = original.parsed_cache_page_compact("s1", kind, offset, 2, &template).unwrap();
+            restored.parsed_cache_push_compact(kind, &page.to_string(), &template).unwrap();
+            offset = page["next"].as_u64().unwrap() as usize;
+            if page["done"] == true { break; }
+        }
+    }
+    restored.parsed_cache_commit().unwrap();
+    for kind in ["live", "vod", "series"] {
+        assert_eq!(page(&original, kind, "", 0, 100), page(&restored, kind, "", 0, 100));
+    }
+    for kind in ["live", "vod", "series", "episodes"] {
+        assert_eq!(original.parsed_cache_page("s1", kind, 0, 256).unwrap(), restored.parsed_cache_page("s1", kind, 0, 256).unwrap());
+    }
+    let series = page(&original, "series", "", 0, 10);
+    let id = series["items"][0]["id"].as_str().unwrap();
+    assert_eq!(original.series_info(id).unwrap(), restored.series_info(id).unwrap());
 }
 
 #[test]

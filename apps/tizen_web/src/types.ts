@@ -370,6 +370,27 @@ export interface EngineApi {
   /** Carga em fluxo: `begin`, vários `push` (pedaços do texto) e `end` (pico de memória = 1 pedaço). */
   parsed_cache_version?(): number;
   parsed_cache_epoch?(): number;
+  parsed_cache_template?(source: string): string;
+  parsed_cache_page_compact?(source: string, kind: string, offset: number, limit: number, template: string): string;
+  parsed_cache_push_compact?(kind: string, data: string, template: string): number;
+  parsed_cache_page_legacy_compact?(source: string, kind: string, offset: number, limit: number, template: string): string;
+  parsed_cache_push_legacy_compact?(kind: string, data: string, template: string): number;
+  parsed_cache_page_light?(source: string, kind: string, offset: number, limit: number, template: string): string;
+  parsed_cache_plot_page?(source: string, kind: string, offset: number, limit: number): string;
+  parsed_cache_push_plots?(kind: string, data: string): number;
+  parsed_cache_finish_episodes_step?(budget: number): boolean;
+  cache_record_use?(id: string, now: number): boolean;
+  cache_kind_order?(now: number): string;
+  cache_source_order?(sources: string, now: number): string;
+  cache_requested_kind?(): string;
+  cache_seed_history?(): void;
+  cache_import_history?(data: string): boolean;
+  cache_home_page?(source: string, ids: string): string;
+  cache_home_load?(source: string, data: string): number;
+  cache_home_clear?(): void;
+  cache_home_count?(): number;
+  cache_recommendations?(): string;
+  cache_recommendations_set?(ids: string): boolean;
   parsed_cache_page?(source: string, kind: string, offset: number, limit: number): string;
   parsed_cache_begin?(source: string): void;
   parsed_cache_reserve?(kind: string, count: number): void;

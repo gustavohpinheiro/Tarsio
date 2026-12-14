@@ -4,6 +4,7 @@
 //! A lógica fica em [`engine::Engine`] (testável nativamente); este arquivo só adapta tipos.
 
 pub mod blob;
+mod cache_compact;
 pub mod engine;
 pub mod episode;
 pub mod eps;
@@ -444,6 +445,69 @@ impl Engine {
 
     pub fn parsed_cache_epoch(&self) -> f64 {
         self.inner.parsed_cache_epoch() as f64
+    }
+    pub fn parsed_cache_template(&self, source: &str) -> String {
+        self.inner.parsed_cache_template(source)
+    }
+    pub fn parsed_cache_page_compact(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<String, JsError> {
+        self.inner.parsed_cache_page_compact(source, kind, offset, limit, template).map(|v| v.to_string()).map_err(js)
+    }
+    pub fn parsed_cache_page_legacy_compact(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<String, JsError> {
+        self.inner.parsed_cache_page_legacy_compact(source, kind, offset, limit, template).map(|v| v.to_string()).map_err(js)
+    }
+    pub fn parsed_cache_push_legacy_compact(&mut self, kind: &str, data: &str, template: &str) -> Result<usize, JsError> {
+        self.inner.parsed_cache_push_legacy_compact(kind, data, template).map_err(js)
+    }
+    pub fn parsed_cache_page_light(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<String, JsError> {
+        self.inner.parsed_cache_page_light(source, kind, offset, limit, template).map(|v| v.to_string()).map_err(js)
+    }
+    pub fn parsed_cache_plot_page(&self, source: &str, kind: &str, offset: usize, limit: usize) -> Result<String, JsError> {
+        self.inner.parsed_cache_plot_page(source, kind, offset, limit).map(|v| v.to_string()).map_err(js)
+    }
+    pub fn parsed_cache_push_plots(&mut self, kind: &str, data: &str) -> Result<usize, JsError> {
+        self.inner.parsed_cache_push_plots(kind, data).map_err(js)
+    }
+    pub fn parsed_cache_finish_episodes_step(&mut self, budget: usize) -> Result<bool, JsError> {
+        self.inner.parsed_cache_finish_episodes_step(budget).map_err(js)
+    }
+    pub fn parsed_cache_push_compact(&mut self, kind: &str, data: &str, template: &str) -> Result<usize, JsError> {
+        self.inner.parsed_cache_push_compact(kind, data, template).map_err(js)
+    }
+    pub fn cache_record_use(&mut self, id: &str, now: f64) -> bool {
+        self.inner.cache_record_use(id, now as i64)
+    }
+    pub fn cache_kind_order(&self, now: f64) -> String {
+        self.inner.cache_kind_order(now as i64).to_string()
+    }
+    pub fn cache_source_order(&self, sources: &str, now: f64) -> Result<String, JsError> {
+        Ok(self.inner.cache_source_order(&ids(sources)?, now as i64).to_string())
+    }
+    pub fn cache_requested_kind(&self) -> String {
+        self.inner.cache_requested_kind().to_string()
+    }
+    pub fn cache_seed_history(&mut self) {
+        self.inner.cache_seed_history();
+    }
+    pub fn cache_import_history(&mut self, data: &str) -> Result<bool, JsError> {
+        self.inner.cache_import_history(data).map_err(js)
+    }
+    pub fn cache_home_page(&self, source: &str, extra: &str) -> Result<String, JsError> {
+        Ok(self.inner.cache_home_page(source, &ids(extra)?).to_string())
+    }
+    pub fn cache_home_load(&mut self, source: &str, data: &str) -> Result<usize, JsError> {
+        self.inner.cache_home_load(source, data).map_err(js)
+    }
+    pub fn cache_home_clear(&mut self) {
+        self.inner.cache_home_clear();
+    }
+    pub fn cache_home_count(&self) -> usize {
+        self.inner.cache_home_count()
+    }
+    pub fn cache_recommendations(&self) -> String {
+        self.inner.cache_recommendations().to_string()
+    }
+    pub fn cache_recommendations_set(&mut self, data: &str) -> Result<bool, JsError> {
+        Ok(self.inner.cache_recommendations_set(ids(data)?))
     }
     pub fn parsed_cache_page(
         &self,

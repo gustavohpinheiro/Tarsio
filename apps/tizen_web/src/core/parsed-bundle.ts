@@ -3,7 +3,7 @@ import parsedReadWorkerUrl from './parsed-read-worker.ts?worker&url';
 import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';
 import { TimingSamples } from './timings';
 
-const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series'];
+const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series', 'detail_vod', 'detail_series'];
 const MAGIC = 0x31424354; // TCB1
 
 export class ParsedBundleWriter {
@@ -103,7 +103,7 @@ export class ParsedBundleWorker {
     });
   }
 
-  async read(bytes: Uint8Array, push: (kind: string, json: string) => void, check?: () => void): Promise<void> {
+  async read(bytes: Uint8Array, push: (kind: string, json: string) => void, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
     const transferable = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : await concatAsync([bytes]);
     await this.call('begin', { bytes: transferable.buffer }, [transferable.buffer as ArrayBuffer]);
     const samples = new TimingSamples();
@@ -114,7 +114,7 @@ export class ParsedBundleWorker {
         const batch = await this.call('next', { limit: 1 }) as { pages: { kind: string; json: string }[]; done: boolean };
         samples.sample(() => { for (const page of batch.pages) push(page.kind, page.json); });
         done = batch.done;
-        if (!done) await tick();
+        if (!done) { await tick(); check?.(); if (onYield) await onYield(); }
       }
     } finally { samples.flush('cache.parsed.worker_publish'); }
   }
@@ -123,14 +123,16 @@ export class ParsedBundleWorker {
 }
 
 /** Valida antes de entregar qualquer página para que corrupção nunca seja publicada. */
-export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => void, check?: () => void): Promise<void> {
+export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => void, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
+  const decompress = new TimingSamples();
+  const deserialize = new TimingSamples();
   if (bytes.length < 12) throw new Error('cache truncado');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== bytes.length) throw new Error('versão ou tamanho inválido');
   let hash = 2166136261, started = performance.now();
   for (let i = 12; i < bytes.length; i++) {
     hash = Math.imul(hash ^ bytes[i], 16777619);
-    if ((i & 16383) === 0 && performance.now() - started >= 4) { await tick(); check?.(); started = performance.now(); }
+    if ((i & 16383) === 0 && performance.now() - started >= 4) { await tick(); check?.(); if (onYield) await onYield(); started = performance.now(); }
   }
   if ((hash >>> 0) !== view.getUint32(8, true)) throw new Error('checksum inválido');
   let pos = 12;
@@ -142,10 +144,14 @@ export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | nul
     if (!kind || size > bytes.length - pos) throw new Error('página inválida');
     const page = bytes.subarray(pos, pos + size); pos += size;
     if (isPackedBlob(page) && !codec) throw new Error('codec indisponível');
-    push(kind, decoder.decode(isPackedBlob(page) ? codec!.unpack(page) : page));
+    const json = decompress.sample(() => decoder.decode(isPackedBlob(page) ? codec!.unpack(page) : page));
+    deserialize.sample(() => push(kind, json));
     // Uma página pode envolver descompressão, cópia para wasm e desserialização.
     await tick();
     check?.();
+    if (onYield) await onYield();
     started = performance.now();
   }
+  decompress.flush('cache.bundle.decompress_decode');
+  deserialize.flush('cache.bundle.deserialize');
 }

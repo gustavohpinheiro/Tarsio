@@ -117,6 +117,7 @@ export class App implements Ctx {
   private navigationGeneration = 0;
   private navigationOverlay: HTMLElement | null = null;
   private detailPending = false;
+  private detailsAwaitingId: string | null = null;
   private bootContinue: (() => void) | null = null;
 
   constructor() {
@@ -241,10 +242,17 @@ export class App implements Ctx {
       store: this.store,
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
+      homeIds: () => this.homeExtraIds(),
+      onHomeReady: () => { this.refresh(); finishBootOverlay(); },
+      onDetailsReady: () => {
+        if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) this.detailsAwaitingId = null;
+        this.refresh();
+      },
       onCacheProgress: (kind, percent) => {
         setBootStage({ id: 'catalog.' + kind, label: kind === 'vod' ? 'boot.movies' : kind === 'series' ? 'boot.series' : 'boot.live', status: 'running', percent });
         if (percent > 0 && !this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = true; this.refresh(); finishBootOverlay(); }
         else if (percent === 0 && this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = false; this.refresh(); }
+        else if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) { this.detailsAwaitingId = null; this.refresh(); }
       },
       onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
       onEpgUrls: (urls) => {
@@ -352,7 +360,9 @@ export class App implements Ctx {
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
-    this.resume.setProfile((JSON.parse(core.raw.profiles()) as { active: string }).active);
+    const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
+    this.resume.setProfile(activeProfile);
+    this.seedCacheHistory(activeProfile);
     const rawPrefs = this.store.load<Partial<Prefs>>('prefs', {});
     const prefs = this.prefs();
     const coreLang = core.snapshot().settings.language as Lang;
@@ -471,6 +481,7 @@ export class App implements Ctx {
       bootMeasure('cache e índices', cacheStart);
       this.persistUser();
       this.bootCatalogReady = true;
+      this.loader.scheduleHomeWrite();
       this.refresh();
       finishBootOverlay();
       offerAfterProfile();
@@ -843,12 +854,13 @@ export class App implements Ctx {
 
   selectProfile(id: string): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-    if (id === state.active) { this.resume.setProfile(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
+    if (id === state.active) { this.resume.setProfile(id); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       this.core.raw.select_profile_with_pin(id, pin);
       this.resume.setProfile(id);
+      this.seedCacheHistory(id);
       this.persistUser();
       this.screenKey = '';
       this.refresh();
@@ -866,6 +878,36 @@ export class App implements Ctx {
     if (!this.userWritable) return;
     this.userRev++;
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+    if (this.bootCatalogReady) this.loader?.scheduleHomeWrite();
+  }
+
+  private homeExtraIds(): string[] {
+    const ids: string[] = [];
+    let profiles: { id: string }[] = [{ id: 'default' }];
+    try { profiles = (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles; } catch { /* perfil padrão */ }
+    for (const profile of profiles) {
+      const prefix = profile.id === 'default' ? '' : 'profile:' + profile.id + ':';
+      const recent = this.store.load<{ id: string }[]>(prefix + 'recentlive', []);
+      if (Array.isArray(recent)) for (const item of recent) if (typeof item.id === 'string') ids.push(item.id);
+      const resume = this.store.load<{ entries?: Record<string, { seriesId?: string; at?: number }> }>(prefix + 'resume', {});
+      const entries = Object.entries(resume?.entries ?? {}).filter(([, entry]) => !!entry && typeof entry === 'object').sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 50);
+      for (const [id, entry] of entries) { ids.push(id); if (typeof entry.seriesId === 'string') ids.push(entry.seriesId); }
+    }
+    return ids;
+  }
+
+  private seedCacheHistory(profile: string): void {
+    const importHistory = this.core.raw.cache_import_history;
+    if (!this.userWritable || !importHistory) return;
+    const prefix = profile === 'default' ? '' : 'profile:' + profile + ':';
+    const resume = this.store.load<{ entries?: Record<string, { kind?: string; at?: number }> }>(prefix + 'resume', {});
+    const events: { id: string; kind: string; at: number }[] = [];
+    for (const [id, entry] of Object.entries(resume?.entries ?? {})) {
+      if (entry && (entry.kind === 'vod' || entry.kind === 'episode') && Number.isSafeInteger(entry.at)) events.push({ id, kind: entry.kind, at: entry.at! });
+    }
+    const recent = this.store.load<{ id: string; at: number }[]>(prefix + 'recentlive', []);
+    if (Array.isArray(recent)) for (const item of recent) if (item && typeof item.id === 'string' && Number.isSafeInteger(item.at)) events.push({ id: item.id, kind: 'live', at: item.at });
+    try { if (importHistory.call(this.core.raw, JSON.stringify(events))) this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>); } catch { /* histórico antigo inválido não impede o boot */ }
   }
 
   unlockPin(pin: string): boolean {
@@ -879,11 +921,13 @@ export class App implements Ctx {
   }
 
   openDetail(item: Item): void {
+    this.loader?.prioritizeDetails(item.kind === 'series');
     const generation = ++this.navigationGeneration;
     this.navigationOverlay?.remove();
     this.navigationOverlay = null;
     this.detailPending = true;
     this.closeOverlay();
+    this.detailsAwaitingId = this.bootCatalogReady ? null : item.id;
     void withLoading(tr('loading.detail'), () => {
       if (generation !== this.navigationGeneration) return;
       this.detailPending = false;
@@ -894,6 +938,7 @@ export class App implements Ctx {
   }
 
   private closeOverlay(): void {
+    this.detailsAwaitingId = null;
     if (this.overlay) {
       this.overlay.el.remove();
       this.overlay = null;

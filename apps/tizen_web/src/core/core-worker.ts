@@ -11,7 +11,7 @@ import { enableWorkerTimings } from './timings';
 import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta } from './imdb';
 import type { ResponseLike } from './net';
 
-interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; http?: unknown; backgroundRefresh?: boolean }
+interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; http?: unknown; homeIds?: string[]; backgroundRefresh?: boolean }
 let core: Core | null = null;
 let loader: SourceLoader | null = null;
 let sources: SourceRecord[] = [];
@@ -151,6 +151,7 @@ serveWorker(self as unknown as HostPort, {
       progress('catalog', 0);
       const activeLoader = new SourceLoader({
         core: current, net: new Net(), blobs, store, nowSec: () => Math.floor(Date.now() / 1000),
+        homeIds: () => input.homeIds ?? [],
         offThread: true,
         isPlaying: () => refreshAutomatic && refreshPaused,
         beforeNetworkRead: waitRefreshReady,
