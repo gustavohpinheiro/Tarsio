@@ -718,11 +718,14 @@ impl Engine {
     }
 
     pub fn source_stats(&self, source_id: String) -> Res<SourceStats> {
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
         self.rt.read(|st| {
+            let opts = PageOpts::default();
             Ok(SourceStats {
-                channels: st.channel_count(&source_id, None)? as u32,
-                movies: st.vod_count(&source_id, None)? as u32,
-                series: st.series_count(&source_id, None)? as u32,
+                channels: st.count_items_for_profile(Some(pid), CategoryKind::Live, &source_id, None, opts)? as u32,
+                movies: st.count_items_for_profile(Some(pid), CategoryKind::Vod, &source_id, None, opts)? as u32,
+                series: st.count_items_for_profile(Some(pid), CategoryKind::Series, &source_id, None, opts)? as u32,
                 last_refresh: st.last_refresh(&source_id)?,
             })
         })

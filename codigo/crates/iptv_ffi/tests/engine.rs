@@ -964,7 +964,12 @@ fn watched_summary_orders_by_real_timestamp_and_filters_by_profile() {
         "1234".into(),
     )
     .unwrap();
+    let adult_stats = e.source_stats(src.clone()).unwrap();
+    assert_eq!((adult_stats.channels, adult_stats.movies, adult_stats.series), (0, 2, 1));
+
     e.select_profile(kid).unwrap();
+    let kid_stats = e.source_stats(src.clone()).unwrap();
+    assert_eq!((kid_stats.channels, kid_stats.movies, kid_stats.series), (0, 0, 1));
     assert!(e.watched_summary().unwrap().items.is_empty());
 
     // Episódio marcado como assistido no perfil infantil aparece só nele

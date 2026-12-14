@@ -64,7 +64,6 @@ import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.core.CategoryNames
 import io.github.gustavohpinheiro.tarsio.core.LangMode
-import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.nav.Route
 import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
@@ -262,8 +261,10 @@ fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
                 SettingsViewModel(core) as T
         },
     )
-    var langMode by remember { mutableStateOf(core.prefGet(PrefKeys.LANG_MODE) ?: LangMode.AUTO) }
-    val deviceTag = Locale.getDefault().toLanguageTag()
+    val settingsUi by settingsVm.ui.collectAsState()
+    LaunchedEffect(Unit) { settingsVm.load() }
+    var langMode by remember(settingsUi.langMode) { mutableStateOf(settingsUi.langMode) }
+    val deviceTag = remember { Locale.getDefault().toLanguageTag() }
 
     TarsioBackground(Modifier.fillMaxSize()) {
         Column(
