@@ -412,20 +412,25 @@ export class App implements Ctx {
     watchSystemTheme(() => {
       if (this.prefs().theme === 'auto') applyTheme('auto');
     });
-    // Modo leve automático (uma vez): build legado, <= 1 GB de RAM ou Tizen <= 4.0
+    // Modo leve automático para aparelhos antigos ou com pouca memória.
     const perfEnv = {
       legacyWasm: detectWasmFlavor() === 'legacy',
       deviceMemory: (navigator as unknown as { deviceMemory?: number }).deviceMemory,
       userAgent: navigator.userAgent,
     };
     if (!this.prefs().lightChecked) {
-      this.savePrefs({ lightChecked: true, lightRule: 2 });
+      this.savePrefs({ lightChecked: true, lightRule: 3 });
       if (shouldAutoLight(perfEnv) && !core.snapshot().settings.light_mode) this.safeDispatch({ type: 'set_light_mode', on: true });
     } else if ((this.prefs().lightRule ?? 1) < 2) {
       // regra antiga ligava o Modo leve só pelo build legado: desliga uma vez onde a regra nova não o ligaria
       this.savePrefs({ lightRule: 2 });
       if (perfEnv.legacyWasm && !shouldAutoLight(perfEnv) && core.snapshot().settings.light_mode)
         this.safeDispatch({ type: 'set_light_mode', on: false });
+    }
+    if ((this.prefs().lightRule ?? 1) < 3) {
+      this.savePrefs({ lightRule: 3 });
+      if (shouldAutoLight(perfEnv) && !core.snapshot().settings.light_mode)
+        this.safeDispatch({ type: 'set_light_mode', on: true });
     }
     this.lightApplied = core.snapshot().settings.light_mode;
     setLight(this.lightApplied);

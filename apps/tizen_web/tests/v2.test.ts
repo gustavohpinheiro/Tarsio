@@ -532,6 +532,9 @@ describe('Modo leve automático', () => {
     expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 4.0) AppleWebKit/537.36' })).toBe(true);
     expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit' })).toBe(true);
     expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit' })).toBe(false);
+    expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 (Tizen 5.5) Chrome/69.0' })).toBe(true);
+    expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 Chrome/79.0' })).toBe(true);
+    expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 Chrome/80.0' })).toBe(false);
     expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 Chrome/120' })).toBe(false);
     expect(shouldAutoLight({})).toBe(false);
     expect(tizenVersion('Tizen 5.5')).toBe(5.5);
