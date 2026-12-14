@@ -1,6 +1,7 @@
 //! Motor da ponte: lógica pura em Rust (sem tipos `wasm_bindgen`), testável nativamente.
 //! A casca TypeScript só chama estes métodos (via `lib.rs`) e desenha o resultado.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use iptv_app::action::Action;
@@ -81,7 +82,40 @@ pub struct UserData {
     pub recommendation_cleared_at: i64,
     pub pin_salt: String,
     pub pin_hash: String,
+    pub pin_throttle: iptv_core::pin_throttle::PinThrottle,
     pub locked_categories: Vec<String>,
+    pub profiles: Vec<Profile>,
+    pub active_profile: String,
+    pub profile_data: HashMap<String, PersonalData>,
+    pub favorite_folders: iptv_core::favorites::FavoriteFolders,
+    pub favorite_keys: HashMap<String, iptv_core::favorites::FavoriteKey>,
+    pub hidden_categories: Vec<iptv_core::access::CategoryGrant>,
+    pub category_order: HashMap<String, Vec<String>>,
+    pub source_selection: iptv_core::source_selection::SourceSelection,
+    pub version_choices: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub child: bool,
+    #[serde(default)]
+    pub allowed: Vec<iptv_core::access::CategoryGrant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersonalData {
+    favorites: Vec<String>,
+    progress: HashMap<String, Progress>,
+    recommendation_history: HashMap<String, Progress>,
+    votes: HashMap<String, i8>,
+    recommendation_cleared_at: i64,
+    favorite_folders: iptv_core::favorites::FavoriteFolders,
+    favorite_keys: HashMap<String, iptv_core::favorites::FavoriteKey>,
+    version_choices: HashMap<String, String>,
 }
 
 pub struct Engine {
@@ -104,6 +138,24 @@ pub struct Engine {
     recommendation_ranker: Option<iptv_core::recommendations::Ranker>,
     recommendation_revision: u64,
     recommendation_candidates: Vec<(Kind, u32)>,
+    child_counts_cache: RefCell<Option<(u64, u64, Value)>>,
+    version_indexes: RefCell<[Option<VersionIndex>; 3]>,
+}
+
+struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_namespace = Date, js_name = now)]
+    fn js_date_now() -> f64;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pin_time() -> i64 { (js_date_now() / 1000.0) as i64 }
+#[cfg(not(target_arch = "wasm32"))]
+fn pin_time() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
 /// Comparação em passos limitados entre a geração visível e a temporária.
@@ -205,6 +257,8 @@ impl Engine {
             recommendation_ranker: None,
             recommendation_revision: 0,
             recommendation_candidates: Vec::new(),
+            child_counts_cache: RefCell::new(None),
+            version_indexes: RefCell::new([None, None, None]),
         }
     }
 
@@ -579,6 +633,7 @@ impl Engine {
             self.loading = Some(st);
             return Err("carga M3U não preparada".into());
         }
+        self.rebind_favorites(&st.source_id, &mut st.staging);
         self.store.drop_items(&st.source_id);
         self.store.live.append(&mut st.staging.live);
         self.store.vod.append(&mut st.staging.vod);
@@ -1149,6 +1204,7 @@ impl Engine {
             .xtream_staging
             .take()
             .ok_or("staging Xtream não iniciado")?;
+        self.rebind_favorites(&id, &mut stage.store);
         self.store.drop_items(&id);
         self.store.live.append(&mut stage.store.live);
         self.store.vod.append(&mut stage.store.vod);
@@ -1234,23 +1290,205 @@ impl Engine {
     }
 
     pub fn remove_source_items(&mut self, source_id: &str) {
+        if !self.sensitive_allowed() { return; }
         self.store.remove_source(source_id);
         self.guide.map.retain(|k, _| !k.starts_with(source_id));
     }
 
+    fn source_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.core.snapshot().sources.iter().map(|s| s.id.clone()).collect();
+        for id in self.store.live.iter().map(|x| &x.source_id).chain(self.store.vod.iter().map(|x| &x.source_id)).chain(self.store.series.iter().map(|x| &x.source_id)) {
+            if !ids.contains(id) { ids.push(id.clone()); }
+        }
+        ids
+    }
+
+    pub fn source_enabled(&self, source: &str) -> bool { self.user.source_selection.enabled(source) }
+
+    pub fn source_counts(&self, source: &str) -> Value {
+        json!({"live": self.store.live.iter().filter(|x| x.source_id == source).count(),
+            "vod": self.store.vod.iter().filter(|x| x.source_id == source).count(),
+            "series": self.store.series.iter().filter(|x| x.source_id == source).count()})
+    }
+
+    pub fn set_source_enabled(&mut self, source: &str, enabled: bool) -> Result<(), String> {
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        if !self.source_ids().iter().any(|id| id == source) { return Err("fonte desconhecida".into()); }
+        self.user.source_selection.set(source, enabled);
+        self.recommendation_revision += 1;
+        Ok(())
+    }
+
+    pub fn use_only_source(&mut self, source: &str) -> Result<(), String> {
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        let ids = self.source_ids();
+        if !self.user.source_selection.only(&ids, source) { return Err("fonte desconhecida".into()); }
+        self.recommendation_revision += 1;
+        Ok(())
+    }
+
+    pub fn enable_all_sources(&mut self) -> Result<(), String> {
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        self.user.source_selection.all();
+        self.recommendation_revision += 1;
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- catálogo
 
+    fn hidden(&self, kind: Kind, pos: u32) -> bool {
+        let source = match kind {
+            Kind::Live => self.store.live.get(pos as usize).map(|x| x.source_id.as_str()),
+            Kind::Vod => self.store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
+            Kind::Series => self.store.series.get(pos as usize).map(|x| x.source_id.as_str()),
+        };
+        source.is_some_and(|s| !self.user.source_selection.enabled(s)) || source.zip(self.store.category_of(kind, pos)).is_some_and(|(s, c)| self.user.hidden_categories.iter().any(|g| g.source_id == s && g.kind == kind.category_kind() && g.category_id == c))
+    }
+
     fn locked(&self, kind: Kind, pos: u32) -> bool {
-        if self.unlocked || self.user.locked_categories.is_empty() {
-            return false;
-        }
-        self.store
-            .category_of(kind, pos)
-            .is_some_and(|c| self.user.locked_categories.iter().any(|l| l == c))
+        let source = match kind {
+            Kind::Live => self.store.live.get(pos as usize).map(|x| x.source_id.as_str()),
+            Kind::Vod => self.store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
+            Kind::Series => self.store.series.get(pos as usize).map(|x| x.source_id.as_str()),
+        };
+        let category = self.store.category_of(kind, pos);
+        if self.hidden(kind, pos) { return true; }
+        let parental_locked = !self.unlocked && category.is_some_and(|c| self.user.locked_categories.iter().any(|l| l == c));
+        let profile = self.user.profiles.iter().find(|p| p.id == self.user.active_profile);
+        !iptv_core::access::category_allowed(
+            profile.is_some_and(|p| p.child),
+            profile.map_or(&[][..], |p| p.allowed.as_slice()),
+            source.unwrap_or(""), kind.category_kind(), category, parental_locked,
+        )
     }
 
     fn is_fav(&self, id: &str) -> bool {
         self.user.favorites.iter().any(|f| f == id)
+    }
+
+    fn version_key(&self, kind: Kind, pos: u32) -> Option<String> {
+        let (title, year) = match kind {
+            Kind::Live => (self.store.live.get(pos as usize)?.name.as_str(), None),
+            Kind::Vod => { let x = self.store.vod.get(pos as usize)?; (x.title.as_str(), x.year) },
+            Kind::Series => (self.store.series.get(pos as usize)?.title.as_str(), None),
+        };
+        let key = iptv_core::versions::title_key(kind.category_kind(), title, year)?;
+        serde_json::to_string(&key).ok()
+    }
+
+    fn prepare_version_index(&self, kind: Kind) {
+        if self.version_indexes.borrow()[kind as usize].as_ref().is_some_and(|index| index.epoch == self.store.epoch) { return; }
+        let mut candidates: HashMap<String, Vec<u32>> = HashMap::new();
+        for pos in 0..self.store.len(kind) as u32 {
+            if let Some(key) = self.version_key(kind, pos) { candidates.entry(key).or_default().push(pos); }
+        }
+        let mut groups = vec![u32::MAX; self.store.len(kind)];
+        let mut keys = Vec::new();
+        let mut members = Vec::new();
+        for (key, positions) in candidates {
+            if positions.len() < 2 { continue; }
+            let group = keys.len() as u32;
+            keys.push(key);
+            for &pos in &positions { groups[pos as usize] = group; }
+            members.push(positions);
+        }
+        self.version_indexes.borrow_mut()[kind as usize] = Some(VersionIndex { epoch: self.store.epoch, groups, keys, members });
+    }
+
+    pub fn versions(&self, id: &str) -> Result<Value, String> {
+        let (kind, pos) = *self.store.by_id.get(id).ok_or("item inexistente")?;
+        if self.locked(kind, pos) { return Err("item indisponível".into()); }
+        self.prepare_version_index(kind);
+        let indexes = self.version_indexes.borrow();
+        let index = indexes[kind as usize].as_ref().expect("índice preparado");
+        let group = index.groups[pos as usize];
+        if group == u32::MAX {
+            let mut item = self.summary(kind, pos);
+            item["source"] = json!(self.source_of(kind, pos));
+            return Ok(json!([item]));
+        }
+        let mut out = Vec::new();
+        for &p in &index.members[group as usize] {
+            if self.locked(kind, p) { continue; }
+            let mut item = self.summary(kind, p);
+            item["source"] = json!(self.source_of(kind, p));
+            out.push(item);
+        }
+        Ok(Value::Array(out))
+    }
+
+    pub fn choose_version(&mut self, id: &str) -> Result<(), String> {
+        let (kind, pos) = *self.store.by_id.get(id).ok_or("item inexistente")?;
+        if self.locked(kind, pos) { return Err("item indisponível".into()); }
+        let key = self.version_key(kind, pos).ok_or("título sem ano")?;
+        self.user.version_choices.insert(key, id.into());
+        Ok(())
+    }
+
+    fn favorite_key_for(store: &Store, id: &str, provider_sources: &HashSet<String>) -> Option<iptv_core::favorites::FavoriteKey> {
+        use iptv_core::favorites::favorite_key;
+        let (kind, pos) = *store.by_id.get(id)?;
+        let (source, name, category, provider) = match kind {
+            Kind::Live => {
+                let c = store.live.get(pos as usize)?;
+                let provider = if store.accounts.contains_key(&c.source_id) || provider_sources.contains(&c.source_id) { Some(c.id.as_str()) } else { c.tvg_id.as_deref() };
+                let group = c.group.as_deref().or_else(|| c.category_id.as_deref().and_then(|id| store.category_name(kind, id)));
+                (c.source_id.as_str(), c.name.as_str(), group, provider)
+            }
+            Kind::Vod => {
+                let v = store.vod.get(pos as usize)?;
+                (v.source_id.as_str(), v.title.as_str(), v.category_id.as_deref().and_then(|id| store.category_name(kind, id)), (store.accounts.contains_key(&v.source_id) || provider_sources.contains(&v.source_id)).then_some(v.id.as_str()))
+            }
+            Kind::Series => {
+                let s = store.series.get(pos as usize)?;
+                (s.source_id.as_str(), s.title.as_str(), s.category_id.as_deref().and_then(|id| store.category_name(kind, id)), (store.accounts.contains_key(&s.source_id) || provider_sources.contains(&s.source_id)).then_some(s.id.as_str()))
+            }
+        };
+        favorite_key(source, kind.category_kind(), provider, name, category)
+    }
+
+    fn rebind_favorites(&mut self, source: &str, new: &mut Store) {
+        use iptv_core::favorites::FavoriteKey;
+        if self.user.favorites.is_empty() && self.user.profile_data.values().all(|p| p.favorites.is_empty()) { return; }
+        let provider_sources: HashSet<String> = self.core.snapshot().sources.iter().filter(|s| s.kind == iptv_core::model::SourceKind::Xtream).map(|s| s.id.clone()).collect();
+        new.prepare_favorite_identity_index();
+        let old = &self.store;
+        let migrate = |favorites: &[String], keys: &mut HashMap<String, FavoriteKey>| {
+            for id in favorites {
+                if !keys.contains_key(id) {
+                    if let Some(key) = Self::favorite_key_for(old, id, &provider_sources).or_else(|| Self::favorite_key_for(new, id, &provider_sources)) {
+                        keys.insert(id.clone(), key);
+                    }
+                }
+            }
+        };
+        migrate(&self.user.favorites, &mut self.user.favorite_keys);
+        for data in self.user.profile_data.values_mut() { migrate(&data.favorites, &mut data.favorite_keys); }
+        let wanted: HashSet<FavoriteKey> = self.user.favorite_keys.values().chain(self.user.profile_data.values().flat_map(|p| p.favorite_keys.values())).filter(|k| k.source_id == source).cloned().collect();
+        if wanted.is_empty() { return; }
+        let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
+        for id in new.by_id.keys() {
+            if let Some(key) = Self::favorite_key_for(new, id, &provider_sources) {
+                if wanted.contains(&key) {
+                    candidates.entry(key).and_modify(|value| *value = None).or_insert_with(|| Some(id.clone()));
+                }
+            }
+        }
+        let apply = |favorites: &mut Vec<String>, keys: &mut HashMap<String, FavoriteKey>, folders: &mut iptv_core::favorites::FavoriteFolders| {
+            for id in favorites.iter_mut() {
+                let Some(key) = keys.get(id) else { continue };
+                if key.source_id != source || new.by_id.contains_key(id) { continue; }
+                if let Some(Some(next)) = candidates.get(key) {
+                    let previous = std::mem::replace(id, next.clone());
+                    folders.rebind(&previous, next);
+                    if let Some(key) = keys.remove(&previous) { keys.insert(next.clone(), key); }
+                }
+            }
+            let mut seen = HashSet::new();
+            favorites.retain(|id| seen.insert(id.clone()));
+        };
+        apply(&mut self.user.favorites, &mut self.user.favorite_keys, &mut self.user.favorite_folders);
+        for data in self.user.profile_data.values_mut() { apply(&mut data.favorites, &mut data.favorite_keys, &mut data.favorite_folders); }
     }
 
     /// Resumo compacto de um item (usado em páginas, busca, favoritos e "continuar").
@@ -1308,6 +1546,15 @@ impl Engine {
     }
 
     pub fn counts(&self) -> Value {
+        if self.active_child() || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty() {
+            if let Some((epoch, rev, value)) = self.child_counts_cache.borrow().as_ref() {
+                if *epoch == self.store.epoch && *rev == self.recommendation_revision { return value.clone(); }
+            }
+            let count = |kind| (0..self.store.len(kind) as u32).filter(|p| !self.locked(kind, *p)).count();
+            let value = json!({"live":count(Kind::Live), "vod":count(Kind::Vod), "series":count(Kind::Series), "epg_channels":0, "epg_matched":0});
+            *self.child_counts_cache.borrow_mut() = Some((self.store.epoch, self.recommendation_revision, value.clone()));
+            return value;
+        }
         json!({
             "live": self.store.live.len(),
             "vod": self.store.vod.len(),
@@ -1319,18 +1566,75 @@ impl Engine {
 
     pub fn categories(&self, kind: &str) -> Result<Value, String> {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
-        let out: Vec<Value> = self.store.cats[k as usize]
+        let mut out: Vec<Value> = self.store.cats[k as usize]
             .iter()
             .filter(|c| !c.hidden)
+            .filter(|c| self.store.by_cat[k as usize].get(&c.id).is_some_and(|items| items.iter().any(|p| if self.active_child() { !self.locked(k, *p) } else { !self.hidden(k, *p) })))
             .map(|c| {
-                let count = self.store.by_cat[k as usize].get(&c.id).map_or(0, Vec::len);
+                let count = self.store.by_cat[k as usize].get(&c.id).map_or(0, |items| {
+                    items.iter().filter(|p| if self.active_child() { !self.locked(k, **p) } else { !self.hidden(k, **p) }).count()
+                });
                 json!({
                     "id": c.id, "name": c.name, "count": count,
                     "locked": self.user.locked_categories.iter().any(|l| l == &c.id),
                 })
             })
             .collect();
+        out.sort_by_key(|c| {
+            let id = c["id"].as_str().unwrap_or("");
+            self.store.by_cat[k as usize].get(id).into_iter().flatten().filter_map(|p| {
+                let source = self.source_of(k, *p)?;
+                if self.hidden(k, *p) { return None; }
+                let key = serde_json::to_string(&(source, kind)).ok()?;
+                self.user.category_order.get(&key)?.iter().position(|v| v == id)
+            }).min().unwrap_or(usize::MAX)
+        });
         Ok(Value::Array(out))
+    }
+
+    fn source_of(&self, kind: Kind, pos: u32) -> Option<&str> {
+        match kind {
+            Kind::Live => self.store.live.get(pos as usize).map(|x| x.source_id.as_str()),
+            Kind::Vod => self.store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
+            Kind::Series => self.store.series.get(pos as usize).map(|x| x.source_id.as_str()),
+        }
+    }
+
+    pub fn organize_categories(&self, source: &str, kind: &str, include_hidden: bool) -> Result<Value, String> {
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        let key = serde_json::to_string(&(source, kind)).map_err(|e| e.to_string())?;
+        let order = self.user.category_order.get(&key);
+        let mut result: Vec<(&Category, bool)> = self.store.cats[k as usize].iter().filter_map(|c| {
+            let positions = self.store.by_cat[k as usize].get(&c.id)?;
+            if !positions.iter().any(|p| self.source_of(k, *p) == Some(source)) { return None; }
+            let hidden = self.user.hidden_categories.iter().any(|g| g.source_id == source && g.kind == k.category_kind() && g.category_id == c.id);
+            (include_hidden || !hidden).then_some((c, hidden))
+        }).collect();
+        result.sort_by_key(|(c, _)| order.and_then(|o| o.iter().position(|id| id == &c.id)).unwrap_or(usize::MAX));
+        Ok(Value::Array(result.into_iter().map(|(c, hidden)| json!({"id": c.id, "name": c.name, "hidden": hidden})).collect()))
+    }
+
+    pub fn organize_categories_batch(&mut self, source: &str, kind: &str, ids: &[String], action: &str) -> Result<(), String> {
+        let all = self.organize_categories(source, kind, true)?;
+        let mut order: Vec<String> = all.as_array().ok_or("categorias inválidas")?.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect();
+        if ids.iter().any(|id| !order.contains(id)) { return Err("categoria desconhecida".into()); }
+        let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        match action {
+            "hide" | "show" => {
+                self.user.hidden_categories.retain(|g| !(g.source_id == source && g.kind == k.category_kind() && ids.contains(&g.category_id)));
+                if action == "hide" { self.user.hidden_categories.extend(ids.iter().map(|id| iptv_core::access::CategoryGrant { source_id: source.into(), kind: k.category_kind(), category_id: id.clone() })); }
+            }
+            "up" | "down" | "top" => {
+                let movement = match action { "up" => iptv_core::categories::CategoryMove::Up, "down" => iptv_core::categories::CategoryMove::Down, _ => iptv_core::categories::CategoryMove::Top };
+                iptv_core::categories::reorder(&mut order, ids, movement);
+                let key = serde_json::to_string(&(source, kind)).map_err(|e| e.to_string())?;
+                self.user.category_order.insert(key, order);
+            }
+            _ => return Err("ação desconhecida".into()),
+        }
+        self.recommendation_revision += 1;
+        Ok(())
     }
 
     /// Página de itens. `category`: "" = todos, `__fav` = favoritos, ou id da categoria.
@@ -1363,7 +1667,7 @@ impl Engine {
             min_rating10.min(100) as u16
         };
         let limit = limit.min(500);
-        let locked_cat = !self.unlocked
+        let locked_cat = !self.active_child() && !self.unlocked
             && !category.is_empty()
             && self.user.locked_categories.iter().any(|l| l == category);
         if locked_cat {
@@ -1394,8 +1698,6 @@ impl Engine {
             None => Box::new(0..all_len),
             Some(l) => Box::new(l.iter().copied()),
         };
-        let check_locks =
-            category.is_empty() && !self.unlocked && !self.user.locked_categories.is_empty();
         let ordered: Vec<u32>;
         let it: Box<dyn Iterator<Item = u32> + '_> = if by_rating || min10 > 0 {
             let ranks = self.ratings.ranks(k, &self.store);
@@ -1414,9 +1716,22 @@ impl Engine {
         } else {
             it
         };
+        self.prepare_version_index(k);
+        let indexes = self.version_indexes.borrow();
+        let versions = indexes[k as usize].as_ref().expect("índice preparado");
         let mut total = 0usize;
+        let mut seen_versions = HashSet::new();
         let mut items = Vec::new();
-        for p in it.filter(|p| !check_locks || !self.locked(k, *p)) {
+        for mut p in it.filter(|p| !self.locked(k, *p)) {
+            let group = versions.groups[p as usize];
+            if group != u32::MAX {
+                if !seen_versions.insert(group) { continue; }
+                let key = &versions.keys[group as usize];
+                if let Some((chosen_kind, chosen_pos)) = self.user.version_choices.get(key).and_then(|id| self.store.by_id.get(id)).copied() {
+                    let favorite_ok = category != FAVORITES || self.user.version_choices.get(key).is_some_and(|id| self.is_fav(id));
+                    if chosen_kind == k && favorite_ok && !self.locked(k, chosen_pos) && versions.groups[chosen_pos as usize] == group && (category.is_empty() || category == FAVORITES || self.store.category_of(k, chosen_pos) == Some(category)) { p = chosen_pos; }
+                }
+            }
             if total >= offset && items.len() < limit {
                 items.push(self.summary(k, p));
             }
@@ -1617,9 +1932,10 @@ impl Engine {
     /// Resumo de um item pelo id (qualquer tipo, inclusive episódio).
     pub fn item(&self, id: &str) -> Option<Value> {
         if let Some((k, p)) = self.store.by_id.get(id) {
+            if self.locked(*k, *p) { return None; }
             return Some(self.summary(*k, *p));
         }
-        self.find_episode(id).map(|e| {
+        self.find_episode(id).filter(|e| self.allowed_id(&e.series_id)).map(|e| {
             json!({"id": e.id, "kind": "episode", "name": e.title, "season": e.season,
                    "number": e.number, "dur": e.duration_secs, "series": e.series_id})
         })
@@ -1627,6 +1943,17 @@ impl Engine {
 
     fn find_episode(&self, id: &str) -> Option<iptv_core::model::Episode> {
         self.store.find_episode(id)
+    }
+
+    fn allowed_id(&self, id: &str) -> bool {
+        self.store.by_id.get(id).is_some_and(|(kind, pos)| !self.locked(*kind, *pos))
+    }
+
+    pub fn can_access_resume(&self, id: &str, series_id: &str) -> bool {
+        if self.store.by_id.contains_key(id) { return self.allowed_id(id); }
+        if let Some(episode) = self.find_episode(id) { return self.allowed_id(&episode.series_id); }
+        if !series_id.is_empty() && self.store.by_id.contains_key(series_id) { return self.allowed_id(series_id); }
+        !self.active_child()
     }
 
     /// Constrói o índice de busca agora (a casca chama ao fim das cargas de cache/Xtream).
@@ -1643,10 +1970,17 @@ impl Engine {
             .map(|h| h.item.id.clone())
             .collect();
         let mut out = Vec::new();
+        let mut seen = HashSet::new();
         for id in hits {
-            if let Some((k, p)) = self.store.by_id.get(&id).copied() {
+            if let Some((k, mut p)) = self.store.by_id.get(&id).copied() {
                 if self.locked(k, p) {
                     continue;
+                }
+                if let Some(key) = self.version_key(k, p) {
+                    if !seen.insert(key.clone()) { continue; }
+                    if let Some((chosen_kind, chosen_pos)) = self.user.version_choices.get(&key).and_then(|id| self.store.by_id.get(id)).copied() {
+                        if chosen_kind == k && !self.locked(k, chosen_pos) && self.version_key(k, chosen_pos).as_ref() == Some(&key) { p = chosen_pos; }
+                    }
                 }
                 out.push(self.summary(k, p));
                 if out.len() >= limit {
@@ -1659,12 +1993,15 @@ impl Engine {
 
     pub fn channel_by_number(&self, n: u32) -> Option<Value> {
         let p = *self.store.by_number.get(&n)?;
-        Some(self.summary(Kind::Live, p))
+        if !self.locked(Kind::Live, p) { return Some(self.summary(Kind::Live, p)); }
+        let candidate = self.store.live.iter().enumerate().filter(|(i, c)| c.number == Some(n) && !self.locked(Kind::Live, *i as u32))
+            .min_by_key(|(_, c)| self.store.is_auto_numbered(&c.id))?;
+        Some(self.summary(Kind::Live, candidate.0 as u32))
     }
 
     pub fn vod_info(&self, id: &str) -> Option<Value> {
         let (k, p) = *self.store.by_id.get(id)?;
-        (k == Kind::Vod).then(|| {
+        (k == Kind::Vod && !self.locked(k, p)).then(|| {
             let v = &self.store.vod[p as usize];
             let mut s = self.summary(Kind::Vod, p);
             s["container"] = json!(v.container);
@@ -1674,7 +2011,7 @@ impl Engine {
 
     pub fn series_info(&self, id: &str) -> Option<Value> {
         let (k, p) = *self.store.by_id.get(id)?;
-        if k != Kind::Series {
+        if k != Kind::Series || self.locked(k, p) {
             return None;
         }
         let mut out = self.summary(Kind::Series, p);
@@ -1757,6 +2094,7 @@ impl Engine {
     }
 
     pub fn clear_epg(&mut self) {
+        if !self.sensitive_allowed() { return; }
         self.guide.clear();
     }
 
@@ -1776,6 +2114,7 @@ impl Engine {
             let Some((Kind::Live, pos)) = self.store.by_id.get(id) else {
                 continue;
             };
+            if self.locked(Kind::Live, *pos) { continue; }
             let ch = &self.store.live[*pos as usize];
             let (cur, next) = self.guide.now_next(id, now, self.shift_secs(ch));
             if cur.is_none() && next.is_none() {
@@ -1798,6 +2137,7 @@ impl Engine {
             let Some((Kind::Live, pos)) = self.store.by_id.get(id) else {
                 continue;
             };
+            if self.locked(Kind::Live, *pos) { continue; }
             let ch = &self.store.live[*pos as usize];
             let list = self.guide.window(id, from, to, self.shift_secs(ch));
             out.insert(
@@ -1816,6 +2156,11 @@ impl Engine {
 
     /// Converte qualquer item reproduzível em `Channel` (formato que o núcleo de estado entende).
     fn as_channel(&self, id: &str) -> Option<Channel> {
+        if let Some((kind, pos)) = self.store.by_id.get(id) {
+            if self.locked(*kind, *pos) { return None; }
+        } else if !self.find_episode(id).is_some_and(|e| self.allowed_id(&e.series_id)) {
+            return None;
+        }
         let plain = |id: &str, source: &str, name: &str, url: &str, logo: Option<String>| Channel {
             id: id.to_string(),
             source_id: source.to_string(),
@@ -1892,6 +2237,7 @@ impl Engine {
         let Some((Kind::Live, p)) = self.store.by_id.get(channel_id) else {
             return Err("canal desconhecido".into());
         };
+        if self.locked(Kind::Live, *p) { return Err("canal bloqueado".into()); }
         let ch = &self.store.live[*p as usize];
         let cfg = ch.catchup.as_ref().ok_or("canal sem catch-up")?;
         let prog = Programme {
@@ -2151,12 +2497,21 @@ impl Engine {
         let Some(ranker) = self.recommendation_ranker.take() else {
             return json!([]);
         };
+        let mut seen = HashSet::new();
         Value::Array(
             ranker
                 .finish(4)
                 .into_iter()
                 .filter_map(|r| {
-                    let mut item = self.item(&r.id)?;
+                    let (kind, pos) = *self.store.by_id.get(&r.id)?;
+                    let mut chosen = r.id.clone();
+                    if let Some(key) = self.version_key(kind, pos) {
+                        if !seen.insert(key.clone()) { return None; }
+                        if let Some(id) = self.user.version_choices.get(&key) {
+                            if self.allowed_id(id) { chosen = id.clone(); }
+                        }
+                    }
+                    let mut item = self.item(&chosen)?;
                     item["because"] = json!(r.because);
                     Some(item)
                 })
@@ -2171,9 +2526,13 @@ impl Engine {
         self.recommendation_revision += 1;
         if let Some(i) = self.user.favorites.iter().position(|f| f == id) {
             self.user.favorites.remove(i);
+            self.user.favorite_folders.remove_everywhere(id);
+            self.user.favorite_keys.remove(id);
             false
         } else {
             self.user.favorites.push(id.to_string());
+            let providers = self.core.snapshot().sources.iter().filter(|s| s.kind == iptv_core::model::SourceKind::Xtream).map(|s| s.id.clone()).collect();
+            if let Some(key) = Self::favorite_key_for(&self.store, id, &providers) { self.user.favorite_keys.insert(id.into(), key); }
             true
         }
     }
@@ -2206,7 +2565,7 @@ impl Engine {
     pub fn set_progress(&mut self, id: &str, pos: i64, dur: i64, now: i64) {
         self.recommendation_revision += 1;
         // concluído (>95%): limpa para não ficar em "continuar assistindo"
-        if dur > 0 && pos * 100 >= dur * 95 {
+        if iptv_core::resume::finished(pos, dur) {
             self.user.progress.remove(id);
             if self
                 .store
@@ -2231,6 +2590,7 @@ impl Engine {
         list.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
         Value::Array(
             list.into_iter()
+                .filter(|(_, progress)| iptv_core::resume::show_continue(progress.pos, Some(progress.dur)))
                 .filter_map(|(id, _)| self.item(id))
                 .filter(|v| v["kind"] != "live")
                 .take(limit)
@@ -2247,6 +2607,48 @@ impl Engine {
                 .take(limit)
                 .collect(),
         )
+    }
+
+    pub fn favorite_folders(&self) -> Value {
+        Value::Array(self.user.favorite_folders.list().iter().map(|f| {
+            let count = f.items.iter().filter(|id| self.item(id).is_some()).count();
+            json!({"id":f.id, "name":f.name, "count":count})
+        }).collect())
+    }
+
+    pub fn favorite_folder_items(&self, id: &str) -> Result<Value, String> {
+        let folder = self.user.favorite_folders.list().iter().find(|f| f.id == id).ok_or("pasta inexistente")?;
+        Ok(Value::Array(folder.items.iter().filter_map(|id| self.item(id)).collect()))
+    }
+
+    pub fn favorite_folder_create(&mut self, id: &str, name: &str) -> Result<(), String> {
+        self.user.favorite_folders.create(id, name).map_err(str::to_string)
+    }
+
+    pub fn favorite_folder_rename(&mut self, id: &str, name: &str) -> Result<(), String> {
+        self.user.favorite_folders.rename(id, name).map_err(str::to_string)
+    }
+
+    pub fn favorite_folder_delete(&mut self, id: &str) -> Result<(), String> {
+        self.user.favorite_folders.delete(id).map_err(str::to_string)
+    }
+
+    pub fn favorite_folder_transfer(&mut self, origin: Option<&str>, destination: &str, ids: &[String], moving: bool) -> Result<(), String> {
+        if ids.iter().any(|id| !self.is_fav(id) || self.item(id).is_none()) { return Err("favorito indisponível".into()); }
+        self.user.favorite_folders.transfer(origin, destination, ids, moving).map_err(str::to_string)
+    }
+
+    pub fn favorite_folder_remove(&mut self, folder: &str, ids: &[String]) -> Result<(), String> {
+        if ids.iter().any(|id| self.item(id).is_none()) { return Err("favorito indisponível".into()); }
+        self.user.favorite_folders.remove(folder, ids).map_err(str::to_string)
+    }
+
+    pub fn set_favorites_batch(&mut self, ids: &[String], on: bool) -> Result<(), String> {
+        if ids.iter().any(|id| self.item(id).is_none()) { return Err("item indisponível".into()); }
+        for id in ids {
+            if self.is_fav(id) != on { self.toggle_favorite(id); }
+        }
+        Ok(())
     }
 
     fn trim_recommendation_history(&mut self) {
@@ -2272,8 +2674,165 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.ensure_profiles();
+        let active = self.user.active_profile.clone();
+        let name = self.user.profiles.iter().find(|p| p.id == active).unwrap().name.clone();
+        self.core.dispatch(Action::SelectProfile { id: active, name });
         self.trim_recommendation_history();
         self.recommendation_revision += 1;
+        Ok(())
+    }
+
+    fn ensure_profiles(&mut self) {
+        if self.user.profiles.is_empty() {
+            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new() });
+        }
+        if !self.user.profiles.iter().any(|p| p.id == self.user.active_profile) {
+            self.user.active_profile = self.user.profiles[0].id.clone();
+        }
+    }
+
+    pub fn profiles(&mut self) -> Value {
+        self.ensure_profiles();
+        json!({"profiles": self.user.profiles, "active": self.user.active_profile})
+    }
+
+    pub fn add_profile(&mut self, id: &str, name: &str) -> Result<(), String> {
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        self.ensure_profiles();
+        let name = name.trim();
+        if id.is_empty() || name.is_empty() || self.user.profiles.iter().any(|p| p.id == id || p.name.eq_ignore_ascii_case(name)) {
+            return Err("perfil inválido ou duplicado".into());
+        }
+        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new() });
+        Ok(())
+    }
+
+    pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), String> {
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        self.ensure_profiles();
+        let name = name.trim();
+        if name.is_empty() || self.user.profiles.iter().any(|p| p.id != id && p.name.eq_ignore_ascii_case(name)) {
+            return Err("nome inválido ou duplicado".into());
+        }
+        let p = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
+        p.name = name.into();
+        Ok(())
+    }
+
+    pub fn select_profile(&mut self, id: &str) -> Result<(), String> {
+        self.select_profile_with_pin(id, "")
+    }
+
+    pub fn select_profile_with_pin(&mut self, id: &str, pin: &str) -> Result<(), String> {
+        self.ensure_profiles();
+        if !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente".into()); }
+        if self.user.active_profile == id { return Ok(()); }
+        if self.active_child() && !self.valid_child_pin(pin) { return Err("PIN necessário".into()); }
+        let old = PersonalData {
+            favorites: std::mem::take(&mut self.user.favorites),
+            progress: std::mem::take(&mut self.user.progress),
+            recommendation_history: std::mem::take(&mut self.user.recommendation_history),
+            votes: std::mem::take(&mut self.user.votes),
+            recommendation_cleared_at: self.user.recommendation_cleared_at,
+            favorite_folders: std::mem::take(&mut self.user.favorite_folders),
+            favorite_keys: std::mem::take(&mut self.user.favorite_keys),
+            version_choices: std::mem::take(&mut self.user.version_choices),
+        };
+        self.user.profile_data.insert(self.user.active_profile.clone(), old);
+        let next = self.user.profile_data.remove(id).unwrap_or_default();
+        self.user.favorites = next.favorites;
+        self.user.progress = next.progress;
+        self.user.recommendation_history = next.recommendation_history;
+        self.user.votes = next.votes;
+        self.user.recommendation_cleared_at = next.recommendation_cleared_at;
+        self.user.favorite_folders = next.favorite_folders;
+        self.user.favorite_keys = next.favorite_keys;
+        self.user.version_choices = next.version_choices;
+        self.user.active_profile = id.into();
+        let name = self.user.profiles.iter().find(|p| p.id == id).unwrap().name.clone();
+        self.core.dispatch(Action::SelectProfile { id: id.into(), name });
+        self.unlocked = false;
+        if self.active_child() && self.core.snapshot().screen == Screen::Settings {
+            self.core.dispatch(Action::Navigate(Screen::Home));
+        }
+        self.recommendation_ranker = None;
+        self.recommendation_revision += 1;
+        Ok(())
+    }
+
+    fn valid_child_pin(&mut self, pin: &str) -> bool {
+        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) { return false; }
+        self.verify_pin(pin)
+    }
+
+    fn verify_pin(&mut self, pin: &str) -> bool {
+        let now = pin_time();
+        if !self.user.pin_throttle.allowed(now) { return false; }
+        let ok = self.has_pin() && Self::pin_hash(&self.user.pin_salt, pin) == self.user.pin_hash;
+        self.user.pin_throttle.record(now, ok);
+        ok
+    }
+
+    fn active_child(&self) -> bool {
+        self.user.profiles.iter().any(|p| p.id == self.user.active_profile && p.child)
+    }
+
+    pub fn sensitive_allowed(&self) -> bool { !self.active_child() || self.unlocked }
+
+    pub fn configure_child(&mut self, id: &str, child: bool, pin: &str) -> Result<(), String> {
+        if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
+        let profile = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
+        profile.child = child;
+        self.recommendation_ranker = None;
+        self.recommendation_revision += 1;
+        Ok(())
+    }
+
+    pub fn set_child_grant(&mut self, id: &str, source: &str, kind: &str, category: &str, allow: bool, pin: &str) -> Result<(), String> {
+        if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
+        let kind = Kind::parse(kind).ok_or("tipo desconhecido")?.category_kind();
+        if source.is_empty() || category.is_empty() { return Err("categoria inválida".into()); }
+        let p = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
+        p.allowed.retain(|g| !(g.source_id == source && g.kind == kind && g.category_id == category));
+        if allow { p.allowed.push(iptv_core::access::CategoryGrant { source_id: source.into(), kind, category_id: category.into() }); }
+        self.recommendation_ranker = None;
+        self.recommendation_revision += 1;
+        Ok(())
+    }
+
+    pub fn child_categories(&mut self, id: &str, pin: &str) -> Result<Value, String> {
+        if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
+        let profile = self.user.profiles.iter().find(|p| p.id == id).ok_or("perfil inexistente")?;
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for kind in [Kind::Live, Kind::Vod, Kind::Series] {
+            for pos in 0..self.store.len(kind) as u32 {
+                let source = match kind {
+                    Kind::Live => &self.store.live[pos as usize].source_id,
+                    Kind::Vod => &self.store.vod[pos as usize].source_id,
+                    Kind::Series => &self.store.series[pos as usize].source_id,
+                };
+                let Some(category) = self.store.category_of(kind, pos) else { continue };
+                if !seen.insert((source.clone(), kind, category.to_owned())) { continue; }
+                let name = self.store.category_name(kind, category).unwrap_or(category);
+                let allowed = profile.allowed.iter().any(|g| g.source_id == *source && g.kind == kind.category_kind() && g.category_id == category);
+                out.push(json!({"source":source,"kind":kind.name(),"id":category,"name":name,"allowed":allowed}));
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    pub fn remove_profile(&mut self, id: &str) -> Result<(), String> {
+        self.ensure_profiles();
+        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        if self.user.profiles.len() <= 1 || !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente ou último perfil".into()); }
+        if self.user.active_profile == id {
+            let next = self.user.profiles.iter().find(|p| p.id != id).unwrap().id.clone();
+            self.select_profile(&next)?;
+        }
+        self.user.profiles.retain(|p| p.id != id);
+        self.user.profile_data.remove(id);
         Ok(())
     }
 
@@ -2287,6 +2846,10 @@ impl Engine {
 
     /// Define (ou remove, com PIN vazio) o PIN parental. `salt` vem da casca (aleatório).
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
+        if self.active_child() { return Err("PIN necessário".into()); }
+        if self.user.profiles.iter().any(|p| p.child) && (pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit())) {
+            return Err("perfis infantis exigem PIN de quatro dígitos".into());
+        }
         self.recommendation_revision += 1;
         if pin.is_empty() {
             self.user.pin_hash.clear();
@@ -2300,22 +2863,24 @@ impl Engine {
         }
         self.user.pin_salt = salt.to_string();
         self.user.pin_hash = Self::pin_hash(salt, pin);
+        self.user.pin_throttle = Default::default();
         Ok(())
     }
 
     /// Libera o conteúdo bloqueado até `lock_now`.
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.recommendation_revision += 1;
-        let ok = self.has_pin() && Self::pin_hash(&self.user.pin_salt, pin) == self.user.pin_hash;
-        if ok {
-            self.unlocked = true;
-        }
+        let ok = self.verify_pin(pin);
+        self.unlocked = ok;
         ok
     }
 
     pub fn lock_now(&mut self) {
         self.recommendation_revision += 1;
         self.unlocked = false;
+        if self.active_child() && self.core.snapshot().screen == Screen::Settings {
+            self.core.dispatch(Action::Navigate(Screen::Home));
+        }
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -2388,7 +2953,7 @@ impl Engine {
                 })
             })
             .collect();
-        let session = selectors::active_session(&s).map(|se| {
+        let session = selectors::active_session(&s).filter(|se| self.can_access_resume(&se.channel.id, "")).map(|se| {
             json!({"id": se.id.0, "channel": {
                 "id": se.channel.id, "name": se.channel.name, "logo": se.channel.logo,
                 "number": se.channel.number,
@@ -2428,7 +2993,7 @@ impl Engine {
             "entry": selectors::channel_entry_text(&s),
             "session": session,
             "sessions": s.sessions.len(),
-            "last_channel": s.last_channel.as_ref().map(|c| c.id.clone()),
+            "last_channel": s.last_channel.as_ref().filter(|c| self.allowed_id(&c.id)).map(|c| c.id.clone()),
             "now_ms": s.now_ms,
             "counts": self.counts(),
             "has_pin": self.has_pin(),
@@ -2455,10 +3020,10 @@ impl Engine {
     }
 
     fn page_for_query(&self, query: &str, page: usize, size: usize) -> (usize, Vec<Channel>) {
-        if query.trim().is_empty() {
+        if query.trim().is_empty() && !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty()) {
             let total = self.store.live.len();
-            let a = (page * size).min(total);
-            let b = (a + size).min(total);
+            let a = page.saturating_mul(size).min(total);
+            let b = a.saturating_add(size).min(total);
             return (total, self.store.live[a..b].to_vec());
         }
         let q = iptv_core::epg::fold(query);
@@ -2466,7 +3031,9 @@ impl Engine {
             .store
             .live
             .iter()
-            .filter(|c| iptv_core::epg::fold(&c.name).contains(&q))
+            .enumerate()
+            .filter(|(pos, c)| !self.locked(Kind::Live, *pos as u32) && (q.is_empty() || iptv_core::epg::fold(&c.name).contains(&q)))
+            .map(|(_, c)| c)
             .collect();
         let a = (page * size).min(all.len());
         let b = (a + size).min(all.len());
@@ -2485,6 +3052,11 @@ impl Engine {
             }
             for e in self.core.dispatch(a) {
                 match &e {
+                    Effect::Play { session, .. } if !self.core.snapshot().sessions.items().iter()
+                        .find(|s| s.id == *session)
+                        .is_some_and(|s| self.can_access_resume(&s.channel.id, "")) => {
+                        queue.push(Action::CloseSession(*session));
+                    }
                     Effect::LoadPage {
                         seq,
                         query,
@@ -2505,6 +3077,7 @@ impl Engine {
                             .store
                             .by_number
                             .get(number)
+                            .filter(|p| !self.locked(Kind::Live, **p))
                             .map(|p| self.store.live[*p as usize].clone());
                         queue.push(Action::ChannelResolved {
                             number: *number,
@@ -2527,10 +3100,11 @@ impl Engine {
         let Some(cur) = snap.sessions.active().map(|s| s.channel.id.clone()) else {
             return Vec::new();
         };
-        let list: Vec<u32> = match &self.live_context {
+        let mut list: Vec<u32> = match &self.live_context {
             Some(c) => self.store.by_cat[0].get(c).cloned().unwrap_or_default(),
             None => (0..self.store.live.len() as u32).collect(),
         };
+        list.retain(|p| !self.locked(Kind::Live, *p));
         let pos = list
             .iter()
             .position(|p| self.store.live[*p as usize].id == cur);
@@ -2576,6 +3150,7 @@ impl Engine {
     /// Ponto de entrada de `dispatch(action_json) -> effects_json`.
     pub fn dispatch(&mut self, action_json: &str) -> Result<String, String> {
         let v: Value = serde_json::from_str(action_json).map_err(|e| format!("JSON: {e}"))?;
+        let previous_screen = self.core.snapshot().screen;
         let ty = v["type"].as_str().ok_or("ação sem `type`")?.to_string();
         let need = |k: &str| {
             v[k].as_str()
@@ -2593,6 +3168,12 @@ impl Engine {
             "key" => {
                 let name = need("key")?;
                 let key = Self::parse_key(&name).ok_or("tecla desconhecida")?;
+                if matches!(key, Key::LastChannel) && self.core.snapshot().last_channel.as_ref().is_some_and(|c| !self.allowed_id(&c.id)) {
+                    return Ok("[]".into());
+                }
+                if matches!(key, Key::Ok) && selectors::channel_entry_text(&self.core.snapshot()).is_none() && selectors::focused_channel(&self.core.snapshot()).is_some_and(|c| !self.allowed_id(&c.id)) {
+                    return Ok("[]".into());
+                }
                 let on_player = self.core.snapshot().screen == Screen::Player;
                 if on_player && matches!(key, Key::ChUp | Key::ChDown) {
                     let d = if key == Key::ChUp { 1 } else { -1 };
@@ -2602,15 +3183,19 @@ impl Engine {
                     Some(Action::Key(key))
                 }
             }
-            "navigate" => Some(Action::Navigate(
-                Self::parse_screen(&need("screen")?).ok_or("tela desconhecida")?,
-            )),
+            "navigate" => {
+                let screen = Self::parse_screen(&need("screen")?).ok_or("tela desconhecida")?;
+                if screen == Screen::Settings && !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+                Some(Action::Navigate(screen))
+            }
             "add_source" => {
+                if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let src: Source = serde_json::from_value(v["source"].clone())
                     .map_err(|e| format!("fonte inválida: {e}"))?;
                 Some(Action::AddSource(src))
             }
             "remove_source" => {
+                if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let id = need("id")?;
                 self.remove_source_items(&id);
                 Some(Action::RemoveSource(id))
@@ -2645,6 +3230,7 @@ impl Engine {
                 Some(Action::SettingsLoaded(Box::new(s)))
             }
             "sources_loaded" => {
+                if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let s: Vec<Source> = serde_json::from_value(v["sources"].clone())
                     .map_err(|e| format!("fontes inválidas: {e}"))?;
                 Some(Action::SourcesLoaded(s))
@@ -2678,6 +3264,7 @@ impl Engine {
                 Some(Action::SettingsLoaded(Box::new(s)))
             }
             "import_config" => {
+                if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let cfg = import_json(&need("json")?).map_err(|e| e.to_string())?;
                 let snap = self.core.snapshot();
                 let mut sources = snap.sources.clone();
@@ -2706,6 +3293,10 @@ impl Engine {
             Some(a) => self.run(a),
             None => Vec::new(),
         };
+        if self.core.snapshot().screen == Screen::Settings && !self.sensitive_allowed() {
+            self.run(Action::Navigate(previous_screen));
+            return Err("PIN necessário".into());
+        }
         effects.extend(extra);
         serde_json::to_string(&effects).map_err(|e| e.to_string())
     }

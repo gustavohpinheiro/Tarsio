@@ -26,6 +26,11 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     }
     match action {
         Action::Key(key) => on_key(state, key, &mut fx),
+        Action::ClearSensitiveView => {
+            state.catalog.visible.clear();
+            state.catalog.total = 0;
+            state.last_channel = None;
+        }
         Action::KeyCode(code) => {
             if let Some(key) = state.settings.keys.resolve(code) {
                 on_key(state, key, &mut fx);

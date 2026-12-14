@@ -83,6 +83,7 @@ export class App implements Ctx {
   private lightApplied: boolean | null = null;
   private pointerOn = false;
   private userRev = 0;
+  private userWritable = false;
   private entryTimer: ReturnType<typeof setTimeout> | undefined;
   private entryIndicator = h('div', { class: 'channel-entry-indicator' });
   private connectionWarnings = new ConnectionWarnings();
@@ -215,14 +216,8 @@ export class App implements Ctx {
     if (savedSources.some((s) => s.refresh_hours == null)) this.store.save('sources', sources);
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
-    const user = this.store.load<string | Record<string, unknown>>('user', '');
-    if (user) {
-      try {
-        core.raw.load_user_json(typeof user === 'string' ? user : JSON.stringify(user));
-      } catch {
-        /* dados do usuário corrompidos: segue com os padrões */
-      }
-    }
+    this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
+    this.resume.setProfile((JSON.parse(core.raw.profiles()) as { active: string }).active);
     const rawPrefs = this.store.load<Partial<Prefs>>('prefs', {});
     const prefs = this.prefs();
     const coreLang = core.snapshot().settings.language as Lang;
@@ -297,6 +292,11 @@ export class App implements Ctx {
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
     this.refresh();
+    if (!this.userWritable) this.toast(tr('user.corrupt'));
+    if (this.prefs().askProfileOnOpen) {
+      const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string }[]; active: string };
+      this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: p.name.charAt(0).toUpperCase() + ' · ' + p.name, value: p.id, selected: p.id === profiles.active })), id => this.selectProfile(id));
+    }
     requestAnimationFrame(() => {
       bootMeasure('primeiro desenho', bootStart());
       window.setTimeout(loadCatalog, 0);
@@ -307,6 +307,7 @@ export class App implements Ctx {
     const cacheStart = bootTime();
     void this.loader.loadAllFromCache(sources, true).then(async () => {
       bootMeasure('cache e índices', cacheStart);
+      this.persistUser();
       this.refresh();
       this.offerLastLive();
       await this.loader.persistPendingParsed(sources);
@@ -369,10 +370,10 @@ export class App implements Ctx {
   /** Ao iniciar: oferece reabrir o último canal assistido. */
   private offerLastLive(): void {
     const snap = this.core.snapshot();
-    if (!this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
+    if (this.modal.open || !this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
     const l = this.resume.lastLive();
     if (!l || !this.core.item(l.id)) return;
-    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), true);
+    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'));
   }
 
   private fitKey = '';
@@ -461,6 +462,7 @@ export class App implements Ctx {
     else if (e.phase === 'epg') text = tr('status.epg');
     else if (e.phase === 'done') {
       text = '';
+      this.persistUser();
       if (e.sourceId) {
         const f = this.store.load<Record<string, number>>('fetched', {});
         f[e.sourceId] = this.nowSec();
@@ -536,6 +538,14 @@ export class App implements Ctx {
   }
 
   go(route: Route): void {
+    if (route === 'settings' && !this.core.raw.sensitive_allowed()) {
+      this.modal.pin(tr('set.pin_unlock'), pin => {
+        const ok = this.unlockPin(pin);
+        if (!ok) return tr('set.pin_wrong');
+        this.go(route);
+      }, 4, 4);
+      return;
+    }
     this.closeOverlay();
     this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
     if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
@@ -565,9 +575,36 @@ export class App implements Ctx {
     this.store.save('prefs', { ...this.prefs(), ...p });
   }
 
+  selectProfile(id: string): void {
+    const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+    if (id === state.active) { this.resume.setProfile(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
+    const apply = (pin: string) => {
+      const session = this.core.snapshot().session;
+      if (session) this.safeDispatch({ type: 'close_session', session: session.id });
+      this.core.raw.select_profile_with_pin(id, pin);
+      this.resume.setProfile(id);
+      this.persistUser();
+      this.screenKey = '';
+      this.refresh();
+    };
+    if (state.profiles.some(p => p.id === state.active && p.child)) {
+      this.modal.pin(tr('set.pin_unlock'), pin => {
+        if (!this.unlockPin(pin)) return tr('set.pin_wrong');
+        try { apply(pin); } catch { return tr('set.pin_wrong'); }
+      }, 4, 4);
+    } else apply('');
+  }
+
   persistUser(): void {
+    if (!this.userWritable) return;
     this.userRev++;
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+  }
+
+  unlockPin(pin: string): boolean {
+    const result = this.core.raw.unlock(pin);
+    this.persistUser();
+    return result;
   }
 
   stateRevision(): number {

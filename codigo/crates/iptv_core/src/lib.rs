@@ -4,12 +4,18 @@
 //! estruturas de domínio. Efeitos colaterais ficam a cargo das camadas superiores.
 
 pub mod altserver;
+pub mod access;
 pub mod catchup;
+pub mod categories;
+pub mod source_selection;
+pub mod versions;
+pub mod pin_throttle;
 pub mod config_export;
 pub mod convenience;
 pub mod diagnostics;
 pub mod epg;
 pub mod episode;
+pub mod favorites;
 pub mod m3u;
 pub mod m3u_catalog;
 pub mod model;
@@ -17,6 +23,7 @@ pub mod netpolicy;
 pub mod playback;
 pub mod quality;
 pub mod recommendations;
+pub mod resume;
 pub mod retry;
 pub mod search;
 pub mod secrets;

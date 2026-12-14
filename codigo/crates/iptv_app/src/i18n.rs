@@ -47,6 +47,7 @@ impl Lang {
 /// Todas as chaves de texto; cada idioma precisa ter exatamente este conjunto.
 pub const KEYS: &[&str] = &[
     "app.name",
+    "profile.default",
     "nav.home",
     "nav.live",
     "nav.guide",
@@ -90,6 +91,7 @@ pub const KEYS: &[&str] = &[
 
 pub const PT_BR: &[(&str, &str)] = &[
     ("app.name", "Player IPTV"),
+    ("profile.default", "Padrão"),
     ("nav.home", "Início"),
     ("nav.live", "Ao vivo"),
     ("nav.guide", "Guia"),
@@ -157,6 +159,7 @@ pub const PT_BR: &[(&str, &str)] = &[
 
 pub const EN: &[(&str, &str)] = &[
     ("app.name", "IPTV Player"),
+    ("profile.default", "Default"),
     ("nav.home", "Home"),
     ("nav.live", "Live"),
     ("nav.guide", "Guide"),
@@ -224,6 +227,7 @@ pub const EN: &[(&str, &str)] = &[
 
 pub const ES: &[(&str, &str)] = &[
     ("app.name", "Reproductor IPTV"),
+    ("profile.default", "Predeterminado"),
     ("nav.home", "Inicio"),
     ("nav.live", "En vivo"),
     ("nav.guide", "Guía"),

@@ -1,6 +1,10 @@
 //! Dados do usuário: perfis, favoritos, progresso e controle parental (PIN).
 
 use iptv_core::model::{CategoryKind, Channel};
+use iptv_core::access::{CategoryGrant, ChildPolicy};
+use iptv_core::favorites::FavoriteFolders;
+use iptv_core::favorites::{favorite_key, FavoriteKey};
+use iptv_core::model::SourceKind;
 use rand::Rng;
 use rusqlite::{params, OptionalExtension};
 use sha2::Sha256;
@@ -46,7 +50,84 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Store {
+    pub fn source_selection(&self) -> Result<iptv_core::source_selection::SourceSelection> {
+        self.get_setting("source_selection")?.map(|s| serde_json::from_str(&s).map_err(Into::into)).unwrap_or_else(|| Ok(Default::default()))
+    }
+
+    pub fn save_source_selection(&mut self, selection: &iptv_core::source_selection::SourceSelection) -> Result<()> {
+        self.set_setting("source_selection", &serde_json::to_string(selection)?)
+    }
     // ----------------------------------------------------------------- perfis
+
+    fn child_policy_key(id: i64) -> String { format!("profile.child.{id}") }
+
+    fn favorite_folders_key(id: i64) -> String { format!("profile.folders.{id}") }
+
+    pub fn favorite_folders(&self, id: i64) -> Result<FavoriteFolders> {
+        if !self.profiles()?.iter().any(|p| p.id == id) { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        self.get_setting(&Self::favorite_folders_key(id))?
+            .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
+            .unwrap_or_else(|| Ok(FavoriteFolders::default()))
+    }
+
+    pub fn save_favorite_folders(&mut self, id: i64, folders: &FavoriteFolders) -> Result<()> {
+        if !self.profiles()?.iter().any(|p| p.id == id) { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        self.set_setting(&Self::favorite_folders_key(id), &serde_json::to_string(folders)?)
+    }
+
+    pub fn favorite_folder_item_key(source_id: &str, kind: CategoryKind, item_id: &str) -> Result<String> {
+        Ok(serde_json::to_string(&(source_id, cat_kind_str(kind), item_id))?)
+    }
+
+    pub fn set_favorites_batch(&mut self, profile_id: i64, items: &[(String, CategoryKind, String)], on: bool) -> Result<()> {
+        let mut folders = self.favorite_folders(profile_id)?;
+        let mut stable = Vec::with_capacity(items.len());
+        if on {
+            for (source, kind, id) in items {
+                stable.push(self.favorite_stable_key(source, *kind, id)?.map(|key| serde_json::to_string(&key).map(|s| format!("stable:{s}"))).transpose()?);
+            }
+        }
+        if !on {
+            for (source, kind, id) in items { folders.remove_everywhere(&Self::favorite_folder_item_key(source, *kind, id)?); }
+        }
+        let serialized = serde_json::to_string(&folders)?;
+        let tx = self.conn.transaction()?;
+        for (index, (source, kind, id)) in items.iter().enumerate() {
+            if on {
+                let alt = &stable[index];
+                tx.execute("INSERT OR IGNORE INTO favorites (profile_id, source_id, kind, item_key, alt_key, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![profile_id, source, cat_kind_str(*kind), id, alt, now_unix()])?;
+            } else {
+                tx.execute("DELETE FROM favorites WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4", params![profile_id, source, cat_kind_str(*kind), id])?;
+            }
+        }
+        if !on { tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![Self::favorite_folders_key(profile_id), serialized])?; }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Retorna a política persistida. Dados inválidos causam erro, sem liberar acesso.
+    pub fn child_policy(&self, id: i64) -> Result<ChildPolicy> {
+        if !self.profiles()?.iter().any(|p| p.id == id) {
+            return Err(StoreError::NotFound(format!("perfil {id}")));
+        }
+        self.get_setting(&Self::child_policy_key(id))?
+            .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
+            .unwrap_or_else(|| Ok(ChildPolicy::default()))
+    }
+
+    /// A edição de uma política infantil sempre exige o PIN parental de quatro dígitos.
+    pub fn set_child_policy(&mut self, id: i64, policy: &ChildPolicy, pin: &str) -> Result<()> {
+        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) || !self.verify_pin(pin)? {
+            return Err(StoreError::WrongPin);
+        }
+        if !self.profiles()?.iter().any(|p| p.id == id) {
+            return Err(StoreError::NotFound(format!("perfil {id}")));
+        }
+        if policy.allowed.iter().any(|g: &CategoryGrant| g.source_id.is_empty() || g.category_id.is_empty()) {
+            return Err(StoreError::Invalid("categoria inválida".into()));
+        }
+        self.set_setting(&Self::child_policy_key(id), &serde_json::to_string(policy)?)
+    }
 
     pub fn profiles(&self) -> Result<Vec<Profile>> {
         let mut st = self
@@ -73,6 +154,15 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn rename_profile(&mut self, id: i64, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() { return Err(StoreError::Invalid("nome de perfil vazio".into())); }
+        if self.conn.execute("UPDATE profiles SET name = ?1 WHERE id = ?2", params![name, id])? == 0 {
+            return Err(StoreError::NotFound(format!("perfil {id}")));
+        }
+        Ok(())
+    }
+
     /// Remove um perfil (com favoritos e progresso). O último perfil não pode ser removido.
     pub fn remove_profile(&mut self, id: i64) -> Result<()> {
         let n: i64 = self
@@ -83,12 +173,39 @@ impl Store {
                 "não é possível remover o último perfil".into(),
             ));
         }
-        self.conn
-            .execute("DELETE FROM profiles WHERE id = ?1", [id])?;
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
+        tx.commit()?;
         Ok(())
     }
 
     // --------------------------------------------------------------- favoritos
+
+    pub fn favorite_stable_key(&self, source_id: &str, kind: CategoryKind, item_id: &str) -> Result<Option<FavoriteKey>> {
+        let Some(source) = self.source(source_id)? else { return Ok(None) };
+        let provider = source.kind == SourceKind::Xtream;
+        let categories: std::collections::HashMap<String, String> = {
+            let mut st = self.conn.prepare("SELECT id, name FROM categories WHERE source_id = ?1 AND kind = ?2")?;
+            let rows = st.query_map(params![source_id, cat_kind_str(kind)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let group = |id: Option<&str>| id.map(|id| categories.get(id).cloned().unwrap_or_else(|| id.to_string()));
+        Ok(match kind {
+            CategoryKind::Live => self.channel(source_id, item_id)?.and_then(|c| {
+                let id = if provider { Some(c.id.as_str()) } else { c.tvg_id.as_deref() };
+                let category = group(c.category_id.as_deref());
+                favorite_key(source_id, kind, id, &c.name, c.group.as_deref().or(category.as_deref()))
+            }),
+            CategoryKind::Vod => self.vod(source_id, item_id)?.and_then(|v| {
+                favorite_key(source_id, kind, provider.then_some(v.id.as_str()), &v.title, group(v.category_id.as_deref()).as_deref())
+            }),
+            CategoryKind::Series => self.series(source_id, item_id)?.and_then(|s| {
+                favorite_key(source_id, kind, provider.then_some(s.id.as_str()), &s.title, group(s.category_id.as_deref()).as_deref())
+            }),
+        })
+    }
 
     /// Marca um item como favorito do perfil. `item_key` é a chave natural (`Channel::id`,
     /// `Vod::id`, `Series::id`). Para canais, o `tvg_id` atual é guardado como chave alternativa
@@ -100,21 +217,7 @@ impl Store {
         kind: CategoryKind,
         item_key: &str,
     ) -> Result<()> {
-        let alt: Option<String> = if kind == CategoryKind::Live {
-            self.conn
-                .query_row(
-                    "SELECT tvg_id FROM channels
-                     WHERE source_id = ?1 AND id = ?2
-                       AND generation = (SELECT generation FROM sources WHERE id = ?1)",
-                    params![source_id, item_key],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten()
-                .filter(|t: &String| !t.is_empty())
-        } else {
-            None
-        };
+        let alt = self.favorite_stable_key(source_id, kind, item_key)?.map(|key| serde_json::to_string(&key).map(|s| format!("stable:{s}"))).transpose()?;
         self.conn.execute(
             "INSERT INTO favorites (profile_id, source_id, kind, item_key, alt_key, added_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -138,10 +241,17 @@ impl Store {
         kind: CategoryKind,
         item_key: &str,
     ) -> Result<bool> {
-        Ok(self.conn.execute(
+        let mut folders = self.favorite_folders(profile_id)?;
+        folders.remove_everywhere(&Self::favorite_folder_item_key(source_id, kind, item_key)?);
+        let serialized = serde_json::to_string(&folders)?;
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute(
             "DELETE FROM favorites WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4",
             params![profile_id, source_id, cat_kind_str(kind), item_key],
-        )? > 0)
+        )? > 0;
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![Self::favorite_folders_key(profile_id), serialized])?;
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn is_favorite(
@@ -332,6 +442,9 @@ impl Store {
         if !self.verify_pin(current)? {
             return Err(StoreError::WrongPin);
         }
+        if new.len() != 4 && self.profiles()?.iter().any(|p| self.child_policy(p.id).map_or(true, |policy| policy.child)) {
+            return Err(StoreError::Invalid("perfis infantis exigem PIN de quatro dígitos".into()));
+        }
         self.store_pin(new)
     }
 
@@ -345,11 +458,22 @@ impl Store {
                                            iterations = excluded.iterations",
             params![salt.as_slice(), hash.as_slice(), PIN_ITERATIONS],
         )?;
+        self.conn.execute("DELETE FROM settings WHERE key = 'pin_throttle'", [])?;
         Ok(())
     }
 
     /// Confere o PIN (comparação em tempo constante). Sem PIN configurado, devolve `false`.
     pub fn verify_pin(&self, pin: &str) -> Result<bool> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        self.verify_pin_at(pin, now)
+    }
+
+    /// Permite teste determinístico do relógio; a transação serializa tentativas simultâneas.
+    pub fn verify_pin_at(&self, pin: &str, now: i64) -> Result<bool> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let state: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = 'pin_throttle'", [], |r| r.get(0)).optional()?;
+        let mut throttle: iptv_core::pin_throttle::PinThrottle = state.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        if !throttle.allowed(now) { return Ok(false); }
         let row: Option<(Vec<u8>, Vec<u8>, u32)> = self
             .conn
             .query_row(
@@ -361,13 +485,20 @@ impl Store {
         let Some((salt, hash, iterations)) = row else {
             return Ok(false);
         };
-        Ok(ct_eq(&derive(pin, &salt, iterations), &hash))
+        let ok = ct_eq(&derive(pin, &salt, iterations), &hash);
+        throttle.record(now, ok);
+        tx.execute("INSERT INTO settings (key, value) VALUES ('pin_throttle', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [serde_json::to_string(&throttle)?])?;
+        tx.commit()?;
+        Ok(ok)
     }
 
     /// Remove o PIN (exige o atual) e desbloqueia todas as categorias.
     pub fn clear_pin(&mut self, pin: &str) -> Result<()> {
         if !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
+        }
+        if self.profiles()?.iter().any(|p| self.child_policy(p.id).map_or(true, |policy| policy.child)) {
+            return Err(StoreError::Invalid("perfis infantis exigem PIN de quatro dígitos".into()));
         }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM parental", [])?;

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use iptv_app::{Action, Screen};
 use iptv_core::model::{CategoryKind, Source, SourceKind};
+use iptv_core::access::{CategoryGrant, ChildPolicy};
 use iptv_core::secrets::{MemorySecretStore, SecretStore};
 use iptv_net::NetConfig;
 use iptv_runtime::{Runtime, RuntimeEvent, PASSWORD_PLACEHOLDER};
@@ -63,6 +64,45 @@ fn idle(rt: &Runtime) {
         rt.wait_idle(Duration::from_secs(20)),
         "trabalhos não terminaram"
     );
+}
+
+#[test]
+fn perfil_infantil_filtra_pagina_e_resolucao_por_numero() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = m3u_source("s1", "http://127.0.0.1:9/lista");
+    rt.write(|st| st.add_source(&source).unwrap());
+    rt.dispatch(Action::SourcesLoaded(vec![source]));
+    rt.dispatch(Action::SourceFetched { source_id: "s1".into(), bytes: Arc::from(M3U.as_bytes()) });
+    idle(&rt);
+    let (id, category) = rt.write(|st| {
+        let id = st.add_profile("Criança").unwrap();
+        st.set_pin("1234").unwrap();
+        let cat = st.categories("s1", CategoryKind::Live, false).unwrap().into_iter().find(|c| c.name == "Esportes").unwrap().id;
+        st.set_child_policy(id, &ChildPolicy { child: true, allowed: vec![CategoryGrant { source_id: "s1".into(), kind: CategoryKind::Live, category_id: cat.clone() }] }, "1234").unwrap();
+        (id, cat)
+    });
+    rt.dispatch(Action::SelectProfile { id: id.to_string(), name: "Criança".into() });
+    assert_eq!(rt.read(|st| st.get_setting("active_profile").unwrap()), Some(id.to_string()));
+    idle(&rt);
+    let snap = rt.snapshot();
+    assert_eq!(snap.catalog.total, 2);
+    assert!(snap.catalog.visible.iter().all(|c| c.category_id.as_deref() == Some(category.as_str())));
+    rt.dispatch(Action::Navigate(Screen::Live));
+    rt.dispatch(Action::Key(iptv_app::keys::Key::Digit(1)));
+    rt.dispatch(Action::Key(iptv_app::keys::Key::Ok));
+    idle(&rt);
+    assert!(rt.snapshot().sessions.is_empty());
+    rt.dispatch(Action::SelectProfile { id: "1".into(), name: "Padrão".into() });
+    assert_eq!(rt.snapshot().profile.id, id.to_string());
+    assert!(rt.select_profile(1, "Padrão".into(), Some("0000")).is_err());
+    rt.select_profile(1, "Padrão".into(), Some("1234")).unwrap();
+    assert_eq!(rt.snapshot().profile.id, "1");
+    rt.set_child_policy(1, &ChildPolicy { child: true, allowed: vec![] }, "1234").unwrap();
+    assert!(rt.snapshot().catalog.visible.is_empty());
+    assert!(rt.snapshot().last_channel.is_none());
+    idle(&rt);
+    assert_eq!(rt.snapshot().catalog.total, 0);
 }
 
 #[test]

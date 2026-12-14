@@ -357,7 +357,7 @@ export class HomeScreen extends MainScreen {
       { id: 'news', title: tr('home.source_news'), items: this.newsItems.map((i) => railItemOfItem(c, i)) },
       { id: 'recommended', title: tr('recommend.title'), items: this.recommendationItems.filter((i) => !explainedIds.has(i.id)).slice(0, 12).map((i) => railItemOfItem(c, i)) },
       { id: 'because', title: tr('recommend.because', because ?? ''), items: explained.map((i) => railItemOfItem(c, i)) },
-      { id: 'continue', title: tr('home.continue'), items: c.resume.continueList(12).map((e) => railItemOfEntry(c, e)) },
+      { id: 'continue', title: tr('home.continue'), items: c.resume.continueList(60).filter(e => c.core.raw.can_access_resume(e.id, e.seriesId ?? '')).slice(0, 12).map((e) => railItemOfEntry(c, e)) },
       { id: 'favorites', title: tr('home.favorites'), items: c.core.favorites(12).map((i) => railItemOfItem(c, i)) },
       {
         id: 'recent',

@@ -107,6 +107,34 @@ export class ResumeStore {
     private readonly nowSec: () => number,
   ) {}
 
+  private profile = 'default';
+
+  private key(key: string): string {
+    return this.profile === 'default' ? key : 'profile:' + this.profile + ':' + key;
+  }
+
+  setProfile(id: string): void {
+    if (id === this.profile) return;
+    this.profile = id;
+    this.cache = null;
+    this.manual = null;
+    this.watchedAt = null;
+    this.totals = null;
+    this.revision++;
+  }
+
+  removeProfile(id: string): void {
+    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive'];
+    for (const key of keys) this.store.remove(id === 'default' ? key : 'profile:' + id + ':' + key);
+    if (id === this.profile) {
+      this.cache = null;
+      this.manual = null;
+      this.watchedAt = null;
+      this.totals = null;
+      this.revision++;
+    }
+  }
+
   /** Cópia em memória (evita reler/parsear o JSON a cada célula desenhada). */
   private cache: Data | null = null;
   private revision = 0;
@@ -120,33 +148,33 @@ export class ResumeStore {
 
   private load(): Data {
     if (this.cache) return this.cache;
-    const d = this.store.load<Data>('resume', { entries: {} });
+    const d = this.store.load<Data>(this.key('resume'), { entries: {} });
     return (this.cache = d && d.entries ? d : { entries: {} });
   }
 
   private manualSet(): Set<string> {
     if (!this.manual) {
-      const a = this.store.load<string[]>('watched', []);
+      const a = this.store.load<string[]>(this.key('watched'), []);
       this.manual = new Set(Array.isArray(a) ? a : []);
     }
     return this.manual;
   }
 
   private saveManual(): void {
-    this.store.save('watched', Array.from(this.manualSet()));
+    this.store.save(this.key('watched'), Array.from(this.manualSet()));
   }
 
   private watchedAtMap(): Record<string, number> {
-    if (!this.watchedAt) this.watchedAt = this.store.load<Record<string, number>>('watchedat', {}) ?? {};
+    if (!this.watchedAt) this.watchedAt = this.store.load<Record<string, number>>(this.key('watchedat'), {}) ?? {};
     return this.watchedAt;
   }
 
   private saveWatchedAt(): void {
-    this.store.save('watchedat', this.watchedAtMap());
+    this.store.save(this.key('watchedat'), this.watchedAtMap());
   }
 
   private totalsMap(): Record<string, number> {
-    if (!this.totals) this.totals = this.store.load<Record<string, number>>('seriestotals', {}) ?? {};
+    if (!this.totals) this.totals = this.store.load<Record<string, number>>(this.key('seriestotals'), {}) ?? {};
     return this.totals;
   }
 
@@ -181,7 +209,7 @@ export class ResumeStore {
     const t = this.totalsMap();
     if (t[seriesId] === total) return;
     t[seriesId] = total;
-    this.store.save('seriestotals', t);
+    this.store.save(this.key('seriestotals'), t);
   }
 
   /** Todos os ids assistidos (marcados + concluídos). */
@@ -249,14 +277,14 @@ export class ResumeStore {
       const e = d.entries[id];
       if (e) {
         d.entries[id] = { ...e, done: true, pos: 0, at: now };
-        this.store.save('resume', d);
+        this.store.save(this.key('resume'), d);
       }
     } else {
       m.delete(id);
       delete wat[id];
       if (d.entries[id]) {
         delete d.entries[id];
-        this.store.save('resume', d);
+        this.store.save(this.key('resume'), d);
       }
     }
     this.saveWatchedAt();
@@ -282,7 +310,7 @@ export class ResumeStore {
         delete d.entries[id];
       }
     }
-    this.store.save('resume', d);
+    this.store.save(this.key('resume'), d);
     this.saveWatchedAt();
     this.saveManual();
   }
@@ -328,7 +356,7 @@ export class ResumeStore {
     // reassistindo (< 95 %): deixa de contar como marcado à mão
     if (!done && this.manualSet().delete(meta.id)) this.saveManual();
     this.trim(d);
-    this.store.save('resume', d);
+    this.store.save(this.key('resume'), d);
     return entry;
   }
 
@@ -342,7 +370,7 @@ export class ResumeStore {
       this.saveWatchedAt();
     }
     this.revision++;
-    this.store.save('resume', d);
+    this.store.save(this.key('resume'), d);
   }
 
   private trim(d: Data): void {
@@ -353,20 +381,20 @@ export class ResumeStore {
   }
 
   lastLive(): LastLive | null {
-    return this.store.load<LastLive | null>('lastlive', null);
+    return this.store.load<LastLive | null>(this.key('lastlive'), null);
   }
 
   setLastLive(id: string, name: string): void {
     const at = this.nowSec();
-    this.store.save('lastlive', { id, name, at });
+    this.store.save(this.key('lastlive'), { id, name, at });
     const rec = this.recentLive(MAX_RECENT).filter((r) => r.id !== id);
     rec.unshift({ id, name, at });
-    this.store.save('recentlive', rec.slice(0, MAX_RECENT));
+    this.store.save(this.key('recentlive'), rec.slice(0, MAX_RECENT));
   }
 
   /** Canais assistidos recentemente (mais novo primeiro). */
   recentLive(limit = 12): LastLive[] {
-    const r = this.store.load<LastLive[]>('recentlive', []);
+    const r = this.store.load<LastLive[]>(this.key('recentlive'), []);
     return Array.isArray(r) ? r.slice(0, limit) : [];
   }
 }

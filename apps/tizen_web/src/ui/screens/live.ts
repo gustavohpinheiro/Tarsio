@@ -47,6 +47,8 @@ export class LiveScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private selecting = false;
+  private selected = new Set<string>();
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
@@ -93,7 +95,7 @@ export class LiveScreen extends MainScreen {
           h(
             'span',
             { class: 'name' },
-            h('div', { class: 'ell', text: (it.fav ? '★ ' : '') + it.name }),
+            h('div', { class: 'ell', text: (this.selecting ? (this.selected.has(it.id) ? '✓ ' : '○ ') : '') + (it.fav ? '★ ' : '') + it.name }),
             h('div', { class: 'sub ell', text: nn?.now ? nn.now.t : '' }),
           ),
         );
@@ -110,7 +112,7 @@ export class LiveScreen extends MainScreen {
       onPick: (i) => {
         this.setSub('channels');
         this.chView.setFocus(i, false);
-        this.playFocused();
+        if (this.selecting) this.markFocused(); else this.playFocused();
       },
     });
     this.field = new SearchField(
@@ -232,7 +234,7 @@ export class LiveScreen extends MainScreen {
 
   private askPin(id: string): void {
     this.ctx.modal.pin(tr('live.locked'), (pin) => {
-      if (this.ctx.core.raw.unlock(pin)) {
+      if (this.ctx.unlockPin(pin)) {
         this.ctx.refresh();
         this.selectCategory(id);
         return;
@@ -440,7 +442,29 @@ export class LiveScreen extends MainScreen {
         this.setSub('cats');
         return true;
       case 'ok':
-        this.playFocused();
+        if (this.selecting) this.markFocused(); else this.playFocused();
+        return true;
+      case 'green': {
+        this.selecting = !this.selecting;
+        this.selected.clear();
+        const keep = v.focusIndex;
+        this.selectCategory(this.catId, true);
+        v.setFocus(keep);
+        this.ctx.toast(tr('favorites.select_mode', 0));
+        return true;
+      }
+      case 'blue':
+        if (!this.selecting || !this.selected.size) return true;
+        this.ctx.modal.choose(tr('favorites.organize'), [
+          { label: tr('favorites.add_selection'), value: true },
+          { label: tr('favorites.remove_selection'), value: false },
+        ], on => {
+          try {
+            this.ctx.core.raw.set_favorites_batch(JSON.stringify(Array.from(this.selected)), on);
+            this.ctx.persistUser(); this.selected.clear(); this.selecting = false;
+            this.selectCategory(this.catId, true);
+          } catch { this.ctx.toast(tr('favorites.error')); }
+        });
         return true;
       case 'red': {
         const it = this.focused();
@@ -456,5 +480,13 @@ export class LiveScreen extends MainScreen {
       default:
         return false;
     }
+  }
+
+  private markFocused(): void {
+    const item = this.focused();
+    if (!item) return;
+    if (this.selected.has(item.id)) this.selected.delete(item.id); else this.selected.add(item.id);
+    this.chView.rerender(this.chView.focusIndex);
+    this.ctx.toast(tr('favorites.select_mode', this.selected.size));
   }
 }

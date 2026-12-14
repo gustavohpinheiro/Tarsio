@@ -40,6 +40,30 @@ export class Store {
     private readonly migrations: Record<number, Migration> = {},
   ) {}
 
+  /** Não sobrescreve nem perde o envelope original quando a leitura falha. */
+  restoreUser(load: (json: string) => void, now: number): boolean {
+    let raw: string | null;
+    try { raw = this.kv.getItem(PREFIX + 'user'); } catch { return false; }
+    if (raw === null) return true;
+    try {
+      const env = JSON.parse(raw) as Envelope<unknown>;
+      if (!env || typeof env.v !== 'number' || env.v > SCHEMA_VERSION || !('data' in env)) throw new Error('invalid envelope');
+      const invalid = {};
+      const user = this.load<unknown>('user', invalid);
+      if (user === invalid || user === null || user === '') throw new Error('invalid user');
+      load(typeof user === 'string' ? user : JSON.stringify(user));
+      return true;
+    } catch {
+      try {
+        let key = PREFIX + 'user.corrupt.' + now;
+        let suffix = 0;
+        while (this.kv.getItem(key) !== null) key = PREFIX + 'user.corrupt.' + now + '.' + (++suffix);
+        this.kv.setItem(key, raw);
+      } catch { /* o original permanece intacto */ }
+      return false;
+    }
+  }
+
   load<T>(key: string, fallback: T): T {
     let raw: string | null = null;
     try {
@@ -102,6 +126,7 @@ export class Store {
 
 /** Preferências da casca que não pertencem ao núcleo. */
 export interface Prefs {
+  askProfileOnOpen?: boolean;
   aspect?: import('../player/adapter').AspectMode;
   xtreamFormats?: Record<string, 'ts' | 'hls'>;
   xtreamChannelFormats?: Record<string, 'ts' | 'hls'>;

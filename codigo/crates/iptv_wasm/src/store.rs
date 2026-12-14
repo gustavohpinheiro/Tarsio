@@ -56,6 +56,7 @@ pub struct Store {
     pub vod: Vec<Vod>,
     pub series: Vec<Series>,
     pub cats: [Vec<Category>; 3],
+    category_names: [HashMap<String, String>; 3],
     /// categoria → posições; a chave "" agrupa os itens sem categoria.
     pub by_cat: [HashMap<String, Vec<u32>>; 3],
     /// Nome normalizado → categorias originais; reconstruído com o mesmo epoch de `by_cat`.
@@ -75,6 +76,17 @@ pub struct Store {
 }
 
 impl Store {
+    /// Índices mínimos para associar favoritos em uma geração temporária, sem renumerar canais.
+    pub fn prepare_favorite_identity_index(&mut self) {
+        self.by_id.clear();
+        for (i, c) in self.live.iter().enumerate() { self.by_id.insert(c.id.clone(), (Kind::Live, i as u32)); }
+        for (i, v) in self.vod.iter().enumerate() { self.by_id.insert(v.id.clone(), (Kind::Vod, i as u32)); }
+        for (i, s) in self.series.iter().enumerate() { self.by_id.insert(s.id.clone(), (Kind::Series, i as u32)); }
+        for k in 0..3 {
+            self.category_names[k].clear();
+            for c in &self.cats[k] { self.category_names[k].insert(c.id.clone(), c.name.clone()); }
+        }
+    }
     pub fn is_auto_numbered(&self, id: &str) -> bool {
         self.auto_numbered.contains(id)
     }
@@ -88,10 +100,7 @@ impl Store {
     }
 
     pub fn category_name(&self, kind: Kind, id: &str) -> Option<&str> {
-        self.cats[kind as usize]
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.name.as_str())
+        self.category_names[kind as usize].get(id).map(String::as_str)
     }
 
     pub fn category_of(&self, kind: Kind, pos: u32) -> Option<&str> {
@@ -151,6 +160,10 @@ impl Store {
     /// Reconstrói índices auxiliares após qualquer carga.
     pub fn reindex(&mut self) {
         self.epoch += 1;
+        for k in 0..3 {
+            self.category_names[k].clear();
+            for c in &self.cats[k] { self.category_names[k].insert(c.id.clone(), c.name.clone()); }
+        }
         self.by_id.clear();
         self.by_number.clear();
         for m in &mut self.by_cat {

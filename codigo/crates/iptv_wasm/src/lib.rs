@@ -387,6 +387,23 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn organize_categories(&self, source: &str, kind: &str, include_hidden: bool) -> Result<String, JsError> {
+        self.inner.organize_categories(source, kind, include_hidden).map(|v| v.to_string()).map_err(js)
+    }
+
+    pub fn source_enabled(&self, source: &str) -> bool { self.inner.source_enabled(source) }
+    pub fn versions(&self, id: &str) -> Result<String, JsError> { self.inner.versions(id).map(|v| v.to_string()).map_err(js) }
+    pub fn choose_version(&mut self, id: &str) -> Result<(), JsError> { self.inner.choose_version(id).map_err(js) }
+    pub fn source_counts(&self, source: &str) -> String { self.inner.source_counts(source).to_string() }
+    pub fn set_source_enabled(&mut self, source: &str, enabled: bool) -> Result<(), JsError> { self.inner.set_source_enabled(source, enabled).map_err(js) }
+    pub fn use_only_source(&mut self, source: &str) -> Result<(), JsError> { self.inner.use_only_source(source).map_err(js) }
+    pub fn enable_all_sources(&mut self) -> Result<(), JsError> { self.inner.enable_all_sources().map_err(js) }
+
+    pub fn organize_categories_batch(&mut self, source: &str, kind: &str, ids: &str, action: &str) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids).map_err(|e| js(e.to_string()))?;
+        self.inner.organize_categories_batch(source, kind, &ids, action).map_err(js)
+    }
+
     pub fn items_page(
         &self,
         kind: &str,
@@ -672,6 +689,24 @@ impl Engine {
         self.inner.favorites(limit as usize).to_string()
     }
 
+    pub fn favorite_folders(&self) -> String { self.inner.favorite_folders().to_string() }
+    pub fn favorite_folder_items(&self, id: &str) -> Result<String, JsError> { self.inner.favorite_folder_items(id).map(|v| v.to_string()).map_err(js) }
+    pub fn favorite_folder_create(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.favorite_folder_create(id, name).map_err(js) }
+    pub fn favorite_folder_rename(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.favorite_folder_rename(id, name).map_err(js) }
+    pub fn favorite_folder_delete(&mut self, id: &str) -> Result<(), JsError> { self.inner.favorite_folder_delete(id).map_err(js) }
+    pub fn favorite_folder_transfer(&mut self, origin: &str, destination: &str, ids_json: &str, moving: bool) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        self.inner.favorite_folder_transfer((!origin.is_empty()).then_some(origin), destination, &ids, moving).map_err(js)
+    }
+    pub fn favorite_folder_remove(&mut self, id: &str, ids_json: &str) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        self.inner.favorite_folder_remove(id, &ids).map_err(js)
+    }
+    pub fn set_favorites_batch(&mut self, ids_json: &str, on: bool) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        self.inner.set_favorites_batch(&ids, on).map_err(js)
+    }
+
     pub fn user_json(&self) -> String {
         self.inner.user_json()
     }
@@ -680,9 +715,22 @@ impl Engine {
         self.inner.load_user_json(json).map_err(js)
     }
 
+    pub fn profiles(&mut self) -> String { self.inner.profiles().to_string() }
+    pub fn can_access_resume(&self, id: &str, series_id: &str) -> bool { self.inner.can_access_resume(id, series_id) }
+    pub fn select_profile_with_pin(&mut self, id: &str, pin: &str) -> Result<(), JsError> { self.inner.select_profile_with_pin(id, pin).map_err(js) }
+    pub fn configure_child(&mut self, id: &str, child: bool, pin: &str) -> Result<(), JsError> { self.inner.configure_child(id, child, pin).map_err(js) }
+    pub fn set_child_grant(&mut self, id: &str, source: &str, kind: &str, category: &str, allow: bool, pin: &str) -> Result<(), JsError> { self.inner.set_child_grant(id, source, kind, category, allow, pin).map_err(js) }
+    pub fn child_categories(&mut self, id: &str, pin: &str) -> Result<String, JsError> { self.inner.child_categories(id, pin).map(|v| v.to_string()).map_err(js) }
+    pub fn add_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.add_profile(id, name).map_err(js) }
+    pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.rename_profile(id, name).map_err(js) }
+    pub fn select_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.select_profile(id).map_err(js) }
+    pub fn remove_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.remove_profile(id).map_err(js) }
+
     pub fn has_pin(&self) -> bool {
         self.inner.has_pin()
     }
+
+    pub fn sensitive_allowed(&self) -> bool { self.inner.sensitive_allowed() }
 
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), JsError> {
         self.inner.set_pin(pin, salt).map_err(js)

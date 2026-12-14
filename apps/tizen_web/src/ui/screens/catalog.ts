@@ -60,6 +60,8 @@ export class CatalogScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private selecting = false;
+  private selected = new Set<string>();
 
   constructor(
     ctx: Ctx,
@@ -108,6 +110,7 @@ export class CatalogScreen extends MainScreen {
         // Modo leve: o pôster só aparece no item focado
         const light = this.ctx.isLight() && !(i === this.grid?.focusIndex && this.sub === 'grid');
         fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336, light });
+        if (this.selecting) el.appendChild(h('span', { class: 'badge', text: this.selected.has(it.id) ? '✓' : '○' }));
       },
       onHover: (i) => {
         this.enterContent();
@@ -117,7 +120,7 @@ export class CatalogScreen extends MainScreen {
       onPick: (i) => {
         this.setSub('grid');
         this.grid.setFocus(i, false);
-        this.openAt(i);
+        if (this.selecting) this.markAt(i); else this.openAt(i);
       },
     });
     this.field = new SearchField(
@@ -195,7 +198,7 @@ export class CatalogScreen extends MainScreen {
       this.results = null;
       this.grid.setData(0, () => undefined);
       this.ctx.modal.pin(tr('live.locked'), (pin) => {
-        if (this.ctx.core.raw.unlock(pin)) {
+        if (this.ctx.unlockPin(pin)) {
           this.ctx.refresh();
           this.build();
           return;
@@ -455,7 +458,27 @@ export class CatalogScreen extends MainScreen {
         g.setFocus(g.focusIndex + (k === 'ch_up' ? -COLS * 2 : COLS * 2));
         return true;
       case 'ok':
-        this.openAt(g.focusIndex);
+        if (this.selecting) this.markAt(g.focusIndex); else this.openAt(g.focusIndex);
+        return true;
+      case 'green':
+        this.selecting = !this.selecting;
+        this.selected.clear();
+        { const keep = g.focusIndex; this.selectCategory(this.catId); g.setFocus(keep); }
+        this.ctx.toast(tr('favorites.select_mode', 0));
+        return true;
+      case 'blue':
+        if (!this.selecting || !this.selected.size) return true;
+        this.ctx.modal.choose(tr('favorites.organize'), [
+          { label: tr('favorites.add_selection'), value: true },
+          { label: tr('favorites.remove_selection'), value: false },
+        ], on => {
+          try {
+            this.ctx.core.raw.set_favorites_batch(JSON.stringify(Array.from(this.selected)), on);
+            this.ctx.persistUser();
+            this.selected.clear(); this.selecting = false;
+            this.selectCategory(this.catId);
+          } catch { this.ctx.toast(tr('favorites.error')); }
+        });
         return true;
       case 'yellow':
         this.toggleAt(g.focusIndex);
@@ -474,5 +497,13 @@ export class CatalogScreen extends MainScreen {
       default:
         return false;
     }
+  }
+
+  private markAt(index: number): void {
+    const item = this.item(index);
+    if (!item) return;
+    if (this.selected.has(item.id)) this.selected.delete(item.id); else this.selected.add(item.id);
+    this.grid.rerender(index);
+    this.ctx.toast(tr('favorites.select_mode', this.selected.size));
   }
 }

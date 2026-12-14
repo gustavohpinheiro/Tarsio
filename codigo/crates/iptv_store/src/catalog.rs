@@ -294,6 +294,24 @@ impl Store {
     ///
     /// Itens com `id` repetido dentro do mesmo catálogo: vale o primeiro.
     pub fn refresh_source(&mut self, source_id: &str, catalog: &Catalog) -> Result<RefreshStats> {
+        let mut ordered = std::collections::HashSet::new();
+        for kind in [CategoryKind::Live, CategoryKind::Vod, CategoryKind::Series] {
+            let key = format!("category_order:{}:{}", source_id, cat_kind_str(kind));
+            if self.get_setting(&key)?.as_deref() == Some("1") { ordered.insert(cat_kind_str(kind).to_string()); }
+        }
+        let source = self.source(source_id)?.ok_or_else(|| StoreError::NotFound(format!("fonte {source_id}")))?;
+        let pending: Vec<(i64, String, String)> = {
+            let mut st = self.conn.prepare("SELECT profile_id, kind, item_key FROM favorites WHERE source_id = ?1 AND (alt_key IS NULL OR alt_key NOT LIKE 'stable:%')")?;
+            let rows = st.query_map([source_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut upgrades = Vec::new();
+        for (profile, kind, id) in pending {
+            let parsed = match kind.as_str() { "live" => CategoryKind::Live, "vod" => CategoryKind::Vod, "series" => CategoryKind::Series, _ => continue };
+            if let Some(key) = self.favorite_stable_key(source_id, parsed, &id)? {
+                upgrades.push((profile, kind, id, format!("stable:{}", serde_json::to_string(&key)?)));
+            }
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -306,13 +324,16 @@ impl Store {
             .optional()?
             .ok_or_else(|| StoreError::NotFound(format!("fonte {source_id}")))?;
         let gen = old_gen + 1;
+        for (profile, kind, id, key) in upgrades {
+            tx.execute("UPDATE favorites SET alt_key = ?1 WHERE profile_id = ?2 AND source_id = ?3 AND kind = ?4 AND item_key = ?5", params![key, profile, source_id, kind, id])?;
+        }
 
         // 1) categorias: preserva o estado escolhido pelo usuário.
-        type Flags = (Option<String>, bool, bool);
+        type Flags = (Option<String>, bool, bool, i64);
         let mut flags: HashMap<(String, String), Flags> = HashMap::new();
         {
             let mut st = tx.prepare(
-                "SELECT kind, id, renamed, hidden, locked FROM categories WHERE source_id = ?1",
+                "SELECT kind, id, renamed, hidden, locked, sort_order FROM categories WHERE source_id = ?1",
             )?;
             let rows = st.query_map([source_id], |r| {
                 Ok((
@@ -321,6 +342,7 @@ impl Store {
                         r.get(2)?,
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, i64>(4)? != 0,
+                        r.get(5)?,
                     ),
                 ))
             })?;
@@ -338,17 +360,17 @@ impl Store {
             )?;
             for c in &catalog.categories {
                 let kind = cat_kind_str(c.kind);
-                let (renamed, hidden, locked) = flags
+                let (renamed, hidden, locked, order) = flags
                     .get(&(kind.to_string(), c.id.clone()))
                     .cloned()
-                    .unwrap_or((None, false, false));
+                    .unwrap_or((None, false, false, c.order as i64));
                 n_cat += ins.execute(params![
                     source_id,
                     kind,
                     c.id,
                     c.name,
                     renamed,
-                    c.order,
+                    if ordered.contains(kind) { order } else { c.order as i64 },
                     hidden || c.hidden,
                     locked || c.locked
                 ])?;
@@ -479,13 +501,39 @@ impl Store {
         }
         pfx.save(&tx, source_id, gen)?;
 
-        // 3) re-vincula favoritos cuja chave natural sumiu mas cuja chave alternativa existe.
+        // 3) re-vincula somente quando a identidade estável tem um único candidato.
         let mut rebound = 0;
-        {
+        let has_favorites: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM favorites WHERE source_id = ?1 AND alt_key IS NOT NULL)", [source_id], |r| r.get(0))?;
+        if has_favorites {
+            use iptv_core::favorites::{favorite_key, FavoriteKey};
+            let mut candidates: HashMap<FavoriteKey, Option<String>> = HashMap::new();
+            let mut seen = HashSet::new();
+            let provider = source.kind == iptv_core::model::SourceKind::Xtream;
+            let names: HashMap<(CategoryKind, &str), &str> = catalog.categories.iter().map(|c| ((c.kind, c.id.as_str()), c.name.as_str())).collect();
+            let group = |kind: CategoryKind, id: Option<&str>| -> Option<String> {
+                let id = id?;
+                Some(names.get(&(kind, id)).copied().unwrap_or(id).to_string())
+            };
+            let mut add = |kind, id: &str, name: &str, group: Option<&str>, external: Option<&str>| {
+                if !seen.insert((kind, id.to_string())) { return; }
+                if let Some(key) = favorite_key(source_id, kind, external, name, group) {
+                    candidates.entry(key).and_modify(|v| *v = None).or_insert_with(|| Some(id.to_string()));
+                }
+            };
+            for c in &catalog.channels {
+                let category = group(CategoryKind::Live, c.category_id.as_deref());
+                add(CategoryKind::Live, &c.id, &c.name, c.group.as_deref().or(category.as_deref()), if provider { Some(&c.id) } else { c.tvg_id.as_deref() });
+            }
+            for v in &catalog.vod {
+                add(CategoryKind::Vod, &v.id, &v.title, group(CategoryKind::Vod, v.category_id.as_deref()).as_deref(), provider.then_some(v.id.as_str()));
+            }
+            for s in &catalog.series {
+                add(CategoryKind::Series, &s.id, &s.title, group(CategoryKind::Series, s.category_id.as_deref()).as_deref(), provider.then_some(s.id.as_str()));
+            }
             let favs: Vec<(i64, String, String, String)> = {
                 let mut st = tx.prepare(
                     "SELECT profile_id, kind, item_key, alt_key FROM favorites
-                     WHERE source_id = ?1 AND alt_key IS NOT NULL AND kind = 'live'",
+                     WHERE source_id = ?1 AND alt_key IS NOT NULL",
                 )?;
                 let rows = st.query_map([source_id], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -493,28 +541,42 @@ impl Store {
                 rows.collect::<rusqlite::Result<_>>()?
             };
             for (profile, kind, key, alt) in favs {
+                let table = match kind.as_str() { "live" => "channels", "vod" => "vod", "series" => "series", _ => continue };
                 let still_there: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM channels WHERE source_id = ?1 AND generation = ?2 AND id = ?3)",
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE source_id = ?1 AND generation = ?2 AND id = ?3)"),
                     params![source_id, gen, key],
                     |r| r.get(0),
                 )?;
                 if still_there {
                     continue;
                 }
-                let new_key: Option<String> = tx
-                    .query_row(
-                        "SELECT id FROM channels WHERE source_id = ?1 AND generation = ?2 AND tvg_id = ?3
-                         ORDER BY position LIMIT 1",
+                let new_key: Option<String> = if let Some(json) = alt.strip_prefix("stable:") {
+                    serde_json::from_str::<FavoriteKey>(json).ok().and_then(|k| candidates.get(&k).cloned().flatten())
+                } else if kind == "live" { tx.query_row(
+                        "SELECT MIN(id) FROM channels WHERE source_id = ?1 AND generation = ?2 AND tvg_id = ?3
+                         HAVING COUNT(*) = 1",
                         params![source_id, gen, alt],
                         |r| r.get(0),
                     )
-                    .optional()?;
+                    .optional()? } else { None };
                 if let Some(nk) = new_key {
-                    rebound += tx.execute(
+                    let changed = tx.execute(
                         "UPDATE OR IGNORE favorites SET item_key = ?1
                          WHERE profile_id = ?2 AND source_id = ?3 AND kind = ?4 AND item_key = ?5",
                         params![nk, profile, source_id, kind, key],
                     )?;
+                    rebound += changed;
+                    if changed > 0 {
+                        let setting = format!("profile.folders.{profile}");
+                        let stored: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [&setting], |r| r.get(0)).optional()?;
+                        if let Some(stored) = stored {
+                            let mut folders: iptv_core::favorites::FavoriteFolders = serde_json::from_str(&stored)?;
+                            let old_key = serde_json::to_string(&(source_id, kind.as_str(), key.as_str()))?;
+                            let new_key = serde_json::to_string(&(source_id, kind.as_str(), nk.as_str()))?;
+                            folders.rebind(&old_key, &new_key);
+                            tx.execute("UPDATE settings SET value = ?1 WHERE key = ?2", params![serde_json::to_string(&folders)?, setting])?;
+                        }
+                    }
                 }
             }
         }
@@ -603,6 +665,40 @@ impl Store {
         self.set_category_flag("hidden", source_id, kind, category_id, hidden)
     }
 
+    pub fn category_hidden(&self, source_id: &str, kind: CategoryKind, category_id: Option<&str>) -> Result<bool> {
+        let Some(id) = category_id else { return Ok(false); };
+        Ok(self.conn.query_row("SELECT hidden FROM categories WHERE source_id = ?1 AND kind = ?2 AND id = ?3", params![source_id, cat_kind_str(kind), id], |r| r.get::<_, i64>(0)).optional()?.unwrap_or(0) != 0)
+    }
+
+    /// Aplica a ocultação a todo o lote, ou não altera nenhuma categoria.
+    pub fn hide_categories(&mut self, source_id: &str, kind: CategoryKind, ids: &[String], hidden: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            if tx.execute("UPDATE categories SET hidden = ?1 WHERE source_id = ?2 AND kind = ?3 AND id = ?4", params![hidden, source_id, cat_kind_str(kind), id])? == 0 {
+                return Err(StoreError::NotFound(format!("categoria {id}")));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reordena as categorias da fonte e tipo, incluindo as ocultas.
+    pub fn reorder_categories(&mut self, source_id: &str, kind: CategoryKind, ids: &[String], movement: iptv_core::categories::CategoryMove) -> Result<()> {
+        let mut order: Vec<String> = self.categories(source_id, kind, true)?.into_iter().map(|c| c.id).collect();
+        if let Some(id) = ids.iter().find(|id| !order.contains(id)) {
+            return Err(StoreError::NotFound(format!("categoria {id}")));
+        }
+        iptv_core::categories::reorder(&mut order, ids, movement);
+        let tx = self.conn.transaction()?;
+        for (i, id) in order.iter().enumerate() {
+            tx.execute("UPDATE categories SET sort_order = ?1 WHERE source_id = ?2 AND kind = ?3 AND id = ?4", params![i as i64, source_id, cat_kind_str(kind), id])?;
+        }
+        let key = format!("category_order:{}:{}", source_id, cat_kind_str(kind));
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT(key) DO UPDATE SET value = '1'", [key])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Renomeia a categoria (`None` volta ao nome do provedor).
     pub fn rename_category(
         &mut self,
@@ -666,6 +762,7 @@ impl Store {
         limit: usize,
         allow_locked: bool,
         opts: PageOpts,
+        allowed_categories: Option<&[String]>,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<(Vec<T>, Option<Cursor>)> {
         if let Some(cat) = category {
@@ -730,6 +827,12 @@ impl Store {
                 ))
             }
         }
+        let allowed_filter = if let Some(categories) = allowed_categories {
+            args.push(serde_json::to_string(categories)?.into());
+            format!("AND ch.category_id IN (SELECT value FROM json_each(?{}))", args.len())
+        } else {
+            String::new()
+        };
         // colunas do cursor: posição e, na ordem por nota, a tupla da nota
         let (extra_in, extra_out) = if by_rating {
             (
@@ -750,6 +853,7 @@ impl Store {
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
                        AND c.id = ch.category_id AND {blocked}))
                {rating_filter}
+               {allowed_filter}
                {keyset}
              ORDER BY {order}
              LIMIT ?3 OFFSET ?4",
@@ -803,6 +907,7 @@ impl Store {
                 limit,
                 allow_locked,
                 opts,
+                None,
                 map,
             )?
             .0)
@@ -815,6 +920,7 @@ impl Store {
         cols: (&str, usize),
         (source_id, category, after, limit): (&str, Option<&str>, Option<&str>, usize),
         opts: PageOpts,
+        allowed_categories: Option<&[String]>,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<CursorPage<T>> {
         let cur = after
@@ -833,6 +939,7 @@ impl Store {
             limit,
             false,
             opts,
+            allowed_categories,
             map,
         )?;
         let next = if items.len() >= limit.max(1) {
@@ -856,6 +963,7 @@ impl Store {
             (CHANNEL_COLS, CHANNEL_NCOLS),
             (source_id, category, after, limit),
             PageOpts::default(),
+            None,
             channel_from_row,
         )
     }
@@ -874,6 +982,7 @@ impl Store {
             (VOD_COLS, VOD_NCOLS),
             (source_id, category, after, limit),
             opts,
+            None,
             vod_from_row,
         )
     }
@@ -892,8 +1001,36 @@ impl Store {
             (SERIES_COLS, SERIES_NCOLS),
             (source_id, category, after, limit),
             opts,
+            None,
             series_from_row,
         )
+    }
+
+    pub(crate) fn profile_categories(&self, profile_id: i64, source_id: &str, kind: CategoryKind) -> Result<Option<Vec<String>>> {
+        let policy = self.child_policy(profile_id)?;
+        Ok(policy.child.then(|| policy.allowed.into_iter().filter(|g| g.source_id == source_id && g.kind == kind).map(|g| g.category_id).collect()))
+    }
+
+    pub fn channels_page_after_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize) -> Result<CursorPage<Channel>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Live)?;
+        self.page_after(CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), (source_id, category, after, limit), PageOpts::default(), allowed.as_deref(), channel_from_row)
+    }
+
+    pub fn channels_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize) -> Result<Vec<Channel>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Live)?;
+        Ok(self.page(CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), source_id, category, Start::Offset(offset), limit, false, PageOpts::default(), allowed.as_deref(), channel_from_row)?.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn vod_page_after_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize, opts: PageOpts) -> Result<CursorPage<Vod>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Vod)?;
+        self.page_after(CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), (source_id, category, after, limit), opts, allowed.as_deref(), vod_from_row)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn series_page_after_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize, opts: PageOpts) -> Result<CursorPage<Series>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
+        self.page_after(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), (source_id, category, after, limit), opts, allowed.as_deref(), series_from_row)
     }
 
     /// Página de canais ao vivo (`offset`/`limit`), na ordem do provedor. Sem `category`,
@@ -1050,6 +1187,11 @@ impl Store {
         category: Option<&str>,
         opts: PageOpts,
     ) -> Result<usize> {
+        self.count_items_for_profile(None, kind, source_id, category, opts)
+    }
+
+    pub fn count_items_for_profile(&self, profile_id: Option<i64>, kind: CategoryKind, source_id: &str, category: Option<&str>, opts: PageOpts) -> Result<usize> {
+        let allowed = profile_id.map(|id| self.profile_categories(id, source_id, kind)).transpose()?.flatten();
         let table = table_of(kind);
         let cat_filter = if category.is_some() {
             "AND ch.category_id = ?2"
@@ -1057,6 +1199,8 @@ impl Store {
             "AND (?2 IS NULL)"
         };
         let (join, rating_filter, _) = rating_sql(kind, opts, 3);
+        let joined = opts.joined() && kind != CategoryKind::Live;
+        let allowed_filter = if allowed.is_some() { if joined { "AND ch.category_id IN (SELECT value FROM json_each(?4))" } else { "AND ch.category_id IN (SELECT value FROM json_each(?3))" } } else { "" };
         let sql = format!(
             "SELECT COUNT(*) FROM {table} ch {join}
              WHERE ch.source_id = ?1
@@ -1066,14 +1210,19 @@ impl Store {
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
                        AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
-               {rating_filter}",
+               {rating_filter} {allowed_filter}",
             kind_s = cat_kind_str(kind)
         );
-        let n: i64 = if opts.joined() {
+        let allowed_json = allowed.map(|v| serde_json::to_string(&v)).transpose()?;
+        let n: i64 = if joined && allowed_json.is_some() {
+            self.conn.query_row(&sql, params![source_id, category, opts.min_rating10, allowed_json], |r| r.get(0))?
+        } else if joined {
             self.conn
                 .query_row(&sql, params![source_id, category, opts.min_rating10], |r| {
                     r.get(0)
                 })?
+        } else if allowed_json.is_some() {
+            self.conn.query_row(&sql, params![source_id, category, allowed_json], |r| r.get(0))?
         } else {
             self.conn
                 .query_row(&sql, params![source_id, category], |r| r.get(0))?

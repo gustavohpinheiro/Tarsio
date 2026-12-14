@@ -101,7 +101,7 @@ export class ContinueScreen extends MainScreen {
     const c = this.ctx.snap().counts;
     this.sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
     const keep = this.grid.focusIndex;
-    this.entries = this.ctx.resume.continueList(60);
+    this.entries = this.ctx.resume.continueList(60).filter(e => this.ctx.core.raw.can_access_resume(e.id, e.seriesId ?? ''));
     this.grid.setData(this.entries.length, (i) => this.entries[i]);
     if (this.entries.length > 0) this.grid.setFocus(Math.max(0, Math.min(keep, this.entries.length - 1)));
     this.empty.style.display = this.entries.length ? 'none' : 'flex';
