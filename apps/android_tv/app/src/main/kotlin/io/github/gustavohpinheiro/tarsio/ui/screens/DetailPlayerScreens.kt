@@ -399,7 +399,8 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             }
             Column(Modifier.weight(1f)) {
                 Text(item.title, fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (status.quality.isNotBlank()) Text(status.quality, color = TN.Turquoise, fontSize = 13.sp)
+                if (st.catalogQuality.isNotBlank()) Text(st.catalogQuality, color = TN.Turquoise, fontSize = 13.sp)
+                if (status.quality.isNotBlank()) Text(status.quality, color = TN.Muted, fontSize = 13.sp)
                 item.subtitle?.let { Text(it, color = TN.Muted, fontSize = 14.sp) }
             }
         }

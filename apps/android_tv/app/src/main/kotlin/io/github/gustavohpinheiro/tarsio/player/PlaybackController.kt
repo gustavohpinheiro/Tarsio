@@ -164,7 +164,7 @@ class PlaybackController(
         val hdr = if (core.videoHdr("{\"transfer\":\"$transfer\"}")) "HDR" else ""
         val quality = listOf(resolution, codec, hdr).filter { it.isNotBlank() }.joinToString(" · ")
         _status.value = PlayerStatus(
-            quality = core.parseQuality(quality).ifBlank { quality },
+            quality = quality,
             statistics = listOf("${size.width} × ${size.height}", format?.sampleMimeType ?: "", "${format?.bitrate ?: 0} bit/s").joinToString(" · "),
             playing = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,

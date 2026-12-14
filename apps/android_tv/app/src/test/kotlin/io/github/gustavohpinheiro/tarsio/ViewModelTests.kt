@@ -214,6 +214,15 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("http://x/e2", port.played.last().url)
     }
 
+    @Test fun seloDeCatalogoUsaNomeEGrupoNoNucleo() = runTest(dispatcher) {
+        val core = object : StubCore() {
+            override fun parseQuality(name: String, group: String?): String = "$name|$group"
+        }
+        val vm = PlayerViewModel(core, FakePlayer(), dispatcher)
+        vm.open(item("c1", title = "Canal HD").copy(group = "Esportes")); advanceUntilIdle()
+        assertEquals("Canal HD|Esportes", vm.state.value.catalogQuality)
+    }
+
     @Test fun trocaDeFormatoEmAndamentoNaoReabreAposFecharOuTrocarCanal() = runTest(dispatcher) {
         for (close in listOf(true, false)) {
             val entered = java.util.concurrent.CountDownLatch(1)

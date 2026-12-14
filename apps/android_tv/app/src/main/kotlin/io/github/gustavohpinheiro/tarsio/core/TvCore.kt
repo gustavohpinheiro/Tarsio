@@ -67,7 +67,7 @@ interface TvCore {
     fun nowNext(channelIds: List<String>): List<NowNext>
     fun epgWindow(channelIds: List<String>, from: Long, to: Long): List<ProgrammeItem>
     fun seekStepMs(repetitions: Int): Int = 10000
-    fun parseQuality(name: String): String = name
+    fun parseQuality(name: String, group: String?): String = ""
     fun videoResolution(width: Double, height: Double): String = ""
     fun videoCodec(codec: String): String = codec
     fun videoHdr(info: String): Boolean = false
@@ -321,7 +321,7 @@ class EngineCore(
     override fun altServer(sourceId: String) = engine.altServer(sourceId)
     override fun setAltServer(sourceId: String, value: String?) = engine.setAltServer(sourceId, value)
     override fun seekStepMs(repetitions: Int) = engine.seekStepMs(repetitions.toUInt()).toInt()
-    override fun parseQuality(name: String) = engine.parseQuality(name, null).badges.joinToString(" · ") { it.label }
+    override fun parseQuality(name: String, group: String?) = engine.parseQuality(name, group).badges.joinToString(" · ") { it.label }
     override fun videoResolution(width: Double, height: Double) = engine.videoResolution(width, height)
     override fun videoCodec(codec: String) = engine.videoCodec(codec)
     override fun videoHdr(info: String) = engine.videoHdr(info)

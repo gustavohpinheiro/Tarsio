@@ -48,6 +48,7 @@ enum class ResumeChoice {
 
 data class PlayerUiState(
     val item: MediaItem? = null,
+    val catalogQuality: String = "",
     val info: PlaybackInfo? = null,
     val osdVisible: Boolean = false,
     val optionsOpen: Boolean = false,
@@ -166,7 +167,7 @@ class PlayerViewModel(
         _state.update {
             it.copy(
                 liveFormat = if (xtream && resumeCatchup == null) channelFormat else "", accountFormat = currentAccountFormat, connectionWarning = false,
-                item = item, info = null, loading = true, message = null, catchup = resumeCatchup != null,
+                item = item, catalogQuality = core.parseQuality(item.title, item.group), info = null, loading = true, message = null, catchup = resumeCatchup != null,
                 resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null,
             )
         }
