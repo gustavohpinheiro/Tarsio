@@ -29,7 +29,8 @@ class TarsioApp : Application(), ImageLoaderFactory {
         )
         EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
             applyAutoLightMode(it)
-            // A chave do TMDb (se houver) entra na sessão já na abertura, antes de qualquer imdbAutoCheck().
+            it.tmdbSetEmbeddedKey(BuildConfig.TMDB_EMBEDDED_KEY)
+            // A chave do TMDb do usuário (se houver) tem prioridade sobre a embutida.
             runCatching { it.tmdbLoadStoredKey() }
         }
     }

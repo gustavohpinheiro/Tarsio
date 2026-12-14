@@ -212,4 +212,106 @@
     <string name="tmdb_verify_all">Verify all by poster</string>
     <string name="tmdb_verify_all_hint">Also re-checks matches the title match considers safe; takes longer.</string>
     <string name="tmdb_estimate" formatted="true">First check: ~%1$d items, about %2$s</string>
+    <string name="tmdb_key_embedded">Embedded key active (optional override)</string>
+
+    <string name="brand_subtitle">OPEN IPTV PLAYER</string>
+    <string name="boot_loading_core">Loading the core…</string>
+    <string name="boot_loading_catalog">Reading your catalog…</string>
+    <string name="boot_loading_search">Building search…</string>
+    <string name="boot_stalled">Loading is taking longer than expected.</string>
+    <string name="boot_continue_anyway">Continue anyway</string>
+
+    <string name="nav_watched">Watched</string>
+    <string name="watched_empty_title">Nothing watched yet</string>
+    <string name="watched_empty_body">Finished movies and series with watched episodes show up here.</string>
+    <string name="watched_confirm_movie" formatted="true">Remove "%1$s" from watched?</string>
+    <string name="watched_confirm_series" formatted="true">Unmark "%1$s"? This erases the progress of all episodes in this series.</string>
+    <string name="watched_unmark_btn">Unmark</string>
+
+    <string name="home_counts" formatted="true">%1$s channels · %2$s movies · %3$s series</string>
+    <string name="home_sync_never">Not synced yet</string>
+    <string name="home_sync_one" formatted="true">Synced on %1$s</string>
+    <string name="home_sync_multi" formatted="true">Synced: %1$s</string>
+    <string name="home_sync_more" formatted="true">+%1$d</string>
+    <string name="home_recommended">Recommended for you</string>
+    <string name="home_because" formatted="true">Because you watched %1$s</string>
+    <string name="home_hero_details">Details</string>
+    <string name="list_position" formatted="true">Item %1$s of %2$s</string>
+
+    <string name="settings_theme">Theme</string>
+    <string name="theme_dark">Dark (default)</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_auto">Auto (system)</string>
+    <string name="lang_auto">Automatic (TV language)</string>
+
+    <string name="recommend_like">Like</string>
+    <string name="recommend_dislike">Dislike</string>
+    <string name="recommend_clear">Clear likes and recommendation history</string>
+    <string name="recommend_cleared">Recommendation preferences cleared.</string>
+
+    <string name="detail_trailer">Watch trailer</string>
+    <string name="detail_trailer_no_app">No app found to open the trailer.</string>
+    <string name="detail_director">Director</string>
+    <string name="detail_cast">Cast</string>
+    <string name="detail_read_more">Read more</string>
+    <string name="detail_read_less">Read less</string>
+    <string name="detail_tmdb_rating" formatted="true">TMDb %1$s</string>
+    <string name="detail_versions">Versions</string>
+    <string name="detail_choose_version">Choose version</string>
+    <string name="detail_loading_meta">Loading details…</string>
+    <string name="detail_loading_eps">Loading episodes…</string>
+
+    <string name="profiles_section">Profiles</string>
+    <string name="profile_add">Add profile</string>
+    <string name="profile_rename">Rename profile</string>
+    <string name="profile_remove">Remove profile</string>
+    <string name="profile_select">Select profile</string>
+    <string name="profile_ask_open">Ask profile on startup</string>
+    <string name="profile_pick_title">Who is watching?</string>
+    <string name="profile_child_badge">Kids</string>
+    <string name="profile_child_on">Enable kids mode</string>
+    <string name="profile_child_off">Disable kids mode</string>
+    <string name="profile_child_categories">Allowed categories</string>
+    <string name="profile_child_pin_required">First set a 4-digit parental PIN.</string>
+    <string name="profile_child_locked">Blocked in kids mode. Switch to an adult profile with PIN.</string>
+    <string name="profile_enter_pin">Enter 4-digit PIN</string>
+    <string name="profile_pin_4">PIN (4 digits)</string>
+    <string name="profile_name">Profile name</string>
+    <string name="profile_error">Could not change profile.</string>
+
+    <string name="favorites_organize">Organize</string>
+    <string name="favorites_all">All</string>
+    <string name="favorites_select_start">Select batch</string>
+    <string name="favorites_select_done">Done selecting</string>
+    <string name="favorites_selected_count" formatted="true">%1$d selected</string>
+    <string name="favorites_folder_create">Create folder</string>
+    <string name="favorites_folder_rename">Rename folder</string>
+    <string name="favorites_folder_delete">Delete folder</string>
+    <string name="favorites_folder_name">Folder name</string>
+    <string name="favorites_copy">Copy to folder</string>
+    <string name="favorites_move">Move to folder</string>
+    <string name="favorites_remove_batch">Remove selected</string>
+    <string name="favorites_empty_folder">This folder is empty.</string>
+    <string name="favorites_error">Could not organize favorites.</string>
+
+    <string name="categories_organize">Organize categories</string>
+    <string name="categories_show_hidden">Show hidden</string>
+    <string name="categories_hide_hidden">Hide hidden</string>
+    <string name="categories_hide">Hide</string>
+    <string name="categories_show">Show</string>
+    <string name="categories_up">Move up</string>
+    <string name="categories_down">Move down</string>
+    <string name="categories_top">Top</string>
+    <string name="categories_hidden_tag">Hidden</string>
+
+    <string name="source_enable">Enable list</string>
+    <string name="source_disable">Disable list</string>
+    <string name="source_only">Use only this</string>
+    <string name="source_enable_all">Enable all lists</string>
+    <string name="source_cancel">Cancel refresh</string>
+    <string name="source_edit">Edit</string>
+    <string name="source_stats_fmt" formatted="true">%1$s channels · %2$s movies · %3$s series</string>
+    <string name="source_last_refresh" formatted="true">Updated on %1$s</string>
+    <string name="source_never_refreshed">Not synced yet</string>
+    <string name="source_kind_m3u_file">M3U (file)</string>
 </resources>

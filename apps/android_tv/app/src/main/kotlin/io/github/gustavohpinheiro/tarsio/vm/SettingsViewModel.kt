@@ -2,8 +2,14 @@ package io.github.gustavohpinheiro.tarsio.vm
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.gustavohpinheiro.tarsio.core.LangMode
+import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.readThemePref
+import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
+import io.github.gustavohpinheiro.tarsio.core.writeThemePref
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
+import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,20 +18,32 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.ChildCategoryGrant
+import uniffi.iptv_ffi.ChildCategoryOption
+import uniffi.iptv_ffi.ChildProfilePolicy
 import uniffi.iptv_ffi.FfiException
 import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.ProfileInfo
+import uniffi.iptv_ffi.SourceStats
 import uniffi.iptv_ffi.TmdbStatus
 
 data class SettingsUi(
     val epgUrl: String = "",
     val hasPin: Boolean = false,
     val profiles: List<ProfileInfo> = emptyList(),
+    val askProfileOnOpen: Boolean = false,
     val liveCategories: List<CategoryInfo> = emptyList(),
     val dns: DnsChoice = DnsChoice(),
     /** Servidor alternativo por id de fonte (só as que têm um configurado). */
     val altServers: Map<String, String> = emptyMap(),
+    /** Listas ligadas/desligadas e estatísticas de saúde por fonte. */
+    val sourceEnabled: Map<String, Boolean> = emptyMap(),
+    val sourceStats: Map<String, SourceStats> = emptyMap(),
+    /** Preferência de tema (escuro, claro ou automático). */
+    val themePref: ThemePref = ThemePref.DARK,
+    /** Modo de idioma (`auto`, `pt-BR`, `en`, `es`). */
+    val langMode: String = LangMode.AUTO,
     /** Mensagem de resultado da última operação (texto pronto para exibir). */
     val message: String? = null,
     val messageIsError: Boolean = false,
@@ -35,12 +53,13 @@ data class SettingsUi(
     val imdbEstimateMb: Int = 0,
     /** Situação da confirmação pela capa (TMDb); `null` = ainda não lida. */
     val tmdb: TmdbStatus? = null,
+    val tmdbEmbeddedActive: Boolean = false,
     /** Resultado do "Testar chave" (texto pronto; nunca contém a chave). */
     val tmdbTestResult: String? = null,
     val tmdbTestIsError: Boolean = false,
 )
 
-/** Configurações: fontes, EPG, parental, perfis e backup. Erros viram mensagens para a UI. */
+/** Configurações: perfis, modo infantil, fontes, categorias, EPG, parental, temas/idioma e backup. */
 class SettingsViewModel(
     private val core: TvCore,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -52,17 +71,27 @@ class SettingsViewModel(
         viewModelScope.launch {
             val s = withContext(io) {
                 runCatching {
+                    val sources = core.state.value.sources
                     SettingsUi(
                         epgUrl = core.epgUrl().orEmpty(),
                         hasPin = core.hasPin(),
                         profiles = core.profiles(),
+                        askProfileOnOpen = core.prefGet(PrefKeys.ASK_PROFILE_ON_OPEN) == "1",
                         liveCategories = runCatching { core.categories(MediaKind.LIVE) }.getOrDefault(emptyList()),
                         dns = core.dnsSettings(),
-                        altServers = core.state.value.sources
-                            .mapNotNull { src -> core.altServer(src.id)?.let { src.id to it } }.toMap(),
+                        altServers = sources.mapNotNull { src -> core.altServer(src.id)?.let { src.id to it } }.toMap(),
+                        sourceEnabled = sources.associate { src ->
+                            src.id to runCatching { core.sourceEnabled(src.id) }.getOrDefault(true)
+                        },
+                        sourceStats = sources.mapNotNull { src ->
+                            runCatching { core.sourceStats(src.id) }.getOrNull()?.let { src.id to it }
+                        }.toMap(),
+                        themePref = core.readThemePref(),
+                        langMode = core.prefGet(PrefKeys.LANG_MODE)?.takeIf { it.isNotBlank() } ?: LangMode.AUTO,
                         imdb = runCatching { core.imdbStatus() }.getOrNull(),
                         imdbEstimateMb = runCatching { core.imdbEstimateMb(false) }.getOrDefault(0),
                         tmdb = runCatching { core.tmdbStatus() }.getOrNull(),
+                        tmdbEmbeddedActive = core.tmdbHasEmbeddedKey(),
                     )
                 }.getOrDefault(SettingsUi())
             }
@@ -89,7 +118,7 @@ class SettingsViewModel(
     fun refreshTmdb() {
         viewModelScope.launch {
             val st = withContext(io) { runCatching { core.tmdbStatus() }.getOrNull() } ?: return@launch
-            _ui.update { it.copy(tmdb = st) }
+            _ui.update { it.copy(tmdb = st, tmdbEmbeddedActive = core.tmdbHasEmbeddedKey()) }
         }
     }
 
@@ -116,7 +145,7 @@ class SettingsViewModel(
         }
     }
 
-    /** Testa a chave digitada (ou a guardada, se `key` for nulo/vazio) fora da thread principal. */
+    /** Testa a chave digitada (ou a guardada/embutida, se `key` for nulo/vazio) fora da thread principal. */
     fun tmdbTestKey(key: String?, ok: String) {
         viewModelScope.launch {
             val err = withContext(io) {
@@ -159,7 +188,7 @@ class SettingsViewModel(
         }
     }
 
-    // ---- fontes
+    // ---- fontes e listas ligáveis
     fun addM3u(name: String, url: String, userAgent: String?, ok: String, altServer: String? = null) =
         run(ok, reload = true) {
             val id = core.addSourceM3u(name, url, userAgent?.ifBlank { null })
@@ -179,7 +208,6 @@ class SettingsViewModel(
         applyAltServer(id, altServer, current = null)
     }
 
-    /** Grava o servidor alternativo e, se mudou, atualiza a fonte para baixar pelo novo endereço. */
     private fun applyAltServer(id: String, value: String?, current: String?) {
         val v = value?.trim().orEmpty()
         if (v == current.orEmpty()) return
@@ -201,9 +229,37 @@ class SettingsViewModel(
         applyAltServer(id, altServer, current = core.altServer(id))
     }
 
-    fun removeSource(id: String) = run { core.removeSource(id) }
+    fun removeSource(id: String) = run(reload = true) { core.removeSource(id) }
     fun refreshSource(id: String) = run { core.refreshSource(id) }
+    fun cancelRefresh(id: String) = run { core.cancelRefresh(id) }
     fun refreshAll() = run { core.refreshAllSources() }
+    fun setSourceEnabled(id: String, enabled: Boolean) = run(reload = true) { core.setSourceEnabled(id, enabled) }
+    fun useOnlySource(id: String) = run(reload = true) { core.useOnlySource(id) }
+    fun enableAllSources() = run(reload = true) { core.enableAllSources() }
+
+    // ---- organização de categorias (por fonte e tipo)
+    suspend fun loadCategoriesForSource(sourceId: String, kind: MediaKind, includeHidden: Boolean): List<CategoryInfo> =
+        withContext(io) { runCatching { core.categoriesForSource(sourceId, kind, includeHidden) }.getOrDefault(emptyList()) }
+
+    suspend fun hideCategories(sourceId: String, kind: MediaKind, ids: List<String>, hidden: Boolean): String? =
+        withContext(io) {
+            try {
+                core.hideCategories(sourceId, kind, ids, hidden)
+                null
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+        }
+
+    suspend fun reorderCategories(sourceId: String, kind: MediaKind, ids: List<String>, movement: String): String? =
+        withContext(io) {
+            try {
+                core.reorderCategories(sourceId, kind, ids, movement)
+                null
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+        }
 
     // ---- DNS
     fun setDns(choice: DnsChoice, ok: String) = run(ok, reload = true) { core.setDns(choice) }
@@ -220,17 +276,89 @@ class SettingsViewModel(
     fun unlockCategory(id: String, pin: String, ok: String) =
         run(ok, reload = true) { core.unlockCategory(MediaKind.LIVE, id, pin) }
 
-    // ---- perfis
+    // ---- perfis e modo infantil com PIN
     fun addProfile(name: String) = run(reload = true) { core.addProfile(name) }
-    fun selectProfile(id: Long) = run { core.selectProfile(id) }
+    fun renameProfile(id: Long, name: String) = run(reload = true) { core.renameProfile(id, name) }
+    fun removeProfile(id: Long) = run(reload = true) { core.removeProfile(id) }
 
-    // ---- preferências
-    fun setLanguage(tag: String) = run { core.setLanguage(tag) }
+    fun setAskProfileOnOpen(on: Boolean) {
+        _ui.update { it.copy(askProfileOnOpen = on) }
+        viewModelScope.launch {
+            withContext(io) { runCatching { core.prefSet(PrefKeys.ASK_PROFILE_ON_OPEN, if (on) "1" else "0") } }
+        }
+    }
+
+    /** Seleciona perfil; retorna `null` se ok, `"PIN_REQUIRED"` se precisa PIN, ou texto de erro. */
+    suspend fun trySelectProfile(id: Long, pin: String? = null): String? = withContext(io) {
+        try {
+            if (pin != null) core.selectProfileWithPin(id, pin)
+            else core.selectProfile(id)
+            null
+        } catch (e: FfiException.WrongPin) {
+            if (pin == null) "PIN_REQUIRED" else "WRONG_PIN"
+        } catch (e: FfiException.Locked) {
+            "PIN_REQUIRED"
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty()
+            if (msg.contains("PIN", ignoreCase = true)) "PIN_REQUIRED" else (msg.ifEmpty { "erro" })
+        }
+    }
+
+    fun selectProfile(id: Long) = run(reload = true) { core.selectProfile(id) }
+
+    suspend fun loadChildPolicy(profileId: Long, pin: String): Result<ChildProfilePolicy> =
+        withContext(io) { runCatching { core.childPolicy(profileId, pin) } }
+
+    suspend fun loadChildCategories(
+        profileId: Long,
+        sourceId: String,
+        kind: MediaKind,
+        pin: String,
+    ): Result<List<ChildCategoryOption>> =
+        withContext(io) { runCatching { core.childCategories(profileId, sourceId, kind, pin) } }
+
+    suspend fun saveChildPolicy(
+        profileId: Long,
+        child: Boolean,
+        allowed: List<ChildCategoryGrant>,
+        pin: String,
+    ): String? = withContext(io) {
+        try {
+            core.setChildPolicy(profileId, ChildProfilePolicy(child, allowed), pin)
+            null
+        } catch (e: Exception) {
+            e.message ?: e.toString()
+        }
+    }
+
+    // ---- preferências, tema e idioma automático
+    fun setThemePref(pref: ThemePref) {
+        _ui.update { it.copy(themePref = pref) }
+        viewModelScope.launch {
+            withContext(io) { runCatching { core.writeThemePref(pref) } }
+        }
+    }
+
+    fun setLangMode(mode: String, deviceTag: String) {
+        _ui.update { it.copy(langMode = mode) }
+        val effective = resolveLanguage(mode, deviceTag)
+        viewModelScope.launch {
+            withContext(io) {
+                runCatching {
+                    core.prefSet(PrefKeys.LANG_MODE, mode)
+                    core.setLanguage(effective)
+                }
+            }
+        }
+    }
+
+    fun setLanguage(tag: String) = setLangMode(tag, tag)
     fun setLightMode(on: Boolean) = run { core.setLightMode(on) }
     fun setShowLogos(on: Boolean) = run { core.setShowLogos(on) }
     fun setShowPreview(on: Boolean) = run { core.setShowPreview(on) }
     fun setBufferMs(ms: Int) = run { core.setBufferMs(ms) }
     fun setPassthrough(on: Boolean) = run { core.setAudioPassthrough(on) }
+    fun clearRecommendationHistory(ok: String) = run(ok) { core.clearPreferences() }
 
     // ---- backup
     fun exportJson(): String = core.exportConfig()

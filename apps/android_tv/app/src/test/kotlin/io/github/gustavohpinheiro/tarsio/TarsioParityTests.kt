@@ -1,0 +1,333 @@
+package io.github.gustavohpinheiro.tarsio
+
+import io.github.gustavohpinheiro.tarsio.core.BadgeKind
+import io.github.gustavohpinheiro.tarsio.core.LangMode
+import io.github.gustavohpinheiro.tarsio.core.LocalQualityParser
+import io.github.gustavohpinheiro.tarsio.core.LocalRecommendationEngine
+import io.github.gustavohpinheiro.tarsio.core.PrefKeys
+import io.github.gustavohpinheiro.tarsio.core.formatHomeSync
+import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
+import io.github.gustavohpinheiro.tarsio.core.initialsOf
+import io.github.gustavohpinheiro.tarsio.core.mapLocaleToLang
+import io.github.gustavohpinheiro.tarsio.core.readThemePref
+import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
+import io.github.gustavohpinheiro.tarsio.core.tmdbImageUrl
+import io.github.gustavohpinheiro.tarsio.nav.NavState
+import io.github.gustavohpinheiro.tarsio.nav.Route
+import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
+import io.github.gustavohpinheiro.tarsio.ui.theme.resolveEffectiveLight
+import io.github.gustavohpinheiro.tarsio.vm.FavoritesViewModel
+import io.github.gustavohpinheiro.tarsio.vm.HomeViewModel
+import io.github.gustavohpinheiro.tarsio.vm.MovieDetailViewModel
+import io.github.gustavohpinheiro.tarsio.vm.SeriesDetailViewModel
+import io.github.gustavohpinheiro.tarsio.vm.SettingsViewModel
+import io.github.gustavohpinheiro.tarsio.vm.WatchedViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.iptv_ffi.CastMemberInfo
+import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.ChildCategoryGrant
+import uniffi.iptv_ffi.ChildProfilePolicy
+import uniffi.iptv_ffi.EpisodeDetailInfo
+import uniffi.iptv_ffi.MediaDetails
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.SeasonDetailInfo
+import uniffi.iptv_ffi.SeasonInfo
+import uniffi.iptv_ffi.SeriesDetails
+import uniffi.iptv_ffi.SourceInfo
+import uniffi.iptv_ffi.SourceStats
+import uniffi.iptv_ffi.SourceType
+
+class QualityParserTests {
+    @Test fun reconheceSelosELimpaTitulo() {
+        val q1 = LocalQualityParser.parse("Horizonte Perdido 4K UHD HDR10", null)
+        assertEquals("Horizonte Perdido", q1.title)
+        assertEquals(listOf("4K", "HDR"), q1.badges.map { it.label })
+        assertEquals(listOf(BadgeKind.RES_4K, BadgeKind.HDR), q1.badges.map { it.kind })
+
+        val q2 = LocalQualityParser.parse("Atraídos Pelo Destino [L]", null)
+        assertEquals("Atraídos Pelo Destino", q2.title)
+        assertEquals(listOf("LEG"), q2.badges.map { it.label })
+
+        val q3 = LocalQualityParser.parse("Filme Legal (2022)", "FILMES | DUBLADOS")
+        assertEquals("Filme Legal (2022)", q3.title)
+        assertEquals(listOf("DUB"), q3.badges.map { it.label })
+    }
+
+    @Test fun evitaFalsosPositivos() {
+        val legYear = LocalQualityParser.parse("Leg (2020)", null)
+        assertEquals("Leg (2020)", legYear.title)
+        assertTrue(legYear.badges.isEmpty())
+
+        val ano1080 = LocalQualityParser.parse("Ano 1080", null)
+        assertEquals("Ano 1080", ano1080.title)
+        assertTrue(ano1080.badges.isEmpty())
+
+        val dual = LocalQualityParser.parse("Dual Survival", null)
+        assertEquals("Dual Survival", dual.title)
+        assertTrue(dual.badges.isEmpty())
+
+        val kids = LocalQualityParser.parse("4Kids TV", null)
+        assertEquals("4Kids TV", kids.title)
+        assertTrue(kids.badges.isEmpty())
+    }
+}
+
+class ThemeLocaleFormattingTests {
+    @Test fun resolveTemaEIdiomaAutomatico() {
+        assertFalse(resolveEffectiveLight(ThemePref.DARK, systemInDark = false))
+        assertTrue(resolveEffectiveLight(ThemePref.LIGHT, systemInDark = true))
+        assertTrue(resolveEffectiveLight(ThemePref.AUTO, systemInDark = false))
+        assertFalse(resolveEffectiveLight(ThemePref.AUTO, systemInDark = true))
+
+        assertEquals("pt-BR", mapLocaleToLang("pt_BR.UTF-8"))
+        assertEquals("es", mapLocaleToLang("es-AR"))
+        assertEquals("en", mapLocaleToLang("fr-FR"))
+        assertEquals("en", resolveLanguage(LangMode.AUTO, "de-DE"))
+        assertEquals("es", resolveLanguage("es", "pt-BR"))
+    }
+
+    @Test fun formataHelpersDeDetalhesEInicio() {
+        assertEquals("", formatRuntimeLabel(45))
+        assertEquals("45m", formatRuntimeLabel(45 * 60L))
+        assertEquals("1h 48m", formatRuntimeLabel((60 + 48) * 60L))
+        assertEquals("MS", initialsOf("Maria Silva"))
+        assertEquals("MA", initialsOf("Madonna"))
+        assertEquals("https://image.tmdb.org/t/p/w185/abc.jpg", tmdbImageUrl("/abc.jpg", "w185"))
+        assertEquals("https://exemplo/x.png", tmdbImageUrl("https://exemplo/x.png", "w185"))
+
+        val src = SourceInfo("s1", "Minha Lista", SourceType.M3U_URL, "http://x", null, null, null, false, null)
+        val never = formatHomeSync(listOf(src), emptyMap(), "pt-BR", "nunca", { "em $it" }, { it }, { "+$it" })
+        assertEquals("nunca", never)
+        val one = formatHomeSync(listOf(src), mapOf("s1" to SourceStats(10u, 20u, 5u, 1_700_000_000L)), "pt-BR", "nunca", { "em $it" }, { it }, { "+$it" })
+        assertTrue(one.startsWith("em "))
+    }
+
+    @Test fun navegacaoSuportaAssistidos() {
+        val nav = NavState()
+        nav.goRoot(Route.Watched)
+        assertEquals(Route.Watched, nav.current)
+        assertFalse(nav.pop())
+    }
+}
+
+class RecommendationEngineTests {
+    @Test fun recomendaPorAfinidadeDeCategoriaEExcluiRejeitados() {
+        val fav = item("m1", MediaKind.MOVIE, "Ação 1").copy(categoryId = "cat-acao", year = 2022)
+        val candMatch = item("m2", MediaKind.MOVIE, "Ação 2").copy(categoryId = "cat-acao", year = 2024, imdbRating = 8.1)
+        val candDisliked = item("m3", MediaKind.MOVIE, "Ação 3").copy(categoryId = "cat-acao", year = 2023)
+        val candOther = item("m4", MediaKind.MOVIE, "Comédia 1").copy(categoryId = "cat-com", year = 2023)
+
+        val now = 1_700_000_000L
+        val signals = listOf(
+            LocalRecommendationEngine.Signal("m1", "Ação 1", LocalRecommendationEngine.Attributes("FILMES | Ação", 2022, false), 1.0, now, favorite = true, vote = 1),
+            LocalRecommendationEngine.Signal("m3", "Ação 3", LocalRecommendationEngine.Attributes("FILMES | Ação", 2023, false), 0.0, now, favorite = false, vote = -1),
+        )
+        val candidates = listOf(candMatch, candDisliked, candOther).map {
+            val cat = if (it.categoryId == "cat-acao") "FILMES | Ação" else "FILMES | Comédia"
+            LocalRecommendationEngine.Candidate(it, LocalRecommendationEngine.Attributes(cat, it.year, false, it.imdbRating))
+        }
+        val recs = LocalRecommendationEngine.rank(signals, candidates, now)
+        assertEquals(listOf("m2"), recs.map { it.item.id })
+        assertEquals("Ação 1", recs.single().because)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class Part1To4ViewModelTests : VmTest() {
+    @Test fun homeCarregaContagensERecomendacoes() = runTest(dispatcher) {
+        val c = StubCore().apply {
+            state.value = snapshot().copy(
+                sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null)),
+            )
+            statsMap = mapOf("s1" to SourceStats(120u, 340u, 50u, 1_700_000_000L))
+            categories = listOf(CategoryInfo("acao", "FILMES | Ação", false, false))
+            val m1 = item("m1", MediaKind.MOVIE, "Filme Visto").copy(categoryId = "acao", year = 2021)
+            val m2 = item("m2", MediaKind.MOVIE, "Filme Novo").copy(categoryId = "acao", year = 2023)
+            val m3 = item("m3", MediaKind.MOVIE, "Filme Extra").copy(categoryId = "acao", year = 2024)
+            moviesList = listOf(m1, m2, m3)
+            watched += "m1"
+            setPreference(MediaKind.MOVIE, "s1", "m1", 1)
+        }
+        val vm = HomeViewModel(c, dispatcher) { 1_700_000_000L }
+        vm.refresh(); advanceUntilIdle()
+        val st = vm.state.value
+        assertTrue(st.loaded)
+        assertEquals(120, st.totalChannels)
+        assertEquals(340, st.totalMovies)
+        assertEquals(50, st.totalSeries)
+        assertTrue(st.recommended.isNotEmpty() || st.becauseItems.isNotEmpty())
+        assertEquals("Filme Visto", st.becauseTitle)
+    }
+
+    @Test fun watchedViewModelOrdenaEDesmarcaSerie() = runTest(dispatcher) {
+        val ep1 = item("e1", MediaKind.EPISODE, "Ep 1").copy(parentId = "ser1", season = 1u, episode = 1u)
+        val ser = item("ser1", MediaKind.SERIES, "Minha Série")
+        val mov = item("m1", MediaKind.MOVIE, "Meu Filme")
+        val c = StubCore().apply {
+            state.value = snapshot().copy(activeSourceId = "s1")
+            moviesList = listOf(mov)
+            seriesList = listOf(ser)
+            watched += "m1"
+            seriesWatchMap = mapOf("ser1" to (1 to 1))
+            seriesInfoImpl = { _, _ -> SeriesDetails(ser, listOf(SeasonInfo(1u, listOf(ep1)))) }
+        }
+        var clock = 1000L
+        val vm = WatchedViewModel(c, dispatcher) { clock++ }
+        vm.refresh(); advanceUntilIdle()
+        assertEquals(2, vm.state.value.items.size)
+
+        vm.setWatched(ser, false); advanceUntilIdle()
+        assertTrue(c.calls.contains("watched:e1:false"))
+        assertTrue(c.calls.contains("clear:e1"))
+    }
+
+    @Test fun movieDetailCarregaMetadadosEVotoEVersao() = runTest(dispatcher) {
+        val m1 = item("m1", MediaKind.MOVIE, "Matrix").copy(year = 1999)
+        val m2 = item("m2", MediaKind.MOVIE, "Matrix 4K").copy(sourceId = "s2", year = 1999)
+        val rich = MediaDetails(
+            usesTmdb = true, tmdbId = 603uL, imdbId = "tt0133093", title = "Matrix",
+            plot = "Sinopse rica", genres = listOf("Ficção", "Ação"), durationSecs = 8160L,
+            releaseDate = "1999-03-31", year = 1999, tmdbRating = 8.7, providerRating = null,
+            poster = "/p.jpg", backdrop = "/b.jpg",
+            cast = listOf(CastMemberInfo("Keanu Reeves", "Neo", "/k.jpg")),
+            directors = listOf("Lana Wachowski"), trailerYoutubeKey = "vKQi3bBA1y8",
+            seasons = emptyList(),
+        )
+        val c = StubCore().apply {
+            moviesList = listOf(m1, m2)
+            versionsList = listOf(m1, m2)
+            vodInfoImpl = { src, id -> listOf(m1, m2).firstOrNull { it.sourceId == src && it.id == id } }
+            mediaDetailsImpl = { _, _, id, _ -> rich.copy(title = id) }
+        }
+        val vm = MovieDetailViewModel(c, "s1", "m1", dispatcher)
+        vm.load(); advanceUntilIdle()
+        assertNotNull(vm.state.value.rich)
+        assertEquals("vKQi3bBA1y8", vm.state.value.rich?.trailerYoutubeKey)
+        assertEquals(2, vm.state.value.versions.size)
+
+        vm.toggleVote(1); advanceUntilIdle()
+        assertEquals(1, vm.state.value.vote)
+        vm.toggleVote(1); advanceUntilIdle()
+        assertEquals(0, vm.state.value.vote)
+
+        vm.chooseVersion(m2); advanceUntilIdle()
+        assertTrue(c.calls.contains("chooseVersion:s2:m2"))
+        assertEquals("m2", vm.state.value.item?.id)
+    }
+
+    @Test fun seriesDetailDebouncesSeasonDetails() = runTest(dispatcher) {
+        val s1 = item("s10", MediaKind.SERIES, "Série X")
+        val e1 = item("e1", MediaKind.EPISODE, "Piloto").copy(season = 1u, episode = 1u)
+        val e2 = item("e2", MediaKind.EPISODE, "Continuação").copy(season = 2u, episode = 1u)
+        val baseRich = MediaDetails(
+            usesTmdb = true, tmdbId = 99uL, imdbId = null, title = "Série X",
+            plot = "Plot", genres = listOf("Drama"), durationSecs = null, releaseDate = "2024",
+            year = 2024, tmdbRating = 8.0, providerRating = null, poster = null, backdrop = null,
+            cast = emptyList(), directors = emptyList(), trailerYoutubeKey = null, seasons = emptyList(),
+        )
+        val season2Rich = baseRich.copy(
+            seasons = listOf(
+                SeasonDetailInfo(
+                    2u, "T2", "Sinopse T2", null, null,
+                    listOf(EpisodeDetailInfo(2u, 1u, "Ep 2.1", "Desc 2.1", 8.5, "/st.jpg", 2400L, null)),
+                ),
+            ),
+        )
+        val c = StubCore().apply {
+            seriesInfoImpl = { _, _ -> SeriesDetails(s1, listOf(SeasonInfo(1u, listOf(e1)), SeasonInfo(2u, listOf(e2)))) }
+            mediaDetailsImpl = { _, _, _, _ -> baseRich }
+            seasonDetailsImpl = { _, _, sn, _ -> if (sn == 2) season2Rich else baseRich }
+        }
+        val vm = SeriesDetailViewModel(c, "s1", "s10", dispatcher, seasonDebounceMs = 300)
+        vm.load(); advanceUntilIdle()
+        assertEquals(1, vm.state.value.selectedSeason)
+        vm.selectSeason(2)
+        advanceTimeBy(100)
+        assertTrue(c.calls.none { it.startsWith("seasonDetails:s10:2") })
+        advanceUntilIdle()
+        assertTrue(c.calls.contains("seasonDetails:s10:2:pt-BR"))
+        assertEquals("Sinopse T2", vm.state.value.rich?.seasons?.firstOrNull()?.overview)
+    }
+
+    @Test fun favoritesPastasELote() = runTest(dispatcher) {
+        val m1 = item("m1", MediaKind.MOVIE, "Filme 1")
+        val m2 = item("m2", MediaKind.MOVIE, "Filme 2")
+        val c = StubCore().apply {
+            favItems += listOf(m1, m2)
+        }
+        val vm = FavoritesViewModel(c, dispatcher)
+        vm.refresh(); advanceUntilIdle()
+        assertEquals(2, vm.state.value.items.size)
+
+        vm.createFolder("Fim de semana", "erro"); advanceUntilIdle()
+        val folderId = vm.state.value.folders.single().id
+
+        vm.toggleSelectionMode()
+        vm.toggleItemSelected(m1)
+        vm.transferSelected(folderId, moving = false, errMsg = "erro"); advanceUntilIdle()
+        assertEquals(1u, vm.state.value.folders.single().count)
+
+        vm.selectFolder(folderId); advanceUntilIdle()
+        assertEquals(1, vm.state.value.items.size)
+
+        vm.renameFolder(folderId, "Maratona", "erro"); advanceUntilIdle()
+        assertEquals("Maratona", vm.state.value.folders.single().name)
+
+        vm.deleteFolder(folderId, "erro"); advanceUntilIdle()
+        assertTrue(vm.state.value.folders.isEmpty())
+        assertNull(vm.state.value.selectedFolderId)
+    }
+
+    @Test fun settingsPerfisInfantilPinCategoriasEFontes() = runTest(dispatcher) {
+        val c = StubCore().apply {
+            state.value = snapshot().copy(
+                sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null)),
+            )
+            categories = listOf(CategoryInfo("kids", "Infantil", false, false), CategoryInfo("adult", "Ação", false, false))
+            sourceCats["s1" to MediaKind.MOVIE] = categories.toMutableList()
+            validPin = "1234"
+            pinConfigured = true
+            embeddedKey = "emb-key"
+        }
+        val vm = SettingsViewModel(c, dispatcher)
+        vm.load(); advanceUntilIdle()
+        assertTrue(vm.ui.value.tmdbEmbeddedActive)
+
+        vm.setThemePref(ThemePref.LIGHT); advanceUntilIdle()
+        assertEquals(ThemePref.LIGHT, c.readThemePref())
+
+        vm.setLangMode(LangMode.AUTO, "es-MX"); advanceUntilIdle()
+        assertEquals("es", c.state.value.language)
+
+        // Cria perfil infantil e tenta sair sem PIN -> exige PIN
+        val kidId = c.addProfile("Kids")
+        val errSave = vm.saveChildPolicy(kidId, true, listOf(ChildCategoryGrant("s1", MediaKind.MOVIE, "kids")), "1234")
+        assertNull(errSave)
+        assertNull(vm.trySelectProfile(kidId, null))
+        assertEquals("PIN_REQUIRED", vm.trySelectProfile(1L, null))
+        assertEquals("WRONG_PIN", vm.trySelectProfile(1L, "0000"))
+        assertNull(vm.trySelectProfile(1L, "1234"))
+
+        // Categorias e listas ligáveis
+        assertNull(vm.hideCategories("s1", MediaKind.MOVIE, listOf("adult"), true))
+        assertEquals(listOf("kids"), vm.loadCategoriesForSource("s1", MediaKind.MOVIE, false).map { it.id })
+        assertNull(vm.reorderCategories("s1", MediaKind.MOVIE, listOf("kids"), "top"))
+
+        vm.setSourceEnabled("s1", false); advanceUntilIdle()
+        assertFalse(vm.ui.value.sourceEnabled["s1"]!!)
+        vm.enableAllSources(); advanceUntilIdle()
+        assertTrue(vm.ui.value.sourceEnabled["s1"]!!)
+
+        vm.clearRecommendationHistory("limpo"); advanceUntilIdle()
+        assertTrue(c.calls.contains("clearPrefs"))
+    }
+}

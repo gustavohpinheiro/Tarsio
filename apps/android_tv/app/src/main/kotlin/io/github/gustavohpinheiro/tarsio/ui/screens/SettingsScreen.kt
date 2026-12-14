@@ -1,47 +1,71 @@
 package io.github.gustavohpinheiro.tarsio.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.R
+import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.formatBytesMb
+import io.github.gustavohpinheiro.tarsio.core.formatCount
+import io.github.gustavohpinheiro.tarsio.core.formatShortDateTime
+import io.github.gustavohpinheiro.tarsio.core.tmdbEstimateText
+import io.github.gustavohpinheiro.tarsio.core.tmdbMaskText
+import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
 import io.github.gustavohpinheiro.tarsio.ui.components.ScreenHeader
 import io.github.gustavohpinheiro.tarsio.ui.components.SectionTitle
-import io.github.gustavohpinheiro.tarsio.net.DnsChoice
+import io.github.gustavohpinheiro.tarsio.ui.components.TarsioLoadingIndicator
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
-import io.github.gustavohpinheiro.tarsio.core.formatBytesMb
-import io.github.gustavohpinheiro.tarsio.core.tmdbEstimateText
-import io.github.gustavohpinheiro.tarsio.core.tmdbMaskText
+import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
+import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
 import io.github.gustavohpinheiro.tarsio.vm.SettingsViewModel
-import uniffi.iptv_ffi.EngineEvent
 import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.launch
+import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.ChildCategoryGrant
+import uniffi.iptv_ffi.ChildCategoryOption
+import uniffi.iptv_ffi.EngineEvent
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.SourceInfo
 import uniffi.iptv_ffi.SourceType
 
@@ -50,6 +74,16 @@ private sealed interface Form {
     data object NewM3u : Form
     data object NewXtream : Form
     data class Edit(val source: SourceInfo) : Form
+    data class SourceMenu(val source: SourceInfo) : Form
+    data class OrganizeCategoriesKind(val source: SourceInfo) : Form
+    data class OrganizeCategories(val source: SourceInfo, val kind: MediaKind) : Form
+    data class ProfileMenu(val profile: ProfileInfo) : Form
+    data object NewProfile : Form
+    data class RenameProfile(val profile: ProfileInfo) : Form
+    data class PinForProfileSelect(val profile: ProfileInfo) : Form
+    data class PinForChildToggle(val profile: ProfileInfo) : Form
+    data class PinForChildCategories(val profile: ProfileInfo) : Form
+    data class ChildCategories(val profile: ProfileInfo, val pin: String) : Form
     data object Pin : Form
     data object Epg : Form
     data object Import : Form
@@ -60,52 +94,118 @@ private sealed interface Form {
 
 private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
 
-/** Configurações: fontes, EPG, player, parental, idioma/aparência e backup. */
+/** Configurações: perfis/infantil, fontes com saúde, categorias, EPG, IMDb/TMDb, temas, idioma e backup. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
+fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}) {
+    val colors = TarsioTheme.colors
     val snap by core.state.collectAsState()
     val ui by vm.ui.collectAsState()
     var form by remember { mutableStateOf<Form>(Form.None) }
     val ctx = LocalContext.current
-    LaunchedEffect(snap.sources.size) { vm.load() }
+    val scope = rememberCoroutineScope()
+    val deviceTag = remember { Locale.getDefault().toLanguageTag() }
+
+    LaunchedEffect(snap.sources.size, snap.profileId) { vm.load() }
     LaunchedEffect(Unit) { vm.refreshTmdb() }
     val keySavedMsg = stringResource(R.string.tmdb_key_saved)
     val keyFailMsg = stringResource(R.string.tmdb_key_save_failed)
     val keyRemovedMsg = stringResource(R.string.tmdb_key_removed)
     val testOkMsg = stringResource(R.string.tmdb_test_ok)
-    // progresso/fim do trabalho de notas do IMDb
+
     LaunchedEffect(Unit) {
         core.events.collect {
             if (it is EngineEvent.ImdbChanged) vm.refreshImdb()
             if (it is EngineEvent.TmdbChanged) vm.refreshTmdb()
+            if (it is EngineEvent.SourceRefreshed || it is EngineEvent.SourceRefreshFailed) vm.load()
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    LazyColumn(
+        Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         item(key = "title") { ScreenHeader(stringResource(R.string.nav_settings)) }
         ui.message?.let { m ->
-            item { Text(m, color = if (ui.messageIsError) TN.Error else TN.Turquoise, fontSize = 15.sp, modifier = Modifier.padding(bottom = 6.dp)) }
+            item {
+                Text(
+                    m,
+                    color = if (ui.messageIsError) colors.error else colors.accent,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
         }
 
-        // ---- fontes
-        item { SectionTitle(stringResource(R.string.settings_sources)) }
-        if (snap.sources.isEmpty()) item { Text(stringResource(R.string.settings_no_sources), color = TN.Muted) }
-        items(snap.sources, key = { it.id }) { s ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ListRow(
-                    s.name, { form = Form.Edit(s) }, Modifier.weight(1f),
-                    subtitle = hostOf(s.url) + (s.error?.let { "  ⚠ $it" } ?: ""),
-                    trailing = if (s.busy) stringResource(R.string.settings_updating) else s.kind.label(),
-                )
-                TvButton(stringResource(R.string.settings_refresh), { vm.refreshSource(s.id) })
-                TvButton(stringResource(R.string.settings_remove), { vm.removeSource(s.id) })
-            }
+        // ---- perfis e modo infantil com PIN
+        item { SectionTitle(stringResource(R.string.profiles_section)) }
+        items(ui.profiles, key = { "prof-${it.id}" }) { p ->
+            val active = p.id == snap.profileId
+            ListRow(
+                "${p.name.take(1).uppercase()} · ${p.name}",
+                onClick = { form = Form.ProfileMenu(p) },
+                selected = active,
+                trailing = if (active) "●" else null,
+            )
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton("+ " + stringResource(R.string.profile_add), { form = Form.NewProfile }, primary = true)
+            }
+        }
+        item {
+            Toggle(stringResource(R.string.profile_ask_open), ui.askProfileOnOpen, vm::setAskProfileOnOpen)
+        }
+
+        // ---- fontes (listas ligáveis com saúde)
+        item { SectionTitle(stringResource(R.string.settings_sources)) }
+        if (snap.sources.isEmpty()) item { Text(stringResource(R.string.settings_no_sources), color = colors.muted) }
+        items(snap.sources, key = { "src-${it.id}" }) { s ->
+            val enabled = ui.sourceEnabled[s.id] ?: true
+            val stats = ui.sourceStats[s.id]
+            val countsText = stats?.let {
+                stringResource(
+                    R.string.source_stats_fmt,
+                    formatCount(it.channels.toInt(), snap.language),
+                    formatCount(it.movies.toInt(), snap.language),
+                    formatCount(it.series.toInt(), snap.language),
+                )
+            }
+            val syncText = when (val ts = stats?.lastRefresh) {
+                null -> stringResource(R.string.source_never_refreshed)
+                else -> stringResource(R.string.source_last_refresh, formatShortDateTime(ts, snap.language))
+            }
+            val sub = buildString {
+                append(hostOf(s.url))
+                if (countsText != null) append(" · $countsText")
+                append(" · $syncText")
+                s.error?.let { append("  ⚠ $it") }
+            }
+            val statusBadge = if (enabled) stringResource(R.string.on) else stringResource(R.string.off)
+            val trailingText = if (s.busy) stringResource(R.string.settings_updating) else "$statusBadge · ${s.kind.label()}"
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ListRow(
+                    s.name,
+                    { form = Form.SourceMenu(s) },
+                    Modifier.weight(1f),
+                    subtitle = sub,
+                    trailing = trailingText,
+                    selected = enabled,
+                )
+                TvButton(
+                    stringResource(if (s.busy) R.string.source_cancel else R.string.settings_refresh),
+                    { if (s.busy) vm.cancelRefresh(s.id) else vm.refreshSource(s.id) },
+                )
+            }
+        }
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvButton(stringResource(R.string.settings_add_m3u), { form = Form.NewM3u }, primary = true)
                 TvButton(stringResource(R.string.settings_add_xtream), { form = Form.NewXtream }, primary = true)
-                if (snap.sources.size > 1) TvButton(stringResource(R.string.settings_refresh_all), vm::refreshAll)
+                if (snap.sources.size > 1) {
+                    TvButton(stringResource(R.string.settings_refresh_all), vm::refreshAll)
+                    TvButton(stringResource(R.string.source_enable_all), { vm.enableAllSources(); onCatalogChanged() })
+                }
             }
         }
 
@@ -124,15 +224,15 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
                         3 -> R.string.imdb_running_local
                         else -> R.string.imdb_running_full
                     }
-                    Text(stringResource(label, pct), color = TN.Turquoise, fontSize = 15.sp)
+                    TarsioLoadingIndicator(stringResource(label, pct), compact = true, horizontal = true)
                 }
                 item { TvButton(stringResource(R.string.cancel), vm::imdbCancel) }
             } else {
                 item {
-                    Text(stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt()), color = TN.Muted, fontSize = 14.sp)
+                    Text(stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt()), color = colors.muted, fontSize = 14.sp)
                 }
-                im.error?.let { e -> item { Text(e, color = TN.Error, fontSize = 14.sp) } }
-                if (im.upToDate && im.error == null) item { Text(stringResource(R.string.imdb_up_to_date), color = TN.Turquoise, fontSize = 14.sp) }
+                im.error?.let { e -> item { Text(e, color = colors.error, fontSize = 14.sp) } }
+                if (im.upToDate && im.error == null) item { Text(stringResource(R.string.imdb_up_to_date), color = colors.accent, fontSize = 14.sp) }
                 item {
                     val mb = ui.imdbEstimateMb
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -149,7 +249,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
                                     else -> R.string.imdb_estimate_none
                                 },
                             ),
-                            color = TN.Muted, fontSize = 14.sp,
+                            color = colors.muted, fontSize = 14.sp,
                         )
                     }
                 }
@@ -159,30 +259,38 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
                     Text(
                         if (im.indexBytes > 0uL) stringResource(R.string.imdb_index_size, formatBytesMb(im.indexBytes.toLong()))
                         else stringResource(R.string.imdb_index_none),
-                        color = TN.Muted, fontSize = 13.sp,
+                        color = colors.muted, fontSize = 13.sp,
                     )
                 }
             }
         }
-        item { Text(stringResource(R.string.imdb_attribution), color = TN.Muted, fontSize = 13.sp) }
-        item { Text(stringResource(R.string.imdb_noncommercial), color = TN.Muted, fontSize = 13.sp) }
+        item { Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 13.sp) }
+        item { Text(stringResource(R.string.imdb_noncommercial), color = colors.muted, fontSize = 13.sp) }
 
-        // ---- TMDb (opcional): confirma filme/série pela capa
+        // ---- TMDb (opcional): chave do usuário tem prioridade; embutida atende apenas Detalhes
         item { SectionTitle(stringResource(R.string.tmdb_title)) }
         val tm = ui.tmdb
-        val hasKey = tm?.hasKey == true
+        val hasUserKey = tm?.hasKey == true
+        val hasAnyDetailKey = hasUserKey || ui.tmdbEmbeddedActive
         item {
             ListRow(
-                stringResource(R.string.tmdb_key_label), { form = Form.TmdbKey },
-                subtitle = tmdbMaskText(hasKey).ifEmpty { stringResource(R.string.tmdb_key_none) },
+                stringResource(R.string.tmdb_key_label),
+                { form = Form.TmdbKey },
+                subtitle = when {
+                    hasUserKey -> tmdbMaskText(true)
+                    ui.tmdbEmbeddedActive -> stringResource(R.string.tmdb_key_embedded)
+                    else -> stringResource(R.string.tmdb_key_none)
+                },
                 trailing = stringResource(R.string.tmdb_key_set),
             )
         }
-        if (hasKey) {
+        if (hasAnyDetailKey) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton(stringResource(R.string.tmdb_test), { vm.tmdbTestKey(null, testOkMsg) })
-                    TvButton(stringResource(R.string.tmdb_key_remove), { vm.tmdbClearKey(keyRemovedMsg) })
+                    if (hasUserKey) {
+                        TvButton(stringResource(R.string.tmdb_key_remove), { vm.tmdbClearKey(keyRemovedMsg) })
+                    }
                 }
             }
         }
@@ -190,24 +298,22 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
             item {
                 Text(
                     if (ui.tmdbTestIsError) stringResource(R.string.tmdb_test_error, r) else r,
-                    color = if (ui.tmdbTestIsError) TN.Error else TN.Turquoise, fontSize = 14.sp,
+                    color = if (ui.tmdbTestIsError) colors.error else colors.accent,
+                    fontSize = 14.sp,
                 )
             }
         }
-        item { Text(stringResource(R.string.tmdb_attribution), color = TN.Muted, fontSize = 13.sp) }
-        // Sem navegador garantido na TV: o endereço aparece como texto focável (OK não abre nada).
+        item { Text(core.tmdbAttribution(), color = colors.muted, fontSize = 13.sp) }
         item { ListRow(stringResource(R.string.tmdb_link), {}, subtitle = "https://www.themoviedb.org") }
         if (tm != null) {
-            item { Text(stringResource(R.string.tmdb_confirmed, tm.confirmed.toInt()), color = TN.Muted, fontSize = 14.sp) }
-            tm.error?.let { e -> item { Text(e, color = TN.Error, fontSize = 14.sp) } }
-            if (hasKey) {
+            item { Text(stringResource(R.string.tmdb_confirmed, tm.confirmed.toInt()), color = colors.muted, fontSize = 14.sp) }
+            tm.error?.let { e -> item { Text(e, color = colors.error, fontSize = 14.sp) } }
+            if (hasUserKey) {
                 if (tm.running) {
                     item {
-                        Text(
-                            if (tm.phase.toInt() == 2) stringResource(R.string.tmdb_running_ratings)
-                            else stringResource(R.string.tmdb_running, tm.done.toInt(), tm.total.toInt()),
-                            color = TN.Turquoise, fontSize = 15.sp,
-                        )
+                        val txt = if (tm.phase.toInt() == 2) stringResource(R.string.tmdb_running_ratings)
+                        else stringResource(R.string.tmdb_running, tm.done.toInt(), tm.total.toInt())
+                        TarsioLoadingIndicator(txt, compact = true, horizontal = true)
                     }
                     item { TvButton(stringResource(R.string.cancel), vm::tmdbCancel) }
                 } else {
@@ -215,7 +321,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
                         item {
                             Text(
                                 stringResource(R.string.tmdb_estimate, tm.queue.toInt(), tmdbEstimateText(tm.estimateSecs.toInt())),
-                                color = TN.Muted, fontSize = 14.sp,
+                                color = colors.muted, fontSize = 14.sp,
                             )
                         }
                     }
@@ -227,18 +333,18 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
                     }
                     item { Toggle(stringResource(R.string.tmdb_auto), tm.autoEnabled, vm::tmdbSetAuto) }
                     item { Toggle(stringResource(R.string.tmdb_verify_all), tm.verifyAll, vm::tmdbSetVerifyAll) }
-                    item { Text(stringResource(R.string.tmdb_verify_all_hint), color = TN.Muted, fontSize = 13.sp) }
+                    item { Text(stringResource(R.string.tmdb_verify_all_hint), color = colors.muted, fontSize = 13.sp) }
                 }
             }
         }
 
         // ---- DNS
         item { SectionTitle(stringResource(R.string.settings_dns)) }
-        item { Text(stringResource(R.string.dns_hint), color = TN.Muted, fontSize = 14.sp) }
+        item { Text(stringResource(R.string.dns_hint), color = colors.muted, fontSize = 14.sp) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.dns_label), color = TN.Muted, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.dns_label), color = colors.muted, fontSize = 14.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val saved = ctx.getString(R.string.dns_saved)
                     TvButton(stringResource(R.string.dns_system), { vm.setDns(DnsChoice("system"), saved) }, selected = ui.dns.mode == "system")
                     TvButton(stringResource(R.string.dns_google), { vm.setDns(DnsChoice("google"), saved) }, selected = ui.dns.mode == "google")
@@ -254,25 +360,44 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
         // ---- player
         item { SectionTitle(stringResource(R.string.settings_player)) }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.settings_buffer), Modifier.width(160.dp))
-                BUFFERS.forEach { ms -> TvButton("${ms / 1000.0}s".replace(".0s", "s"), { vm.setBufferMs(ms) }, selected = snap.bufferMs.toInt() == ms) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.settings_buffer), Modifier.width(160.dp).padding(top = 10.dp))
+                BUFFERS.forEach { ms ->
+                    TvButton("${ms / 1000.0}s".replace(".0s", "s"), { vm.setBufferMs(ms) }, selected = snap.bufferMs.toInt() == ms)
+                }
             }
         }
         item { Toggle(stringResource(R.string.settings_passthrough), snap.audioPassthrough, vm::setPassthrough) }
 
-        // ---- aparência e idioma
+        // ---- aparência, tema e idioma automático
         item { SectionTitle(stringResource(R.string.settings_appearance)) }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.settings_language), Modifier.width(160.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.settings_theme), Modifier.width(160.dp).padding(top = 10.dp))
+                listOf(
+                    ThemePref.DARK to R.string.theme_dark,
+                    ThemePref.LIGHT to R.string.theme_light,
+                    ThemePref.AUTO to R.string.theme_auto,
+                ).forEach { (pref, labelRes) ->
+                    TvButton(stringResource(labelRes), { vm.setThemePref(pref) }, selected = ui.themePref == pref)
+                }
+            }
+        }
+        item {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.settings_language), Modifier.width(160.dp).padding(top = 10.dp))
+                TvButton(
+                    stringResource(R.string.lang_auto),
+                    { vm.setLangMode(LangMode.AUTO, deviceTag) },
+                    selected = ui.langMode == LangMode.AUTO,
+                )
                 listOf("pt-BR" to "Português", "en" to "English", "es" to "Español").forEach { (tag, n) ->
-                    TvButton(n, { vm.setLanguage(tag) }, selected = snap.language == tag)
+                    TvButton(n, { vm.setLangMode(tag, deviceTag) }, selected = ui.langMode == tag)
                 }
             }
         }
         item { Toggle(stringResource(R.string.settings_light), snap.lightMode, vm::setLightMode) }
-        item { Text(stringResource(R.string.settings_light_auto), color = TN.Muted, fontSize = 13.sp) }
+        item { Text(stringResource(R.string.settings_light_auto), color = colors.muted, fontSize = 13.sp) }
         item { Toggle(stringResource(R.string.settings_logos), snap.showLogos, vm::setShowLogos) }
         item { Toggle(stringResource(R.string.settings_preview), snap.showPreview, vm::setShowPreview) }
 
@@ -284,7 +409,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
             }
         }
         if (ui.hasPin) {
-            item { Text(stringResource(R.string.settings_lock_hint), color = TN.Muted, fontSize = 14.sp) }
+            item { Text(stringResource(R.string.settings_lock_hint), color = colors.muted, fontSize = 14.sp) }
             items(ui.liveCategories, key = { "lk" + it.id }) { c ->
                 ListRow(
                     c.name, { if (!c.locked) vm.lockCategory(c.id, ctx.getString(R.string.settings_locked)) },
@@ -293,23 +418,194 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
             }
         }
 
-        // ---- backup
+        // ---- backup e recomendações
         item { SectionTitle(stringResource(R.string.settings_backup)) }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvButton(stringResource(R.string.settings_export), {
                     val f = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "tarsio_config.json")
                     runCatching { f.writeText(vm.exportJson()) }
                         .onSuccess { vmMessage(vm, ctx.getString(R.string.settings_exported, f.absolutePath)) }
                 }, primary = true)
                 TvButton(stringResource(R.string.settings_import), { form = Form.Import })
+                TvButton(stringResource(R.string.recommend_clear), {
+                    vm.clearRecommendationHistory(ctx.getString(R.string.recommend_cleared))
+                })
             }
         }
-        item { Text(stringResource(R.string.settings_about), color = TN.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp)) }
+
+        // ---- sobre
+        item { Text(stringResource(R.string.settings_about), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp)) }
+        item { Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 12.sp) }
+        item { Text(core.tmdbAttribution(), color = colors.muted, fontSize = 12.sp) }
     }
+
+    // ---- diálogos
+    val pinRequiredMsg = stringResource(R.string.profile_child_pin_required)
+    val pinWrongMsg = stringResource(R.string.pin_wrong)
+    val savedMsg = stringResource(R.string.settings_saved)
 
     when (val f = form) {
         Form.None -> {}
+        Form.NewProfile -> TextDialog(stringResource(R.string.profile_name), "", { form = Form.None }) { name ->
+            if (name.isNotBlank()) vm.addProfile(name)
+            form = Form.None
+        }
+        is Form.RenameProfile -> TextDialog(stringResource(R.string.profile_name), f.profile.name, { form = Form.None }) { name ->
+            if (name.isNotBlank()) vm.renameProfile(f.profile.id, name)
+            form = Form.None
+        }
+        is Form.ProfileMenu -> ProfileActionsDialog(
+            profile = f.profile,
+            canRemove = ui.profiles.size > 1,
+            onDismiss = { form = Form.None },
+            onSelect = {
+                form = Form.None
+                scope.launch {
+                    val err = vm.trySelectProfile(f.profile.id, null)
+                    when (err) {
+                        null -> { vm.load(); onCatalogChanged() }
+                        "PIN_REQUIRED" -> form = Form.PinForProfileSelect(f.profile)
+                        else -> vm.showMessage(err)
+                    }
+                }
+            },
+            onRename = { form = Form.RenameProfile(f.profile) },
+            onToggleChild = {
+                if (!ui.hasPin) {
+                    vm.showMessage(pinRequiredMsg)
+                    form = Form.None
+                } else {
+                    form = Form.PinForChildToggle(f.profile)
+                }
+            },
+            onChildCategories = {
+                if (!ui.hasPin) {
+                    vm.showMessage(pinRequiredMsg)
+                    form = Form.None
+                } else {
+                    form = Form.PinForChildCategories(f.profile)
+                }
+            },
+            onRemove = {
+                vm.removeProfile(f.profile.id)
+                form = Form.None
+            },
+        )
+        is Form.PinForProfileSelect -> Pin4Dialog(
+            title = stringResource(R.string.profile_enter_pin),
+            onDismiss = { form = Form.None },
+            onSubmit = { pin, setErr ->
+                scope.launch {
+                    val err = vm.trySelectProfile(f.profile.id, pin)
+                    if (err == null) {
+                        form = Form.None
+                        vm.load()
+                        onCatalogChanged()
+                    } else {
+                        setErr(if (err == "WRONG_PIN") pinWrongMsg else err)
+                    }
+                }
+            },
+        )
+        is Form.PinForChildToggle -> Pin4Dialog(
+            title = stringResource(R.string.profile_enter_pin),
+            onDismiss = { form = Form.None },
+            onSubmit = { pin, setErr ->
+                scope.launch {
+                    val res = vm.loadChildPolicy(f.profile.id, pin)
+                    res.fold(
+                        onSuccess = { policy ->
+                            val err = vm.saveChildPolicy(f.profile.id, !policy.child, policy.allowed, pin)
+                            if (err != null) setErr(err) else {
+                                form = Form.None
+                                vm.showMessage(savedMsg, error = false)
+                                vm.load()
+                                onCatalogChanged()
+                            }
+                        },
+                        onFailure = { setErr(pinWrongMsg) },
+                    )
+                }
+            },
+        )
+        is Form.PinForChildCategories -> Pin4Dialog(
+            title = stringResource(R.string.profile_enter_pin),
+            onDismiss = { form = Form.None },
+            onSubmit = { pin, setErr ->
+                scope.launch {
+                    val res = vm.loadChildPolicy(f.profile.id, pin)
+                    if (res.isSuccess) {
+                        form = Form.ChildCategories(f.profile, pin)
+                    } else {
+                        setErr(pinWrongMsg)
+                    }
+                }
+            },
+        )
+        is Form.ChildCategories -> ChildWhitelistDialog(
+            profile = f.profile,
+            pin = f.pin,
+            sources = snap.sources,
+            vm = vm,
+            onDismiss = { form = Form.None },
+            onSaved = {
+                form = Form.None
+                vm.showMessage(savedMsg, error = false)
+                vm.load()
+                onCatalogChanged()
+            },
+        )
+        is Form.SourceMenu -> SourceActionsDialog(
+            source = f.source,
+            enabled = ui.sourceEnabled[f.source.id] ?: true,
+            onDismiss = { form = Form.None },
+            onRefresh = {
+                if (f.source.busy) vm.cancelRefresh(f.source.id) else vm.refreshSource(f.source.id)
+                form = Form.None
+            },
+            onEdit = { form = Form.Edit(f.source) },
+            onToggleEnabled = {
+                val cur = ui.sourceEnabled[f.source.id] ?: true
+                vm.setSourceEnabled(f.source.id, !cur)
+                onCatalogChanged()
+                form = Form.None
+            },
+            onUseOnly = {
+                vm.useOnlySource(f.source.id)
+                onCatalogChanged()
+                form = Form.None
+            },
+            onOrganizeCategories = { form = Form.OrganizeCategoriesKind(f.source) },
+            onRemove = {
+                vm.removeSource(f.source.id)
+                onCatalogChanged()
+                form = Form.None
+            },
+        )
+        is Form.OrganizeCategoriesKind -> Dialog(onDismissRequest = { form = Form.None }) {
+            Column(
+                Modifier.width(440.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                    .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("${stringResource(R.string.categories_organize)} · ${f.source.name}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                listOf(
+                    MediaKind.LIVE to R.string.nav_live,
+                    MediaKind.MOVIE to R.string.nav_movies,
+                    MediaKind.SERIES to R.string.nav_series,
+                ).forEach { (kind, resId) ->
+                    ListRow(stringResource(resId), { form = Form.OrganizeCategories(f.source, kind) })
+                }
+                TvButton(stringResource(R.string.cancel), { form = Form.None })
+            }
+        }
+        is Form.OrganizeCategories -> OrganizeCategoriesDialog(
+            source = f.source,
+            kind = f.kind,
+            vm = vm,
+            onDismiss = { form = Form.None; onCatalogChanged() },
+        )
         Form.NewM3u -> SourceDialog(null, false, "", { form = Form.None }) { name, url, _, _, ua, alt ->
             vm.addM3u(name, url, ua, ctx.getString(R.string.settings_added), alt); form = Form.None
         }
@@ -362,13 +658,273 @@ private fun hostOf(url: String): String = runCatching { java.net.URI(url).host }
 @Composable
 private fun SourceType.label() = when (this) {
     SourceType.M3U_URL -> "M3U"
-    SourceType.M3U_FILE -> "M3U (arquivo)"
+    SourceType.M3U_FILE -> stringResource(R.string.source_kind_m3u_file)
     SourceType.XTREAM -> "Xtream"
 }
 
 @Composable
 private fun Toggle(label: String, on: Boolean, set: (Boolean) -> Unit) {
     ListRow(label, { set(!on) }, trailing = if (on) stringResource(R.string.on) else stringResource(R.string.off))
+}
+
+@Composable
+private fun ProfileActionsDialog(
+    profile: ProfileInfo,
+    canRemove: Boolean,
+    onDismiss: () -> Unit,
+    onSelect: () -> Unit,
+    onRename: () -> Unit,
+    onToggleChild: () -> Unit,
+    onChildCategories: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(colors.accent.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(profile.name.take(1).uppercase(), fontWeight = FontWeight.Bold, color = colors.accent)
+                }
+                Text(profile.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            ListRow(stringResource(R.string.profile_select), onSelect)
+            ListRow(stringResource(R.string.profile_rename), onRename)
+            ListRow("${stringResource(R.string.profile_child_on)} / ${stringResource(R.string.profile_child_off)}", onToggleChild)
+            ListRow(stringResource(R.string.profile_child_categories), onChildCategories)
+            if (canRemove) ListRow(stringResource(R.string.profile_remove), onRemove)
+            TvButton(stringResource(R.string.cancel), onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun Pin4Dialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onSubmit: (pin: String, setError: (String) -> Unit) -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    var pin by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            TvTextField(stringResource(R.string.profile_pin_4), pin, { pin = it.filter(Char::isDigit).take(4) }, password = true, numeric = true)
+            err?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton(stringResource(R.string.pin_unlock), { onSubmit(pin) { err = it } }, primary = true)
+                TvButton(stringResource(R.string.cancel), onDismiss)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChildWhitelistDialog(
+    profile: ProfileInfo,
+    pin: String,
+    sources: List<SourceInfo>,
+    vm: SettingsViewModel,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    val scope = rememberCoroutineScope()
+    var grants by remember { mutableStateOf<List<ChildCategoryGrant>>(emptyList()) }
+    var childEnabled by remember { mutableStateOf(true) }
+    var selectedSource by remember { mutableStateOf(sources.firstOrNull()?.id.orEmpty()) }
+    var selectedKind by remember { mutableStateOf(MediaKind.MOVIE) }
+    var options by remember { mutableStateOf<List<ChildCategoryOption>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(profile.id, pin) {
+        vm.loadChildPolicy(profile.id, pin).onSuccess { p ->
+            childEnabled = p.child
+            grants = p.allowed
+        }.onFailure { error = it.message }
+    }
+    LaunchedEffect(selectedSource, selectedKind, grants) {
+        if (selectedSource.isNotEmpty()) {
+            vm.loadChildCategories(profile.id, selectedSource, selectedKind, pin).onSuccess { list ->
+                options = list.map { o ->
+                    val inGrants = grants.any { it.sourceId == selectedSource && it.kind == selectedKind && it.categoryId == o.id }
+                    o.copy(allowed = inGrants)
+                }
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(660.dp).heightIn(max = 580.dp).clip(RoundedCornerShape(TN.CardRadius))
+                .background(colors.bg).border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("${stringResource(R.string.profile_child_categories)} · ${profile.name}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            if (sources.isEmpty()) {
+                Text(stringResource(R.string.settings_no_sources), color = colors.muted)
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    sources.forEach { s ->
+                        TvButton(s.name, { selectedSource = s.id }, selected = selectedSource == s.id)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(MediaKind.LIVE to R.string.nav_live, MediaKind.MOVIE to R.string.nav_movies, MediaKind.SERIES to R.string.nav_series)
+                        .forEach { (k, r) ->
+                            TvButton(stringResource(r), { selectedKind = k }, selected = selectedKind == k)
+                        }
+                }
+                error?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(options, key = { it.id }) { opt ->
+                        ListRow(
+                            (if (opt.allowed) "✓ " else "○ ") + opt.name,
+                            onClick = {
+                                val next = if (opt.allowed) {
+                                    grants.filterNot { it.sourceId == selectedSource && it.kind == selectedKind && it.categoryId == opt.id }
+                                } else {
+                                    grants + ChildCategoryGrant(selectedSource, selectedKind, opt.id)
+                                }
+                                grants = next
+                            },
+                            selected = opt.allowed,
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton(stringResource(R.string.save), {
+                    scope.launch {
+                        val err = vm.saveChildPolicy(profile.id, childEnabled, grants, pin)
+                        if (err != null) error = err else onSaved()
+                    }
+                }, primary = true)
+                TvButton(stringResource(R.string.cancel), onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceActionsDialog(
+    source: SourceInfo,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    onEdit: () -> Unit,
+    onToggleEnabled: () -> Unit,
+    onUseOnly: () -> Unit,
+    onOrganizeCategories: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(480.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(source.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            ListRow(stringResource(if (source.busy) R.string.source_cancel else R.string.settings_refresh), onRefresh)
+            ListRow(stringResource(R.string.source_edit), onEdit)
+            ListRow(stringResource(if (enabled) R.string.source_disable else R.string.source_enable), onToggleEnabled)
+            ListRow(stringResource(R.string.source_only), onUseOnly)
+            ListRow(stringResource(R.string.categories_organize), onOrganizeCategories)
+            ListRow(stringResource(R.string.settings_remove), onRemove)
+            TvButton(stringResource(R.string.cancel), onDismiss)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OrganizeCategoriesDialog(
+    source: SourceInfo,
+    kind: MediaKind,
+    vm: SettingsViewModel,
+    onDismiss: () -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    val scope = rememberCoroutineScope()
+    var showHidden by remember { mutableStateOf(true) }
+    var cats by remember { mutableStateOf<List<CategoryInfo>>(emptyList()) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    suspend fun reload() {
+        cats = vm.loadCategoriesForSource(source.id, kind, showHidden)
+    }
+
+    LaunchedEffect(source.id, kind, showHidden) { reload() }
+
+    fun applyHide(hidden: Boolean) {
+        val ids = selected.toList()
+        if (ids.isEmpty()) return
+        scope.launch {
+            err = vm.hideCategories(source.id, kind, ids, hidden)
+            if (err == null) { selected = emptySet(); reload() }
+        }
+    }
+
+    fun applyMove(movement: String) {
+        val ids = selected.toList()
+        if (ids.isEmpty()) return
+        scope.launch {
+            err = vm.reorderCategories(source.id, kind, ids, movement)
+            if (err == null) reload()
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(680.dp).heightIn(max = 600.dp).clip(RoundedCornerShape(TN.CardRadius))
+                .background(colors.bg).border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("${stringResource(R.string.categories_organize)} · ${source.name}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                TvButton(
+                    stringResource(if (showHidden) R.string.categories_hide_hidden else R.string.categories_show_hidden),
+                    { showHidden = !showHidden },
+                    selected = showHidden,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TvButton(stringResource(R.string.categories_hide), { applyHide(true) })
+                TvButton(stringResource(R.string.categories_show), { applyHide(false) })
+                TvButton(stringResource(R.string.categories_up), { applyMove("up") })
+                TvButton(stringResource(R.string.categories_down), { applyMove("down") })
+                TvButton(stringResource(R.string.categories_top), { applyMove("top") })
+            }
+            err?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(cats, key = { it.id }) { c ->
+                    val checked = c.id in selected
+                    val hiddenTag = if (c.hidden) stringResource(R.string.categories_hidden_tag) else null
+                    ListRow(
+                        (if (checked) "✓ " else "○ ") + c.name,
+                        onClick = { selected = if (checked) selected - c.id else selected + c.id },
+                        selected = checked,
+                        trailing = hiddenTag,
+                    )
+                }
+            }
+            TvButton(stringResource(R.string.back), onDismiss, primary = true)
+        }
+    }
 }
 
 @Composable
@@ -379,6 +935,7 @@ private fun SourceDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, url: String, user: String, password: String, userAgent: String?, altServer: String?) -> Unit,
 ) {
+    val colors = TarsioTheme.colors
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
     var url by remember { mutableStateOf(source?.url.orEmpty()) }
     var user by remember { mutableStateOf(source?.username.orEmpty()) }
@@ -387,10 +944,11 @@ private fun SourceDialog(
     var alt by remember { mutableStateOf(initialAlt) }
     Dialog(onDismissRequest = onDismiss) {
         Column(
-            Modifier.width(560.dp).heightIn(max = 560.dp).background(TN.Graphite)
-                .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp),
+            Modifier.width(560.dp).heightIn(max = 560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius))
+                .verticalScroll(rememberScrollState()).padding(24.dp),
         ) {
-            Text(stringResource(if (xtream) R.string.settings_add_xtream else R.string.settings_add_m3u), fontSize = 22.sp)
+            Text(stringResource(if (xtream) R.string.settings_add_xtream else R.string.settings_add_m3u), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             TvTextField(stringResource(R.string.field_name), name, { name = it })
             TvTextField(stringResource(if (xtream) R.string.field_server else R.string.field_url), url, { url = it })
             if (xtream) {
@@ -410,12 +968,16 @@ private fun SourceDialog(
 /** Entrada da chave do TMDb: sempre mascarada; o texto digitado some ao fechar e nunca é exibido de volta. */
 @Composable
 private fun TmdbKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit, onTest: (String) -> Unit) {
+    val colors = TarsioTheme.colors
     var key by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(560.dp).background(TN.Graphite).padding(24.dp)) {
-            Text(stringResource(R.string.tmdb_title), fontSize = 22.sp)
+        Column(
+            Modifier.width(560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+        ) {
+            Text(stringResource(R.string.tmdb_title), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             TvTextField(stringResource(R.string.tmdb_key_label), key, { key = it.trim() }, password = true)
-            Text(stringResource(R.string.tmdb_attribution), color = TN.Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(stringResource(R.string.tmdb_attribution), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.save), { onSave(key) }, primary = true)
                 TvButton(stringResource(R.string.tmdb_test), { onTest(key) })
@@ -427,12 +989,17 @@ private fun TmdbKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit, onTes
 
 @Composable
 private fun ImdbConfirmDialog(redo: Boolean, mb: Int, onDismiss: () -> Unit, onYes: () -> Unit) {
+    val colors = TarsioTheme.colors
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(560.dp).background(TN.Graphite).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(if (redo) R.string.imdb_redo else R.string.imdb_title), fontSize = 22.sp)
+        Column(
+            Modifier.width(560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(stringResource(if (redo) R.string.imdb_redo else R.string.imdb_title), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(stringResource(if (redo) R.string.imdb_redo_hint else R.string.imdb_estimate_full), fontSize = 16.sp)
-            if (mb > 0 && !redo) Text(stringResource(R.string.imdb_confirm_body, mb), color = TN.Muted, fontSize = 14.sp)
-            Text(stringResource(R.string.imdb_attribution), color = TN.Muted, fontSize = 13.sp)
+            if (mb > 0 && !redo) Text(stringResource(R.string.imdb_confirm_body, mb), color = colors.muted, fontSize = 14.sp)
+            Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 13.sp)
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.imdb_start), onYes, primary = true)
                 TvButton(stringResource(R.string.cancel), onDismiss)
@@ -443,13 +1010,17 @@ private fun ImdbConfirmDialog(redo: Boolean, mb: Int, onDismiss: () -> Unit, onY
 
 @Composable
 private fun PinDialog(hasPin: Boolean, onDismiss: () -> Unit, onDone: (current: String, new: String, remove: Boolean) -> Unit) {
+    val colors = TarsioTheme.colors
     var cur by remember { mutableStateOf("") }
     var new by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(480.dp).background(TN.Graphite).padding(24.dp)) {
-            Text(stringResource(R.string.settings_parental), fontSize = 22.sp)
-            if (hasPin) TvTextField(stringResource(R.string.settings_pin_current), cur, { cur = it.filter(Char::isDigit).take(8) }, password = true)
-            TvTextField(stringResource(R.string.settings_pin_new), new, { new = it.filter(Char::isDigit).take(8) }, password = true)
+        Column(
+            Modifier.width(480.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+        ) {
+            Text(stringResource(R.string.settings_parental), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            if (hasPin) TvTextField(stringResource(R.string.settings_pin_current), cur, { cur = it.filter(Char::isDigit).take(8) }, password = true, numeric = true)
+            TvTextField(stringResource(R.string.settings_pin_new), new, { new = it.filter(Char::isDigit).take(8) }, password = true, numeric = true)
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.save), { onDone(cur, new, false) }, primary = true)
                 if (hasPin) TvButton(stringResource(R.string.settings_pin_remove), { onDone(cur, "", true) })
@@ -461,9 +1032,13 @@ private fun PinDialog(hasPin: Boolean, onDismiss: () -> Unit, onDone: (current: 
 
 @Composable
 private fun TextDialog(label: String, initial: String, onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    val colors = TarsioTheme.colors
     var v by remember { mutableStateOf(initial) }
     Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(600.dp).background(TN.Graphite).padding(24.dp)) {
+        Column(
+            Modifier.width(600.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+        ) {
             TvTextField(label, v, { v = it })
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.save), { onOk(v.trim()) }, primary = true)

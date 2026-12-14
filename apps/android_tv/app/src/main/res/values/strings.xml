@@ -212,4 +212,106 @@
     <string name="tmdb_verify_all">Verificar todos pela capa</string>
     <string name="tmdb_verify_all_hint">Também reconfere os casamentos que o título já considera seguros; demora mais.</string>
     <string name="tmdb_estimate" formatted="true">Primeira conferência: ~%1$d itens, cerca de %2$s</string>
+    <string name="tmdb_key_embedded">Chave embutida ativa (opcional trocar)</string>
+
+    <string name="brand_subtitle">OPEN IPTV PLAYER</string>
+    <string name="boot_loading_core">Carregando o núcleo…</string>
+    <string name="boot_loading_catalog">Lendo seu catálogo…</string>
+    <string name="boot_loading_search">Montando a busca…</string>
+    <string name="boot_stalled">O carregamento está demorando mais que o normal.</string>
+    <string name="boot_continue_anyway">Continuar mesmo assim</string>
+
+    <string name="nav_watched">Assistidos</string>
+    <string name="watched_empty_title">Nada assistido ainda</string>
+    <string name="watched_empty_body">Filmes concluídos e séries com episódios vistos aparecem aqui.</string>
+    <string name="watched_confirm_movie" formatted="true">Desmarcar "%1$s" dos assistidos?</string>
+    <string name="watched_confirm_series" formatted="true">Desmarcar "%1$s"? Isso apaga o progresso de todos os episódios desta série.</string>
+    <string name="watched_unmark_btn">Desmarcar</string>
+
+    <string name="home_counts" formatted="true">%1$s canais · %2$s filmes · %3$s séries</string>
+    <string name="home_sync_never">Ainda não sincronizado</string>
+    <string name="home_sync_one" formatted="true">Sincronizado em %1$s</string>
+    <string name="home_sync_multi" formatted="true">Sincronização: %1$s</string>
+    <string name="home_sync_more" formatted="true">+%1$d</string>
+    <string name="home_recommended">Recomendados para você</string>
+    <string name="home_because" formatted="true">Porque você assistiu %1$s</string>
+    <string name="home_hero_details">Detalhes</string>
+    <string name="list_position" formatted="true">Item %1$s de %2$s</string>
+
+    <string name="settings_theme">Tema</string>
+    <string name="theme_dark">Escuro (padrão)</string>
+    <string name="theme_light">Claro</string>
+    <string name="theme_auto">Automático (sistema)</string>
+    <string name="lang_auto">Automático (idioma da TV)</string>
+
+    <string name="recommend_like">Gostei</string>
+    <string name="recommend_dislike">Não gostei</string>
+    <string name="recommend_clear">Limpar curtidas e histórico de recomendações</string>
+    <string name="recommend_cleared">Preferências de recomendações apagadas.</string>
+
+    <string name="detail_trailer">Ver trailer</string>
+    <string name="detail_trailer_no_app">Nenhum aplicativo encontrado para abrir o trailer.</string>
+    <string name="detail_director">Direção</string>
+    <string name="detail_cast">Elenco</string>
+    <string name="detail_read_more">Ler mais</string>
+    <string name="detail_read_less">Ler menos</string>
+    <string name="detail_tmdb_rating" formatted="true">TMDb %1$s</string>
+    <string name="detail_versions">Versões</string>
+    <string name="detail_choose_version">Escolher versão</string>
+    <string name="detail_loading_meta">Carregando informações…</string>
+    <string name="detail_loading_eps">Carregando episódios…</string>
+
+    <string name="profiles_section">Perfis</string>
+    <string name="profile_add">Adicionar perfil</string>
+    <string name="profile_rename">Renomear perfil</string>
+    <string name="profile_remove">Remover perfil</string>
+    <string name="profile_select">Selecionar perfil</string>
+    <string name="profile_ask_open">Perguntar perfil ao abrir</string>
+    <string name="profile_pick_title">Quem está assistindo?</string>
+    <string name="profile_child_badge">Infantil</string>
+    <string name="profile_child_on">Ativar modo infantil</string>
+    <string name="profile_child_off">Desativar modo infantil</string>
+    <string name="profile_child_categories">Categorias permitidas</string>
+    <string name="profile_child_pin_required">Defina antes um PIN parental de 4 dígitos.</string>
+    <string name="profile_child_locked">Ação bloqueada no modo infantil. Troque para um perfil adulto com PIN.</string>
+    <string name="profile_enter_pin">Digite o PIN de 4 dígitos</string>
+    <string name="profile_pin_4">PIN (4 dígitos)</string>
+    <string name="profile_name">Nome do perfil</string>
+    <string name="profile_error">Não foi possível alterar o perfil.</string>
+
+    <string name="favorites_organize">Organizar</string>
+    <string name="favorites_all">Todos</string>
+    <string name="favorites_select_start">Selecionar lote</string>
+    <string name="favorites_select_done">Concluir seleção</string>
+    <string name="favorites_selected_count" formatted="true">%1$d selecionado(s)</string>
+    <string name="favorites_folder_create">Criar pasta</string>
+    <string name="favorites_folder_rename">Renomear pasta</string>
+    <string name="favorites_folder_delete">Apagar pasta</string>
+    <string name="favorites_folder_name">Nome da pasta</string>
+    <string name="favorites_copy">Copiar para pasta</string>
+    <string name="favorites_move">Mover para pasta</string>
+    <string name="favorites_remove_batch">Remover selecionados</string>
+    <string name="favorites_empty_folder">Esta pasta está vazia.</string>
+    <string name="favorites_error">Não foi possível organizar os favoritos.</string>
+
+    <string name="categories_organize">Organizar categorias</string>
+    <string name="categories_show_hidden">Mostrar ocultas</string>
+    <string name="categories_hide_hidden">Esconder ocultas</string>
+    <string name="categories_hide">Ocultar</string>
+    <string name="categories_show">Reexibir</string>
+    <string name="categories_up">Subir</string>
+    <string name="categories_down">Descer</string>
+    <string name="categories_top">Topo</string>
+    <string name="categories_hidden_tag">Oculta</string>
+
+    <string name="source_enable">Ligar lista</string>
+    <string name="source_disable">Desligar lista</string>
+    <string name="source_only">Usar só esta</string>
+    <string name="source_enable_all">Ligar todas as listas</string>
+    <string name="source_cancel">Cancelar atualização</string>
+    <string name="source_edit">Editar</string>
+    <string name="source_stats_fmt" formatted="true">%1$s canais · %2$s filmes · %3$s séries</string>
+    <string name="source_last_refresh" formatted="true">Atualizada em %1$s</string>
+    <string name="source_never_refreshed">Ainda não sincronizada</string>
+    <string name="source_kind_m3u_file">M3U (arquivo)</string>
 </resources>

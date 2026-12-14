@@ -1,195 +1,728 @@
 package io.github.gustavohpinheiro.tarsio.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Text
+import coil.compose.AsyncImage
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.core.KeyMapper
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.TvKey
 import io.github.gustavohpinheiro.tarsio.core.formatClock
 import io.github.gustavohpinheiro.tarsio.core.formatDuration
+import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
+import io.github.gustavohpinheiro.tarsio.core.imdbRatingText
+import io.github.gustavohpinheiro.tarsio.core.initialsOf
 import io.github.gustavohpinheiro.tarsio.core.progressFraction
+import io.github.gustavohpinheiro.tarsio.core.tmdbImageUrl
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import io.github.gustavohpinheiro.tarsio.player.messageRes
 import io.github.gustavohpinheiro.tarsio.ui.components.BackButton
-import io.github.gustavohpinheiro.tarsio.ui.components.ImdbLine
 import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
+import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
+import io.github.gustavohpinheiro.tarsio.ui.components.ImdbLine
+import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
+import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
+import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
+import io.github.gustavohpinheiro.tarsio.ui.components.QualityPill
+import io.github.gustavohpinheiro.tarsio.ui.components.RemoteImage
+import io.github.gustavohpinheiro.tarsio.ui.components.SectionTitle
 import io.github.gustavohpinheiro.tarsio.ui.components.SeekBar
-import io.github.gustavohpinheiro.tarsio.vm.ResumeChoice
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.draw.alpha
+import io.github.gustavohpinheiro.tarsio.ui.components.TarsioLoadingIndicator
+import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
+import io.github.gustavohpinheiro.tarsio.ui.theme.FocusBox
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalAnimations
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalShowImages
 import io.github.gustavohpinheiro.tarsio.ui.theme.LocalToggleWatched
 import io.github.gustavohpinheiro.tarsio.ui.theme.LocalWatched
-import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
-import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
-import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
-import io.github.gustavohpinheiro.tarsio.ui.components.RemoteImage
-import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
+import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
 import io.github.gustavohpinheiro.tarsio.vm.MovieDetailViewModel
 import io.github.gustavohpinheiro.tarsio.vm.PlayerViewModel
+import io.github.gustavohpinheiro.tarsio.vm.ResumeChoice
 import io.github.gustavohpinheiro.tarsio.vm.SeriesDetailViewModel
 import java.util.TimeZone
 import kotlinx.coroutines.delay
+import uniffi.iptv_ffi.CastMemberInfo
+import uniffi.iptv_ffi.EpisodeDetailInfo
+import uniffi.iptv_ffi.MediaDetails
 import uniffi.iptv_ffi.MediaItem
+import uniffi.iptv_ffi.SourceInfo
+
+private const val PLOT_COLLAPSE_CHARS = 210
+private const val MAX_CAST_SHOWN = 15
 
 private fun vmFactory(make: () -> androidx.lifecycle.ViewModel) = object : androidx.lifecycle.ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = make() as T
 }
 
+/** Abre o trailer no app do YouTube (`vnd.youtube:`); sem YouTube, cai para o navegador. */
+fun openTrailer(context: Context, youtubeKey: String) {
+    val cleanKey = youtubeKey.trim()
+    if (cleanKey.isEmpty()) return
+    val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$cleanKey"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(appIntent)
+        return
+    } catch (_: ActivityNotFoundException) {
+        /* fallback para navegador */
+    }
+    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$cleanKey"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(webIntent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, context.getString(R.string.detail_trailer_no_app), Toast.LENGTH_SHORT).show()
+    }
+}
+
 // -------------------------------------------------------------------- filme
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MovieDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (MediaItem, ResumeChoice) -> Unit, onBack: () -> Unit) {
+fun MovieDetailScreen(
+    core: TvCore,
+    sourceId: String,
+    id: String,
+    onPlay: (MediaItem, ResumeChoice) -> Unit,
+    onBack: () -> Unit,
+) {
     val vm: MovieDetailViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         key = "movie-$sourceId-$id",
         factory = vmFactory { MovieDetailViewModel(core, sourceId, id) },
     )
     val st by vm.state.collectAsState()
-    LaunchedEffect(Unit) { vm.load() }
+    val snap by core.state.collectAsState()
+    LaunchedEffect(sourceId, id) { vm.load() }
+
     val item = st.item
     if (item == null) {
-        EmptyMessage(stringResource(if (st.loading) R.string.loading else R.string.detail_not_found), "") {
-            TvButton(stringResource(R.string.back), onBack)
+        if (st.loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TarsioLoadingIndicator(stringResource(R.string.detail_loading_meta))
+            }
+        } else {
+            EmptyMessage(stringResource(R.string.detail_not_found), "") {
+                TvButton(stringResource(R.string.back), onBack)
+            }
         }
         return
     }
+
+    val colors = TarsioTheme.colors
+    val animated = LocalAnimations.current
+    val showImages = LocalShowImages.current
     val watchedState = LocalWatched.current
     val toggleWatched = LocalToggleWatched.current
+    val parseQuality = LocalParseQuality.current
+    val ctx = LocalContext.current
+    val rich = st.rich
     val isWatched = watchedState.isWatched(item)
-    Row(Modifier.fillMaxSize().padding(40.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-        RemoteImage(item.image, Modifier.width(260.dp).height(390.dp).alpha(if (isWatched) 0.5f else 1f))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            BackButton()
-            Text(item.title, fontSize = 32.sp)
-            if (isWatched) Text("✓ " + stringResource(R.string.watched_badge), color = TN.Turquoise, fontSize = 16.sp)
-            Text(
-                listOfNotNull(item.year?.toString(), item.rating?.let { "★ %.1f".format(it) }, item.durationSecs?.let { formatDuration(it) }).joinToString("  ·  "),
-                color = TN.Turquoise, fontSize = 16.sp,
-            )
-            ImdbLine(item, core.state.collectAsState().value.language)
-            Text(item.plot ?: stringResource(R.string.detail_no_plot), color = TN.Muted, fontSize = 16.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
-            val dur = item.durationSecs ?: 0
-            if (item.progressSecs > 10 && dur > 0 && !isWatched) ProgressLine(item.progressSecs.toFloat() / dur, Modifier.width(320.dp))
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (item.progressSecs > 10 && !isWatched) {
-                    TvButton(stringResource(R.string.detail_resume, formatDuration(item.progressSecs)), { onPlay(item, ResumeChoice.Resume) }, primary = true)
-                    TvButton(stringResource(R.string.resume_start), { onPlay(item, ResumeChoice.Restart) })
-                } else {
-                    TvButton(stringResource(R.string.detail_play), { onPlay(item, ResumeChoice.Ask) }, primary = true)
+    val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
+    var plotExpanded by remember(item.id) { mutableStateOf(false) }
+    var showVersions by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize()) {
+        DetailBackdrop(
+            backdropUrl = tmdbImageUrl(rich?.backdrop, "w1280") ?: tmdbImageUrl(rich?.poster ?: item.image, "w780"),
+            enabled = showImages && animated,
+        )
+
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 44.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "header") {
+                Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.Top) {
+                    val posterUrl = tmdbImageUrl(rich?.poster ?: item.image, "w780")
+                    RemoteImage(
+                        posterUrl,
+                        Modifier
+                            .width(236.dp)
+                            .height(354.dp)
+                            .clip(RoundedCornerShape(TN.CardRadius))
+                            .alpha(if (isWatched) 0.4f else 1f),
+                    )
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(TN.CardRadius))
+                            .background(colors.surface.copy(alpha = if (animated) 0.9f else 1f))
+                            .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius))
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BackButton()
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                (if (isWatched) "✓ " else "") + quality.title,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = colors.onSurface,
+                            )
+                            quality.badges.forEach { b -> QualityPill(b, large = true) }
+                        }
+                        if (isWatched) {
+                            Text(
+                                stringResource(R.string.watched_badge),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onAccent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.accent)
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                            )
+                        }
+                        if (st.loadingMeta) {
+                            TarsioLoadingIndicator(stringResource(R.string.detail_loading_meta), compact = true, horizontal = true)
+                        }
+
+                        DetailMetaLine(item = item, rich = rich)
+                        DetailRatingsRow(item = item, rich = rich, language = snap.language)
+
+                        val directors = rich?.directors.orEmpty().take(3)
+                        if (directors.isNotEmpty()) {
+                            Text(
+                                "${stringResource(R.string.detail_director)}: ${directors.joinToString(", ")}",
+                                fontSize = 15.sp,
+                                color = colors.onSurface,
+                            )
+                        }
+
+                        val plotText = (rich?.plot ?: item.plot).orEmpty().trim()
+                        if (plotText.isNotEmpty()) {
+                            ExpandablePlot(plotText, plotExpanded) { plotExpanded = !plotExpanded }
+                        } else {
+                            Text(stringResource(R.string.detail_no_plot), color = colors.muted, fontSize = 15.sp)
+                        }
+
+                        val dur = rich?.durationSecs ?: item.durationSecs ?: 0L
+                        if (item.progressSecs > 10 && dur > 0 && !isWatched) {
+                            ProgressLine(item.progressSecs.toFloat() / dur, Modifier.width(340.dp))
+                        }
+
+                        FlowRow(
+                            Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (item.progressSecs > 10 && !isWatched) {
+                                TvButton(
+                                    stringResource(R.string.detail_resume, formatDuration(item.progressSecs)),
+                                    { onPlay(item, ResumeChoice.Resume) },
+                                    primary = true,
+                                )
+                                TvButton(stringResource(R.string.resume_start), { onPlay(item, ResumeChoice.Restart) })
+                            } else {
+                                TvButton(stringResource(R.string.detail_play), { onPlay(item, ResumeChoice.Ask) }, primary = true)
+                            }
+                            rich?.trailerYoutubeKey?.takeIf { it.isNotBlank() }?.let { key ->
+                                TvButton(stringResource(R.string.detail_trailer), { openTrailer(ctx, key) })
+                            }
+                            if (st.versions.size > 1) {
+                                TvButton(stringResource(R.string.detail_versions), { showVersions = true })
+                            }
+                            TvButton(
+                                stringResource(if (isWatched) R.string.unmark_watched else R.string.mark_watched),
+                                { toggleWatched(item) },
+                            )
+                            TvButton(
+                                (if (st.vote == 1) "✓ " else "") + stringResource(R.string.recommend_like),
+                                { vm.toggleVote(1) },
+                                selected = st.vote == 1,
+                            )
+                            TvButton(
+                                (if (st.vote == -1) "✓ " else "") + stringResource(R.string.recommend_dislike),
+                                { vm.toggleVote(-1) },
+                                selected = st.vote == -1,
+                            )
+                            TvButton(
+                                stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add),
+                                vm::toggleFavorite,
+                            )
+                        }
+                    }
                 }
-                TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
             }
-            TvButton(
-                stringResource(if (isWatched) R.string.unmark_watched else R.string.mark_watched),
-                { toggleWatched(item) },
-            )
+
+            val cast = rich?.cast.orEmpty().take(MAX_CAST_SHOWN)
+            if (cast.isNotEmpty()) {
+                item(key = "cast") { CastSection(cast, showPhotos = showImages && animated) }
+            }
+
+            if (rich?.usesTmdb == true) {
+                item(key = "tmdb-attr") {
+                    Text(core.tmdbAttribution(), fontSize = 13.sp, color = colors.muted)
+                }
+            }
         }
+    }
+
+    if (showVersions) {
+        VersionPickerDialog(
+            versions = st.versions,
+            sources = snap.sources,
+            onDismiss = { showVersions = false },
+            onSelect = { v -> showVersions = false; vm.chooseVersion(v) },
+        )
     }
 }
 
 // -------------------------------------------------------------------- série
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SeriesDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (MediaItem, List<MediaItem>) -> Unit, onBack: () -> Unit) {
+fun SeriesDetailScreen(
+    core: TvCore,
+    sourceId: String,
+    id: String,
+    onPlay: (MediaItem, List<MediaItem>) -> Unit,
+    onBack: () -> Unit,
+) {
     val vm: SeriesDetailViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         key = "series-$sourceId-$id",
         factory = vmFactory { SeriesDetailViewModel(core, sourceId, id) },
     )
     val st by vm.state.collectAsState()
-    LaunchedEffect(Unit) { vm.load() }
+    val snap by core.state.collectAsState()
+    LaunchedEffect(sourceId, id) { vm.load() }
+
     val d = st.details
     if (d == null) {
-        EmptyMessage(stringResource(if (st.loading) R.string.loading else R.string.detail_not_found), "") {
-            TvButton(stringResource(R.string.back), onBack)
+        if (st.loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                TarsioLoadingIndicator(stringResource(R.string.detail_loading_meta))
+            }
+        } else {
+            EmptyMessage(stringResource(R.string.detail_not_found), "") {
+                TvButton(stringResource(R.string.back), onBack)
+            }
         }
         return
     }
+
+    val colors = TarsioTheme.colors
+    val animated = LocalAnimations.current
+    val showImages = LocalShowImages.current
     val watchedState = LocalWatched.current
     val toggleWatched = LocalToggleWatched.current
-    Row(Modifier.fillMaxSize().padding(40.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-        Column(Modifier.width(240.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            BackButton()
-            RemoteImage(d.item.image, Modifier.width(240.dp).height(340.dp))
-            TvButton(stringResource(if (d.item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
-        }
-        Column(Modifier.weight(1f).fillMaxHeight()) {
-            Text(d.item.title, fontSize = 30.sp)
-            val epWatched = d.seasons.sumOf { sn -> sn.episodes.count { watchedState.isWatched(it) } }
-            val epTotal = d.seasons.sumOf { it.episodes.size }
-            if (epTotal > 0) Text(stringResource(R.string.watched_count, epWatched, epTotal), color = TN.Turquoise, fontSize = 14.sp)
-            ImdbLine(d.item, core.state.collectAsState().value.language)
-            Text(d.item.plot ?: stringResource(R.string.detail_no_plot), color = TN.Muted, fontSize = 15.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(vertical = 8.dp))
-            if (d.seasons.isEmpty()) {
-                Text(stringResource(R.string.detail_no_episodes), color = TN.Muted)
-            } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(d.seasons, key = { it.number.toInt() }, contentType = { "season" }) { s ->
-                        val seen = s.episodes.count { watchedState.isWatched(it) }
-                        val total = s.episodes.size
-                        // "Temporada 1 · 24 episódios" / "· 3 de 24 vistos" / "· ✓ Vista"
-                        val status = when {
-                            total == 0 -> null
-                            seen == 0 -> pluralStringResource(R.plurals.season_episodes, total, total)
-                            seen >= total -> stringResource(R.string.season_all_watched)
-                            else -> stringResource(R.string.season_progress, seen, total)
+    val parseQuality = LocalParseQuality.current
+    val ctx = LocalContext.current
+    val rich = st.rich
+    val item = d.item
+    val isWatched = watchedState.isWatched(item)
+    val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
+    var plotExpanded by remember(item.id) { mutableStateOf(false) }
+    var showVersions by remember { mutableStateOf(false) }
+
+    val selectedSeasonMeta = rich?.seasons?.firstOrNull { it.season.toInt() == st.selectedSeason }
+    val episodeMetaMap = remember(selectedSeasonMeta) {
+        selectedSeasonMeta?.episodes?.associateBy { it.number.toInt() }.orEmpty()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        DetailBackdrop(
+            backdropUrl = tmdbImageUrl(rich?.backdrop, "w1280") ?: tmdbImageUrl(rich?.poster ?: item.image, "w780"),
+            enabled = showImages && animated,
+        )
+
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "header") {
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
+                    Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BackButton()
+                        RemoteImage(
+                            tmdbImageUrl(rich?.poster ?: item.image, "w780"),
+                            Modifier.width(220.dp).height(324.dp).clip(RoundedCornerShape(TN.CardRadius)),
+                        )
+                    }
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(TN.CardRadius))
+                            .background(colors.surface.copy(alpha = if (animated) 0.9f else 1f))
+                            .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius))
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                (if (isWatched) "✓ " else "") + quality.title,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = colors.onSurface,
+                            )
+                            quality.badges.forEach { b -> QualityPill(b, large = true) }
                         }
-                        TvButton(stringResource(R.string.season_n, s.number.toInt()) + (status?.let { " · $it" } ?: ""), { vm.selectSeason(s.number.toInt()) }, selected = st.selectedSeason == s.number.toInt())
+
+                        val epWatched = d.seasons.sumOf { sn -> sn.episodes.count { watchedState.isWatched(it) } }
+                        val epTotal = d.seasons.sumOf { it.episodes.size }
+                        if (epTotal > 0) {
+                            Text(stringResource(R.string.watched_count, epWatched, epTotal), color = colors.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (st.loadingMeta) {
+                            TarsioLoadingIndicator(stringResource(R.string.detail_loading_meta), compact = true, horizontal = true)
+                        }
+
+                        DetailMetaLine(item = item, rich = rich)
+                        DetailRatingsRow(item = item, rich = rich, language = snap.language)
+
+                        val directors = rich?.directors.orEmpty().take(3)
+                        if (directors.isNotEmpty()) {
+                            Text(
+                                "${stringResource(R.string.detail_director)}: ${directors.joinToString(", ")}",
+                                fontSize = 15.sp,
+                                color = colors.onSurface,
+                            )
+                        }
+
+                        val plotText = (rich?.plot ?: item.plot).orEmpty().trim()
+                        if (plotText.isNotEmpty()) {
+                            ExpandablePlot(plotText, plotExpanded) { plotExpanded = !plotExpanded }
+                        } else {
+                            Text(stringResource(R.string.detail_no_plot), color = colors.muted, fontSize = 15.sp)
+                        }
+
+                        FlowRow(
+                            Modifier.padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rich?.trailerYoutubeKey?.takeIf { it.isNotBlank() }?.let { key ->
+                                TvButton(stringResource(R.string.detail_trailer), { openTrailer(ctx, key) }, primary = true)
+                            }
+                            if (st.versions.size > 1) {
+                                TvButton(stringResource(R.string.detail_versions), { showVersions = true })
+                            }
+                            TvButton(
+                                stringResource(if (isWatched) R.string.unmark_watched else R.string.mark_watched),
+                                { toggleWatched(item) },
+                            )
+                            TvButton(
+                                (if (st.vote == 1) "✓ " else "") + stringResource(R.string.recommend_like),
+                                { vm.toggleVote(1) },
+                                selected = st.vote == 1,
+                            )
+                            TvButton(
+                                (if (st.vote == -1) "✓ " else "") + stringResource(R.string.recommend_dislike),
+                                { vm.toggleVote(-1) },
+                                selected = st.vote == -1,
+                            )
+                            TvButton(
+                                stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add),
+                                vm::toggleFavorite,
+                            )
+                        }
                     }
                 }
-                val eps = st.episodes
-                LazyColumn(Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(eps, key = { it.id }, contentType = { "episode" }) { e ->
-                        ListRow(
-                            "${e.episode ?: ""}. ${e.title}",
-                            { onPlay(e, eps) },
-                            subtitle = e.durationSecs?.let { formatDuration(it) },
-                            trailing = if (watchedState.isWatched(e)) stringResource(R.string.watched_badge) else if (e.progressSecs > 10) formatDuration(e.progressSecs) else null,
-                            watched = watchedState.isWatched(e),
-                            onLongClick = { toggleWatched(e) },
+            }
+
+            val cast = rich?.cast.orEmpty().take(MAX_CAST_SHOWN)
+            if (cast.isNotEmpty()) {
+                item(key = "cast") { CastSection(cast, showPhotos = showImages && animated) }
+            }
+
+            item(key = "seasons-bar") {
+                if (d.seasons.isEmpty()) {
+                    Text(stringResource(R.string.detail_no_episodes), color = colors.muted)
+                } else {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(d.seasons, key = { it.number.toInt() }, contentType = { "season" }) { s ->
+                            val seen = s.episodes.count { watchedState.isWatched(it) }
+                            val total = s.episodes.size
+                            val status = when {
+                                total == 0 -> null
+                                seen == 0 -> pluralStringResource(R.plurals.season_episodes, total, total)
+                                seen >= total -> stringResource(R.string.season_all_watched)
+                                else -> stringResource(R.string.season_progress, seen, total)
+                            }
+                            TvButton(
+                                stringResource(R.string.season_n, s.number.toInt()) + (status?.let { " · $it" } ?: ""),
+                                { vm.selectSeason(s.number.toInt()) },
+                                selected = st.selectedSeason == s.number.toInt(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (st.loadingSeason) {
+                item(key = "season-loading") {
+                    TarsioLoadingIndicator(stringResource(R.string.detail_loading_eps), compact = true, horizontal = true)
+                }
+            }
+
+            selectedSeasonMeta?.overview?.takeIf { it.isNotBlank() }?.let { ov ->
+                item(key = "season-overview") {
+                    Text(
+                        ov,
+                        fontSize = 15.sp,
+                        color = colors.muted,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surface)
+                            .border(1.dp, colors.surfaceBorder, RoundedCornerShape(10.dp))
+                            .padding(14.dp),
+                    )
+                }
+            }
+
+            val eps = st.episodes
+            items(eps, key = { it.id }, contentType = { "episode" }) { ep ->
+                val epMeta = ep.episode?.let { episodeMetaMap[it.toInt()] }
+                EpisodeRichRow(
+                    ep = ep,
+                    meta = epMeta,
+                    watched = watchedState.isWatched(ep),
+                    showThumb = showImages && animated,
+                    onClick = { onPlay(ep, eps) },
+                    onLongClick = { toggleWatched(ep) },
+                )
+            }
+
+            if (rich?.usesTmdb == true) {
+                item(key = "tmdb-attr") {
+                    Text(core.tmdbAttribution(), fontSize = 13.sp, color = colors.muted)
+                }
+            }
+        }
+    }
+
+    if (showVersions) {
+        VersionPickerDialog(
+            versions = st.versions,
+            sources = snap.sources,
+            onDismiss = { showVersions = false },
+            onSelect = { v -> showVersions = false; vm.chooseVersion(v) },
+        )
+    }
+}
+
+@Composable
+private fun DetailBackdrop(backdropUrl: String?, enabled: Boolean) {
+    val colors = TarsioTheme.colors
+    if (!enabled || backdropUrl.isNullOrBlank()) return
+    Box(Modifier.fillMaxSize()) {
+        AsyncImage(
+            model = backdropUrl,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().alpha(0.22f),
+        )
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0.0f to colors.bg.copy(alpha = 0.45f),
+                    0.78f to colors.bg,
+                ),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun DetailMetaLine(item: MediaItem, rich: MediaDetails?) {
+    val colors = TarsioTheme.colors
+    val year = rich?.year ?: item.year
+    val dateLabel = rich?.releaseDate?.takeIf { it.isNotBlank() } ?: year?.toString()
+    val dur = formatRuntimeLabel(rich?.durationSecs ?: item.durationSecs).takeIf { it.isNotEmpty() }
+    val genres = rich?.genres.orEmpty().take(3).joinToString(", ").takeIf { it.isNotEmpty() }
+    val text = listOfNotNull(dateLabel, dur, genres).joinToString("  ·  ")
+    if (text.isNotBlank()) {
+        Text(text, color = colors.accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun DetailRatingsRow(item: MediaItem, rich: MediaDetails?, language: String) {
+    val colors = TarsioTheme.colors
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        ImdbLine(item, language)
+        val tmdbScore = rich?.tmdbRating?.takeIf { it > 0 }
+        val provScore = (rich?.providerRating ?: item.rating)?.takeIf { it > 0 && item.imdbRating == null }
+        val score = tmdbScore ?: provScore
+        if (score != null) {
+            val label = if (tmdbScore != null) {
+                stringResource(R.string.detail_tmdb_rating, imdbRatingText(score))
+            } else {
+                "★ ${imdbRatingText(score)}"
+            }
+            Text(
+                label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.surfaceHigh)
+                    .border(1.dp, colors.surfaceBorder, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandablePlot(plotText: String, expanded: Boolean, onToggle: () -> Unit) {
+    val colors = TarsioTheme.colors
+    val collapsible = plotText.length > PLOT_COLLAPSE_CHARS
+    if (collapsible) {
+        FocusBox(onClick = onToggle, shape = RoundedCornerShape(10.dp)) {
+            Column(Modifier.padding(10.dp)) {
+                Text(
+                    plotText,
+                    color = colors.muted,
+                    fontSize = 15.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(if (expanded) R.string.detail_read_less else R.string.detail_read_more),
+                    color = colors.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    } else {
+        Text(plotText, color = colors.muted, fontSize = 15.sp)
+    }
+}
+
+@Composable
+private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean) {
+    val colors = TarsioTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle(stringResource(R.string.detail_cast))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(cast, key = { "${it.name}|${it.character.orEmpty()}" }) { member ->
+                FocusBox(onClick = {}, modifier = Modifier.width(120.dp), shape = RoundedCornerShape(12.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(78.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceHigh)
+                                .border(1.dp, colors.surfaceBorder, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                initialsOf(member.name),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.muted,
+                            )
+                            val photoUrl = if (showPhotos) tmdbImageUrl(member.photo, "w185") else null
+                            if (!photoUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = photoUrl,
+                                    contentDescription = member.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                )
+                            }
+                        }
+                        Text(
+                            member.name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 6.dp),
                         )
+                        member.character?.takeIf { it.isNotBlank() }?.let { ch ->
+                            Text(
+                                ch,
+                                fontSize = 12.sp,
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
@@ -197,14 +730,95 @@ fun SeriesDetailScreen(core: TvCore, sourceId: String, id: String, onPlay: (Medi
     }
 }
 
-// ------------------------------------------------------------------- player
+@Composable
+private fun EpisodeRichRow(
+    ep: MediaItem,
+    meta: EpisodeDetailInfo?,
+    watched: Boolean,
+    showThumb: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    FocusBox(onClick = onClick, modifier = Modifier.fillMaxWidth(), onLongClick = onLongClick) {
+        Row(
+            Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            val still = if (showThumb) tmdbImageUrl(meta?.still ?: ep.image, "w300") else null
+            if (!still.isNullOrBlank()) {
+                RemoteImage(
+                    still,
+                    Modifier.width(148.dp).height(84.dp).clip(RoundedCornerShape(8.dp)),
+                    fit = ContentScale.Crop,
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val baseTitle = meta?.name?.takeIf { it.isNotBlank() && !ep.title.contains(it, ignoreCase = true) } ?: ep.title
+                val numbered = (ep.episode?.let { "$it. " } ?: "") + baseTitle
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        (if (watched) "✓ " else "") + numbered,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (watched) colors.muted else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val epRating = (meta?.rating ?: ep.rating)?.takeIf { it > 0 }
+                    if (epRating != null) {
+                        Text("★ ${imdbRatingText(epRating)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TN.ImdbYellow)
+                    }
+                    val dur = formatRuntimeLabel(meta?.durationSecs ?: ep.durationSecs).takeIf { it.isNotEmpty() }
+                    if (dur != null) {
+                        Text(dur, fontSize = 12.sp, color = colors.muted)
+                    }
+                }
+                val ov = (meta?.overview ?: ep.plot).orEmpty().trim()
+                if (ov.isNotEmpty()) {
+                    Text(ov, fontSize = 13.sp, color = colors.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            val trailing = when {
+                watched -> stringResource(R.string.watched_badge)
+                ep.progressSecs > 10 -> formatDuration(ep.progressSecs)
+                else -> null
+            }
+            if (trailing != null) {
+                Text(trailing, fontSize = 13.sp, color = colors.accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
 
-/**
- * Player em tela cheia. Sem OSD: Cima/Baixo/CH± trocam de canal, dígitos digitam o número,
- * Esquerda/Direita avançam (filmes), OK abre o OSD. Com OSD: botões focáveis/clicáveis (CH±,
- * avançar/voltar, pausa, opções, favorito, fechar) e barra de progresso clicável. Com mouse, o
- * OSD aparece ao mover o ponteiro e um clique no vídeo o alterna.
- */
+@Composable
+private fun VersionPickerDialog(
+    versions: List<MediaItem>,
+    sources: List<SourceInfo>,
+    onDismiss: () -> Unit,
+    onSelect: (MediaItem) -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(stringResource(R.string.detail_choose_version), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            versions.forEach { v ->
+                val srcName = sources.firstOrNull { it.id == v.sourceId }?.name ?: v.sourceId
+                ListRow(v.title, { onSelect(v) }, subtitle = srcName, trailing = v.year?.toString())
+            }
+            TvButton(stringResource(R.string.cancel), onDismiss)
+        }
+    }
+}
+
+// ------------------------------------------------------------------- player (OSD preservado para Parte 2)
+
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit) {
     val st by vm.state.collectAsState()
@@ -220,7 +834,6 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         onDispose { view.keepScreenOn = false }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    // relógio do player: posição, entrada de dígitos e gravação do progresso a cada 5 s
     LaunchedEffect(Unit) {
         var n = 0
         val every = (PlayerViewModel.SAVE_EVERY_MS / 250).toInt()
@@ -231,7 +844,6 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             delay(250)
         }
     }
-    // some o OSD sozinho depois de alguns segundos, se nenhum menu está aberto
     LaunchedEffect(st.osdVisible, st.optionsOpen, st.entryText, st.info?.url) {
         if (st.osdVisible && !st.optionsOpen) {
             delay(5_000)
@@ -242,17 +854,15 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         if (!st.osdVisible && st.resumePrompt == null) runCatching { focus.requestFocus() }
     }
     LaunchedEffect(status.ended) { if (status.ended) vm.onEnded() }
-    // falhas do Media3 viram reconexão automática (3 tentativas) ou uma mensagem amigável
     LaunchedEffect(status.fault) { status.fault?.let { vm.onFault(it) } }
     LaunchedEffect(status.playing) { if (status.playing) vm.onPlaying() }
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(androidx.compose.ui.graphics.Color.Black)
+            .background(Color.Black)
             .focusRequester(focus)
             .focusable()
-            // mouse/toque: clique alterna o OSD; mover o mouse o mostra
             .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleOsd() }) }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -264,10 +874,9 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (st.resumePrompt != null) return@onPreviewKeyEvent false // o diálogo trata as teclas
+                if (st.resumePrompt != null) return@onPreviewKeyEvent false
                 val k = mapper.map(ev.key.nativeKeyCode) ?: return@onPreviewKeyEvent false
                 if (st.osdVisible && (k == TvKey.Ok || k == TvKey.Left || k == TvKey.Right || k == TvKey.Up || k == TvKey.Down || k == TvKey.Menu)) {
-                    // com OSD aberto, as setas navegam entre os botões; Menu alterna as opções
                     if (k == TvKey.Menu) { vm.toggleOptions(); return@onPreviewKeyEvent true }
                     return@onPreviewKeyEvent false
                 }
@@ -295,7 +904,11 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         VideoSurface(controller, Modifier.fillMaxSize())
 
         if ((st.loading || status.buffering) && st.reconnecting == 0 && st.fault == null) {
-            Text(stringResource(R.string.loading), Modifier.align(Alignment.Center), fontSize = 18.sp, color = TN.Muted)
+            TarsioLoadingIndicator(
+                stringResource(R.string.loading),
+                Modifier.align(Alignment.Center),
+                compact = true,
+            )
         }
         if (st.reconnecting > 0) {
             Text(
@@ -366,18 +979,17 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
                 Text(item.number?.toString() ?: "", fontSize = 30.sp, color = TN.Turquoise, modifier = Modifier.padding(end = 16.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(item.title, fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.title, fontSize = 24.sp, color = TN.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 item.subtitle?.let { Text(it, color = TN.Muted, fontSize = 14.sp) }
             }
         }
         val nn = st.nowNext
         if (st.isLive && nn?.now != null) {
             val n = nn.now!!
-            Text(formatClock(n.start, tz(n.start)) + "–" + formatClock(n.stop, tz(n.stop)) + "  " + n.title, fontSize = 16.sp, modifier = Modifier.padding(top = 6.dp))
+            Text(formatClock(n.start, tz(n.start)) + "–" + formatClock(n.stop, tz(n.stop)) + "  " + n.title, fontSize = 16.sp, color = TN.OnSurface, modifier = Modifier.padding(top = 6.dp))
             ProgressLine(nn.progress, Modifier.padding(vertical = 6.dp))
             nn.next?.let { Text(stringResource(R.string.live_next) + ": " + formatClock(it.start, tz(it.start)) + " " + it.title, color = TN.Muted, fontSize = 14.sp) }
         } else if (!st.isLive && duration > 0) {
-            // barra clicável: clicar em qualquer ponto pula para ele
             SeekBar(progressFraction(0, duration, position), { f -> vm.seekTo((f * duration).toLong()) }, Modifier.padding(vertical = 4.dp))
             Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TN.Muted, fontSize = 14.sp)
         }

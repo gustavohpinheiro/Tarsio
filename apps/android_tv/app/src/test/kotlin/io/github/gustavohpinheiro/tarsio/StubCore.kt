@@ -1,7 +1,10 @@
 package io.github.gustavohpinheiro.tarsio
 
+import io.github.gustavohpinheiro.tarsio.core.LocalRecommendationEngine
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.TvKey
+import io.github.gustavohpinheiro.tarsio.core.computeRecommendationsFromCore
+import io.github.gustavohpinheiro.tarsio.core.recordKnownVote
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,12 +12,17 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.iptv_ffi.AppSnapshot
 import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.ChildCategoryOption
+import uniffi.iptv_ffi.ChildProfilePolicy
 import uniffi.iptv_ffi.EngineEvent
+import uniffi.iptv_ffi.FavoriteFolderInfo
+import uniffi.iptv_ffi.FavoriteRef
 import uniffi.iptv_ffi.HeaderPair
 import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.ImportReport
 import uniffi.iptv_ffi.ItemSort
 import uniffi.iptv_ffi.ItemsPage
+import uniffi.iptv_ffi.MediaDetails
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.NowNext
@@ -23,10 +31,10 @@ import uniffi.iptv_ffi.PlaybackInfo
 import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.ProgrammeItem
 import uniffi.iptv_ffi.ScreenId
-import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.SearchResults
 import uniffi.iptv_ffi.SeriesDetails
 import uniffi.iptv_ffi.SourceStats
+import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.UiAction
 
 fun item(
@@ -51,39 +59,72 @@ fun snapshot() = AppSnapshot(
 
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
 open class StubCore : TvCore {
-    override val state: StateFlow<AppSnapshot> = MutableStateFlow(snapshot())
+    override val state = MutableStateFlow(snapshot())
     override val events: SharedFlow<EngineEvent> = MutableSharedFlow()
 
     val calls = mutableListOf<String>()
     var live: List<MediaItem> = emptyList()
+    var moviesList: List<MediaItem> = emptyList()
+    var seriesList: List<MediaItem> = emptyList()
     var categories: List<CategoryInfo> = emptyList()
     var searchImpl: (String) -> SearchResults = { SearchResults(emptyList(), emptyList(), emptyList()) }
     val played = mutableListOf<String>()
 
     override fun dispatch(action: UiAction) { calls += "dispatch" }
     override fun text(key: String) = key
-    override fun suggestedLanguage(systemTag: String) = "pt-BR"
+    override fun suggestedLanguage(systemTag: String) = io.github.gustavohpinheiro.tarsio.core.mapLocaleToLang(systemTag)
     override fun mapKey(code: Int): TvKey? = null
 
     override fun categories(kind: MediaKind) = categories
+
     /** O cursor do stub é o deslocamento já entregue, como texto opaco ("o3"). */
     override fun itemsPage(kind: MediaKind, category: String?, cursor: String?, limit: Int): ItemsPage {
         calls += "page:$category:${cursor ?: "-"}"
         val offset = cursor?.removePrefix("o")?.toInt() ?: 0
-        val all = live.filter { category == null || it.categoryId == category }
+        val pool = when (kind) {
+            MediaKind.MOVIE -> if (moviesList.isNotEmpty()) moviesList else live
+            MediaKind.SERIES -> if (seriesList.isNotEmpty()) seriesList else live
+            else -> live
+        }
+        val all = pool.filter { category == null || it.categoryId == category }
         val next = (offset + limit).takeIf { it < all.size }?.let { "o$it" }
         return ItemsPage(all.drop(offset).take(limit), all.size.toUInt(), next)
     }
+
     override fun search(query: String, limit: Int): SearchResults { calls += "search:$query"; return searchImpl(query) }
     var searchInImpl: (MediaKind, String?, String) -> List<MediaItem> = { _, _, _ -> emptyList() }
     override fun searchIn(kind: MediaKind, category: String?, query: String, limit: Int): List<MediaItem> {
         calls += "searchIn:$kind:$category:$query"
         return searchInImpl(kind, category, query)
     }
+
     override fun channel(sourceId: String, id: String): MediaItem? = live.firstOrNull { it.id == id }
     override fun channelByNumber(number: Int) = live.firstOrNull { it.number == number.toUInt() }
-    override fun vodInfo(sourceId: String, id: String): MediaItem? = null
-    override fun seriesInfo(sourceId: String, id: String): SeriesDetails? = null
+    var vodInfoImpl: (String, String) -> MediaItem? = { _, id -> moviesList.firstOrNull { it.id == id } }
+    var seriesInfoImpl: (String, String) -> SeriesDetails? = { _, _ -> null }
+    override fun vodInfo(sourceId: String, id: String): MediaItem? = vodInfoImpl(sourceId, id)
+    override fun seriesInfo(sourceId: String, id: String): SeriesDetails? = seriesInfoImpl(sourceId, id)
+
+    var mediaDetailsImpl: (MediaKind, String, String, String) -> MediaDetails? = { _, _, _, _ -> null }
+    var seasonDetailsImpl: (String, String, Int, String) -> MediaDetails? = { _, _, _, _ -> null }
+    override fun mediaDetails(kind: MediaKind, sourceId: String, itemId: String, lang: String): MediaDetails? {
+        calls += "mediaDetails:$kind:$itemId:$lang"
+        return mediaDetailsImpl(kind, sourceId, itemId, lang)
+    }
+    override fun seasonDetails(sourceId: String, seriesId: String, season: Int, lang: String): MediaDetails? {
+        calls += "seasonDetails:$seriesId:$season:$lang"
+        return seasonDetailsImpl(sourceId, seriesId, season, lang)
+    }
+
+    var versionsList: List<MediaItem> = emptyList()
+    var preferredVer: MediaItem? = null
+    override fun versions(item: FavoriteRef) = versionsList
+    override fun chooseVersion(item: FavoriteRef) {
+        calls += "chooseVersion:${item.sourceId}:${item.itemId}"
+        preferredVer = versionsList.firstOrNull { it.sourceId == item.sourceId && it.id == item.itemId }
+    }
+    override fun preferredVersion(item: FavoriteRef) = preferredVer
+
     // ---- IMDb
     var imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 0u, null, true, 0u, 0uL, true)
     var imdbEstimate = 0
@@ -93,14 +134,18 @@ open class StubCore : TvCore {
         calls += "sorted:$sort:$minRating10"
         return sortedImpl(sort, minRating10)
     }
+
     var tmdb = TmdbStatus(false, 0u, 0u, 0u, null, false, false, false, 0u, 0u, 0u, 0u)
     var tmdbTestError: String? = null
+    var embeddedKey: String = ""
     override fun tmdbStatus() = tmdb
     override fun tmdbStart(force: Boolean) { calls += "tmdbStart:$force" }
     override fun tmdbCancel() { calls += "tmdbCancel" }
     override fun tmdbSetAuto(on: Boolean) { calls += "tmdbAuto:$on" }
     override fun tmdbSetVerifyAll(on: Boolean) { calls += "tmdbVerifyAll:$on" }
-    override fun tmdbAttribution() = "attrib"
+    override fun tmdbAttribution() = "Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB."
+    override fun tmdbSetEmbeddedKey(key: String) { embeddedKey = key }
+    override fun tmdbHasEmbeddedKey() = embeddedKey.isNotEmpty()
     override fun tmdbSaveKey(key: String): Boolean { calls += "tmdbSave:${key.length}"; return true }
     override fun tmdbClearKey() { calls += "tmdbClear" }
     override fun tmdbLoadStoredKey() = false
@@ -108,6 +153,7 @@ open class StubCore : TvCore {
         calls += "tmdbTest"
         tmdbTestError?.let { throw uniffi.iptv_ffi.FfiException.Invalid(it) }
     }
+
     override fun imdbStatus() = imdb
     override fun imdbStart(redo: Boolean) { calls += "imdbStart:$redo" }
     override fun imdbCancel() { calls += "imdbCancel" }
@@ -117,7 +163,8 @@ open class StubCore : TvCore {
     override fun imdbAutoCheck() = false
     override fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int { calls += "match:${ids.joinToString(",")}"; return matchVisibleResult }
 
-    override fun sourceStats(sourceId: String) = SourceStats(0u, 0u, 0u, null)
+    var statsMap: Map<String, SourceStats> = emptyMap()
+    override fun sourceStats(sourceId: String) = statsMap[sourceId] ?: SourceStats(0u, 0u, 0u, null)
     override fun nowNext(channelIds: List<String>) = channelIds.map { NowNext(it, null, null, 0f) }
     override fun epgWindow(channelIds: List<String>, from: Long, to: Long) = emptyList<ProgrammeItem>()
     override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String) = PlaybackInfo(
@@ -127,8 +174,61 @@ open class StubCore : TvCore {
     )
     override fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long) =
         playbackRequest(MediaKind.LIVE, sourceId, "catchup-$channelId")
-    override fun setFavorite(item: MediaItem, on: Boolean) { calls += "fav:${item.id}:$on" }
-    override fun favorites(kind: MediaKind) = emptyList<MediaItem>()
+
+    val favItems = mutableListOf<MediaItem>()
+    val foldersList = mutableListOf<FavoriteFolderInfo>()
+    val folderContents = mutableMapOf<String, MutableList<MediaItem>>()
+    override fun setFavorite(item: MediaItem, on: Boolean) {
+        calls += "fav:${item.id}:$on"
+        favItems.removeAll { it.id == item.id && it.sourceId == item.sourceId && it.kind == item.kind }
+        if (on) favItems += item.copy(favorite = true)
+    }
+    override fun setFavoritesBatch(items: List<FavoriteRef>, on: Boolean) {
+        calls += "favBatch:${items.size}:$on"
+        if (!on) {
+            items.forEach { r -> favItems.removeAll { it.id == r.itemId && it.sourceId == r.sourceId && it.kind == r.kind } }
+        }
+    }
+    override fun favorites(kind: MediaKind) = favItems.filter { it.kind == kind }
+    override fun favoriteFolders() = foldersList.map { f ->
+        f.copy(count = (folderContents[f.id]?.size ?: 0).toUInt())
+    }
+    override fun favoriteFolderCreate(id: String, name: String) {
+        calls += "folderCreate:$name"
+        foldersList += FavoriteFolderInfo(id, name, 0u)
+        folderContents[id] = mutableListOf()
+    }
+    override fun favoriteFolderRename(id: String, name: String) {
+        calls += "folderRename:$id:$name"
+        val idx = foldersList.indexOfFirst { it.id == id }
+        if (idx >= 0) foldersList[idx] = foldersList[idx].copy(name = name)
+    }
+    override fun favoriteFolderDelete(id: String) {
+        calls += "folderDelete:$id"
+        foldersList.removeAll { it.id == id }
+        folderContents.remove(id)
+    }
+    override fun favoriteFolderItems(id: String) = folderContents[id].orEmpty().toList()
+    override fun favoriteFolderTransfer(origin: String?, destination: String, items: List<FavoriteRef>, moving: Boolean) {
+        calls += "folderTransfer:$origin->$destination:${items.size}:$moving"
+        val dest = folderContents.getOrPut(destination) { mutableListOf() }
+        items.forEach { ref ->
+            val found = favItems.firstOrNull { it.id == ref.itemId && it.sourceId == ref.sourceId }
+                ?: folderContents[origin]?.firstOrNull { it.id == ref.itemId && it.sourceId == ref.sourceId }
+            if (found != null && dest.none { it.id == found.id && it.sourceId == found.sourceId }) {
+                dest += found
+            }
+            if (moving && origin != null) {
+                folderContents[origin]?.removeAll { it.id == ref.itemId && it.sourceId == ref.sourceId }
+            }
+        }
+    }
+    override fun favoriteFolderRemove(folder: String, items: List<FavoriteRef>) {
+        calls += "folderRemove:$folder:${items.size}"
+        val list = folderContents[folder] ?: return
+        items.forEach { ref -> list.removeAll { it.id == ref.itemId && it.sourceId == ref.sourceId } }
+    }
+
     override fun continueWatching(limit: Int) = continueItems
     override fun saveProgress(kind: MediaKind, sourceId: String, itemId: String, positionSecs: Long, durationSecs: Long?) {
         calls += "progress:$itemId:$positionSecs"
@@ -136,13 +236,32 @@ open class StubCore : TvCore {
     var continueItems: List<MediaItem> = emptyList()
     var resumeSecs = 0L
     override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) { calls += "clear:$itemId" }
+
+    val votes = mutableMapOf<String, Int>()
+    override fun preference(kind: MediaKind, sourceId: String, itemId: String): Int =
+        votes["${kind.name}|$sourceId|$itemId"] ?: 0
+    override fun setPreference(kind: MediaKind, sourceId: String, itemId: String, vote: Int) {
+        val v = vote.coerceIn(-1, 1)
+        calls += "pref:$itemId:$v"
+        val k = "${kind.name}|$sourceId|$itemId"
+        if (v == 0) votes.remove(k) else votes[k] = v
+        recordKnownVote(this, kind, sourceId, itemId, v)
+    }
+    override fun clearPreferences() {
+        calls += "clearPrefs"
+        votes.clear()
+        prefs.remove("${io.github.gustavohpinheiro.tarsio.core.PrefKeys.KNOWN_VOTES_PREFIX}${state.value.profileId}")
+    }
+
     val watched = mutableSetOf<String>()
     override fun watchedIds(kind: MediaKind): Set<String> = watched
     override fun setWatched(item: MediaItem, watched: Boolean) {
         calls += "watched:${item.id}:$watched"
         if (watched) this.watched += item.id else this.watched -= item.id
     }
-    override fun seriesWatchCounts(): Map<String, Pair<Int, Int>> = emptyMap()
+    var seriesWatchMap: Map<String, Pair<Int, Int>> = emptyMap()
+    override fun seriesWatchCounts(): Map<String, Pair<Int, Int>> = seriesWatchMap
+
     var dnsChoice = DnsChoice()
     override fun dnsSettings() = dnsChoice
     override fun setDns(choice: DnsChoice) { dnsChoice = choice; calls += "dns:${choice.mode}" }
@@ -152,15 +271,52 @@ open class StubCore : TvCore {
     val prefs = mutableMapOf<String, String>()
     override fun prefGet(key: String) = prefs[key]
     override fun prefSet(key: String, value: String?) { if (value == null) prefs.remove(key) else prefs[key] = value }
+
+    val enabledSources = mutableMapOf<String, Boolean>()
+    val sourceCats = mutableMapOf<Pair<String, MediaKind>, MutableList<CategoryInfo>>()
     override fun addSourceM3u(name: String, url: String, userAgent: String?) = "id"
     override fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?) = "id"
     override fun updateSource(sourceId: String, name: String, url: String, username: String?, password: String?, userAgent: String?) {}
     override fun removeSource(sourceId: String) {}
     override fun refreshSource(sourceId: String) {}
+    override fun cancelRefresh(sourceId: String) { calls += "cancelRefresh:$sourceId" }
     override fun refreshAllSources() {}
     override fun setActiveSource(sourceId: String) {}
-    override fun setLanguage(tag: String) {}
-    override fun setLightMode(on: Boolean) {}
+    override fun sourceEnabled(sourceId: String) = enabledSources[sourceId] ?: true
+    override fun setSourceEnabled(sourceId: String, enabled: Boolean) {
+        calls += "srcEnabled:$sourceId:$enabled"
+        enabledSources[sourceId] = enabled
+    }
+    override fun useOnlySource(sourceId: String) {
+        calls += "srcOnly:$sourceId"
+        enabledSources.keys.forEach { enabledSources[it] = (it == sourceId) }
+        enabledSources[sourceId] = true
+    }
+    override fun enableAllSources() {
+        calls += "srcEnableAll"
+        enabledSources.keys.forEach { enabledSources[it] = true }
+    }
+    override fun categoriesForSource(sourceId: String, kind: MediaKind, includeHidden: Boolean): List<CategoryInfo> {
+        val list = sourceCats[sourceId to kind] ?: categories
+        return if (includeHidden) list else list.filterNot { it.hidden }
+    }
+    override fun hideCategories(sourceId: String, kind: MediaKind, ids: List<String>, hidden: Boolean) {
+        calls += "hideCats:$sourceId:$kind:${ids.size}:$hidden"
+        val list = sourceCats[sourceId to kind] ?: return
+        list.replaceAll { if (it.id in ids) it.copy(hidden = hidden) else it }
+    }
+    override fun reorderCategories(sourceId: String, kind: MediaKind, ids: List<String>, movement: String) {
+        calls += "reorderCats:$sourceId:$kind:${ids.size}:$movement"
+    }
+
+    override fun setLanguage(tag: String) {
+        calls += "lang:$tag"
+        state.value = state.value.copy(language = tag)
+    }
+    override fun setLightMode(on: Boolean) {
+        calls += "light:$on"
+        state.value = state.value.copy(lightMode = on)
+    }
     override fun setShowLogos(on: Boolean) {}
     override fun setShowPreview(on: Boolean) {}
     override fun setBufferMs(ms: Int) {}
@@ -169,16 +325,75 @@ open class StubCore : TvCore {
     override fun setEpgUrl(url: String?) {}
     override fun refreshEpg() {}
     override fun refreshEpgIfStale() {}
-    override fun hasPin() = false
-    override fun setPin(pin: String) {}
-    override fun changePin(current: String, new: String) {}
-    override fun clearPin(pin: String) {}
-    override fun verifyPin(pin: String) = true
+
+    var pinConfigured = false
+    var validPin = "1234"
+    override fun hasPin() = pinConfigured
+    override fun setPin(pin: String) { pinConfigured = true; validPin = pin }
+    override fun changePin(current: String, new: String) {
+        if (current != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        validPin = new
+    }
+    override fun clearPin(pin: String) {
+        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        pinConfigured = false
+    }
+    override fun verifyPin(pin: String) = pin == validPin
     override fun lockCategory(kind: MediaKind, categoryId: String) {}
     override fun unlockCategory(kind: MediaKind, categoryId: String, pin: String) {}
-    override fun profiles() = emptyList<ProfileInfo>()
-    override fun addProfile(name: String) = 2L
-    override fun selectProfile(id: Long) {}
+
+    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão"))
+    val childPolicies = mutableMapOf<Long, ChildProfilePolicy>()
+    override fun profiles() = profilesList.toList()
+    override fun addProfile(name: String): Long {
+        val id = (profilesList.maxOfOrNull { it.id } ?: 0L) + 1L
+        profilesList += ProfileInfo(id, name)
+        return id
+    }
+    override fun renameProfile(id: Long, name: String) {
+        calls += "renameProfile:$id:$name"
+        val i = profilesList.indexOfFirst { it.id == id }
+        if (i >= 0) profilesList[i] = profilesList[i].copy(name = name)
+    }
+    override fun removeProfile(id: Long) {
+        calls += "removeProfile:$id"
+        profilesList.removeAll { it.id == id }
+        childPolicies.remove(id)
+    }
+    override fun selectProfile(id: Long) {
+        calls += "selectProfile:$id"
+        if (childPolicies[state.value.profileId]?.child == true && state.value.profileId != id) {
+            throw uniffi.iptv_ffi.FfiException.WrongPin()
+        }
+        state.value = state.value.copy(profileId = id)
+    }
+    override fun selectProfileWithPin(id: Long, pin: String) {
+        calls += "selectProfilePin:$id"
+        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        state.value = state.value.copy(profileId = id)
+    }
+    override fun childPolicy(id: Long, pin: String): ChildProfilePolicy {
+        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        return childPolicies[id] ?: ChildProfilePolicy(false, emptyList())
+    }
+    override fun childCategories(id: Long, sourceId: String, kind: MediaKind, pin: String): List<ChildCategoryOption> {
+        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        val policy = childPolicies[id] ?: ChildProfilePolicy(false, emptyList())
+        return categories.map { c ->
+            val allowed = policy.allowed.any { it.sourceId == sourceId && it.kind == kind && it.categoryId == c.id }
+            ChildCategoryOption(c.id, c.name, allowed)
+        }
+    }
+    override fun setChildPolicy(id: Long, policy: ChildProfilePolicy, pin: String) {
+        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        calls += "setChildPolicy:$id:${policy.child}:${policy.allowed.size}"
+        childPolicies[id] = policy
+    }
+
     override fun exportConfig() = "{}"
     override fun importConfig(json: String) = ImportReport(0u, emptyList())
+
+    override fun parseQuality(name: String, group: String?) = super.parseQuality(name, group)
+    override fun recommendations(nowSecs: Long, limit: Int): List<LocalRecommendationEngine.Recommendation> =
+        computeRecommendationsFromCore(this, nowSecs, limit)
 }

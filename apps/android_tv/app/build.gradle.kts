@@ -27,6 +27,40 @@ val sdkDir: String = run {
 }
 val ndkVersion = "26.1.10909125"
 
+// Lê a chave embutida do TMDb (`TARSIO_TMDB_KEY`) do ambiente de build, de `local.properties` ou de
+// `.tarsio-local/*.env` na raiz do repositório. Nunca versionada e nunca impressa em logs.
+fun readEmbeddedTmdbKey(): String {
+    System.getenv("TARSIO_TMDB_KEY")?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val lp = rootDir.resolve("local.properties")
+    if (lp.exists()) {
+        lp.readLines()
+            .firstOrNull { it.startsWith("TARSIO_TMDB_KEY=") }
+            ?.substringAfter("=")?.trim()?.trim('"', '\'')
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+    }
+    val devDir = rootDir.resolve("../../../.tarsio-local")
+    if (devDir.isDirectory) {
+        val envFiles = devDir.listFiles { f -> f.isFile && f.name.endsWith(".env") }?.sortedBy { it.name }.orEmpty()
+        for (file in envFiles) {
+            for (raw in file.readLines()) {
+                val line = raw.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val eq = line.indexOf('=')
+                if (eq > 0 && line.substring(0, eq).trim() == "TARSIO_TMDB_KEY") {
+                    val v = line.substring(eq + 1).trim().trim('"', '\'')
+                    if (v.isNotEmpty()) return v
+                }
+            }
+        }
+    }
+    return ""
+}
+
+val embeddedTmdbKeyEscaped: String = readEmbeddedTmdbKey()
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "io.github.gustavohpinheiro.tarsio"
     compileSdk = 35
@@ -38,6 +72,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "TMDB_EMBEDDED_KEY", "\"$embeddedTmdbKeyEscaped\"")
         // As 4 ABIs: aparelhos reais (armv7/arm64) e emulador (x86/x86_64).
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }
