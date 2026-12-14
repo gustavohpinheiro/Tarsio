@@ -129,6 +129,7 @@ pub struct GuideSourceJob {
     keys: Vec<String>,
     pos: usize,
     index: Option<EpgIndex>,
+    by_id: HashMap<String, usize>,
 }
 
 impl GuideSourceJob {
@@ -178,6 +179,7 @@ impl GuideSourceJob {
             keys: Vec::new(),
             pos: 0,
             index: None,
+            by_id: HashMap::new(),
         })
     }
 
@@ -236,18 +238,31 @@ impl GuideSourceJob {
                 }
                 Ok(true)
             }
-            _ => {
-                let future_thresh = self.now;
-                for ch in &mut self.channels {
-                    let count = self
-                        .programmes_by_epg
-                        .get(&ch.id)
-                        .map(|list| list.iter().filter(|p| p.stop > future_thresh).count())
+            2 => {
+                let end = (self.pos + limit).min(self.channels.len());
+                for ch in &mut self.channels[self.pos..end] {
+                    ch.future_programs = self.programmes_by_epg.get(&ch.id)
+                        .map(|list| list.iter().filter(|p| p.stop > self.now).count())
                         .unwrap_or(0);
-                    ch.future_programs = count;
                 }
-                self.index = Some(EpgIndex::new(&self.channels));
-                Ok(false)
+                self.pos = end;
+                if self.pos == self.channels.len() {
+                    self.phase = 3;
+                    self.pos = 0;
+                    self.index = Some(EpgIndex::with_capacity(self.channels.len()));
+                    self.by_id = HashMap::with_capacity(self.channels.len());
+                }
+                Ok(true)
+            }
+            _ => {
+                let end = (self.pos + limit).min(self.channels.len());
+                self.index.as_mut().expect("índice iniciado")
+                    .add_range(&self.channels, self.pos, end - self.pos);
+                for i in self.pos..end {
+                    self.by_id.insert(self.channels[i].id.clone(), i);
+                }
+                self.pos = end;
+                Ok(self.pos < self.channels.len())
             }
         }
     }
@@ -266,7 +281,11 @@ impl GuideSourceJob {
         let index = self.index.unwrap_or_else(|| EpgIndex::new(&channels));
         let epg_channels = channels.len();
         let kept = self.kept;
-        let sg = SourceGuide::from_raw(channels, self.programmes_by_epg, index, kept);
+        let sg = if self.phase >= 3 {
+            SourceGuide { channels, by_id: self.by_id, index, programmes: self.programmes_by_epg, kept_programmes: kept, pruned: false }
+        } else {
+            SourceGuide::from_raw(channels, self.programmes_by_epg, index, kept)
+        };
         let stats = ImportStats {
             epg_channels,
             programmes: self.programmes,

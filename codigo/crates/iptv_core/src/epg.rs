@@ -1024,47 +1024,57 @@ pub struct EpgIndex {
 
 impl EpgIndex {
     pub fn new(epg: &[EpgChannel]) -> Self {
-        let mut idx = Self {
-            epg_ids: Vec::with_capacity(epg.len()),
-            future_programs: Vec::with_capacity(epg.len()),
-            epg_timeshift_secs: Vec::with_capacity(epg.len()),
-            by_id_exact: HashMap::with_capacity(epg.len()),
-            by_id_norm: HashMap::with_capacity(epg.len()),
-            by_name_exact: HashMap::with_capacity(epg.len() * 2),
-            by_name_stripped: HashMap::with_capacity(epg.len() * 2),
-            by_name_compact: HashMap::with_capacity(epg.len()),
-            entries: Vec::with_capacity(epg.len() * 2),
-            stem_postings: HashMap::with_capacity(epg.len() * 2),
-        };
+        let mut idx = Self::with_capacity(epg.len());
+        idx.add_range(epg, 0, epg.len());
+        idx
+    }
 
+    /// Cria um índice vazio para construção em lotes.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            epg_ids: Vec::with_capacity(capacity),
+            future_programs: Vec::with_capacity(capacity),
+            epg_timeshift_secs: Vec::with_capacity(capacity),
+            by_id_exact: HashMap::with_capacity(capacity),
+            by_id_norm: HashMap::with_capacity(capacity),
+            by_name_exact: HashMap::with_capacity(capacity * 2),
+            by_name_stripped: HashMap::with_capacity(capacity * 2),
+            by_name_compact: HashMap::with_capacity(capacity),
+            entries: Vec::with_capacity(capacity * 2),
+            stem_postings: HashMap::with_capacity(capacity * 2),
+        }
+    }
+
+    /// Acrescenta canais em ordem, usando o conjunto completo para desempates.
+    pub fn add_range(&mut self, epg: &[EpgChannel], start: usize, limit: usize) {
         let better = |epg: &[EpgChannel], a: usize, b: usize| {
             epg[a].future_programs > epg[b].future_programs
         };
 
-        let mut seen_fuzzy: HashSet<(usize, String, i64)> = HashSet::with_capacity(epg.len() * 2);
-
-        for (i, e) in epg.iter().enumerate() {
-            idx.epg_ids.push(e.id.clone());
-            idx.future_programs.push(e.future_programs);
+        for (offset, e) in epg[start..start.saturating_add(limit).min(epg.len())].iter().enumerate() {
+            let i = start + offset;
+            let mut seen_fuzzy: HashSet<(usize, String, i64)> = HashSet::new();
+            self.epg_ids.push(e.id.clone());
+            self.future_programs.push(e.future_programs);
             let epg_id_ts = std::iter::once(e.id.as_str())
                 .chain(e.display_names.iter().map(String::as_str))
                 .map(extract_timeshift_secs)
                 .find(|&ts| ts > 0)
                 .unwrap_or(0);
-            idx.epg_timeshift_secs.push(epg_id_ts);
+            self.epg_timeshift_secs.push(epg_id_ts);
 
-            match idx.by_id_exact.get(&e.id) {
+            match self.by_id_exact.get(&e.id) {
                 Some(&cur) if !better(epg, i, cur) => {}
                 _ => {
-                    idx.by_id_exact.insert(e.id.clone(), i);
+                    self.by_id_exact.insert(e.id.clone(), i);
                 }
             }
             let tid_norm = normalize_tvg_id(&e.id);
             if !tid_norm.is_empty() {
-                match idx.by_id_norm.get(&tid_norm) {
+                match self.by_id_norm.get(&tid_norm) {
                     Some(&cur) if !better(epg, i, cur) => {}
                     _ => {
-                        idx.by_id_norm.insert(tid_norm, i);
+                        self.by_id_norm.insert(tid_norm, i);
                     }
                 }
             }
@@ -1073,10 +1083,10 @@ impl EpgIndex {
                 let epg_ts = extract_timeshift_secs(n);
                 let exact = fold(n);
                 if !exact.is_empty() {
-                    match idx.by_name_exact.get(&exact) {
+                    match self.by_name_exact.get(&exact) {
                         Some(&(cur, _)) if !better(epg, i, cur) => {}
                         _ => {
-                            idx.by_name_exact.insert(exact.clone(), (i, epg_ts));
+                            self.by_name_exact.insert(exact.clone(), (i, epg_ts));
                         }
                     }
                 }
@@ -1086,7 +1096,7 @@ impl EpgIndex {
                     continue;
                 }
                 let is_clean = exact == norm;
-                let targets = idx.by_name_stripped.entry(norm.clone()).or_default();
+                let targets = self.by_name_stripped.entry(norm.clone()).or_default();
                 if let Some(existing) = targets.iter_mut().find(|t| t.epg_ts == epg_ts) {
                     if better(epg, i, existing.idx)
                         || (!better(epg, existing.idx, i) && is_clean && !existing.is_clean)
@@ -1104,7 +1114,7 @@ impl EpgIndex {
 
                 let compact: String = norm.chars().filter(|c| *c != ' ').collect();
                 if compact.chars().count() >= 4 {
-                    let ctargets = idx.by_name_compact.entry(compact).or_default();
+                    let ctargets = self.by_name_compact.entry(compact).or_default();
                     if let Some(existing) = ctargets.iter_mut().find(|t| t.epg_ts == epg_ts) {
                         if better(epg, i, existing.idx) {
                             existing.idx = i;
@@ -1119,7 +1129,7 @@ impl EpgIndex {
                 }
 
                 if seen_fuzzy.insert((i, norm.clone(), epg_ts)) {
-                    let eid = idx.entries.len() as u32;
+                    let eid = self.entries.len() as u32;
                     let num_sig = extract_numbers(&norm);
                     let char_len = norm.chars().count();
                     let (tokens, has_distinguishing) = build_tokens(&norm);
@@ -1128,9 +1138,9 @@ impl EpgIndex {
                     stems.sort();
                     stems.dedup();
                     for stem in stems {
-                        idx.stem_postings.entry(stem).or_default().push(eid);
+                        self.stem_postings.entry(stem).or_default().push(eid);
                     }
-                    idx.entries.push(FuzzyEntry {
+                    self.entries.push(FuzzyEntry {
                         epg_idx: i,
                         norm,
                         epg_ts,
@@ -1143,7 +1153,6 @@ impl EpgIndex {
                 }
             }
         }
-        idx
     }
 
     pub fn match_one(

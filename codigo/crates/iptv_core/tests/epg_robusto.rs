@@ -573,3 +573,19 @@ fn benchmark_casamento_e_classificacao_3k_x_2k_7d() {
     );
     assert_eq!(classified, 14_000);
 }
+
+#[test]
+fn indice_epg_em_lotes_preserva_regras_e_desempates() {
+    let epg = vec![
+        epg_ch("a", &["Canal Exemplo HD", "Canal Exemplo HD"], 1),
+        epg_ch("b", &["Canal Exemplo"], 9),
+        epg_ch("c", &["Canal Esporte Premium +1"], 3),
+    ];
+    let inteiro = EpgIndex::new(&epg);
+    let mut fatiado = EpgIndex::with_capacity(epg.len());
+    for pos in 0..epg.len() { fatiado.add_range(&epg, pos, 1); }
+    let overrides = HashMap::new();
+    for c in [chan("x", "Canal Exemplo", None, None), chan("y", "Canal Esporte Premium +1", None, None), chan("z", "nada", Some("a"), None)] {
+        assert_eq!(inteiro.match_one(&c, &overrides), fatiado.match_one(&c, &overrides));
+    }
+}
