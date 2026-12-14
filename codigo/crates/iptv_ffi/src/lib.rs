@@ -261,6 +261,22 @@ impl Engine {
 
 #[uniffi::export]
 impl Engine {
+    /// Recomenda filmes e séries da biblioteca habilitada para o perfil ativo.
+    /// O título em `because` é um dado, não uma frase localizada; o app traduz o rótulo.
+    pub fn recommendations(&self, now_secs: i64, limit: u32) -> Res<Vec<RecommendationInfo>> {
+        let _profile_guard = self.rt.profile_guard();
+        let profile = self.profile_id();
+        self.rt.read(|st| {
+            let rows = st.recommendations(profile, now_secs, limit as usize)?;
+            Ok(rows.into_iter().map(|row| {
+                let item = match row.item {
+                    iptv_store::RecommendedCatalogItem::Movie(v) => MediaItem::from_vod(v, row.favorite, row.progress_secs),
+                    iptv_store::RecommendedCatalogItem::Series(s) => MediaItem::from_series(s, row.favorite),
+                };
+                RecommendationInfo { item: with_imdb(st, item), score: row.score, because: row.because, category: row.category }
+            }).collect())
+        })
+    }
     /// Extrai o título limpo e os selos de qualidade e idioma de nome e grupo.
     pub fn parse_quality(&self, name: String, group: Option<String>) -> QualityInfo {
         use iptv_core::quality::BadgeKind;

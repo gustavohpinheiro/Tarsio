@@ -144,6 +144,15 @@ impl Ranker {
         result
     }
 
+    /// Gêneros presentes nos sinais positivos efetivamente retidos no perfil.
+    pub fn positive_genres(&self) -> Vec<u32> {
+        let mut genres: Vec<_> = self.signals.iter().filter(|(_, weight)| *weight > 0.0)
+            .flat_map(|(signal, _)| signal.attributes.genres.iter().copied()).collect();
+        genres.sort_unstable();
+        genres.dedup();
+        genres
+    }
+
     pub fn exclude(&mut self, id: String) {
         self.excluded.insert(id);
     }
@@ -281,6 +290,18 @@ mod tests {
         let result = r.finish(1);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, "b");
+    }
+    #[test]
+    fn generos_positivos_respeitam_os_sinais_retidos() {
+        let mut positive = signal();
+        positive.attributes.genres = vec![28, 12, 28];
+        let mut negative = signal();
+        negative.id = "negativo".into();
+        negative.fraction = 0.0;
+        negative.vote = -1;
+        negative.attributes.genres = vec![99];
+        let ranker = Ranker::new(vec![positive, negative], 0, 10);
+        assert_eq!(ranker.positive_genres(), vec![12, 28]);
     }
     #[test]
     fn exige_categoria_ou_genero_e_nao_recomenda_comedias() {
