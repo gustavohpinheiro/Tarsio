@@ -255,7 +255,7 @@ export class SourceLoader {
     const raw = this.d.core.raw;
     if (!raw.parsed_cache_version || !raw.parsed_cache_begin || !raw.parsed_cache_push || !raw.parsed_cache_commit) return false;
     const data = await this.d.blobs.get(`parsed:${s.id}:manifest`);
-    if (!data) return false;
+    if (!data) { recordTiming('cache.parsed.missing', 0); return false; }
     let begun = false;
     try {
       const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
@@ -312,6 +312,7 @@ export class SourceLoader {
       if (m.version < 4) this.pendingParsed.add(s.id);
       return true;
     } catch (error) {
+      recordTiming('cache.parsed.failed', 0);
       if (begun) raw.abort_source_staging?.();
       if (this.d.isCancelled?.()) throw error;
       for (const kind of ['vod', 'live', 'series'] as const) this.d.onCacheProgress?.(kind, 0);
@@ -477,7 +478,8 @@ export class SourceLoader {
       return true;
     }
     if (await this.readParsed(s)) return true;
-    const found = await this.readPlaylist(s.id);
+    recordTiming('cache.playlist.fallback', 0);
+    const found = await timeAsync('cache.playlist.read', () => this.readPlaylist(s.id));
     if (!found) return false;
     const { key, bytes } = found;
     const ps = this.packedStore();
@@ -488,19 +490,23 @@ export class SourceLoader {
         const unpacker = this.d.core.codec.unpacker(bytes);
         let unpacked = 0;
         let reported = 0;
+        const decompress = new TimingSamples();
+        const parse = new TimingSamples();
         try {
           raw.load_m3u_begin(s.id, this.baseOf(s));
           raw.trust_current_m3u();
           for (;;) {
             this.checkCancelled();
-            const chunk = unpacker.next(16 * 1024);
+            const chunk = decompress.sample(() => unpacker.next(16 * 1024));
             if (!chunk.length) break;
-            raw.load_m3u_push(chunk);
+            parse.sample(() => raw.load_m3u_push(chunk));
             unpacked += chunk.length;
             if (unpacked - reported >= 256 * 1024) { reported = unpacked; this.d.onBootBytes?.(unpacked, 0); }
             await tick();
           }
-          await this.finishCachedM3u();
+          decompress.flush('cache.playlist.decompress');
+          parse.flush('cache.playlist.parse');
+          await timeAsync('cache.playlist.index', () => this.finishCachedM3u());
         } catch (e) { raw.abort_source_staging?.(); throw e; }
         finally { unpacker.free?.(); }
       } else {

@@ -42,7 +42,7 @@ await evaljs(`(async () => {
   const seed=${process.env.BENCH_BLOB === '1' ? "new Blob([bytes])" : "bytes.buffer"};
   await new Promise((resolve,reject)=>{const t=db.transaction('blobs','readwrite');const store=t.objectStore('blobs');store.clear();store.put(seed,'upload:bench');t.oncomplete=resolve;t.onerror=()=>reject(t.error)});db.close();
 })()`);
-await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__longTasks=[]; new PerformanceObserver(l=>window.__longTasks.push(...l.getEntries().map(e=>({start:e.startTime,duration:e.duration})))).observe({entryTypes:['longtask']});` });
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `${process.env.BENCH_LEGACY === '1' ? 'WebAssembly.validate = () => false;' : ''} window.__longTasks=[]; new PerformanceObserver(l=>window.__longTasks.push(...l.getEntries().map(e=>({start:e.startTime,duration:e.duration})))).observe({entryTypes:['longtask']});` });
 await send('Emulation.setCPUThrottlingRate', { rate: 6 });
 await send('Profiler.enable');
 await send('Performance.enable');
@@ -96,7 +96,8 @@ for (let run=1;run<=2;run++) {
   }
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.cpuprofile`), JSON.stringify(profile.result.profile));
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.tasks.json`), JSON.stringify({tasks, offset: timestamp - now / 1000}));
-  console.log(JSON.stringify({run,summary,counts,manifest,partCount,movieOpen,movieDataAt,longTasks:tasks.length,maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
+  const timings = await evaljs('window.__tnTimings || []');
+  console.log(JSON.stringify({run,summary,counts,manifest,partCount,movieOpen,movieDataAt,timings,longTasks:tasks.length,maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
 }
 if (process.env.BENCH_REFRESH === '1') {
   await evaljs('window.__longTasks = []');
