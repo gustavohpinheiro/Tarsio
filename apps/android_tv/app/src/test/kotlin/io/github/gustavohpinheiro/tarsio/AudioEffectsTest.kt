@@ -28,4 +28,13 @@ class AudioEffectsTest {
         assertEquals(AudioEffects.Profile.OFF, effects.profile)
         assertEquals(0, effects.gain)
     }
+    @Test fun sessionIsAttachedOnCreationAndAgainAfterRecreation() {
+        val events = mutableListOf<String>()
+        val lifecycle = io.github.gustavohpinheiro.tarsio.player.AudioSessionLifecycle({ events += "attach:$it" }, { events += "release" })
+        lifecycle.playerCreated(31)
+        lifecycle.sessionChanged(32)
+        lifecycle.playerReleased()
+        lifecycle.playerCreated(47)
+        assertEquals(listOf("attach:31", "attach:32", "release", "attach:47"), events)
+    }
 }

@@ -50,6 +50,7 @@ class PlaybackController(
     val core: io.github.gustavohpinheiro.tarsio.core.TvCore,
 ) : PlayerPort {
     val audioEffects = AudioEffects(readPreference, writePreference)
+    private val audioSessions = AudioSessionLifecycle(audioEffects::attach, audioEffects::release)
     private var exo: ExoPlayer? = null
     private var currentBufferMs = 0
     private val subtitleOffsetUs = AtomicLong(0)
@@ -118,8 +119,9 @@ class PlaybackController(
             .setLoadControl(load)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(http))
             .build()
+        audioSessions.playerCreated(p.audioSessionId)
         p.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) { audioEffects.attach(audioSessionId) }
+            override fun onAudioSessionIdChanged(audioSessionId: Int) { audioSessions.sessionChanged(audioSessionId) }
             override fun onPlaybackStateChanged(state: Int) = publish()
             override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
             override fun onTracksChanged(tracks: Tracks) = publish()
@@ -244,7 +246,7 @@ class PlaybackController(
     }
 
     fun release() {
-        audioEffects.release()
+        audioSessions.playerReleased()
         exo?.release()
         exo = null
         _status.value = PlayerStatus()
