@@ -106,6 +106,23 @@ pub fn key_profile(ua: &str, tizen: bool, webos: bool) -> &'static str {
     else { "pc" }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleCue { pub text: String, pub start_ms: f64, pub end_ms: f64 }
+
+pub fn subtitle_add(cues: &mut Vec<SubtitleCue>, cue: SubtitleCue) {
+    if cue.text.is_empty() || !cue.start_ms.is_finite() || !cue.end_ms.is_finite() || cue.end_ms <= cue.start_ms { return; }
+    if !cues.contains(&cue) { cues.push(cue); }
+    if cues.len() > 200 { cues.drain(..cues.len() - 200); }
+}
+
+pub fn subtitle_text(cues: &[SubtitleCue], position: f64, delay: f64) -> String {
+    let t = position - delay.clamp(-5000.0, 5000.0);
+    cues.iter().filter(|c| c.start_ms <= t && t < c.end_ms).map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+pub fn subtitle_delay(delay: f64, avplay: bool) -> f64 { if avplay { delay.max(0.0) } else { delay } }
+
 /// Resolução efetiva informada pelo decodificador, não pelo título da lista.
 pub fn video_resolution(width: f64, height: f64) -> &'static str {
     if width == 0.0 || height == 0.0 { "" }
@@ -185,6 +202,22 @@ mod seek_tests {
         assert!(allow_key_remap(true, false, "", "pause"));
         assert_eq!(key_profile("Mozilla Web0S", false, false), "webos");
         assert_eq!(key_profile("Android TV", false, false), "android");
+    }
+
+    #[test]
+    fn fila_de_legendas_limita_e_desloca() {
+        use super::*;
+        let mut q = Vec::new();
+        let cue = SubtitleCue { text: "Olá".into(), start_ms: 10_000., end_ms: 12_000. };
+        subtitle_add(&mut q, cue.clone());
+        subtitle_add(&mut q, cue);
+        assert_eq!(q.len(), 1);
+        assert_eq!(subtitle_text(&q, 11_000., 1_000.), "Olá");
+        assert_eq!(subtitle_text(&q, 10_500., 1_000.), "");
+        assert_eq!(subtitle_delay(-3000., true), 0.);
+        for i in 0..200 { subtitle_add(&mut q, SubtitleCue { text: format!("{i}"), start_ms: i as f64, end_ms: i as f64 + 1. }); }
+        assert_eq!(q.len(), 200);
+        assert_eq!(subtitle_text(&q, 11_000., 1_000.), "");
     }
 
     #[test]

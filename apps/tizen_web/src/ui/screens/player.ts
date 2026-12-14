@@ -63,7 +63,7 @@ export class PlayerScreen implements Screen {
   private seekMenuIndex = 0;
   private seekSeconds = 10;
   private subtitle = h('div', { class: 'subtitle-layer' });
-  private subtitleQueue = new SubtitleQueue();
+  private subtitleQueue: SubtitleQueue;
   private subtitleTick: ReturnType<typeof setInterval> | undefined;
   private subtitleLastId: string | null = null;
   private subtitleLastPos = 0;
@@ -88,6 +88,7 @@ export class PlayerScreen implements Screen {
   private btnCredits: HTMLElement;
 
   constructor(private readonly ctx: Ctx) {
+    this.subtitleQueue = new SubtitleQueue(ctx.core.raw);
     const savedSeek = ctx.prefs?.().seekStepSeconds;
     if (savedSeek && SEEK_STEPS.includes(savedSeek)) this.seekSeconds = savedSeek;
     this.clock = h('div', { class: 'player-clock' });
@@ -584,7 +585,7 @@ export class PlayerScreen implements Screen {
     if (styleKey !== this.subtitleStyleKey) { Object.assign(this.subtitle.style, subtitleCss(style)); this.subtitle.classList.toggle('subtitle-shadow', style.background === 'shadow'); this.subtitleStyleKey = styleKey; }
     const delay = (id ? prefs.subtitleDelayByTitle?.[id] : undefined) ?? prefs.subtitleDelayMs ?? 0;
     if (this.subtitleEnabled) for (const cue of pb.adapter.subtitleCues?.(pos) ?? []) this.subtitleQueue.add(cue);
-    const text = this.subtitleQueue.textAt(pos, effectiveSubtitleDelay(delay, pb.adapter.name));
+    const text = this.subtitleQueue.textAt(pos, effectiveSubtitleDelay(this.ctx.core.raw, delay, pb.adapter.name));
     if (this.last.subtitle !== text) { this.last.subtitle = text; this.subtitle.innerHTML = safeSubtitleMarkup(text); }
   }
 

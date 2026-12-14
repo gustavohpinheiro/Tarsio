@@ -320,6 +320,9 @@ export interface EngineApi {
   resolve_logical_key(base: string, overrideKey: string): string;
   allow_key_remap(validCode: boolean, backCode: boolean, existing: string, action: string): boolean;
   key_profile(ua: string, tizen: boolean, webos: boolean): string;
+  subtitle_add(queue: string, cue: string): string;
+  subtitle_text(queue: string, position: number, delay: number): string;
+  subtitle_delay(delay: number, avplay: boolean): number;
   video_resolution(width: number, height: number): string;
   video_codec(codec: string): string;
   video_hdr(info: string): boolean;

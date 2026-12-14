@@ -268,6 +268,17 @@ impl Engine {
     pub fn resolve_logical_key(&self, base: String, override_key: String) -> String { iptv_core::playback::resolve_logical_key(&base, &override_key).to_owned() }
     pub fn allow_key_remap(&self, valid_code: bool, back_code: bool, existing: String, action: String) -> bool { iptv_core::playback::allow_key_remap(valid_code, back_code, &existing, &action) }
     pub fn key_profile(&self, ua: String, tizen: bool, webos: bool) -> String { iptv_core::playback::key_profile(&ua, tizen, webos).to_owned() }
+    pub fn subtitle_add(&self, queue: String, cue: String) -> Res<String> {
+        let mut q = serde_json::from_str(&queue).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let c = serde_json::from_str(&cue).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        iptv_core::playback::subtitle_add(&mut q, c);
+        serde_json::to_string(&q).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+    pub fn subtitle_text(&self, queue: String, position: f64, delay: f64) -> Res<String> {
+        let q: Vec<iptv_core::playback::SubtitleCue> = serde_json::from_str(&queue).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        Ok(iptv_core::playback::subtitle_text(&q, position, delay))
+    }
+    pub fn subtitle_delay(&self, delay: f64, avplay: bool) -> f64 { iptv_core::playback::subtitle_delay(delay, avplay) }
 
     pub fn video_resolution(&self, width: f64, height: f64) -> String { iptv_core::playback::video_resolution(width, height).to_owned() }
     pub fn video_codec(&self, codec: String) -> String { iptv_core::playback::video_codec(&codec).to_owned() }
