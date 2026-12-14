@@ -164,12 +164,14 @@ export class App implements Ctx {
       window.setTimeout(() => {
         bootOverlay.remove();
         if (!this.userWritable) this.toast(tr('user.corrupt'));
-        const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[]; active: string; auth_pending: boolean };
+        const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; ask_pin_on_open: boolean }[]; active: string; auth_pending: boolean };
         if (this.prefs().askProfileOnOpen || profiles.auth_pending) {
           const choose = () => this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: p.id, selected: p.id === profiles.active })), id => {
             this.selectProfile(id, () => { profileReady = true; offerAfterProfile(); }, profiles.auth_pending ? choose : undefined);
           }, () => { if (profiles.auth_pending) window.setTimeout(choose, 0); else { profileReady = true; offerAfterProfile(); } });
-          choose();
+          const prompt = profiles.auth_pending && profiles.profiles.some(p => p.id === profiles.active && p.ask_pin_on_open);
+          if (prompt) this.selectProfile(profiles.active, () => { profileReady = true; offerAfterProfile(); }, choose);
+          else choose();
         } else { profileReady = true; offerAfterProfile(); }
       }, 200);
     };
@@ -790,7 +792,7 @@ export class App implements Ctx {
       this.resume.setProfile(id);
       this.screenKey = '';
       this.refresh();
-      onDone?.();
+      window.setTimeout(() => onDone?.(), 0);
     };
     const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
     if (needsPin) {

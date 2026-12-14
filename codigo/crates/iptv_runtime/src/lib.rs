@@ -235,7 +235,7 @@ impl Runtime {
             (settings, st.sources()?, st.get_setting(SETTING_PROFILE)?)
         };
         let id = profile.unwrap_or_else(|| "1".into());
-        let requires_pin = id.parse::<i64>().ok().is_some_and(|id| lock(&self.inner.reader).profile_pin_on_open(id).unwrap_or(true));
+        let requires_pin = id.parse::<i64>().ok().is_some_and(|id| lock(&self.inner.reader).has_profile_pin(id).unwrap_or(true));
         if requires_pin {
             *lock(&self.inner.locked_previous_profile) = id.parse().ok();
             // O perfil zero não existe: as consultas sensíveis falham fechadas até a autenticação.
@@ -259,6 +259,9 @@ impl Runtime {
     pub fn snapshot(&self) -> Arc<AppState> {
         lock(&self.inner.core).snapshot()
     }
+
+    /// Perfil aguardando autenticação após a abertura, se houver.
+    pub fn pending_profile_id(&self) -> Option<i64> { *lock(&self.inner.locked_previous_profile) }
 
     /// Impede troca de perfil enquanto uma consulta de catálogo captura e filtra seus dados.
     pub fn profile_guard(&self) -> MutexGuard<'_, ()> {
@@ -305,11 +308,10 @@ impl Runtime {
             if leaving_child || target_locked {
                 let pin = pin.unwrap_or("");
                 if pin.is_empty() { return Err(iptv_store::StoreError::WrongPin.into()); }
-                // O PIN parental autoriza tanto a saída infantil quanto a recuperação.
-                let parental = st.has_pin()? && st.verify_pin(pin)?;
-                if !parental && (leaving_child || !target_locked || !st.verify_profile_pin(id, pin)?) {
-                    return Err(iptv_store::StoreError::WrongPin.into());
-                }
+                // Uma entrada válida no perfil não conta como erro no PIN parental.
+                let own = !leaving_child && target_locked && st.verify_profile_pin(id, pin)?;
+                let parental = !own && st.has_pin()? && st.verify_pin(pin)?;
+                if !own && !parental { return Err(iptv_store::StoreError::WrongPin.into()); }
             }
         }
         let target_child = st.child_policy(id)?.child;
@@ -330,6 +332,14 @@ impl Runtime {
         drop(gate);
         for effect in effects { self.inner.execute(effect); }
         self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
+    }
+
+    /// Serializa alterações de PIN com todas as rotas de troca de perfil.
+    pub fn set_profile_pin(&self, id: i64, auth: &str, new_pin: &str, ask_on_open: bool) -> Result<()> {
+        let _gate = lock(&self.inner.profile_gate);
+        let current = self.snapshot().profile.id.parse().unwrap_or(0);
+        lock(&self.inner.writer).set_profile_pin(id, current, auth, new_pin, ask_on_open)?;
         Ok(())
     }
 

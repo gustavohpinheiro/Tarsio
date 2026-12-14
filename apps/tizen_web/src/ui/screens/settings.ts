@@ -260,10 +260,14 @@ export class SettingsScreen extends MainScreen {
             ], action => {
               if (action === 'select') { this.ctx.selectProfile(profile.id); return; }
               if (action === 'pin' || action === 'pin_remove') {
+                if (!this.ctx.core.raw.has_pin() && (profile.id !== state.active || action === 'pin_remove')) {
+                  this.ctx.modal.choose(tr('profile.set_parental_first'), [{ label: tr('profile.set_parental'), value: 'set' }], () => this.setPin());
+                  return;
+                }
                 const proceed = (auth: string) => {
                   if (action === 'pin_remove') {
                     try { this.ctx.core.raw.set_profile_pin(profile.id, auth, '', true); this.ctx.persistUser(); this.refresh(); }
-                    catch { this.ctx.persistUser(); return tr('profile.pin_wait'); }
+                    catch { this.ctx.persistUser(); return tr(this.ctx.core.raw.profile_pin_wait_seconds(profile.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
                     return;
                   }
                   window.setTimeout(() => this.ctx.modal.pin(tr('set.pin_new'), pin => {
@@ -271,7 +275,7 @@ export class SettingsScreen extends MainScreen {
                       { label: tr('common.yes'), value: true }, { label: tr('common.no'), value: false },
                     ], ask => {
                       try { this.ctx.core.raw.set_profile_pin(profile.id, auth, pin, ask); this.ctx.persistUser(); this.refresh(); }
-                      catch { this.ctx.persistUser(); this.ctx.toast(tr('profile.pin_wait')); }
+                      catch { this.ctx.persistUser(); this.ctx.toast(tr(this.ctx.core.raw.profile_pin_wait_seconds(profile.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong')); }
                     }), 0);
                   }), 0);
                 };
@@ -293,7 +297,7 @@ export class SettingsScreen extends MainScreen {
                       const options = this.ctx.core.raw.child_categories(profile.id, pin);
                       window.setTimeout(() => this.childCategories(profile.id, pin, options), 0);
                     }
-                  } catch { this.ctx.persistUser(); return tr('profile.pin_wait'); }
+                  } catch { this.ctx.persistUser(); return tr(this.ctx.core.raw.profile_pin_wait_seconds(profile.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
                 };
                 if (this.ctx.core.raw.has_pin()) this.ctx.modal.pin(tr('set.pin_unlock'), run);
                 else if (profile.child || action === 'child') this.ctx.modal.choose(tr('profile.child_warning'), [

@@ -1076,3 +1076,20 @@ fn provedor_indisponivel_nao_impede_restringir_perfil_adulto() {
     e.set_child_policy(e.snapshot().profile_id, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
     assert_eq!(e.access_revision(), 2);
 }
+
+#[test]
+fn pin_de_perfil_passa_pela_limpeza_e_permite_recuperacao_parental() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.set_pin("123456".into()).unwrap();
+    let id = e.add_profile("Ana".into()).unwrap();
+    let probe = Arc::new(AccessProbe::default());
+    e.set_access_listener(Some(probe.clone()));
+    e.set_profile_pin(id, "123456".into(), "4321".into(), true).unwrap();
+    assert!(e.profiles().unwrap().iter().find(|p| p.id == id).unwrap().has_pin);
+    assert!(e.select_profile(id).is_err());
+    assert!(e.select_profile_with_pin(id, "0000".into()).is_err());
+    e.select_profile_with_pin(id, "123456".into()).unwrap();
+    assert_eq!(e.snapshot().profile_id, id);
+    assert!(probe.events.lock().unwrap().iter().any(|v| v == "before"));
+}

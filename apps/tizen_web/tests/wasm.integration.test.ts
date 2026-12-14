@@ -69,6 +69,7 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
     const first = new Engine();
     first.set_pin('123456', 'salt');
+    expect(() => first.set_pin('0000', 'other')).toThrow();
     first.add_profile('ana', 'Ana');
     first.set_profile_pin('ana', '123456', '4321', true);
     expect(() => first.select_profile('ana')).toThrow();
@@ -79,6 +80,46 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     expect(() => second.select_profile('ana')).toThrow();
     second.select_profile_with_pin('ana', '123456');
     expect(JSON.parse(second.profiles()).auth_pending).toBe(false);
+  });
+  it('não bloqueia o PIN parental quando o PIN pessoal é usado corretamente', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.set_pin('123456', 'salt');
+    e.add_profile('ana', 'Ana');
+    e.set_profile_pin('ana', '123456', '4321', true);
+    for (let i = 0; i < 6; i++) {
+      e.select_profile_with_pin('ana', '4321');
+      e.select_profile('default');
+    }
+    e.select_profile_with_pin('ana', '123456');
+    expect(JSON.parse(e.profiles()).active).toBe('ana');
+  });
+  it('exige escolha de perfil mesmo quando o pedido direto ao abrir está desligado', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.profiles();
+    e.set_profile_pin('default', '', '4321', false);
+    const reopened = new Engine();
+    reopened.load_user_json(e.user_json());
+    const state = JSON.parse(reopened.profiles());
+    expect(state.auth_pending).toBe(true);
+    expect(state.profiles[0].ask_pin_on_open).toBe(false);
+    expect(() => reopened.select_profile('default')).toThrow();
+    reopened.select_profile_with_pin('default', '4321');
+  });
+  it('não sai de perfil infantil protegido na abertura usando PIN pessoal', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.set_pin('123456', 'salt');
+    e.add_profile('kids', 'Kids');
+    e.configure_child('kids', true, '123456');
+    e.set_profile_pin('kids', '123456', '4321', true);
+    e.select_profile_with_pin('kids', '4321');
+    const reopened = new Engine();
+    reopened.load_user_json(e.user_json());
+    expect(() => reopened.select_profile_with_pin('default', '4321')).toThrow();
+    reopened.select_profile_with_pin('default', '123456');
+    expect(JSON.parse(reopened.profiles()).active).toBe('default');
   });
   it('permite sair do infantil sem PIN parental', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };

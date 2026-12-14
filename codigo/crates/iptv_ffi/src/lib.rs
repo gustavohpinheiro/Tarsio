@@ -2582,6 +2582,8 @@ impl Engine {
 
     // ----------------------------------------------------- perfis, PIN e parental
 
+    pub fn pending_profile_id(&self) -> Option<i64> { self.rt.pending_profile_id() }
+
     pub fn profiles(&self) -> Res<Vec<ProfileInfo>> {
         self.rt
             .read(|st| -> Result<_, iptv_store::StoreError> {
@@ -2696,8 +2698,8 @@ impl Engine {
 
     pub fn set_profile_pin(&self, id: i64, auth: String, new_pin: String, ask_on_open: bool) -> Res<()> {
         let _access_gate = lock(&self.access_gate);
-        let mut change = self.begin_access_change(true)?;
-        self.rt.write(|st| st.set_profile_pin(id, self.profile_id(), &auth, &new_pin, ask_on_open))?;
+        let mut change = self.begin_access_change(false)?;
+        self.rt.set_profile_pin(id, &auth, &new_pin, ask_on_open)?;
         change.changed = true;
         Ok(())
     }

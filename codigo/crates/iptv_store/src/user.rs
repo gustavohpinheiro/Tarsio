@@ -569,6 +569,8 @@ impl Store {
         if !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
         }
+        // Dados inválidos não devem liberar acesso; perfis infantis válidos não exigem PIN.
+        for profile in self.profiles()? { self.child_policy(profile.id)?; }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM parental", [])?;
         tx.execute("UPDATE categories SET locked = 0", [])?;

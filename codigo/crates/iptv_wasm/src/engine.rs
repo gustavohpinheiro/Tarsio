@@ -4185,7 +4185,7 @@ impl Engine {
         self.access_revision += 1;
         self.ensure_profiles();
         let active = self.user.active_profile.clone();
-        self.user.profile_auth_pending = self.user.profile_pins.get(&active).is_some_and(|p| p.ask_on_open);
+        self.user.profile_auth_pending = self.user.profile_pins.contains_key(&active);
         let name = self.user.profiles.iter().find(|p| p.id == active).unwrap().name.clone();
         self.core.dispatch(Action::SelectProfile { id: active, name });
         self.trim_recommendation_history();
@@ -4247,8 +4247,9 @@ impl Engine {
         let target_locked = self.user.profile_pins.contains_key(id);
         if leaving_child || target_locked {
             if pin.is_empty() { return Err("PIN necessário".into()); }
-            let parental = self.has_pin() && self.verify_pin(pin);
-            if !parental && (leaving_child || !self.verify_profile_pin(id, pin)) { return Err("PIN inválido".into()); }
+            let own = !leaving_child && target_locked && self.verify_profile_pin(id, pin);
+            let parental = !own && self.has_pin() && self.verify_pin(pin);
+            if !own && !parental { return Err("PIN inválido".into()); }
         }
         self.user.profile_auth_pending = false;
         self.access_revision += 1;
