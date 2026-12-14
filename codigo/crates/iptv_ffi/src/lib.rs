@@ -2440,6 +2440,7 @@ impl Engine {
             let next = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
                 .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?;
             self.rt.select_profile(next.id, next.name, None)?;
+            access_change.changed = true;
         }
         self.rt.write(|st| st.remove_profile(id))?;
         access_change.changed = true;
