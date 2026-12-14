@@ -45,6 +45,9 @@ import { WatchedScreen } from './screens/watched';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
+import { TvRelay, allowRelayMessage } from '../core/relay';
+import { base64url, randomBytes } from '../../../relay/public/protocol.js';
+import type { Secrets } from '../core/storage';
 
 const RUST_SCREEN: Record<Route, string> = {
   home: 'home',
@@ -60,6 +63,7 @@ const RUST_SCREEN: Record<Route, string> = {
 };
 
 export class App implements Ctx {
+  relay?: TvRelay;
   readonly store = new Store(createKV());
   readonly blobs = new PackedBlobStore(createBlobStore());
   net!: Net;
@@ -477,6 +481,7 @@ export class App implements Ctx {
     this.stage.appendChild(this.statusEl);
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
+    this.relay = new TvRelay((import.meta.env.VITE_RELAY_URL as string | undefined) || '', message => { void this.receiveRelay(message); });
     this.refresh();
     watchdog.stage(tr('boot.catalog_stage'));
 
@@ -1167,6 +1172,46 @@ export class App implements Ctx {
     }
     const handled = this.route(k);
     if (handled) e.preventDefault();
+  }
+
+  private async receiveRelay(value: unknown): Promise<void> {
+    if (!value || typeof value !== 'object') return;
+    const m = value as Record<string, unknown>;
+    let child = true;
+    try {
+      const profiles = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+      const active = profiles.profiles.find(p => p.id === profiles.active);
+      child = !active || active.child;
+    } catch { return; }
+    if (!allowRelayMessage(child, this.core.snapshot().screen, this.modal.open, m.type)) return;
+    if (m.type === 'key' && typeof m.key === 'string' && ['up', 'down', 'left', 'right', 'ok', 'back'].includes(m.key)) {
+      this.route(m.key as LogicalKey); return;
+    }
+    if (m.type === 'text' && typeof m.text === 'string' && m.text.length <= 65536) {
+      const target = document.activeElement;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        target.value = m.text; target.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return;
+    }
+    if (m.type !== 'source' || child) return;
+    const id = 'r' + base64url(randomBytes(12));
+    const common = { id, name: tr('relay.source'), username: null, secret_ref: null, user_agent: null, refresh_hours: 12 };
+    let source: SourceRecord, upload: string | null = null, password: string | null = null;
+    if (m.kind === 'm3u' && typeof m.value === 'string' && /^https?:\/\//i.test(m.value)) source = { ...common, kind: 'm3u_url', url: m.value };
+    else if (m.kind === 'm3u' && typeof m.value === 'string' && !isTizen() && m.value.trimStart().startsWith('#EXTM3U')) { source = { ...common, kind: 'm3u_file', url: 'relay.m3u' }; upload = m.value; }
+    else if (m.kind === 'xtream' && typeof m.url === 'string' && /^https?:\/\//i.test(m.url) && typeof m.username === 'string' && !!m.username && typeof m.password === 'string' && !!m.password) {
+      source = { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: 'src:' + id }; password = m.password;
+    } else return;
+    try {
+      const fx = this.core.dispatch({ type: 'add_source', source });
+      if (!this.core.snapshot().sources.some(s => s.id === id)) throw new Error(tr('form.required'));
+      if (password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
+      if (upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
+      const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+      if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
+    } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); return; }
+    this.refresh();
   }
 
   private route(k: LogicalKey): boolean {

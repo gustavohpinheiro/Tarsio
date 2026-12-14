@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -73,6 +74,9 @@ import io.github.gustavohpinheiro.tarsio.core.readThemePref
 import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.nav.NavState
 import io.github.gustavohpinheiro.tarsio.nav.Route
+import io.github.gustavohpinheiro.tarsio.relay.RelayClient
+import io.github.gustavohpinheiro.tarsio.relay.allowRemoteAction
+import io.github.gustavohpinheiro.tarsio.relay.focusedRemoteText
 import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
 import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
@@ -127,6 +131,8 @@ import uniffi.iptv_ffi.ScreenId
 import uniffi.iptv_ffi.UiAction
 
 class MainActivity : ComponentActivity() {
+    private lateinit var relay: RelayClient
+    var relaySettings = false
     var requestPip: (() -> Unit)? = null
     var pipActive by mutableStateOf(false)
         private set
@@ -150,9 +156,55 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as TarsioApp
+        relay = RelayClient(this, BuildConfig.RELAY_URL) { message ->
+            val core = app.core
+            val type = message.optString("type")
+            if (!allowRemoteAction(core.state.value.child, relaySettings, type)) return@RelayClient
+            when (type) {
+                "key" -> {
+                    val code = when (message.optString("key")) {
+                        "up" -> android.view.KeyEvent.KEYCODE_DPAD_UP
+                        "down" -> android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                        "left" -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                        "right" -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                        "ok" -> android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                        "back" -> android.view.KeyEvent.KEYCODE_BACK
+                        else -> 0
+                    }
+                    if (code != 0) { dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code)); dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code)) }
+                }
+                "text" -> {
+                    val text = message.optString("text")
+                    if (text.length <= 65536) focusedRemoteText.send(text)
+                }
+                "source" -> lifecycleScope.launch(Dispatchers.IO) {
+                    if (core.state.value.child) return@launch
+                    val name = getString(R.string.relay_source)
+                    runCatching {
+                        when (message.optString("kind")) {
+                            "m3u" -> {
+                                val value = message.optString("value")
+                                if (value.startsWith("http://", true) || value.startsWith("https://", true)) core.addSourceM3u(name, value, null)
+                                else if (value.trimStart().startsWith("#EXTM3U")) core.addSourceM3uBytes(name, value.toByteArray())
+                                Unit
+                            }
+                            "xtream" -> {
+                                val url = message.optString("url"); val user = message.optString("username"); val pass = message.optString("password")
+                                if ((url.startsWith("http://", true) || url.startsWith("https://", true)) && user.isNotBlank() && pass.isNotBlank()) core.addSourceXtream(name, url, user, pass, null)
+                                Unit
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+        }
         homeLink = intent?.data
         setContent { Root(app, homeLink, { homeLink = null }) { finish() } }
     }
+    override fun onStart() { super.onStart(); relay.start() }
+    override fun onStop() { relay.stop(); super.onStop() }
+    fun relayClient(): RelayClient = relay
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -358,6 +410,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
 
     fun go(r: Route) {
         if (r.isRoot) nav.goRoot(r) else nav.push(r)
+        host?.relaySettings = nav.current == Route.Settings
         route = nav.current
     }
 
@@ -377,6 +430,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
             route != Route.Home -> go(Route.Home)
             else -> exitApp()
         }
+        host?.relaySettings = nav.current == Route.Settings
     }
 
     LaunchedEffect(playerState.accessDenied) {
@@ -529,7 +583,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
                         Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
                         Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
-                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs)
+                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient())
                         is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back, onOpen = openDetail)
                         is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back, onOpen = openDetail)
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },

@@ -18,6 +18,8 @@ import { TMDB_SITE } from '../../core/tmdb';
 import { epgErrorText, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
+import QRCode from 'qrcode';
+import { isRelayConfigured } from '../../core/relay';
 
 export const APP_VERSION = '0.1.0';
 
@@ -33,11 +35,12 @@ interface Row {
   loading?: boolean;
 }
 
-type SectionId = 'profiles' | 'sources' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'profiles', key: 'profile.title' },
   { id: 'sources', key: 'set.sources' },
+  ...(isRelayConfigured((import.meta.env.VITE_RELAY_URL as string | undefined) || '') ? [{ id: 'relay' as const, key: 'relay.title' }] : []),
   { id: 'epg', key: 'set.epg' },
   { id: 'imdb', key: 'imdb.title' },
   { id: 'tmdb', key: 'tmdb.title' },
@@ -87,6 +90,23 @@ export function imdbProgressLines(st: ImdbState): string[] {
 }
 
 export class SettingsScreen extends MainScreen {
+  private pairing = false;
+  private pairPhone(): void {
+    const relay = this.ctx.relay;
+    if (!relay || this.pairing) return;
+    this.pairing = true;
+    void relay.create().then(url => {
+      const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+      if (!state.profiles.some(p => p.id === state.active && !p.child)) { relay.revoke(); throw new Error('Profile changed'); }
+      return QRCode.toDataURL(url, { width: 340, margin: 4 });
+    }).then(src => {
+      const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+      if (!state.profiles.some(p => p.id === state.active && !p.child)) { relay.revoke(); return; }
+      const img = h('img', { attrs: { src, alt: tr('relay.scan') } });
+      const el = h('div', { class: 'modal' }, h('h2', { text: tr('relay.scan') }), img);
+      this.ctx.modal.show({ el, onKey: key => { if (key === 'back' || key === 'ok') { this.ctx.modal.closeTop(); this.refresh(); } return true; } });
+    }).catch(() => this.ctx.toast(tr('profile.error'))).finally(() => { this.pairing = false; });
+  }
   private shortcuts(): void {
     const profile = detectKeyProfile(this.ctx.core.raw, navigator.userAgent);
     const overrides = this.ctx.prefs().keyOverrides || {};
@@ -366,6 +386,12 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: '+ ' + tr('set.add_m3u_url'), run: () => this.addM3u() });
         if (!isTizen()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
         rows.push({ label: '+ ' + tr('set.add_xtream'), run: () => this.addXtream() });
+        break;
+      }
+      case 'relay': {
+        if (!this.ctx.relay?.enabled) break;
+        if (this.ctx.relay.paired) rows.push({ label: tr('relay.device'), run: () => this.ctx.modal.confirm(tr('relay.revoke'), () => { this.ctx.relay?.revoke(); this.refresh(); }) });
+        rows.push({ label: '+ ' + tr('relay.pair'), run: () => this.pairPhone() });
         break;
       }
       case 'epg': {

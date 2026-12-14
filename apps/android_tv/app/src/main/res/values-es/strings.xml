@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="relay_title">Dispositivos vinculados</string>
+    <string name="relay_pair">Vincular teléfono</string>
+    <string name="relay_revoke">Revocar vínculo</string>
+    <string name="relay_scan">Escanea el QR con el teléfono</string>
+    <string name="relay_source">Fuente enviada desde el teléfono</string>
     <string name="app_name">Tarsio</string>
     <string name="nav_home">Inicio</string>
     <string name="nav_live">En vivo</string>

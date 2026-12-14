@@ -60,6 +60,7 @@ fun readEmbeddedTmdbKey(): String {
 val embeddedTmdbKeyEscaped: String = readEmbeddedTmdbKey()
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
+val relayUrlEscaped = (System.getenv("TARSIO_RELAY_URL") ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "io.github.gustavohpinheiro.tarsio"
@@ -73,6 +74,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "TMDB_EMBEDDED_KEY", "\"$embeddedTmdbKeyEscaped\"")
+        buildConfigField("String", "RELAY_URL", "\"$relayUrlEscaped\"")
         // As 4 ABIs: aparelhos reais (armv7/arm64) e emulador (x86/x86_64).
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
     }
@@ -176,6 +178,7 @@ dependencies {
     val okhttp = "4.12.0"
     implementation("com.squareup.okhttp3:okhttp:$okhttp")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:$okhttp")
+    implementation("com.google.zxing:core:3.5.3")
     // Aplica o perfil de classes quentes (baseline-prof.txt) na primeira execução (builds release).
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="relay_title">Aparelhos pareados</string>
+    <string name="relay_pair">Parear celular</string>
+    <string name="relay_revoke">Revogar pareamento</string>
+    <string name="relay_scan">Leia o QR com o celular</string>
+    <string name="relay_source">Fonte enviada pelo celular</string>
     <string name="app_name">Tarsio</string>
     <string name="nav_home">Início</string>
     <string name="nav_live">Ao vivo</string>
