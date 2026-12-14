@@ -9,7 +9,6 @@ import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
 import { classifyQuality, streamType, type AspectMode } from '../../player/adapter';
-import { seekStep } from '../../player/seek';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
@@ -560,7 +559,7 @@ export class PlayerScreen implements Screen {
     if (dur <= 0) return;
     if (this.seekDirection !== direction || this.seekTarget === null) this.seekCount = 0;
     this.seekDirection = direction;
-    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) + direction * seekStep(this.seekCount++)));
+    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) + direction * this.ctx.core.raw.seek_step_ms(this.seekCount++)));
     this.timeline = true;
     if (this.seekTimer) clearTimeout(this.seekTimer);
     this.seekTimer = setTimeout(() => this.finishSeek(true), 700);

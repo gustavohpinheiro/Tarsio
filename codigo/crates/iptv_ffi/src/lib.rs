@@ -261,6 +261,11 @@ impl Engine {
 
 #[uniffi::export]
 impl Engine {
+    /// Incremento do avanço acelerado em milissegundos.
+    pub fn seek_step_ms(&self, repetitions: u32) -> u32 {
+        iptv_core::playback::seek_step_ms(repetitions)
+    }
+
     /// Abre o núcleo. `data_dir` é um diretório privado do app (banco e listas importadas).
     #[uniffi::constructor]
     pub fn new(

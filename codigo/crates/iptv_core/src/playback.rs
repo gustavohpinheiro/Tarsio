@@ -84,6 +84,20 @@ pub fn buffer_timeout_seconds(buffer_ms: u32) -> u32 {
     }
 }
 
+/// Incremento do avanço acelerado em milissegundos, a cada três repetições.
+pub fn seek_step_ms(repetitions: u32) -> u32 {
+    [10_000, 30_000, 60_000, 120_000, 300_000][(repetitions / 3).min(4) as usize]
+}
+
+#[cfg(test)]
+mod seek_tests {
+    #[test]
+    fn degraus_do_avanco() {
+        assert_eq!([0, 2, 3, 5, 6, 9, 12, 30, u32::MAX].map(super::seek_step_ms),
+                   [10_000, 10_000, 30_000, 30_000, 60_000, 120_000, 300_000, 300_000, 300_000]);
+    }
+}
+
 #[cfg(test)]
 mod buffer_preset_tests {
     use super::*;

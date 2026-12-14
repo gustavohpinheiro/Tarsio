@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
 import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
 import { PlayerScreen } from '../src/ui/screens/player';
 import { ModalHost } from '../src/ui/modal';
@@ -34,6 +35,8 @@ class FakeElement {
 }
 const fakeDocument = { createElement: () => new FakeElement(), createTextNode: (s: string) => { const n = new FakeElement(); n.textContent = s; return n; } };
 function setup() {
+  const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+  const seekEngine = new Engine();
   const root = new FakeElement();
   const modal = new ModalHost(root as unknown as HTMLElement);
   const tracks: TrackInfo[] = [
@@ -46,7 +49,7 @@ function setup() {
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
   const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeOf: () => hasNext ? { id: 'next' } : null, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
-  const ctx = { playback, modal, dispatch, core: { raw: {}, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
+  const ctx = { playback, modal, dispatch, core: { raw: seekEngine, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
   return { screen, root, modal, key, seekTo, seekBy, prefs, savePrefs, ctx, selectTrack, dispatch, playback, setNext: (v: boolean) => { hasNext = v; } };

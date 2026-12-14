@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { seekStep } from '../src/player/seek';
+import { createRequire } from 'node:module';
 import { aspectRect, classifyQuality, codecName, letterboxRect, pixelAspect, automaticVideoRect, parsePixelAspect } from '../src/player/adapter';
 import { detectKeyProfile, mapKey, isBackCode, remapKey } from '../src/input/keys';
 describe('key profiles', () => {
@@ -16,7 +16,9 @@ describe('key profiles', () => {
 });
 describe('player OSD calculations', () => {
   it('accelerates in steps of three repeats', () => {
-    expect([0, 3, 6, 9, 12, 30].map(seekStep)).toEqual([10000, 30000, 60000, 120000, 300000, 300000]);
+    const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+    const engine = new Engine();
+    expect([0, 2, 3, 5, 6, 9, 12, 30].map(n => engine.seek_step_ms(n))).toEqual([10000, 10000, 30000, 30000, 60000, 120000, 300000, 300000]);
   });
   it('centers forced ratios', () => {
     const r = { x: 0, y: 0, w: 1920, h: 1080 };

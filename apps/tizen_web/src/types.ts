@@ -316,6 +316,7 @@ export interface TmdbSessionApi {
 
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
+  seek_step_ms(repetitions: number): number;
   next_episode_due?(position: number, duration: number, credits?: number): boolean;
   intro_skip_target?(position: number, start: number, end: number): number | undefined;
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;

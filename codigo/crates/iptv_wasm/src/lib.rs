@@ -79,6 +79,10 @@ impl Engine {
         iptv_core::playback::buffer_timeout_seconds(buffer_ms)
     }
 
+    pub fn seek_step_ms(&self, repetitions: u32) -> u32 {
+        iptv_core::playback::seek_step_ms(repetitions)
+    }
+
     pub fn xtream_preferred_format(
         &self,
         account: Option<String>,
