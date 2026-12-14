@@ -61,6 +61,8 @@ pub struct CacheUse {
     at: i64,
     #[serde(default)]
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 #[cfg(test)]
@@ -72,10 +74,10 @@ mod access_cache_tests {
         let mut e = Engine::new();
         let now = 100 * 86400;
         e.user.cache_uses = vec![
-            CacheUse { kind: "vod".into(), at: now - 86400, id: String::new() },
-            CacheUse { kind: "vod".into(), at: now - 2 * 86400, id: String::new() },
-            CacheUse { kind: "live".into(), at: now - 3600, id: String::new() },
-            CacheUse { kind: "series".into(), at: now - 100 * 86400, id: String::new() },
+            CacheUse { kind: "vod".into(), at: now - 86400, id: String::new(), source: None },
+            CacheUse { kind: "vod".into(), at: now - 2 * 86400, id: String::new(), source: None },
+            CacheUse { kind: "live".into(), at: now - 3600, id: String::new(), source: None },
+            CacheUse { kind: "series".into(), at: now - 100 * 86400, id: String::new(), source: None },
         ];
         assert_eq!(e.cache_kind_order(now), json!(["vod", "live", "series"]));
         e.profiles();
@@ -83,7 +85,7 @@ mod access_cache_tests {
         e.add_profile("outro", "Outro").unwrap();
         e.select_profile("outro").unwrap();
         assert_eq!(e.cache_kind_order(now), json!(["live", "vod", "series"]));
-        e.user.cache_uses.push(CacheUse { kind: "series".into(), at: now, id: String::new() });
+        e.user.cache_uses.push(CacheUse { kind: "series".into(), at: now, id: String::new(), source: None });
         assert_eq!(e.cache_kind_order(now), json!(["series", "live", "vod"]));
         e.select_profile(&original).unwrap();
         assert_eq!(e.cache_kind_order(now), json!(["vod", "live", "series"]));
@@ -93,6 +95,46 @@ mod access_cache_tests {
         assert_eq!(restored.cache_kind_order(now), json!(["vod", "live", "series"]));
         restored.select_profile("outro").unwrap();
         assert_eq!(restored.cache_kind_order(now), json!(["series", "live", "vod"]));
+    }
+
+    #[test]
+    fn ordem_de_fontes_usa_historico_do_perfil_e_sobrevive_ao_boot() {
+        let mut e = Engine::new();
+        for source in ["a", "b", "c"] {
+            let text = format!("#EXTM3U\n#EXTINF:-1,Filme {source}\nhttp://x/movie/{source}.mp4\n");
+            e.load_m3u(source, text.as_bytes(), None).unwrap();
+        }
+        let id_b = e.store.vod.iter().find(|item| item.source_id == "b").unwrap().id.clone();
+        let id_c = e.store.vod.iter().find(|item| item.source_id == "c").unwrap().id.clone();
+        assert!(e.cache_record_use(&id_b, 100));
+        assert!(e.cache_record_use(&id_b, 101));
+        assert!(e.cache_record_use(&id_c, 102));
+        let sources = vec!["a".into(), "c".into(), "b".into()];
+        assert_eq!(e.cache_source_order(&sources, 103), json!(["b", "c", "a"]));
+        e.profiles();
+        let original = e.user.active_profile.clone();
+        e.add_profile("outro", "Outro").unwrap();
+        e.select_profile("outro").unwrap();
+        assert_eq!(e.cache_source_order(&sources, 103), json!(["a", "c", "b"]));
+        assert!(e.cache_record_use(&id_c, 103));
+        assert_eq!(e.cache_source_order(&sources, 104), json!(["c", "a", "b"]));
+        e.select_profile(&original).unwrap();
+        let saved = e.user_json();
+        let mut restored = Engine::new();
+        restored.load_user_json(&saved).unwrap();
+        assert_eq!(restored.cache_source_order(&sources, 103), json!(["b", "c", "a"]));
+    }
+
+    #[test]
+    fn ordem_de_fontes_resolve_historico_antigo_pela_previa() {
+        let mut e = Engine::new();
+        e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/b.mp4\n", None).unwrap();
+        let item = e.store.vod[0].clone();
+        let mut restored = Engine::new();
+        restored.cache_import_history(&json!([{"id": item.id, "kind": "vod", "at": 100}]).to_string()).unwrap();
+        let home = json!({"source":"b", "live":[], "vod":[item], "series":[]});
+        restored.cache_home_load("b", &home.to_string()).unwrap();
+        assert_eq!(restored.cache_source_order(&["a".into(), "b".into()], 101), json!(["b", "a"]));
     }
 
     #[test]
@@ -126,7 +168,7 @@ mod access_cache_tests {
     #[test]
     fn importacao_mescla_historico_legado_sem_duplicar_uso_existente() {
         let mut e = Engine::new();
-        e.user.cache_uses.push(CacheUse { kind: "vod".into(), at: 100, id: "filme".into() });
+        e.user.cache_uses.push(CacheUse { kind: "vod".into(), at: 100, id: "filme".into(), source: None });
         let data = json!([
             {"id":"filme", "kind":"vod", "at":90},
             {"id":"canal", "kind":"live", "at":99}
@@ -980,7 +1022,8 @@ impl Engine {
             .or_else(|| self.home_pos(id).map(|(kind, _)| kind))
             .or_else(|| self.find_episode(id).map(|_| Kind::Series));
         let Some(kind) = kind else { return false; };
-        self.user.cache_uses.push(CacheUse { kind: kind.name().into(), at: now, id: id.into() });
+        let source = self.cache_item_source(id);
+        self.user.cache_uses.push(CacheUse { kind: kind.name().into(), at: now, id: id.into(), source });
         if self.user.cache_uses.len() > 128 {
             self.user.cache_uses.drain(..self.user.cache_uses.len() - 128);
         }
@@ -1002,6 +1045,33 @@ impl Engine {
         json!(scores.map(|(_, _, kind)| kind.name()))
     }
 
+    fn cache_item_source(&self, id: &str) -> Option<String> {
+        let id = id.strip_prefix("ep:").and_then(|s| s.rsplit_once(':').map(|(series, _)| series)).unwrap_or(id);
+        let source = |store: &Store, kind: Kind, pos: u32| match kind {
+            Kind::Live => store.live.get(pos as usize).map(|x| x.source_id.clone()),
+            Kind::Vod => store.vod.get(pos as usize).map(|x| x.source_id.clone()),
+            Kind::Series => store.series.get(pos as usize).map(|x| x.source_id.clone()),
+        };
+        self.preview_pos(id).and_then(|(kind, pos)| source(self.preview_store()?, kind, pos))
+            .or_else(|| self.store.by_id.get(id).and_then(|&(kind, pos)| source(&self.store, kind, pos)))
+            .or_else(|| self.home_pos(id).and_then(|(kind, pos)| source(&self.home_preview, kind, pos)))
+    }
+
+    /// Ordena apenas as fontes fornecidas; empates preservam a ordem original.
+    pub fn cache_source_order(&self, sources: &[String], now: i64) -> Value {
+        let mut scores: Vec<_> = sources.iter().enumerate().map(|(i, source)| (0u32, i64::MIN, i, source)).collect();
+        for usage in self.user.cache_uses.iter().rev().take(128) {
+            let source = usage.source.clone().or_else(|| self.cache_item_source(&usage.id));
+            let Some(score) = scores.iter_mut().find(|score| Some(score.3.as_str()) == source.as_deref()) else { continue; };
+            let age = now.saturating_sub(usage.at).max(0);
+            let weight = if age <= 7 * 86400 { 4 } else if age <= 30 * 86400 { 2 } else if age <= 90 * 86400 { 1 } else { 0 };
+            score.0 += weight;
+            if weight != 0 { score.1 = score.1.max(usage.at); }
+        }
+        scores.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+        json!(scores.into_iter().map(|score| score.3).collect::<Vec<_>>())
+    }
+
     pub fn cache_requested_kind(&self) -> &'static str {
         match self.core.snapshot().screen {
             Screen::Live => "live",
@@ -1019,7 +1089,7 @@ impl Engine {
                 if known.contains(id) { return None; }
                 let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
                     .or_else(|| self.find_episode(id).map(|_| Kind::Series))?;
-                Some(CacheUse { kind: kind.name().into(), at: progress.at, id: id.clone() })
+                Some(CacheUse { kind: kind.name().into(), at: progress.at, id: id.clone(), source: self.cache_item_source(id) })
             }).collect();
         events.sort_by_key(|event| std::cmp::Reverse(event.at));
         let mut seen = HashSet::new();

@@ -418,6 +418,52 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(seen).toEqual(['series', 'vod', 'live']);
   });
 
+  it.each([2, 3])('ordena %i fontes por perfil e antecipa o tipo aberto na atual e nas seguintes', async (count) => {
+    const first = stack(); const net = new Net(); const store = new Store(new MemoryKV());
+    const sources: SourceRecord[] = Array.from({ length: count }, (_, i) => ({ id: `fonte${i}`, name: `Fonte ${i}`, kind: 'm3u_url', url: `http://lista.invalid/${i}`, username: null, secret_ref: null, user_agent: null, refresh_hours: null }));
+    const writer = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 103, onStatus: () => undefined });
+    for (const source of sources) {
+      await first.blobs.put(`playlist:${source.id}`, enc(playlist().replace(/srv\.invalid/g, `${source.id}.invalid`)));
+      expect(await writer.loadFromCache(source)).toBe(true);
+    }
+    const preferred = first.core.page('vod', '', 0, count).items[count - 1];
+    expect(preferred).toBeDefined();
+    expect(first.engine.cache_record_use!(preferred.id, 100)).toBe(true);
+    await writer.persistPendingParsed(sources);
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    next.engine.load_user_json(first.engine.user_json());
+    const reads = vi.spyOn(first.inner, 'get');
+    const sourceOrder = vi.spyOn(next.engine, 'cache_source_order');
+    next.engine.cache_kind_order = () => '["live","vod","series"]';
+    let screen: 'home' | 'series' = 'home';
+    next.engine.cache_requested_kind = () => screen === 'series' ? 'series' : '';
+    let current = ''; const begun: string[] = []; const pages: string[] = [];
+    const begin = next.engine.parsed_cache_begin!.bind(next.engine);
+    vi.spyOn(next.engine as Required<EngineApi>, 'parsed_cache_begin').mockImplementation(source => { current = source; begun.push(source); return begin(source); });
+    const push = next.engine.parsed_cache_push_compact!.bind(next.engine);
+    vi.spyOn(next.engine as Required<EngineApi>, 'parsed_cache_push_compact').mockImplementation((kind, json, template) => {
+      if (['live', 'vod', 'series'].includes(kind)) pages.push(`${current}:${kind}`);
+      const result = push(kind, json, template);
+      if (current === sources[count - 1].id && kind === 'live') screen = 'series';
+      return result;
+    });
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 103, onStatus: () => undefined });
+    await reader.loadAllFromCache(sources, true);
+    const keys = reads.mock.calls.map(([key]) => key);
+    const firstPart = keys.findIndex(key => key.includes(':part:'));
+    for (const source of sources) {
+      const home = keys.findIndex(key => key.startsWith(`parsed-home:${source.id}:`));
+      expect(home).toBeGreaterThanOrEqual(0);
+      expect(home).toBeLessThan(firstPart);
+    }
+    expect(begun).toEqual([sources[count - 1].id, ...sources.slice(0, -1).map(source => source.id)]);
+    expect(sourceOrder).toHaveBeenCalledTimes(count);
+    const firstId = sources[count - 1].id;
+    expect(pages.indexOf(`${firstId}:series`)).toBeLessThan(pages.lastIndexOf(`${firstId}:live`));
+    for (const source of sources.slice(0, -1)) expect(pages.find(page => page.startsWith(`${source.id}:`))).toBe(`${source.id}:series`);
+    expect(JSON.parse(next.engine.counts())).toMatchObject({ live: 400 * count, vod: count, series: count });
+  });
+
   it('antecipa detalhes pedidos e aplica sinopse mesmo antes do índice do tipo', async () => {
     const first = stack(); const src: SourceRecord = { id: 'detalhes', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net(); const store = new Store(new MemoryKV());

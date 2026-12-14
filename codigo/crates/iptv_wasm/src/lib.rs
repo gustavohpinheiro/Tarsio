@@ -461,6 +461,9 @@ impl Engine {
     pub fn cache_kind_order(&self, now: f64) -> String {
         self.inner.cache_kind_order(now as i64).to_string()
     }
+    pub fn cache_source_order(&self, sources: &str, now: f64) -> Result<String, JsError> {
+        Ok(self.inner.cache_source_order(&ids(sources)?, now as i64).to_string())
+    }
     pub fn cache_requested_kind(&self) -> String {
         self.inner.cache_requested_kind().to_string()
     }

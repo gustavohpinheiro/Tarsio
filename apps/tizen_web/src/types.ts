@@ -379,6 +379,7 @@ export interface EngineApi {
   parsed_cache_finish_episodes_step?(budget: number): boolean;
   cache_record_use?(id: string, now: number): boolean;
   cache_kind_order?(now: number): string;
+  cache_source_order?(sources: string, now: number): string;
   cache_requested_kind?(): string;
   cache_seed_history?(): void;
   cache_import_history?(data: string): boolean;

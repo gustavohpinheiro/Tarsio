@@ -530,8 +530,18 @@ export class SourceLoader {
     let homeReady = false;
     for (const source of sources) { this.checkCancelled(); homeReady = await this.loadHome(source) || homeReady; }
     if (homeReady) { recordTiming('cache.home.ready', performance.now() - timingStart); this.d.onHomeReady?.(); }
+    let remaining = sources.slice();
     let loaded = 0;
-    for (const s of sources) {
+    while (remaining.length) {
+      try {
+        const ids = remaining.map(source => source.id);
+        const result: unknown = JSON.parse(this.d.core.raw.cache_source_order?.(JSON.stringify(ids), this.d.nowSec()) ?? 'null');
+        if (Array.isArray(result) && result.length === ids.length && new Set(result).size === ids.length && result.every(id => typeof id === 'string' && ids.includes(id))) {
+          const byId = new Map(remaining.map(source => [source.id, source]));
+          remaining = result.map(id => byId.get(id)!);
+        }
+      } catch { /* mantém a ordem das fontes se o núcleo for antigo */ }
+      const s = remaining.shift()!;
       this.checkCancelled();
       onStage?.('catalog', loaded, sources.length);
       this.records.set(s.id, s);
