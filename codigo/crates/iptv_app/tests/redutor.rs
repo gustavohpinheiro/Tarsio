@@ -552,7 +552,19 @@ fn relogio_logico_nunca_retrocede_e_fonte_xtream_nao_vira_m3u() {
 }
 
 #[test]
-fn agenda_padrao_de_doze_horas_aguarda_fechar_player() {
+fn atualizacao_automatica_aguarda_ociosidade_no_menu() {
+    let mut s = pronto(1, 1);
+    reduce(&mut s, Action::SourcesLoaded(vec![fonte("auto", Some(6))]));
+    reduce(&mut s, Action::Tick { now_ms: 6 * 3_600_000 - 60_000 });
+    reduce(&mut s, Action::Key(Key::Down));
+    let busy = reduce(&mut s, Action::Tick { now_ms: 6 * 3_600_000 });
+    assert!(!busy.iter().any(Effect::is_network));
+    let idle = reduce(&mut s, Action::Tick { now_ms: 6 * 3_600_000 + 120_000 });
+    assert!(idle.iter().any(Effect::is_network));
+}
+
+#[test]
+fn agenda_padrao_de_vinte_e_quatro_horas_aguarda_fechar_player() {
     let mut s = pronto(1, 1);
     reduce(
         &mut s,
@@ -562,7 +574,7 @@ fn agenda_padrao_de_doze_horas_aguarda_fechar_player() {
     assert!(!reduce(
         &mut s,
         Action::Tick {
-            now_ms: 12 * 3_600_000
+            now_ms: 24 * 3_600_000
         }
     )
     .iter()
@@ -571,7 +583,7 @@ fn agenda_padrao_de_doze_horas_aguarda_fechar_player() {
     let effects = reduce(
         &mut s,
         Action::Tick {
-            now_ms: 12 * 3_600_000 + 1,
+            now_ms: 24 * 3_600_000 + 1,
         },
     );
     assert!(matches!(&effects[..], [Effect::FetchSource { source }] if source.id == "auto"));

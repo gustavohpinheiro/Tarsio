@@ -1277,7 +1277,7 @@ impl Engine {
         self.rt.imdb_cancel();
     }
 
-    /// Liga/desliga a atualização semanal automática.
+    /// Liga/desliga a atualização diária automática.
     pub fn imdb_set_auto(&self, on: bool) {
         self.rt.imdb_set_auto(on);
     }
@@ -1287,6 +1287,8 @@ impl Engine {
     pub fn imdb_auto_check(&self) -> bool {
         self.rt.imdb_auto_check()
     }
+
+    pub fn imdb_maintenance_check(&self) -> bool { self.rt.imdb_maintenance_check() }
 
     /// Troca a base das URLs das bases do IMDb (espelho local/testes). Vazio volta ao oficial.
     pub fn imdb_set_mirror(&self, base_url: String) -> Res<()> {
@@ -2901,6 +2903,26 @@ pub fn source_refresh_due(
     playing: bool,
 ) -> bool {
     iptv_app::refresh::refresh_due(hours, last_ms, now_ms, playing)
+}
+
+/// Política de janela de atualização automática compartilhada com a interface web.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn source_refresh_in_window(hours: Option<u32>, last_ms: Option<i64>, now_ms: i64,
+    activity: String, idle_ms: i64, buffering: bool, rate_limited: bool, worker: bool) -> bool {
+    use iptv_app::refresh::RefreshActivity;
+    let activity = match activity.as_str() { "menu" => RefreshActivity::Menu, "vod" => RefreshActivity::Vod, _ => RefreshActivity::Live };
+    iptv_app::refresh::refresh_in_window(hours, last_ms, now_ms, activity, idle_ms, buffering, rate_limited, worker)
+}
+
+/// Decide a atualização diária de notas na mesma janela das fontes.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn maintenance_notes_due(enabled: bool, updated_ms: i64, checked_ms: i64, now_ms: i64,
+    activity: String, idle_ms: i64, buffering: bool, rate_limited: bool, worker: bool) -> bool {
+    use iptv_app::refresh::RefreshActivity;
+    let activity = match activity.as_str() { "menu" => RefreshActivity::Menu, "vod" => RefreshActivity::Vod, _ => RefreshActivity::Live };
+    iptv_app::refresh::maintenance_notes_due(enabled, updated_ms, checked_ms, now_ms, activity, idle_ms, buffering, rate_limited, worker)
 }
 
 /// Diferença de identificadores de uma fonte, sem duplicatas.

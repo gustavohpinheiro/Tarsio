@@ -287,7 +287,7 @@ fn politica_automatica() {
 }
 
 #[test]
-fn sem_indice_a_fila_so_dispara_passagem_completa_em_30_dias_e_25_itens() {
+fn sem_indice_itens_novos_disparam_passagem_completa() {
     let state = Arc::new(Srv::default());
     let base = serve(Arc::clone(&state));
     let dir = tempfile::tempdir().unwrap();
@@ -301,7 +301,7 @@ fn sem_indice_a_fila_so_dispara_passagem_completa_em_30_dias_e_25_itens() {
         "sem índice (como na Samsung)"
     );
 
-    // 30 itens novos, mas a última passagem completa foi há pouco: nada de download grande
+    // Itens novos são casados depois da atualização diária das notas.
     let many: Vec<(String, String)> = (0..30)
         .map(|i| (format!("n{i}"), format!("Novo Filme {i}")))
         .collect();
@@ -309,14 +309,11 @@ fn sem_indice_a_fila_so_dispara_passagem_completa_em_30_dias_e_25_itens() {
     rt.write(|s| s.refresh_source("s", &catalog(&refs)).unwrap());
     rt.write(|s| s.set_setting("imdb.checked_at", "1000").unwrap());
     let p = rt.imdb_auto_plan();
-    assert!(!p.full, "30 dias ainda não passaram");
+    assert!(p.full);
     assert!(p.ratings && !p.local);
-    // 31 dias depois
-    rt.write(|s| s.set_setting("imdb.full_at", "1000").unwrap());
-    assert!(rt.imdb_auto_plan().full);
-    // poucos itens novos: não compensa 770 MB
+    // Mesmo uma fila pequena contém itens novos que precisam de casamento.
     rt.write(|s| s.refresh_source("s", &catalog(&refs[..5])).unwrap());
-    assert!(!rt.imdb_auto_plan().full);
+    assert!(rt.imdb_auto_plan().full);
     // mas o usuário pode pedir quando quiser
     assert!(rt.imdb_user_plan(false).full);
 }

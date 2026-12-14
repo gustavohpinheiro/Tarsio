@@ -14,7 +14,7 @@ export interface PlayerPort {
 export interface ExecutorDeps {
   core: Core;
   store: Store;
-  loader: Pick<SourceLoader, 'refresh' | 'forget'>;
+  loader: Pick<SourceLoader, 'refresh' | 'forget'> & Partial<Pick<SourceLoader, 'canAutoRunDuringPlayback'>>;
   player: PlayerPort;
   /** Chamado após qualquer mudança que a UI deva redesenhar. */
   onChange: () => void;
@@ -85,7 +85,7 @@ export class EffectExecutor {
     this.d.onSourceTask?.(source, 'queued');
     const run = async () => {
       try {
-        while (this.d.core.snapshot().screen === 'player') {
+        while (this.d.core.snapshot().screen === 'player' && (manual || !this.d.loader.canAutoRunDuringPlayback?.(source))) {
           await new Promise<void>((resolve) => setTimeout(resolve, 1000));
         }
         this.d.onSourceTask?.(source, 'running');

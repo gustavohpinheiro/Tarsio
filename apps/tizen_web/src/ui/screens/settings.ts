@@ -317,12 +317,17 @@ export class SettingsScreen extends MainScreen {
           const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
           rows.push({
             label: s.name,
-            value: `${this.ctx.core.raw.source_enabled(s.id) ? tr('common.on') : tr('common.off')} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : tr('set.refresh_every', s.refresh_hours ?? 12)}`,
+            value: `${this.ctx.core.raw.source_enabled(s.id) ? tr('common.on') : tr('common.off')} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
             hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
         }
+        rows.push({ label: tr('set.refresh_limit'), value: tr('set.refresh_limit_value', this.ctx.prefs().refreshLimitKiBps ?? 512), run: () => {
+          this.ctx.modal.choose<number>(tr('set.refresh_limit'), [128, 256, 512, 1024, 2048].map(n => ({ label: tr('set.refresh_limit_value', n), value: n })), n => {
+            this.ctx.savePrefs({ refreshLimitKiBps: n }); this.refresh();
+          });
+        } });
         if (snap.sources.length > 0) rows.push({
           label: tr('set.refresh_all'),
           run: () => { for (const source of snap.sources) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
@@ -935,7 +940,7 @@ export class SettingsScreen extends MainScreen {
         { key: 'name', label: tr('form.name'), required: true },
         { key: 'url', label: tr('form.url'), type: 'url', required: true },
         { key: 'ua', label: tr('form.ua') },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '12' },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
         { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
@@ -969,7 +974,7 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.form(tr('set.add_m3u_file'), fields, tr('form.submit'), (v) => {
       const id = newId();
       if (dev && v.path) {
-        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: 12 });
+        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: 24 });
         return;
       }
       this.pickFile(id, v.name);
@@ -987,7 +992,7 @@ export class SettingsScreen extends MainScreen {
       void withLoading(tr('loading.read_file'), async () => {
         const buf = await f.arrayBuffer();
         await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
-        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 12 });
+        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 24 });
       }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
     };
     document.body.appendChild(input);
@@ -1002,7 +1007,7 @@ export class SettingsScreen extends MainScreen {
         { key: 'server', label: tr('form.server'), type: 'url', required: true },
         { key: 'user', label: tr('form.user'), required: true },
         { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '12' },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
         { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),

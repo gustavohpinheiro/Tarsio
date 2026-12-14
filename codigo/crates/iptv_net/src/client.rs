@@ -64,7 +64,7 @@ impl RequestOpts {
 }
 
 /// Metadados de um recurso remoto (para decidir se mudou desde a última vez).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RemoteMeta {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -87,6 +87,12 @@ pub enum Fetched {
         reader: Box<dyn Read + Send>,
         meta: RemoteMeta,
     },
+}
+
+/// Resultado condicional de uma lista, com resumo dos bytes descomprimidos.
+pub enum ConditionalM3u {
+    NotModified,
+    Body { bytes: Vec<u8>, meta: RemoteMeta, fingerprint: String },
 }
 
 pub struct HttpClient {
@@ -328,6 +334,31 @@ impl HttpClient {
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<u8>, NetError> {
         self.fetch_m3u_raw(source, &RequestOpts::for_source(source), Some(cancel))
+    }
+
+    /// Obtém lista com validadores e calcula o resumo durante a leitura.
+    pub fn fetch_m3u_conditional(&self, source: &Source, prior: Option<&RemoteMeta>, cancel: &Arc<AtomicBool>) -> Result<ConditionalM3u, NetError> {
+        if source.kind != SourceKind::M3uUrl { return Err(NetError::Unsupported("fonte não é M3U por URL".into())); }
+        let (body, meta) = match self.send(&source.url, &RequestOpts::for_source(source), false, prior, MAX_BODY)? {
+            Fetched::NotModified => return Ok(ConditionalM3u::NotModified),
+            Fetched::Body { reader, meta } => (reader, meta),
+        };
+        let body = CancelReader::new(body, Arc::clone(cancel));
+        let mut reader = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
+        let mut bytes = Vec::new(); let mut chunk = [0u8; 16 * 1024];
+        let mut first = 2166136261u32; let mut second = 0x9e3779b9u32;
+        loop {
+            let n = reader.read(&mut chunk).map_err(|e| map_io(&e))?;
+            if n == 0 { break; }
+            if bytes.len().saturating_add(n) > MAX_BODY as usize { return Err(NetError::Unsupported("lista grande demais".into())); }
+            for &b in &chunk[..n] {
+                first = (first ^ u32::from(b)).wrapping_mul(16777619);
+                second = (second ^ (u32::from(b) + 1)).wrapping_mul(2246822519);
+            }
+            bytes.extend_from_slice(&chunk[..n]);
+        }
+        let fingerprint = format!("{}:{first:x}:{second:x}", bytes.len());
+        Ok(ConditionalM3u::Body { bytes, meta, fingerprint })
     }
 
     fn fetch_m3u_inner(

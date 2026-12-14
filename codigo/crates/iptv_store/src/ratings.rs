@@ -207,6 +207,18 @@ impl Store {
         Ok(needed)
     }
 
+    /// Após mudança da base, reconsidera itens ainda sem nota, inclusive cache negativo.
+    pub fn imdb_queue_unrated(&self) -> Result<NeededSet> {
+        let mut needed = self.ratings_needed()?;
+        let rated: HashSet<(String, String)> = {
+            let mut st = self.conn.prepare("SELECT kind, k FROM imdb_ratings")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        needed.retain(|k, key| !rated.contains(&(kind_str(k).to_string(), key.to_string())));
+        Ok(needed)
+    }
+
     /// Itens específicos (filmes `Vod` ou séries `Series`) de uma fonte, para casar já os que o
     /// usuário está vendo.
     pub fn ratings_needed_for(

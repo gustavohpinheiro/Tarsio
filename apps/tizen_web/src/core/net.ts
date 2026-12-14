@@ -23,6 +23,11 @@ export interface NetOptions {
 export interface FetchOpts {
   timeoutMs?: number;
   userAgent?: string;
+  headers?: Record<string, string>;
+  onResponse?: (response: ResponseLike) => void;
+  allowNotModified?: boolean;
+  beforeRead?: () => Promise<void>;
+  requireStream?: () => boolean;
   onProgress?: (received: number, total: number) => void;
   /** Tempo aguardando resposta e leitura da rede, sem incluir o processamento do consumidor. */
   onNetworkWait?: (ms: number) => void;
@@ -95,7 +100,9 @@ export class Net {
     };
     arm();
     try {
-      const res = await this.fetchImpl(this.resolve(url, o.userAgent), ctl ? { signal: ctl.signal } : undefined);
+      const res = await this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers });
+      o.onResponse?.(res);
+      if (res.status === 304 && o.allowNotModified) return new Uint8Array();
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
       const reader = res.body?.getReader ? res.body.getReader() : null;
@@ -168,12 +175,16 @@ export class Net {
       try { return await operation(); } finally { o.onNetworkWait(performance.now() - start); }
     };
     try {
-      const res = await network(() => this.fetchImpl(this.resolve(url, o.userAgent), ctl ? { signal: ctl.signal } : undefined));
+      const res = await network(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers }));
+      o.onResponse?.(res);
+      if (res.status === 304 && o.allowNotModified) return 0;
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
       const reader = res.body?.getReader ? res.body.getReader() : null;
       let received = 0;
       if (!reader) {
+        if (o.requireStream?.()) throw new NetError('fluxo necessário para limitar a rede', 'network');
+        await o.beforeRead?.();
         const buf = await network(() => withTimeout(res.arrayBuffer(), timeoutMs, () => {
           timedOut = true;
           ctl?.abort();
@@ -185,6 +196,7 @@ export class Net {
         return all.length;
       }
       for (;;) {
+        await o.beforeRead?.();
         arm();
         const { done, value } = await network(() => reader.read());
         if (done) break;

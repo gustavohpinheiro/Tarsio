@@ -488,3 +488,37 @@ fn importa_mil_entradas_com_um_orfao_no_meio() {
     assert!(rt.import_m3u_bytes(&source, list.as_bytes()).is_err());
     assert_eq!(rt.read(|s| s.channel_count("s1", None).unwrap()), 999);
 }
+
+#[test]
+fn atualizacao_condicional_preserva_catalogo_quando_nao_ha_mudanca() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = server.server_addr().to_ip().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&requests);
+    thread::spawn(move || {
+        for (i, req) in server.incoming_requests().take(3).enumerate() {
+            let validator = req.headers().iter().find(|h| h.field.equiv("If-None-Match"))
+                .map(|h| h.value.as_str().to_string());
+            observed.lock().unwrap().push(validator);
+            let response = if i == 1 {
+                tiny_http::Response::from_string("").with_status_code(304)
+            } else {
+                tiny_http::Response::from_string(M3U).with_header(
+                    tiny_http::Header::from_bytes("ETag", "\"v1\"").unwrap())
+            };
+            req.respond(response).unwrap();
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = m3u_source("condicional", &format!("http://{address}/lista"));
+    rt.write(|st| st.add_source(&source).unwrap());
+    let cancel = Arc::new(AtomicBool::new(false));
+    for _ in 0..3 { rt.refresh_source_blocking(&source, &cancel).unwrap(); }
+    assert_eq!(rt.read(|st| st.channel_count("condicional", None).unwrap()), 3);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0], None);
+    assert_eq!(requests[1].as_deref(), Some("\"v1\""));
+    assert_eq!(requests[2].as_deref(), Some("\"v1\""));
+}

@@ -1,16 +1,17 @@
 /** Núcleo isolado para a futura ligação assíncrona das telas. */
 import type { Core } from './engine';
 import { loadCore } from './wasm';
-import { PackedBlobStore, tick } from './blobs';
+import { concatAsync, PackedBlobStore, tick } from './blobs';
 import { Net } from './net';
 import { SourceLoader } from './sources';
-import { IdbBlobStore, MemoryKV, Store, type Prefs } from './storage';
+import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './storage';
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
 import { enableWorkerTimings } from './timings';
-import { restoreImdbBytes } from './imdb';
+import { ImdbManager, restoreImdbBytes, type ImdbMeta } from './imdb';
+import type { ResponseLike } from './net';
 
-interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; backgroundRefresh?: boolean }
+interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; http?: unknown; backgroundRefresh?: boolean }
 let core: Core | null = null;
 let loader: SourceLoader | null = null;
 let sources: SourceRecord[] = [];
@@ -36,6 +37,87 @@ function confirmShrink(oldCount: number, newCount: number): Promise<boolean> {
     self.postMessage({ type: 'shrink_request', id, oldCount, newCount });
   });
 }
+let refreshAutomatic = false;
+let refreshPaused = false;
+let refreshRate = 0;
+let refreshDeadline = 0;
+if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
+  const value = event.data as { type?: string; paused?: boolean; bytesPerSecond?: number };
+  if (value?.type !== 'refresh_control') return;
+  refreshPaused = value.paused === true;
+  refreshRate = Math.max(0, Number(value.bytesPerSecond) || 0);
+  if (!refreshRate) refreshDeadline = 0;
+});
+async function waitRefreshReady(): Promise<void> {
+  while (refreshPaused) {
+    if (operationSignal?.aborted) throw new DOMException('Cancelado', 'AbortError');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+async function limitRefreshChunk(bytes: number): Promise<void> {
+  await waitRefreshReady();
+  if (!refreshRate) return;
+  refreshDeadline = Math.max(performance.now(), refreshDeadline) + bytes * 1000 / refreshRate;
+  while (performance.now() < refreshDeadline) {
+    if (operationSignal?.aborted) throw new DOMException('Cancelado', 'AbortError');
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(1, refreshDeadline - performance.now()))));
+    await waitRefreshReady();
+    if (!refreshRate) { refreshDeadline = 0; return; }
+  }
+}
+class MaintenanceNet extends Net {
+  private captured: Uint8Array[] = [];
+  private capturedComplete = false;
+  useCachedRatings = false;
+  constructor(private cached: Uint8Array | null) { super(); }
+
+  async capturedRatings(): Promise<Uint8Array | null> {
+    if (!this.capturedComplete) return null;
+    this.cached = await concatAsync(this.captured);
+    this.captured = [];
+    return this.cached;
+  }
+
+  override async open(url: string, options: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<ResponseLike> {
+    await waitRefreshReady();
+    const ratingsFile = /title\.ratings\.tsv\.gz(?:[?#]|$)/.test(url);
+    if (ratingsFile && this.useCachedRatings && this.cached) {
+      const cached = this.cached; let pos = 0;
+      return { ok: true, status: 200, headers: { get: name => name.toLowerCase() === 'content-length' ? String(cached.length) : null },
+        arrayBuffer: async () => cached.buffer.slice(cached.byteOffset, cached.byteOffset + cached.byteLength) as ArrayBuffer,
+        body: { getReader: () => ({ read: async () => {
+          await waitRefreshReady();
+          if (pos >= cached.length) return { done: true };
+          const value = cached.subarray(pos, pos + 65536); pos += value.length; return { done: false, value };
+        } }) } };
+    }
+    const response = await super.open(url, options);
+    if (!response.body?.getReader) {
+      if (response.status !== 304) throw new Error('fluxo necessário para limitar a rede');
+      return response;
+    }
+    const record = ratingsFile && !this.useCachedRatings && response.ok;
+    if (record) { this.captured = []; this.capturedComplete = false; }
+    return {
+      ok: response.ok, status: response.status, headers: response.headers,
+      arrayBuffer: () => response.arrayBuffer(),
+      body: { getReader: () => {
+        const reader = response.body!.getReader();
+        return { read: async () => {
+          await waitRefreshReady();
+          const part = await reader.read();
+          if (part.value?.length) {
+            await limitRefreshChunk(part.value.length);
+            if (record) this.captured.push(part.value.slice());
+          }
+          if (record && part.done) this.capturedComplete = true;
+          return part;
+        } };
+      } },
+    };
+  }
+}
+
 const readable = new Set(['snapshot', 'page', 'pageSorted', 'categories', 'item', 'search', 'seriesInfo', 'vodInfo', 'channelByNumber', 'favorites', 'continueWatching', 'nowNext', 'epgWindow']);
 const userMutations = new Set(['toggle_favorite', 'toggle_vote', 'set_progress', 'set_recommendation_watched', 'clear_recommendation_history']);
 serveWorker(self as unknown as HostPort, {
@@ -60,6 +142,7 @@ serveWorker(self as unknown as HostPort, {
       if (input.secrets) store.save('secrets', input.secrets);
       if (input.news) store.save('source_news', input.news);
       if (input.rejected) store.save('source_shrink_rejected', input.rejected);
+      if (input.http) store.save('source_http', input.http);
       store.save('sources', input.sources);
       const blobs = new PackedBlobStore(new IdbBlobStore()); blobs.setCodec(current.codec ?? null);
       const ratings = input.backgroundRefresh ? null : await blobs.get('imdb-state');
@@ -69,6 +152,10 @@ serveWorker(self as unknown as HostPort, {
       const activeLoader = new SourceLoader({
         core: current, net: new Net(), blobs, store, nowSec: () => Math.floor(Date.now() / 1000),
         offThread: true,
+        isPlaying: () => refreshAutomatic && refreshPaused,
+        beforeNetworkRead: waitRefreshReady,
+        beforeNetworkChunk: limitRefreshChunk,
+        requireNetworkStream: () => refreshAutomatic,
         onStatus: event => { if (event.diff) lastDiff = event.diff; statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : 0); },
         ...(input.backgroundRefresh ? { onEpgUrls: () => {} } : {}),
         onM3uResult: result => { lastM3u = result; },
@@ -110,13 +197,69 @@ serveWorker(self as unknown as HostPort, {
     if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
     statusSink = progress;
     operationSignal = signal;
+    refreshAutomatic = args[1] === false;
+    if (!refreshAutomatic) { refreshPaused = false; refreshRate = 0; refreshDeadline = 0; }
     try {
       lastDiff = null; lastM3u = null;
       const result = await loader.refresh(source, args[1] !== false);
       if (!await loader.waitForParsed(source.id)) throw new Error('cache analisado indisponível');
-      return { result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id] };
+      return { result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
     }
-    finally { statusSink = null; operationSignal = null; }
+    finally { statusSink = null; operationSignal = null; refreshAutomatic = false; }
+  },
+  ratings: async (args, signal) => {
+    if (!core || !workerStore) throw new Error('Catálogo não restaurado');
+    const meta = args[0] as ImdbMeta;
+    if (!meta || !meta.auto || meta.updatedAt <= 0) throw new Error('notas automáticas indisponíveis');
+    workerStore.save('imdb', meta);
+    operationSignal = signal; refreshAutomatic = true;
+    const abort = () => manager?.cancel();
+    let manager: ImdbManager | undefined;
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const archive = new IdbBlobStore();
+      const savedSignature = await archive.get('imdb-ratings-data-signature');
+      const cached = meta.signature && savedSignature && new TextDecoder().decode(savedSignature) === meta.signature
+        ? await archive.get('imdb-ratings-data') : null;
+      const net = new MaintenanceNet(cached);
+      manager = new ImdbManager({ core, net, store: workerStore, blobs: new MemoryBlobStore(),
+        nowSec: () => Math.floor(Date.now() / 1000), localDir: () => '', beforeWork: waitRefreshReady, persistResults: false });
+      await manager.run({ redo: false, full: false, ratings: true });
+      if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+      if (manager.state.error) throw new Error(manager.state.error);
+      const unchanged = manager.state.upToDate;
+      const captured = await net.capturedRatings();
+      if (captured) {
+        await archive.put('imdb-ratings-data', captured);
+        await archive.put('imdb-ratings-data-signature', new TextEncoder().encode(manager.meta.signature));
+      }
+      const raw = core.raw;
+      if (raw.imdb_queue_begin && raw.imdb_queue_step && raw.imdb_queue_result) {
+        if (!unchanged && raw.imdb_queue_begin_unrated) raw.imdb_queue_begin_unrated();
+        else raw.imdb_queue_begin();
+        let more: boolean;
+        do {
+          await waitRefreshReady();
+          more = raw.imdb_queue_step(64);
+          if (more) await tick();
+        } while (more);
+        const queue = raw.imdb_queue_result();
+        if (queue > 0) {
+          net.useCachedRatings = true;
+          await manager.run({ redo: false, full: true, ratings: false }, queue);
+          if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+          if (manager.state.error) throw new Error(manager.state.error);
+          return { meta: manager.meta, unchanged: false };
+        }
+      }
+      return { meta: manager.meta, unchanged };
+    } finally { signal.removeEventListener('abort', abort); operationSignal = null; refreshAutomatic = false; }
+  },
+  ratingsPage: (args) => {
+    if (!core?.raw.imdb_state_counts || !core.raw.imdb_state_page) throw new Error('paginação de notas indisponível');
+    const info = JSON.parse(core.raw.imdb_state_counts()) as { revision: number };
+    const page = JSON.parse(core.raw.imdb_state_page(Number(args[0]), 64, info.revision)) as { records: unknown[]; seen: unknown[]; next: number; more: boolean };
+    return { records: page.records, seen: page.seen, next: page.next, more: page.more };
   },
   cachedEpg: async () => {
     if (!core || !loader) throw new Error('Catálogo não restaurado');

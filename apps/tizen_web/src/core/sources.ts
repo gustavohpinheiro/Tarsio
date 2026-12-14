@@ -10,6 +10,8 @@ import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
 import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
+import { SourceFingerprint } from './source-fingerprint';
+import type { ImdbMeta } from './imdb';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { createCoreWorker, openWorkerOrFallback, WorkerRpc } from './worker-rpc';
 
@@ -25,6 +27,7 @@ export interface StatusEvent {
 }
 
 interface NewsBatch { sourceId: string; at: number; keys: string[] }
+interface SourceHttpState { signature: string; etag: string; modified: string; fingerprint: string; counts: { live: number; vod: number; series: number } }
 
 export interface LoaderDeps {
   core: Core;
@@ -51,6 +54,10 @@ export interface LoaderDeps {
   backgroundTestLegacy?: boolean;
   /** O parser já está isolado e pode usar blocos maiores. */
   offThread?: boolean;
+  refreshControl?: () => { paused: boolean; bytesPerSecond: number; allowDuringPlayback: boolean };
+  beforeNetworkRead?: () => Promise<void>;
+  beforeNetworkChunk?: (bytes: number) => Promise<void>;
+  requireNetworkStream?: () => boolean;
 }
 
 const XTREAM_PARTS: { kind: 'live' | 'vod' | 'series'; cats: string; items: string }[] = [
@@ -212,6 +219,21 @@ export class SourceLoader {
     this.d.onStatus(e);
   }
 
+  private dailyRatings: Promise<ImdbMeta | null> | null = null;
+  private readonly unchangedSources = new Set<string>();
+  private readonly loadedSources = new Set<string>();
+  wasUnchanged(id: string): boolean { return this.unchangedSources.has(id); }
+
+  private httpState(id: string): SourceHttpState | undefined {
+    return this.d.store.load<Record<string, SourceHttpState>>('source_http', {})[id];
+  }
+
+  private saveHttpState(id: string, state: SourceHttpState): void {
+    const all = this.d.store.load<Record<string, SourceHttpState>>('source_http', {});
+    all[id] = state;
+    this.d.store.save('source_http', all);
+  }
+
   private parsedSignature(s: SourceRecord): string {
     const value = [this.d.core.raw.parsed_cache_version?.() ?? 'unsupported', s.kind, s.url, s.username, s.secret_ref, this.baseOf(s)].join('\n');
     let hash = 2166136261;
@@ -322,6 +344,7 @@ export class SourceLoader {
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
       } else raw.parsed_cache_commit();
       if (m.version < 4) this.pendingParsed.add(s.id);
+      this.loadedSources.add(s.id);
       return true;
     } catch (error) {
       if (begun) raw.abort_source_staging?.();
@@ -530,6 +553,7 @@ export class SourceLoader {
       if (ps) void this.migrate(key, bytes);
     }
     this.pendingParsed.add(s.id);
+    this.loadedSources.add(s.id);
     return true;
   }
 
@@ -688,13 +712,23 @@ export class SourceLoader {
   }
 
   private async prepareInWorker(source: SourceRecord, manual: boolean, checkCurrent: () => void): Promise<{ live: number; vod: number; series: number } | null> {
-    await this.waitUntilIdle();
+    if (manual || !this.d.refreshControl?.().allowDuringPlayback) await this.waitUntilIdle();
     const pendingWrite = this.pendingParsed.delete(source.id);
     await this.parsedWrites.get(source.id);
     checkCurrent();
     const worker = await timeAsync('worker.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }]));
     if (!worker) { if (pendingWrite) this.pendingParsed.add(source.id); recordTiming('worker.fallback', 0); return null; }
     this.backgroundWorkers.set(source.id, worker);
+    let restoring = true;
+    const updateControl = () => {
+      const control = this.d.refreshControl?.();
+      if (control && !manual) {
+        if (restoring && control.paused) worker.close();
+        else worker.setRefreshControl(control.paused, control.bytesPerSecond);
+      }
+    };
+    const controlTimer = !manual && this.d.refreshControl ? setInterval(updateControl, 200) : undefined;
+    updateControl();
     const baseline = this.d.core.raw.parsed_cache_epoch?.();
     try {
       const rejected = this.d.store.load<Record<string, string>>('source_shrink_rejected', {});
@@ -715,7 +749,8 @@ export class SourceLoader {
         const restored = await timeAsync('worker.restore', () => worker.call<{ counts: { live: number; vod: number; series: number } }>('restore', [{
           sources: this.d.store.load<SourceRecord[]>('sources', [source]),
           settings: this.d.store.load<unknown>('settings', null),
-          user: this.d.core.raw.user_json(), prefs: this.prefs(), secrets: this.secrets(), rejected, backgroundRefresh: true,
+          user: this.d.core.raw.user_json(), prefs: this.prefs(), secrets: this.secrets(), rejected,
+          http: this.d.store.load('source_http', {}), backgroundRefresh: true,
         }]));
         const current = this.d.core.snapshot().counts;
         if ((['live', 'vod', 'series'] as const).some(kind => restored.counts[kind] !== current[kind])) {
@@ -730,16 +765,24 @@ export class SourceLoader {
         return null; // não houve download nem publicação pelo Worker
       }
       checkCurrent();
+      restoring = false;
+      updateControl();
       const output = await timeAsync('worker.refresh', () => worker.call<{
         result: { live: number; vod: number; series: number };
         diff: SourceDiffCounts | null;
         metadata: { warnings: number; epg_urls: string[] } | null;
-        news: NewsBatch[];
-        hosts?: string[];
+        news: NewsBatch[]; hosts?: string[]; unchanged?: boolean; http?: Record<string, SourceHttpState>;
       }>('refresh', [source, manual]));
       checkCurrent();
-      if (!output.metadata || !output.diff || !Array.isArray(output.news)) throw new Error('resultado incompleto do Worker');
       if (baseline !== undefined && this.d.core.raw.parsed_cache_epoch?.() !== baseline) throw new Error('catálogo alterado durante atualização');
+      if (output.unchanged) {
+        if (pendingWrite) this.pendingParsed.add(source.id);
+        if (output.http?.[source.id]) this.saveHttpState(source.id, output.http[source.id]);
+        this.unchangedSources.add(source.id);
+        this.status({ phase: 'done', sourceId: source.id, message: `${output.result.live}/${output.result.vod}/${output.result.series}` });
+        return output.result;
+      }
+      if (!output.metadata || !output.diff || !Array.isArray(output.news)) throw new Error('resultado incompleto do Worker');
       // Libera o núcleo do Worker antes de criar a nova geração na interface.
       this.backgroundWorkers.delete(source.id);
       worker.close();
@@ -747,6 +790,8 @@ export class SourceLoader {
       const adopted = await timeAsync('worker.publish_catalog', () => this.readParsed(source));
       if (!adopted) throw new Error('cache analisado indisponível');
       this.pendingParsed.delete(source.id);
+      this.loadedSources.add(source.id);
+      if (output.http?.[source.id]) this.saveHttpState(source.id, output.http[source.id]);
       this.touch(`playlist:${source.id}`);
       const metadata = output.metadata;
       const publishStart = performance.now();
@@ -765,14 +810,84 @@ export class SourceLoader {
       checkCurrent();
       throw error;
     } finally {
+      if (controlTimer !== undefined) clearInterval(controlTimer);
       if (this.backgroundWorkers.get(source.id) === worker) this.backgroundWorkers.delete(source.id);
       worker.close();
     }
   }
 
+  /** Atualização diária das notas isolada, aplicada em páginas após a lista. */
+  async refreshDailyRatings(meta: ImdbMeta, onUpdated?: (updated: ImdbMeta) => Promise<void>): Promise<ImdbMeta | null> {
+    if (this.dailyRatings) return this.dailyRatings;
+    const task = (async () => {
+      const updated = await this.runDailyRatings(meta);
+      if (updated) await onUpdated?.(updated);
+      return updated;
+    })();
+    this.dailyRatings = task;
+    try { return await task; } finally { if (this.dailyRatings === task) this.dailyRatings = null; }
+  }
+
+  private async runDailyRatings(meta: ImdbMeta): Promise<ImdbMeta | null> {
+    const raw = this.d.core.raw;
+    if (!this.d.backgroundCore || !raw.imdb_state_counts || !raw.imdb_apply_records) return null;
+    const initial = JSON.parse(raw.imdb_state_counts()) as { revision: number };
+    const worker = await timeAsync('worker.ratings.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }]));
+    if (!worker) return null;
+    let restoring = true;
+    const updateControl = () => {
+      const control = this.d.refreshControl?.();
+      if (control) {
+        if (restoring && control.paused) worker.close();
+        else worker.setRefreshControl(control.paused, control.bytesPerSecond);
+      }
+    };
+    const controlTimer = this.d.refreshControl ? setInterval(updateControl, 200) : undefined;
+    updateControl();
+    try {
+      await worker.call('restore', [{
+        sources: this.d.store.load<SourceRecord[]>('sources', []),
+        settings: this.d.store.load<unknown>('settings', null), user: raw.user_json(),
+        prefs: this.prefs(), secrets: this.secrets(), http: this.d.store.load('source_http', {}),
+      }]);
+      restoring = false;
+      updateControl();
+      const result = await timeAsync('worker.ratings.run', () => worker.call<{ meta: ImdbMeta; unchanged: boolean }>('ratings', [meta]));
+      if (result.unchanged) return result.meta;
+      if ((JSON.parse(raw.imdb_state_counts()) as { revision: number }).revision !== initial.revision) throw new Error('notas alteradas durante a manutenção');
+      let offset = 0, more = true, revision = initial.revision;
+      const samples = new TimingSamples();
+      try {
+        while (more) {
+          while (this.d.refreshControl?.().paused) await new Promise(resolve => setTimeout(resolve, 250));
+          if ((JSON.parse(raw.imdb_state_counts()) as { revision: number }).revision !== revision) throw new Error('notas alteradas durante a manutenção');
+          const page = await worker.call<{ records: unknown[]; seen: unknown[]; next: number; more: boolean }>('ratingsPage', [offset]);
+          while (this.d.refreshControl?.().paused) await new Promise(resolve => setTimeout(resolve, 250));
+          if ((JSON.parse(raw.imdb_state_counts()) as { revision: number }).revision !== revision) throw new Error('notas alteradas durante a manutenção');
+          if (page.records.length || page.seen.length) {
+            const json = JSON.stringify({ records: page.records, seen: page.seen });
+            samples.sample(() => raw.imdb_apply_records!(json));
+            revision = (JSON.parse(raw.imdb_state_counts()) as { revision: number }).revision;
+          }
+          offset = page.next; more = page.more;
+          await tick();
+        }
+      } finally { samples.flush('background.imdb.apply_records'); }
+      return result.meta;
+    } finally {
+      if (controlTimer !== undefined) clearInterval(controlTimer);
+      worker.close();
+    }
+  }
+
+  canAutoRunDuringPlayback(source: SourceRecord): boolean {
+    return !!this.d.backgroundCore && source.kind === 'm3u_url' && this.d.refreshControl?.().allowDuringPlayback === true;
+  }
+
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
     if (this.cacheLoading) await this.cacheLoading;
+    if (this.dailyRatings) await this.dailyRatings;
     const generation = this.removed.get(source.id) ?? 0;
     const checkCurrent = () => {
       this.checkCancelled();
@@ -780,6 +895,7 @@ export class SourceLoader {
     };
     checkCurrent();
     this.records.set(source.id, source);
+    this.unchangedSources.delete(source.id);
     const ua = source.user_agent || this.prefs().userAgent || undefined;
     const id = source.id;
     let pendingNews: string[] = [];
@@ -798,6 +914,23 @@ export class SourceLoader {
       const engine = this.d.core.raw;
       if (!engine.load_m3u_prepare || !engine.load_m3u_commit) throw new Error('núcleo sem staging M3U');
       const ps = this.packedStore();
+      const existing = source.kind === 'm3u_url' ? this.httpState(id) : undefined;
+      const valid = this.loadedSources.has(id) && existing?.signature === this.parsedSignature(source) && !!(await this.d.blobs.get(`parsed:${id}:manifest`)) ? existing : undefined;
+      const headers: Record<string, string> = {};
+      if (valid?.etag) headers['If-None-Match'] = valid.etag;
+      if (valid?.modified) headers['If-Modified-Since'] = valid.modified;
+      let status = 0, etag = '', modified = '';
+      const response = (r: import('./net').ResponseLike) => {
+        status = r.status; etag = r.headers.get('etag') ?? ''; modified = r.headers.get('last-modified') ?? '';
+      };
+      const fingerprint = new SourceFingerprint();
+      const unchanged = () => {
+        if (!valid) throw new Error('resposta condicional sem cache');
+        this.unchangedSources.add(id);
+        this.saveHttpState(id, { ...valid, etag: etag || valid.etag, modified: modified || valid.modified });
+        this.status({ phase: 'done', sourceId: id, message: `${valid.counts.live}/${valid.counts.vod}/${valid.counts.series}` });
+        return valid.counts;
+      };
       let raw: string;
       let diff: SourceDiffCounts;
       let newsKeys: string[];
@@ -821,40 +954,68 @@ export class SourceLoader {
         // Rede, compactação e análise avançam juntas em fatias; nenhum catálogo é publicado ainda.
         const packer = new StreamPacker(this.d.core.codec);
         let finished = false;
+        let begun = false;
+        const deferredParse = !!this.d.core.codec.unpacker;
+        let packed: Uint8Array | undefined;
         const head = new Uint8Array(262144);
         let hn = 0;
         try {
           await this.waitUntilIdle();
-          begin();
-          await timeAsync('update.reserve', reserve);
           await timeAsync('update.download_and_parse', () => this.d.net.fetchStream(applyAltServer(source.url, this.alt(source)), {
-            timeoutMs: 60_000, userAgent: ua,
+            timeoutMs: 60_000, userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
+            beforeRead: this.d.beforeNetworkRead, requireStream: this.d.requireNetworkStream,
             onNetworkWait: timingsEnabled() ? ms => { networkWait += ms; } : undefined,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
           }, async (chunk) => {
+            if (!deferredParse && !begun) {
+              begin(); begun = true;
+              await timeAsync('update.reserve', reserve);
+            }
             const n = Math.min(head.length - hn, chunk.length);
             if (n > 0) { head.set(chunk.subarray(0, n), hn); hn += n; }
             for (let offset = 0; offset < chunk.length; offset += slice) {
               await this.waitUntilIdle();
               checkCurrent();
               const part = chunk.subarray(offset, offset + slice);
-              pushes.sample(() => engine.load_m3u_push(part));
+              await this.d.beforeNetworkChunk?.(part.length);
+              fingerprint.push(part);
+              if (!deferredParse) pushes.sample(() => engine.load_m3u_push(part));
               compression.sample(() => packer.push(part));
               await tick();
             }
           }));
+          if (valid && (status === 304 || fingerprint.value() === valid.fingerprint)) {
+            packer.abort(); finished = true; engine.abort_source_staging?.();
+            return unchanged();
+          }
           this.status({ phase: 'parse', sourceId: id, message: source.name });
           await this.waitUntilIdle();
           checkCurrent();
+          if (deferredParse) {
+            packed = await timeAsync('update.packer_finish', () => packer.finishAsync());
+            finished = true;
+          }
+          if (!begun) { begin(); begun = true; await timeAsync('update.reserve', reserve); }
+          if (packed && this.d.core.codec.unpacker) {
+            const unpacker = this.d.core.codec.unpacker(packed);
+            try {
+              for (;;) {
+                await this.waitUntilIdle(); checkCurrent();
+                const part = unpacker.next(slice);
+                if (!part.length) break;
+                pushes.sample(() => engine.load_m3u_push(part));
+                await tick();
+              }
+            } finally { unpacker.free?.(); }
+          }
           await timeAsync('update.prepare', () => this.prepareWithConfirmation(source, manual, () => engine.load_m3u_prepare?.(), engine.accept_m3u_shrink?.bind(engine)));
           diff = await timeAsync('update.diff', () => this.diffStaging(checkCurrent));
           newsKeys = await timeAsync('update.news', () => this.prepareNews(id, diff, checkCurrent));
           pendingNews = newsKeys;
-          const packed = await timeAsync('update.packer_finish', () => packer.finishAsync());
-          finished = true;
+          if (!packed) { packed = await timeAsync('update.packer_finish', () => packer.finishAsync()); finished = true; }
           checkCurrent();
           await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
-          await timeAsync('update.put_stored', () => ps.putStored(`playlist:${id}`, packed));
+          await timeAsync('update.put_stored', () => ps.putStored(`playlist:${id}`, packed!));
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
           checkCurrent();
@@ -873,9 +1034,16 @@ export class SourceLoader {
           bytes = up ?? await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
         } else {
           bytes = await timeAsync('update.download', () => this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
-            timeoutMs: 60_000, userAgent: ua,
+            timeoutMs: 60_000, userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
           }));
+        }
+        if (source.kind === 'm3u_url') {
+          for (let offset = 0; offset < bytes.length; offset += slice) {
+            fingerprint.push(bytes.subarray(offset, offset + slice));
+            await tick();
+          }
+          if (valid && (status === 304 || fingerprint.value() === valid.fingerprint)) return unchanged();
         }
         this.status({ phase: 'parse', sourceId: id, message: source.name });
         await this.waitUntilIdle();
@@ -909,6 +1077,11 @@ export class SourceLoader {
         warnings: number;
         epg_urls: string[];
       };
+      if (source.kind === 'm3u_url') this.saveHttpState(id, {
+        signature: this.parsedSignature(source), etag, modified, fingerprint: fingerprint.value(),
+        counts: { live: res.live, vod: res.vod, series: res.series ?? 0 },
+      });
+      this.loadedSources.add(id);
       this.d.onM3uResult?.({ warnings: res.warnings, epg_urls: res.epg_urls });
       const publishStart = performance.now();
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: id, channels: res.live, warnings: res.warnings });
@@ -1141,6 +1314,8 @@ export class SourceLoader {
   forget(sourceId: string): void {
     this.backgroundWorkers.get(sourceId)?.close();
     this.pendingParsed.delete(sourceId);
+    this.loadedSources.delete(sourceId);
+    this.unchangedSources.delete(sourceId);
     void this.invalidateParsed(sourceId);
     this.removed.set(sourceId, (this.removed.get(sourceId) ?? 0) + 1);
     this.records.delete(sourceId);
@@ -1150,7 +1325,7 @@ export class SourceLoader {
       this.d.store.save('source_news_revision', this.d.store.load<number>('source_news_revision', 0) + 1);
       for (const batch of batches) if (batch.sourceId === sourceId) for (const key of batch.keys) void this.d.blobs.delete(key);
     }
-    for (const key of ['fetched', 'source_errors', 'source_results', 'source_attempts', 'source_shrink_rejected', 'xtream_account_info']) {
+    for (const key of ['fetched', 'source_errors', 'source_results', 'source_attempts', 'source_shrink_rejected', 'xtream_account_info', 'source_http']) {
       const values = this.d.store.load<Record<string, unknown>>(key, {});
       delete values[sourceId];
       this.d.store.save(key, values);

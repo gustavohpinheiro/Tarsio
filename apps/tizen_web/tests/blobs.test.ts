@@ -537,6 +537,34 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     await expect(refresh).resolves.toMatchObject({ live: 400 });
   });
 
+  it('revalida ETag e dispensa publicação para resposta ou conteúdo idêntico', async () => {
+    const { core, blobs, engine } = stack();
+    const bytes = enc(playlist());
+    let status = 200;
+    let headers: Record<string, string> | undefined;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      headers = init?.headers;
+      return { ok: status === 200, status, headers: { get: name => name.toLowerCase() === 'etag' ? '"abc"' : null }, arrayBuffer: async () => bytes.buffer as ArrayBuffer };
+    };
+    const store = new Store(new MemoryKV());
+    const src: SourceRecord = { id: 'cond', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, blobs, net: new Net({ fetchImpl }), store, nowSec: () => 1, onStatus: () => undefined });
+    const first = await loader.refresh(src);
+    await (loader as unknown as { parsedWrites: Map<string, Promise<void>> }).parsedWrites.get(src.id);
+    const prepare = vi.spyOn(engine as Required<EngineApi>, 'load_m3u_prepare');
+    const push = vi.spyOn(engine as Required<EngineApi>, 'load_m3u_push');
+    status = 304;
+    expect(await loader.refresh(src)).toEqual(first);
+    expect(headers?.['If-None-Match']).toBe('"abc"');
+    expect(loader.wasUnchanged(src.id)).toBe(true);
+    expect(prepare).not.toHaveBeenCalled();
+    status = 200;
+    expect(await loader.refresh(src)).toEqual(first);
+    expect(loader.wasUnchanged(src.id)).toBe(true);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it('calcula contagens e mostra novidades que permanecem por até 72 horas', async () => {
     const { core, blobs } = stack();
     let now = 1000;

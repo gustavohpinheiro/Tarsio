@@ -5,8 +5,8 @@
 //! | operação | download | quando |
 //! |---|---|---|
 //! | casar itens novos com o **índice local** | 0 | sempre que há fila e o índice existe |
-//! | **atualizar notas** (só `title.ratings`) | ~9 MB (0 se "não modificado") | semanal, ou a pedido |
-//! | **passagem completa** (akas + basics + ratings) | ~770 MB em fluxo | a pedido; ou sozinha no máx. a cada 30 dias, só se a fila tiver itens e não houver índice |
+//! | **atualizar notas** (só `title.ratings`) | ~9 MB (0 se "não modificado") | diária, ou a pedido |
+//! | **passagem completa** (akas + basics + ratings) | ~770 MB em fluxo | a pedido ou quando há itens novos sem índice |
 //!
 //! O cache por chave de item (`imdb_ratings`) nunca é refeito sozinho: itens já casados só mudam
 //! de nota; itens sem casamento ficam no cache negativo (`imdb_seen`) até "Refazer casamento".
@@ -35,7 +35,7 @@ const SETTING_INDEX_ON: &str = "imdb.index_on";
 /// Base alternativa das URLs (testes e espelhos; vazio = oficial).
 pub const SETTING_BASE: &str = "imdb.base_url";
 /// Intervalo da atualização automática das notas (só `title.ratings`).
-pub const AUTO_INTERVAL_SECS: i64 = 7 * 24 * 3600;
+pub const AUTO_INTERVAL_SECS: i64 = 24 * 3600;
 /// Itens novos mínimos para a passagem completa automática.
 pub const AUTO_NEW_ITEMS: usize = 25;
 /// Intervalo mínimo entre passagens completas automáticas.
@@ -183,20 +183,13 @@ impl Runtime {
             return ImdbPlan::default();
         }
         let now = unix_now();
-        let (checked, full_at) = self.read(|s| {
-            (
-                age(s.get_setting(SETTING_CHECKED).ok().flatten(), now),
-                age(s.get_setting(SETTING_FULL_AT).ok().flatten(), now),
-            )
-        });
+        let checked = self.read(|s| age(s.get_setting(SETTING_CHECKED).ok().flatten(), now));
         let has_index = st.index_bytes > 0;
         let queue = st.queue as usize;
         ImdbPlan {
             redo: false,
             local: has_index && queue > 0,
-            full: !has_index
-                && queue >= AUTO_NEW_ITEMS
-                && full_at.is_none_or(|a| a >= AUTO_FULL_GAP_SECS),
+            full: !has_index && queue > 0,
             ratings: checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
         }
     }
@@ -217,6 +210,22 @@ impl Runtime {
         }
         self.imdb_run(plan);
         true
+    }
+
+    /// Verifica notas depois das fontes, respeitando a janela de manutenção.
+    pub fn imdb_maintenance_check(&self) -> bool {
+        if !self.busy_sources().is_empty() { return false; }
+        let state = self.snapshot();
+        let status = self.imdb_status();
+        let updated = status.updated_at.unwrap_or(0).saturating_mul(1000);
+        let checked = self.read(|s| s.get_setting(SETTING_CHECKED).ok().flatten())
+            .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0).saturating_mul(1000);
+        let activity = if state.screen == iptv_app::state::Screen::Player {
+            iptv_app::refresh::RefreshActivity::Live
+        } else { iptv_app::refresh::RefreshActivity::Menu };
+        if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, updated, checked, unix_now().saturating_mul(1000),
+            activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true) { return false; }
+        self.imdb_auto_check()
     }
 
     /// Executa um plano em segundo plano (ignorado se já há um trabalho).
@@ -317,7 +326,7 @@ impl Runtime {
             self.write(|s| s.clear_imdb_matches())?;
             let _ = std::fs::remove_file(self.imdb_index_path());
         }
-        let queue = self.read(|s| s.imdb_queue())?;
+        let mut queue = self.read(|s| s.imdb_queue())?;
         if self.read(|s| s.ratings_needed())?.is_empty() {
             return Err(RuntimeError::Invalid(
                 "não há filmes ou séries no catálogo para buscar notas".into(),
@@ -335,25 +344,9 @@ impl Runtime {
             client.allow_host(&h);
         }
         let mut did_something = false;
-        let mut did_full = false;
+        let mut ratings_changed = false;
 
-        if !queue.is_empty() {
-            let index = self.imdb_index_path();
-            if plan.full {
-                self.run_full(&client, &base, cancel, queue, now)?;
-                did_full = true;
-                did_something = true;
-            } else if plan.local && index.exists() {
-                self.set_progress(ImdbMode::Local);
-                let f = File::open(&index).map_err(|e| RuntimeError::Io(e.to_string()))?;
-                let res = match_index(std::io::BufReader::new(f), queue, current_year(), now)
-                    .map_err(RuntimeError::Io)?;
-                let processed = processed_kinds(&res.processed);
-                self.write(|s| s.merge_imdb_matches(&res.records, &processed, now))?;
-                did_something = true;
-            }
-        }
-        if plan.ratings && !did_full {
+        if plan.ratings {
             let ids = self.read(|s| s.imdb_known_ids())?;
             let prior = self
                 .read(|s| s.get_setting(SETTING_SIGNATURE).ok().flatten())
@@ -376,9 +369,26 @@ impl Runtime {
                             Ok(())
                         })?;
                         did_something = true;
+                        ratings_changed = true;
                     }
                 }
                 self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
+            }
+        }
+        if ratings_changed { queue = self.read(|s| s.imdb_queue_unrated())?; }
+        if !queue.is_empty() {
+            let index = self.imdb_index_path();
+            if plan.full || (ratings_changed && !index.exists()) {
+                self.run_full(&client, &base, cancel, queue, now)?;
+                did_something = true;
+            } else if (plan.local || ratings_changed) && index.exists() {
+                self.set_progress(ImdbMode::Local);
+                let f = File::open(&index).map_err(|e| RuntimeError::Io(e.to_string()))?;
+                let res = match_index(std::io::BufReader::new(f), queue, current_year(), now)
+                    .map_err(RuntimeError::Io)?;
+                let processed = processed_kinds(&res.processed);
+                self.write(|s| s.merge_imdb_matches(&res.records, &processed, now))?;
+                did_something = true;
             }
         }
         Ok(!did_something)

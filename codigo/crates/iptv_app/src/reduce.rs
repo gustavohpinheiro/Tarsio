@@ -22,6 +22,7 @@ type Fx = Vec<Effect>;
 pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
     let mut fx = Vec::new();
     if action.is_user_initiated() {
+        state.last_input_ms = state.now_ms;
         state.notice = None;
     }
     match action {
@@ -575,11 +576,10 @@ fn tick(state: &mut AppState, now_ms: i64, fx: &mut Fx) {
         .iter()
         .filter(|s| {
             state.last_fetch_ms.get(&s.id).is_some_and(|last| {
-                crate::refresh::refresh_due(
-                    s.refresh_hours,
-                    Some(*last),
-                    now,
-                    state.screen == Screen::Player,
+                crate::refresh::refresh_in_window(
+                    s.refresh_hours, Some(*last), now,
+                    if state.screen == Screen::Player { crate::refresh::RefreshActivity::Live } else { crate::refresh::RefreshActivity::Menu },
+                    now.saturating_sub(state.last_input_ms), false, false, true,
                 )
             })
         })

@@ -145,7 +145,7 @@ pub fn ratings_user_plan(redo: bool, queue: u32, known: u32) -> RatingsPlan {
 pub fn ratings_auto_plan(auto: bool, updated: f64, checked: f64, full_at: f64, queue: u32, known: u32, now: f64) -> RatingsPlan {
     if !auto || updated <= 0.0 { return RatingsPlan { redo: false, full: false, ratings: false }; }
     RatingsPlan { redo: false, full: queue >= 25 && now - full_at >= 30.0 * 86400.0,
-        ratings: known > 0 && now - if checked == 0.0 { updated } else { checked } >= 7.0 * 86400.0 }
+        ratings: known > 0 && now - if checked == 0.0 { updated } else { checked } >= 86400.0 }
 }
 #[allow(clippy::too_many_arguments)]
 /// Decide se a varredura automática TMDb pode começar. Política web; o runtime Android não a usa automaticamente.
@@ -308,7 +308,7 @@ mod seek_tests {
         assert!(!ratings_auto_plan(true, 0., 0., 0., 100, 10, now).full);
         assert!(!ratings_auto_plan(true, 1., now, now - 30. * 86400., 24, 10, now).full);
         assert!(ratings_auto_plan(true, 1., now, now - 30. * 86400., 25, 10, now).full);
-        assert!(ratings_auto_plan(true, 1., now - 7. * 86400., now, 0, 10, now).ratings);
+        assert!(ratings_auto_plan(true, 1., now - 86400., now, 0, 10, now).ratings);
         assert!(!tmdb_auto_eligible(true, false, false, false, true, true, false, 5, 0));
         assert!(tmdb_auto_eligible(true, false, false, true, true, true, false, 5, 0));
         assert_eq!(tmdb_estimate_secs(100.), 13.);

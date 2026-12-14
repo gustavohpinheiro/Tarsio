@@ -100,7 +100,9 @@ export class App implements Ctx {
   });
   private t0 = Date.now();
   private readonly bootClock = performance.now();
+  private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
+  private maintenanceRunning = false;
   private accessPreparing = false;
   private lightApplied: boolean | null = null;
   private pointerOn = false;
@@ -250,6 +252,15 @@ export class App implements Ctx {
         if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
       },
       isPlaying: isPlayingNow,
+      refreshControl: () => {
+        const playing = isPlayingNow();
+        const live = this.playback?.live ?? true;
+        const buffering = playing && !['playing', 'paused'].includes(this.playback?.state ?? 'idle');
+        const configured = this.prefs().refreshLimitKiBps;
+        const limit = (Number.isFinite(configured) && (configured ?? 0) > 0 ? Math.max(128, Math.min(2048, configured!)) : 512) * 1024;
+        return { paused: playing && (live || buffering), bytesPerSecond: playing && !live ? limit : 0,
+          allowDuringPlayback: playing && !live && !buffering };
+      },
       isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
       sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
       confirmShrink: (source, oldCount, newCount) => new Promise<boolean>((resolve) => {
@@ -338,7 +349,7 @@ export class App implements Ctx {
     const settings = this.store.load<unknown>('settings', null);
     if (settings) this.safeDispatch({ type: 'settings_loaded', settings });
     const savedSources = this.store.load<SourceRecord[]>('sources', []);
-    const sources = savedSources.map((s) => ({ ...s, refresh_hours: s.refresh_hours ?? 12 }));
+    const sources = savedSources.map((s) => ({ ...s, refresh_hours: s.refresh_hours ?? 24 }));
     if (savedSources.some((s) => s.refresh_hours == null)) this.store.save('sources', sources);
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
@@ -403,11 +414,13 @@ export class App implements Ctx {
       },
     });
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
+    window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
     // mouse / ponteiro (PC e controle com ponteiro da Samsung): clique direito = voltar
     window.addEventListener(
       'mousemove',
       () => {
+        this.lastInteraction = performance.now();
         if (!this.pointerOn) {
           this.pointerOn = true;
           document.body.classList.add('pointer');
@@ -480,12 +493,6 @@ export class App implements Ctx {
       await cacheWrite;
       this.bootReady = true;
       this.autoRefresh(sources);
-      const autoRatings = () => {
-        if (this.core.snapshot().screen === 'player' || this.exec.isLoading()) { window.setTimeout(autoRatings, 5000); return; }
-        this.imdb.autoCheck();
-        this.tmdb.autoCheck();
-      };
-      window.setTimeout(autoRatings, 20_000);
       // só no `npm run dev`: o Vite troca `import.meta.env.DEV` por `false` e remove este bloco do build
       if (import.meta.env.DEV && isDevBrowser() && sources.length === 0) {
         void import('../core/devbootstrap').then((m) =>
@@ -573,7 +580,7 @@ export class App implements Ctx {
   }
 
   private autoRefresh(sources: SourceRecord[]): void {
-    const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running);
+    const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running || this.maintenanceRunning || this.exec.isLoading());
     if (delay > 0) {
       if (this.autoRefreshTimer) clearTimeout(this.autoRefreshTimer);
       this.autoRefreshTimer = window.setTimeout(() => {
@@ -585,16 +592,58 @@ export class App implements Ctx {
     if (this.autoRefreshTimer) { clearTimeout(this.autoRefreshTimer); this.autoRefreshTimer = undefined; }
     const refreshStart = bootTime();
     const fetched = this.store.load<Record<string, number>>('fetched', {});
-    const playing = this.core.snapshot().screen === 'player';
+    const playing = this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    const activity = playing ? (this.playback?.live === false ? 'vod' : 'live') : 'menu';
+    const buffering = playing && !['playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    const idleMs = Math.max(0, performance.now() - this.lastInteraction);
     const attempts = this.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+    let retryIdle = false;
+    const dueSources: SourceRecord[] = [];
     for (const source of sources) {
       const last = fetched[source.id];
-      const due = this.core.raw.refresh_due?.(source.refresh_hours, last === undefined ? undefined : last * 1000, Date.now(), playing) ?? false;
+      const lastMs = last === undefined ? undefined : last * 1000;
+      const worker = isTizen() && typeof Worker !== 'undefined' && source.kind === 'm3u_url';
+      const due = this.core.raw.refresh_in_window?.(source.refresh_hours, lastMs, Date.now(), activity, idleMs, buffering, true, worker)
+        ?? this.core.raw.refresh_due?.(source.refresh_hours, lastMs, Date.now(), playing) ?? false;
       const attempt = attempts[source.id];
       const retry = this.core.raw.refresh_retry_due?.(source.refresh_hours, attempt?.last, attempt?.failures ?? 0, Date.now()) ?? false;
-      if (due && retry) void this.exec.fetchSource(source, false);
+      if (due && retry) dueSources.push(source);
+      else if (activity === 'menu' && retry && idleMs < 180_000 && this.core.raw.refresh_due?.(source.refresh_hours, lastMs, Date.now(), false)) retryIdle = true;
     }
+    const meta = this.imdb.meta;
+    const worker = isTizen() && typeof Worker !== 'undefined';
+    const notesDue = (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
+    if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
+    if (dueSources.length || notesDue) void this.runMaintenance(dueSources, notesDue);
+    if (retryIdle) this.autoRefreshTimer = window.setTimeout(() => {
+      this.autoRefreshTimer = undefined;
+      this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    }, Math.max(1000, 180_000 - idleMs));
     bootMeasure('agendar autoRefresh', refreshStart);
+  }
+
+  private async runMaintenance(sources: SourceRecord[], notesDue: boolean): Promise<void> {
+    if (this.maintenanceRunning) return;
+    this.maintenanceRunning = true;
+    try {
+      for (const source of sources) await this.exec.fetchSource(source, false);
+      while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
+      if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt > 0) {
+        if (isTizen()) {
+          const original = { ...this.imdb.meta };
+          await this.loader.refreshDailyRatings(original, async meta => {
+            if (this.imdb.meta.updatedAt !== original.updatedAt || this.imdb.meta.checkedAt !== original.checkedAt) return;
+            this.imdb.meta = { ...meta, auto: this.imdb.meta.auto };
+            await this.imdb.persist(); this.refresh();
+          });
+        } else if (this.core.snapshot().screen !== 'player') {
+          await this.imdb.run({ redo: false, full: false, ratings: true });
+        }
+      }
+      if (!this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
+    } catch {
+      // Uma próxima janela tenta novamente; o último estado válido continua guardado.
+    } finally { this.maintenanceRunning = false; }
   }
 
   private tick(): void {
@@ -973,6 +1022,7 @@ export class App implements Ctx {
   // --------------------------------------------------------------------- teclas
 
   private onKeyDown(e: KeyboardEvent): void {
+    this.lastInteraction = performance.now();
     // o D-pad voltou a ser usado: esconde os controles de mouse
     if (this.pointerOn) {
       this.pointerOn = false;

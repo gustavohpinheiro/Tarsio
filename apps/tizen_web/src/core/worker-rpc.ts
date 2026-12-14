@@ -77,6 +77,11 @@ export class WorkerRpc {
       }
     });
   }
+  setRefreshControl(paused: boolean, bytesPerSecond: number): void {
+    if (this.closed) return;
+    try { this.worker.postMessage({ type: 'refresh_control', paused, bytesPerSecond }); }
+    catch { this.close(new WorkerUnavailableError()); }
+  }
   close(error = new Error('Worker encerrado')): void {
     if (this.closed) return;
     this.closed = true;

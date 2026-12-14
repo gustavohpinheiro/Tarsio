@@ -140,6 +140,8 @@ pub struct AppState {
     pub notice: Option<Notice>,
     /// Relógio lógico (ms), alimentado só por `Action::Tick`.
     pub now_ms: i64,
+    /// Última ação do usuário no relógio lógico do redutor.
+    pub last_input_ms: i64,
     /// Instante lógico da última busca de cada fonte (base do agendamento).
     pub last_fetch_ms: BTreeMap<String, i64>,
 }
@@ -161,6 +163,7 @@ impl Default for AppState {
             pairing: None,
             notice: None,
             now_ms: 0,
+            last_input_ms: 0,
             last_fetch_ms: BTreeMap::new(),
         };
         s.focus = crate::selectors::focus_grid(&s)

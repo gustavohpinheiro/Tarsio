@@ -28,7 +28,7 @@ use iptv_app::settings::Settings;
 use iptv_app::state::AppState;
 use iptv_app::{Action, Core, Effect};
 use iptv_core::access::ChildPolicy;
-use iptv_core::model::{CategoryKind, Channel, Source};
+use iptv_core::model::{CategoryKind, Channel, Source, SourceKind};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::secrets::SecretStore;
 use iptv_core::xmltv::{self, XmltvItem};
@@ -40,6 +40,34 @@ pub use sync::{resolve_secret_url, PASSWORD_PLACEHOLDER};
 
 const SETTING_APP: &str = "app_settings";
 const SETTING_PROFILE: &str = "active_profile";
+
+struct SourceHttpCache {
+    signature: u64, meta: iptv_net::RemoteMeta, fingerprint: String,
+    generation: i64, categories: usize, channels: usize, vod: usize, series: usize, episodes: usize,
+}
+impl SourceHttpCache {
+    fn parse(json: &str) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_str(json).ok()?;
+        Some(Self { signature: v["signature"].as_u64()?, meta: serde_json::from_value(v["meta"].clone()).ok()?,
+            fingerprint: v["fingerprint"].as_str()?.to_string(), generation: v["generation"].as_i64()?,
+            categories: v["categories"].as_u64()? as usize, channels: v["channels"].as_u64()? as usize,
+            vod: v["vod"].as_u64()? as usize, series: v["series"].as_u64()? as usize, episodes: v["episodes"].as_u64()? as usize })
+    }
+    fn json(&self) -> String {
+        serde_json::json!({"signature":self.signature,"meta":self.meta,"fingerprint":self.fingerprint,
+            "generation":self.generation,"categories":self.categories,"channels":self.channels,
+            "vod":self.vod,"series":self.series,"episodes":self.episodes}).to_string()
+    }
+    fn stats(&self) -> RefreshStats {
+        RefreshStats { generation: self.generation, categories: self.categories, channels: self.channels,
+            vod: self.vod, series: self.series, episodes: self.episodes, favorites_rebound: 0 }
+    }
+}
+fn source_http_signature(source: &Source) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    source.url.hash(&mut hash); source.user_agent.hash(&mut hash); hash.finish()
+}
 
 /// Eventos para a casca (além dos snapshots de estado).
 #[derive(Debug, Clone, PartialEq)]
@@ -903,7 +931,11 @@ impl Inner {
                 let me = Arc::clone(self);
                 let key = format!("fetch:{}", source.id);
                 lock(&self.busy).insert(source.id.clone());
-                self.spawn_job(key, move |cancel| me.run_fetch(source, cancel));
+                self.spawn_job(key, move |cancel| {
+                    while lock(&me.imdb).running && !cancel.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(250)); }
+                    if !cancel.load(Ordering::Relaxed) { me.run_fetch(source, cancel); }
+                    else { lock(&me.busy).remove(&source.id); }
+                });
             }
             Effect::ParseM3u { source_id, bytes } => {
                 let me = Arc::clone(self);
@@ -1067,11 +1099,40 @@ impl Inner {
             .allowed_cleartext_hosts
             .clone();
         let effective = self.with_alt(source);
-        let fetched =
-            sync::fetch_catalog(&effective, &self.secrets, &self.net_cfg, &hosts, cancel)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(RuntimeError::Cancelled);
+        if effective.kind == SourceKind::M3uUrl {
+            let key = format!("source_http:{}", source.id);
+            let signature = source_http_signature(&effective);
+            let previous = {
+                let reader = lock(&self.reader);
+                let valid = reader.source_catalog_count(&source.id).unwrap_or(0) > 0;
+                if valid { reader.get_setting(&key).ok().flatten().and_then(|s| SourceHttpCache::parse(&s)).filter(|s| s.signature == signature) } else { None }
+            };
+            let http = sync::client_for(&effective, &self.net_cfg, &hosts);
+            match http.fetch_m3u_conditional(&effective, previous.as_ref().map(|p| &p.meta), cancel)
+                .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))? {
+                iptv_net::ConditionalM3u::NotModified => {
+                    return previous.map(|p| p.stats()).ok_or_else(|| RuntimeError::Invalid("resposta condicional sem cache".into()));
+                }
+                iptv_net::ConditionalM3u::Body { bytes, meta, fingerprint } => {
+                    if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
+                    if let Some(mut old) = previous {
+                        if old.fingerprint == fingerprint {
+                            old.meta = meta;
+                            let _ = lock(&self.writer).set_setting(&key, &old.json());
+                            return Ok(old.stats());
+                        }
+                    }
+                    let fetched = sync::from_m3u_bytes(&effective, &bytes);
+                    let stats = self.store_fetched(source, fetched)?;
+                    let saved = SourceHttpCache { signature, meta, fingerprint, generation: stats.generation,
+                        categories: stats.categories, channels: stats.channels, vod: stats.vod, series: stats.series, episodes: stats.episodes };
+                    let _ = lock(&self.writer).set_setting(&key, &saved.json());
+                    return Ok(stats);
+                }
+            }
         }
+        let fetched = sync::fetch_catalog(&effective, &self.secrets, &self.net_cfg, &hosts, cancel)?;
+        if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
         self.store_fetched(source, fetched)
     }
 
