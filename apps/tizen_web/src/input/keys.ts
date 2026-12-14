@@ -164,7 +164,7 @@ interface TizenInput {
 }
 
 /** Registra as teclas extras no sistema (sem isto a TV não as entrega ao app). Devolve quantas registrou. */
-export function registerTizenKeys(tizen: TizenInput | undefined = (globalThis as { tizen?: TizenInput }).tizen): number {
+export function registerTizenKeys(tizen: TizenInput | undefined = (typeof window !== 'undefined' ? (window as unknown as { tizen?: TizenInput }).tizen : undefined)): number {
   const dev = tizen && tizen.tvinputdevice;
   if (!dev) return 0;
   let n = 0;
