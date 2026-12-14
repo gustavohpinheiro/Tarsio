@@ -718,6 +718,27 @@ fn infantil_nega_novas_categorias_e_exige_pin_para_sair_e_editar() {
 }
 
 #[test]
+fn ticket_de_reproducao_expira_na_troca_de_perfil() {
+    let mut e = loaded();
+    let items = page(&e, "live", "", 0, 10);
+    let a = items["items"][0]["id"].as_str().unwrap().to_string();
+    let b = items["items"][1]["id"].as_str().unwrap().to_string();
+    let cat = items["items"][0]["cat"].as_str().unwrap().to_string();
+    e.set_pin("1234", "salt").unwrap();
+    e.add_profile("kids", "Kids").unwrap();
+    e.configure_child("kids", true, "1234").unwrap();
+    e.set_child_grant("kids", "s1", "live", &cat, true, "1234").unwrap();
+    let ta = e.playback_request(&a).unwrap()["access_ticket"].as_u64().unwrap();
+    let tb = e.playback_request(&b).unwrap()["access_ticket"].as_u64().unwrap();
+    assert!(e.confirm_playback(&a, ta));
+    e.select_profile("kids").unwrap();
+    assert!(!e.confirm_playback(&a, ta));
+    assert!(!e.confirm_playback(&b, tb));
+    let novo = e.playback_request(&a).unwrap()["access_ticket"].as_u64().unwrap();
+    assert!(e.confirm_playback(&a, novo));
+}
+
+#[test]
 fn xtream_a_partir_de_json_ja_baixado() {
     let mut e = Engine::new();
     let b = "http://p.example:8080";

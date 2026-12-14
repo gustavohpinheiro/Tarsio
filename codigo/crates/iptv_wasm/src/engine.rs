@@ -3545,8 +3545,14 @@ impl Engine {
         let req = self.request_for(&ch);
         Ok(
             json!({"url": req.url, "headers": req.headers, "name": ch.name,
-                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _))) || matches!(self.preview_pos(id), Some((Kind::Live, _)))}),
+                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _))) || matches!(self.preview_pos(id), Some((Kind::Live, _))), "access_ticket": self.access_revision}),
         )
+    }
+
+    pub fn access_revision(&self) -> u64 { self.access_revision }
+
+    pub fn confirm_playback(&self, id: &str, ticket: u64) -> bool {
+        ticket == self.access_revision && self.as_channel(id).is_some()
     }
 
     pub fn catchup_url(
@@ -4341,7 +4347,7 @@ impl Engine {
         })
     }
 
-    fn effect_json(e: &Effect) -> Option<Value> {
+    fn effect_json(&self, e: &Effect) -> Option<Value> {
         Some(match e {
             Effect::FetchSource { source } => json!({"type": "fetch_source", "source": source}),
             Effect::PersistSettings(s) => json!({"type": "persist_settings", "settings": s}),
@@ -4352,6 +4358,8 @@ impl Engine {
             Effect::Play { session, request } => json!({
                 "type": "play", "session": session.0,
                 "url": request.url, "headers": request.headers,
+                "item_id": self.core.snapshot().sessions.items().iter().find(|s| s.id == *session).map(|s| s.channel.id.clone()),
+                "access_ticket": self.access_revision,
             }),
             Effect::Stop { session } => json!({"type": "stop", "session": session.0}),
             // sem equivalente na web: pareamento por servidor local e parse já tratados aqui
@@ -4425,7 +4433,7 @@ impl Engine {
                         });
                     }
                     other => {
-                        if let Some(v) = Self::effect_json(other) {
+                        if let Some(v) = self.effect_json(other) {
                             out.push(v);
                         }
                     }

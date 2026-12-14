@@ -133,6 +133,7 @@ export class AvPlayAdapter implements PlayerAdapter {
           () => {
             if (!current()) { resolve(); return; }
             try {
+              if (o.canStart && !o.canStart()) { this.close(); resolve(); return; }
               if (o.startMs && !o.live) a.seekTo(o.startMs);
               a.play();
               this.setState('playing');

@@ -131,6 +131,18 @@ describe('OSD com player falso', () => {
   });
 });
 describe('retângulos dos adaptadores', () => {
+  it('não inicia AVPlay quando a confirmação atrasada é recusada', async () => {
+    let prepared = () => {};
+    const play = vi.fn();
+    const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play, setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), prepareAsync: (ok: () => void) => { prepared = ok; } } as unknown as AvPlayApi;
+    const adapter = new AvPlayAdapter(api, videoCore);
+    let allowed = true;
+    const opening = adapter.open('video.mp4', { live: false, bufferMs: 1000, canStart: () => allowed });
+    allowed = false;
+    prepared();
+    await opening;
+    expect(play).not.toHaveBeenCalled();
+  });
   it('usa coordenadas de tela no AVPlay', async () => {
     const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
     const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
@@ -167,6 +179,23 @@ it('aplica aspecto persistido antes de abrir e salva alterações via dependênc
   const deps = { adapter, initialAspect:'4:3', onAspectChanged:save, core:{snapshot:()=>({session:{channel:{id:'a',name:'A',live:true}},settings:{buffer_ms:1000,audio_passthrough:false}})}, net:{playbackUrl:(u:string)=>u}, toScreen:(r:unknown)=>r, nowSec:()=>0, resume:{setLastLive:vi.fn()}, altServers:()=>({servers:{},hosts:{}}) } as unknown as PlaybackDeps;
   const p = new PlaybackController(deps); p.play(1,'https://example.invalid/video',{});
   expect(order).toEqual(['aspect:4:3','aspect:4:3','open']); p.setAspect('16:9'); expect(save).toHaveBeenCalledWith('16:9');
+});
+
+it('interrompe reprodução quando uma revisão torna o item inacessível', () => {
+  let revision = 1;
+  let allowed = true;
+  const stop = vi.fn();
+  const adapter = { on: vi.fn(), setAspect: vi.fn(), setRect: vi.fn(), stop, open: vi.fn(async () => {}) };
+  const core = { raw: { access_revision: () => revision, confirm_playback: () => allowed }, playbackRequest: () => { if (!allowed) throw Error('bloqueado'); return { url: 'x', headers: {}, access_ticket: revision }; }, snapshot: () => ({ session: { channel: { id: 'a', name: 'A', live: true } }, settings: { buffer_ms: 1000, audio_passthrough: false } }) };
+  const deps = { adapter, core, net: { playbackUrl: (u: string) => u }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const player = new PlaybackController(deps);
+  player.checkAccess();
+  player.play(1, 'http://example.invalid/a', {}, 'a', 1);
+  allowed = false;
+  revision++;
+  player.checkAccess();
+  expect(stop).toHaveBeenCalled();
+  expect(player.currentId).toBeNull();
 });
 
 

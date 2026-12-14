@@ -808,6 +808,7 @@ pub struct XtreamConnections { pub active: i64, pub maximum: i64 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PlaybackInfo {
+    pub access_ticket: u64,
     pub url: String,
     pub headers: Vec<HeaderPair>,
     pub title: String,

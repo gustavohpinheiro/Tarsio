@@ -12,6 +12,7 @@ export interface TrackInfo {
 export type PlayerState = 'idle' | 'loading' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error';
 
 export interface OpenOptions {
+  canStart?: () => boolean;
   live: boolean;
   /** Buffer inicial desejado (ms). */
   bufferMs: number;
