@@ -127,6 +127,9 @@ class PlayerViewModel(
 
     private fun start(item: MediaItem, resumeCatchup: ProgrammeItem?, resume: ResumeChoice = ResumeChoice.Ask) {
         saveProgress()
+        seekJob?.cancel()
+        seekTarget = null
+        seekRepeats = 0
         retryJob?.cancel()
         retryAttempt = 0
         playingSince = 0
@@ -236,7 +239,7 @@ class PlayerViewModel(
     }
 
     /** Chamado periodicamente: confirma a entrada quando o tempo acaba. */
-    fun tick() {
+    fun tick(playing: Boolean = true) {
         val now = clockMs().toDouble()
         if (entry.expired(now.toLong())) commitEntry()
         if (core.sleepDue(sleepDeadline, now, false, false)) {
@@ -256,12 +259,15 @@ class PlayerViewModel(
             val target = if (introStart != null && introEnd != null) core.introTarget(pos, introStart, introEnd)?.toLong() else null
             val credits = series?.let { core.prefGet("credits.$it")?.toDoubleOrNull() }
             val next = nextUnwatchedIndex()?.let { queue[it] }
-            if (next != null && core.nextEpisodeDue(pos, duration, credits)) {
+            if (next != null && core.nextOffer(true, playing, false, core.nextEpisodeDue(pos, duration, credits))) {
                 if (nextDeadline == 0.0) nextDeadline = core.nextDeadline(now, true)
                 val remaining = core.nextSeconds(nextDeadline, now).toInt()
                 _state.update { it.copy(nextEpisode = next, nextSeconds = remaining, introTargetMs = target) }
                 if (nextDeadline > 0 && now >= nextDeadline) { nextDeadline = 0.0; playNextEpisode() }
-            } else _state.update { it.copy(introTargetMs = target) }
+            } else {
+                nextDeadline = 0.0
+                _state.update { it.copy(introTargetMs = target, nextEpisode = null, nextSeconds = 0) }
+            }
         }
     }
 

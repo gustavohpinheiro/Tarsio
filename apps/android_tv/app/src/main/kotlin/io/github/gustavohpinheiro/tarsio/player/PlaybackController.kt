@@ -10,6 +10,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
+import java.util.concurrent.atomic.AtomicLong
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.gustavohpinheiro.tarsio.vm.PlayerPort
@@ -49,6 +52,7 @@ class PlaybackController(
     val audioEffects = AudioEffects(readPreference, writePreference)
     private var exo: ExoPlayer? = null
     private var currentBufferMs = 0
+    private val subtitleOffsetUs = AtomicLong(0)
 
     private val _status = MutableStateFlow(PlayerStatus())
     val status: StateFlow<PlayerStatus> get() = _status
@@ -57,21 +61,26 @@ class PlaybackController(
     private val _aspect = MutableStateFlow(0)
     val aspect: StateFlow<Int> get() = _aspect
 
-    data class SubtitleStyle(val size: Int = 1, val color: Int = 0, val background: Boolean = true, val position: Int = 0)
+    data class SubtitleStyle(val size: Int = 1, val color: Int = 0, val background: Boolean = true, val position: Int = 0, val delayMs: Int = 0)
     private val _subtitleStyle = MutableStateFlow(SubtitleStyle(
         size = core.prefGet("subtitle.size")?.toIntOrNull()?.coerceIn(0, 2) ?: 1,
         color = core.prefGet("subtitle.color")?.toIntOrNull()?.coerceIn(0, 2) ?: 0,
         background = core.prefGet("subtitle.background") != "0",
         position = core.prefGet("subtitle.position")?.toIntOrNull()?.coerceIn(0, 2) ?: 0,
+        delayMs = core.prefGet("subtitle.delay")?.toIntOrNull()?.coerceIn(-10000, 10000) ?: 0,
     ))
     val subtitleStyle: StateFlow<SubtitleStyle> get() = _subtitleStyle
     fun setSubtitleStyle(style: SubtitleStyle) {
-        val normalized = style
+        val normalized = style.copy(delayMs = core.subtitleDelay(style.delayMs.toDouble()).toInt().coerceIn(-10000, 10000))
+        val changed = normalized.delayMs != _subtitleStyle.value.delayMs
         _subtitleStyle.value = normalized
+        subtitleOffsetUs.set(normalized.delayMs * 1000L)
+        if (changed) exo?.let { if (it.isCurrentMediaItemSeekable) it.seekTo(it.currentPosition) }
         core.prefSet("subtitle.size", normalized.size.toString())
         core.prefSet("subtitle.color", normalized.color.toString())
         core.prefSet("subtitle.background", if (normalized.background) "1" else "0")
         core.prefSet("subtitle.position", normalized.position.toString())
+        core.prefSet("subtitle.delay", normalized.delayMs.toString())
     }
 
     val player: ExoPlayer
@@ -89,7 +98,23 @@ class PlaybackController(
             )
             .build()
         val http = OkHttpDataSource.Factory(calls)
-        val p = ExoPlayer.Builder(context)
+        subtitleOffsetUs.set(_subtitleStyle.value.delayMs * 1000L)
+        val renderers = object : DefaultRenderersFactory(context) {
+            override fun createRenderers(
+                handler: android.os.Handler,
+                video: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                audio: androidx.media3.exoplayer.audio.AudioRendererEventListener,
+                text: androidx.media3.exoplayer.text.TextOutput,
+                metadata: androidx.media3.exoplayer.metadata.MetadataOutput,
+            ): Array<Renderer> = super.createRenderers(handler, video, audio, text, metadata).map { renderer ->
+                if (renderer.trackType != C.TRACK_TYPE_TEXT) renderer else object : Renderer by renderer {
+                    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+                        renderer.render(positionUs - subtitleOffsetUs.get(), elapsedRealtimeUs)
+                    }
+                }
+            }.toTypedArray()
+        }
+        val p = ExoPlayer.Builder(context, renderers)
             .setLoadControl(load)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(http))
             .build()

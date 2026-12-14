@@ -230,7 +230,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         val every = (PlayerViewModel.SAVE_EVERY_MS / 250).toInt()
         while (true) {
             position = controller.positionMs(); duration = controller.durationMs()
-            vm.tick()
+            vm.tick(controller.status.value.playing)
             if (++n % every == 0) vm.saveProgress()
             delay(250)
         }
@@ -359,6 +359,8 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
     val item = st.item ?: return
     val status by controller.status.collectAsState()
     val aspect by controller.aspect.collectAsState()
+    val firstControl = remember { FocusRequester() }
+    LaunchedEffect(st.optionsOpen) { if (!st.optionsOpen) runCatching { firstControl.requestFocus() } }
     Column(modifier.fillMaxWidth().background(TN.Graphite.copy(alpha = 0.88f)).padding(horizontal = 40.dp, vertical = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.kind == uniffi.iptv_ffi.MediaKind.LIVE) {
@@ -382,9 +384,9 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TN.Muted, fontSize = 14.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous)
+            if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous, Modifier.focusRequester(firstControl))
             if (!st.isLive) {
-                TvButton("−${st.jumpSeconds} s", { vm.seek(-st.jumpSeconds * 1000L) })
+                TvButton("−${st.jumpSeconds} s", { vm.seek(-st.jumpSeconds * 1000L) }, if (st.queueSize <= 1) Modifier.focusRequester(firstControl) else Modifier)
                 TvButton("⏯", vm::togglePause)
                 TvButton("+${st.jumpSeconds} s", { vm.seek(st.jumpSeconds * 1000L) })
             }
@@ -392,7 +394,7 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             if (st.isLive) TvButton("↩", vm::lastChannel)
             TvButton(stringResource(R.string.player_options), vm::toggleOptions, primary = true)
             TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
-            TvButton(stringResource(R.string.player_aspect) + ": " + listOf("Auto", "16:9", "4:3", "21:9", "Zoom", "Fill")[aspect], controller::cycleAspect)
+            TvButton(stringResource(R.string.player_aspect) + ": " + listOf("Auto", "16:9", "4:3", "21:9", "Zoom", stringResource(R.string.aspect_fill))[aspect], controller::cycleAspect)
             if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
             st.introTargetMs?.let { TvButton(stringResource(R.string.skip_intro), vm::skipIntro) }
             TvButton(stringResource(R.string.player_close), onExit)
@@ -407,13 +409,15 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
     val playerState by vm.state.collectAsState()
     val subtitle by controller.subtitleStyle.collectAsState()
     val effects = controller.audioEffects
+    val firstOption = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstOption.requestFocus() } }
     @Suppress("UNUSED_VARIABLE") val revision = audioRevision
     LazyColumn(
         modifier.width(380.dp).fillMaxHeight().background(TN.Graphite.copy(alpha = 0.95f)).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item { Text(status.statistics, color = TN.Muted) }
-        item { ListRow(stringResource(R.string.invert_channels), vm::toggleInvertChannels, selected = playerState.invertChannels) }
+        item { ListRow(stringResource(R.string.invert_channels), vm::toggleInvertChannels, Modifier.focusRequester(firstOption), selected = playerState.invertChannels) }
         if (playerState.item?.parentId != null) {
             item { ListRow(stringResource(R.string.mark_intro_start), { vm.markSeriesPoint("intro_start") }) }
             item { ListRow(stringResource(R.string.mark_intro_end), { vm.markSeriesPoint("intro_end") }) }
@@ -466,6 +470,11 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         item { Text(stringResource(R.string.player_subtitles), fontSize = 18.sp, color = TN.Turquoise, modifier = Modifier.padding(top = 12.dp)) }
         item { ListRow(stringResource(R.string.player_off), { controller.selectText(null) }, selected = !status.textEnabled, trailing = if (!status.textEnabled) "✓" else null) }
         items(status.text) { o -> ListRow(o.label, { controller.selectText(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
+        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TvButton("−", { controller.setSubtitleStyle(subtitle.copy(delayMs = subtitle.delayMs - 500)) })
+            Text(stringResource(R.string.subtitle_delay) + ": " + (subtitle.delayMs / 1000f) + " s", modifier = Modifier.padding(top = 12.dp))
+            TvButton("+", { controller.setSubtitleStyle(subtitle.copy(delayMs = subtitle.delayMs + 500)) })
+        } }
         item { ListRow(stringResource(R.string.subtitle_size) + ": " + (subtitle.size + 1), { controller.setSubtitleStyle(subtitle.copy(size = (subtitle.size + 1) % 3)) }) }
         item { ListRow(stringResource(R.string.subtitle_color) + ": " + (subtitle.color + 1), { controller.setSubtitleStyle(subtitle.copy(color = (subtitle.color + 1) % 3)) }) }
         item { ListRow(stringResource(R.string.subtitle_background) + ": " + stringResource(if (subtitle.background) R.string.audio_on else R.string.player_off), { controller.setSubtitleStyle(subtitle.copy(background = !subtitle.background)) }) }

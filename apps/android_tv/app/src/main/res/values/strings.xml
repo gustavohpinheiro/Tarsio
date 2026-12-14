@@ -246,4 +246,6 @@
     <string name="guide_add_wish">Adicionar desejo</string>
     <string name="guide_bind">Vincular canal</string>
     <string name="guide_clear_binding">Restaurar vínculo automático</string>
+    <string name="aspect_fill">Esticar</string>
+    <string name="subtitle_delay">Atraso</string>
 </resources>

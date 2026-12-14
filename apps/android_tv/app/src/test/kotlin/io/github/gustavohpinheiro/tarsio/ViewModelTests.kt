@@ -243,6 +243,15 @@ class PlayerViewModelTest : VmTest() {
         assertEquals(11000L, port.seekedTo)
     }
 
+    @Test fun trocaDeItemCancelaBuscaPendente() = runTest(dispatcher) {
+        val (_, port, vm) = setup()
+        val movies = listOf(item("m1", kind = MediaKind.MOVIE), item("m2", kind = MediaKind.MOVIE))
+        vm.open(movies[0], movies, io.github.gustavohpinheiro.tarsio.vm.ResumeChoice.Restart); advanceUntilIdle()
+        vm.acceleratedSeek(1)
+        vm.open(movies[1], movies, io.github.gustavohpinheiro.tarsio.vm.ResumeChoice.Restart); advanceUntilIdle()
+        assertEquals(-1L, port.seekedTo)
+    }
+
     @Test fun seekSoEmConteudoSobDemandaECloseParaOPlayer() = runTest(dispatcher) {
         val (core, port, vm) = setup()
         vm.open(core.live[0], core.live); advanceUntilIdle()

@@ -281,7 +281,7 @@ class GuideViewModel(
 
     fun refreshTools() {
         viewModelScope.launch {
-            val result = withContext(io) { runCatching { Triple(core.epgSources(), core.epgWishlist(), core.epgWishlistMatches()) } }
+            val result = withContext(io) { runCatching { Triple(core.epgSources(), core.epgWishlist(), runCatching { core.epgWishlistMatches() }.getOrDefault(emptyList())) } }
             result.onSuccess { (sources, wishlist, alerts) -> _state.update { it.copy(sources = sources, wishlist = wishlist, alerts = alerts, guideError = null) } }
                 .onFailure { e -> _state.update { it.copy(guideError = e.message) } }
         }
