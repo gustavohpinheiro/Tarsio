@@ -864,6 +864,13 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: String) -> bool;
 }
 
+/// Notificação síncrona de mudança nas permissões de conteúdo.
+#[uniffi::export(with_foreign)]
+pub trait AccessListener: Send + Sync {
+    fn before_access_change(&self) -> bool;
+    fn after_access_change(&self, revision: u64, changed: bool);
+}
+
 /// Ouvinte de mudanças. Chamado de threads de trabalho: publique na thread principal.
 #[uniffi::export(with_foreign)]
 pub trait StateListener: Send + Sync {

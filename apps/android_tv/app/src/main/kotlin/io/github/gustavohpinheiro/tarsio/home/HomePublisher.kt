@@ -20,12 +20,19 @@ import uniffi.iptv_ffi.EngineInterface
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+
+import uniffi.iptv_ffi.AccessListener
 
 /** As linhas do launcher são dados externos ao núcleo: apague-as antes de trocar de perfil. */
 object HomePublisher {
     private const val LIMIT = 20
     private const val JOB_ID = 7315
-    private val lock = Any()
+    private val lock = Semaphore(1)
+    private inline fun <T> locked(block: () -> T): T {
+        lock.acquireUninterruptibly()
+        return try { block() } finally { lock.release() }
+    }
     private var context: Context? = null
     private var engine: EngineInterface? = null
 
@@ -33,8 +40,37 @@ object HomePublisher {
         context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
 
     fun initialize(context: Context, engine: EngineInterface) {
-        synchronized(lock) { this.context = context.applicationContext; this.engine = engine }
+        locked { this.context = context.applicationContext; this.engine = engine }
+        engine.setAccessListener(object : AccessListener {
+            override fun beforeAccessChange(): Boolean {
+                lock.acquireUninterruptibly()
+                return try {
+                    this@HomePublisher.context?.let { if (supported(it)) clear(it) }
+                    true
+                } catch (error: Exception) {
+                    android.util.Log.w("TarsioHome", "Falha ao limpar permissões", error)
+                    lock.release()
+                    false
+                }
+            }
+            override fun afterAccessChange(revision: ULong, changed: Boolean) {
+                try {
+                    this@HomePublisher.context?.let { c ->
+                        if (supported(c)) {
+                            c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
+                            schedule(c)
+                        }
+                    }
+                } catch (error: Exception) {
+                    android.util.Log.w("TarsioHome", "Falha ao agendar atualização", error)
+                } finally { lock.release() }
+            }
+        })
         if (!supported(context)) return
+        schedule(context)
+    }
+
+    private fun schedule(context: Context) {
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (scheduler.getPendingJob(JOB_ID) != null) return
         scheduler.schedule(JobInfo.Builder(JOB_ID, ComponentName(context, HomeUpdateJob::class.java))
@@ -42,19 +78,19 @@ object HomePublisher {
     }
 
     /** A troca e a publicação não podem intercalar: o conteúdo anterior sai antes da troca. */
-    fun selectProfile(change: () -> Unit) = synchronized(lock) {
+    fun selectProfile(change: () -> Unit) = locked {
         clearBeforeProfileChange({ context?.let { if (supported(it)) clear(it) } }, change)
         context?.let { c ->
             if (supported(c)) {
                 c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
-                initialize(c, engine ?: return@let)
+                schedule(c)
             }
         }
     }
 
-    fun refresh(context: Context) = synchronized(lock) {
-        if (!supported(context)) return@synchronized
-        val e = engine ?: return@synchronized
+    fun refresh(context: Context) = locked {
+        if (!supported(context)) return@locked
+        val e = engine ?: return@locked
         // Limpa primeiro; se a leitura falhar, não resta conteúdo de outro perfil.
         clear(context)
         val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)
@@ -74,7 +110,7 @@ object HomePublisher {
                 put(TvContract.Channels.COLUMN_DISPLAY_NAME, context.getString(R.string.home_recommendations))
                 put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, Intent(context, MainActivity::class.java).toUri(Intent.URI_INTENT_SCHEME))
             }
-            val uri = resolver.insert(TvContract.Channels.CONTENT_URI, channel) ?: return@synchronized
+            val uri = resolver.insert(TvContract.Channels.CONTENT_URI, channel) ?: return@locked
             val channelId = ContentUris.parseId(uri)
             BitmapFactory.decodeResource(context.resources, R.drawable.tarsio_banner)?.let { bitmap ->
                 resolver.openOutputStream(TvContract.buildChannelLogoUri(channelId))?.use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
@@ -90,9 +126,9 @@ object HomePublisher {
     }
 
     /** Revalida o link com os dados filtrados do perfil atual; não confia no URI externo. */
-    fun resolve(uri: Uri): MediaItem? = synchronized(lock) {
-        if (uri.scheme != "tarsio" || uri.authority != "home" || uri.pathSegments.size != 3) return@synchronized null
-        val e = engine ?: return@synchronized null
+    fun resolve(uri: Uri): MediaItem? = locked {
+        if (uri.scheme != "tarsio" || uri.authority != "home" || uri.pathSegments.size != 3) return@locked null
+        val e = engine ?: return@locked null
         val candidates = e.continueWatching(LIMIT.toUInt()) + e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }
         candidates.firstOrNull { it.kind.name == uri.pathSegments[0] && it.sourceId == uri.pathSegments[1] && it.id == uri.pathSegments[2] }
     }

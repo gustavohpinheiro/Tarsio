@@ -10,6 +10,7 @@ mod types;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use iptv_app::i18n::{self, Lang};
 use iptv_app::{Action, Screen};
@@ -58,6 +59,20 @@ pub struct Engine {
     active: Arc<Mutex<Option<String>>>,
     dns: iptv_net::DnsHandle,
     epg_bindings: SourceBindingsCache,
+    access_revision: AtomicU64,
+    access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
+}
+
+struct AccessChange<'a> {
+    revision: &'a AtomicU64,
+    listener: Option<Arc<dyn AccessListener>>,
+    changed: bool,
+}
+impl Drop for AccessChange<'_> {
+    fn drop(&mut self) {
+        let revision = if self.changed { self.revision.fetch_add(1, Ordering::SeqCst) + 1 } else { self.revision.load(Ordering::SeqCst) };
+        if let Some(listener) = &self.listener { listener.after_access_change(revision, self.changed); }
+    }
 }
 
 fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
@@ -113,6 +128,14 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
 }
 
 impl Engine {
+    fn begin_access_change(&self) -> Res<AccessChange<'_>> {
+        let listener = lock(&self.access_listener).clone();
+        if listener.as_ref().is_some_and(|l| !l.before_access_change()) {
+            return Err(FfiError::Store { detail: "não foi possível limpar a tela inicial".into() });
+        }
+        Ok(AccessChange { revision: &self.access_revision, listener, changed: false })
+    }
+
     fn require_adult(&self) -> Res<()> {
         if self.rt.read(|st| st.child_policy(self.profile_id()))?.child { return Err(iptv_store::StoreError::Locked.into()); }
         Ok(())
@@ -449,10 +472,19 @@ impl Engine {
             active: Arc::new(Mutex::new(active)),
             dns,
             epg_bindings: Arc::new(Mutex::new(HashMap::new())),
+            access_revision: AtomicU64::new(0),
+            access_listener: Mutex::new(None),
         }))
     }
 
     // ------------------------------------------------------------ estado e eventos
+    /// Revisão das regras de acesso alteradas por esta instância do núcleo.
+    pub fn access_revision(&self) -> u64 { self.access_revision.load(Ordering::SeqCst) }
+
+    pub fn set_access_listener(&self, listener: Option<Arc<dyn AccessListener>>) {
+        *lock(&self.access_listener) = listener;
+    }
+
 
     /// Define (ou remove) o ouvinte de estado/eventos. Passe `None` ao encerrar o app para
     /// liberar as referências cruzadas.
@@ -737,35 +769,47 @@ impl Engine {
     }
 
     pub fn set_source_enabled(&self, source_id: String, enabled: bool) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             if !st.sources()?.iter().any(|s| s.id == source_id) { return Err(iptv_store::StoreError::NotFound(source_id.clone())); }
             let mut selection = st.source_selection()?;
             selection.set(&source_id, enabled);
             st.save_source_selection(&selection)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     pub fn use_only_source(&self, source_id: String) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             let ids: Vec<String> = st.sources()?.into_iter().map(|s| s.id).collect();
             let mut selection = st.source_selection()?;
             if !selection.only(&ids, &source_id) { return Err(iptv_store::StoreError::NotFound(source_id.clone())); }
             st.save_source_selection(&selection)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     pub fn enable_all_sources(&self) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             let mut selection = st.source_selection()?;
             selection.all();
             st.save_source_selection(&selection)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     /// Lista versões visíveis com mesmo título, tipo e ano conhecido.
@@ -857,10 +901,13 @@ impl Engine {
     }
 
     pub fn hide_category(&self, kind: MediaKind, category_id: String, hidden: bool) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let src = self.active_source()?;
-        Ok(self
+        let result = self
             .rt
-            .write(|st| st.hide_category(&src, kind.store_kind(), &category_id, hidden))?)
+            .write(|st| st.hide_category(&src, kind.store_kind(), &category_id, hidden));
+        if result.is_ok() { access_change.changed = true; }
+        result.map_err(Into::into)
     }
 
     pub fn categories_for_source(&self, source_id: String, kind: MediaKind, include_hidden: bool) -> Res<Vec<CategoryInfo>> {
@@ -871,11 +918,15 @@ impl Engine {
     }
 
     pub fn hide_categories(&self, source_id: String, kind: MediaKind, ids: Vec<String>, hidden: bool) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             st.hide_categories(&source_id, kind.store_kind(), &ids, hidden)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     pub fn reorder_categories(&self, source_id: String, kind: MediaKind, ids: Vec<String>, movement: String) -> Res<()> {
@@ -2336,6 +2387,7 @@ impl Engine {
     }
 
     pub fn set_child_policy(&self, id: i64, policy: ChildProfilePolicy, pin: String) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         if policy.allowed.iter().any(|g| g.kind == MediaKind::Episode) {
             return Err(FfiError::Invalid { detail: "episódios usam a categoria da série".into() });
         }
@@ -2343,6 +2395,7 @@ impl Engine {
             source_id: g.source_id, kind: g.kind.store_kind(), category_id: g.category_id,
         }).collect() };
         self.rt.set_child_policy(id, &core_policy, &pin)?;
+        access_change.changed = true;
         Ok(())
     }
 

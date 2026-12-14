@@ -908,3 +908,27 @@ fn m3u_classificada_filmes_series_episodios_progresso_e_cursor() {
         .unwrap();
     assert!(pb.url.ends_with("/movie/u/p/11.mp4"));
 }
+
+#[derive(Default)]
+struct AccessProbe { events: Mutex<Vec<String>>, reject: std::sync::atomic::AtomicBool }
+impl iptv_ffi::AccessListener for AccessProbe {
+    fn before_access_change(&self) -> bool { self.events.lock().unwrap().push("before".into()); !self.reject.load(std::sync::atomic::Ordering::SeqCst) }
+    fn after_access_change(&self, revision: u64, changed: bool) { self.events.lock().unwrap().push(format!("after:{revision}:{changed}")); }
+}
+#[test]
+fn revisao_de_acesso_e_limpeza_antecedem_mudancas_e_falham_fechadas() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    let source = e.add_source_m3u_bytes("Teste".into(), b"#EXTM3U\n#EXTINF:-1 group-title=\"A\",Filme\nhttp://h/movie/a.mp4\n".to_vec()).unwrap();
+    e.set_active_source(source.clone()); e.set_pin("1234".into()).unwrap();
+    let profile = e.snapshot().profile_id;
+    let probe = Arc::new(AccessProbe::default()); e.set_access_listener(Some(probe.clone()));
+    let category = e.items_page(MediaKind::Movie, None, None, 10).unwrap().items[0].category_id.clone().unwrap();
+    e.hide_categories(source.clone(), MediaKind::Movie, vec![category], true).unwrap();
+    e.set_source_enabled(source, false).unwrap();
+    e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    assert_eq!(e.access_revision(), 4);
+    assert_eq!(*probe.events.lock().unwrap(), vec!["before", "after:1:true", "before", "after:2:true", "before", "after:3:true", "before", "after:4:true"]);
+    probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(e.enable_all_sources().is_err()); assert_eq!(e.access_revision(), 4);
+}
