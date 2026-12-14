@@ -161,6 +161,77 @@ pub struct Engine {
 
 struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
 
+type VersionKey = (iptv_core::model::CategoryKind, String, i32);
+struct VersionJob {
+    kind: usize,
+    pos: usize,
+    candidates: HashMap<VersionKey, Vec<u32>>,
+    pending: Option<std::collections::hash_map::IntoIter<VersionKey, Vec<u32>>>,
+    index: Option<VersionIndex>,
+    active: Option<(u32, Vec<u32>, usize)>,
+    ready: [Option<VersionIndex>; 3],
+}
+
+impl VersionJob {
+    fn new() -> Self {
+        Self { kind: 0, pos: 0, candidates: HashMap::new(), pending: None, index: None,
+            active: None, ready: [None, None, None] }
+    }
+
+    fn step(&mut self, store: &Store, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while self.kind < 3 && left > 0 {
+            let kind = [Kind::Live, Kind::Vod, Kind::Series][self.kind];
+            if self.pending.is_none() {
+                if self.pos < store.len(kind) {
+                    let (title, year) = match kind {
+                        Kind::Live => (store.live[self.pos].name.as_str(), None),
+                        Kind::Vod => { let item = &store.vod[self.pos]; (item.title.as_str(), item.year) },
+                        Kind::Series => (store.series[self.pos].title.as_str(), None),
+                    };
+                    if let Some(key) = iptv_core::versions::title_key(kind.category_kind(), title, year) {
+                        self.candidates.entry(key).or_default().push(self.pos as u32);
+                    }
+                    self.pos += 1;
+                    left -= 1;
+                    continue;
+                }
+                self.pending = Some(std::mem::take(&mut self.candidates).into_iter());
+                self.index = Some(VersionIndex { epoch: store.epoch, groups: vec![u32::MAX; store.len(kind)], keys: Vec::new(), members: Vec::new() });
+            }
+            if let Some((group, positions, at)) = self.active.as_mut() {
+                let index = self.index.as_mut().expect("índice em construção");
+                index.groups[positions[*at] as usize] = *group;
+                *at += 1;
+                left -= 1;
+                if *at == positions.len() {
+                    let (_, positions, _) = self.active.take().expect("grupo em construção");
+                    index.members.push(positions);
+                }
+                continue;
+            }
+            match self.pending.as_mut().expect("grupos em construção").next() {
+                Some((key, positions)) => {
+                    left -= 1;
+                    if positions.len() < 2 { continue; }
+                    let Ok(key) = serde_json::to_string(&key) else { continue; };
+                    let index = self.index.as_mut().expect("índice em construção");
+                    let group = index.keys.len() as u32;
+                    index.keys.push(key);
+                    self.active = Some((group, positions, 0));
+                }
+                None => {
+                    self.ready[self.kind] = self.index.take();
+                    self.pending = None;
+                    self.kind += 1;
+                    self.pos = 0;
+                }
+            }
+        }
+        self.kind == 3
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
@@ -225,6 +296,8 @@ struct M3uLoad {
     prepared: bool,
     incremental_ready: bool,
     incremental_index_done: bool,
+    incremental_eps_done: bool,
+    version_job: Option<VersionJob>,
     cache_sorted: bool,
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
@@ -374,6 +447,8 @@ impl Engine {
             prepared: false,
             incremental_ready: false,
             incremental_index_done: false,
+            incremental_eps_done: false,
+            version_job: None,
             cache_sorted: false,
             base: base_url,
             chunk: chunk.max(64),
@@ -605,15 +680,20 @@ impl Engine {
             }
             st.incremental_index_done = true;
         }
-        if st.cache_sorted {
-            st.eps.finish_cached();
-        } else if !st.eps.finish_step(budget) {
-            return Ok(false);
+        if !st.incremental_eps_done {
+            if st.cache_sorted {
+                st.eps.finish_cached();
+            } else if !st.eps.finish_step(budget) {
+                return Ok(false);
+            }
+            let eps = std::mem::take(&mut st.eps);
+            if !eps.is_empty() {
+                st.staging.m3u_eps.insert(st.source_id.clone(), eps);
+            }
+            st.incremental_eps_done = true;
         }
-        let eps = std::mem::take(&mut st.eps);
-        if !eps.is_empty() {
-            st.staging.m3u_eps.insert(st.source_id.clone(), eps);
-        }
+        let job = st.version_job.get_or_insert_with(VersionJob::new);
+        if !job.step(&st.staging, budget) { return Ok(false); }
         st.incremental_ready = true;
         Ok(true)
     }
@@ -637,6 +717,9 @@ impl Engine {
         }
         let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls});
         self.rebind_favorites(&st.source_id, &mut st.staging);
+        if let Some(job) = st.version_job.take() {
+            *self.version_indexes.borrow_mut() = job.ready;
+        }
         self.store = st.staging;
         Ok(result)
     }

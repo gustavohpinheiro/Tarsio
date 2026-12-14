@@ -330,6 +330,30 @@ fn favoritos_sobrevivem_restauracao_de_cache_indexado() {
     assert_eq!(page(&restored, "vod", "__fav", 0, 10)["items"][0]["id"], id);
 }
 
+#[test]
+fn versoes_incrementais_equivalem_ao_indice_sincrono() {
+    let playlist = b"#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) DUB\nhttp://x/movie/b.mp4\n#EXTINF:-1 group-title=\"Filmes\",Outro (2021)\nhttp://x/movie/c.mp4\n";
+    let mut original = Engine::new();
+    original.load_m3u("s", playlist, None).unwrap();
+    let first = page(&original, "vod", "", 0, 10);
+    let id = first["items"][0]["id"].as_str().unwrap();
+    let versions = original.versions(id).unwrap();
+    let chosen = versions[1]["id"].as_str().unwrap();
+    original.choose_version(chosen).unwrap();
+    let mut restored = Engine::new();
+    restored.load_user_json(&original.user_json()).unwrap();
+    restored.parsed_cache_begin("s").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series", "episodes"] {
+        let data = original.parsed_cache_page("s", kind, 0, 64).unwrap();
+        restored.parsed_cache_push(kind, &data.to_string()).unwrap();
+    }
+    assert!(restored.parsed_cache_index_begin().unwrap());
+    while !restored.parsed_cache_index_step(1).unwrap() {}
+    restored.parsed_cache_commit_indexed().unwrap();
+    assert_eq!(page(&restored, "vod", "", 0, 10), page(&original, "vod", "", 0, 10));
+    assert_eq!(restored.versions(id).unwrap(), original.versions(id).unwrap());
+}
+
 fn act(e: &mut Engine, v: Value) -> Vec<Value> {
     serde_json::from_str(&e.dispatch(&v.to_string()).unwrap()).unwrap()
 }
