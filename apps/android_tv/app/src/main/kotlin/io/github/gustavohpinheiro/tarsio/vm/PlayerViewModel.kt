@@ -27,7 +27,7 @@ import uniffi.iptv_ffi.ProgrammeItem
 
 /** Porta para o reprodutor (Media3 no app; substituto nos testes). */
 interface PlayerPort {
-    fun play(info: PlaybackInfo)
+    fun play(info: PlaybackInfo): Boolean
     fun stop()
     fun togglePause()
     fun seekBy(deltaMs: Long)
@@ -82,6 +82,7 @@ data class PlayerUiState(
     val accountFormat: String = "ts",
     val diagnosticKind: String = "unknown",
     val connectionWarning: Boolean = false,
+    val accessDenied: Boolean = false,
 ) {
     val isLive: Boolean get() = item?.kind == MediaKind.LIVE && !catchup
 }
@@ -177,7 +178,7 @@ class PlayerViewModel(
             it.copy(
                 liveFormat = if (xtream && resumeCatchup == null) channelFormat else "", accountFormat = currentAccountFormat, connectionWarning = false,
                 item = item, catalogQuality = core.parseQuality(item.title, item.group).badges.joinToString(" · ") { it.label }, info = null, loading = true, message = null, catchup = resumeCatchup != null,
-                resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null, sleepMinutes = 0, sleepFinished = false,
+                resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null, sleepMinutes = 0, sleepFinished = false, accessDenied = false,
             )
         }
         if (xtream) checkConnections(item.sourceId, includesCurrent)
@@ -248,9 +249,34 @@ class PlayerViewModel(
         }
     }
 
+    @androidx.annotation.MainThread
     private fun begin(info: PlaybackInfo, nn: NowNext?) {
-        port.play(info)
+        if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) {
+            denyAccess()
+            return
+        }
+        if (!port.play(info)) { denyAccess(); return }
         _state.update { it.copy(info = info, nowNext = nn, loading = false, osdVisible = true, resumePrompt = null) }
+    }
+
+    private fun denyAccess() {
+        retryJob?.cancel()
+        startJob?.cancel()
+        formatJob?.cancel()
+        port.stop()
+        _state.update { it.copy(info = null, resumePrompt = null, loading = false, reconnecting = 0, accessDenied = true) }
+    }
+
+    /** Chamado na thread do player após mudança de acesso. */
+    @androidx.annotation.MainThread
+    fun onAccessChanged(failed: Boolean = false) {
+        val item = _state.value.item ?: return
+        if (failed) { denyAccess(); return }
+        val allowed = runCatching {
+            val fresh = core.playbackRequest(item.kind, item.sourceId, item.id)
+            core.confirmPlayback(fresh.kind, fresh.sourceId, fresh.itemId, fresh.accessTicket)
+        }.getOrDefault(false)
+        if (!allowed) denyAccess()
     }
 
     /** Resposta do aviso "Continuar de mm:ss" (`fromStart = false`) ou "Do início". */
@@ -570,8 +596,7 @@ class PlayerViewModel(
             return
         }
         val ready = info.copy(resumeSecs = resumeAt)
-        port.play(ready)
-        _state.update { it.copy(info = ready) }
+        begin(ready, _state.value.nowNext)
     }
 
     fun setAccountFormat(format: String) {

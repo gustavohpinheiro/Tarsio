@@ -234,6 +234,12 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     val form = currentDeviceForm()
 
     val playerVm: PlayerViewModel = viewModel(factory = factory { PlayerViewModel(core, app.playback) })
+    DisposableEffect(playerVm) {
+        io.github.gustavohpinheiro.tarsio.home.HomePublisher.setPlaybackAccessHandler { failed ->
+            playerVm.onAccessChanged(failed)
+        }
+        onDispose { io.github.gustavohpinheiro.tarsio.home.HomePublisher.setPlaybackAccessHandler(null) }
+    }
     val liveVm: LiveViewModel = viewModel(factory = factory { LiveViewModel(core) })
     val moviesVm: MoviesViewModel = viewModel(factory = factory { MoviesViewModel(core) })
     val seriesVm: SeriesViewModel = viewModel(factory = factory { SeriesViewModel(core) })
@@ -344,6 +350,13 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
             nav.pop() -> route = nav.current
             route != Route.Home -> go(Route.Home)
             else -> exitApp()
+        }
+    }
+
+    LaunchedEffect(playerState.accessDenied) {
+        if (playerState.accessDenied && route == Route.Player) {
+            back()
+            if (host?.pipActive == true) host.finish()
         }
     }
 

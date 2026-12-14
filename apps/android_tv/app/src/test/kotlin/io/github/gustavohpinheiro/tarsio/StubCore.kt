@@ -192,10 +192,13 @@ open class StubCore : TvCore {
     override fun nowNext(channelIds: List<String>) = channelIds.map { NowNext(it, null, null, 0f) }
     override fun epgWindow(channelIds: List<String>, from: Long, to: Long) = emptyList<ProgrammeItem>()
     override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String) = PlaybackInfo(
+        accessTicket = 1uL,
         url = "http://x/$itemId", headers = listOf(HeaderPair("User-Agent", "t")), title = itemId,
         isLive = kind == MediaKind.LIVE, resumeSecs = if (kind == MediaKind.LIVE) 0 else resumeSecs, bufferMs = 2500u, audioPassthrough = false,
         kind = kind, sourceId = sourceId, itemId = itemId,
     )
+    var playbackAllowed = true
+    override fun confirmPlayback(kind: MediaKind, sourceId: String, itemId: String, ticket: ULong) = playbackAllowed && ticket == 1uL
     override fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long) =
         playbackRequest(MediaKind.LIVE, sourceId, "catchup-$channelId")
 

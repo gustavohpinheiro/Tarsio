@@ -125,6 +125,7 @@ interface TvCore {
     fun xtreamConnections(sourceId: String): Pair<Long, Long>? = null
     fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double): Boolean = false
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
+    fun confirmPlayback(kind: MediaKind, sourceId: String, itemId: String, ticket: ULong): Boolean
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
 
     // ---- usuário, favoritos, pastas e votos
@@ -349,6 +350,9 @@ class EngineCore(
 
     override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String) =
         engine.playbackRequest(kind, sourceId, itemId)
+
+    override fun confirmPlayback(kind: MediaKind, sourceId: String, itemId: String, ticket: ULong) =
+        engine.confirmPlayback(kind, sourceId, itemId, ticket)
 
     override fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long) =
         engine.catchupUrl(sourceId, channelId, start, stop)

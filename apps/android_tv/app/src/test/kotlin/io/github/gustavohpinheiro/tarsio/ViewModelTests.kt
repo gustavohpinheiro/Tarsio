@@ -30,12 +30,13 @@ import uniffi.iptv_ffi.SearchResults
 
 class FakePlayer : PlayerPort {
     val played = mutableListOf<PlaybackInfo>()
+    var acceptsPlay = true
     var stopped = false
     var paused = 0
     var seeked = 0L
     var position = 0L
     var duration = 0L
-    override fun play(info: PlaybackInfo) { played += info }
+    override fun play(info: PlaybackInfo): Boolean { if (!acceptsPlay) return false; played += info; return true }
     override fun stop() { stopped = true }
     override fun togglePause() { paused++ }
     override fun seekBy(deltaMs: Long) { seeked += deltaMs }
@@ -152,6 +153,50 @@ class PlayerViewModelTest : VmTest() {
         val port = FakePlayer()
         var t = 0L
         return Triple(core, port, PlayerViewModel(core, port, dispatcher) { t += 100; t })
+    }
+
+    @Test fun confirmacaoRecusadaNaoInicia() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        core.playbackAllowed = false
+        vm.open(core.live[0]); advanceUntilIdle()
+        assertTrue(port.played.isEmpty())
+        assertTrue(port.stopped)
+        assertTrue(vm.state.value.accessDenied)
+    }
+
+    @Test fun mudancaDeAcessoBloqueadoParaPlayer() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0]); advanceUntilIdle()
+        assertEquals(1, port.played.size)
+        core.playbackAllowed = false
+        vm.onAccessChanged()
+        assertTrue(port.stopped)
+        assertTrue(vm.state.value.accessDenied)
+    }
+
+    @Test fun recusaNaUltimaValidacaoDoPlayerVoltaSemIniciar() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        port.acceptsPlay = false
+        vm.open(core.live[0]); advanceUntilIdle()
+        assertTrue(port.played.isEmpty())
+        assertTrue(port.stopped)
+        assertTrue(vm.state.value.accessDenied)
+    }
+
+    @Test fun falhaNaLimpezaParaMesmoAntesDaNovaPermissao() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0]); advanceUntilIdle()
+        vm.onAccessChanged(failed = true)
+        assertTrue(port.stopped)
+        assertTrue(vm.state.value.accessDenied)
+    }
+
+    @Test fun confirmacaoValidaIniciaNormalmente() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0]); advanceUntilIdle()
+        assertEquals(1, port.played.size)
+        assertFalse(port.stopped)
+        assertFalse(vm.state.value.accessDenied)
     }
 
     @Test fun abreEZapeiaComCircularidade() = runTest(dispatcher) {

@@ -52,6 +52,7 @@ class PlaybackController(
     val audioEffects = AudioEffects(readPreference, writePreference)
     private val audioSessions = AudioSessionLifecycle(audioEffects::attach, audioEffects::release)
     private var exo: ExoPlayer? = null
+    private var currentInfo: PlaybackInfo? = null
     private var currentBufferMs = 0
     private val subtitleOffsetUs = AtomicLong(0)
 
@@ -182,7 +183,13 @@ class PlaybackController(
         )
     }
 
-    override fun play(info: PlaybackInfo) {
+    @androidx.annotation.MainThread
+    override fun play(info: PlaybackInfo): Boolean {
+        // A prévia também chega por esta porta; a confirmação e o início rodam na thread principal.
+        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady() || !runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) {
+            stop()
+            return false
+        }
         // Recria o player se o buffer configurado mudou.
         val wanted = info.bufferMs.toInt()
         if (exo != null && wanted != currentBufferMs) release()
@@ -194,21 +201,41 @@ class PlaybackController(
             .apply { if (ua != null) setUserAgent(ua) }
         p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(info.url)))
         _status.value = PlayerStatus(buffering = true)
+        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady() || !runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.prepare()
         if (info.resumeSecs > 0) p.seekTo(info.resumeSecs * 1000)
+        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady() || !runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.playWhenReady = true
+        currentInfo = info
+        return true
     }
 
+    @androidx.annotation.MainThread
     override fun stop() {
+        currentInfo = null
         exo?.stop()
         exo?.clearMediaItems()
         _status.value = PlayerStatus()
     }
 
-    fun setPlaying(playing: Boolean) { exo?.playWhenReady = playing }
+    /** Revalida com ticket novo: uma revisão pode mudar sem bloquear o item atual. */
+    @androidx.annotation.MainThread
+    fun revalidateAccess(): Boolean {
+        if (!io.github.gustavohpinheiro.tarsio.home.HomePublisher.playbackAccessReady()) { stop(); return false }
+        val info = currentInfo ?: return true
+        val fresh = runCatching { core.playbackRequest(info.kind, info.sourceId, info.itemId) }.getOrNull()
+        val allowed = fresh != null && runCatching { core.confirmPlayback(fresh.kind, fresh.sourceId, fresh.itemId, fresh.accessTicket) }.getOrDefault(false)
+        if (!allowed) stop() else currentInfo = fresh
+        return allowed
+    }
+
+    fun setPlaying(playing: Boolean) {
+        if (playing && (currentInfo == null || !revalidateAccess())) return
+        exo?.playWhenReady = playing
+    }
 
     override fun togglePause() {
-        exo?.let { it.playWhenReady = !it.playWhenReady }
+        exo?.let { if (it.playWhenReady || (currentInfo != null && revalidateAccess())) it.playWhenReady = !it.playWhenReady }
     }
 
     override fun seekBy(deltaMs: Long) {
@@ -253,6 +280,7 @@ class PlaybackController(
     }
 
     fun release() {
+        currentInfo = null
         audioSessions.playerReleased()
         exo?.release()
         exo = null

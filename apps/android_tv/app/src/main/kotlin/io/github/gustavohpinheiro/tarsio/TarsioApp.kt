@@ -27,7 +27,11 @@ class TarsioApp : Application(), ImageLoaderFactory {
             secrets,
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
-        io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine)
+        io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine) { failed ->
+            if (playbackDelegate.isInitialized()) {
+                if (failed) playback.stop() else playback.revalidateAccess()
+            }
+        }
         EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
             applyAutoLightMode(it)
             it.tmdbSetEmbeddedKey(BuildConfig.TMDB_EMBEDDED_KEY)
@@ -36,7 +40,8 @@ class TarsioApp : Application(), ImageLoaderFactory {
         }
     }
 
-    val playback: PlaybackController by lazy { PlaybackController(this, http.okHttp, core::prefGet, core::prefSet, core) }
+    private val playbackDelegate = lazy { PlaybackController(this, http.okHttp, core::prefGet, core::prefSet, core) }
+    val playback: PlaybackController by playbackDelegate
 
     /** Aparelho com pouca memória (≈1 GB ou marcado como "low RAM" pelo sistema). */
     val isLowEnd: Boolean by lazy {
