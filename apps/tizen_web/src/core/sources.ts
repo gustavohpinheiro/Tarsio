@@ -271,7 +271,9 @@ export class SourceLoader {
       for (const part of parts) {
         this.checkCancelled();
         const ps = this.packedStore();
+        const readStart = performance.now();
         const bytes = m.version >= 3 && ps ? await ps.getStored(part.key) : await this.d.blobs.get(part.key);
+        recordTiming('cache.blob.read.' + part.kind, performance.now() - readStart, bytes?.length ?? 0);
         if (!bytes || (this.parsedGeneration.get(s.id) ?? 0) !== gen) throw new Error('cache incompleto');
         const push = (kind: string, json: string) => {
           this.checkCancelled();
@@ -292,6 +294,7 @@ export class SourceLoader {
       }
       if ((m.version === 4 ? metadataKinds.size !== 3 : metadata !== 1) || ['live', 'vod', 'series', 'episodes'].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
       if (raw.parsed_cache_index_begin && raw.parsed_cache_index_step && raw.parsed_cache_commit_indexed && raw.parsed_cache_index_begin()) {
+        const indexStart = performance.now();
         let done = false;
         while (!done) {
           this.checkCancelled();
@@ -303,6 +306,7 @@ export class SourceLoader {
         this.checkCancelled();
         if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
         raw.parsed_cache_commit_indexed();
+        recordTiming('cache.index', performance.now() - indexStart);
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
       } else raw.parsed_cache_commit();
       if (m.version < 4) this.pendingParsed.add(s.id);
