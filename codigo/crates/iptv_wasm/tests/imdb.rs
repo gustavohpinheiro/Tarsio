@@ -222,3 +222,19 @@ fn atualizacao_diferencial_so_notas_e_votos() {
         .unwrap();
     assert_eq!(again, 0);
 }
+
+#[test]
+fn fila_incremental_preserva_filtro_e_detecta_alteracao() {
+    let mut e = Engine::new();
+    e.load_m3u("s1", M3U.as_bytes(), None).unwrap();
+    e.imdb_queue_begin();
+    while e.imdb_queue_step(1).unwrap() {}
+    assert_eq!(e.imdb_queue_result().unwrap(), e.imdb_queue_count());
+    e.imdb_queue_begin();
+    e.imdb_clear();
+    assert!(e.imdb_queue_step(1).is_err());
+    let mut rated = engine_with_ratings();
+    rated.imdb_queue_begin();
+    while rated.imdb_queue_step(2).unwrap() {}
+    assert_eq!(rated.imdb_queue_result().unwrap(), rated.imdb_queue_count());
+}

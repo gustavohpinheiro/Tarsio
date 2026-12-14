@@ -12,7 +12,7 @@
  */
 
 import type { BlobStore, Store } from './storage';
-import { timeSync } from './timings';
+import { timeSync, TimingSamples } from './timings';
 import type { Net, ResponseLike } from './net';
 import type { EngineApi } from '../types';
 
@@ -245,6 +245,7 @@ export class ImdbManager {
   state: ImdbState = { running: false, mode: 'idle', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
   meta: ImdbMeta;
   private ctl: AbortController | null = null;
+  private autoQueuePending = false;
 
   constructor(private readonly d: ImdbDeps) {
     this.meta = { ...DEFAULT_META, ...d.store.load<Partial<ImdbMeta>>(META_KEY, {}) };
@@ -297,16 +298,42 @@ export class ImdbManager {
   autoCheck(): boolean {
     // A política não executa nada antes da primeira atualização ou quando está desligada.
     // Evita construir a fila completa, cara, apenas para descartá-la.
-    if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return false;
+    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.meta.updatedAt <= 0) return false;
     const now = this.d.nowSec();
     const known = this.known();
     // Consulte a política com uma fila suficiente antes de percorrer o catálogo.
     // Se nem essa fila dispararia a passagem completa, seu tamanho real é irrelevante.
     const possible = autoPlan(this.raw, this.meta, AUTO_NEW_ITEMS, known, now);
+    if (possible.full && this.raw.imdb_queue_begin && this.raw.imdb_queue_step && this.raw.imdb_queue_result) {
+      this.autoQueuePending = true;
+      void this.checkAutoQueue();
+      return true;
+    }
     const p = possible.full ? autoPlan(this.raw, this.meta, this.queue(), known, now) : possible;
     if (planIsEmpty(this.raw, p)) return false;
     void this.run(p);
     return true;
+  }
+
+  private async checkAutoQueue(): Promise<void> {
+    const samples = new TimingSamples();
+    try {
+      timeSync('background.imdb.queue.begin', () => this.raw.imdb_queue_begin!());
+      let more: boolean;
+      do {
+        more = samples.sample(() => this.raw.imdb_queue_step!(32));
+        if (more) await yieldToUi();
+      } while (more);
+      const queue = timeSync('background.imdb.queue.result', () => this.raw.imdb_queue_result!());
+      if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return;
+      const p = autoPlan(this.raw, this.meta, queue, this.known(), this.d.nowSec());
+      if (!planIsEmpty(this.raw, p)) void this.run(p, queue);
+    } catch {
+      // Um catálogo ou estado alterado invalida a contagem: a próxima verificação recomeça.
+    } finally {
+      samples.flush('background.imdb.queue.step');
+      this.autoQueuePending = false;
+    }
   }
 
   cancel(): void {
@@ -324,7 +351,7 @@ export class ImdbManager {
   }
 
   /** Executa um plano; os erros ficam em `state.error`. */
-  async run(plan: ImdbPlan): Promise<void> {
+  async run(plan: ImdbPlan, queued?: number): Promise<void> {
     if (this.state.running) return;
     this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     this.lastEmit = { at: 0, f: -1, m: -1 };
@@ -337,7 +364,7 @@ export class ImdbManager {
       }
       const now = this.d.nowSec();
       let didFull = false;
-      if (plan.full && this.queue() > 0) {
+      if (plan.full && (queued ?? this.queue()) > 0) {
         await this.runFull(now);
         didFull = true;
       }

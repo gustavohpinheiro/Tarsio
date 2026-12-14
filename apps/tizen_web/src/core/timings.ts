@@ -30,10 +30,10 @@ export class TimingSamples {
   private total = 0;
   private max = 0;
   private count = 0;
-  sample(run: () => void): void {
-    if (!enabled) { run(); return; }
+  sample<T>(run: () => T): T {
+    if (!enabled) return run();
     const start = performance.now();
-    try { run(); } finally { const ms = performance.now() - start; this.total += ms; this.max = Math.max(this.max, ms); this.count++; }
+    try { return run(); } finally { const ms = performance.now() - start; this.total += ms; this.max = Math.max(this.max, ms); this.count++; }
   }
   flush(stage: string): void { if (this.count) recordTiming(stage, this.total, this.count, this.max); }
 }

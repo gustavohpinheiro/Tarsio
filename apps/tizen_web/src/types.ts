@@ -460,6 +460,9 @@ export interface EngineApi {
   tmdb_counts_json(): string;
   tmdb_clear(): void;
   imdb_queue_count(): number;
+  imdb_queue_begin?(): void;
+  imdb_queue_step?(limit: number): boolean;
+  imdb_queue_result?(): number;
   imdb_set_state(json: string): number;
   imdb_state_json(): string;
   imdb_merge(result_json: string): number;

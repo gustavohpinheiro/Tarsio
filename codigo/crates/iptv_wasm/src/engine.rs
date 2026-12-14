@@ -229,6 +229,7 @@ pub struct Engine {
     live_context: Option<String>,
     /// Notas do IMDb (resultado do trabalho em fluxo) e ordens por nota em cache.
     ratings: Ratings,
+    imdb_queue_job: Option<ImdbQueueJob>,
     /// Metadados ricos (elenco, direção, gêneros, trailer, temporadas/episódios) em cache LRU.
     metadata_cache: MetadataCache,
     metadata_last_now: i64,
@@ -247,6 +248,12 @@ pub struct Engine {
     access_index: RefCell<Option<AccessIndex>>,
     access_build: Option<AccessJob>,
     retired: Vec<RetiredGeneration>,
+}
+
+struct ImdbQueueJob {
+    epoch: u64, revision: u64, pos: usize, series: bool,
+    names: [HashMap<String, String>; 2],
+    needed: iptv_ratings::NeededSet,
 }
 
 struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
@@ -544,6 +551,7 @@ impl Engine {
             unlocked: false,
             live_context: None,
             ratings: Ratings::default(),
+            imdb_queue_job: None,
             metadata_cache: MetadataCache::default(),
             metadata_last_now: 0,
             loading: None,
@@ -2446,6 +2454,50 @@ impl Engine {
     /// Itens à espera de casamento ("sem nota ainda").
     pub fn imdb_queue_count(&self) -> usize {
         self.imdb_queue().len()
+    }
+
+    /// Prepara a contagem da fila em lotes sem bloquear a interface.
+    pub fn imdb_queue_begin(&mut self) {
+        let names = [Kind::Vod, Kind::Series].map(|kind| {
+            self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
+        });
+        self.imdb_queue_job = Some(ImdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
+            pos: 0, series: false, names, needed: iptv_ratings::NeededSet::new() });
+    }
+
+    /// Devolve verdadeiro enquanto restam itens; erro se o catálogo ou notas mudaram.
+    pub fn imdb_queue_step(&mut self, limit: usize) -> Result<bool, String> {
+        let job = self.imdb_queue_job.as_mut().ok_or("fila não iniciada")?;
+        if job.epoch != self.store.epoch || job.revision != self.recommendation_revision {
+            return Err("catálogo ou notas alterados durante a contagem".into());
+        }
+        let mut remaining = limit.max(1);
+        while remaining > 0 {
+            if !job.series && job.pos == self.store.vod.len() { job.series = true; job.pos = 0; }
+            if job.series && job.pos == self.store.series.len() { return Ok(false); }
+            let (kind, title, year, cat) = if job.series {
+                let item = &self.store.series[job.pos];
+                (iptv_ratings::Kind::Series, item.title.as_str(), None, item.category_id.as_deref())
+            } else {
+                let item = &self.store.vod[job.pos];
+                (iptv_ratings::Kind::Movie, item.title.as_str(), item.year, item.category_id.as_deref())
+            };
+            let names = &job.names[usize::from(job.series)];
+            let group = cat.and_then(|id| names.get(id)).map_or("", String::as_str);
+            job.needed.add_if(kind, title, year, group, |k, key| !self.ratings.is_seen(k.as_char(), key));
+            job.pos += 1;
+            remaining -= 1;
+        }
+        Ok(true)
+    }
+
+    pub fn imdb_queue_result(&self) -> Result<usize, String> {
+        let job = self.imdb_queue_job.as_ref().ok_or("fila não iniciada")?;
+        if job.epoch != self.store.epoch || job.revision != self.recommendation_revision {
+            return Err("catálogo ou notas alterados durante a contagem".into());
+        }
+        if !job.series || job.pos < self.store.series.len() { return Err("fila incompleta".into()); }
+        Ok(job.needed.len())
     }
 
     /// Instala o estado guardado (notas + cache negativo).

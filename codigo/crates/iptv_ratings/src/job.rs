@@ -99,6 +99,7 @@ pub struct NeededItem {
 pub struct NeededSet {
     items: HashMap<(Kind, String), NeededItem>,
     skipped: HashSet<(Kind, String)>,
+    active_count: usize,
 }
 
 impl NeededSet {
@@ -115,26 +116,32 @@ impl NeededSet {
         explicit_year: Option<i32>,
         group: &str,
     ) -> bool {
+        self.add_if(kind, title, explicit_year, group, |_, _| true)
+    }
+
+    /// Filtra chaves antes da inserção, conservando a regra de categorias ignoradas.
+    pub fn add_if(
+        &mut self, kind: Kind, title: &str, explicit_year: Option<i32>, group: &str,
+        keep: impl FnOnce(Kind, &str) -> bool,
+    ) -> bool {
         let c = clean_title(title);
-        if c.key.is_empty() {
-            return false;
-        }
+        if c.key.is_empty() { return false; }
         let year = c.year.or(explicit_year);
         let sk = (kind, storage_key(&c.key, year));
+        if !keep(kind, &sk.1) { return false; }
         if is_skipped_category(group) {
-            self.skipped.insert(sk);
+            if self.skipped.insert(sk.clone()) && self.items.contains_key(&sk) {
+                self.active_count -= 1;
+            }
             return false;
         }
         let h = hints_for(group);
-        self.items
-            .entry(sk)
-            .and_modify(|i| i.hints.merge(h))
-            .or_insert(NeededItem {
-                kind,
-                key: c.key,
-                year,
-                hints: h,
-            });
+        if !self.items.contains_key(&sk) && !self.skipped.contains(&sk) {
+            self.active_count += 1;
+        }
+        self.items.entry(sk).and_modify(|i| i.hints.merge(h)).or_insert(NeededItem {
+            kind, key: c.key, year, hints: h,
+        });
         true
     }
 
@@ -146,10 +153,7 @@ impl NeededSet {
     }
 
     pub fn len(&self) -> usize {
-        self.items
-            .keys()
-            .filter(|k| !self.skipped.contains(*k))
-            .count()
+        self.active_count
     }
 
     pub fn is_empty(&self) -> bool {
@@ -168,6 +172,7 @@ impl NeededSet {
     pub fn retain(&mut self, mut keep: impl FnMut(Kind, &str) -> bool) {
         self.finalize();
         self.items.retain(|k, i| keep(i.kind, &k.1));
+        self.active_count = self.items.len();
     }
 }
 

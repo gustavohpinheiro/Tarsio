@@ -150,3 +150,20 @@ fn fila_so_com_chaves_novas() {
     left.sort();
     assert_eq!(left, ["alien|0", "dark|0"]);
 }
+
+#[test]
+fn contagem_filtrada_incremental_preserva_categorias_ignoradas() {
+    use iptv_ratings::{Kind, NeededSet};
+    let mut set = NeededSet::new();
+    assert!(set.add_if(Kind::Movie, "Alpha", None, "Drama", |_, _| true));
+    assert_eq!(set.len(), 1);
+    assert!(!set.add_if(Kind::Movie, "Alpha", None, "ADULTOS", |_, _| true));
+    assert_eq!(set.len(), 0);
+    assert!(set.add_if(Kind::Movie, "Alpha", None, "Drama", |_, _| true));
+    assert_eq!(set.len(), 0);
+    assert!(!set.add_if(Kind::Movie, "Beta", None, "Drama", |_, _| false));
+    assert_eq!(set.len(), 0);
+    set.add(Kind::Movie, "Gamma", None, "Drama");
+    set.retain(|_, key| key.starts_with("gamma"));
+    assert_eq!(set.len(), 1);
+}

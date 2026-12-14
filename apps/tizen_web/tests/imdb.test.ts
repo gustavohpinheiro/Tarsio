@@ -355,6 +355,24 @@ describe('ImdbManager', () => {
     expect(countQueue).not.toHaveBeenCalled();
   });
 
+  it('conta a fila automática em etapas quando o núcleo oferece essa API', async () => {
+    const c = fakeCore(0, 0);
+    const m = manager(c, fakeNet());
+    m.meta.updatedAt = 1;
+    m.meta.fullAt = 1;
+    let steps = 0;
+    Object.assign(c.core.raw, {
+      imdb_queue_begin: vi.fn(),
+      imdb_queue_step: vi.fn(() => ++steps < 3),
+      imdb_queue_result: vi.fn(() => 0),
+    });
+    const legacy = vi.spyOn(c.core.raw, 'imdb_queue_count');
+    expect(m.autoCheck()).toBe(true);
+    expect(m.autoCheck()).toBe(false);
+    await vi.waitFor(() => expect(steps).toBe(3));
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('automático respeita o plano e só roda uma vez por vez', async () => {
     const c = fakeCore(0, 7);
     const m = manager(c, fakeNet({ status: 304 }));

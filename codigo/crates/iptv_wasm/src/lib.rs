@@ -646,6 +646,16 @@ impl Engine {
     }
 
     /// Itens à espera de casamento.
+    pub fn imdb_queue_begin(&mut self) { self.inner.imdb_queue_begin(); }
+
+    pub fn imdb_queue_step(&mut self, limit: u32) -> Result<bool, JsError> {
+        self.inner.imdb_queue_step(limit as usize).map_err(|e| JsError::new(&e))
+    }
+
+    pub fn imdb_queue_result(&self) -> Result<u32, JsError> {
+        self.inner.imdb_queue_result().map(|n| n as u32).map_err(|e| JsError::new(&e))
+    }
+
     pub fn imdb_queue_count(&self) -> u32 {
         self.inner.imdb_queue_count() as u32
     }
