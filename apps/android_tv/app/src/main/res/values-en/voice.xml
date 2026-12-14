@@ -1,0 +1,5 @@
+<resources>
+    <string name="voice_search">Voice search</string>
+    <string name="voice_notice">Voice recognition is performed by the TV system service. The app receives only the recognized text.</string>
+    <string name="voice_unavailable">Voice search is unavailable on this device.</string>
+</resources>

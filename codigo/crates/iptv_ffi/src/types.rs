@@ -27,6 +27,8 @@ pub enum FfiError {
     MissingSecret,
     #[error("autenticação recusada pelo servidor")]
     AuthFailed,
+    #[error("home_clear_failed")]
+    HomeClearFailed,
     #[error("operação cancelada")]
     Cancelled,
 }
@@ -873,6 +875,13 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, key: String, secret: String) -> bool;
     fn get(&self, key: String) -> Option<String>;
     fn delete(&self, key: String) -> bool;
+}
+
+/// Notificação síncrona de mudança nas permissões de conteúdo.
+#[uniffi::export(with_foreign)]
+pub trait AccessListener: Send + Sync {
+    fn before_access_change(&self) -> bool;
+    fn after_access_change(&self, revision: u64, changed: bool);
 }
 
 /// Ouvinte de mudanças. Chamado de threads de trabalho: publique na thread principal.

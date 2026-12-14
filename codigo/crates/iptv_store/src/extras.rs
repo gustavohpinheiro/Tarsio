@@ -14,6 +14,9 @@ use crate::error::{Result, StoreError};
 use crate::prefix::Prefixes;
 use crate::{cat_kind_str, Store};
 
+/// Fonte, série, episódios vistos, total e carimbo da última conclusão.
+pub type WatchedSeriesRow = (String, String, u32, u32, i64);
+
 /// Registra a função SQL `fold(texto)` (minúsculas, sem acentos nem pontuação), usada na busca.
 pub(crate) fn register_functions(conn: &Connection) -> Result<()> {
     conn.create_scalar_function(
@@ -549,7 +552,7 @@ impl Store {
     pub fn watched_series_ordered(
         &self,
         profile_id: i64,
-    ) -> Result<Vec<(String, String, u32, u32, i64)>> {
+    ) -> Result<Vec<WatchedSeriesRow>> {
         let mut st = self.conn.prepare_cached(
             "SELECT e.source_id, e.series_id, COUNT(*),
                     SUM(CASE WHEN p.duration_secs > 0

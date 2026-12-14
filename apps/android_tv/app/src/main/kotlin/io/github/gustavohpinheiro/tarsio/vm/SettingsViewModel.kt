@@ -193,7 +193,8 @@ class SettingsViewModel(
                     block()
                     null
                 } catch (e: FfiException) {
-                    coreErrorCode(e, invalidCode = invalidCode, notFoundCode = notFoundCode, fallbackCode = fallbackCode)
+                    if (e is FfiException.HomeClearFailed) core.text("notice.home_clear_failed")
+                    else coreErrorCode(e, invalidCode = invalidCode, notFoundCode = notFoundCode, fallbackCode = fallbackCode)
                 } catch (e: Exception) {
                     coreErrorCode(e, invalidCode = invalidCode, notFoundCode = notFoundCode, fallbackCode = fallbackCode)
                 }

@@ -15,6 +15,7 @@ const S: Record<string, Row> = {
   'search.loading_catalog': ['O catálogo ainda está carregando; a busca pode estar incompleta.', 'The catalog is still loading; search results may be incomplete.', 'El catálogo aún se está cargando; la búsqueda puede estar incompleta.'],
   'boot.reading_bytes': ['Lendo catálogo… {0}%', 'Reading catalog… {0}%', 'Leyendo catálogo… {0}%'],
   'boot.reading_mb': ['Lendo catálogo… {0} MB', 'Reading catalog… {0} MB', 'Leyendo catálogo… {0} MB'],
+  'voice.notice': ['O reconhecimento de voz é feito pelo serviço da TV. O aplicativo recebe apenas os comandos reconhecidos.', 'Voice recognition is performed by the TV service. The app receives only recognized commands.', 'El reconocimiento de voz lo realiza el servicio del televisor. La aplicación solo recibe los comandos reconocidos.'],
   'app.name': ['Tarsio', 'Tarsio', 'Tarsio'],
   'nav.home': ['Início', 'Home', 'Inicio'],
   'nav.live': ['Ao vivo', 'Live', 'En vivo'],

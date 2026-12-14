@@ -1,0 +1,5 @@
+<resources>
+    <string name="voice_search">Búsqueda por voz</string>
+    <string name="voice_notice">El reconocimiento de voz lo realiza el servicio del sistema del televisor. La aplicación solo recibe el texto reconocido.</string>
+    <string name="voice_unavailable">La búsqueda por voz no está disponible en este dispositivo.</string>
+</resources>

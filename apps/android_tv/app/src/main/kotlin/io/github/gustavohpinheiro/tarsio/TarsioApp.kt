@@ -27,6 +27,7 @@ class TarsioApp : Application(), ImageLoaderFactory {
             secrets,
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
+        io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine)
         EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
             applyAutoLightMode(it)
             it.tmdbSetEmbeddedKey(BuildConfig.TMDB_EMBEDDED_KEY)

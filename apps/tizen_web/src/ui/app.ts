@@ -22,6 +22,7 @@ import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
+import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
@@ -383,6 +384,23 @@ export class App implements Ctx {
     this.lightApplied = core.snapshot().settings.light_mode;
     setLight(this.lightApplied);
 
+    let voice: VoiceInteraction | undefined;
+    try { voice = (window as unknown as { webapis?: { voiceinteraction?: VoiceInteraction } }).webapis?.voiceinteraction; }
+    catch { /* aparelho ou privilégio indisponível */ }
+    installSamsungVoice(voice, {
+      isPlayer: () => this.core.snapshot().screen === 'player',
+      authorize: action => {
+        if (this.store.load('voice.notice', false)) { action(); return; }
+        this.modal.confirm(tr('voice.notice'), () => { this.store.save('voice.notice', true); action(); });
+      },
+      run: action => {
+        if (action === 'search') this.go('search');
+        else if (action === 'play' && this.playback.state === 'paused') this.playback.togglePause();
+        else if (action === 'pause' && this.playback.state === 'playing') this.playback.togglePause();
+        else if (action === 'forward') this.playback.seekBy(30000);
+        else if (action === 'rewind') this.playback.seekBy(-30000);
+      },
+    });
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('resize', () => this.fit());
     // mouse / ponteiro (PC e controle com ponteiro da Samsung): clique direito = voltar

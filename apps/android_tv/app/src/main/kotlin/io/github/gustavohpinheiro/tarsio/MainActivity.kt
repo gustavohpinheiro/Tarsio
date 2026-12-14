@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -106,10 +107,17 @@ import uniffi.iptv_ffi.ScreenId
 import uniffi.iptv_ffi.UiAction
 
 class MainActivity : ComponentActivity() {
+    private var homeLink by mutableStateOf<android.net.Uri?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as TarsioApp
-        setContent { Root(app) { finish() } }
+        homeLink = intent?.data
+        setContent { Root(app, homeLink, { homeLink = null }) { finish() } }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        homeLink = intent.data
     }
 }
 
@@ -121,7 +129,7 @@ private inline fun <reified T : ViewModel> factory(crossinline make: () -> T) =
     }
 
 @Composable
-private fun Root(app: TarsioApp, exitApp: () -> Unit) {
+private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
     val snap by core.state.collectAsState()
     val settingsVm: SettingsViewModel = viewModel(factory = factory { SettingsViewModel(core) })
@@ -166,6 +174,7 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
         if (core.state.value.screen != ScreenId.PLAYER) {
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
+                runCatching { core.tmdbLoadStoredKey() }
                 runCatching { core.imdbAutoCheck() }
             }
         }
@@ -184,14 +193,14 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
             if (snap.screen == ScreenId.ONBOARDING) {
                 OnboardingScreen(core, snap)
             } else {
-                MainContent(app, settingsVm, exitApp)
+                MainContent(app, settingsVm, homeLink, clearHomeLink, exitApp)
             }
         }
     }
 }
 
 @Composable
-private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, exitApp: () -> Unit) {
+private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
     val snap by core.state.collectAsState()
     val settingsUi by settingsVm.ui.collectAsState()
@@ -268,6 +277,17 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, exitApp: 
         }
     }
 
+    LaunchedEffect(homeLink) {
+        val link = homeLink ?: return@LaunchedEffect
+        val item = withContext(Dispatchers.IO) {
+            runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.resolve(link) }.getOrNull()
+        }
+        clearHomeLink()
+        if (item != null) {
+            if (item.kind == MediaKind.SERIES) openDetail(item)
+            else play(item, listOf(item), ResumeChoice.Resume)
+        }
+    }
     // Carregamento inicial + etapas com mascote e anel
     val home by homeVm.state.collectAsState()
     var bootDismissed by remember { mutableStateOf(false) }
@@ -316,7 +336,14 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, exitApp: 
         LocalToggleWatched provides watchedVm::toggle,
     ) {
         val screenBody: @Composable () -> Unit = {
-            Row(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+                val key = event.nativeKeyEvent
+                if ((key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                    if (route == Route.Player) playerVm.close()
+                    go(Route.Search)
+                    true
+                } else key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST
+            }) {
                 if (route.isRoot) {
                     SideRail(
                         current = route,
