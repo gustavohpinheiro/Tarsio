@@ -345,6 +345,16 @@ describe('ImdbManager', () => {
     expect(n.calls[0].url).toBe('dev:C:/bases/title.akas.tsv.gz');
   });
 
+  it('não percorre a fila antes do prazo da passagem completa', () => {
+    const c = fakeCore(100, 0);
+    const m = manager(c, fakeNet());
+    m.meta.updatedAt = NOW - 1;
+    m.meta.fullAt = NOW - 1;
+    const countQueue = vi.spyOn(c.core.raw, 'imdb_queue_count');
+    expect(m.autoCheck()).toBe(false);
+    expect(countQueue).not.toHaveBeenCalled();
+  });
+
   it('automático respeita o plano e só roda uma vez por vez', async () => {
     const c = fakeCore(0, 7);
     const m = manager(c, fakeNet({ status: 304 }));

@@ -298,7 +298,12 @@ export class ImdbManager {
     // A política não executa nada antes da primeira atualização ou quando está desligada.
     // Evita construir a fila completa, cara, apenas para descartá-la.
     if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return false;
-    const p = autoPlan(this.raw, this.meta, this.queue(), this.known(), this.d.nowSec());
+    const now = this.d.nowSec();
+    const known = this.known();
+    // Consulte a política com uma fila suficiente antes de percorrer o catálogo.
+    // Se nem essa fila dispararia a passagem completa, seu tamanho real é irrelevante.
+    const possible = autoPlan(this.raw, this.meta, AUTO_NEW_ITEMS, known, now);
+    const p = possible.full ? autoPlan(this.raw, this.meta, this.queue(), known, now) : possible;
     if (planIsEmpty(this.raw, p)) return false;
     void this.run(p);
     return true;
