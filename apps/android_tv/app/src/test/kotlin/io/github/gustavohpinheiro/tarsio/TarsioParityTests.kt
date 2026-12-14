@@ -2,7 +2,6 @@ package io.github.gustavohpinheiro.tarsio
 
 import io.github.gustavohpinheiro.tarsio.core.BadgeKind
 import io.github.gustavohpinheiro.tarsio.core.LangMode
-import io.github.gustavohpinheiro.tarsio.core.LocalRecommendationEngine
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.QualityBadge
 import io.github.gustavohpinheiro.tarsio.core.QualityInfo
@@ -43,6 +42,7 @@ import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.QualityBadgeInfo as FfiQualityBadgeInfo
 import uniffi.iptv_ffi.QualityBadgeKind as FfiQualityBadgeKind
 import uniffi.iptv_ffi.QualityInfo as FfiQualityInfo
+import uniffi.iptv_ffi.RecommendationInfo
 import uniffi.iptv_ffi.SeasonDetailInfo
 import uniffi.iptv_ffi.SeasonInfo
 import uniffi.iptv_ffi.SeriesDetails
@@ -126,43 +126,20 @@ class ThemeLocaleFormattingTests {
     }
 }
 
-class RecommendationEngineTests {
-    @Test fun recomendaPorAfinidadeDeCategoriaEExcluiRejeitados() {
-        val fav = item("m1", MediaKind.MOVIE, "Ação 1").copy(categoryId = "cat-acao", year = 2022)
-        val candMatch = item("m2", MediaKind.MOVIE, "Ação 2").copy(categoryId = "cat-acao", year = 2024, imdbRating = 8.1)
-        val candDisliked = item("m3", MediaKind.MOVIE, "Ação 3").copy(categoryId = "cat-acao", year = 2023)
-        val candOther = item("m4", MediaKind.MOVIE, "Comédia 1").copy(categoryId = "cat-com", year = 2023)
-
-        val now = 1_700_000_000L
-        val signals = listOf(
-            LocalRecommendationEngine.Signal("m1", "Ação 1", LocalRecommendationEngine.Attributes("FILMES | Ação", 2022, false), 1.0, now, favorite = true, vote = 1),
-            LocalRecommendationEngine.Signal("m3", "Ação 3", LocalRecommendationEngine.Attributes("FILMES | Ação", 2023, false), 0.0, now, favorite = false, vote = -1),
-        )
-        val candidates = listOf(candMatch, candDisliked, candOther).map {
-            val cat = if (it.categoryId == "cat-acao") "FILMES | Ação" else "FILMES | Comédia"
-            LocalRecommendationEngine.Candidate(it, LocalRecommendationEngine.Attributes(cat, it.year, false, it.imdbRating))
-        }
-        val recs = LocalRecommendationEngine.rank(signals, candidates, now)
-        assertEquals(listOf("m2"), recs.map { it.item.id })
-        assertEquals("Ação 1", recs.single().because)
-    }
-}
-
 @OptIn(ExperimentalCoroutinesApi::class)
 class Part1To4ViewModelTests : VmTest() {
     @Test fun homeCarregaContagensERecomendacoes() = runTest(dispatcher) {
+        val m2 = item("m2", MediaKind.MOVIE, "Filme Novo").copy(categoryId = "acao", year = 2023)
+        val m3 = item("m3", MediaKind.MOVIE, "Filme Extra").copy(categoryId = "acao", year = 2024)
         val c = StubCore().apply {
             state.value = snapshot().copy(
                 sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null)),
             )
             statsMap = mapOf("s1" to SourceStats(120u, 340u, 50u, 1_700_000_000L))
-            categories = listOf(CategoryInfo("acao", "FILMES | Ação", false, false))
-            val m1 = item("m1", MediaKind.MOVIE, "Filme Visto").copy(categoryId = "acao", year = 2021)
-            val m2 = item("m2", MediaKind.MOVIE, "Filme Novo").copy(categoryId = "acao", year = 2023)
-            val m3 = item("m3", MediaKind.MOVIE, "Filme Extra").copy(categoryId = "acao", year = 2024)
-            moviesList = listOf(m1, m2, m3)
-            watched += "m1"
-            setPreference(MediaKind.MOVIE, "s1", "m1", 1)
+            recommendationsList = listOf(
+                RecommendationInfo(item = m2, score = 0.92, because = "Filme Visto", category = "FILMES | Ação"),
+                RecommendationInfo(item = m3, score = 0.74, because = null, category = "FILMES | Ação"),
+            )
         }
         val vm = HomeViewModel(c, dispatcher) { 1_700_000_000L }
         vm.refresh(); advanceUntilIdle()
@@ -171,8 +148,9 @@ class Part1To4ViewModelTests : VmTest() {
         assertEquals(120, st.totalChannels)
         assertEquals(340, st.totalMovies)
         assertEquals(50, st.totalSeries)
-        assertTrue(st.recommended.isNotEmpty() || st.becauseItems.isNotEmpty())
         assertEquals("Filme Visto", st.becauseTitle)
+        assertEquals(listOf("m2"), st.becauseItems.map { it.id })
+        assertEquals(listOf("m3"), st.recommended.map { it.id })
     }
 
     @Test fun watchedViewModelOrdenaEDesmarcaSerie() = runTest(dispatcher) {

@@ -1,11 +1,8 @@
 package io.github.gustavohpinheiro.tarsio
 
-import io.github.gustavohpinheiro.tarsio.core.LocalRecommendationEngine
 import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.TvKey
-import io.github.gustavohpinheiro.tarsio.core.computeRecommendationsFromCore
-import io.github.gustavohpinheiro.tarsio.core.recordKnownVote
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -246,12 +243,10 @@ open class StubCore : TvCore {
         calls += "pref:$itemId:$v"
         val k = "${kind.name}|$sourceId|$itemId"
         if (v == 0) votes.remove(k) else votes[k] = v
-        recordKnownVote(this, kind, sourceId, itemId, v)
     }
     override fun clearPreferences() {
         calls += "clearPrefs"
         votes.clear()
-        prefs.remove("${io.github.gustavohpinheiro.tarsio.core.PrefKeys.KNOWN_VOTES_PREFIX}${state.value.profileId}")
     }
 
     val watched = mutableSetOf<String>()
@@ -394,7 +389,8 @@ open class StubCore : TvCore {
     override fun exportConfig() = "{}"
     override fun importConfig(json: String) = ImportReport(0u, emptyList())
 
+    var recommendationsList: List<uniffi.iptv_ffi.RecommendationInfo> = emptyList()
     override fun parseQuality(name: String, group: String?) = QualityInfo(title = name, badges = emptyList())
-    override fun recommendations(nowSecs: Long, limit: Int): List<LocalRecommendationEngine.Recommendation> =
-        computeRecommendationsFromCore(this, nowSecs, limit)
+    override fun recommendations(nowSecs: Long, limit: Int): List<uniffi.iptv_ffi.RecommendationInfo> =
+        recommendationsList.take(limit)
 }

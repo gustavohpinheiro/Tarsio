@@ -26,6 +26,7 @@ import uniffi.iptv_ffi.NowNext
 import uniffi.iptv_ffi.PlaybackInfo
 import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.ProgrammeItem
+import uniffi.iptv_ffi.RecommendationInfo
 import uniffi.iptv_ffi.SearchResults
 import uniffi.iptv_ffi.SecretStore
 import uniffi.iptv_ffi.SeriesDetails
@@ -217,11 +218,8 @@ interface TvCore {
     /** Extrai selos de qualidade/idioma e título limpo diretamente do núcleo único via UniFFI. */
     fun parseQuality(name: String, group: String?): QualityInfo
 
-    /**
-     * Recomendações personalizadas por perfil ("Recomendados" e "Porque você assistiu X").
-     * SWAP(uniffi): delegar para `engine.recommendations(...)` quando exposto no UniFFI.
-     */
-    fun recommendations(nowSecs: Long, limit: Int): List<LocalRecommendationEngine.Recommendation>
+    /** Recomendações personalizadas do perfil ativo ("Recomendados" e "Porque você assistiu X") via UniFFI. */
+    fun recommendations(nowSecs: Long, limit: Int): List<RecommendationInfo>
 }
 
 /** Implementação real: delega ao `Engine` gerado pelo UniFFI. */
@@ -343,12 +341,10 @@ class EngineCore(
     override fun setPreference(kind: MediaKind, sourceId: String, itemId: String, vote: Int) {
         val clamped = vote.coerceIn(-1, 1)
         engine.setPreference(kind, sourceId, itemId, clamped.toByte())
-        recordKnownVote(this, kind, sourceId, itemId, clamped)
     }
 
     override fun clearPreferences() {
         engine.clearPreferences()
-        prefSet("${PrefKeys.KNOWN_VOTES_PREFIX}${state.value.profileId}", null)
     }
 
     override fun watchedIds(kind: MediaKind) = engine.watchedIds(kind).toSet()
@@ -506,160 +502,8 @@ class EngineCore(
         return QualityInfo.fromFfi(engine.parseQuality(name, group)).also { qualityCache[key] = it }
     }
 
-    /**
-     * SWAP(uniffi): quando `iptv_ffi` expuser `recommendations_*`, substituir esta coleta em memória
-     * pela chamada direta ao Ranker do núcleo sobre todo o SQLite.
-     */
-    override fun recommendations(nowSecs: Long, limit: Int): List<LocalRecommendationEngine.Recommendation> =
-        computeRecommendationsFromCore(this, nowSecs, limit)
-}
-
-/** Registra itens votados por perfil para alimentar recomendações até o núcleo único expor `recommendations_*`. */
-internal fun recordKnownVote(core: TvCore, kind: MediaKind, sourceId: String, itemId: String, vote: Int) {
-    val key = "${PrefKeys.KNOWN_VOTES_PREFIX}${core.state.value.profileId}"
-    val entry = "${kind.name}|$sourceId|$itemId"
-    val current = core.prefGet(key).orEmpty().lines().filter { it.isNotBlank() && it != entry }
-    val next = if (vote == 0) current else (listOf(entry) + current).take(64)
-    runCatching { core.prefSet(key, next.joinToString("\n").ifEmpty { null }) }
-}
-
-/** Constrói recomendações usando sinais existentes do UniFFI + [LocalRecommendationEngine]. */
-internal fun computeRecommendationsFromCore(
-    core: TvCore,
-    nowSecs: Long,
-    limit: Int,
-): List<LocalRecommendationEngine.Recommendation> {
-    val movieCats = runCatching { core.categories(MediaKind.MOVIE).associate { it.id to it.name } }.getOrDefault(emptyMap())
-    val seriesCats = runCatching { core.categories(MediaKind.SERIES).associate { it.id to it.name } }.getOrDefault(emptyMap())
-    fun catName(it: MediaItem): String =
-        if (it.kind == MediaKind.SERIES) seriesCats[it.categoryId].orEmpty() else movieCats[it.categoryId].orEmpty()
-
-    val movies = runCatching { core.itemsPage(MediaKind.MOVIE, null, null, 120).items }.getOrDefault(emptyList())
-    val series = runCatching { core.itemsPage(MediaKind.SERIES, null, null, 120).items }.getOrDefault(emptyList())
-    val byKey = (movies + series).associateBy { "${it.kind.name}|${it.sourceId}|${it.id}" }.toMutableMap()
-
-    val favMovies = runCatching { core.favorites(MediaKind.MOVIE) }.getOrDefault(emptyList())
-    val favSeries = runCatching { core.favorites(MediaKind.SERIES) }.getOrDefault(emptyList())
-    val favKeys = (favMovies + favSeries).mapTo(HashSet()) { "${it.kind.name}|${it.sourceId}|${it.id}" }
-    (favMovies + favSeries).forEach { byKey.putIfAbsent("${it.kind.name}|${it.sourceId}|${it.id}", it) }
-
-    val watchedMovies = runCatching { core.watchedIds(MediaKind.MOVIE) }.getOrDefault(emptySet())
-    val seriesCounts = runCatching { core.seriesWatchCounts() }.getOrDefault(emptyMap())
-    val continuing = runCatching { core.continueWatching(30) }.getOrDefault(emptyList())
-
-    val signals = LinkedHashMap<String, LocalRecommendationEngine.Signal>()
-    fun voteOf(it: MediaItem): Int = runCatching { core.preference(it.kind, it.sourceId, it.id) }.getOrDefault(0)
-
-    // 1) Itens com voto registrado
-    val voteKey = "${PrefKeys.KNOWN_VOTES_PREFIX}${core.state.value.profileId}"
-    core.prefGet(voteKey).orEmpty().lines().filter { it.isNotBlank() }.forEach { line ->
-        val parts = line.split('|', limit = 3)
-        if (parts.size != 3) return@forEach
-        val kind = runCatching { MediaKind.valueOf(parts[0]) }.getOrNull() ?: return@forEach
-        if (kind != MediaKind.MOVIE && kind != MediaKind.SERIES) return@forEach
-        val v = runCatching { core.preference(kind, parts[1], parts[2]) }.getOrDefault(0)
-        if (v == 0) return@forEach
-        val it = byKey[line]
-            ?: runCatching { if (kind == MediaKind.MOVIE) core.vodInfo(parts[1], parts[2]) else core.seriesInfo(parts[1], parts[2])?.item }.getOrNull()
-            ?: return@forEach
-        byKey.putIfAbsent(line, it)
-        val frac = if (it.id in watchedMovies || seriesCounts[it.id]?.let { (w, t) -> t > 0 && w >= t } == true) 1.0 else 0.0
-        signals[it.id] = LocalRecommendationEngine.Signal(
-            id = it.id,
-            title = core.parseQuality(it.title, catName(it)).title,
-            attributes = LocalRecommendationEngine.attributesOf(it, catName(it)),
-            fraction = frac,
-            atSecs = nowSecs,
-            favorite = line in favKeys,
-            vote = v,
-        )
-    }
-
-    // 2) Favoritos
-    for (it in favMovies + favSeries) {
-        val v = voteOf(it)
-        val frac = if (it.id in watchedMovies || seriesCounts[it.id]?.let { (w, t) -> t > 0 && w >= t } == true) 1.0 else 0.0
-        signals.putIfAbsent(
-            it.id,
-            LocalRecommendationEngine.Signal(
-                id = it.id,
-                title = core.parseQuality(it.title, catName(it)).title,
-                attributes = LocalRecommendationEngine.attributesOf(it, catName(it)),
-                fraction = frac,
-                atSecs = nowSecs,
-                favorite = true,
-                vote = v,
-            ),
-        )
-    }
-
-    // 3) Assistidos recentes (carimbo local ou catálogo carregado)
-    val watchedAt = parseWatchedAt(core.prefGet("${PrefKeys.WATCHED_AT_PREFIX}${core.state.value.profileId}"))
-    for (it in movies) {
-        if (it.id !in watchedMovies) continue
-        val k = "${it.kind.name}|${it.sourceId}|${it.id}"
-        signals.putIfAbsent(
-            it.id,
-            LocalRecommendationEngine.Signal(
-                id = it.id,
-                title = core.parseQuality(it.title, catName(it)).title,
-                attributes = LocalRecommendationEngine.attributesOf(it, catName(it)),
-                fraction = 1.0,
-                atSecs = watchedAt[k] ?: nowSecs,
-                favorite = k in favKeys,
-                vote = voteOf(it),
-            ),
-        )
-    }
-    for (it in series) {
-        val sc = seriesCounts[it.id] ?: continue
-        if (sc.first <= 0) continue
-        val k = "${it.kind.name}|${it.sourceId}|${it.id}"
-        val frac = if (sc.second > 0) (sc.first.toDouble() / sc.second.toDouble()).coerceIn(0.2, 1.0) else 0.5
-        signals.putIfAbsent(
-            it.id,
-            LocalRecommendationEngine.Signal(
-                id = it.id,
-                title = core.parseQuality(it.title, catName(it)).title,
-                attributes = LocalRecommendationEngine.attributesOf(it, catName(it)),
-                fraction = frac,
-                atSecs = watchedAt[k] ?: nowSecs,
-                favorite = k in favKeys,
-                vote = voteOf(it),
-            ),
-        )
-    }
-
-    // 4) Em andamento
-    for (c in continuing) {
-        if (c.kind == MediaKind.MOVIE) {
-            val dur = (c.durationSecs ?: 0L).coerceAtLeast(1L)
-            val frac = (c.progressSecs.toDouble() / dur.toDouble()).coerceIn(0.05, 0.99)
-            val k = "${c.kind.name}|${c.sourceId}|${c.id}"
-            signals.putIfAbsent(
-                c.id,
-                LocalRecommendationEngine.Signal(
-                    id = c.id,
-                    title = core.parseQuality(c.title, catName(c)).title,
-                    attributes = LocalRecommendationEngine.attributesOf(c, catName(c)),
-                    fraction = frac,
-                    atSecs = nowSecs,
-                    favorite = k in favKeys,
-                    vote = voteOf(c),
-                ),
-            )
-        }
-    }
-
-    if (signals.isEmpty()) return emptyList()
-
-    val candidates = byKey.values.map { item ->
-        LocalRecommendationEngine.Candidate(
-            item = item,
-            attributes = LocalRecommendationEngine.attributesOf(item, catName(item)),
-        )
-    }
-    return LocalRecommendationEngine.rank(signals.values.toList(), candidates, nowSecs, capacity = limit)
+    override fun recommendations(nowSecs: Long, limit: Int): List<RecommendationInfo> =
+        engine.recommendations(nowSecs, limit.coerceAtLeast(0).toUInt())
 }
 
 internal fun parseWatchedAt(raw: String?): Map<String, Long> = buildMap {

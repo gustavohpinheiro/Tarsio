@@ -18,9 +18,6 @@ object PrefKeys {
     /** Carimbos Unix de assistidos por perfil (`watched_at:<profileId>`). SWAP(uniffi): usar `watched_summary` quando exposto. */
     const val WATCHED_AT_PREFIX = "watched_at:"
 
-    /** Itens com voto do perfil (`known_votes:<profileId>`). SWAP(uniffi): usar `recommendations_*` do núcleo quando exposto. */
-    const val KNOWN_VOTES_PREFIX = "known_votes:"
-
     /** Nome da chave do TMDb no cofre (Keystore); nunca vai para o SQLite nem para o backup. */
     const val TMDB_KEY = "tmdb_api_key"
 }
