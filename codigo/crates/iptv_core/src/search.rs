@@ -128,6 +128,19 @@ impl SearchIndexBuilder {
         }
     }
 
+    /// Reserva uma estrutura por chamada para evitar realocação em uma fatia posterior.
+    pub fn reserve_step(&mut self, phase: u8, items: usize) {
+        match phase {
+            0 => self.index.items.reserve_exact(items),
+            1 => self.index.offs.reserve_exact(items),
+            2 => self.index.buf.reserve(items.saturating_mul(32).min(64 * 1024 * 1024)),
+            3 => self.index.post.reserve_exact(items.saturating_mul(4)),
+            4 => self.index.uniq.reserve_exact(items),
+            5 => self.index.post_start.reserve_exact(items),
+            _ => {}
+        }
+    }
+
     /// Adiciona um item enquanto o catálogo temporário é percorrido em lotes.
     pub fn push(&mut self, item: SearchItem) {
         assert!(!self.sealing, "índice já em finalização");

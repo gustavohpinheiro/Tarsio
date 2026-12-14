@@ -45,7 +45,7 @@ try {
   await send('Emulation.setCPUThrottlingRate', { rate: 6 });
   await send('Page.navigate', { url: 'http://127.0.0.1:5197/__bench' });
   await wait(3000);
-  await evaluate(`(async () => {
+  const setup = `(async () => {
     window.__TN_TEST__ = { playlistUrl:'', playlistName:'', tmdbKey:'' };
     if (${fallback}) {
       const OriginalWorker = window.Worker;
@@ -68,14 +68,15 @@ try {
     const long = [], longDetails = []; new PerformanceObserver(list=>{for(const e of list.getEntries()) { if (e.startTime < (window.bench?.observeFrom ?? 0)) continue; long.push(e.duration); longDetails.push({ start:e.startTime, duration:e.duration }); }}).observe({entryTypes:['longtask']});
     window.bench = { loader, source, events, timings, long, longDetails, state:'ready', restore: async () => {
       WebAssembly.validate = () => false;
-      const next = await loadCore(); WebAssembly.validate = validate;
-      const nextBlobs = new PackedBlobStore(new IdbBlobStore()); nextBlobs.setCodec(next.codec);
-      const nextLoader = new SourceLoader({core:next, blobs:nextBlobs, store, net:new Net(), nowSec:()=>Date.now()/1000, onStatus:()=>{}, sourceExists:()=>true, onEpgUrls:()=>{}});
+      const next = ${background} ? core : await loadCore(); WebAssembly.validate = validate;
+      const nextBlobs = ${background} ? blobs : new PackedBlobStore(new IdbBlobStore()); nextBlobs.setCodec(next.codec);
+      const nextLoader = ${background} ? loader : new SourceLoader({core:next, blobs:nextBlobs, store, net:new Net(), nowSec:()=>Date.now()/1000, onStatus:()=>{}, sourceExists:()=>true, onEpgUrls:()=>{}});
       await nextLoader.loadAllFromCache([source], true);
       window.bench.restored = { core: next, blobs: nextBlobs, store };
       return next.snapshot().counts;
     } };
-  })()`);
+  })()`;
+  await evaluate(setup);
   if (process.env.TN_WORKER_ONCE) {
     await evaluate(`window.bench.loader.loadAllFromCache([window.bench.source], true)`);
     await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
@@ -133,6 +134,10 @@ try {
     await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
   }
   if (background) {
+    // Reinicia a página para simular boot real e não manter duas gerações na memória.
+    await send('Page.reload');
+    await wait(3000);
+    await evaluate(setup);
     // A geração e a primeira gravação são preparação; o trecho observado começa na restauração.
     await evaluate(`(async () => {
       const lines = ['<tv>'];

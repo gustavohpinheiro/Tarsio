@@ -82,6 +82,7 @@ struct IndexJob {
     pos: usize,
     builder: SearchIndexBuilder,
     renumber: Option<RenumberJob>,
+    reserve_phase: u8,
 }
 
 /// Preserva a prioridade dos números explícitos sem percorrer os canais de uma vez.
@@ -264,11 +265,24 @@ impl Store {
             pos: 0,
             builder: SearchIndexBuilder::new(),
             renumber: Some(RenumberJob::default()),
+            reserve_phase: 0,
         });
     }
 
     pub fn incremental_index_step(&mut self, budget: usize) -> Result<bool, String> {
         let mut job = self.index_job.take().ok_or("índice não iniciado")?;
+        if job.reserve_phase < 9 {
+            let total = self.live.len() + self.vod.len() + self.series.len();
+            match job.reserve_phase {
+                0..=5 => job.builder.reserve_step(job.reserve_phase, total),
+                6 => job.renumber.as_mut().unwrap().used.reserve(self.live.len()),
+                7 => job.renumber.as_mut().unwrap().auto.reserve(self.live.len()),
+                _ => self.by_number.reserve(self.live.len()),
+            }
+            job.reserve_phase += 1;
+            self.index_job = Some(job);
+            return Ok(false);
+        }
         if let Some(renumber) = job.renumber.as_mut() {
             if !renumber.step(self, budget) { self.index_job = Some(job); return Ok(false); }
             job.renumber = None;
