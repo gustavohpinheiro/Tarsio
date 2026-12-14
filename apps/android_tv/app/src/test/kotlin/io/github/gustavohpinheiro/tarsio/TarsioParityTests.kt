@@ -213,7 +213,7 @@ class Part1To4ViewModelTests : VmTest() {
             plot = "Sinopse rica", genres = listOf("Ficção", "Ação"), durationSecs = 8160L,
             releaseDate = "1999-03-31", year = 1999, tmdbRating = 8.7, providerRating = null,
             poster = "/p.jpg", backdrop = "/b.jpg",
-            cast = listOf(CastMemberInfo("Keanu Reeves", "Neo", "/k.jpg")),
+            cast = listOf(CastMemberInfo(null, "Keanu Reeves", "Neo", "/k.jpg")),
             directors = listOf("Lana Wachowski"), trailerYoutubeKey = "vKQi3bBA1y8",
             seasons = emptyList(),
         )
@@ -334,6 +334,17 @@ class Part1To4ViewModelTests : VmTest() {
         assertEquals("WRONG_PIN", vm.trySelectProfile(1L, "0000"))
         assertNull(vm.trySelectProfile(1L, "1234"))
         assertFalse(c.state.value.child)
+
+        // PIN de perfil exige credencial e aceita recuperação pelo parental.
+        val anaId = c.addProfile("Ana")
+        assertNull(vm.setProfilePin(anaId, "1234", "9876", true))
+        assertTrue(c.profiles().first { it.id == anaId }.hasPin)
+        assertEquals("PIN_REQUIRED", vm.trySelectProfile(anaId, null))
+        assertEquals("WRONG_PIN", vm.trySelectProfile(anaId, "0000"))
+        assertNull(vm.trySelectProfile(anaId, "9876"))
+        assertNull(vm.trySelectProfile(1L, null))
+        assertNull(vm.trySelectProfile(anaId, "1234"))
+        assertNull(vm.trySelectProfile(1L, null))
 
         // Categorias e listas ligáveis
         assertNull(vm.hideCategories("s1", MediaKind.MOVIE, listOf("adult"), true))

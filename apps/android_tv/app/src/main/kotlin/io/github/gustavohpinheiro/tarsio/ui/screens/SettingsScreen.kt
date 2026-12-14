@@ -84,6 +84,13 @@ private sealed interface Form {
     data object NewProfile : Form
     data class RenameProfile(val profile: ProfileInfo) : Form
     data class PinForProfileSelect(val profile: ProfileInfo) : Form
+    data class ProfilePinAuth(val profile: ProfileInfo, val remove: Boolean) : Form
+    data class ProfilePinNew(val profile: ProfileInfo, val auth: String) : Form
+    data class ProfilePinOpen(val profile: ProfileInfo, val auth: String, val pin: String) : Form
+    data object ProfileNeedsParental : Form
+    data class ParentRecovery(val profiles: List<ProfileInfo>, val index: Int, val proofs: List<Pair<Long, String>>) : Form
+    data class ParentRecoveryNew(val proofs: List<Pair<Long, String>>) : Form
+    data class ChildNoPin(val profile: ProfileInfo, val categories: Boolean) : Form
     data class PinForChildToggle(val profile: ProfileInfo) : Form
     data class PinForChildCategories(val profile: ProfileInfo) : Form
     data class ChildCategories(val profile: ProfileInfo, val pin: String) : Form
@@ -146,7 +153,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             val active = p.id == snap.profileId
             val label = if (p.child) "${p.name.take(1).uppercase()} · ${p.name} (${stringResource(R.string.profile_child_badge)})" else "${p.name.take(1).uppercase()} · ${p.name}"
             ListRow(
-                label,
+                (if (p.hasPin) "🔒 " else "") + label,
                 onClick = { form = Form.ProfileMenu(p) },
                 selected = active,
                 trailing = if (active) "●" else null,
@@ -414,7 +421,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         item { SectionTitle(stringResource(R.string.settings_parental)) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvButton(stringResource(if (ui.hasPin) R.string.settings_pin_change else R.string.settings_pin_set), { form = Form.Pin })
+                TvButton(stringResource(if (ui.hasPin) R.string.settings_pin_change else R.string.settings_pin_set), { form = if (!ui.hasPin && ui.profiles.any { it.hasPin }) Form.ParentRecovery(ui.profiles.filter { it.hasPin }, 0, emptyList()) else Form.Pin })
             }
         }
         if (ui.hasPin) {
@@ -450,7 +457,6 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
     }
 
     // ---- diálogos
-    val pinRequiredMsg = stringResource(R.string.profile_child_pin_required)
     val pinWrongMsg = stringResource(R.string.pin_wrong)
     val savedMsg = stringResource(R.string.settings_saved)
 
@@ -484,27 +490,86 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 }
             },
             onRename = { form = Form.RenameProfile(f.profile) },
+            onPin = {
+                form = if (!ui.hasPin && (!f.profile.hasPin || f.profile.id != snap.profileId)) Form.ProfileNeedsParental
+                else Form.ProfilePinAuth(f.profile, false)
+            },
+            onRemovePin = { form = if (ui.hasPin || f.profile.id == snap.profileId) Form.ProfilePinAuth(f.profile, true) else Form.ProfileNeedsParental },
             onToggleChild = {
-                if (!ui.hasPin) {
-                    vm.showMessage(pinRequiredMsg)
-                    form = Form.None
-                } else {
-                    form = Form.PinForChildToggle(f.profile)
-                }
+                if (!ui.hasPin) form = Form.ChildNoPin(f.profile, false)
+                else form = Form.PinForChildToggle(f.profile)
             },
             onChildCategories = {
-                if (!ui.hasPin) {
-                    vm.showMessage(pinRequiredMsg)
-                    form = Form.None
-                } else {
-                    form = Form.PinForChildCategories(f.profile)
-                }
+                if (!ui.hasPin) form = Form.ChildNoPin(f.profile, true)
+                else form = Form.PinForChildCategories(f.profile)
             },
             onRemove = {
                 vm.removeProfile(f.profile.id)
                 form = Form.None
             },
         )
+        is Form.ParentRecovery -> Pin4Dialog(
+            title = stringResource(R.string.profile_enter_pin) + ": " + f.profiles[f.index].name,
+            onDismiss = { form = Form.None },
+            onSubmit = { pin, _ ->
+                val proofs = f.proofs + (f.profiles[f.index].id to pin)
+                form = if (f.index + 1 == f.profiles.size) Form.ParentRecoveryNew(proofs) else f.copy(index = f.index + 1, proofs = proofs)
+            },
+        )
+        is Form.ParentRecoveryNew -> PinDialog(false, { form = Form.None }) { _, new, _ ->
+            val proofsJson = org.json.JSONArray().apply { f.proofs.forEach { (id, pin) -> put(org.json.JSONArray().put(id).put(pin)) } }.toString()
+            vm.setPinWithProfiles(new, proofsJson, ctx.getString(R.string.settings_saved)); form = Form.None
+        }
+        Form.ProfileNeedsParental -> Dialog(onDismissRequest = { form = Form.None }) {
+            Column(Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.profile_set_parental_first))
+                TvButton(stringResource(R.string.profile_set_parental), { form = if (!ui.hasPin && ui.profiles.any { it.hasPin }) Form.ParentRecovery(ui.profiles.filter { it.hasPin }, 0, emptyList()) else Form.Pin }, primary = true)
+                TvButton(stringResource(R.string.cancel), { form = Form.None })
+            }
+        }
+        is Form.ChildNoPin -> Dialog(onDismissRequest = { form = Form.None }) {
+            Column(Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.profile_child_no_parental))
+                TvButton(stringResource(R.string.profile_continue), {
+                    if (f.categories) form = Form.ChildCategories(f.profile, "")
+                    else scope.launch {
+                        val policy = vm.loadChildPolicy(f.profile.id, "").getOrNull()
+                        if (policy != null) vm.saveChildPolicy(f.profile.id, !policy.child, policy.allowed, "")
+                        form = Form.None; vm.load(); onCatalogChanged()
+                    }
+                }, primary = true)
+                TvButton(stringResource(R.string.profile_set_parental), { form = if (!ui.hasPin && ui.profiles.any { it.hasPin }) Form.ParentRecovery(ui.profiles.filter { it.hasPin }, 0, emptyList()) else Form.Pin })
+                TvButton(stringResource(R.string.cancel), { form = Form.None })
+            }
+        }
+        is Form.ProfilePinAuth -> Pin4Dialog(
+            title = stringResource(R.string.profile_enter_pin), onDismiss = { form = Form.None },
+            onSubmit = { auth, setErr ->
+                if (!f.remove) form = Form.ProfilePinNew(f.profile, auth)
+                else scope.launch {
+                    val err = vm.setProfilePin(f.profile.id, auth, "", true)
+                    if (err == null) { form = Form.None; vm.load() } else setErr(err)
+                }
+            },
+        )
+        is Form.ProfilePinNew -> Pin4Dialog(
+            title = stringResource(R.string.profile_pin_length), onDismiss = { form = Form.None },
+            onSubmit = { pin, _ -> if (pin.length in 4..8) form = Form.ProfilePinOpen(f.profile, f.auth, pin) },
+        )
+        is Form.ProfilePinOpen -> Dialog(onDismissRequest = { form = Form.None }) {
+            Column(Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.profile_pin_on_open))
+                listOf(true, false).forEach { ask ->
+                    TvButton(stringResource(if (ask) R.string.profile_yes else R.string.profile_no), {
+                        scope.launch {
+                            val err = vm.setProfilePin(f.profile.id, f.auth, f.pin, ask)
+                            form = Form.None
+                            if (err == null) vm.load() else vm.showMessage(err)
+                        }
+                    })
+                }
+            }
+        }
         is Form.PinForProfileSelect -> Pin4Dialog(
             title = stringResource(R.string.profile_enter_pin),
             onDismiss = { form = Form.None },
@@ -687,6 +752,8 @@ private fun ProfileActionsDialog(
     onDismiss: () -> Unit,
     onSelect: () -> Unit,
     onRename: () -> Unit,
+    onPin: () -> Unit,
+    onRemovePin: () -> Unit,
     onToggleChild: () -> Unit,
     onChildCategories: () -> Unit,
     onRemove: () -> Unit,
@@ -709,6 +776,8 @@ private fun ProfileActionsDialog(
             }
             ListRow(stringResource(R.string.profile_select), onSelect)
             ListRow(stringResource(R.string.profile_rename), onRename)
+            ListRow(stringResource(if (profile.hasPin) R.string.profile_pin_change else R.string.profile_pin_set), onPin)
+            if (profile.hasPin) ListRow(stringResource(R.string.profile_pin_remove), onRemovePin)
             ListRow("${stringResource(R.string.profile_child_on)} / ${stringResource(R.string.profile_child_off)}", onToggleChild)
             ListRow(stringResource(R.string.profile_child_categories), onChildCategories)
             if (canRemove) ListRow(stringResource(R.string.profile_remove), onRemove)
@@ -717,6 +786,7 @@ private fun ProfileActionsDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Pin4Dialog(
     title: String,
@@ -733,7 +803,11 @@ private fun Pin4Dialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            TvTextField(stringResource(R.string.profile_pin_4), pin, { pin = it.filter(Char::isDigit).take(4) }, password = true, numeric = true)
+            TvTextField(stringResource(R.string.profile_pin_length), pin, { pin = it.filter(Char::isDigit).take(8) }, password = true, numeric = true)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                (0..9).forEach { digit -> TvButton(digit.toString(), { if (pin.length < 8) pin += digit.toString() }) }
+                TvButton("⌫", { pin = pin.dropLast(1) })
+            }
             err?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.pin_unlock), { onSubmit(pin) { err = it } }, primary = true)

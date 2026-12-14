@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -133,9 +135,12 @@ fun SideRail(
     onSelect: (Route) -> Unit,
     activeProfile: ProfileInfo? = null,
     onSwitchProfile: (() -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     val colors = TarsioTheme.colors
     val animated = LocalAnimations.current
+    var railFocused by remember { mutableStateOf(false) }
+    val expanded = !compact || railFocused
     val mainEntries = listOf(
         NavEntry(Route.Home, R.string.nav_home, Icons.Filled.Home, null),
         NavEntry(Route.Live, R.string.nav_live, null, R.drawable.ic_live),
@@ -153,11 +158,12 @@ fun SideRail(
         Modifier.background(colors.surface)
     }
 
-    Row(Modifier.fillMaxHeight()) {
+    Box(Modifier.fillMaxHeight().width(if (compact) 72.dp else 227.dp).zIndex(1f).onFocusChanged { railFocused = it.hasFocus }) {
+    Row(Modifier.fillMaxHeight().requiredWidth(if (expanded) 227.dp else 72.dp)) {
         Column(
             Modifier
                 .fillMaxHeight()
-                .width(226.dp)
+                .requiredWidth(if (expanded) 226.dp else 71.dp)
                 .then(railBg)
                 .padding(horizontal = 12.dp, vertical = 14.dp),
         ) {
@@ -173,7 +179,7 @@ fun SideRail(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
                 )
-                Column {
+                if (expanded) Column {
                     Text(
                         stringResource(R.string.app_name).uppercase(),
                         fontSize = 20.sp,
@@ -191,7 +197,7 @@ fun SideRail(
                 }
             }
 
-            if (activeProfile != null && onSwitchProfile != null) {
+            if (expanded && activeProfile != null && onSwitchProfile != null) {
                 FocusBox(
                     onClick = onSwitchProfile,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -231,7 +237,7 @@ fun SideRail(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 mainEntries.forEach { e ->
-                    RailNavItem(e, selected = e.route == current) { onSelect(e.route) }
+                    RailNavItem(e, selected = e.route == current, compact = !expanded) { onSelect(e.route) }
                 }
             }
 
@@ -239,15 +245,17 @@ fun SideRail(
             RailNavItem(
                 NavEntry(Route.Settings, R.string.nav_settings, Icons.Filled.Settings, null),
                 selected = current == Route.Settings,
+                compact = !expanded,
             ) { onSelect(Route.Settings) }
         }
         // Linha divisória sutil à direita
         Box(Modifier.fillMaxHeight().width(1.dp).background(colors.surfaceBorder))
     }
+    }
 }
 
 @Composable
-private fun RailNavItem(entry: NavEntry, selected: Boolean, onClick: () -> Unit) {
+private fun RailNavItem(entry: NavEntry, selected: Boolean, compact: Boolean = false, onClick: () -> Unit) {
     val colors = TarsioTheme.colors
     FocusBox(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), selected = selected) { focused ->
         Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -257,7 +265,7 @@ private fun RailNavItem(entry: NavEntry, selected: Boolean, onClick: () -> Unit)
             } else {
                 Icon(painterResource(entry.drawable!!), null, Modifier.size(20.dp), tint = tint)
             }
-            Text(
+            if (!compact) Text(
                 stringResource(entry.label),
                 Modifier.padding(start = 11.dp),
                 fontSize = 15.sp,

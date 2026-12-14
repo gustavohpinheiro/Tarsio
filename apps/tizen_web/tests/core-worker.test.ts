@@ -23,5 +23,7 @@ describe('operações do núcleo experimental no Worker', () => {
     expect(state.handlers.dispatch([{ type: 'up' }], signal, progress)).toMatchObject({ effects: [{ type: 'up' }] });
     expect(state.handlers.mutateUser(['toggle_favorite', 's:1'], signal, progress)).toEqual({ value: true, user: '{"favorites":["s:1"]}' });
     expect(() => state.handlers.query(['raw', 'user_json'], signal, progress)).toThrow('Consulta desconhecida');
+    expect(() => state.handlers.mutateUser(['select_profile', 'outro'], signal, progress)).toThrow('Mutação desconhecida');
+    expect(() => state.handlers.mutateUser(['select_profile_with_pin', 'outro', '1234'], signal, progress)).toThrow('Mutação desconhecida');
   }, 20000);
 });

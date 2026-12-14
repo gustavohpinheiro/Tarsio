@@ -80,6 +80,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn metadata_items_by_tmdb(&self, kind: MetadataKind, tmdb_id: u64) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached("SELECT source_id, item_id FROM media_metadata WHERE kind = ?1 AND tmdb_id = ?2")?;
+        let rows = stmt.query_map(params![kind_key(kind), tmdb_id as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// `tmdb_id` já confirmado pela capa em `tmdb_matches`, se houver.
     pub fn tmdb_id_for_item(
         &self,

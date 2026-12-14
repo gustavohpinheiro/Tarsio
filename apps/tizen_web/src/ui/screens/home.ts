@@ -122,7 +122,7 @@ function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
     hasDuration: !!item?.dur && item.dur >= 60,
     rating: item?.imdb?.r ?? item?.rating,
     plot: item?.plot ?? '',
-    art: item?.cover || item?.logo || e.img,
+    art: card.img,
   };
 }
 

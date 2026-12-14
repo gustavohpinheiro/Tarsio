@@ -246,22 +246,45 @@ export class SettingsScreen extends MainScreen {
     const set = (patch: Record<string, unknown>) => this.ctx.dispatch({ type: 'set_settings', patch });
     switch (id) {
       case 'profiles': {
-        const state = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; child: boolean }[]; active: string };
+        const state = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; child: boolean; has_pin: boolean; ask_pin_on_open: boolean }[]; active: string };
         for (const profile of state.profiles) {
-          rows.push({ label: profile.name.charAt(0).toUpperCase() + ' · ' + profile.name, value: profile.id === state.active ? '●' : '', run: () => {
+          rows.push({ label: (profile.has_pin ? '🔒 ' : '') + profile.name.charAt(0).toUpperCase() + ' · ' + profile.name, value: profile.id === state.active ? '●' : '', run: () => {
             this.ctx.modal.choose(profile.name, [
               { label: tr('profile.select'), value: 'select' },
               { label: tr('profile.rename'), value: 'rename' },
+              { label: tr(profile.has_pin ? 'profile.pin_change' : 'profile.pin_set'), value: 'pin' },
+              ...(profile.has_pin ? [{ label: tr('profile.pin_remove'), value: 'pin_remove' }] : []),
               { label: tr(profile.child ? 'profile.child_off' : 'profile.child_on'), value: 'child' },
               ...(profile.child ? [{ label: tr('profile.child_categories'), value: 'categories' }] : []),
               { label: tr('profile.remove'), value: 'remove' },
             ], action => {
               if (action === 'select') { this.ctx.selectProfile(profile.id); return; }
+              if (action === 'pin' || action === 'pin_remove') {
+                if (!this.ctx.core.raw.has_pin() && (!profile.has_pin || profile.id !== state.active)) {
+                  this.ctx.modal.choose(tr('profile.set_parental_first'), [{ label: tr('profile.set_parental'), value: 'set' }], () => this.setPin());
+                  return;
+                }
+                const proceed = (auth: string) => {
+                  if (action === 'pin_remove') {
+                    try { this.ctx.core.raw.set_profile_pin(profile.id, auth, '', true); this.ctx.persistUser(); this.refresh(); }
+                    catch { this.ctx.persistUser(); return tr(this.ctx.core.raw.profile_pin_wait_seconds(profile.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
+                    return;
+                  }
+                  window.setTimeout(() => this.ctx.modal.pin(tr('set.pin_new'), pin => {
+                    window.setTimeout(() => this.ctx.modal.choose(tr('profile.pin_on_open'), [
+                      { label: tr('common.yes'), value: true }, { label: tr('common.no'), value: false },
+                    ], ask => {
+                      try { this.ctx.core.raw.set_profile_pin(profile.id, auth, pin, ask); this.ctx.persistUser(); this.refresh(); }
+                      catch { this.ctx.persistUser(); this.ctx.toast(tr(this.ctx.core.raw.profile_pin_wait_seconds(profile.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong')); }
+                    }), 0);
+                  }), 0);
+                };
+                this.ctx.modal.pin(tr('set.pin_unlock'), proceed);
+                return;
+              }
               if (action === 'child' || action === 'categories') {
-                if (!this.ctx.core.raw.has_pin()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
-                this.ctx.modal.pin(tr('set.pin_unlock'), pin => {
+                const run = (pin: string) => {
                   try {
-                    if (!this.ctx.unlockPin(pin)) return tr('set.pin_wrong');
                     if (action === 'child') {
                       if (!profile.child && state.active === profile.id) {
                         const session = this.ctx.snap().session;
@@ -273,8 +296,13 @@ export class SettingsScreen extends MainScreen {
                       const options = this.ctx.core.raw.child_categories(profile.id, pin);
                       window.setTimeout(() => this.childCategories(profile.id, pin, options), 0);
                     }
-                  } catch { return tr('set.pin_wrong'); }
-                }, 4, 4);
+                  } catch { this.ctx.persistUser(); return tr(this.ctx.core.raw.profile_pin_wait_seconds(profile.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
+                };
+                if (this.ctx.core.raw.has_pin()) this.ctx.modal.pin(tr('set.pin_unlock'), run);
+                else if (profile.child || action === 'child') this.ctx.modal.choose(tr('profile.child_warning'), [
+                  { label: tr('profile.continue'), value: 'continue' }, { label: tr('profile.set_parental'), value: 'set' },
+                ], choice => { if (choice === 'set') this.setPin(); else run(''); });
+                else run('');
                 return;
               }
               if (action === 'rename') {
@@ -638,9 +666,9 @@ export class SettingsScreen extends MainScreen {
           rows.push({ label: tr('set.pin_set'), run: () => this.setPin() });
         } else {
           rows.push({ label: snap.unlocked ? tr('set.pin_lock') : tr('set.pin_unlock'), run: () => this.toggleLock() });
-          rows.push({ label: tr('set.pin_change'), run: () => this.withPin(() => this.setPin()) });
+          rows.push({ label: tr('set.pin_change'), run: () => this.withPin(pin => this.setPin(pin)) });
           rows.push({ label: tr('set.pin_cats'), run: () => this.withPin(() => this.lockCategories()) });
-          rows.push({ label: tr('set.pin_remove'), run: () => this.withPin(() => this.removePin()) });
+          rows.push({ label: tr('set.pin_remove'), run: () => this.withPin(pin => this.removePin(pin)) });
         }
         break;
       }
@@ -1055,32 +1083,40 @@ export class SettingsScreen extends MainScreen {
     });
   }
 
-  private withPin(then: () => void): void {
+  private withPin(then: (pin: string) => void): void {
     this.ctx.modal.pin(tr('set.pin_unlock'), (pin) => {
       if (this.ctx.unlockPin(pin)) {
-        then();
+        window.setTimeout(() => then(pin), 0);
         return;
       }
       return tr('set.pin_wrong');
     });
   }
 
-  private setPin(): void {
-    this.ctx.modal.pin(tr('set.pin_new'), (pin) => {
+  private setPin(current?: string): void {
+    const profiles = (JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[] }).profiles.filter(p => p.has_pin);
+    const proofs: Record<string, string> = {};
+    const enterNew = () => this.ctx.modal.pin(tr('set.pin_new'), (pin) => {
       try {
-        this.ctx.core.raw.set_pin(pin, randomSalt());
-        this.ctx.unlockPin(pin);
-        this.ctx.persistUser();
-        this.ctx.refresh();
-      } catch (e) {
-        return String(e instanceof Error ? e.message : e);
-      }
+        if (current !== undefined) this.ctx.core.raw.change_pin(current, pin, randomSalt());
+        else if (profiles.length) this.ctx.core.raw.set_pin_with_profiles(pin, JSON.stringify(proofs));
+        else this.ctx.core.raw.set_pin(pin, randomSalt());
+        this.ctx.unlockPin(pin); this.ctx.persistUser(); this.ctx.refresh();
+      } catch { this.ctx.persistUser(); return tr(profiles.some(p => this.ctx.core.raw.profile_pin_wait_seconds(p.id) > 0) ? 'profile.pin_wait' : 'set.pin_wrong'); }
     });
+    const ask = (index: number) => {
+      if (index === profiles.length) { enterNew(); return; }
+      this.ctx.modal.pin(tr('set.pin_unlock') + ': ' + profiles[index].name, pin => {
+        proofs[profiles[index].id] = pin;
+        window.setTimeout(() => ask(index + 1), 0);
+      });
+    };
+    if (current === undefined && profiles.length) ask(0); else enterNew();
   }
 
-  private removePin(): void {
+  private removePin(current: string): void {
     try {
-      this.ctx.core.raw.set_pin('', '');
+      this.ctx.core.raw.change_pin(current, '', '');
       this.ctx.persistUser();
       this.ctx.refresh();
     } catch { this.ctx.toast(tr('profile.child_pin_required')); }

@@ -21,6 +21,7 @@ interface Eng {
   load_user_json(json: string): void;
   unlock(pin: string): boolean;
   set_pin(pin: string, salt: string): void;
+  set_profile_pin(id: string, auth: string, pin: string, ask: boolean): void;
   configure_child(id: string, child: boolean, pin: string): void;
   set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
   select_profile_with_pin(id: string, pin: string): void;
@@ -63,6 +64,78 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const second = new Engine();
     second.load_user_json(first.user_json());
     expect(second.unlock('1234')).toBe(false);
+  });
+  it('exige PIN do perfil ao trocar e ao reabrir, com recuperação parental', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const first = new Engine();
+    first.set_pin('123456', 'salt');
+    expect(() => first.set_pin('0000', 'other')).toThrow();
+    first.add_profile('ana', 'Ana');
+    first.set_profile_pin('ana', '123456', '4321', true);
+    expect(() => first.select_profile('ana')).toThrow();
+    expect(() => first.dispatch(JSON.stringify({ type: 'select_profile', id: 'ana' }))).toThrow();
+    expect(JSON.parse(first.profiles()).active).toBe('default');
+    first.select_profile_with_pin('ana', '4321');
+    const second = new Engine();
+    second.load_user_json(first.user_json());
+    expect(JSON.parse(second.profiles()).auth_pending).toBe(true);
+    expect(() => second.select_profile('ana')).toThrow();
+    second.select_profile_with_pin('ana', '123456');
+    expect(JSON.parse(second.profiles()).auth_pending).toBe(false);
+  });
+  it('não bloqueia o PIN parental quando o PIN pessoal é usado corretamente', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.set_pin('123456', 'salt');
+    e.add_profile('ana', 'Ana');
+    e.set_profile_pin('ana', '123456', '4321', true);
+    for (let i = 0; i < 6; i++) {
+      e.select_profile_with_pin('ana', '4321');
+      e.select_profile('default');
+    }
+    e.select_profile_with_pin('ana', '123456');
+    expect(JSON.parse(e.profiles()).active).toBe('ana');
+  });
+  it('exige escolha de perfil mesmo quando o pedido direto ao abrir está desligado', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.profiles();
+    e.set_pin('123456', 'salt');
+    e.set_profile_pin('default', '123456', '4321', false);
+    const reopened = new Engine();
+    reopened.load_user_json(e.user_json());
+    const state = JSON.parse(reopened.profiles());
+    expect(state.auth_pending).toBe(true);
+    expect(state.profiles[0].ask_pin_on_open).toBe(false);
+    expect(() => reopened.select_profile('default')).toThrow();
+    reopened.select_profile_with_pin('default', '4321');
+  });
+  it('não sai de perfil infantil protegido na abertura usando PIN pessoal', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.set_pin('123456', 'salt');
+    e.add_profile('kids', 'Kids');
+    e.configure_child('kids', true, '123456');
+    e.set_profile_pin('kids', '123456', '4321', true);
+    e.select_profile_with_pin('kids', '4321');
+    const reopened = new Engine();
+    reopened.load_user_json(e.user_json());
+    expect(() => reopened.select_profile_with_pin('default', '4321')).toThrow();
+    reopened.select_profile_with_pin('default', '123456');
+    expect(JSON.parse(reopened.profiles()).active).toBe('default');
+  });
+  it('permite sair do infantil sem PIN parental', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="G",Canal\nhttp://x/1.ts\n'), null);
+    const item = JSON.parse(e.items_page('live', '', 0, 10)).items[0].id as string;
+    e.add_profile('kids', 'Kids');
+    e.configure_child('kids', true, '');
+    e.select_profile('kids');
+    expect(e.item(item)).toBeFalsy();
+    e.select_profile('default');
+    expect(e.item(item)).toBeTruthy();
+    expect(JSON.parse(e.profiles()).active).toBe('default');
   });
   it('comuta listas sem apagar conteúdo e escolhe versão', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };

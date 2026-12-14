@@ -187,7 +187,7 @@ export interface VirtualOptions<T> {
   /** Ponteiro: clique (equivale a OK) no item `i`. */
   onPick?: (i: number) => void;
   /** Redesenha o item que perde e o que ganha o foco (Modo leve: imagem só no item focado). */
-  focusRerender?: boolean;
+  focusRerender?: boolean | (() => boolean);
   /** Mostra indicador discreto "Item X de Y" ao mover foco em listas grandes (>= 30 itens). */
   showPosition?: boolean;
 }
@@ -340,7 +340,8 @@ export class VirtualView<T> {
       this.scrollTop = scrollForRow(row, this.scrollTop, this.o.viewportH, this.o.rowH, nrows);
     }
     this.draw();
-    if (this.o.focusRerender && prev !== i) {
+    const rerenderFocus = typeof this.o.focusRerender === 'function' ? this.o.focusRerender() : this.o.focusRerender;
+    if (rerenderFocus && prev !== i) {
       this.rerender(prev);
       this.rerender(i);
     }

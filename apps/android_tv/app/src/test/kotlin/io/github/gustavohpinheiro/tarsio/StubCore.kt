@@ -371,6 +371,7 @@ open class StubCore : TvCore {
     var validPin = "1234"
     override fun hasPin() = pinConfigured
     override fun setPin(pin: String) { pinConfigured = true; validPin = pin }
+    override fun setPinWithProfiles(pin: String, proofsJson: String) { pinConfigured = true; validPin = pin }
     override fun changePin(current: String, new: String) {
         if (current != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
         validPin = new
@@ -383,12 +384,14 @@ open class StubCore : TvCore {
     override fun lockCategory(kind: MediaKind, categoryId: String) {}
     override fun unlockCategory(kind: MediaKind, categoryId: String, pin: String) {}
 
-    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão", false))
+    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão", false, false, false))
     val childPolicies = mutableMapOf<Long, ChildProfilePolicy>()
+    val profilePins = mutableMapOf<Long, String>()
+    override fun pendingProfileId(): Long? = null
     override fun profiles() = profilesList.map { p -> p.copy(child = childPolicies[p.id]?.child ?: p.child) }
     override fun addProfile(name: String): Long {
         val id = (profilesList.maxOfOrNull { it.id } ?: 0L) + 1L
-        profilesList += ProfileInfo(id, name, false)
+        profilesList += ProfileInfo(id, name, false, false, false)
         return id
     }
     override fun renameProfile(id: Long, name: String) {
@@ -403,22 +406,31 @@ open class StubCore : TvCore {
     }
     override fun selectProfile(id: Long) {
         calls += "selectProfile:$id"
-        if (childPolicies[state.value.profileId]?.child == true && state.value.profileId != id) {
+        if (state.value.profileId != id && ((pinConfigured && childPolicies[state.value.profileId]?.child == true) || profilePins.containsKey(id))) {
             throw uniffi.iptv_ffi.FfiException.WrongPin()
         }
         state.value = state.value.copy(profileId = id, child = childPolicies[id]?.child ?: false)
     }
     override fun selectProfileWithPin(id: Long, pin: String) {
         calls += "selectProfilePin:$id"
-        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        val leavingChild = pinConfigured && state.value.profileId != id && childPolicies[state.value.profileId]?.child == true
+        if ((leavingChild && pin != validPin) || (!leavingChild && pin != validPin && pin != profilePins[id])) throw uniffi.iptv_ffi.FfiException.WrongPin()
         state.value = state.value.copy(profileId = id, child = childPolicies[id]?.child ?: false)
     }
+    override fun profilePinWaitSeconds(id: Long) = 0uL
+    override fun setProfilePin(id: Long, auth: String, pin: String, askOnOpen: Boolean) {
+        val own = id == state.value.profileId && profilePins[id] == auth && pin.isNotEmpty()
+        if (!own && pinConfigured && auth != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        if (pin.isEmpty()) profilePins.remove(id) else profilePins[id] = pin
+        val i = profilesList.indexOfFirst { it.id == id }
+        if (i >= 0) profilesList[i] = profilesList[i].copy(hasPin = pin.isNotEmpty(), askPinOnOpen = askOnOpen)
+    }
     override fun childPolicy(id: Long, pin: String): ChildProfilePolicy {
-        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        if (pinConfigured && pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
         return childPolicies[id] ?: ChildProfilePolicy(false, emptyList())
     }
     override fun childCategories(id: Long, sourceId: String, kind: MediaKind, pin: String): List<ChildCategoryOption> {
-        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        if (pinConfigured && pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
         val policy = childPolicies[id] ?: ChildProfilePolicy(false, emptyList())
         return categories.map { c ->
             val allowed = policy.allowed.any { it.sourceId == sourceId && it.kind == kind && it.categoryId == c.id }
@@ -426,7 +438,7 @@ open class StubCore : TvCore {
         }
     }
     override fun setChildPolicy(id: Long, policy: ChildProfilePolicy, pin: String) {
-        if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
+        if (pinConfigured && pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
         calls += "setChildPolicy:$id:${policy.child}:${policy.allowed.size}"
         childPolicies[id] = policy
         if (state.value.profileId == id) {

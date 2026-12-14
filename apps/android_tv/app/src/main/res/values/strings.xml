@@ -320,10 +320,10 @@
     <string name="profile_child_on">Ativar modo infantil</string>
     <string name="profile_child_off">Desativar modo infantil</string>
     <string name="profile_child_categories">Categorias permitidas</string>
-    <string name="profile_child_pin_required">Defina antes um PIN parental de 4 dígitos.</string>
-    <string name="profile_child_locked">Ação bloqueada no modo infantil. Troque para um perfil adulto com PIN.</string>
-    <string name="profile_enter_pin">Digite o PIN de 4 dígitos</string>
-    <string name="profile_pin_4">PIN (4 dígitos)</string>
+    <string name="profile_child_pin_required">PIN parental necessário.</string>
+    <string name="profile_child_locked">Ação bloqueada no modo infantil. Troque de perfil.</string>
+    <string name="profile_enter_pin">Digite o PIN (4 a 8 dígitos)</string>
+    <string name="profile_pin_4">PIN (4 a 8 dígitos)</string>
     <string name="profile_name">Nome do perfil</string>
     <string name="profile_error">Não foi possível alterar o perfil.</string>
 
@@ -385,4 +385,21 @@
     <string name="player_unlock">Desbloquear tela</string>
     <string name="player_brightness_level">Brilho: %1$d%%</string>
     <string name="player_volume_level">Volume: %1$d%%</string>
+    <string name="actor_no_id">Este ator não tem identificação TMDb disponível.</string>
+    <string name="actor_no_key">Configure uma chave TMDb para consultar o elenco.</string>
+    <string name="actor_network">Não foi possível consultar os créditos. Confira a rede e a chave TMDb.</string>
+    <string name="actor_loading">Consultando créditos…</string>
+    <string name="actor_empty">Nenhum título deste ator encontrado no catálogo disponível.</string>
+    <string name="profile_pin_set">Definir PIN do perfil</string>
+    <string name="profile_pin_change">Trocar PIN do perfil</string>
+    <string name="profile_pin_remove">Remover PIN do perfil</string>
+    <string name="profile_pin_on_open">Pedir PIN ao abrir o app?</string>
+    <string name="profile_child_no_parental">Sem PIN parental, qualquer pessoa poderá sair deste perfil.</string>
+    <string name="profile_continue">Continuar</string>
+    <string name="profile_set_parental">Definir PIN parental</string>
+    <string name="profile_pin_wait">Muitas tentativas. Aguarde antes de tentar novamente.</string>
+    <string name="profile_pin_length">PIN (4 a 8 dígitos)</string>
+    <string name="profile_yes">Sim</string>
+    <string name="profile_no">Não</string>
+    <string name="profile_set_parental_first">Defina o PIN parental antes de criar um PIN de perfil.</string>
 </resources>

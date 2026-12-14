@@ -102,7 +102,7 @@ export class CatalogScreen extends MainScreen {
       viewportH: 848,
       overscan: 0,
       cellClass: 'poster focusable',
-      focusRerender: true,
+      focusRerender: () => this.ctx.isLight(),
       showPosition: true,
       render: (el, it, i) => {
         el.style.width = `${CELL_W - 24}px`;

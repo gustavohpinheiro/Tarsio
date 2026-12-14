@@ -1076,3 +1076,49 @@ fn provedor_indisponivel_nao_impede_restringir_perfil_adulto() {
     e.set_child_policy(e.snapshot().profile_id, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
     assert_eq!(e.access_revision(), 2);
 }
+
+#[test]
+fn pin_de_perfil_passa_pela_limpeza_e_permite_recuperacao_parental() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.set_pin("123456".into()).unwrap();
+    let id = e.add_profile("Ana".into()).unwrap();
+    let probe = Arc::new(AccessProbe::default());
+    e.set_access_listener(Some(probe.clone()));
+    e.set_profile_pin(id, "123456".into(), "4321".into(), true).unwrap();
+    assert!(e.profiles().unwrap().iter().find(|p| p.id == id).unwrap().has_pin);
+    assert!(e.select_profile(id).is_err());
+    assert!(e.select_profile_with_pin(id, "0000".into()).is_err());
+    e.select_profile_with_pin(id, "123456".into()).unwrap();
+    assert_eq!(e.snapshot().profile_id, id);
+    assert!(probe.events.lock().unwrap().iter().any(|v| v == "before"));
+}
+
+#[test]
+fn remover_perfil_ativo_abre_escolha_se_proximo_tem_pin() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    e.set_pin("1234".into()).unwrap();
+    let other = e.add_profile("Ana".into()).unwrap();
+    e.set_profile_pin(other, "1234".into(), "4321".into(), true).unwrap();
+    e.remove_profile(1).unwrap();
+    assert_eq!(e.snapshot().profile_id, 0);
+    assert!(e.select_profile(other).is_err());
+    e.select_profile_with_pin(other, "4321".into()).unwrap();
+    assert_eq!(e.snapshot().profile_id, other);
+}
+
+#[test]
+fn recupera_parental_legado_so_com_todos_os_pins() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    e.set_pin("1234".into()).unwrap(); let id = e.add_profile("Ana".into()).unwrap();
+    e.set_profile_pin(1, "1234".into(), "1111".into(), true).unwrap();
+    e.set_profile_pin(id, "1234".into(), "2222".into(), true).unwrap();
+    e.clear_pin("1234".into()).unwrap();
+    assert!(e.set_pin("9999".into()).is_err());
+    assert!(e.set_pin_with_profiles("9999".into(), "[[1,\"1111\"]]".into()).is_err());
+    let proofs = format!("[[1,\"1111\"],[{id},\"2222\"]]");
+    e.set_pin_with_profiles("9999".into(), proofs).unwrap();
+    assert!(e.verify_pin("9999".into()).unwrap());
+    assert!(!e.verify_current_profile_access(1, "0000".into()).unwrap());
+    assert!(e.verify_current_profile_access(1, "1111".into()).unwrap());
+}

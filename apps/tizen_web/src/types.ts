@@ -33,6 +33,7 @@ export interface Item {
 }
 
 export interface CastMember {
+  tmdb_id?: number | null;
   name: string;
   character?: string | null;
   photo?: string | null;
@@ -445,6 +446,7 @@ export interface EngineApi {
   load_vod_info?(vod_id: string, info_json: string, now: number): string;
   metadata_get?(id: string, now: number): string | undefined;
   metadata_tmdb_plan?(id: string, lang: string, now: number): string;
+  actor_credits_match(credits: string, now: number): string;
   metadata_pick_search_hit?(
     kind: string,
     search_json: string,
@@ -584,6 +586,8 @@ export interface EngineApi {
   profiles(): string;
   can_access_resume(id: string, seriesId: string): boolean;
   select_profile_with_pin(id: string, pin: string): void;
+  profile_pin_wait_seconds(id: string): number;
+  set_profile_pin(id: string, auth: string, pin: string, askOnOpen: boolean): void;
   configure_child(id: string, child: boolean, pin: string): void;
   set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
   child_categories(id: string, pin: string): string;
@@ -593,6 +597,8 @@ export interface EngineApi {
   remove_profile(id: string): void;
   has_pin(): boolean;
   set_pin(pin: string, salt: string): void;
+  set_pin_with_profiles(pin: string, proofs: string): void;
+  change_pin(current: string, pin: string, salt: string): void;
   unlock(pin: string): boolean;
   sensitive_allowed(): boolean;
   lock_now(): void;

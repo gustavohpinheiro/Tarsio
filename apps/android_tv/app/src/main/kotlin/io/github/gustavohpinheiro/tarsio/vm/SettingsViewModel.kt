@@ -34,6 +34,7 @@ data class SettingsUi(
     val epgUrl: String = "",
     val hasPin: Boolean = false,
     val profiles: List<ProfileInfo> = emptyList(),
+    val pendingProfileId: Long? = null,
     val askProfileOnOpen: Boolean = false,
     val liveCategories: List<CategoryInfo> = emptyList(),
     val dns: DnsChoice = DnsChoice(),
@@ -78,6 +79,7 @@ class SettingsViewModel(
                         epgUrl = core.epgUrl().orEmpty(),
                         hasPin = core.hasPin(),
                         profiles = core.profiles(),
+                        pendingProfileId = core.pendingProfileId(),
                         askProfileOnOpen = core.prefGet(PrefKeys.ASK_PROFILE_ON_OPEN) == "1",
                         liveCategories = runCatching { core.categories(MediaKind.LIVE) }.getOrDefault(emptyList()),
                         dns = core.dnsSettings(),
@@ -287,6 +289,7 @@ class SettingsViewModel(
 
     // ---- parental
     fun setPin(pin: String, ok: String) = run(ok, reload = true) { core.setPin(pin) }
+    fun setPinWithProfiles(pin: String, proofsJson: String, ok: String) = run(ok, reload = true) { core.setPinWithProfiles(pin, proofsJson) }
     fun changePin(current: String, new: String, ok: String) = run(ok, reload = true) { core.changePin(current, new) }
     fun clearPin(pin: String, ok: String) = run(ok, reload = true) { core.clearPin(pin) }
     fun lockCategory(id: String, ok: String) = run(ok, reload = true) { core.lockCategory(MediaKind.LIVE, id) }
@@ -312,7 +315,7 @@ class SettingsViewModel(
             else core.selectProfile(id)
             null
         } catch (_: FfiException.WrongPin) {
-            if (pin == null) CoreError.PIN_REQUIRED else CoreError.WRONG_PIN
+            if (pin == null) CoreError.PIN_REQUIRED else if (core.profilePinWaitSeconds(id) > 0uL) CoreError.PROFILE_PIN_WAIT else CoreError.WRONG_PIN
         } catch (_: FfiException.Locked) {
             CoreError.PIN_REQUIRED
         } catch (_: FfiException.NoPin) {
@@ -322,6 +325,12 @@ class SettingsViewModel(
         } catch (e: Exception) {
             coreErrorCode(e, invalidCode = CoreError.PROFILE_ERROR, fallbackCode = CoreError.PROFILE_ERROR)
         }
+    }
+
+    suspend fun setProfilePin(id: Long, auth: String, pin: String, askOnOpen: Boolean): String? = withContext(io) {
+        try { core.setProfilePin(id, auth, pin, askOnOpen); null }
+        catch (_: FfiException.WrongPin) { if (core.profilePinWaitSeconds(id) > 0uL) CoreError.PROFILE_PIN_WAIT else CoreError.WRONG_PIN }
+        catch (e: Exception) { coreErrorCode(e, fallbackCode = CoreError.PROFILE_ERROR) }
     }
 
     fun selectProfile(id: Long) = run(reload = true, notFoundCode = CoreError.PROFILE_NOT_FOUND, fallbackCode = CoreError.PROFILE_ERROR) { core.selectProfile(id) }

@@ -812,8 +812,11 @@ dependencies = [
  "iptv_app",
  "iptv_core",
  "iptv_ratings",
+ "pbkdf2",
+ "rand",
  "serde",
  "serde_json",
+ "sha2",
  "url",
  "wasm-bindgen",
 ]

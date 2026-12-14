@@ -4,6 +4,8 @@
  * próximo episódio. O DOM do OSD é criado uma vez e só atualizado (clique/hover não se perdem).
  */
 
+import { verticalElement } from '../spatial';
+
 import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
@@ -472,6 +474,11 @@ export class PlayerScreen implements Screen {
         this.showOsd(); return true;
       case 'up': case 'down':
         if (k === 'down' && this.osdVisible && !live && !this.timeline && (this.focusedButton === this.btnRew || this.focusedButton === this.btnFwd)) { this.openSeekMenu(); return true; }
+        if (this.osdVisible && !this.timeline) {
+          const buttons = this.visibleButtons().map(b => b.el);
+          const next = verticalElement(buttons, this.focusedButton ? buttons.indexOf(this.focusedButton) : -1, k);
+          if (next >= 0) { this.focusedButton = buttons[next]; this.paintFocus(); this.showOsd(); return true; }
+        }
         if (!this.osdVisible && live) this.channelStep(k === 'up' ? 'ch_up' : 'ch_down');
         else if (this.osdVisible && !live) { this.timeline = k === 'up'; this.paintFocus(); }
         this.showOsd(); return true;

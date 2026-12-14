@@ -121,6 +121,7 @@ struct Job {
 
 struct Inner {
     profile_gate: Mutex<()>,
+    locked_previous_profile: Mutex<Option<i64>>,
     reader: Mutex<Store>,
     writer: Mutex<Store>,
     secrets: Arc<dyn SecretStore>,
@@ -177,6 +178,7 @@ impl Runtime {
         let (tx, rx) = channel::<Effect>();
         let inner = Arc::new(Inner {
             profile_gate: Mutex::new(()),
+            locked_previous_profile: Mutex::new(None),
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
             secrets,
@@ -278,16 +280,19 @@ impl Runtime {
                 .and_then(|j| serde_json::from_str::<Settings>(&j).ok());
             (settings, st.sources()?, st.get_setting(SETTING_PROFILE)?)
         };
+        let id = profile.unwrap_or_else(|| "1".into());
+        let requires_pin = id.parse::<i64>().ok().is_some_and(|id| lock(&self.inner.reader).has_profile_pin(id).unwrap_or(true));
+        if requires_pin {
+            *lock(&self.inner.locked_previous_profile) = id.parse().ok();
+            // O perfil zero não existe: as consultas sensíveis falham fechadas até a autenticação.
+            lock(&self.inner.core).dispatch(Action::SelectProfile { id: "0".into(), name: String::new() });
+        } else {
+            self.inner.dispatch(Action::SelectProfile { name: id.clone(), id });
+        }
         if let Some(s) = settings {
             self.dispatch(Action::SettingsLoaded(Box::new(s)));
         }
         self.dispatch(Action::SourcesLoaded(sources));
-        if let Some(id) = profile {
-            self.inner.dispatch(Action::SelectProfile {
-                name: id.clone(),
-                id,
-            });
-        }
         Ok(())
     }
 
@@ -300,6 +305,9 @@ impl Runtime {
     pub fn snapshot(&self) -> Arc<AppState> {
         lock(&self.inner.core).snapshot()
     }
+
+    /// Perfil aguardando autenticação após a abertura, se houver.
+    pub fn pending_profile_id(&self) -> Option<i64> { *lock(&self.inner.locked_previous_profile) }
 
     /// Impede troca de perfil enquanto uma consulta de catálogo captura e filtra seus dados.
     pub fn profile_guard(&self) -> MutexGuard<'_, ()> {
@@ -336,20 +344,27 @@ impl Runtime {
         let gate = lock(&self.inner.profile_gate);
         let current = self.snapshot().profile.id.parse().unwrap_or(1);
         let st = lock(&self.inner.reader);
-        let policy = st.child_policy(current)?;
-        if current != id && policy.child {
-            let pin = pin.unwrap_or("");
-            if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) || !st.verify_pin(pin)? {
-                return Err(iptv_store::StoreError::WrongPin.into());
-            }
-        }
         if !st.profiles()?.iter().any(|p| p.id == id) {
             return Err(iptv_store::StoreError::NotFound(format!("perfil {id}")).into());
+        }
+        if current != id {
+            let previous = if current == 0 { *lock(&self.inner.locked_previous_profile) } else { Some(current) };
+            let leaving_child = previous.is_some_and(|previous| previous != id && st.child_policy(previous).map_or(true, |policy| policy.child)) && st.has_pin()?;
+            let target_locked = st.has_profile_pin(id)?;
+            if leaving_child || target_locked {
+                let pin = pin.unwrap_or("");
+                if pin.is_empty() { return Err(iptv_store::StoreError::WrongPin.into()); }
+                // Uma entrada válida no perfil não conta como erro no PIN parental.
+                let own = !leaving_child && target_locked && st.verify_profile_pin(id, pin)?;
+                let parental = !own && st.has_pin()? && if target_locked { st.verify_parental_for_profile(id, pin)? } else { st.verify_pin(pin)? };
+                if !own && !parental { return Err(iptv_store::StoreError::WrongPin.into()); }
+            }
         }
         let target_child = st.child_policy(id)?.child;
         drop(st);
         // A seleção infantil precisa sobreviver a uma interrupção antes da fila assíncrona.
         lock(&self.inner.writer).set_setting(SETTING_PROFILE, &id.to_string())?;
+        *lock(&self.inner.locked_previous_profile) = None;
         let mut effects = Vec::new();
         if current != id && target_child {
             let sessions: Vec<_> = self.snapshot().sessions.items().iter().map(|s| s.id).collect();
@@ -363,6 +378,43 @@ impl Runtime {
         drop(gate);
         for effect in effects { self.inner.execute(effect); }
         self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
+    }
+
+    /// Ao remover o perfil ativo, mantém a escolha protegida até a autenticação.
+    pub fn choose_after_profile_removal(&self, next: i64) -> Result<()> {
+        let gate = lock(&self.inner.profile_gate);
+        if !lock(&self.inner.reader).has_profile_pin(next)? { return Err(iptv_store::StoreError::Invalid("perfil não protegido".into()).into()); }
+        lock(&self.inner.writer).set_setting(SETTING_PROFILE, &next.to_string())?;
+        *lock(&self.inner.locked_previous_profile) = None;
+        let effects = lock(&self.inner.core).dispatch(Action::SelectProfile { id: "0".into(), name: String::new() });
+        drop(gate);
+        for effect in effects { if !matches!(effect, Effect::PersistActiveProfile { .. }) { self.inner.execute(effect); } }
+        self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
+    }
+
+    pub fn verify_current_profile_access(&self, id: i64, pin: &str) -> Result<bool> {
+        let _gate = lock(&self.inner.profile_gate);
+        if self.snapshot().profile.id.parse::<i64>().ok() != Some(id) { return Ok(false); }
+        let st = lock(&self.inner.reader);
+        if !st.has_profile_pin(id)? { return Ok(false); }
+        if st.verify_profile_pin(id, pin)? { return Ok(true); }
+        Ok(st.has_pin()? && st.verify_parental_for_profile(id, pin)?)
+    }
+
+    pub fn set_parental_pin(&self, pin: &str, proofs: Option<&[(i64, String)]>) -> Result<()> {
+        let _gate = lock(&self.inner.profile_gate);
+        let mut writer = lock(&self.inner.writer);
+        match proofs { Some(proofs) => writer.set_pin_with_profiles(pin, proofs)?, None => writer.set_pin(pin)? }
+        Ok(())
+    }
+
+    /// Serializa alterações de PIN com todas as rotas de troca de perfil.
+    pub fn set_profile_pin(&self, id: i64, auth: &str, new_pin: &str, ask_on_open: bool) -> Result<()> {
+        let _gate = lock(&self.inner.profile_gate);
+        let current = self.snapshot().profile.id.parse().unwrap_or(0);
+        lock(&self.inner.writer).set_profile_pin(id, current, auth, new_pin, ask_on_open)?;
         Ok(())
     }
 

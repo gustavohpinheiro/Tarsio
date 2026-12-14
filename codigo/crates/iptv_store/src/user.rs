@@ -115,9 +115,9 @@ impl Store {
             .unwrap_or_else(|| Ok(ChildPolicy::default()))
     }
 
-    /// A edição de uma política infantil sempre exige o PIN parental de quatro dígitos.
+    /// A edição de uma política infantil exige o PIN parental quando configurado.
     pub fn set_child_policy(&mut self, id: i64, policy: &ChildPolicy, pin: &str) -> Result<()> {
-        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) || !self.verify_pin(pin)? {
+        if self.has_pin()? && !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
         }
         if !self.profiles()?.iter().any(|p| p.id == id) {
@@ -165,6 +165,7 @@ impl Store {
 
     /// Remove um perfil (com favoritos e progresso). O último perfil não pode ser removido.
     pub fn remove_profile(&mut self, id: i64) -> Result<()> {
+        if self.has_profile_pin(id)? { return Err(StoreError::WrongPin); }
         let n: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?;
@@ -177,8 +178,100 @@ impl Store {
         tx.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
         tx.commit()?;
         Ok(())
+    }
+
+    fn profile_pin_key(id: i64) -> String { format!("profile.pin.{id}") }
+    fn profile_pin_throttle_key(id: i64) -> String { format!("profile.pin_throttle.{id}") }
+
+    /// PINs de perfil são independentes do PIN parental e de outros perfis.
+    pub fn has_profile_pin(&self, id: i64) -> Result<bool> {
+        if !self.profiles()?.iter().any(|p| p.id == id) { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        Ok(self.get_setting(&Self::profile_pin_key(id))?.is_some())
+    }
+
+    /// O PIN parental administra qualquer perfil; o titular pode trocar o seu próprio PIN.
+    pub fn set_profile_pin(&mut self, id: i64, current_id: i64, auth: &str, new: &str, ask_on_open: bool) -> Result<()> {
+        let exists = self.has_profile_pin(id)?;
+        if !new.is_empty() { Self::validate_pin(new)?; }
+        if !exists && !new.is_empty() && !self.has_pin()? { return Err(StoreError::NoPin); }
+        let own = id == current_id && exists && self.verify_profile_pin(id, auth)?;
+        let parental = !own && self.has_pin()? && if exists { self.verify_parental_for_profile(id, auth)? } else { self.verify_pin(auth)? };
+        if !parental && !own { return Err(StoreError::WrongPin); }
+        let key = Self::profile_pin_key(id);
+        let throttle = Self::profile_pin_throttle_key(id);
+        let tx = self.conn.transaction()?;
+        if new.is_empty() {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+        } else {
+            let mut salt = [0u8; SALT_LEN];
+            rand::rng().fill_bytes(&mut salt);
+            let hash = derive(new, &salt, PIN_ITERATIONS);
+            let value = serde_json::json!({"salt": salt, "hash": hash, "iterations": PIN_ITERATIONS, "ask_on_open": ask_on_open}).to_string();
+            tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
+        }
+        tx.execute("DELETE FROM settings WHERE key = ?1", [&throttle])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn profile_pin_on_open(&self, id: i64) -> Result<bool> {
+        let Some(value) = self.get_setting(&Self::profile_pin_key(id))? else { return Ok(false) };
+        let value: serde_json::Value = serde_json::from_str(&value)?;
+        Ok(value.get("ask_on_open").and_then(|v| v.as_bool()).unwrap_or(true))
+    }
+
+    /// A tentativa de recuperação não consome o limite global do PIN parental.
+    pub fn verify_parental_for_profile(&self, id: i64, pin: &str) -> Result<bool> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let key = format!("profile.parent_throttle.{id}");
+        let state: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0)).optional()?;
+        let mut throttle: iptv_core::pin_throttle::PinThrottle = state.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        let now = now_unix();
+        if !throttle.allowed(now) { return Ok(false); }
+        let row: Option<(Vec<u8>, Vec<u8>, u32)> = tx.query_row("SELECT salt, hash, iterations FROM parental WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let ok = row.is_some_and(|(salt, hash, iterations)| ct_eq(&derive(pin, &salt, iterations), &hash));
+        throttle.record(now, ok);
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, serde_json::to_string(&throttle)?])?;
+        tx.commit()?;
+        Ok(ok)
+    }
+
+    pub fn profile_pin_wait_seconds(&self, id: i64) -> Result<u64> {
+        let remaining = |key: &str| -> Result<u64> {
+            let state: Option<iptv_core::pin_throttle::PinThrottle> = self.get_setting(key)?.map(|s| serde_json::from_str(&s)).transpose()?;
+            Ok(state.map_or(0, |s| s.blocked_until.saturating_sub(now_unix()).max(0) as u64))
+        };
+        Ok(remaining(&Self::profile_pin_throttle_key(id))?.max(remaining(&format!("profile.parent_throttle.{id}"))?).max(remaining("pin_throttle")?))
+    }
+
+    pub fn verify_profile_pin(&self, id: i64, pin: &str) -> Result<bool> {
+        self.verify_profile_pin_at(id, pin, now_unix())
+    }
+
+    pub fn verify_profile_pin_at(&self, id: i64, pin: &str, now: i64) -> Result<bool> {
+        if !self.has_profile_pin(id)? { return Ok(false); }
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let key = Self::profile_pin_throttle_key(id);
+        let state: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0)).optional()?;
+        let mut throttle: iptv_core::pin_throttle::PinThrottle = state.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        if !throttle.allowed(now) { return Ok(false); }
+        let value: String = tx.query_row("SELECT value FROM settings WHERE key = ?1", [Self::profile_pin_key(id)], |r| r.get(0))?;
+        let value: serde_json::Value = serde_json::from_str(&value)?;
+        let salt: Vec<u8> = serde_json::from_value(value["salt"].clone())?;
+        let hash: Vec<u8> = serde_json::from_value(value["hash"].clone())?;
+        let iterations: u32 = serde_json::from_value(value["iterations"].clone())?;
+        if salt.len() != SALT_LEN || hash.len() != HASH_LEN || !(PIN_ITERATIONS..=1_000_000).contains(&iterations) { return Err(StoreError::Invalid("PIN de perfil inválido".into())); }
+        let ok = ct_eq(&derive(pin, &salt, iterations), &hash);
+        throttle.record(now, ok);
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, serde_json::to_string(&throttle)?])?;
+        tx.commit()?;
+        Ok(ok)
     }
 
     // --------------------------------------------------------------- favoritos
@@ -433,6 +526,22 @@ impl Store {
                 "já existe um PIN; use change_pin".into(),
             ));
         }
+        if self.profiles()?.iter().any(|p| self.has_profile_pin(p.id).unwrap_or(true)) {
+            return Err(StoreError::Invalid("informe o PIN de todos os perfis protegidos".into()));
+        }
+        self.store_pin(pin)
+    }
+
+    /// Recupera a criação do PIN parental quando há perfis protegidos legados.
+    pub fn set_pin_with_profiles(&mut self, pin: &str, proofs: &[(i64, String)]) -> Result<()> {
+        Self::validate_pin(pin)?;
+        if self.has_pin()? { return Err(StoreError::Invalid("já existe um PIN parental".into())); }
+        let protected: Vec<i64> = self.profiles()?.into_iter().filter_map(|p| match self.has_profile_pin(p.id) { Ok(true) => Some(Ok(p.id)), Ok(false) => None, Err(e) => Some(Err(e)) }).collect::<Result<_>>()?;
+        if protected.len() != proofs.len() || protected.iter().any(|id| proofs.iter().filter(|(given, _)| given == id).count() != 1) { return Err(StoreError::WrongPin); }
+        for id in protected {
+            let proof = &proofs.iter().find(|(given, _)| *given == id).unwrap().1;
+            if !self.verify_profile_pin(id, proof)? { return Err(StoreError::WrongPin); }
+        }
         self.store_pin(pin)
     }
 
@@ -441,9 +550,6 @@ impl Store {
         Self::validate_pin(new)?;
         if !self.verify_pin(current)? {
             return Err(StoreError::WrongPin);
-        }
-        if new.len() != 4 && self.profiles()?.iter().any(|p| self.child_policy(p.id).map_or(true, |policy| policy.child)) {
-            return Err(StoreError::Invalid("perfis infantis exigem PIN de quatro dígitos".into()));
         }
         self.store_pin(new)
     }
@@ -497,9 +603,8 @@ impl Store {
         if !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
         }
-        if self.profiles()?.iter().any(|p| self.child_policy(p.id).map_or(true, |policy| policy.child)) {
-            return Err(StoreError::Invalid("perfis infantis exigem PIN de quatro dígitos".into()));
-        }
+        // Dados inválidos não devem liberar acesso; perfis infantis válidos não exigem PIN.
+        for profile in self.profiles()? { self.child_policy(profile.id)?; }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM parental", [])?;
         tx.execute("UPDATE categories SET locked = 0", [])?;

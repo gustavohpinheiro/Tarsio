@@ -79,6 +79,7 @@ export class App implements Ctx {
   private screenKey = '';
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
+  private detailHistory: Screen[] = [];
   private override: Route | null = null;
   private lastRust = '';
   private lastNotice = '';
@@ -166,11 +167,32 @@ export class App implements Ctx {
       window.setTimeout(() => {
         bootOverlay.remove();
         if (!this.userWritable) this.toast(tr('user.corrupt'));
-        if (this.prefs().askProfileOnOpen) {
-          const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string }[]; active: string };
-          this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: p.name.charAt(0).toUpperCase() + ' · ' + p.name, value: p.id, selected: p.id === profiles.active })), id => {
-            this.selectProfile(id); profileReady = true; offerAfterProfile();
-          }, () => { profileReady = true; offerAfterProfile(); });
+        const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; ask_pin_on_open: boolean }[]; active: string; auth_pending: boolean };
+        if (this.prefs().askProfileOnOpen || profiles.auth_pending) {
+          const protectedProfiles = profiles.profiles.filter(p => p.has_pin);
+          const choose = () => this.modal.choose(tr('profile.select'), [
+            ...profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: { id: p.id, recovery: false }, selected: p.id === profiles.active })),
+            ...(!core.raw.has_pin() && protectedProfiles.length ? [{ label: tr('profile.set_parental'), value: { id: '', recovery: true }, selected: false }] : []),
+          ], choice => {
+            if (choice.recovery) { recover(0, {}); return; }
+            this.selectProfile(choice.id, () => { profileReady = true; offerAfterProfile(); }, profiles.auth_pending ? choose : undefined);
+          }, () => { if (profiles.auth_pending) window.setTimeout(choose, 0); else { profileReady = true; offerAfterProfile(); } });
+          const recover = (index: number, proofs: Record<string, string>) => {
+            if (index === protectedProfiles.length) {
+              this.modal.pin(tr('set.pin_new'), pin => {
+                try { core.raw.set_pin_with_profiles(pin, JSON.stringify(proofs)); this.persistUser(); window.setTimeout(choose, 0); }
+                catch { this.persistUser(); return tr(protectedProfiles.some(p => core.raw.profile_pin_wait_seconds(p.id) > 0) ? 'profile.pin_wait' : 'set.pin_wrong'); }
+              }, 4, 8, choose);
+              return;
+            }
+            const profile = protectedProfiles[index];
+            this.modal.pin(tr('set.pin_unlock') + ': ' + profile.name, pin => {
+              proofs[profile.id] = pin; window.setTimeout(() => recover(index + 1, proofs), 0);
+            }, 4, 8, choose);
+          };
+          const prompt = profiles.auth_pending && profiles.profiles.some(p => p.id === profiles.active && p.ask_pin_on_open);
+          if (prompt) this.selectProfile(profiles.active, () => { profileReady = true; offerAfterProfile(); }, choose);
+          else choose();
         } else { profileReady = true; offerAfterProfile(); }
       }, 200);
     };
@@ -798,7 +820,7 @@ export class App implements Ctx {
         const ok = this.unlockPin(pin);
         if (!ok) return tr('set.pin_wrong');
         this.go(route);
-      }, 4, 4);
+      }, 4, 8);
       return;
     }
     const generation = ++this.navigationGeneration;
@@ -807,8 +829,9 @@ export class App implements Ctx {
     this.navigationOverlay = null;
     this.closeOverlay();
     if (['movies', 'series', 'search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
-      const label = route === 'movies' || route === 'series' ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
-      const overlay = h('div', { class: 'splash boot-overlay' }, loadingIndicator(label));
+      const catalog = route === 'movies' || route === 'series';
+      const label = catalog ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
+      const overlay = h('div', { class: catalog ? 'navigation-loading' : 'splash boot-overlay' }, loadingIndicator(label, catalog));
       this.navigationOverlay = overlay;
       this.stage.appendChild(overlay);
       requestAnimationFrame(() => window.setTimeout(() => {
@@ -852,25 +875,31 @@ export class App implements Ctx {
     this.store.save('prefs', { ...this.prefs(), ...p });
   }
 
-  selectProfile(id: string): void {
-    const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-    if (id === state.active) { this.resume.setProfile(id); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
+  selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
+    const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
+    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
-      this.core.raw.select_profile_with_pin(id, pin);
+      try { this.core.raw.select_profile_with_pin(id, pin); }
+      finally { this.persistUser(); }
       this.resume.setProfile(id);
       this.seedCacheHistory(id);
       this.persistUser();
       this.screenKey = '';
       this.refresh();
+      window.setTimeout(() => onDone?.(), 0);
     };
-    if (state.profiles.some(p => p.id === state.active && p.child)) {
+    const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
+    if (needsPin) {
+      const chooseAgain = () => {
+        const current = JSON.parse(this.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[] };
+        this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
+      };
       this.modal.pin(tr('set.pin_unlock'), pin => {
-        if (!this.unlockPin(pin)) return tr('set.pin_wrong');
-        try { apply(pin); } catch { return tr('set.pin_wrong'); }
-      }, 4, 4);
-    } else apply('');
+        try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
+      }, 4, 8, onCancel ?? (state.auth_pending ? chooseAgain : undefined));
+    } else { try { apply(''); } catch { this.toast(tr('profile.pin_wait')); onCancel?.(); } }
   }
 
   persistUser(): void {
@@ -926,23 +955,42 @@ export class App implements Ctx {
     this.navigationOverlay?.remove();
     this.navigationOverlay = null;
     this.detailPending = true;
-    this.closeOverlay();
+    if (this.overlay) {
+      this.overlay.onHide?.();
+      this.overlay.el.remove();
+      this.detailHistory.push(this.overlay);
+      this.overlay = null;
+    }
     this.detailsAwaitingId = this.bootCatalogReady ? null : item.id;
     void withLoading(tr('loading.detail'), () => {
       if (generation !== this.navigationGeneration) return;
       this.detailPending = false;
-      const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
+      const d = new DetailScreen(this, item, () => { this.closeDetail(); this.refresh(); });
       this.overlay = d;
       this.refresh();
-    }).catch((e) => this.toast(String(e instanceof Error ? e.message : e)));
+    }).catch((e) => {
+      if (generation !== this.navigationGeneration) return;
+      this.detailPending = false;
+      this.closeDetail();
+      this.refresh();
+      this.toast(String(e instanceof Error ? e.message : e));
+    });
+  }
+
+  private closeDetail(): void {
+    this.overlay?.onHide?.();
+    this.overlay?.el.remove();
+    this.overlay = this.detailHistory.pop() ?? null;
+    this.overlay?.onShow?.();
   }
 
   private closeOverlay(): void {
     this.detailsAwaitingId = null;
-    if (this.overlay) {
-      this.overlay.el.remove();
-      this.overlay = null;
-    }
+    this.overlay?.onHide?.();
+    this.overlay?.el.remove();
+    this.overlay = null;
+    this.detailHistory.forEach(screen => screen.onHide?.());
+    this.detailHistory = [];
   }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
@@ -1019,8 +1067,13 @@ export class App implements Ctx {
   }
 
   private mount(key: string, snap: Snapshot): void {
-    this.screen?.onHide?.();
-    this.screen?.el.remove();
+    const previous = this.screen;
+    const slide = !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
+    previous?.onHide?.();
+    if (slide && previous) {
+      previous.el.classList.add('navigation-exit');
+      window.setTimeout(() => previous.el.remove(), 220);
+    } else previous?.el.remove();
     if (key !== 'live' && key !== 'player') this.playback.stopPreview();
     let s: Screen;
     switch (key) {
@@ -1062,7 +1115,9 @@ export class App implements Ctx {
     }
     this.screen = s;
     this.screenKey = key;
+    if (slide) s.el.classList.add('navigation-enter');
     this.ui.insertBefore(s.el, this.ui.firstChild);
+    if (slide) window.setTimeout(() => s.el.classList.remove('navigation-enter'), 220);
     s.onShow?.();
     void snap;
   }
@@ -1128,6 +1183,8 @@ export class App implements Ctx {
     if (this.detailPending && k === 'back') {
       this.detailPending = false;
       this.navigationGeneration++;
+      this.closeDetail();
+      this.refresh();
       return true;
     }
     if (this.modal.open) {

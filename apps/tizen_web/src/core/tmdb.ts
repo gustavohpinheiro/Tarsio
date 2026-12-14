@@ -164,6 +164,7 @@ export class TmdbManager {
   private readonly sleep: SleepFn;
   private readonly embeddedKey: string;
   private readonly detailLimiter: RateLimiter;
+  private readonly personCredits = new Map<string, string>();
   private readonly limits: { workers: number; rate: number; detail_rate: number; flush: number; tries: number; steps: number };
 
   constructor(private readonly d: TmdbDeps) {
@@ -599,6 +600,26 @@ export class TmdbManager {
       }
     }
     throw new TmdbSkip('sem chave');
+  }
+
+  /** Uma consulta por pessoa e idioma, somente quando o usuário abre o elenco. */
+  async fetchPersonCredits(id: number, lang: string, signal?: AbortSignal): Promise<string> {
+    if (!this.hasDetailKey()) throw new Error(tr('actor.no_key'));
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error(tr('actor.no_id'));
+    const key = `${id}:${lang}`;
+    const cached = this.personCredits.get(key);
+    if (cached) return cached;
+    try {
+      const reply = await this.detailRequest(`/person/${id}/combined_credits?language=${encodeURIComponent(lang)}`, signal);
+      if (reply.status !== 'ok') throw new Error('missing');
+      const data = JSON.parse(reply.body) as { cast?: unknown };
+      if (!Array.isArray(data.cast)) throw new Error('invalid');
+      this.personCredits.set(key, reply.body);
+      return reply.body;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new Error(tr('actor.network'));
+    }
   }
 
   /**

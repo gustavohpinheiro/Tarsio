@@ -106,6 +106,27 @@ fn perfil_infantil_filtra_pagina_e_resolucao_por_numero() {
 }
 
 #[test]
+fn perfil_infantil_sem_pin_filtra_e_permite_sair() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = m3u_source("s1", "http://127.0.0.1:9/lista");
+    rt.write(|st| st.add_source(&source).unwrap());
+    rt.dispatch(Action::SourcesLoaded(vec![source]));
+    rt.dispatch(Action::SourceFetched { source_id: "s1".into(), bytes: Arc::from(M3U.as_bytes()) });
+    idle(&rt);
+    let id = rt.write(|st| {
+        let id = st.add_profile("Criança").unwrap();
+        st.set_child_policy(id, &ChildPolicy { child: true, allowed: vec![] }, "").unwrap();
+        id
+    });
+    rt.select_profile(id, "Criança".into(), None).unwrap();
+    idle(&rt);
+    assert_eq!(rt.snapshot().catalog.total, 0);
+    rt.select_profile(1, "Padrão".into(), None).unwrap();
+    assert_eq!(rt.snapshot().profile.id, "1");
+}
+
+#[test]
 fn adicionar_fonte_m3u_baixa_grava_e_reinjeta_actions() {
     let srv = serve(|_| (200, M3U.to_string()));
     let dir = tempfile::tempdir().unwrap();
@@ -539,4 +560,73 @@ fn migracao_de_intervalo_roda_uma_so_vez() {
     drop(rt);
     let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
     assert_eq!(rt.read(|s| s.sources().unwrap()[0].refresh_hours), Some(12));
+}
+
+#[test]
+fn pin_de_perfil_bloqueia_troca_e_reabertura() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), secrets.clone());
+    let id = rt.write(|st| {
+        let id = st.add_profile("Ana").unwrap();
+        st.set_pin("123456").unwrap();
+        st.set_profile_pin(id, 1, "123456", "4321", true).unwrap();
+        id
+    });
+    assert!(rt.select_profile(id, "Ana".into(), None).is_err());
+    assert!(rt.select_profile(id, "Ana".into(), Some("9999")).is_err());
+    rt.select_profile(id, "Ana".into(), Some("4321")).unwrap();
+    for _ in 0..5 {
+        rt.select_profile(1, "Padrão".into(), None).unwrap();
+        rt.select_profile(id, "Ana".into(), Some("4321")).unwrap();
+    }
+    drop(rt);
+    let rt = open(dir.path(), secrets);
+    assert_eq!(rt.snapshot().profile.id, "0");
+    assert!(rt.select_profile(id, "Ana".into(), None).is_err());
+    rt.select_profile(id, "Ana".into(), Some("123456")).unwrap();
+    assert_eq!(rt.snapshot().profile.id, id.to_string());
+}
+
+#[test]
+fn reabertura_infantil_protegida_nao_permite_sair_com_pin_do_perfil() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), secrets.clone());
+    let id = rt.write(|st| {
+        let id = st.add_profile("Criança").unwrap();
+        st.set_pin("123456").unwrap();
+        st.set_child_policy(id, &ChildPolicy { child: true, allowed: vec![] }, "123456").unwrap();
+        st.set_profile_pin(id, 1, "123456", "4321", true).unwrap();
+        id
+    });
+    rt.select_profile(id, "Criança".into(), Some("4321")).unwrap();
+    drop(rt);
+    let rt = open(dir.path(), secrets);
+    assert_eq!(rt.snapshot().profile.id, "0");
+    assert!(rt.select_profile(1, "Padrão".into(), Some("4321")).is_err());
+    rt.select_profile(1, "Padrão".into(), Some("123456")).unwrap();
+}
+
+#[test]
+fn perfil_com_pin_e_sem_pedido_direto_abre_na_escolha() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), secrets.clone());
+    rt.write(|st| { st.set_pin("123456").unwrap(); st.set_profile_pin(1, 1, "123456", "4321", false).unwrap(); });
+    drop(rt);
+    let rt = open(dir.path(), secrets);
+    assert_eq!(rt.snapshot().profile.id, "0");
+    assert_eq!(rt.pending_profile_id(), Some(1));
+    assert!(rt.select_profile(1, "Padrão".into(), None).is_err());
+    rt.select_profile(1, "Padrão".into(), Some("4321")).unwrap();
+}
+
+#[test]
+fn erros_de_pin_pessoal_nao_bloqueiam_pin_parental_global() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let id = rt.write(|st| { let id = st.add_profile("Ana").unwrap(); st.set_pin("1234").unwrap(); st.set_profile_pin(id, 1, "1234", "4321", true).unwrap(); id });
+    for _ in 0..5 { assert!(rt.select_profile(id, "Ana".into(), Some("0000")).is_err()); }
+    assert!(rt.read(|st| st.verify_pin("1234").unwrap()));
 }

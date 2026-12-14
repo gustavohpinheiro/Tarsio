@@ -70,6 +70,8 @@ impl MetadataOrigin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CastMember {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmdb_id: Option<u64>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<String>,
@@ -475,6 +477,7 @@ fn parse_xtream_cast(info: &Value) -> Vec<CastMember> {
             .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
             .take(MAX_CAST)
             .map(|name| CastMember {
+                tmdb_id: None,
                 name: name.to_string(),
                 character: None,
                 photo: None,
@@ -487,6 +490,7 @@ fn parse_xtream_cast(info: &Value) -> Vec<CastMember> {
                 .into_iter()
                 .take(MAX_CAST)
                 .map(|name| CastMember {
+                    tmdb_id: None,
                     name,
                     character: None,
                     photo: None,
@@ -833,6 +837,7 @@ pub fn parse_tmdb_details(
                     continue;
                 };
                 m.cast.push(CastMember {
+                    tmdb_id: val_u64(c, &["id"]),
                     name,
                     character: val_str(c, &["character"]),
                     photo: tmdb_img(TMDB_IMG_CAST, val_str(c, &["profile_path"]).as_deref()),
@@ -1013,7 +1018,7 @@ pub fn merge_metadata(existing: Option<MediaMetadata>, incoming: MediaMetadata) 
     }
     // Elenco com fotos (TMDb) enriquece elenco sem fotos do provedor
     if !incoming.cast.is_empty()
-        && (base.cast.is_empty() || (incoming_tmdb && base.cast.iter().all(|c| c.photo.is_none())))
+        && (base.cast.is_empty() || (incoming_tmdb && (base.cast.iter().all(|c| c.photo.is_none()) || base.cast.iter().all(|c| c.tmdb_id.is_none()))))
     {
         base.cast = incoming.cast;
     }

@@ -2154,6 +2154,11 @@ body.theme-light .wishlist-banner {
 /* Detalhes ricos (fundo, elenco com fotos, direção, sinopse expansível, episódios com cena). */
 .detail-screen { overflow: hidden; }
 .detail-scroll { height: 100%; overflow-y: auto; }
+.detail-episode-title { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 18px 64px; background: var(--bg); font-size: 30px; font-weight: 700; opacity: 0; pointer-events: none; transition: opacity .2s; }
+.detail-episode-title.visible { opacity: 1; }
+.detail.detail-series { height: auto; min-height: 100%; flex-wrap: wrap; align-content: flex-start; }
+.detail-series > .detail-series-wrap { width: 100%; padding-bottom: 80vh; }
+.no-flexgap .detail-series > .detail-series-wrap { margin-left: 0; }
 .detail-backdrop { position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; overflow: hidden; }
 .detail-backdrop-img { width: 100%; height: 100%; object-fit: cover; opacity: .22; }
 .detail-backdrop::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(to bottom, rgba(11,15,24,.55) 0%, var(--bg) 82%); }
@@ -2198,3 +2203,13 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 .home-has-summary .hero-title { font-size: 44px; max-height: 98px; }
 .home-has-summary .hero-plot { display: none; }
 .home-has-summary .hero-actions { margin-top: 8px; }
+/* A navegação do menu conserva a composição enquanto as colunas entram. */
+.navigation-enter > .content { animation: navigation-content .18s ease-out both; }
+.navigation-exit { z-index: 19; pointer-events: none; background: transparent !important; }
+.navigation-exit > .content { visibility: hidden; }
+.navigation-exit > .menu { animation: navigation-menu .18s ease-in both; }
+@keyframes navigation-content { from { transform: translateX(120px); opacity: .5; } to { transform: translateX(0); opacity: 1; } }
+@keyframes navigation-menu { from { transform: translateX(0); opacity: 1; } to { transform: translateX(-176px); opacity: 0; } }
+
+.navigation-loading { position: absolute; right: 40px; bottom: 32px; z-index: 100; padding: 10px 18px; border-radius: 10px; background: var(--panel); pointer-events: none; transition: opacity .2s; }
+.navigation-loading.finished { opacity: 0; }

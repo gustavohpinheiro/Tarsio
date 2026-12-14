@@ -1464,6 +1464,62 @@ impl Engine {
         })
     }
 
+    /// Consulta uma pessoa sob demanda e cruza os créditos com itens autorizados do catálogo local.
+    pub fn actor_credits_fetch(&self, person_id: u64, lang: String) -> Res<String> {
+        Ok(self.rt.fetch_person_credits_blocking(person_id, &lang)?)
+    }
+
+    pub fn actor_credits_match(&self, body: String) -> Res<Vec<MediaItem>> {
+        let credits: serde_json::Value = serde_json::from_str(&body).map_err(|_| FfiError::Invalid { detail: "créditos inválidos".into() })?;
+        let cast = credits.get("cast").and_then(serde_json::Value::as_array).ok_or_else(|| FfiError::Invalid { detail: "créditos inválidos".into() })?;
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        self.rt.read(|st| {
+            let mut result = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let sources = st.sources()?;
+            for credit in cast {
+                let (kind, category_kind) = match credit["media_type"].as_str() {
+                    Some("movie") => (iptv_core::metadata::MetadataKind::Vod, CategoryKind::Vod),
+                    Some("tv") => (iptv_core::metadata::MetadataKind::Series, CategoryKind::Series),
+                    _ => continue,
+                };
+                let tid = credit["id"].as_u64();
+                let date = credit["release_date"].as_str().or_else(|| credit["first_air_date"].as_str()).unwrap_or("");
+                let year = date.get(..4).and_then(|v| v.parse::<i32>().ok());
+                let mut candidates = Vec::new();
+                if let Some(tid) = tid { candidates.extend(st.metadata_items_by_tmdb(kind, tid)?); }
+                for source in &sources {
+                    if !st.source_selection()?.enabled(&source.id) { continue; }
+                    for field in ["title", "name", "original_title", "original_name"] {
+                        let Some(title) = credit[field].as_str() else { continue };
+                        match kind {
+                            iptv_core::metadata::MetadataKind::Vod => candidates.extend(st.search_vod_for_profile(pid, &source.id, None, title, i32::MAX as usize)?.into_iter().map(|v| (source.id.clone(), v.id))),
+                            iptv_core::metadata::MetadataKind::Series => candidates.extend(st.search_series_for_profile(pid, &source.id, None, title, i32::MAX as usize)?.into_iter().map(|v| (source.id.clone(), v.id))),
+                        }
+                    }
+                }
+                for (src, id) in candidates {
+                    if seen.contains(&(category_kind, src.clone(), id.clone())) { continue; }
+                    let meta = st.get_media_metadata(kind, &src, &id, None)?;
+                    let item = match kind {
+                        iptv_core::metadata::MetadataKind::Vod => st.vod(&src, &id)?.map(|v| { let ok = Self::category_allowed(st, pid, &src, category_kind, v.category_id.as_deref()); (ok, with_imdb(st, MediaItem::from_vod(v, false, 0))) }),
+                        iptv_core::metadata::MetadataKind::Series => st.series(&src, &id)?.map(|v| { let ok = Self::category_allowed(st, pid, &src, category_kind, v.category_id.as_deref()); (ok, with_imdb(st, MediaItem::from_series(v, false))) }),
+                    };
+                    let Some((true, item)) = item else { continue };
+                    let clean = iptv_ratings::clean_title(&item.title);
+                    let item_year = clean.year.or(item.year).or_else(|| meta.as_ref().and_then(|m| m.year));
+                    let local_tid = meta.as_ref().and_then(|m| m.tmdb_id).or(st.tmdb_id_for_item(kind, &item.title, item_year)?);
+                    let matched = if local_tid.is_some() { local_tid == tid } else if item.imdb_id.as_deref().is_some_and(|id| credit["imdb_id"].as_str() == Some(id)) { true } else {
+                        year.is_some() && item_year == year && ["title", "name", "original_title", "original_name"].iter().any(|f| credit[*f].as_str().is_some_and(|t| iptv_ratings::clean_title(t).key == clean.key))
+                    };
+                    if matched { seen.insert((category_kind, src, id)); result.push(item); }
+                }
+            }
+            Ok(result)
+        })
+    }
+
     /// Metadados ricos sob demanda (Xtream + TMDb, com cache de 30 dias e tolerância a falhas).
     pub fn media_details(
         &self,
@@ -2528,13 +2584,15 @@ impl Engine {
 
     // ----------------------------------------------------- perfis, PIN e parental
 
+    pub fn pending_profile_id(&self) -> Option<i64> { self.rt.pending_profile_id() }
+
     pub fn profiles(&self) -> Res<Vec<ProfileInfo>> {
         self.rt
             .read(|st| -> Result<_, iptv_store::StoreError> {
                 let mut out = Vec::new();
                 for p in st.profiles()? {
                     let child = st.child_policy(p.id).map(|pol| pol.child).unwrap_or(true);
-                    out.push(ProfileInfo { id: p.id, name: p.name, child });
+                    out.push(ProfileInfo { id: p.id, name: p.name, child, has_pin: st.has_profile_pin(p.id)?, ask_pin_on_open: st.profile_pin_on_open(p.id)? });
                 }
                 Ok(out)
             })
@@ -2548,7 +2606,7 @@ impl Engine {
 
     pub fn child_policy(&self, id: i64, pin: String) -> Res<ChildProfilePolicy> {
         self.rt.read(|st| {
-            if pin.len() != 4 || !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
+            if st.has_pin()? && !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
             let policy = st.child_policy(id)?;
             Ok(ChildProfilePolicy { child: policy.child, allowed: policy.allowed.into_iter().map(|g| ChildCategoryGrant {
                 source_id: g.source_id, category_id: g.category_id,
@@ -2560,7 +2618,7 @@ impl Engine {
     pub fn child_categories(&self, id: i64, source_id: String, kind: MediaKind, pin: String) -> Res<Vec<ChildCategoryOption>> {
         if kind == MediaKind::Episode { return Err(FfiError::Invalid { detail: "episódios usam a categoria da série".into() }); }
         self.rt.read(|st| {
-            if pin.len() != 4 || !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
+            if st.has_pin()? && !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
             let policy = st.child_policy(id)?;
             Ok(st.categories(&source_id, kind.store_kind(), false)?.into_iter().map(|c| {
                 let allowed = policy.allowed.iter().any(|g| g.source_id == source_id && g.kind == kind.store_kind() && g.category_id == c.id);
@@ -2596,13 +2654,15 @@ impl Engine {
         let _access_gate = lock(&self.access_gate);
         let mut access_change = self.begin_access_change(false)?;
         self.require_adult()?;
+        if self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }
         if self.profile_id() == id {
             if self.rt.read(|st| st.child_policy(id))?.child {
                 return Err(iptv_store::StoreError::WrongPin.into());
             }
             let next = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
                 .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?;
-            self.rt.select_profile(next.id, next.name, None)?;
+            if self.rt.read(|st| st.has_profile_pin(next.id))? { self.rt.choose_after_profile_removal(next.id)?; }
+            else { self.rt.select_profile(next.id, next.name, None)?; }
             access_change.changed = true;
         }
         self.rt.write(|st| st.remove_profile(id))?;
@@ -2637,6 +2697,18 @@ impl Engine {
         Ok(())
     }
 
+    pub fn verify_current_profile_access(&self, id: i64, pin: String) -> Res<bool> { Ok(self.rt.verify_current_profile_access(id, &pin)?) }
+
+    pub fn profile_pin_wait_seconds(&self, id: i64) -> Res<u64> { Ok(self.rt.read(|st| st.profile_pin_wait_seconds(id))?) }
+
+    pub fn set_profile_pin(&self, id: i64, auth: String, new_pin: String, ask_on_open: bool) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false)?;
+        self.rt.set_profile_pin(id, &auth, &new_pin, ask_on_open)?;
+        change.changed = true;
+        Ok(())
+    }
+
     pub fn has_pin(&self) -> Res<bool> {
         Ok(self.rt.read(|st| st.has_pin())?)
     }
@@ -2644,7 +2716,16 @@ impl Engine {
     pub fn set_pin(&self, pin: String) -> Res<()> {
         let _access_gate = lock(&self.access_gate);
         let mut change = self.begin_access_change(true)?;
-        self.rt.write(|st| st.set_pin(&pin))?;
+        self.rt.set_parental_pin(&pin, None)?;
+        change.changed = true;
+        Ok(())
+    }
+
+    pub fn set_pin_with_profiles(&self, pin: String, proofs_json: String) -> Res<()> {
+        let proofs: Vec<(i64, String)> = serde_json::from_str(&proofs_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false)?;
+        self.rt.set_parental_pin(&pin, Some(&proofs))?;
         change.changed = true;
         Ok(())
     }

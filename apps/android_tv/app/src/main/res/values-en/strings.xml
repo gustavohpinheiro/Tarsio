@@ -320,10 +320,10 @@
     <string name="profile_child_on">Enable kids mode</string>
     <string name="profile_child_off">Disable kids mode</string>
     <string name="profile_child_categories">Allowed categories</string>
-    <string name="profile_child_pin_required">First set a 4-digit parental PIN.</string>
-    <string name="profile_child_locked">Blocked in kids mode. Switch to an adult profile with PIN.</string>
-    <string name="profile_enter_pin">Enter 4-digit PIN</string>
-    <string name="profile_pin_4">PIN (4 digits)</string>
+    <string name="profile_child_pin_required">Parental PIN required.</string>
+    <string name="profile_child_locked">Blocked in kids mode. Switch profiles.</string>
+    <string name="profile_enter_pin">Enter PIN (4 to 8 digits)</string>
+    <string name="profile_pin_4">PIN (4 to 8 digits)</string>
     <string name="profile_name">Profile name</string>
     <string name="profile_error">Could not change profile.</string>
 
@@ -385,4 +385,21 @@
     <string name="player_unlock">Unlock screen</string>
     <string name="player_brightness_level">Brightness: %1$d%%</string>
     <string name="player_volume_level">Volume: %1$d%%</string>
+    <string name="actor_no_id">This actor has no TMDb identifier available.</string>
+    <string name="actor_no_key">Set a TMDb key to look up cast credits.</string>
+    <string name="actor_network">Could not load credits. Check the network and TMDb key.</string>
+    <string name="actor_loading">Loading credits…</string>
+    <string name="actor_empty">No titles for this actor were found in the available catalog.</string>
+    <string name="profile_pin_set">Set profile PIN</string>
+    <string name="profile_pin_change">Change profile PIN</string>
+    <string name="profile_pin_remove">Remove profile PIN</string>
+    <string name="profile_pin_on_open">Require PIN on app opening?</string>
+    <string name="profile_child_no_parental">Without a parental PIN, anyone can leave this profile.</string>
+    <string name="profile_continue">Continue</string>
+    <string name="profile_set_parental">Set parental PIN</string>
+    <string name="profile_pin_wait">Too many attempts. Wait before trying again.</string>
+    <string name="profile_pin_length">PIN (4 to 8 digits)</string>
+    <string name="profile_yes">Yes</string>
+    <string name="profile_no">No</string>
+    <string name="profile_set_parental_first">Set a parental PIN before creating a profile PIN.</string>
 </resources>

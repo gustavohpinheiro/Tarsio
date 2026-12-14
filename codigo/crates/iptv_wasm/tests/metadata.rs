@@ -78,7 +78,7 @@ fn fluxo_vod_xtream_tmdb_recomendacoes_e_cache_wasm() {
         "backdrop_path": "/alpha_bg.jpg",
         "genres": [{ "id": 18, "name": "Drama" }, { "id": 53, "name": "Suspense" }],
         "credits": {
-            "cast": [{ "name": "Carlos Ator", "character": "Heroi", "profile_path": "/c1.jpg" }],
+            "cast": [{ "id": 123, "name": "Carlos Ator", "character": "Heroi", "profile_path": "/c1.jpg" }],
             "crew": [{ "job": "Director", "name": "Ana Diretora" }]
         },
         "videos": {
@@ -262,4 +262,33 @@ fn metadados_respeitam_modo_infantil_do_perfil() {
     assert!(eng.metadata_tmdb_plan("s:20", "pt-BR", 1_001).is_err());
     assert!(eng.metadata_apply_tmdb("s:20", r#"{"id":99}"#, 1_002).is_err());
     assert!(eng.load_vod_info("s:20", r#"{"info":{"plot":"x"}}"#, 1_003).is_err());
+}
+
+#[test]
+fn creditos_de_ator_casam_por_id_ou_titulo_ano_e_respeitam_perfil_infantil() {
+    let mut eng = Engine::new();
+    let cats = serde_json::json!([{ "category_id": "1", "category_name": "Permitidos" }, { "category_id": "2", "category_name": "Restritos" }]).to_string();
+    let vods = serde_json::json!([
+        { "stream_id": 10, "name": "Filme Alpha (2024)", "category_id": "1" },
+        { "stream_id": 20, "name": "Filme Alpha (2022)", "category_id": "2" },
+        { "stream_id": 30, "name": "Outro Nome (2019)", "category_id": "2" }
+    ]).to_string();
+    eng.load_xtream("s", "http://tv.test", "u", "p", "vod", &cats, &vods).unwrap();
+    eng.metadata_apply_tmdb("s:30", &serde_json::json!({"id": 999, "title": "Outro Nome", "release_date": "2019-01-01"}).to_string(), 1).unwrap();
+    let credits = serde_json::json!({"cast": [
+        {"media_type":"movie", "id":111, "title":"Filme Alpha", "release_date":"2024-01-01"},
+        {"media_type":"movie", "id":999, "title":"Nome diferente", "release_date":"2019-01-01"}
+    ]}).to_string();
+    let matched = eng.actor_credits_match(&credits, 2).unwrap();
+    let ids: Vec<_> = matched.as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["s:10", "s:30"]);
+    eng.set_pin("1234", "salt").unwrap();
+    eng.add_profile("kids", "Kids").unwrap();
+    eng.configure_child("kids", true, "1234").unwrap();
+    let cat = eng.item("s:10").unwrap()["cat"].as_str().unwrap().to_string();
+    eng.set_child_grant("kids", "s", "vod", &cat, true, "1234").unwrap();
+    eng.select_profile("kids").unwrap();
+    let matched = eng.actor_credits_match(&credits, 2).unwrap();
+    assert_eq!(matched.as_array().unwrap().len(), 1);
+    assert_eq!(matched[0]["id"], "s:10");
 }
