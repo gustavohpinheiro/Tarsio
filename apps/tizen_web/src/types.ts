@@ -540,6 +540,8 @@ export interface EngineApi {
   profiles(): string;
   can_access_resume(id: string, seriesId: string): boolean;
   select_profile_with_pin(id: string, pin: string): void;
+  profile_pin_wait_seconds(id: string): number;
+  set_profile_pin(id: string, auth: string, pin: string, askOnOpen: boolean): void;
   configure_child(id: string, child: boolean, pin: string): void;
   set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
   child_categories(id: string, pin: string): string;
@@ -549,6 +551,7 @@ export interface EngineApi {
   remove_profile(id: string): void;
   has_pin(): boolean;
   set_pin(pin: string, salt: string): void;
+  change_pin(current: string, pin: string, salt: string): void;
   unlock(pin: string): boolean;
   sensitive_allowed(): boolean;
   lock_now(): void;

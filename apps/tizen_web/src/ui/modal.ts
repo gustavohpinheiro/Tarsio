@@ -313,7 +313,7 @@ export class ModalHost {
   }
 
   /** Entrada de PIN numérico (D-pad: dígitos do controle). */
-  pin(title: string, onDone: (pin: string) => string | void, minLen = 4, maxLen = 8): void {
+  pin(title: string, onDone: (pin: string) => string | void, minLen = 4, maxLen = 8, onCancel?: () => void): void {
     let value = '';
     const box = h('div', { class: 'search-box', style: { justifyContent: 'center', letterSpacing: '12px' } });
     const msg = h('div', { class: 'warn' });
@@ -334,6 +334,7 @@ export class ModalHost {
         else if (k === 'left' || k === 'back') {
           if (k === 'back' && value.length === 0) {
             this.closeTop();
+            onCancel?.();
             return true;
           }
           value = value.slice(0, -1);

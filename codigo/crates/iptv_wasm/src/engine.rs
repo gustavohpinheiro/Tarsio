@@ -27,6 +27,7 @@ use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, St
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
 use serde::{Deserialize, Serialize};
+use rand::Rng;
 use serde_json::{json, Value};
 use url::Url;
 
@@ -69,6 +70,26 @@ mod access_cache_tests {
         e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1,Filme B (2020)\nhttp://x/movie/b.mp4\n", None).unwrap();
         e.actor_credits_match(credits, 1).unwrap();
         assert_eq!(e.actor_index_builds.get(), 2);
+    }
+
+    #[test]
+    fn pin_do_perfil_bloqueia_troca_e_reabertura_e_parental_recupera() {
+        let mut e = Engine::new();
+        e.ensure_profiles();
+        e.set_pin("123456", "sal-parental").unwrap();
+        e.add_profile("ana", "Ana").unwrap();
+        e.set_profile_pin("ana", "123456", "4321", true).unwrap();
+        assert!(e.select_profile("ana").is_err());
+        assert!(e.select_profile_with_pin("ana", "0000").is_err());
+        e.select_profile_with_pin("ana", "4321").unwrap();
+        let json = e.user_json();
+        let mut reopened = Engine::new();
+        reopened.load_user_json(&json).unwrap();
+        assert!(reopened.user.profile_auth_pending);
+        assert!(!reopened.sensitive_allowed());
+        assert!(reopened.select_profile("ana").is_err());
+        reopened.select_profile_with_pin("ana", "123456").unwrap();
+        assert!(!reopened.user.profile_auth_pending);
     }
 
     #[test]
@@ -127,6 +148,9 @@ pub struct UserData {
     pub profiles: Vec<Profile>,
     pub active_profile: String,
     pub profile_data: HashMap<String, PersonalData>,
+    pub profile_pins: HashMap<String, ProfilePin>,
+    #[serde(skip)]
+    pub profile_auth_pending: bool,
     pub favorite_folders: iptv_core::favorites::FavoriteFolders,
     pub favorite_keys: HashMap<String, iptv_core::favorites::FavoriteKey>,
     pub hidden_categories: Vec<iptv_core::access::CategoryGrant>,
@@ -138,6 +162,25 @@ pub struct UserData {
     pub epg_wishlist: Vec<String>,
     pub epg_dismissed_auto: Vec<String>,
     pub epg_wishlist_seen: HashMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfilePin {
+    salt: [u8; 16],
+    hash: [u8; 32],
+    #[serde(default = "default_true")]
+    ask_on_open: bool,
+    #[serde(default)]
+    throttle: iptv_core::pin_throttle::PinThrottle,
+}
+fn default_true() -> bool { true }
+fn derive_profile_pin(pin: &str, salt: &[u8; 16]) -> [u8; 32] {
+    let mut out = [0; 32];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pin.as_bytes(), salt, 120_000, &mut out);
+    out
+}
+fn same_profile_pin(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +274,7 @@ impl AccessJob {
 }
 
 fn locked_in_store(store: &Store, user: &UserData, unlocked: bool, kind: Kind, pos: u32) -> bool {
+    if user.profile_auth_pending { return true; }
     let source = match kind {
         Kind::Live => store.live.get(pos as usize).map(|x| x.source_id.as_str()),
         Kind::Vod => store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
@@ -4141,6 +4185,7 @@ impl Engine {
         self.access_revision += 1;
         self.ensure_profiles();
         let active = self.user.active_profile.clone();
+        self.user.profile_auth_pending = self.user.profile_pins.get(&active).is_some_and(|p| p.ask_on_open);
         let name = self.user.profiles.iter().find(|p| p.id == active).unwrap().name.clone();
         self.core.dispatch(Action::SelectProfile { id: active, name });
         self.trim_recommendation_history();
@@ -4159,7 +4204,12 @@ impl Engine {
 
     pub fn profiles(&mut self) -> Value {
         self.ensure_profiles();
-        json!({"profiles": self.user.profiles, "active": self.user.active_profile})
+        let profiles: Vec<Value> = self.user.profiles.iter().map(|p| json!({
+            "id": p.id, "name": p.name, "child": p.child, "allowed": p.allowed,
+            "has_pin": self.user.profile_pins.contains_key(&p.id),
+            "ask_pin_on_open": self.user.profile_pins.get(&p.id).is_some_and(|pin| pin.ask_on_open),
+        })).collect();
+        json!({"profiles": profiles, "active": self.user.active_profile, "auth_pending": self.user.profile_auth_pending})
     }
 
     pub fn add_profile(&mut self, id: &str, name: &str) -> Result<(), String> {
@@ -4192,8 +4242,17 @@ impl Engine {
     pub fn select_profile_with_pin(&mut self, id: &str, pin: &str) -> Result<(), String> {
         self.ensure_profiles();
         if !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente".into()); }
+        if self.user.active_profile == id && !self.user.profile_auth_pending { return Ok(()); }
+        let leaving_child = self.user.active_profile != id && self.active_child() && self.has_pin();
+        let target_locked = self.user.profile_pins.contains_key(id);
+        if leaving_child || target_locked {
+            if pin.is_empty() { return Err("PIN necessário".into()); }
+            let parental = self.has_pin() && self.verify_pin(pin);
+            if !parental && (leaving_child || !self.verify_profile_pin(id, pin)) { return Err("PIN inválido".into()); }
+        }
+        self.user.profile_auth_pending = false;
+        self.access_revision += 1;
         if self.user.active_profile == id { return Ok(()); }
-        if self.active_child() && !self.valid_child_pin(pin) { return Err("PIN necessário".into()); }
         let old = PersonalData {
             favorites: std::mem::take(&mut self.user.favorites),
             progress: std::mem::take(&mut self.user.progress),
@@ -4227,6 +4286,38 @@ impl Engine {
         Ok(())
     }
 
+    pub fn profile_pin_wait_seconds(&self, id: &str) -> u32 {
+        let profile = self.user.profile_pins.get(id).map_or(0, |p| p.throttle.blocked_until);
+        profile.max(self.user.pin_throttle.blocked_until).saturating_sub(pin_time()).clamp(0, u32::MAX as i64) as u32
+    }
+
+    fn verify_profile_pin(&mut self, id: &str, pin: &str) -> bool {
+        let Some(credential) = self.user.profile_pins.get_mut(id) else { return false };
+        let now = pin_time();
+        if !credential.throttle.allowed(now) { return false; }
+        let ok = same_profile_pin(&derive_profile_pin(pin, &credential.salt), &credential.hash);
+        credential.throttle.record(now, ok);
+        ok
+    }
+
+    pub fn set_profile_pin(&mut self, id: &str, auth: &str, new_pin: &str, ask_on_open: bool) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
+        if !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente".into()); }
+        if !new_pin.is_empty() && (!(4..=8).contains(&new_pin.len()) || !new_pin.bytes().all(|b| b.is_ascii_digit())) { return Err("PIN inválido".into()); }
+        let exists = self.user.profile_pins.contains_key(id);
+        let own = !new_pin.is_empty() && id == self.user.active_profile && exists && self.verify_profile_pin(id, auth);
+        let parental = !own && self.has_pin() && self.verify_pin(auth);
+        let initial_own = id == self.user.active_profile && !exists && !self.has_pin();
+        if !own && !parental && !initial_own { return Err("PIN inválido".into()); }
+        if new_pin.is_empty() { self.user.profile_pins.remove(id); }
+        else {
+            let mut salt = [0; 16];
+            rand::rng().fill_bytes(&mut salt);
+            self.user.profile_pins.insert(id.into(), ProfilePin { salt, hash: derive_profile_pin(new_pin, &salt), ask_on_open, throttle: Default::default() });
+        }
+        Ok(())
+    }
+
     fn valid_child_pin(&mut self, pin: &str) -> bool {
         !self.has_pin() || self.verify_pin(pin)
     }
@@ -4243,7 +4334,7 @@ impl Engine {
         self.user.profiles.iter().any(|p| p.id == self.user.active_profile && p.child)
     }
 
-    pub fn sensitive_allowed(&self) -> bool { !self.active_child() || self.unlocked }
+    pub fn sensitive_allowed(&self) -> bool { !self.user.profile_auth_pending && (!self.active_child() || self.unlocked) }
 
     pub fn configure_child(&mut self, id: &str, child: bool, pin: &str) -> Result<(), String> {
         if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
@@ -4292,7 +4383,7 @@ impl Engine {
 
     pub fn remove_profile(&mut self, id: &str) -> Result<(), String> {
         self.ensure_profiles();
-        if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
+        if !self.sensitive_allowed() || self.user.profile_pins.contains_key(id) { return Err("PIN necessário".into()); }
         if self.user.profiles.len() <= 1 || !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente ou último perfil".into()); }
         if self.user.active_profile == id {
             let next = self.user.profiles.iter().find(|p| p.id != id).unwrap().id.clone();
@@ -4300,6 +4391,7 @@ impl Engine {
         }
         self.user.profiles.retain(|p| p.id != id);
         self.user.profile_data.remove(id);
+        self.user.profile_pins.remove(id);
         Ok(())
     }
 
@@ -4311,9 +4403,18 @@ impl Engine {
         stable_id(&format!("{PIN_NAMESPACE}|{salt}|{pin}"))
     }
 
-    /// Define (ou remove, com PIN vazio) o PIN parental. `salt` vem da casca (aleatório).
+    /// Define o primeiro PIN parental. Alterações posteriores exigem o PIN atual.
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
-        if self.active_child() { return Err("PIN necessário".into()); }
+        if self.has_pin() || self.active_child() || self.user.profile_auth_pending { return Err("PIN necessário".into()); }
+        self.store_parental_pin(pin, salt)
+    }
+
+    pub fn change_pin(&mut self, current: &str, pin: &str, salt: &str) -> Result<(), String> {
+        if self.active_child() || self.user.profile_auth_pending || !self.verify_pin(current) { return Err("PIN necessário".into()); }
+        self.store_parental_pin(pin, salt)
+    }
+
+    fn store_parental_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
         self.recommendation_revision += 1;
         if pin.is_empty() {
             self.access_revision += 1;

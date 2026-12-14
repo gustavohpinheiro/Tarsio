@@ -21,6 +21,7 @@ interface Eng {
   load_user_json(json: string): void;
   unlock(pin: string): boolean;
   set_pin(pin: string, salt: string): void;
+  set_profile_pin(id: string, auth: string, pin: string, ask: boolean): void;
   configure_child(id: string, child: boolean, pin: string): void;
   set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
   select_profile_with_pin(id: string, pin: string): void;
@@ -63,6 +64,30 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const second = new Engine();
     second.load_user_json(first.user_json());
     expect(second.unlock('1234')).toBe(false);
+  });
+  it('exige PIN do perfil ao trocar e ao reabrir, com recuperação parental', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const first = new Engine();
+    first.set_pin('123456', 'salt');
+    first.add_profile('ana', 'Ana');
+    first.set_profile_pin('ana', '123456', '4321', true);
+    expect(() => first.select_profile('ana')).toThrow();
+    first.select_profile_with_pin('ana', '4321');
+    const second = new Engine();
+    second.load_user_json(first.user_json());
+    expect(JSON.parse(second.profiles()).auth_pending).toBe(true);
+    expect(() => second.select_profile('ana')).toThrow();
+    second.select_profile_with_pin('ana', '123456');
+    expect(JSON.parse(second.profiles()).auth_pending).toBe(false);
+  });
+  it('permite sair do infantil sem PIN parental', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.add_profile('kids', 'Kids');
+    e.configure_child('kids', true, '');
+    e.select_profile('kids');
+    e.select_profile('default');
+    expect(JSON.parse(e.profiles()).active).toBe('default');
   });
   it('comuta listas sem apagar conteúdo e escolhe versão', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };

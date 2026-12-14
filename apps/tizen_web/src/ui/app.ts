@@ -164,11 +164,12 @@ export class App implements Ctx {
       window.setTimeout(() => {
         bootOverlay.remove();
         if (!this.userWritable) this.toast(tr('user.corrupt'));
-        if (this.prefs().askProfileOnOpen) {
-          const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string }[]; active: string };
-          this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: p.name.charAt(0).toUpperCase() + ' · ' + p.name, value: p.id, selected: p.id === profiles.active })), id => {
-            this.selectProfile(id); profileReady = true; offerAfterProfile();
-          }, () => { profileReady = true; offerAfterProfile(); });
+        const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[]; active: string; auth_pending: boolean };
+        if (this.prefs().askProfileOnOpen || profiles.auth_pending) {
+          const choose = () => this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: p.id, selected: p.id === profiles.active })), id => {
+            this.selectProfile(id, () => { profileReady = true; offerAfterProfile(); }, profiles.auth_pending ? choose : undefined);
+          }, () => { if (profiles.auth_pending) window.setTimeout(choose, 0); else { profileReady = true; offerAfterProfile(); } });
+          choose();
         } else { profileReady = true; offerAfterProfile(); }
       }, 200);
     };
@@ -778,24 +779,25 @@ export class App implements Ctx {
     this.store.save('prefs', { ...this.prefs(), ...p });
   }
 
-  selectProfile(id: string): void {
-    const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-    if (id === state.active) { this.resume.setProfile(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
+  selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
+    const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
+    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
-      this.core.raw.select_profile_with_pin(id, pin);
+      try { this.core.raw.select_profile_with_pin(id, pin); }
+      finally { this.persistUser(); }
       this.resume.setProfile(id);
-      this.persistUser();
       this.screenKey = '';
       this.refresh();
+      onDone?.();
     };
-    if (state.profiles.some(p => p.id === state.active && p.child)) {
+    const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
+    if (needsPin) {
       this.modal.pin(tr('set.pin_unlock'), pin => {
-        if (!this.unlockPin(pin)) return tr('set.pin_wrong');
-        try { apply(pin); } catch { return tr('set.pin_wrong'); }
-      }, 4, 4);
-    } else apply('');
+        try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
+      }, 4, 8, onCancel);
+    } else { try { apply(''); } catch { this.toast(tr('profile.pin_wait')); onCancel?.(); } }
   }
 
   persistUser(): void {

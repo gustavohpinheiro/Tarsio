@@ -1177,6 +1177,8 @@ impl Engine {
     pub fn profiles(&mut self) -> String { self.inner.profiles().to_string() }
     pub fn can_access_resume(&self, id: &str, series_id: &str) -> bool { self.inner.can_access_resume(id, series_id) }
     pub fn select_profile_with_pin(&mut self, id: &str, pin: &str) -> Result<(), JsError> { self.inner.select_profile_with_pin(id, pin).map_err(js) }
+    pub fn profile_pin_wait_seconds(&self, id: &str) -> u32 { self.inner.profile_pin_wait_seconds(id) }
+    pub fn set_profile_pin(&mut self, id: &str, auth: &str, pin: &str, ask_on_open: bool) -> Result<(), JsError> { self.inner.set_profile_pin(id, auth, pin, ask_on_open).map_err(js) }
     pub fn configure_child(&mut self, id: &str, child: bool, pin: &str) -> Result<(), JsError> { self.inner.configure_child(id, child, pin).map_err(js) }
     pub fn set_child_grant(&mut self, id: &str, source: &str, kind: &str, category: &str, allow: bool, pin: &str) -> Result<(), JsError> { self.inner.set_child_grant(id, source, kind, category, allow, pin).map_err(js) }
     pub fn child_categories(&mut self, id: &str, pin: &str) -> Result<String, JsError> { self.inner.child_categories(id, pin).map(|v| v.to_string()).map_err(js) }
@@ -1194,6 +1196,8 @@ impl Engine {
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), JsError> {
         self.inner.set_pin(pin, salt).map_err(js)
     }
+
+    pub fn change_pin(&mut self, current: &str, pin: &str, salt: &str) -> Result<(), JsError> { self.inner.change_pin(current, pin, salt).map_err(js) }
 
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.inner.unlock(pin)
