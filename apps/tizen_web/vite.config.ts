@@ -212,7 +212,9 @@ export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [devTools()],
   define: { __TN_TEST__: JSON.stringify(testConfig(mode)) },
-  server: { port: 5173, strictPort: false, host: '127.0.0.1' },
+  // Capturas incluem perfis Chrome e cópias de referência: observá-las sobrecarrega o Vite
+  // e pode manter a transferência do wasm aberta indefinidamente durante o desenvolvimento.
+  server: { port: 5173, strictPort: false, host: '127.0.0.1', watch: { ignored: ['**/.capturas/**'] } },
   build: {
     target: 'es2017',
     // `es2017` não é alvo de CSS: sem isto o minificador junta top/right/bottom/left em `inset`, que o

@@ -307,7 +307,7 @@ export class SourceLoader {
   }
 
   /** Lê o cache offline de todas as fontes (inicialização rápida, sem rede). */
-  async loadAllFromCache(sources: SourceRecord[], deferExtras = false): Promise<void> {
+  async loadAllFromCache(sources: SourceRecord[], deferExtras = false, onStage?: (stage: 'catalog' | 'search', done: number, total: number) => void): Promise<void> {
     let release!: () => void;
     this.cacheLoading = new Promise<void>(resolve => { release = resolve; });
     try {
@@ -319,14 +319,19 @@ export class SourceLoader {
         if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
       }
     }
+    let loaded = 0;
     for (const s of sources) {
+      onStage?.('catalog', loaded, sources.length);
       this.records.set(s.id, s);
       try {
         await this.loadFromCache(s);
       } catch {
         /* sem cache: a primeira atualização cuida disso */
       }
+      loaded++;
     }
+    onStage?.('search', loaded, sources.length);
+    if (onStage) await tick();
     this.d.core.raw.prepare_search();
     if (!deferExtras) {
       void this.persistPendingParsed(sources);

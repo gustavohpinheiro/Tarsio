@@ -48,6 +48,8 @@ export interface Ctx {
   stateRevision(): number;
   /** Rect do #stage em coordenadas base -> tela (para o vídeo nativo). */
   isLoading(): boolean;
+  /** Cache inicial ainda está sendo restaurado. */
+  isBootLoading?(): boolean;
 }
 
 export interface Screen {

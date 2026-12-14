@@ -92,6 +92,10 @@ export class ImageScheduler {
         this.inflight.delete(img);
         this.touch(url);
         img.onload = img.onerror = null;
+        if (typeof HTMLImageElement !== 'undefined' && img instanceof HTMLImageElement) {
+          img.classList.add('image-arrived');
+          window.setTimeout(() => img.classList.remove('image-arrived'), 250);
+        }
         this.pump();
       };
       img.onerror = () => {

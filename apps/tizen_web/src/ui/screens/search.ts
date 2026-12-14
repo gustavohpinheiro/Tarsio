@@ -9,6 +9,7 @@ import type { Item } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
+import { loadingIndicator } from '../loading';
 import type { ModalBase } from '../modal';
 import { SearchField } from '../searchfield';
 import { MainScreen } from '../shell';
@@ -53,6 +54,7 @@ export class SearchScreen extends MainScreen {
         this.enterContent();
         this.setZone2('field', false);
       },
+      () => { this.info.textContent = ''; this.info.appendChild(loadingIndicator(tr('search.searching'), true)); },
     );
     this.kbdBtn = h('span', { class: 'chip focusable', text: '⌨ ' + tr('search.kbd') });
     this.kbdBtn.addEventListener('mouseenter', () => {
@@ -135,7 +137,10 @@ export class SearchScreen extends MainScreen {
     const q = this.field.value();
     const queryKey = searchKey(q, this.ctx.snap().counts);
     const renderKey = `${queryKey}|${this.ctx.stateRevision()}|${this.ctx.isLight() ? 1 : 0}`;
-    if (renderKey === this.lastRenderKey) return; // consulta, estado e modo iguais: nada a refazer
+    if (renderKey === this.lastRenderKey) {
+      this.info.textContent = q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : tr('search.type_hint');
+      return;
+    }
     const sameQuery = queryKey === this.lastQueryKey;
     this.lastQueryKey = queryKey;
     this.lastRenderKey = renderKey;

@@ -21,6 +21,7 @@ export interface ExecutorDeps {
   toast: (text: string) => void;
   /** Texto de aviso de falha de fonte (i18n da UI). */
   failText: (sourceName: string, err: string) => string;
+  onSourceTask?: (source: SourceRecord, state: 'queued' | 'running' | 'done') => void;
 }
 
 export class EffectExecutor {
@@ -81,11 +82,13 @@ export class EffectExecutor {
   fetchSource(source: SourceRecord, manual = true): Promise<void> {
     if (this.inflight.has(source.id)) return Promise.resolve();
     this.inflight.add(source.id);
+    this.d.onSourceTask?.(source, 'queued');
     const run = async () => {
       try {
         while (this.d.core.snapshot().screen === 'player') {
           await new Promise<void>((resolve) => setTimeout(resolve, 1000));
         }
+        this.d.onSourceTask?.(source, 'running');
         const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
         attempts[source.id] = { last: Date.now(), failures: (attempts[source.id]?.failures ?? 0) + 1 };
         this.d.store.save('source_attempts', attempts);
@@ -105,6 +108,7 @@ export class EffectExecutor {
         this.d.toast(this.d.failText(source.name, err instanceof Error ? err.message : String(err)));
       } finally {
         this.inflight.delete(source.id);
+        this.d.onSourceTask?.(source, 'done');
         this.d.onChange();
       }
     };

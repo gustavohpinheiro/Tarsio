@@ -5,6 +5,7 @@ import type { BlobCodec } from './blobs';
 import { setQualityParser, type RawQualityParser } from './quality';
 import { detectWasmFlavor, missingWasmFeatures } from './wasmfeatures';
 import type { EngineApi, TmdbSessionApi, XtreamApiUrl } from '../types';
+import { BOOT_STAGE_TIMEOUT_MS, BootTimeoutError } from './boot-watchdog';
 
 /** Lê o .wasm por XMLHttpRequest (funciona em file:// do widget Tizen, onde fetch() falha). */
 function readBinary(url: string): Promise<ArrayBuffer> {
@@ -12,12 +13,15 @@ function readBinary(url: string): Promise<ArrayBuffer> {
     const xhr = new XMLHttpRequest();
     xhr.open('GET', url, true);
     xhr.responseType = 'arraybuffer';
+    xhr.timeout = BOOT_STAGE_TIMEOUT_MS;
     xhr.onload = () => {
       // file:// responde status 0 em caso de sucesso
       if ((xhr.status === 200 || xhr.status === 0) && xhr.response) resolve(xhr.response as ArrayBuffer);
       else reject(new Error(`falha ao ler o wasm (${xhr.status})`));
     };
     xhr.onerror = () => reject(new Error('falha de rede ao ler o wasm'));
+    xhr.ontimeout = () => reject(new BootTimeoutError());
+    xhr.onabort = () => reject(new Error('leitura do wasm cancelada'));
     xhr.send();
   });
 }

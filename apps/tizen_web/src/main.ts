@@ -1,5 +1,6 @@
 import './ui/styles.css';
 import { bootMeasure, bootTime } from './core/boot-metrics';
+import { bootTimeout, BootTimeoutError } from './core/boot-watchdog';
 import { createKV, loadPrefs, Store, type Prefs } from './core/storage';
 import { loadCore } from './core/wasm';
 import { App } from './ui/app';
@@ -30,7 +31,9 @@ if (import.meta.env.DEV || __TN_TEST__) {
 }
 
 async function boot(): Promise<void> {
+  try {
   buildStage();
+  document.addEventListener('visibilitychange', () => document.body.classList.toggle('page-hidden', document.hidden));
   if (!supportsFlexGap()) document.body.classList.add('no-flexgap');
   const kvStore = new Store(createKV());
   const rawPrefs = kvStore.load<Partial<Prefs>>('prefs', {});
@@ -39,16 +42,17 @@ async function boot(): Promise<void> {
   applyTheme(prefs.theme);
   const initLang = resolveInitialLangState(rawPrefs.langMode, savedSettings?.language, savedSettings !== null, browserDeviceLang());
   setLang(initLang.lang);
-  App.splash(tr('boot.loading'));
-  try {
+  App.splash(tr('boot.core_stage'));
     const wasmStart = bootTime();
-    const core = await loadCore();
+    const core = await bootTimeout(loadCore());
     bootMeasure('carregar wasm', wasmStart);
     const app = new App();
     (window as unknown as { __tarsio?: App }).__tarsio = app;
     await app.start(core);
   } catch (e) {
-    App.splash(tr('boot.error', e instanceof Error ? e.message : String(e)));
+    const detail = e instanceof BootTimeoutError ? tr('boot.timeout_error', tr('boot.core_stage')) : e instanceof Error ? e.message : String(e);
+    try { App.splash(tr('boot.error', detail), false); }
+    catch { const app = document.getElementById('app'); if (app) app.textContent = tr('boot.error', detail); }
     console.error(e);
   }
 }

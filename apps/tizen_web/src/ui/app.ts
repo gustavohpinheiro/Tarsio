@@ -5,6 +5,7 @@ import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { autoRefreshDelay } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime } from '../core/boot-metrics';
+import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
 import { Net } from '../core/net';
 import { dnsParam } from '../core/dns';
@@ -21,7 +22,8 @@ import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey }
 import { createPlayer } from '../player';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import type { Ctx, Route, Screen } from './ctx';
-import { clear, h, LOGO_SVG } from './dom';
+import { clear, h } from './dom';
+import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
@@ -77,6 +79,20 @@ export class App implements Ctx {
   private lastNotice = '';
   private toastEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
+  private statusIndicator: HTMLElement | null = null;
+  private backgroundStages = new LoadingStages((stage) => {
+    if (stage) {
+      if (!this.statusIndicator) {
+        this.statusIndicator = loadingIndicator(stage.label, true);
+        this.statusEl.appendChild(this.statusIndicator);
+      } else setLoadingLabel(this.statusIndicator, stage.label);
+    } else {
+      this.statusEl.textContent = '';
+      this.statusIndicator = null;
+    }
+    this.statusEl.classList.toggle('active', !!stage);
+    this.statusEl.style.setProperty('--task-progress', stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%');
+  });
   private t0 = Date.now();
   private readonly bootClock = performance.now();
   private autoRefreshTimer: number | undefined;
@@ -87,6 +103,11 @@ export class App implements Ctx {
   private entryIndicator = h('div', { class: 'channel-entry-indicator' });
   private connectionWarnings = new ConnectionWarnings();
   private bootReady = false;
+  private bootCatalogReady = false;
+  private navigationGeneration = 0;
+  private navigationOverlay: HTMLElement | null = null;
+  private detailPending = false;
+  private bootContinue: (() => void) | null = null;
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -99,6 +120,30 @@ export class App implements Ctx {
     // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
     this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
+    const bootIndicator = loadingIndicator(tr('boot.catalog_stage'));
+    const bootOverlay = h('div', { class: 'splash boot-overlay' }, bootIndicator);
+    this.stage.appendChild(bootOverlay);
+    let overlayFinished = false;
+    let continueButton: HTMLElement | null = null;
+    const watchdog = new BootStageWatchdog((stage) => {
+      if (overlayFinished) return;
+      setLoadingLabel(bootIndicator, tr('boot.stalled', stage));
+      if (!continueButton) {
+        continueButton = h('button', { class: 'btn primary focusable focus boot-continue', text: tr('boot.continue_anyway'), attrs: { type: 'button' } });
+        continueButton.addEventListener('click', finishBootOverlay);
+        bootOverlay.appendChild(continueButton);
+      }
+      bootOverlay.classList.add('stalled');
+      this.bootContinue = finishBootOverlay;
+    });
+    const finishBootOverlay = () => {
+      if (overlayFinished) return;
+      overlayFinished = true;
+      watchdog.finish();
+      this.bootContinue = null;
+      bootOverlay.classList.add('finished');
+      window.setTimeout(() => bootOverlay.remove(), 200);
+    };
     const dev = isDevBrowser();
     this.resume = new ResumeStore(this.store, () => this.nowSec());
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
@@ -205,6 +250,11 @@ export class App implements Ctx {
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
       failText: (name, err) => { const key = diagnosticKey(core.raw, err); return err === 'source_shrink_rejected' ? sourceErrorText(err) : tr('status.error', name, key && key !== 'unknown' ? tr('diagnosis.' + key) : sourceErrorText(err)); },
+      onSourceTask: (source, state) => {
+        const id = 'source:' + source.id;
+        if (state !== 'done') this.backgroundStages.begin(id, tr(state === 'queued' ? 'loading.source_queued' : 'loading.source', source.name));
+        else this.backgroundStages.end(id);
+      },
     });
 
     // estado persistido -> núcleo
@@ -297,17 +347,23 @@ export class App implements Ctx {
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
     this.refresh();
-    requestAnimationFrame(() => {
-      bootMeasure('primeiro desenho', bootStart());
-      window.setTimeout(loadCatalog, 0);
-    });
+    watchdog.stage(tr('boot.catalog_stage'));
 
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
     const loadCatalog = () => {
     const cacheStart = bootTime();
-    void this.loader.loadAllFromCache(sources, true).then(async () => {
+    void this.loader.loadAllFromCache(sources, true, (stage, done, total) => {
+      const label = stage === 'search' ? tr('boot.search_stage') : tr('boot.catalog_stage') + (total ? ' ' + Math.round(done * 100 / total) + '%' : '');
+      if (!overlayFinished) {
+        if (continueButton) { continueButton.remove(); continueButton = null; this.bootContinue = null; bootOverlay.classList.remove('stalled'); }
+        setLoadingLabel(bootIndicator, label);
+        watchdog.stage(label);
+      }
+    }).then(async () => {
       bootMeasure('cache e índices', cacheStart);
+      this.bootCatalogReady = true;
       this.refresh();
+      finishBootOverlay();
       this.offerLastLive();
       await this.loader.persistPendingParsed(sources);
       await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -353,10 +409,18 @@ export class App implements Ctx {
       }
     }).catch((error) => {
       console.error('Falha ao restaurar cache:', error);
+      this.bootCatalogReady = true;
+      this.refresh();
+      finishBootOverlay();
       this.bootReady = true;
       this.autoRefresh(sources);
     });
     };
+    let catalogStarted = false;
+    const beginCatalog = () => { if (!catalogStarted) { catalogStarted = true; loadCatalog(); } };
+    requestAnimationFrame(() => { bootMeasure('primeiro desenho', bootStart()); window.setTimeout(beginCatalog, 0); });
+    // requestAnimationFrame pode parar quando o aplicativo está oculto.
+    window.setTimeout(beginCatalog, 100);
     setInterval(() => this.tick(), 500);
     setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
   }
@@ -485,12 +549,16 @@ export class App implements Ctx {
         this.refresh();
       }
     }
-    this.statusEl.textContent = text;
+    const taskId = 'source:' + (e.sourceId || 'global');
+    if (text) this.backgroundStages.begin(taskId, text, e.total ? Math.round((e.loaded ?? 0) * 100 / e.total) : undefined);
+    else this.backgroundStages.end(taskId);
   }
 
   /** O trabalho de notas do IMDb mudou: redesenha a tela de configurações/listas ao terminar. */
   private onImdbChange(): void {
     const s = this.imdb.state;
+    if (s.running) this.backgroundStages.begin('imdb', tr('loading.imdb', Math.round(s.fraction * 100)), Math.round(s.fraction * 100));
+    else this.backgroundStages.end('imdb');
     const justFinished = this.lastImdbRunning && !s.running;
     if (justFinished) this.refresh();
     this.lastImdbRunning = s.running;
@@ -503,6 +571,10 @@ export class App implements Ctx {
   /** A conferência pelas capas mudou: progresso na tela de configurações; ao terminar, redesenha as listas. */
   private onTmdbChange(): void {
     const s = this.tmdb.state;
+    if (s.running) {
+      const label = s.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', s.done, s.total);
+      this.backgroundStages.begin('tmdb', label, s.phase === 'checking' && s.total ? Math.round(s.done * 100 / s.total) : undefined);
+    } else this.backgroundStages.end('tmdb');
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
     else if (this.lastTmdbRunning) this.refresh();
     this.lastTmdbRunning = s.running;
@@ -536,7 +608,29 @@ export class App implements Ctx {
   }
 
   go(route: Route): void {
+    const generation = ++this.navigationGeneration;
+    this.detailPending = false;
+    this.navigationOverlay?.remove();
+    this.navigationOverlay = null;
     this.closeOverlay();
+    if (['movies', 'series', 'search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
+      const label = route === 'movies' || route === 'series' ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
+      const overlay = h('div', { class: 'splash boot-overlay' }, loadingIndicator(label));
+      this.navigationOverlay = overlay;
+      this.stage.appendChild(overlay);
+      requestAnimationFrame(() => window.setTimeout(() => {
+        if (generation !== this.navigationGeneration) return;
+        this.navigateTo(route);
+        overlay.classList.add('finished');
+        window.setTimeout(() => overlay.remove(), 200);
+        if (this.navigationOverlay === overlay) this.navigationOverlay = null;
+      }, 0));
+      return;
+    }
+    this.navigateTo(route);
+  }
+
+  private navigateTo(route: Route): void {
     this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
     if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
     this.dispatch({ type: 'navigate', screen: RUST_SCREEN[route] });
@@ -575,10 +669,18 @@ export class App implements Ctx {
   }
 
   openDetail(item: Item): void {
+    const generation = ++this.navigationGeneration;
+    this.navigationOverlay?.remove();
+    this.navigationOverlay = null;
+    this.detailPending = true;
     this.closeOverlay();
-    const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
-    this.overlay = d;
-    this.refresh();
+    void withLoading(tr('loading.detail'), () => {
+      if (generation !== this.navigationGeneration) return;
+      this.detailPending = false;
+      const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
+      this.overlay = d;
+      this.refresh();
+    }).catch((e) => this.toast(String(e instanceof Error ? e.message : e)));
   }
 
   private closeOverlay(): void {
@@ -589,6 +691,7 @@ export class App implements Ctx {
   }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
+    if (this.detailPending) { this.detailPending = false; this.navigationGeneration++; }
     this.playback.choice = choice ?? null;
     if (this.core.snapshot().screen === 'guide' && this.prefs().closeGuideOnSelect !== false) this.dispatch({ type: 'navigate', screen: 'live' });
     this.dispatch({ type: 'play_item', id });
@@ -610,6 +713,8 @@ export class App implements Ctx {
   isLoading(): boolean {
     return this.exec.isLoading();
   }
+
+  isBootLoading(): boolean { return !this.bootCatalogReady; }
 
   refresh(): void {
     const snap = this.core.snapshot();
@@ -735,6 +840,21 @@ export class App implements Ctx {
   }
 
   private route(k: LogicalKey): boolean {
+    if (this.bootContinue) {
+      if (k === 'ok' || k === 'back') this.bootContinue();
+      return true;
+    }
+    if (this.navigationOverlay && k === 'back') {
+      this.navigationGeneration++;
+      this.navigationOverlay.remove();
+      this.navigationOverlay = null;
+      return true;
+    }
+    if (this.detailPending && k === 'back') {
+      this.detailPending = false;
+      this.navigationGeneration++;
+      return true;
+    }
     if (this.modal.open) {
       if (this.screenKey === 'player') (this.screen as Screen & { modalKey?: () => void })?.modalKey?.();
       return this.modal.onKey(k);
@@ -765,11 +885,15 @@ export class App implements Ctx {
   }
 
   /** Tela de abertura enquanto o wasm carrega. */
-  static splash(text: string): void {
+  static splash(text: string, busy = true): void {
     const ui = document.getElementById('ui');
     if (!ui) return;
+    const stage = document.getElementById('stage');
+    if (stage) stage.querySelectorAll('.boot-overlay').forEach((el) => el.remove());
     clear(ui);
-    ui.appendChild(h('div', { class: 'splash' }, h('div', { html: LOGO_SVG }), h('div', { text })));
+    const indicator = loadingIndicator(text);
+    if (!busy) indicator.querySelector('.loading-ring')?.remove();
+    ui.appendChild(h('div', { class: 'splash' }, indicator));
   }
 }
 

@@ -11,6 +11,7 @@ import { randomSalt, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
+import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
@@ -29,6 +30,7 @@ interface Row {
   color?: Partial<Record<LogicalKey, () => void>>;
   /** Texto corrido (instruções): quebra linha e não recebe foco. */
   note?: boolean;
+  loading?: boolean;
 }
 
 type SectionId = 'sources' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
@@ -308,7 +310,7 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
-          for (const label of imdbProgressLines(st)) rows.push({ label, note: true });
+          imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
           rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
@@ -360,7 +362,7 @@ export class SettingsScreen extends MainScreen {
         } else if (st.running) {
           rows.push({
             label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
-            note: true,
+            note: true, loading: true,
           });
           rows.push({ label: tr('tmdb.cancel'), run: () => tm.cancel() });
         } else {
@@ -374,7 +376,7 @@ export class SettingsScreen extends MainScreen {
           if (has) {
             rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
             rows.push({ label: tr('tmdb.test'), run: () => this.testTmdbKey() });
-            if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true });
+            if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true, loading: this.tmdbTest === tr('tmdb.testing') });
             const c = tm.counts;
             rows.push({ label: tr('tmdb.confirmed', c.confirmed), note: true });
             const q = tm.queueCount(tm.meta.all);
@@ -629,6 +631,7 @@ export class SettingsScreen extends MainScreen {
 
   /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */
   private rowEl(r: Row, i: number): HTMLElement {
+    if (r.loading) return h('div', { class: 'setting-loading' }, loadingIndicator(r.label, true));
     if (r.note) return h('div', { class: 'note', text: r.label });
     const focused = this.zone === 'content' && this.area === 'rows' && i === this.rowIdx;
     const line = h(
@@ -742,8 +745,10 @@ export class SettingsScreen extends MainScreen {
   }
 
   private commitSource(src: SourceRecord): void {
-    this.ctx.dispatch({ type: 'add_source', source: src });
-    this.ctx.refresh();
+    void withLoading(tr('loading.add_source'), () => {
+      this.ctx.dispatch({ type: 'add_source', source: src });
+      this.ctx.refresh();
+    }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
   }
 
   addM3u(): void {
@@ -802,10 +807,11 @@ export class SettingsScreen extends MainScreen {
     input.onchange = () => {
       const f = input.files?.[0];
       if (!f) return;
-      void f.arrayBuffer().then(async (buf) => {
+      void withLoading(tr('loading.read_file'), async () => {
+        const buf = await f.arrayBuffer();
         await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
         this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 12 });
-      });
+      }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
     };
     document.body.appendChild(input);
     input.click();
@@ -934,6 +940,10 @@ export class SettingsScreen extends MainScreen {
   // ----------------------------------------------------------------- backup
 
   private exportConfig(): void {
+    void withLoading(tr('loading.export'), () => this.exportConfigNow()).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
+  }
+
+  private exportConfigNow(): void {
     const json = this.ctx.core.raw.export_config();
     this.ctx.store.save('backup', json);
     if (!isTizen() && typeof Blob !== 'undefined') {
@@ -948,6 +958,10 @@ export class SettingsScreen extends MainScreen {
   }
 
   private importConfig(text: string): void {
+    void withLoading(tr('loading.import'), () => this.importConfigNow(text));
+  }
+
+  private importConfigNow(text: string): void {
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
       this.ctx.toast(tr('set.imported'));
