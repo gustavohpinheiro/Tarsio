@@ -71,11 +71,11 @@ import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.TvKey
 import io.github.gustavohpinheiro.tarsio.core.formatClock
 import io.github.gustavohpinheiro.tarsio.core.formatDuration
-import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
 import io.github.gustavohpinheiro.tarsio.core.imdbRatingText
 import io.github.gustavohpinheiro.tarsio.core.initialsOf
 import io.github.gustavohpinheiro.tarsio.core.progressFraction
 import io.github.gustavohpinheiro.tarsio.core.tmdbImageUrl
+import io.github.gustavohpinheiro.tarsio.ui.components.runtimeLabel
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import io.github.gustavohpinheiro.tarsio.player.messageRes
@@ -324,7 +324,7 @@ fun MovieDetailScreen(
 
             if (rich?.usesTmdb == true) {
                 item(key = "tmdb-attr") {
-                    Text(core.tmdbAttribution(), fontSize = 13.sp, color = colors.muted)
+                    Text(stringResource(R.string.tmdb_attribution), fontSize = 13.sp, color = colors.muted)
                 }
             }
         }
@@ -564,7 +564,7 @@ fun SeriesDetailScreen(
 
             if (rich?.usesTmdb == true) {
                 item(key = "tmdb-attr") {
-                    Text(core.tmdbAttribution(), fontSize = 13.sp, color = colors.muted)
+                    Text(stringResource(R.string.tmdb_attribution), fontSize = 13.sp, color = colors.muted)
                 }
             }
         }
@@ -607,7 +607,7 @@ private fun DetailMetaLine(item: MediaItem, rich: MediaDetails?) {
     val colors = TarsioTheme.colors
     val year = rich?.year ?: item.year
     val dateLabel = rich?.releaseDate?.takeIf { it.isNotBlank() } ?: year?.toString()
-    val dur = formatRuntimeLabel(rich?.durationSecs ?: item.durationSecs).takeIf { it.isNotEmpty() }
+    val dur = runtimeLabel(rich?.durationSecs ?: item.durationSecs).takeIf { it.isNotEmpty() }
     val genres = rich?.genres.orEmpty().take(3).joinToString(", ").takeIf { it.isNotEmpty() }
     val text = listOfNotNull(dateLabel, dur, genres).joinToString("  ·  ")
     if (text.isNotBlank()) {
@@ -776,7 +776,7 @@ private fun EpisodeRichRow(
                     if (epRating != null) {
                         Text("★ ${imdbRatingText(epRating)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = TN.ImdbYellow)
                     }
-                    val dur = formatRuntimeLabel(meta?.durationSecs ?: ep.durationSecs).takeIf { it.isNotEmpty() }
+                    val dur = runtimeLabel(meta?.durationSecs ?: ep.durationSecs).takeIf { it.isNotEmpty() }
                     if (dur != null) {
                         Text(dur, fontSize = 12.sp, color = colors.muted)
                     }

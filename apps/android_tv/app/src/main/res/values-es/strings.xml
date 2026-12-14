@@ -314,4 +314,18 @@
     <string name="source_last_refresh" formatted="true">Actualizada el %1$s</string>
     <string name="source_never_refreshed">Aún sin sincronizar</string>
     <string name="source_kind_m3u_file">M3U (archivo)</string>
+
+    <string name="runtime_hm" formatted="true">%1$d h %2$d min</string>
+    <string name="runtime_h" formatted="true">%1$d h</string>
+    <string name="runtime_m" formatted="true">%1$d min</string>
+
+    <string name="err_generic">No se pudo completar la operación.</string>
+    <string name="err_profile_empty">Ingresa un nombre de perfil.</string>
+    <string name="err_profile_last">No se puede eliminar el último perfil.</string>
+    <string name="err_profile_not_found">Perfil no encontrado.</string>
+    <string name="err_categories_action">No se pudieron actualizar las categorías.</string>
+    <string name="err_child_policy">No se pudo guardar la configuración infantil.</string>
+    <string name="err_auth_failed">Autenticación rechazada.</string>
+    <string name="err_missing_secret">Credencial no disponible en el almacén del dispositivo.</string>
+    <string name="err_cancelled">Operación cancelada.</string>
 </resources>

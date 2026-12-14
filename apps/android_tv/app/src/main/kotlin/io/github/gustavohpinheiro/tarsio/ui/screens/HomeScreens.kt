@@ -46,8 +46,8 @@ import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.formatCount
 import io.github.gustavohpinheiro.tarsio.core.formatHomeSync
-import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
 import io.github.gustavohpinheiro.tarsio.core.imdbRatingText
+import io.github.gustavohpinheiro.tarsio.ui.components.runtimeLabel
 import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
 import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
@@ -375,7 +375,7 @@ private fun Hero(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 8.dp),
             )
-            val dur = formatRuntimeLabel(item.durationSecs).takeIf { it.isNotEmpty() }
+            val dur = runtimeLabel(item.durationSecs).takeIf { it.isNotEmpty() }
             val rating = (item.imdbRating ?: item.rating)?.takeIf { it > 0 }?.let { "★ ${imdbRatingText(it)}" }
             val meta = listOfNotNull(item.subtitle, dur, item.year?.toString(), rating).joinToString("  ·  ")
             if (meta.isNotBlank()) {

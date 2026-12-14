@@ -4,8 +4,47 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import uniffi.iptv_ffi.FfiException
 import uniffi.iptv_ffi.SourceInfo
 import uniffi.iptv_ffi.SourceStats
+
+/** Códigos de erro do núcleo traduzidos pela camada de UI (evita textos crus ou heurísticas em string). */
+object CoreError {
+    const val PIN_REQUIRED = "PIN_REQUIRED"
+    const val WRONG_PIN = "WRONG_PIN"
+    const val NO_PIN = "ERR:NO_PIN"
+    const val LOCKED = "ERR:LOCKED"
+    const val PROFILE_EMPTY = "ERR:PROFILE_EMPTY"
+    const val PROFILE_LAST = "ERR:PROFILE_LAST"
+    const val PROFILE_NOT_FOUND = "ERR:PROFILE_NOT_FOUND"
+    const val PROFILE_ERROR = "ERR:PROFILE_ERROR"
+    const val CATEGORIES_ERROR = "ERR:CATEGORIES_ERROR"
+    const val CHILD_POLICY_ERROR = "ERR:CHILD_POLICY_ERROR"
+    const val AUTH_FAILED = "ERR:AUTH_FAILED"
+    const val MISSING_SECRET = "ERR:MISSING_SECRET"
+    const val CANCELLED = "ERR:CANCELLED"
+    const val GENERIC = "ERR:GENERIC"
+}
+
+/** Mapeia exceções tipadas da UniFFI para códigos de erro localizáveis sem ler texto português cru. */
+fun coreErrorCode(
+    e: Throwable,
+    invalidCode: String = CoreError.GENERIC,
+    notFoundCode: String = invalidCode,
+    fallbackCode: String = CoreError.GENERIC,
+): String = when (e) {
+    is FfiException.WrongPin -> CoreError.WRONG_PIN
+    is FfiException.NoPin -> CoreError.NO_PIN
+    is FfiException.Locked -> CoreError.LOCKED
+    is FfiException.AuthFailed -> CoreError.AUTH_FAILED
+    is FfiException.MissingSecret -> CoreError.MISSING_SECRET
+    is FfiException.Cancelled -> CoreError.CANCELLED
+    is FfiException.Invalid -> invalidCode
+    is FfiException.NotFound -> notFoundCode
+    is FfiException.Net -> e.message?.takeIf { it.isNotBlank() } ?: fallbackCode
+    is FfiException.Store -> fallbackCode
+    else -> e.message?.takeIf { it.isNotBlank() } ?: fallbackCode
+}
 
 /** Modo de seleção de idioma: `"auto"` usa o idioma do aparelho; senão a tag fixa. */
 object LangMode {
@@ -90,15 +129,20 @@ fun tmdbImageUrl(path: String?, size: String = "w780"): String? {
     return null
 }
 
-/** Duração legível curta para detalhes e hero (`1h 48m`, `45m`; vazio abaixo de 1 minuto). */
-fun formatRuntimeLabel(secs: Long?): String {
+/** Duração legível curta para detalhes e hero usando formatadores traduzidos; vazio abaixo de 1 minuto. */
+fun formatRuntimeLabel(
+    secs: Long?,
+    hmFormat: (Long, Long) -> String = { h, m -> "${h}h ${m}m" },
+    hFormat: (Long) -> String = { h -> "${h}h" },
+    mFormat: (Long) -> String = { m -> "${m}m" },
+): String {
     if (secs == null || secs < 60L) return ""
     val totalMins = secs / 60L
     val hours = totalMins / 60L
     val mins = totalMins % 60L
     return when {
-        hours > 0 && mins > 0 -> "${hours}h ${mins}m"
-        hours > 0 -> "${hours}h"
-        else -> "${mins}m"
+        hours > 0 && mins > 0 -> hmFormat(hours, mins)
+        hours > 0 -> hFormat(hours)
+        else -> mFormat(mins)
     }
 }

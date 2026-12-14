@@ -3,8 +3,10 @@ package io.github.gustavohpinheiro.tarsio.vm
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.gustavohpinheiro.tarsio.core.ChannelEntry
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
 import io.github.gustavohpinheiro.tarsio.core.itemKey
 import io.github.gustavohpinheiro.tarsio.core.pushRecent
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
@@ -148,7 +150,8 @@ class PlayerViewModel(
                     else -> begin(info, nn)
                 }
             }.onFailure { e ->
-                _state.update { it.copy(loading = false, message = e.message ?: "erro") }
+                val code = coreErrorCode(e)
+                _state.update { it.copy(loading = false, message = code.takeUnless { c -> c == CoreError.GENERIC } ?: "") }
             }
         }
     }

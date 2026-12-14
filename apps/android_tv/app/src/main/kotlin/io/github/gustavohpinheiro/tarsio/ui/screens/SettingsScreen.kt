@@ -39,8 +39,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.R
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
 import io.github.gustavohpinheiro.tarsio.core.formatBytesMb
 import io.github.gustavohpinheiro.tarsio.core.formatCount
 import io.github.gustavohpinheiro.tarsio.core.formatShortDateTime
@@ -53,6 +55,7 @@ import io.github.gustavohpinheiro.tarsio.ui.components.SectionTitle
 import io.github.gustavohpinheiro.tarsio.ui.components.TarsioLoadingIndicator
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
+import io.github.gustavohpinheiro.tarsio.ui.components.resolveCoreText
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
 import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
 import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
@@ -129,7 +132,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         ui.message?.let { m ->
             item {
                 Text(
-                    m,
+                    resolveCoreText(m),
                     color = if (ui.messageIsError) colors.error else colors.accent,
                     fontSize = 15.sp,
                     modifier = Modifier.padding(bottom = 6.dp),
@@ -297,14 +300,15 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         }
         ui.tmdbTestResult?.let { r ->
             item {
+                val resolved = resolveCoreText(r)
                 Text(
-                    if (ui.tmdbTestIsError) stringResource(R.string.tmdb_test_error, r) else r,
+                    if (ui.tmdbTestIsError) stringResource(R.string.tmdb_test_error, resolved) else resolved,
                     color = if (ui.tmdbTestIsError) colors.error else colors.accent,
                     fontSize = 14.sp,
                 )
             }
         }
-        item { Text(core.tmdbAttribution(), color = colors.muted, fontSize = 13.sp) }
+        item { Text(stringResource(R.string.tmdb_attribution), color = colors.muted, fontSize = 13.sp) }
         item { ListRow(stringResource(R.string.tmdb_link), {}, subtitle = "https://www.themoviedb.org") }
         if (tm != null) {
             item { Text(stringResource(R.string.tmdb_confirmed, tm.confirmed.toInt()), color = colors.muted, fontSize = 14.sp) }
@@ -438,7 +442,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         // ---- sobre
         item { Text(stringResource(R.string.settings_about), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp)) }
         item { Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 12.sp) }
-        item { Text(core.tmdbAttribution(), color = colors.muted, fontSize = 12.sp) }
+        item { Text(stringResource(R.string.tmdb_attribution), color = colors.muted, fontSize = 12.sp) }
     }
 
     // ---- diálogos
@@ -504,7 +508,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                         vm.load()
                         onCatalogChanged()
                     } else {
-                        setErr(if (err == "WRONG_PIN") pinWrongMsg else err)
+                        setErr(if (err == CoreError.WRONG_PIN) pinWrongMsg else err)
                     }
                 }
             },
@@ -722,7 +726,7 @@ private fun Pin4Dialog(
         ) {
             Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             TvTextField(stringResource(R.string.profile_pin_4), pin, { pin = it.filter(Char::isDigit).take(4) }, password = true, numeric = true)
-            err?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+            err?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvButton(stringResource(R.string.pin_unlock), { onSubmit(pin) { err = it } }, primary = true)
                 TvButton(stringResource(R.string.cancel), onDismiss)
@@ -750,11 +754,11 @@ private fun ChildWhitelistDialog(
     var options by remember { mutableStateOf<List<ChildCategoryOption>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(profile.id, pin) {
+        LaunchedEffect(profile.id, pin) {
         vm.loadChildPolicy(profile.id, pin).onSuccess { p ->
             childEnabled = p.child
             grants = p.allowed
-        }.onFailure { error = it.message }
+        }.onFailure { error = coreErrorCode(it, fallbackCode = CoreError.CHILD_POLICY_ERROR) }
     }
     LaunchedEffect(selectedSource, selectedKind, grants) {
         if (selectedSource.isNotEmpty()) {
@@ -788,7 +792,7 @@ private fun ChildWhitelistDialog(
                             TvButton(stringResource(r), { selectedKind = k }, selected = selectedKind == k)
                         }
                 }
-                error?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+                error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
                 LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(options, key = { it.id }) { opt ->
                         ListRow(
@@ -910,7 +914,7 @@ private fun OrganizeCategoriesDialog(
                 TvButton(stringResource(R.string.categories_down), { applyMove("down") })
                 TvButton(stringResource(R.string.categories_top), { applyMove("top") })
             }
-            err?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+            err?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
             LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(cats, key = { it.id }) { c ->
                     val checked = c.id in selected

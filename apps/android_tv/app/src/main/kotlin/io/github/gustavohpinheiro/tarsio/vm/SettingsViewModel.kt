@@ -2,9 +2,11 @@ package io.github.gustavohpinheiro.tarsio.vm
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
 import io.github.gustavohpinheiro.tarsio.core.readThemePref
 import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.core.writeThemePref
@@ -152,8 +154,14 @@ class SettingsViewModel(
                 try {
                     core.tmdbTestKey(key)
                     null
+                } catch (_: FfiException.AuthFailed) {
+                    CoreError.AUTH_FAILED
+                } catch (_: FfiException.Cancelled) {
+                    CoreError.CANCELLED
+                } catch (_: FfiException.MissingSecret) {
+                    CoreError.MISSING_SECRET
                 } catch (e: Exception) {
-                    e.message ?: "erro"
+                    e.message?.takeIf { it.isNotBlank() } ?: CoreError.GENERIC
                 }
             }
             _ui.update { it.copy(tmdbTestResult = err ?: ok, tmdbTestIsError = err != null) }
@@ -170,17 +178,24 @@ class SettingsViewModel(
 
     fun clearMessage() = _ui.update { it.copy(message = null) }
 
-    /** Executa [block] fora da UI; sucesso → [ok] (se houver); falha → mensagem de erro. */
-    private fun run(ok: String? = null, reload: Boolean = false, block: () -> Unit) {
+    /** Executa [block] fora da UI; sucesso → [ok] (se houver); falha → código de erro localizável. */
+    private fun run(
+        ok: String? = null,
+        reload: Boolean = false,
+        invalidCode: String = CoreError.GENERIC,
+        notFoundCode: String = invalidCode,
+        fallbackCode: String = CoreError.GENERIC,
+        block: () -> Unit,
+    ) {
         viewModelScope.launch {
             val err = withContext(io) {
                 try {
                     block()
                     null
                 } catch (e: FfiException) {
-                    e.message ?: e.toString()
+                    coreErrorCode(e, invalidCode = invalidCode, notFoundCode = notFoundCode, fallbackCode = fallbackCode)
                 } catch (e: Exception) {
-                    e.message ?: e.toString()
+                    coreErrorCode(e, invalidCode = invalidCode, notFoundCode = notFoundCode, fallbackCode = fallbackCode)
                 }
             }
             _ui.update { it.copy(message = err ?: ok, messageIsError = err != null) }
@@ -247,7 +262,7 @@ class SettingsViewModel(
                 core.hideCategories(sourceId, kind, ids, hidden)
                 null
             } catch (e: Exception) {
-                e.message ?: e.toString()
+                coreErrorCode(e, invalidCode = CoreError.CATEGORIES_ERROR, fallbackCode = CoreError.CATEGORIES_ERROR)
             }
         }
 
@@ -257,7 +272,7 @@ class SettingsViewModel(
                 core.reorderCategories(sourceId, kind, ids, movement)
                 null
             } catch (e: Exception) {
-                e.message ?: e.toString()
+                coreErrorCode(e, invalidCode = CoreError.CATEGORIES_ERROR, fallbackCode = CoreError.CATEGORIES_ERROR)
             }
         }
 
@@ -277,9 +292,9 @@ class SettingsViewModel(
         run(ok, reload = true) { core.unlockCategory(MediaKind.LIVE, id, pin) }
 
     // ---- perfis e modo infantil com PIN
-    fun addProfile(name: String) = run(reload = true) { core.addProfile(name) }
-    fun renameProfile(id: Long, name: String) = run(reload = true) { core.renameProfile(id, name) }
-    fun removeProfile(id: Long) = run(reload = true) { core.removeProfile(id) }
+    fun addProfile(name: String) = run(reload = true, invalidCode = CoreError.PROFILE_EMPTY, fallbackCode = CoreError.PROFILE_ERROR) { core.addProfile(name) }
+    fun renameProfile(id: Long, name: String) = run(reload = true, invalidCode = CoreError.PROFILE_EMPTY, notFoundCode = CoreError.PROFILE_NOT_FOUND, fallbackCode = CoreError.PROFILE_ERROR) { core.renameProfile(id, name) }
+    fun removeProfile(id: Long) = run(reload = true, invalidCode = CoreError.PROFILE_LAST, notFoundCode = CoreError.PROFILE_NOT_FOUND, fallbackCode = CoreError.PROFILE_ERROR) { core.removeProfile(id) }
 
     fun setAskProfileOnOpen(on: Boolean) {
         _ui.update { it.copy(askProfileOnOpen = on) }
@@ -288,23 +303,26 @@ class SettingsViewModel(
         }
     }
 
-    /** Seleciona perfil; retorna `null` se ok, `"PIN_REQUIRED"` se precisa PIN, ou texto de erro. */
+    /** Seleciona perfil; retorna `null` se ok, `CoreError.PIN_REQUIRED` se precisa PIN, ou código de erro. */
     suspend fun trySelectProfile(id: Long, pin: String? = null): String? = withContext(io) {
         try {
             if (pin != null) core.selectProfileWithPin(id, pin)
             else core.selectProfile(id)
             null
-        } catch (e: FfiException.WrongPin) {
-            if (pin == null) "PIN_REQUIRED" else "WRONG_PIN"
-        } catch (e: FfiException.Locked) {
-            "PIN_REQUIRED"
+        } catch (_: FfiException.WrongPin) {
+            if (pin == null) CoreError.PIN_REQUIRED else CoreError.WRONG_PIN
+        } catch (_: FfiException.Locked) {
+            CoreError.PIN_REQUIRED
+        } catch (_: FfiException.NoPin) {
+            CoreError.NO_PIN
+        } catch (_: FfiException.NotFound) {
+            CoreError.PROFILE_NOT_FOUND
         } catch (e: Exception) {
-            val msg = e.message.orEmpty()
-            if (msg.contains("PIN", ignoreCase = true)) "PIN_REQUIRED" else (msg.ifEmpty { "erro" })
+            coreErrorCode(e, invalidCode = CoreError.PROFILE_ERROR, fallbackCode = CoreError.PROFILE_ERROR)
         }
     }
 
-    fun selectProfile(id: Long) = run(reload = true) { core.selectProfile(id) }
+    fun selectProfile(id: Long) = run(reload = true, notFoundCode = CoreError.PROFILE_NOT_FOUND, fallbackCode = CoreError.PROFILE_ERROR) { core.selectProfile(id) }
 
     suspend fun loadChildPolicy(profileId: Long, pin: String): Result<ChildProfilePolicy> =
         withContext(io) { runCatching { core.childPolicy(profileId, pin) } }
@@ -327,7 +345,12 @@ class SettingsViewModel(
             core.setChildPolicy(profileId, ChildProfilePolicy(child, allowed), pin)
             null
         } catch (e: Exception) {
-            e.message ?: e.toString()
+            coreErrorCode(
+                e,
+                invalidCode = CoreError.CHILD_POLICY_ERROR,
+                notFoundCode = CoreError.PROFILE_NOT_FOUND,
+                fallbackCode = CoreError.CHILD_POLICY_ERROR,
+            )
         }
     }
 

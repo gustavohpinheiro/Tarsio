@@ -1,8 +1,10 @@
 package io.github.gustavohpinheiro.tarsio
 
 import io.github.gustavohpinheiro.tarsio.core.BadgeKind
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
+import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
 import io.github.gustavohpinheiro.tarsio.core.QualityBadge
 import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.formatHomeSync
@@ -37,6 +39,7 @@ import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.ChildCategoryGrant
 import uniffi.iptv_ffi.ChildProfilePolicy
 import uniffi.iptv_ffi.EpisodeDetailInfo
+import uniffi.iptv_ffi.FfiException
 import uniffi.iptv_ffi.MediaDetails
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.QualityBadgeInfo as FfiQualityBadgeInfo
@@ -106,6 +109,26 @@ class ThemeLocaleFormattingTests {
         assertEquals("", formatRuntimeLabel(45))
         assertEquals("45m", formatRuntimeLabel(45 * 60L))
         assertEquals("1h 48m", formatRuntimeLabel((60 + 48) * 60L))
+        assertEquals(
+            "1 h 48 min",
+            formatRuntimeLabel((60 + 48) * 60L, hmFormat = { h, m -> "$h h $m min" }),
+        )
+        assertEquals("2 h", formatRuntimeLabel(2 * 3600L, hFormat = { "$it h" }))
+        assertEquals("15 min", formatRuntimeLabel(15 * 60L, mFormat = { "$it min" }))
+
+        assertEquals(CoreError.WRONG_PIN, coreErrorCode(FfiException.WrongPin()))
+        assertEquals(CoreError.LOCKED, coreErrorCode(FfiException.Locked()))
+        assertEquals(CoreError.NO_PIN, coreErrorCode(FfiException.NoPin()))
+        assertEquals(
+            CoreError.PROFILE_EMPTY,
+            coreErrorCode(FfiException.Invalid("nome de perfil vazio"), invalidCode = CoreError.PROFILE_EMPTY),
+        )
+        assertEquals(
+            CoreError.PROFILE_NOT_FOUND,
+            coreErrorCode(FfiException.NotFound("perfil 9"), notFoundCode = CoreError.PROFILE_NOT_FOUND),
+        )
+        assertEquals(CoreError.GENERIC, coreErrorCode(RuntimeException()))
+
         assertEquals("MS", initialsOf("Maria Silva"))
         assertEquals("MA", initialsOf("Madonna"))
         assertEquals("https://image.tmdb.org/t/p/w185/abc.jpg", tmdbImageUrl("/abc.jpg", "w185"))

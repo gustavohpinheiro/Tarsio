@@ -46,6 +46,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.readThemePref
@@ -58,6 +59,7 @@ import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
 import io.github.gustavohpinheiro.tarsio.ui.components.TarsioBootOverlay
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
 import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
+import io.github.gustavohpinheiro.tarsio.ui.components.resolveCoreText
 import io.github.gustavohpinheiro.tarsio.ui.screens.CatalogScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.ContinueScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.FavoritesScreen
@@ -437,7 +439,7 @@ private fun ProfilePickerDialog(
                             p.name,
                             onClick = {
                                 onSelect(p, null) { err ->
-                                    if (err == "PIN_REQUIRED") {
+                                    if (err == CoreError.PIN_REQUIRED) {
                                         pendingPinFor = p
                                         pinInput = ""
                                         error = null
@@ -452,7 +454,7 @@ private fun ProfilePickerDialog(
                         )
                     }
                 }
-                error?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+                error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
                 TvButton(stringResource(R.string.cancel), onDismiss)
             } else {
                 Text(stringResource(R.string.profile_enter_pin), fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -464,11 +466,11 @@ private fun ProfilePickerDialog(
                     password = true,
                     numeric = true,
                 )
-                error?.let { Text(it, color = colors.error, fontSize = 14.sp) }
+                error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton(stringResource(R.string.pin_unlock), {
                         onSelect(pending, pinInput) { err ->
-                            if (err != null) error = if (err == "WRONG_PIN") pinWrongMsg else err
+                            if (err != null) error = if (err == CoreError.WRONG_PIN) pinWrongMsg else err
                         }
                     }, primary = true)
                     TvButton(stringResource(R.string.back), { pendingPinFor = null; error = null })

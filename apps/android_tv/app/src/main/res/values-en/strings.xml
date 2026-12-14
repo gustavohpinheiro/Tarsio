@@ -314,4 +314,18 @@
     <string name="source_last_refresh" formatted="true">Updated on %1$s</string>
     <string name="source_never_refreshed">Not synced yet</string>
     <string name="source_kind_m3u_file">M3U (file)</string>
+
+    <string name="runtime_hm" formatted="true">%1$dh %2$dm</string>
+    <string name="runtime_h" formatted="true">%1$dh</string>
+    <string name="runtime_m" formatted="true">%1$dm</string>
+
+    <string name="err_generic">Could not complete the operation.</string>
+    <string name="err_profile_empty">Enter a profile name.</string>
+    <string name="err_profile_last">Cannot remove the last profile.</string>
+    <string name="err_profile_not_found">Profile not found.</string>
+    <string name="err_categories_action">Could not update categories.</string>
+    <string name="err_child_policy">Could not save kids mode settings.</string>
+    <string name="err_auth_failed">Authentication rejected.</string>
+    <string name="err_missing_secret">Credential unavailable in device keystore.</string>
+    <string name="err_cancelled">Operation cancelled.</string>
 </resources>

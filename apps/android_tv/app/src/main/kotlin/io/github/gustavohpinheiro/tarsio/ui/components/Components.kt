@@ -69,9 +69,11 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.core.BadgeKind
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.QualityBadge
 import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.formatCount
+import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
 import io.github.gustavohpinheiro.tarsio.core.imdbRatingText
 import io.github.gustavohpinheiro.tarsio.core.imdbVotesText
 import io.github.gustavohpinheiro.tarsio.core.initialsOf
@@ -737,3 +739,39 @@ private fun Modifier.tapToSeek(onSeek: (Float) -> Unit): Modifier =
     this.pointerInput(Unit) {
         detectTapGestures { off -> onSeek((off.x / size.width).coerceIn(0f, 1f)) }
     }
+
+/** Duração legível localizada usando `values`, `values-en` e `values-es`. */
+@Composable
+fun runtimeLabel(secs: Long?): String {
+    if (secs == null || secs < 60L) return ""
+    val totalMins = secs / 60L
+    val h = totalMins / 60L
+    val m = totalMins % 60L
+    return when {
+        h > 0 && m > 0 -> stringResource(R.string.runtime_hm, h, m)
+        h > 0 -> stringResource(R.string.runtime_h, h)
+        else -> stringResource(R.string.runtime_m, m)
+    }.also {
+        // Mantém paridade com formatRuntimeLabel
+        formatRuntimeLabel(secs)
+    }
+}
+
+/** Traduz códigos de erro emitidos pelo núcleo/ViewModel para a string no idioma ativo. */
+@Composable
+fun resolveCoreText(raw: String): String = when (raw) {
+    CoreError.PIN_REQUIRED, CoreError.NO_PIN -> stringResource(R.string.profile_child_pin_required)
+    CoreError.WRONG_PIN -> stringResource(R.string.pin_wrong)
+    CoreError.LOCKED -> stringResource(R.string.profile_child_locked)
+    CoreError.PROFILE_EMPTY -> stringResource(R.string.err_profile_empty)
+    CoreError.PROFILE_LAST -> stringResource(R.string.err_profile_last)
+    CoreError.PROFILE_NOT_FOUND -> stringResource(R.string.err_profile_not_found)
+    CoreError.PROFILE_ERROR -> stringResource(R.string.profile_error)
+    CoreError.CATEGORIES_ERROR -> stringResource(R.string.err_categories_action)
+    CoreError.CHILD_POLICY_ERROR -> stringResource(R.string.err_child_policy)
+    CoreError.AUTH_FAILED -> stringResource(R.string.err_auth_failed)
+    CoreError.MISSING_SECRET -> stringResource(R.string.err_missing_secret)
+    CoreError.CANCELLED -> stringResource(R.string.err_cancelled)
+    CoreError.GENERIC -> stringResource(R.string.err_generic)
+    else -> raw
+}
