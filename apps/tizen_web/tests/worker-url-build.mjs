@@ -11,7 +11,7 @@ const html = readFileSync(join(dist, 'index.html'), 'utf8');
 const entry = html.match(/<script[^>]+src="([^"]*\/index-[^"]+\.js)"/)?.[1];
 assert.ok(entry, 'bundle principal não encontrado');
 const code = readFileSync(resolve(dist, entry), 'utf8');
-for (const workerName of ['core-worker', 'ratings-import-worker']) {
+for (const workerName of ['core-worker', 'ratings-import-worker', 'parsed-read-worker']) {
 const initializer = new RegExp('\\b(?:const|let|var)\\s+([\\w$]+)=([^;]*?new URL\\("(' + workerName + '-[^"]+\\.js)"[^;]*?\\)\\.href)(?:,|;)').exec(code);
 assert.ok(initializer, 'URL do Worker não foi resolvida ao carregar o bundle');
 const [, binding, expression, filename] = initializer;

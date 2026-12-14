@@ -13,10 +13,10 @@ import { timeSync, TimingSamples } from './timings';
 
 const EPG_RETENTION_PAST_SECS = 6 * 3600;
 const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
-const SLICE_BUDGET_MS = 8;
-const XMLTV_STEP_LIMIT = 32;
-const REMATCH_STEP_LIMIT = 16;
-const TOPIC_STEP_LIMIT = 16;
+const SLICE_BUDGET_MS = 4;
+const XMLTV_STEP_LIMIT = 8;
+const REMATCH_STEP_LIMIT = 8;
+const TOPIC_STEP_LIMIT = 8;
 
 export interface EpgManagerDeps {
   core: Core;

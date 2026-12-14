@@ -340,10 +340,10 @@ export class TmdbManager {
           const start = performance.now();
           let pending: boolean;
           do {
-            const part = JSON.parse(this.raw.tmdb_queue_step!(32)) as { more: boolean; items: TmdbQueueItem[] };
+            const part = JSON.parse(this.raw.tmdb_queue_step!(8)) as { more: boolean; items: TmdbQueueItem[] };
             items.push(...part.items);
             pending = part.more;
-          } while (pending && performance.now() - start < 8);
+          } while (pending && performance.now() - start < 4);
           return pending;
         });
         if (more) await yieldToUi();

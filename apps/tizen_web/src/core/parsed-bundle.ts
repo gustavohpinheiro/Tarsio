@@ -1,5 +1,7 @@
 /** Agrupa páginas compactadas pelo núcleo em um blob, sem perder limites de fatia. */
+import parsedReadWorkerUrl from './parsed-read-worker.ts?worker&url';
 import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';
+import { TimingSamples } from './timings';
 
 const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series'];
 const MAGIC = 0x31424354; // TCB1
@@ -67,6 +69,57 @@ export class ParsedBundleWriter {
     this.tailUsed = 0;
     return concatAsync(tail?.length ? [header, ...pages, tail] : [header, ...pages]);
   }
+}
+
+/** Leitor isolado; a interface recebe apenas pequenos lotes já decodificados. */
+export class ParsedBundleWorker {
+  private sequence = 0;
+  private constructor(private readonly worker: Worker) {}
+
+  static async open(legacy = false): Promise<ParsedBundleWorker | null> {
+    if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
+    let reader: ParsedBundleWorker | undefined;
+    try {
+      const worker = import.meta.env.DEV ? new Worker(parsedReadWorkerUrl, { type: 'module' }) : new Worker(parsedReadWorkerUrl);
+      reader = new ParsedBundleWorker(worker);
+      await reader.call('initialize', { legacy });
+      return reader;
+    } catch { reader?.close(); return null; }
+  }
+
+  private call(method: string, extra: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<unknown> {
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Worker de cache não respondeu')); }, 60_000);
+      const receive = (event: MessageEvent) => {
+        if (event.data?.id !== id) return;
+        cleanup();
+        if (event.data.error) reject(new Error('cache inválido')); else resolve(event.data.value);
+      };
+      const fail = () => { cleanup(); reject(new Error('Worker de cache indisponível')); };
+      const cleanup = () => { clearTimeout(timer); this.worker.removeEventListener('message', receive); this.worker.removeEventListener('error', fail); this.worker.removeEventListener('messageerror', fail); };
+      this.worker.addEventListener('message', receive); this.worker.addEventListener('error', fail); this.worker.addEventListener('messageerror', fail);
+      try { this.worker.postMessage({ id, method, ...extra }, transfer); } catch { fail(); }
+    });
+  }
+
+  async read(bytes: Uint8Array, push: (kind: string, json: string) => void, check?: () => void): Promise<void> {
+    const transferable = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : await concatAsync([bytes]);
+    await this.call('begin', { bytes: transferable.buffer }, [transferable.buffer as ArrayBuffer]);
+    const samples = new TimingSamples();
+    try {
+      let done = false;
+      while (!done) {
+        check?.();
+        const batch = await this.call('next', { limit: 1 }) as { pages: { kind: string; json: string }[]; done: boolean };
+        samples.sample(() => { for (const page of batch.pages) push(page.kind, page.json); });
+        done = batch.done;
+        if (!done) await tick();
+      }
+    } finally { samples.flush('cache.parsed.worker_publish'); }
+  }
+
+  close(): void { this.worker.terminate(); }
 }
 
 /** Valida antes de entregar qualquer página para que corrupção nunca seja publicada. */

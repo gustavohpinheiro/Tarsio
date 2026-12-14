@@ -292,7 +292,7 @@ export async function restoreImdbBytes(raw: EngineApi, bytes: Uint8Array): Promi
           if (end < 0) throw new Error('estado de notas truncado');
           if (end > pos) raw.imdb_import_page!(decoder.decode(bytes.subarray(pos, end)));
           pos = end + 1;
-        } while (pos < bytes.length && nowMs() - start < 8);
+        } while (pos < bytes.length && nowMs() - start < 4);
       });
       if (pos < bytes.length) await yieldToUi();
     }
@@ -318,7 +318,7 @@ async function encodeImdbState(raw: EngineApi): Promise<Uint8Array> {
           const page = JSON.parse(json) as { next: number; more: boolean };
           parts.push(encoder.encode(json + '\n'));
           offset = page.next; more = page.more;
-        } while (more && nowMs() - start < 8);
+        } while (more && nowMs() - start < 4);
       });
       if (more) await yieldToUi();
     }
@@ -428,7 +428,7 @@ export class ImdbManager {
         more = samples.sample(() => {
           const start = nowMs();
           let pending: boolean;
-          do { pending = this.raw.imdb_queue_step!(32); } while (pending && nowMs() - start < 8);
+          do { pending = this.raw.imdb_queue_step!(8); } while (pending && nowMs() - start < 4);
           return pending;
         });
         if (more) await yieldToUi();
@@ -461,7 +461,7 @@ export class ImdbManager {
         more = samples.sample(() => {
           const start = nowMs();
           let pending: boolean;
-          do { pending = this.raw.imdb_job_prepare_step!(32); } while (pending && nowMs() - start < 8);
+          do { pending = this.raw.imdb_job_prepare_step!(8); } while (pending && nowMs() - start < 4);
           return pending;
         });
         if (more) await yieldToUi();
@@ -615,10 +615,10 @@ export class ImdbManager {
             const start = nowMs();
             let pending: boolean;
             do {
-              const part = JSON.parse(job.finish_step!(32)) as { more: boolean; result: { records: unknown[]; processed: unknown[] } };
+              const part = JSON.parse(job.finish_step!(8)) as { more: boolean; result: { records: unknown[]; processed: unknown[] } };
               if (part.result.records.length || part.result.processed.length) batches.push(JSON.stringify(part.result));
               pending = part.more;
-            } while (pending && nowMs() - start < 8);
+            } while (pending && nowMs() - start < 4);
             return pending;
           });
           if (more) await yieldToUi();
@@ -630,7 +630,7 @@ export class ImdbManager {
         while (offset < batches.length) {
           merges.sample(() => {
             const start = nowMs();
-            do { this.raw.imdb_merge(batches[offset++]); } while (offset < batches.length && nowMs() - start < 8);
+            do { this.raw.imdb_merge(batches[offset++]); } while (offset < batches.length && nowMs() - start < 4);
           });
           if (offset < batches.length) await yieldToUi();
         }

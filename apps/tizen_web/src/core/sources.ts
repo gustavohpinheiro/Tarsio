@@ -9,7 +9,7 @@ import { isPackedBlob, isPackedStore, packBytes, StreamPacker, tick, type Packed
 import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
-import { ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
+import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { createCoreWorker, openWorkerOrFallback, WorkerRpc } from './worker-rpc';
 
@@ -259,10 +259,12 @@ export class SourceLoader {
     let begun = false;
     const pushSamples = new TimingSamples();
     const indexSamples = new TimingSamples();
+    let reader: ParsedBundleWorker | null = null;
     try {
       const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
       if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== 4 || (m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : ['metadata', 'vod', 'live', 'episodes']).some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
+      if (m.version >= 3) reader = await timeAsync('cache.parsed.worker_open', () => ParsedBundleWorker.open(this.d.backgroundTestLegacy));
       timeSync('cache.parsed.begin', () => raw.parsed_cache_begin!(s.id)); begun = true;
       if (raw.parsed_cache_reserve) {
         for (const [kind, count] of [
@@ -298,7 +300,9 @@ export class SourceLoader {
             this.d.onCacheProgress?.(kind, m.counts[kind] ? Math.min(99, 100 * counts[kind] / m.counts[kind]) : 99);
           }
         };
-        if (m.version >= 3) await timeAsync('cache.parsed.read.' + part.kind, () => readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled()));
+        if (m.version >= 3) await timeAsync('cache.parsed.read.' + part.kind, () => reader
+          ? reader.read(bytes, push, () => this.checkCancelled())
+          : readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled()));
         else push(part.kind, dec(bytes));
         if (performance.now() - sliceStart >= 8) { await tick(); sliceStart = performance.now(); }
       }
@@ -325,6 +329,7 @@ export class SourceLoader {
       for (const kind of ['vod', 'live', 'series'] as const) this.d.onCacheProgress?.(kind, 0);
       return false;
     } finally {
+      reader?.close();
       pushSamples.flush('cache.parsed.push');
       indexSamples.flush('cache.parsed.index');
     }
