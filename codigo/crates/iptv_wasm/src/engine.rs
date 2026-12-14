@@ -59,6 +59,8 @@ pub struct Progress {
 pub struct CacheUse {
     kind: String,
     at: i64,
+    #[serde(default)]
+    id: String,
 }
 
 #[cfg(test)]
@@ -70,10 +72,10 @@ mod access_cache_tests {
         let mut e = Engine::new();
         let now = 100 * 86400;
         e.user.cache_uses = vec![
-            CacheUse { kind: "vod".into(), at: now - 86400 },
-            CacheUse { kind: "vod".into(), at: now - 2 * 86400 },
-            CacheUse { kind: "live".into(), at: now - 3600 },
-            CacheUse { kind: "series".into(), at: now - 100 * 86400 },
+            CacheUse { kind: "vod".into(), at: now - 86400, id: String::new() },
+            CacheUse { kind: "vod".into(), at: now - 2 * 86400, id: String::new() },
+            CacheUse { kind: "live".into(), at: now - 3600, id: String::new() },
+            CacheUse { kind: "series".into(), at: now - 100 * 86400, id: String::new() },
         ];
         assert_eq!(e.cache_kind_order(now), json!(["vod", "live", "series"]));
         e.profiles();
@@ -81,7 +83,7 @@ mod access_cache_tests {
         e.add_profile("outro", "Outro").unwrap();
         e.select_profile("outro").unwrap();
         assert_eq!(e.cache_kind_order(now), json!(["live", "vod", "series"]));
-        e.user.cache_uses.push(CacheUse { kind: "series".into(), at: now });
+        e.user.cache_uses.push(CacheUse { kind: "series".into(), at: now, id: String::new() });
         assert_eq!(e.cache_kind_order(now), json!(["series", "live", "vod"]));
         e.select_profile(&original).unwrap();
         assert_eq!(e.cache_kind_order(now), json!(["vod", "live", "series"]));
@@ -104,6 +106,31 @@ mod access_cache_tests {
         assert_eq!(e.user.cache_uses.len(), 1);
         e.cache_seed_history();
         assert_eq!(e.user.cache_uses.len(), 1);
+    }
+
+    #[test]
+    fn detalhes_antecipados_reconstroem_sinopses_sem_alterar_o_catalogo() {
+        let mut original = Engine::new();
+        original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/a.mp4\n#EXTINF:-1,Serie S01E01\nhttp://x/series/a.mp4\n", None).unwrap();
+        original.store.vod[0].plot = Some("Sinopse do filme".into());
+        original.store.series[0].plot = Some("Sinopse da série".into());
+        let template = original.parsed_cache_template("s");
+        let mut restored = Engine::new();
+        restored.parsed_cache_begin("s").unwrap();
+        for kind in ["detail_vod", "detail_series"] {
+            let page = original.parsed_cache_plot_page("s", kind, 0, 64).unwrap();
+            restored.parsed_cache_push_plots(kind, &page.to_string()).unwrap();
+        }
+        for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series", "episodes"] {
+            let page = original.parsed_cache_page_light("s", kind, 0, 64, &template).unwrap();
+            restored.parsed_cache_push_compact(kind, &page.to_string(), &template).unwrap();
+        }
+        restored.parsed_cache_index_begin().unwrap();
+        while !restored.parsed_cache_index_step(16).unwrap() {}
+        restored.parsed_cache_commit_indexed().unwrap();
+        for kind in ["vod", "series"] {
+            assert_eq!(original.parsed_cache_page("s", kind, 0, 64).unwrap(), restored.parsed_cache_page("s", kind, 0, 64).unwrap());
+        }
     }
 
     #[test]
@@ -220,6 +247,7 @@ pub struct UserData {
     pub progress: HashMap<String, Progress>,
     pub recommendation_history: HashMap<String, Progress>,
     pub cache_uses: Vec<CacheUse>,
+    pub cache_recommendations: Vec<String>,
     pub votes: HashMap<String, i8>,
     pub recommendation_cleared_at: i64,
     pub pin_salt: String,
@@ -259,6 +287,7 @@ pub struct PersonalData {
     progress: HashMap<String, Progress>,
     recommendation_history: HashMap<String, Progress>,
     cache_uses: Vec<CacheUse>,
+    cache_recommendations: Vec<String>,
     votes: HashMap<String, i8>,
     recommendation_cleared_at: i64,
     favorite_folders: iptv_core::favorites::FavoriteFolders,
@@ -269,6 +298,7 @@ pub struct PersonalData {
 pub struct Engine {
     core: Core,
     store: Store,
+    home_preview: Store,
     guide: Guide,
     guide_job: Option<GuideJob>,
     guide_source_job: Option<GuideSourceJob>,
@@ -492,6 +522,7 @@ struct M3uLoad {
     cache_sorted: bool,
     preview_ids: HashMap<String, (Kind, u32)>,
     preview_cats: [HashMap<String, Vec<u32>>; 3],
+    pending_plots: HashMap<String, (Kind, String)>,
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
     chunk: usize,
@@ -516,6 +547,7 @@ struct M3uLoad {
 struct M3uReserveJob { kind: usize, pos: usize, counts: [usize; 3], phase: u8, epoch: u64 }
 
 fn push_cached_episodes(st: &mut M3uLoad, rows: Vec<Episode>) -> Result<usize, String> {
+    if st.incremental_eps_done { return Err("episódios já finalizados".into()); }
     let prefix = format!("{}:", st.source_id);
     if rows.iter().any(|x| !x.series_id.starts_with(&prefix)) { return Err("fonte inválida".into()); }
     let n = rows.len();
@@ -524,6 +556,23 @@ fn push_cached_episodes(st: &mut M3uLoad, rows: Vec<Episode>) -> Result<usize, S
         st.eps.push(slot, ep.season, ep.number, &ep.title, &ep.url);
         st.n_eps += 1;
     }
+    Ok(n)
+}
+
+fn push_cached_vod(st: &mut M3uLoad, mut rows: Vec<Vod>) -> Result<usize, String> {
+    if rows.iter().any(|x| x.source_id != st.source_id) { return Err("fonte inválida".into()); }
+    let n = rows.len();
+    for (i, row) in rows.iter_mut().enumerate() {
+        if let Some((kind, plot)) = st.pending_plots.remove(&row.id) {
+            if kind != Kind::Vod { return Err("tipo de detalhe inválido".into()); }
+            row.plot = Some(plot);
+        }
+        let pos = (st.staging.vod.len() + i) as u32;
+        st.preview_ids.insert(row.id.clone(), (Kind::Vod, pos));
+        st.preview_cats[1].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+    }
+    st.n_vod += n;
+    st.staging.vod.extend(rows);
     Ok(n)
 }
 
@@ -611,6 +660,7 @@ impl Engine {
         Self {
             core: Core::default(),
             store: Store::default(),
+            home_preview: Store::default(),
             guide: Guide::default(),
             guide_job: None,
             guide_source_job: None,
@@ -741,6 +791,7 @@ impl Engine {
             cache_sorted: false,
             preview_ids: HashMap::new(),
             preview_cats: Default::default(),
+            pending_plots: HashMap::new(),
             base: base_url,
             chunk: chunk.max(64),
             carry: Vec::new(),
@@ -803,13 +854,89 @@ impl Engine {
     pub fn parsed_cache_page_compact(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<Value, String> {
         let page = self.parsed_cache_page(source, kind, offset, limit)?;
         if kind == "episodes" { crate::cache_compact::compact_episodes(page, template) }
+        else if kind == "vod" { crate::cache_compact::compact_vod(page, template) }
         else { crate::cache_compact::compact(page, template) }
+    }
+
+    /// O formato v6 usava o dicionário genérico para filmes.
+    pub fn parsed_cache_page_legacy_compact(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<Value, String> {
+        if kind == "vod" { crate::cache_compact::compact(self.parsed_cache_page(source, kind, offset, limit)?, template) }
+        else { self.parsed_cache_page_compact(source, kind, offset, limit, template) }
+    }
+
+    pub fn parsed_cache_push_legacy_compact(&mut self, kind: &str, data: &str, template: &str) -> Result<usize, String> {
+        if kind != "vod" { return self.parsed_cache_push_compact(kind, data, template); }
+        let page = serde_json::from_str(data).map_err(|e| format!("página compacta inválida: {e}"))?;
+        let expanded = crate::cache_compact::expand(page, template)?;
+        self.parsed_cache_push_impl(kind, "", Some(expanded))
+    }
+
+    /// Índice de navegação sem sinopses, carregadas no bloco de detalhes.
+    pub fn parsed_cache_page_light(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<Value, String> {
+        let mut page = self.parsed_cache_page(source, kind, offset, limit)?;
+        if matches!(kind, "vod" | "series") {
+            for row in page["rows"].as_array_mut().ok_or("página inválida")? { row["plot"] = Value::Null; }
+        }
+        if kind == "episodes" { crate::cache_compact::compact_episodes(page, template) }
+        else if kind == "vod" { crate::cache_compact::compact_vod(page, template) }
+        else { crate::cache_compact::compact(page, template) }
+    }
+
+    pub fn parsed_cache_plot_page(&self, source: &str, kind: &str, offset: usize, limit: usize) -> Result<Value, String> {
+        let limit = limit.clamp(1, 256);
+        match kind {
+            "detail_vod" => {
+                let end = offset.saturating_add(limit).min(self.store.vod.len());
+                let rows: Vec<_> = self.store.vod.get(offset..end).unwrap_or(&[]).iter().filter(|x| x.source_id == source).filter_map(|x| x.plot.as_ref().map(|plot| json!({"id": x.id, "plot": plot}))).collect();
+                Ok(json!({"next": end, "done": end >= self.store.vod.len(), "rows": rows}))
+            }
+            "detail_series" => {
+                let end = offset.saturating_add(limit).min(self.store.series.len());
+                let rows: Vec<_> = self.store.series.get(offset..end).unwrap_or(&[]).iter().filter(|x| x.source_id == source).filter_map(|x| x.plot.as_ref().map(|plot| json!({"id": x.id, "plot": plot}))).collect();
+                Ok(json!({"next": end, "done": end >= self.store.series.len(), "rows": rows}))
+            }
+            _ => Err("tipo de detalhe inválido".into()),
+        }
+    }
+
+    pub fn parsed_cache_push_plots(&mut self, kind: &str, data: &str) -> Result<usize, String> {
+        #[derive(Deserialize)] struct Plot { id: String, plot: String }
+        #[derive(Deserialize)] struct Rows { rows: Vec<Plot> }
+        let kind = match kind { "detail_vod" => Kind::Vod, "detail_series" => Kind::Series, _ => return Err("tipo de detalhe inválido".into()) };
+        let rows: Rows = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        let n = rows.rows.len();
+        for row in rows.rows {
+            match st.preview_ids.get(&row.id).copied() {
+                Some((Kind::Vod, pos)) if kind == Kind::Vod => st.staging.vod[pos as usize].plot = Some(row.plot),
+                Some((Kind::Series, pos)) if kind == Kind::Series => st.staging.series[pos as usize].plot = Some(row.plot),
+                Some(_) => return Err("tipo de detalhe inválido".into()),
+                None => { st.pending_plots.insert(row.id, (kind, row.plot)); }
+            }
+        }
+        Ok(n)
+    }
+
+    /// Finaliza o bloco de episódios em fatias, permitindo abrir uma série antes dos outros tipos.
+    pub fn parsed_cache_finish_episodes_step(&mut self, budget: usize) -> Result<bool, String> {
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        if st.incremental_eps_done { return Ok(true); }
+        if !st.eps.finish_cached_step(budget) { return Ok(false); }
+        let eps = std::mem::take(&mut st.eps);
+        if !eps.is_empty() { st.staging.m3u_eps.insert(st.source_id.clone(), eps.into()); }
+        st.incremental_eps_done = true;
+        Ok(true)
     }
 
     pub fn parsed_cache_push_compact(&mut self, kind: &str, data: &str, template: &str) -> Result<usize, String> {
         if kind == "episodes" {
             let rows = crate::cache_compact::expand_episodes(data, template)?;
             return push_cached_episodes(self.loading.as_mut().ok_or("cache não iniciado")?, rows);
+        }
+        if kind == "vod" {
+            let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+            let rows = crate::cache_compact::expand_vod(data, template, &st.source_id)?;
+            return push_cached_vod(st, rows);
         }
         let page = serde_json::from_str(data).map_err(|e| format!("página compacta inválida: {e}"))?;
         let expanded = crate::cache_compact::expand(page, template)?;
@@ -820,9 +947,10 @@ impl Engine {
     pub fn cache_record_use(&mut self, id: &str, now: i64) -> bool {
         let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
             .or_else(|| self.preview_pos(id).map(|(kind, _)| kind))
+            .or_else(|| self.home_pos(id).map(|(kind, _)| kind))
             .or_else(|| self.find_episode(id).map(|_| Kind::Series));
         let Some(kind) = kind else { return false; };
-        self.user.cache_uses.push(CacheUse { kind: kind.name().into(), at: now });
+        self.user.cache_uses.push(CacheUse { kind: kind.name().into(), at: now, id: id.into() });
         if self.user.cache_uses.len() > 128 {
             self.user.cache_uses.drain(..self.user.cache_uses.len() - 128);
         }
@@ -844,6 +972,15 @@ impl Engine {
         json!(scores.map(|(_, _, kind)| kind.name()))
     }
 
+    pub fn cache_requested_kind(&self) -> &'static str {
+        match self.core.snapshot().screen {
+            Screen::Live => "live",
+            Screen::Movies => "vod",
+            Screen::Series => "series",
+            _ => "",
+        }
+    }
+
     /// Converte o histórico anterior a esta versão quando o catálogo já está disponível.
     pub fn cache_seed_history(&mut self) {
         if !self.user.cache_uses.is_empty() { return; }
@@ -851,11 +988,83 @@ impl Engine {
             .filter_map(|(id, progress)| {
                 let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
                     .or_else(|| self.find_episode(id).map(|_| Kind::Series))?;
-                Some(CacheUse { kind: kind.name().into(), at: progress.at })
+                Some(CacheUse { kind: kind.name().into(), at: progress.at, id: id.clone() })
             }).collect();
         events.sort_by_key(|item| item.at);
         if events.len() > 128 { events.drain(..events.len() - 128); }
         self.user.cache_uses = events;
+    }
+
+    /// Itens pessoais de todas as contas, resolvidos por ID na geração publicada.
+    pub fn cache_home_page(&self, source: &str, extra: &[String]) -> Value {
+        fn recent(map: &HashMap<String, Progress>, limit: usize, add: &mut impl FnMut(&str)) {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
+            for (id, _) in entries.into_iter().take(limit) { add(id); }
+        }
+        let mut seen = HashSet::<String>::new();
+        let mut ids = Vec::<String>::new();
+        let mut add = |id: &str| {
+            if !id.is_empty() && seen.insert(id.to_owned()) { ids.push(id.to_owned()); }
+            if let Some((series, _)) = id.strip_prefix("ep:").and_then(|s| s.rsplit_once(':')) {
+                if seen.insert(series.to_owned()) { ids.push(series.to_owned()); }
+            }
+        };
+        for id in self.user.favorites.iter().take(12) { add(id); }
+        recent(&self.user.progress, 60, &mut add);
+        recent(&self.user.recommendation_history, 20, &mut add);
+        for id in self.user.cache_recommendations.iter().take(40) { add(id); }
+        for usage in self.user.cache_uses.iter().rev().take(20) { add(&usage.id); }
+        for data in self.user.profile_data.values() {
+            for id in data.favorites.iter().take(12) { add(id); }
+            recent(&data.progress, 60, &mut add);
+            recent(&data.recommendation_history, 20, &mut add);
+            for id in data.cache_recommendations.iter().take(40) { add(id); }
+            for usage in data.cache_uses.iter().rev().take(20) { add(&usage.id); }
+        }
+        for id in extra.iter().take(512) { add(id); }
+        let mut live = Vec::new(); let mut vod = Vec::new(); let mut series = Vec::new();
+        for id in ids.into_iter().take(4096) {
+            let Some((kind, pos)) = self.store.by_id.get(&id).copied() else { continue; };
+            match kind {
+                Kind::Live => { let x = &self.store.live[pos as usize]; if x.source_id == source { live.push(x.clone()); } }
+                Kind::Vod => { let x = &self.store.vod[pos as usize]; if x.source_id == source { let mut item = x.clone(); item.plot = None; vod.push(item); } }
+                Kind::Series => { let x = &self.store.series[pos as usize]; if x.source_id == source { let mut item = x.clone(); item.plot = None; series.push(item); } }
+            }
+        }
+        json!({"source": source, "live": live, "vod": vod, "series": series})
+    }
+
+    pub fn cache_home_load(&mut self, source: &str, data: &str) -> Result<usize, String> {
+        #[derive(Deserialize)]
+        struct Home { source: String, live: Vec<Channel>, vod: Vec<Vod>, series: Vec<Series> }
+        let data: Home = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let total = data.live.len() + data.vod.len() + data.series.len();
+        if data.source != source || total > 4096 || data.live.iter().any(|x| x.source_id != source)
+            || data.vod.iter().any(|x| x.source_id != source) || data.series.iter().any(|x| x.source_id != source) { return Err("prévia inválida".into()); }
+        for item in data.live { let pos = self.home_preview.live.len() as u32; self.home_preview.by_id.insert(item.id.clone(), (Kind::Live, pos)); self.home_preview.live.push(item); }
+        for item in data.vod { let pos = self.home_preview.vod.len() as u32; self.home_preview.by_id.insert(item.id.clone(), (Kind::Vod, pos)); self.home_preview.vod.push(item); }
+        for item in data.series { let pos = self.home_preview.series.len() as u32; self.home_preview.by_id.insert(item.id.clone(), (Kind::Series, pos)); self.home_preview.series.push(item); }
+        Ok(total)
+    }
+
+    pub fn cache_home_clear(&mut self) { self.home_preview = Store::default(); }
+    pub fn cache_home_count(&self) -> usize { self.home_preview.by_id.len() }
+    pub fn cache_recommendations(&self) -> Value {
+        Value::Array(self.user.cache_recommendations.iter().filter_map(|id| self.item(id)).collect())
+    }
+
+    pub fn cache_recommendations_set(&mut self, ids: Vec<String>) -> bool {
+        let mut seen = HashSet::new();
+        let ids: Vec<_> = ids.into_iter().filter(|id| self.store.by_id.get(id).is_some_and(|(kind, _)| *kind != Kind::Live) && self.allowed_id(id) && seen.insert(id.clone())).take(40).collect();
+        if self.user.cache_recommendations == ids { return false; }
+        self.user.cache_recommendations = ids;
+        true
+    }
+
+    fn home_pos(&self, id: &str) -> Option<(Kind, u32)> {
+        let (kind, pos) = *self.home_preview.by_id.get(id)?;
+        (!locked_in_store(&self.home_preview, &self.user, self.unlocked, kind, pos)).then_some((kind, pos))
     }
 
     pub fn parsed_cache_page(
@@ -972,26 +1181,19 @@ impl Engine {
             }
             "vod" => {
                 let rows: Vec<Vod> = decode::<Rows<Vod>>(json, value)?.rows;
-                if rows.iter().any(|x| x.source_id != st.source_id) {
-                    return Err("fonte inválida".into());
-                }
-                let n = rows.len();
-                for (i, row) in rows.iter().enumerate() {
-                    let pos = (st.staging.vod.len() + i) as u32;
-                    st.preview_ids.insert(row.id.clone(), (Kind::Vod, pos));
-                    st.preview_cats[1].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
-                }
-                st.n_vod += n;
-                st.staging.vod.extend(rows);
-                n
+                push_cached_vod(st, rows)?
             }
             "series" => {
-                let rows: Vec<Series> = decode::<Rows<Series>>(json, value)?.rows;
+                let mut rows: Vec<Series> = decode::<Rows<Series>>(json, value)?.rows;
                 if rows.iter().any(|x| x.source_id != st.source_id) {
                     return Err("fonte inválida".into());
                 }
                 let n = rows.len();
-                for (i, row) in rows.iter().enumerate() {
+                for (i, row) in rows.iter_mut().enumerate() {
+                    if let Some((kind, plot)) = st.pending_plots.remove(&row.id) {
+                        if kind != Kind::Series { return Err("tipo de detalhe inválido".into()); }
+                        row.plot = Some(plot);
+                    }
                     let pos = (st.staging.series.len() + i) as u32;
                     st.preview_ids.insert(row.id.clone(), (Kind::Series, pos));
                     st.preview_cats[2].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
@@ -1024,6 +1226,7 @@ impl Engine {
     /// Prepara a geração temporária sem alterar o catálogo publicado.
     pub fn parsed_cache_index_begin(&mut self) -> Result<bool, String> {
         let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        if !st.pending_plots.is_empty() { return Err("detalhes sem item correspondente".into()); }
         st.base_epoch = self.store.epoch;
         if !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty()
             || !self.store.accounts.is_empty() || !self.store.episodes.is_empty() || !self.store.m3u_eps.is_empty() {
@@ -2086,9 +2289,7 @@ impl Engine {
 
     /// Índice leve da geração em restauração, enquanto a fonte ainda é validada.
     fn preview_store(&self) -> Option<&Store> {
-        if self.active_child() || (!self.unlocked && !self.user.locked_categories.is_empty())
-            || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty()
-            || !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty() {
+        if !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty() {
             return None;
         }
         let load = self.loading.as_ref()?;
@@ -2096,8 +2297,9 @@ impl Engine {
     }
 
     fn preview_pos(&self, id: &str) -> Option<(Kind, u32)> {
-        self.preview_store()?;
-        self.loading.as_ref()?.preview_ids.get(id).copied()
+        let store = self.preview_store()?;
+        let (kind, pos) = *self.loading.as_ref()?.preview_ids.get(id)?;
+        (!locked_in_store(store, &self.user, self.unlocked, kind, pos)).then_some((kind, pos))
     }
 
     fn preview_vod_pos(&self, id: &str) -> Option<u32> {
@@ -2321,6 +2523,11 @@ impl Engine {
     }
 
     pub fn counts(&self) -> Value {
+        if let Some(store) = self.preview_store() {
+            let unrestricted = !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty());
+            let count = |kind| if unrestricted { store.len(kind) } else { (0..store.len(kind) as u32).filter(|p| !locked_in_store(store, &self.user, self.unlocked, kind, *p)).count() };
+            return json!({"live":count(Kind::Live), "vod":count(Kind::Vod), "series":count(Kind::Series), "epg_channels":0, "epg_matched":0});
+        }
         if self.active_child() || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty() {
             if let Some((epoch, rev, value)) = self.child_counts_cache.borrow().as_ref() {
                 if *epoch == self.store.epoch && *rev == self.access_revision { return value.clone(); }
@@ -2331,9 +2538,9 @@ impl Engine {
             return value;
         }
         json!({
-            "live": self.preview_store().map_or(self.store.live.len(), |store| store.live.len()),
-            "vod": self.preview_store().map_or(self.store.vod.len(), |store| store.vod.len()),
-            "series": self.preview_store().map_or(self.store.series.len(), |store| store.series.len()),
+            "live": self.store.live.len(),
+            "vod": self.store.vod.len(),
+            "series": self.store.series.len(),
             "epg_channels": self.guide.total_epg_channels(),
             "epg_matched": self.guide.bindings.len(),
         })
@@ -2343,9 +2550,9 @@ impl Engine {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
         if let Some(store) = self.preview_store() {
                 let counts = &self.loading.as_ref().expect("prévia em carga").preview_cats[k as usize];
-                let out: Vec<Value> = store.cats[k as usize].iter().filter(|c| !c.hidden).map(|c| {
-                    json!({"id": c.id, "name": c.name, "count": counts.get(c.id.as_str()).map_or(0, Vec::len),
-                        "locked": self.user.locked_categories.iter().any(|id| id == &c.id)})
+                let out: Vec<Value> = store.cats[k as usize].iter().filter(|c| !c.hidden).filter_map(|c| {
+                    let count = counts.get(c.id.as_str()).map_or(0, |positions| positions.iter().filter(|p| !locked_in_store(store, &self.user, self.unlocked, k, **p)).count());
+                    (count > 0).then(|| json!({"id": c.id, "name": c.name, "count": count, "locked": false}))
                 }).collect();
                 return Ok(Value::Array(out));
         }
@@ -2450,7 +2657,7 @@ impl Engine {
                 if !self.unlocked && !category.is_empty() && self.user.locked_categories.iter().any(|id| id == category) {
                     return Ok(json!({"total": 0, "items": [], "locked": true}));
                 }
-                if category.is_empty() && min_rating10 == 0 && (sort != "rating" || k == Kind::Live) && (self.unlocked || self.user.locked_categories.is_empty()) {
+                if category.is_empty() && min_rating10 == 0 && (sort != "rating" || k == Kind::Live) && !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty()) {
                     let total = store.len(k);
                     let items: Vec<_> = (offset..total).take(limit.min(500)).map(|p| self.summary_from(store, k, p as u32)).collect();
                     return Ok(json!({"total": total, "items": items}));
@@ -2459,7 +2666,7 @@ impl Engine {
                     .filter(|p| {
                         let id = match k { Kind::Live => &store.live[*p as usize].id, Kind::Vod => &store.vod[*p as usize].id, Kind::Series => &store.series[*p as usize].id };
                         let cat = store.category_of(k, *p);
-                        let visible = self.unlocked || !cat.is_some_and(|id| self.user.locked_categories.iter().any(|locked| locked == id));
+                        let visible = !locked_in_store(store, &self.user, self.unlocked, k, *p);
                         let matches = category.is_empty() || (category == FAVORITES && self.is_fav(id)) || cat == Some(category);
                         visible && matches && (k == Kind::Live || min_rating10 == 0 || self.ratings.lookup(k, store, *p).is_some_and(|r| u32::from(r.rating10) >= min_rating10.min(100)))
                     }).collect();
@@ -3172,9 +3379,13 @@ impl Engine {
         if let (Some(store), Some((kind, pos))) = (self.preview_store(), self.preview_pos(id)) {
             return Some(self.summary_from(store, kind, pos));
         }
+        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| st.preview_ids.contains_key(id)) { return None; }
         if let Some((k, p)) = self.store.by_id.get(id) {
             if self.locked(*k, *p) { return None; }
             return Some(self.summary(*k, *p));
+        }
+        if let Some((kind, pos)) = self.home_pos(id) {
+            return Some(self.summary_from(&self.home_preview, kind, pos));
         }
         self.find_episode(id).filter(|e| self.allowed_id(&e.series_id)).map(|e| {
             json!({"id": e.id, "kind": "episode", "name": e.title, "season": e.season,
@@ -3183,17 +3394,22 @@ impl Engine {
     }
 
     fn find_episode(&self, id: &str) -> Option<iptv_core::model::Episode> {
-        self.store.find_episode(id)
+        self.preview_store().and_then(|store| store.find_episode(id)).or_else(|| self.store.find_episode(id))
     }
 
     fn allowed_id(&self, id: &str) -> bool {
-        self.store.by_id.get(id).is_some_and(|(kind, pos)| !self.locked(*kind, *pos))
+        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| st.preview_ids.contains_key(id)) { return self.preview_pos(id).is_some(); }
+        match self.store.by_id.get(id) {
+            Some((kind, pos)) => !self.locked(*kind, *pos),
+            None => self.home_pos(id).is_some(),
+        }
     }
 
     pub fn can_access_resume(&self, id: &str, series_id: &str) -> bool {
-        if self.store.by_id.contains_key(id) { return self.allowed_id(id); }
+        let staged = self.loading.as_ref().filter(|_| self.preview_store().is_some());
+        if self.store.by_id.contains_key(id) || self.home_preview.by_id.contains_key(id) || staged.is_some_and(|s| s.preview_ids.contains_key(id)) { return self.allowed_id(id); }
         if let Some(episode) = self.find_episode(id) { return self.allowed_id(&episode.series_id); }
-        if !series_id.is_empty() && self.store.by_id.contains_key(series_id) { return self.allowed_id(series_id); }
+        if !series_id.is_empty() && (self.store.by_id.contains_key(series_id) || self.home_preview.by_id.contains_key(series_id) || staged.is_some_and(|s| s.preview_ids.contains_key(series_id))) { return self.allowed_id(series_id); }
         !self.active_child()
     }
 
@@ -3253,7 +3469,7 @@ impl Engine {
 
     pub fn channel_by_number(&self, n: u32) -> Option<Value> {
         if let Some(store) = self.preview_store() {
-            let pos = store.live.iter().take(64).position(|item| item.number == Some(n))?;
+            let pos = store.live.iter().enumerate().find(|(i, item)| item.number == Some(n) && !locked_in_store(store, &self.user, self.unlocked, Kind::Live, *i as u32))?.0;
             return Some(self.summary_from(store, Kind::Live, pos as u32));
         }
         let p = *self.store.by_number.get(&n)?;
@@ -3279,17 +3495,14 @@ impl Engine {
     }
 
     pub fn series_info(&self, id: &str) -> Option<Value> {
-        if let (Some(store), Some((Kind::Series, pos))) = (self.preview_store(), self.preview_pos(id)) {
-            let mut out = self.summary_from(store, Kind::Series, pos);
-            out["loaded"] = json!(false);
-            return Some(out);
-        }
-        let (k, p) = *self.store.by_id.get(id)?;
-        if k != Kind::Series || self.locked(k, p) {
-            return None;
-        }
-        let mut out = self.summary(Kind::Series, p);
-        match self.store.episodes_of(id) {
+        let (store, mut out) = if let (Some(store), Some((Kind::Series, pos))) = (self.preview_store(), self.preview_pos(id)) {
+            (store, self.summary_from(store, Kind::Series, pos))
+        } else {
+            let (k, p) = *self.store.by_id.get(id)?;
+            if k != Kind::Series || self.locked(k, p) { return None; }
+            (&self.store, self.summary(Kind::Series, p))
+        };
+        match store.episodes_of(id) {
             None => out["loaded"] = json!(false),
             Some(eps) => {
                 out["loaded"] = json!(true);
@@ -3894,9 +4107,10 @@ impl Engine {
 
     /// Converte qualquer item reproduzível em `Channel` (formato que o núcleo de estado entende).
     fn as_channel(&self, id: &str) -> Option<Channel> {
+        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| st.preview_ids.contains_key(id)) && self.preview_pos(id).is_none() { return None; }
         if let Some((kind, pos)) = self.store.by_id.get(id) {
             if self.locked(*kind, *pos) { return None; }
-        } else if self.preview_pos(id).is_none() && !self.find_episode(id).is_some_and(|e| self.allowed_id(&e.series_id)) {
+        } else if self.preview_pos(id).is_none() && self.home_pos(id).is_none() && !self.find_episode(id).is_some_and(|e| self.allowed_id(&e.series_id)) {
             return None;
         }
         let plain = |id: &str, source: &str, name: &str, url: &str, logo: Option<String>| Channel {
@@ -3924,6 +4138,15 @@ impl Engine {
                 Kind::Series => return None,
             }
         }
+        if !self.store.by_id.contains_key(id) {
+            if let Some((kind, pos)) = self.home_pos(id) {
+                match kind {
+                    Kind::Live => return Some(self.home_preview.live[pos as usize].clone()),
+                    Kind::Vod => { let v = &self.home_preview.vod[pos as usize]; return Some(plain(&v.id, &v.source_id, &v.title, &v.url, v.cover.clone())); }
+                    Kind::Series => return None,
+                }
+            }
+        }
         match self.store.by_id.get(id) {
             Some((Kind::Live, p)) => Some(self.store.live[*p as usize].clone()),
             Some((Kind::Vod, p)) => {
@@ -3944,6 +4167,7 @@ impl Engine {
                     .by_id
                     .get(&e.series_id)
                     .map(|(_, p)| self.store.series[*p as usize].source_id.clone())
+                    .or_else(|| self.preview_store().and_then(|store| match self.preview_pos(&e.series_id) { Some((Kind::Series, p)) => store.series.get(p as usize).map(|s| s.source_id.clone()), _ => None }))
                     .unwrap_or_default();
                 Some(plain(&e.id, &source, &e.title, &e.url, None))
             }
@@ -3971,7 +4195,7 @@ impl Engine {
         let req = self.request_for(&ch);
         Ok(
             json!({"url": req.url, "headers": req.headers, "name": ch.name,
-                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _))) || matches!(self.preview_pos(id), Some((Kind::Live, _))), "access_ticket": self.access_revision}),
+                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _))) || matches!(self.preview_pos(id), Some((Kind::Live, _))) || matches!(self.home_pos(id), Some((Kind::Live, _))), "access_ticket": self.access_revision}),
         )
     }
 
@@ -4497,6 +4721,7 @@ impl Engine {
             progress: std::mem::take(&mut self.user.progress),
             recommendation_history: std::mem::take(&mut self.user.recommendation_history),
             cache_uses: std::mem::take(&mut self.user.cache_uses),
+            cache_recommendations: std::mem::take(&mut self.user.cache_recommendations),
             votes: std::mem::take(&mut self.user.votes),
             recommendation_cleared_at: self.user.recommendation_cleared_at,
             favorite_folders: std::mem::take(&mut self.user.favorite_folders),
@@ -4509,6 +4734,7 @@ impl Engine {
         self.user.progress = next.progress;
         self.user.recommendation_history = next.recommendation_history;
         self.user.cache_uses = next.cache_uses;
+        self.user.cache_recommendations = next.cache_recommendations;
         self.user.votes = next.votes;
         self.user.recommendation_cleared_at = next.recommendation_cleared_at;
         self.user.favorite_folders = next.favorite_folders;

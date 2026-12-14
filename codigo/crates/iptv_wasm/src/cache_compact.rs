@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use serde_json::{json, Value};
 use serde::{Deserialize, Serialize};
-use iptv_core::model::Episode;
+use iptv_core::model::{Episode, Vod};
 
 #[derive(Serialize, Deserialize)]
 struct PackedEpisode {
@@ -13,6 +13,44 @@ struct PackedEpisode {
 #[derive(Serialize, Deserialize)]
 struct PackedEpisodes {
     next: usize, done: bool, series: Vec<String>, rows: Vec<PackedEpisode>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PackedVod {
+    i: String, t: String, c: Option<String>, p: Option<String>, y: Option<i32>,
+    r: Option<f64>, d: Option<i64>, f: Option<String>, g: Option<usize>, u: String, z: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PackedVods { next: usize, done: bool, categories: Vec<String>, rows: Vec<PackedVod> }
+
+pub fn compact_vod(page: Value, prefix: &str) -> Result<Value, String> {
+    let next = page["next"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("página inválida")?;
+    let done = page["done"].as_bool().ok_or("página inválida")?;
+    let rows: Vec<Vod> = serde_json::from_value(page["rows"].clone()).map_err(|e| e.to_string())?;
+    let mut categories = Vec::new(); let mut ids = HashMap::<String, usize>::new();
+    let mut packed = Vec::with_capacity(rows.len());
+    for item in rows {
+        let category = item.category_id.map(|category| *ids.entry(category.clone()).or_insert_with(|| { categories.push(category); categories.len() - 1 }));
+        let (url, relative) = if prefix.is_empty() { (item.url.clone(), false) } else {
+            item.url.strip_prefix(prefix).map_or((item.url.clone(), false), |suffix| (suffix.to_owned(), true))
+        };
+        packed.push(PackedVod { i:item.id, t:item.title, c:item.cover, p:item.plot, y:item.year,
+            r:item.rating, d:item.duration_secs, f:item.container, g:category, u:url, z:relative });
+    }
+    serde_json::to_value(PackedVods { next, done, categories, rows: packed }).map_err(|e| e.to_string())
+}
+
+pub fn expand_vod(data: &str, prefix: &str, source: &str) -> Result<Vec<Vod>, String> {
+    let page: PackedVods = serde_json::from_str(data).map_err(|e| e.to_string())?;
+    let mut rows = Vec::with_capacity(page.rows.len());
+    for item in page.rows {
+        let category_id = match item.g { Some(i) => Some(page.categories.get(i).ok_or("índice de categoria inválido")?.clone()), None => None };
+        let url = if item.z { format!("{prefix}{}", item.u) } else { item.u };
+        rows.push(Vod { id:item.i, source_id:source.into(), title:item.t, cover:item.c, plot:item.p,
+            year:item.y, rating:item.r, duration_secs:item.d, container:item.f, category_id, url });
+    }
+    Ok(rows)
 }
 
 pub fn compact_episodes(page: Value, prefix: &str) -> Result<Value, String> {

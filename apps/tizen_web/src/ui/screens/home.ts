@@ -173,7 +173,7 @@ export class HomeScreen extends MainScreen {
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
-    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.stateRevision(), this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
+    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.stateRevision(), this.ctx.core.raw.cache_home_count?.() ?? 0, this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
   }
 
   private build(): void {
@@ -189,7 +189,9 @@ export class HomeScreen extends MainScreen {
       this.newsVersion = newsVersion;
       void this.loadNews(newsVersion);
     }
-    if (!this.skipRecommendationLoad) {
+    if (this.ctx.isBootLoading?.() && this.ctx.core.raw.cache_recommendations) {
+      try { this.recommendationItems = JSON.parse(this.ctx.core.raw.cache_recommendations()) as Item[]; } catch { this.recommendationItems = []; }
+    } else if (!this.skipRecommendationLoad) {
       const recSig = this.recommendationSignature();
       const cached = recommendationCache.get(this.ctx.core);
       if (cached?.signature === recSig) this.recommendationItems = cached.items;
@@ -381,6 +383,7 @@ export class HomeScreen extends MainScreen {
     }
     const items = hasSignals ? JSON.parse(raw.recommendations_finish()) as Item[] : [];
     if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+    if (!this.ctx.isBootLoading?.() && raw.cache_recommendations_set?.(JSON.stringify(items.map(item => item.id)))) this.ctx.persistUser();
     recommendationCache.set(this.ctx.core, { signature, items });
     this.recommendationItems = items;
     this.sig = '';

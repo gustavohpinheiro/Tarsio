@@ -115,6 +115,7 @@ export class App implements Ctx {
   private navigationGeneration = 0;
   private navigationOverlay: HTMLElement | null = null;
   private detailPending = false;
+  private detailsAwaitingId: string | null = null;
   private bootContinue: (() => void) | null = null;
 
   constructor() {
@@ -239,10 +240,17 @@ export class App implements Ctx {
       store: this.store,
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
+      homeIds: () => this.homeExtraIds(),
+      onHomeReady: () => { this.refresh(); finishBootOverlay(); },
+      onDetailsReady: () => {
+        if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) this.detailsAwaitingId = null;
+        this.refresh();
+      },
       onCacheProgress: (kind, percent) => {
         setBootStage({ id: 'catalog.' + kind, label: kind === 'vod' ? 'boot.movies' : kind === 'series' ? 'boot.series' : 'boot.live', status: 'running', percent });
         if (percent > 0 && !this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = true; this.refresh(); finishBootOverlay(); }
         else if (percent === 0 && this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = false; this.refresh(); }
+        else if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) { this.detailsAwaitingId = null; this.refresh(); }
       },
       onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
       onEpgUrls: (urls) => {
@@ -460,6 +468,7 @@ export class App implements Ctx {
       bootMeasure('cache e índices', cacheStart);
       this.persistUser();
       this.bootCatalogReady = true;
+      this.loader.scheduleHomeWrite();
       this.refresh();
       finishBootOverlay();
       offerAfterProfile();
@@ -802,6 +811,22 @@ export class App implements Ctx {
     if (!this.userWritable) return;
     this.userRev++;
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+    if (this.bootCatalogReady) this.loader?.scheduleHomeWrite();
+  }
+
+  private homeExtraIds(): string[] {
+    const ids: string[] = [];
+    let profiles: { id: string }[] = [{ id: 'default' }];
+    try { profiles = (JSON.parse(this.core.raw.profiles()) as { profiles: { id: string }[] }).profiles; } catch { /* perfil padrão */ }
+    for (const profile of profiles) {
+      const prefix = profile.id === 'default' ? '' : 'profile:' + profile.id + ':';
+      const recent = this.store.load<{ id: string }[]>(prefix + 'recentlive', []);
+      if (Array.isArray(recent)) for (const item of recent) if (typeof item.id === 'string') ids.push(item.id);
+      const resume = this.store.load<{ entries?: Record<string, { seriesId?: string; at?: number }> }>(prefix + 'resume', {});
+      const entries = Object.entries(resume.entries ?? {}).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 50);
+      for (const [id, entry] of entries) { ids.push(id); if (entry.seriesId) ids.push(entry.seriesId); }
+    }
+    return ids;
   }
 
   unlockPin(pin: string): boolean {
@@ -815,11 +840,13 @@ export class App implements Ctx {
   }
 
   openDetail(item: Item): void {
+    this.loader?.prioritizeDetails(item.kind === 'series');
     const generation = ++this.navigationGeneration;
     this.navigationOverlay?.remove();
     this.navigationOverlay = null;
     this.detailPending = true;
     this.closeOverlay();
+    this.detailsAwaitingId = this.bootCatalogReady ? null : item.id;
     void withLoading(tr('loading.detail'), () => {
       if (generation !== this.navigationGeneration) return;
       this.detailPending = false;
@@ -830,6 +857,7 @@ export class App implements Ctx {
   }
 
   private closeOverlay(): void {
+    this.detailsAwaitingId = null;
     if (this.overlay) {
       this.overlay.el.remove();
       this.overlay = null;

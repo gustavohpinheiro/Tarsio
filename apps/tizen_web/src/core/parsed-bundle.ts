@@ -2,7 +2,7 @@
 import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';
 import { TimingSamples } from './timings';
 
-const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series'];
+const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series', 'detail_vod', 'detail_series'];
 const MAGIC = 0x31424354; // TCB1
 
 export class ParsedBundleWriter {
