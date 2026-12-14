@@ -529,7 +529,7 @@ export class SourceLoader {
     }
     let homeReady = false;
     for (const source of sources) { this.checkCancelled(); homeReady = await this.loadHome(source) || homeReady; }
-    if (homeReady) this.d.onHomeReady?.();
+    if (homeReady) { recordTiming('cache.home.ready', performance.now() - timingStart); this.d.onHomeReady?.(); }
     let loaded = 0;
     for (const s of sources) {
       this.checkCancelled();

@@ -12,6 +12,8 @@ const cdp = `http://127.0.0.1:${process.env.BENCH_CDP_PORT || '9333'}`;
 const tab = await (await fetch(cdp + '/json/new?about:blank', { method: 'PUT' })).json();
 const ws = new WebSocket(tab.webSocketDebuggerUrl);
 await new Promise(r => ws.onopen = r);
+let playlistServer;
+try {
 let seq = 0; const pending = new Map();
 ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { pending.get(m.id)?.(m); pending.delete(m.id); } };
 const send = (method, params = {}) => new Promise(resolve => { const id = ++seq; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
@@ -20,7 +22,6 @@ await send('Page.enable');
 await send('Page.navigate', { url });
 await new Promise(r => setTimeout(r, 5000));
 const realPath = process.env.BENCH_PLAYLIST;
-let playlistServer;
 if (realPath) {
   playlistServer = createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', new URL(url).origin);
@@ -30,33 +31,41 @@ if (realPath) {
 }
 const seedStats = await evaljs(`(async () => {
   const src = { id:'bench', name:'Synthetic', kind:${realPath && process.env.BENCH_REFRESH === '1' ? "'m3u_url'" : "'m3u_file'"}, url:${realPath && process.env.BENCH_REFRESH === '1' ? `'http://127.0.0.1:${playlistServer.address().port}/playlist.m3u'` : "'synthetic.m3u'"}, username:null, secret_ref:null, user_agent:null, refresh_hours:12 };
+  for (const key of ['tn:user','tn:resume','tn:recentlive','tn:watched','tn:watchedat','bench:hot_id']) localStorage.removeItem(key);
   localStorage.setItem('tn:sources', JSON.stringify({v:1,data:[src]}));
   localStorage.setItem('tn:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
   localStorage.setItem('tn:source_attempts', JSON.stringify({v:1,data:{}}));
   const rows=['#EXTM3U'];
   const totals = { name:0, url:0, cover:0, group:0, extinf:0 };
+  function noise(seed, length) {
+    let x = (seed + 1) >>> 0, out = '';
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    for (let j = 0; j < length; j++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; out += alphabet[(x >>> 0) % alphabet.length]; }
+    return out;
+  }
+  function name(seed, value, length) { return value + noise(seed, length - value.length); }
   function synthetic(kind, id, title, seq) {
     const n = kind === 'live' ? 'LIVE' : kind === 'movie' ? 'FILMES' : 'SERIES';
     const group = (n + ' CAT ' + (id % 20)).padEnd(seq % 5 === 0 ? 16 : 17, 'G');
     const coverEnd = '/' + id + '.jpg';
-    const cover = 'http://img.invalid/' + 'c'.repeat((seq % 2 ? 77 : 76) - 19 - coverEnd.length) + coverEnd;
+    const cover = 'http://img.invalid/' + noise(id + 12345, (seq % 2 ? 77 : 76) - 19 - coverEnd.length) + coverEnd;
     const urlEnd = '/' + id + (kind === 'live' ? '.ts' : '.mp4');
-    const prefix = 'http://example.invalid/' + kind + '/';
-    const stream = prefix + 'x'.repeat((seq % 10 === 0 ? 52 : 53) - prefix.length - urlEnd.length) + urlEnd;
+    const prefix = 'http://example.invalid/' + kind + '/u/p/';
+    const stream = prefix + noise(id + 98765, (seq % 10 === 0 ? 52 : 53) - prefix.length - urlEnd.length) + urlEnd;
     const before = '#EXTINF:-1 tvg-id="" tvg-logo="' + cover + '" group-title="' + group + '"';
     const after = ',' + title;
     const target = seq % 5 < 2 ? 219 : 218;
-    const padding = ' tvg-name="' + 'n'.repeat(target - before.length - after.length - 12) + '"';
+    const padding = ' tvg-name="' + noise(id + 54321, target - before.length - after.length - 12) + '"';
     const extinf = before + padding + after;
     totals.name += title.length; totals.url += stream.length; totals.cover += cover.length;
     totals.group += group.length; totals.extinf += extinf.length;
     rows.push(extinf + '\\n' + stream);
   }
-  for(let i=0;i<3032;i++) synthetic('live', i, ('Channel '+i).padEnd(37, 'C'), i);
-  for(let i=0;i<31449;i++) synthetic('movie', i, ('Movie '+i).padEnd(30, 'M')+' (2020)', i + 3032);
+  for(let i=0;i<3032;i++) synthetic('live', i, name(i, 'Channel '+i+' ', 37), i);
+  for(let i=0;i<31449;i++) synthetic('movie', i, name(i, 'Movie '+i+' ', 30)+' (2020)', i + 3032);
   for(let i=0;i<261551;i++) {
     const series = i % 6917, episode = Math.floor(i / 6917) + 1;
-    synthetic('series', i, ('Series '+series).padEnd(30, 'S')+' S01E'+String(episode).padStart(2, '0'), i + 34481);
+    synthetic('series', i, name(series, 'Series '+series+' ', 30)+' S01E'+String(episode).padStart(2, '0'), i + 34481);
   }
   const bytes=${realPath ? `new Uint8Array(await (await fetch('http://127.0.0.1:${playlistServer.address().port}/')).arrayBuffer())` : `new TextEncoder().encode(rows.join('\\n')+'\\n')`};
   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('tarsio',1);r.onupgradeneeded=()=>r.result.createObjectStore('blobs');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
@@ -75,7 +84,7 @@ for (let run=1;run<=2;run++) {
   }
   await send('Profiler.start');
   await send('Page.navigate', {url});
-  let summary=[]; let manifest=false; let movieOpen=null; let movieDataAt=null;
+  let summary=[]; let manifest=false; let movieOpen=null; let movieDataAt=null; let movieFullAt=null;
   for(let i=0;i<1440;i++) {
     await new Promise(r=>setTimeout(r,250));
     summary=await evaljs(`window.__bootSummary ? window.__bootSummary() : []`) || [];
@@ -83,10 +92,11 @@ for (let run=1;run<=2;run++) {
       movieOpen=await evaljs(`new Promise(resolve=>{const app=window.__tarsio;if(!app || document.querySelector('.boot-overlay:not(.finished)'))return resolve(null);const started=performance.now();const home={at:started,screen:app.snap().screen,focusable:!!document.querySelector('.focusable')};app.go('movies');requestAnimationFrame(()=>resolve({home,elapsed:performance.now()-started,screen:app.snap().screen}))})`);
     }
     if (movieOpen && movieDataAt === null) movieDataAt=await evaljs(`window.__tarsio?.snap()?.screen === 'movies' && !document.querySelector('.boot-overlay:not(.finished)') && document.querySelector('.poster .pc-cap') ? performance.now() : null`);
+    if (movieOpen && movieFullAt === null) movieFullAt=await evaljs(`window.__tarsio?.snap()?.screen === 'movies' && window.__tarsio?.core?.page('vod', '', 0, 1)?.total === 31449 ? performance.now() : null`);
     if (i % 4 === 0) manifest=await evaljs(`new Promise(resolve=>{const r=indexedDB.open('tarsio',1);r.onsuccess=()=>{const d=r.result;const q=d.transaction('blobs').objectStore('blobs').get('parsed:bench:manifest');q.onsuccess=()=>{resolve(!!q.result);d.close()};q.onerror=()=>resolve(false)};r.onerror=()=>resolve(false)})`);
-    if (summary.some(x=>x.stage==='cache e índices') && manifest && movieDataAt !== null) break;
+    if (summary.some(x=>x.stage==='cache e índices') && manifest && movieDataAt !== null && movieFullAt !== null) break;
   }
-  if (!manifest || !summary.some(x=>x.stage==='cache e índices') || movieDataAt === null) throw Error('O cache ou o primeiro cartão não ficou pronto no prazo');
+  if (!manifest || !summary.some(x=>x.stage==='cache e índices') || movieDataAt === null || movieFullAt === null) throw Error('O cache ou a lista completa de filmes não ficou pronta no prazo');
   const tasks=await evaljs('window.__longTasks || []');
   const counts=await evaljs('window.__tarsio?.core?.snapshot()?.counts || null');
   const partCount=await evaljs(`new Promise(resolve=>{const r=indexedDB.open('tarsio',1);r.onsuccess=()=>{const d=r.result;const q=d.transaction('blobs').objectStore('blobs').count(IDBKeyRange.bound('parsed:bench:part:', 'parsed:bench:part:\\uffff'));q.onsuccess=()=>{resolve(q.result);d.close()};q.onerror=()=>resolve(null)};r.onerror=()=>resolve(null)})`);
@@ -120,7 +130,31 @@ for (let run=1;run<=2;run++) {
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.cpuprofile`), JSON.stringify(profile.result.profile));
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.tasks.json`), JSON.stringify({tasks, offset: timestamp - now / 1000}));
   const timings = await evaljs('window.__tnTimings || []');
-  console.log(JSON.stringify({run,summary,counts,manifest,partCount,movieOpen,movieDataAt,timings,longTasks:tasks.length,maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
+  if (run === 2 && !realPath) {
+    const home = timings.findIndex(t => t.stage === 'cache.home.ready');
+    const firstPart = timings.findIndex(t => t.stage.startsWith('cache.blob.read.'));
+    if (home < 0 || firstPart < 0 || home >= firstPart) throw Error('A Início não foi restaurada antes dos índices');
+  }
+  console.log(JSON.stringify({run,summary,counts,manifest,partCount,movieOpen,movieDataAt,movieFullAt,timings,longTasks:tasks.length,maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
+  if (process.env.BENCH_ASSERT === '1' && run === 2 && (movieFullAt >= 5000 || (timings.find(t => t.stage === 'cache.restore')?.ms ?? Infinity) >= 20000)) throw Error('Metas de boot não atingidas');
+  if (run === 1 && !realPath) {
+    await evaljs(`(async () => {
+      const app = window.__tarsio;
+      const id = app.core.page('vod', '', 20000, 1).items[0].id;
+      app.core.raw.toggle_favorite(id); app.persistUser();
+      for (let n=0; n<360; n++) {
+        const keys = await app.blobs.listKeys('parsed-home:bench:');
+        for (const key of keys) {
+          const b = await app.blobs.get(key);
+          if (!b) continue;
+          const home = JSON.parse(new TextDecoder().decode(b));
+          if (JSON.parse(home.payload).vod.some(item => item.id === id)) return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      throw new Error('A cópia pessoal não foi atualizada');
+    })()`);
+  }
 }
 if (process.env.BENCH_REFRESH === '1') {
   await evaljs('window.__longTasks = []');
@@ -152,6 +186,8 @@ if (process.env.BENCH_REFRESH === '1') {
   await writeFile(join(tmpdir(), 'tarsio-boot-3.tasks.json'), JSON.stringify({tasks, offset: timestamp - now / 1000}));
   console.log(JSON.stringify({run:'refresh-automatic-path', refresh, longTasks:tasks.length, maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
 }
-ws.close();
-await fetch(cdp + '/json/close/' + tab.id);
-playlistServer?.close();
+} finally {
+  ws.close();
+  await fetch(cdp + '/json/close/' + tab.id).catch(() => {});
+  playlistServer?.close();
+}
