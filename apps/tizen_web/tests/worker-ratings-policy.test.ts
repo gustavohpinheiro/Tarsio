@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import type { HostHandler } from '../src/core/worker-host';
-const state = vi.hoisted(() => ({ handlers: {} as Record<string, HostHandler>, calls: [] as boolean[], queue: 0, now: 0, fullAge: 29 }));
+const state = vi.hoisted(() => ({ handlers: {} as Record<string, HostHandler>, calls: [] as boolean[], queue: 0, now: 0, fullAge: 29, dataset: 0 }));
 vi.mock('../src/core/worker-host', () => ({ serveWorker: (_p: unknown, h: Record<string, HostHandler>) => { state.handlers = h; } }));
 vi.mock('../src/core/wasm', () => ({ loadCore: async () => ({ snapshot: () => ({counts:{live:0,vod:0,series:0}}), dispatch: () => [],
-  raw: { imdb_queue_begin: () => {}, imdb_queue_step: () => false, imdb_queue_result: () => state.queue,
+  raw: { imdb_queue_begin: () => {}, imdb_queue_begin_unrated: (at: number) => { state.dataset = at; }, imdb_queue_step: () => false, imdb_queue_result: () => state.queue,
     imdb_rating_count: () => 1, ratings_auto_plan: (_a: boolean, _u: number, _c: number, full: number, n: number, _k: number, now: number) =>
       JSON.stringify({ redo:false, ratings:false, full:n >= 25 && now - full >= 30 * 86400 }) } }) }));
 vi.mock('../src/core/sources', () => ({ SourceLoader: class { async loadAllFromCache() {} } }));
@@ -28,5 +28,6 @@ it('só dispara a passagem completa automática com 25 itens e 30 dias', async (
   await state.handlers.restore([{ sources: [] }], signal, progress);
   await state.handlers.ratings([{ auto:true, updatedAt:1, checkedAt:1, fullAt:1, signature:'' }], signal, progress);
   expect(state.calls).toEqual([false]);
+  expect(state.dataset).toBe(1);
   vi.unstubAllGlobals();
 });

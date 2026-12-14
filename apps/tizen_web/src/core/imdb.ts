@@ -521,7 +521,7 @@ export class ImdbManager {
         await this.runFull(now);
         didFull = true;
       }
-      if (plan.ratings && !didFull && this.known() > 0) await this.runRatings(now);
+      if (plan.ratings && !didFull && (this.known() > 0 || this.d.persistResults === false)) await this.runRatings(now);
       else if (!didFull && !plan.ratings) this.state.upToDate = true;
       await this.d.beforeWork?.();
       if (this.d.persistResults !== false) await this.persist();
@@ -651,14 +651,14 @@ export class ImdbManager {
         while (offset < batches.length) {
           merges.sample(() => {
             const start = nowMs();
-            do { this.raw.imdb_merge(batches[offset++]); } while (offset < batches.length && nowMs() - start < 4);
+            do { const batch = batches[offset++]; if (this.raw.imdb_merge_at) this.raw.imdb_merge_at(batch, now); else this.raw.imdb_merge(batch); } while (offset < batches.length && nowMs() - start < 4);
           });
           if (offset < batches.length) await yieldToUi();
         }
         merges.flush('background.imdb.merge.step');
       } else {
         const json = timeSync('background.imdb.resolve', () => job.finish(now));
-        timeSync('background.imdb.merge', () => this.raw.imdb_merge(json));
+        timeSync('background.imdb.merge', () => this.raw.imdb_merge_at ? this.raw.imdb_merge_at(json, now) : this.raw.imdb_merge(json));
       }
     } finally {
       job.free?.();

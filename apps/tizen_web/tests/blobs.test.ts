@@ -281,6 +281,76 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(JSON.parse(a.engine.counts()).live).toBe(401);
   });
 
+  it.each(['playlist', 'playlist-depois', 'parte', 'parte-depois', 'manifesto', 'manifesto-depois', 'ponteiro'])('descarta geração cancelada em %s', async (point) => {
+    const a = stack(); const old = enc(playlist()); let text = old;
+    const src: SourceRecord = { id:'atomica', name:'teste', kind:'m3u_url', url:'http://lista.invalid/p',
+      username:null, secret_ref:null, user_agent:null, refresh_hours:null };
+    const store = new Store(new MemoryKV()); const ctl = new AbortController();
+    const net = new Net({ fetchImpl: async () => ({ ok:true, status:200, headers:{get:()=>null}, arrayBuffer:async()=>text.buffer as ArrayBuffer }) });
+    const loader = new SourceLoader({ core:a.core, blobs:a.blobs, net, store, nowSec:()=>1, onStatus:()=>{},
+      offThread:true, isCancelled:()=>ctl.signal.aborted, cancelSignal:()=>ctl.signal });
+    await a.blobs.put('playlist:atomica', old); await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const previous = await a.inner.get('playlist:atomica');
+    const oldManifest = await a.blobs.get('parsed:atomica:manifest');
+    const put = a.inner.put.bind(a.inner);
+    vi.spyOn(a.inner, 'put').mockImplementation(async (key, bytes, signal) => {
+      const target = point.replace('-depois', '');
+      const hit = target === 'playlist' ? key.startsWith('playlist:atomica:generation:') :
+        target === 'parte' ? key.startsWith('parsed:atomica:part:') :
+        target === 'manifesto' ? key.startsWith('parsed:atomica:manifest:') : key === 'parsed-generation:atomica';
+      if (hit && !point.endsWith('-depois')) ctl.abort();
+      await put(key, bytes, signal);
+      if (hit && point.endsWith('-depois')) ctl.abort();
+    });
+    text = enc(playlist() + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
+    loader.beginGeneration(src.id);
+    try {
+      await loader.refresh(src);
+      if (!await loader.waitForParsed(src.id)) throw new Error('cache incompleto');
+      await loader.finishGeneration(src.id, true);
+    } catch { await loader.finishGeneration(src.id, false); }
+    expect(ctl.signal.aborted).toBe(true);
+    expect(await a.inner.get('playlist:atomica')).toEqual(previous);
+    expect(await a.blobs.get('parsed:atomica:manifest')).toEqual(oldManifest);
+    expect(await a.blobs.get('parsed-generation:atomica')).toBeNull();
+    expect(await a.inner.listKeys('playlist:atomica:generation:')).toEqual([]);
+  });
+  it('publica playlist e catálogo juntos pela nova geração e reabre após boot', async () => {
+    const a = stack(); const old = enc(playlist()); let text = old;
+    const src: SourceRecord = { id:'publicada', name:'teste', kind:'m3u_url', url:'http://lista.invalid/p',
+      username:null, secret_ref:null, user_agent:null, refresh_hours:null };
+    const store = new Store(new MemoryKV());
+    const net = new Net({ fetchImpl: async () => ({ ok:true, status:200, headers:{get:()=>null}, arrayBuffer:async()=>text.buffer as ArrayBuffer }) });
+    const loader = new SourceLoader({ core:a.core, blobs:a.blobs, net, store, nowSec:()=>1, onStatus:()=>{}, offThread:true });
+    await a.blobs.put('playlist:publicada', old); await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    text = enc(playlist() + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
+    loader.beginGeneration(src.id); await loader.refresh(src);
+    expect(await loader.waitForParsed(src.id)).toBe(true);
+    expect(await a.blobs.get('parsed-generation:publicada')).toBeNull();
+    await loader.finishGeneration(src.id, true);
+    expect(await a.blobs.get('parsed-generation:publicada')).not.toBeNull();
+    const next = stack(); const blobs = new PackedBlobStore(a.inner); blobs.setCodec(next.codec);
+    const reloaded = new SourceLoader({ core:next.core, blobs, net, store, nowSec:()=>1, onStatus:()=>{} });
+    expect(await reloaded.loadFromCache(src)).toBe(true);
+    expect(JSON.parse(next.engine.counts()).live).toBe(401);
+  });
+  it('aceita geração vinculada ao manifesto e à playlist em chaves legadas', async () => {
+    const a = stack(); const src: SourceRecord = { id:'compat', name:'teste', kind:'m3u_url',
+      url:'http://lista.invalid/p', username:null, secret_ref:null, user_agent:null, refresh_hours:null };
+    const store = new Store(new MemoryKV()); const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } });
+    const loader = new SourceLoader({ core:a.core, blobs:a.blobs, net, store, nowSec:()=>1, onStatus:()=>{} });
+    await a.blobs.put('playlist:compat', enc(playlist())); await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = JSON.parse(new TextDecoder().decode((await a.blobs.get('parsed:compat:manifest'))!));
+    manifest.generation = 'geracao-antiga';
+    await a.blobs.put('parsed:compat:manifest', enc(JSON.stringify(manifest)));
+    await a.blobs.put('parsed-generation:compat', enc('geracao-antiga'));
+    const b = stack(); const blobs = new PackedBlobStore(a.inner); blobs.setCodec(b.codec);
+    const parser = vi.spyOn(b.engine, 'load_m3u_begin');
+    const restored = new SourceLoader({ core:b.core, blobs, net, store, nowSec:()=>1, onStatus:()=>{} });
+    expect(await restored.loadFromCache(src)).toBe(true);
+    expect(parser).not.toHaveBeenCalled();
+    expect(JSON.parse(b.engine.counts()).live).toBe(400);
+  });
   it('JSON e texto pequeno', async () => {
     const { blobs } = stack();
     const json = enc(JSON.stringify({ cats: '[]', items: '[{"a":1}]' }));

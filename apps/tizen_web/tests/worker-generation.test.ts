@@ -1,0 +1,32 @@
+import { expect, it, vi } from 'vitest';
+import type { HostHandler } from '../src/core/worker-host';
+const state = vi.hoisted(() => ({ handlers: {} as Record<string, HostHandler>, steps: [] as string[], abort: false }));
+vi.mock('../src/core/worker-host', () => ({ serveWorker: (_p: unknown, h: Record<string, HostHandler>) => { state.handlers = h; } }));
+vi.mock('../src/core/wasm', () => ({ loadCore: async () => ({ snapshot: () => ({counts:{live:0,vod:0,series:0}}), dispatch: () => [], raw: {} }) }));
+vi.mock('../src/core/sources', () => ({ SourceLoader: class {
+  async loadAllFromCache() {}
+  beginGeneration() { state.steps.push('begin'); }
+  async refresh() { state.steps.push('refresh'); return {live:0,vod:0,series:0}; }
+  wasUnchanged() { return false; }
+  async waitForParsed() { state.steps.push('parsed'); if (state.abort) state.abort = false; return true; }
+  async finishGeneration(_id: string, publish: boolean) { state.steps.push(publish ? 'publish' : 'discard'); }
+} }));
+vi.mock('../src/core/storage', () => ({ IdbBlobStore: class { async get() { return null; } }, MemoryBlobStore: class {},
+  MemoryKV: class {}, Store: class { private values = new Map(); save(k: string,v: unknown) { this.values.set(k,v); } load(k: string,d: unknown) { return this.values.get(k) ?? d; } } }));
+
+it('só troca ponteiro depois do catálogo completo e descarta se cancelado antes', async () => {
+  vi.stubGlobal('self', { addEventListener: () => {}, postMessage: () => {} });
+  await import('../src/core/core-worker'); const ctl = new AbortController(); const progress = () => {};
+  await state.handlers.initialize([], ctl.signal, progress);
+  await state.handlers.restore([{ sources: [], backgroundRefresh:true }], ctl.signal, progress);
+  const src = { id:'s' }; state.steps = [];
+  await state.handlers.refresh([src, false], ctl.signal, progress);
+  expect(state.steps).toEqual(['begin', 'refresh', 'parsed', 'publish']);
+  state.steps = [];
+  const interrupted = new AbortController();
+  const loader = state.handlers.refresh([src, false], interrupted.signal, progress);
+  interrupted.abort();
+  await expect(loader).rejects.toMatchObject({ name:'AbortError' });
+  expect(state.steps).toEqual(['begin', 'refresh', 'parsed', 'discard']);
+  vi.unstubAllGlobals();
+});

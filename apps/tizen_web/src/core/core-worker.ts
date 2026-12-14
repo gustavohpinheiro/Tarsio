@@ -200,13 +200,22 @@ serveWorker(self as unknown as HostPort, {
     operationSignal = signal;
     refreshAutomatic = args[1] === false;
     if (!refreshAutomatic) { refreshPaused = false; refreshRate = 0; refreshDeadline = 0; }
+    loader.beginGeneration(source.id);
+    let published = false;
     try {
       lastDiff = null; lastM3u = null;
       const result = await loader.refresh(source, args[1] !== false);
-      if (!await loader.waitForParsed(source.id)) throw new Error('cache analisado indisponível');
-      return { result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
+      const unchanged = loader.wasUnchanged(source.id);
+      if (!unchanged && !await loader.waitForParsed(source.id)) throw new Error('cache analisado indisponível');
+      if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+      await loader.finishGeneration(source.id, !unchanged);
+      published = true;
+      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
     }
-    finally { statusSink = null; operationSignal = null; refreshAutomatic = false; }
+    finally {
+      if (!published) await loader.finishGeneration(source.id, false).catch(() => {});
+      statusSink = null; operationSignal = null; refreshAutomatic = false;
+    }
   },
   ratings: async (args, signal) => {
     if (!core || !workerStore) throw new Error('Catálogo não restaurado');
@@ -236,7 +245,8 @@ serveWorker(self as unknown as HostPort, {
       }
       const raw = core.raw;
       if (raw.imdb_queue_begin && raw.imdb_queue_step && raw.imdb_queue_result) {
-        raw.imdb_queue_begin();
+        if (raw.imdb_queue_begin_unrated) raw.imdb_queue_begin_unrated(manager.meta.updatedAt);
+        else raw.imdb_queue_begin();
         let more: boolean;
         do {
           await waitRefreshReady();

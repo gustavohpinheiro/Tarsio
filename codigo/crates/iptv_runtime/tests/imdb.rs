@@ -366,3 +366,47 @@ fn erro_de_rede_vira_mensagem() {
     assert_eq!(st.state.mode, ImdbMode::Idle);
     assert_eq!(st.ratings, 0);
 }
+
+#[test]
+fn negativos_anteriores_ao_conjunto_voltam_uma_vez() {
+    let state = Arc::new(Srv::default());
+    let base = serve(Arc::clone(&state));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    rt.imdb_set_index_enabled(false);
+    rt.imdb_start(false); wait(&rt);
+    let many: Vec<(String, String)> = (0..30).map(|i| (format!("n{i}"), format!("Novo Filme {i}"))).collect();
+    let refs: Vec<(&str, &str)> = many.iter().map(|(a,b)| (a.as_str(), b.as_str())).collect();
+    rt.write(|s| {
+        s.refresh_source("s", &catalog(&refs)).unwrap();
+        let keys: Vec<_> = s.ratings_needed().unwrap().keys().collect();
+        s.merge_imdb_matches(&[], &keys, 500).unwrap();
+        s.set_setting("imdb.full_at", "1000").unwrap();
+        s.set_setting("imdb.checked_at", "1000").unwrap();
+        // Instalação antiga ainda não gravou a versão do conjunto.
+        s.set_setting("imdb.dataset_at", "").unwrap();
+    });
+    assert_eq!(rt.imdb_status().queue, 0);
+    assert!(rt.imdb_auto_check()); wait(&rt);
+    assert_eq!(state.full_gets.load(Ordering::SeqCst), 4);
+    rt.write(|s| s.set_setting("imdb.checked_at", "1000").unwrap());
+    assert!(rt.imdb_auto_check()); wait(&rt);
+    assert_eq!(state.full_gets.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn verifica_conjunto_mesmo_se_todas_as_tentativas_forem_negativas() {
+    let state = Arc::new(Srv::default());
+    let base = serve(Arc::clone(&state));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    rt.write(|s| s.refresh_source("s", &catalog(&[("1", "Sem Correspondência")])).unwrap());
+    rt.imdb_start(false); wait(&rt);
+    assert_eq!(rt.imdb_status().ratings, 0);
+    assert!(rt.imdb_status().updated_at.is_some());
+    *state.version.lock().unwrap() = 1;
+    rt.write(|s| s.set_setting("imdb.checked_at", "1000").unwrap());
+    assert!(rt.imdb_auto_check()); wait(&rt);
+    assert_eq!(state.ratings_gets.load(Ordering::SeqCst), 2);
+    assert_eq!(state.full_gets.load(Ordering::SeqCst), 2);
+}

@@ -682,7 +682,7 @@ impl Engine {
 
     pub fn imdb_queue_begin(&mut self) { self.inner.imdb_queue_begin(); }
 
-    pub fn imdb_queue_begin_unrated(&mut self) { self.inner.imdb_queue_begin_unrated(); }
+    pub fn imdb_queue_begin_unrated(&mut self, dataset_at: f64) { self.inner.imdb_queue_begin_unrated(dataset_at as i64); }
 
     pub fn imdb_queue_step(&mut self, limit: u32) -> Result<bool, JsError> {
         self.inner.imdb_queue_step(limit as usize).map_err(|e| JsError::new(&e))
@@ -729,6 +729,10 @@ impl Engine {
             .imdb_merge(result_json)
             .map(|n| n as u32)
             .map_err(js)
+    }
+
+    pub fn imdb_merge_at(&mut self, result_json: &str, now: f64) -> Result<u32, JsError> {
+        self.inner.imdb_merge_at(result_json, now as i64).map(|n| n as u32).map_err(js)
     }
 
     /// Aplica o resultado de `ImdbRatingsJob.finish`. Devolve quantas notas mudaram.

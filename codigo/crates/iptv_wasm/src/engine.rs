@@ -253,7 +253,7 @@ pub struct Engine {
 }
 
 struct ImdbQueueJob {
-    epoch: u64, revision: u64, pos: usize, series: bool,
+    epoch: u64, revision: u64, pos: usize, series: bool, dataset_at: Option<i64>,
     names: [HashMap<String, String>; 2],
     needed: iptv_ratings::NeededSet,
 }
@@ -2489,12 +2489,13 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.imdb_queue_job = Some(ImdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+            pos: 0, series: false, dataset_at: None, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
     }
 
     /// Compatibilidade: mantém o cache negativo enquanto não houver data por título.
-    pub fn imdb_queue_begin_unrated(&mut self) {
+    pub fn imdb_queue_begin_unrated(&mut self, dataset_at: i64) {
         self.imdb_queue_begin();
+        if let Some(job) = self.imdb_queue_job.as_mut() { job.dataset_at = Some(dataset_at); }
     }
 
     /// Devolve verdadeiro enquanto restam itens; erro se o catálogo ou notas mudaram.
@@ -2517,7 +2518,7 @@ impl Engine {
             let names = &job.names[usize::from(job.series)];
             let group = cat.and_then(|id| names.get(id)).map_or("", String::as_str);
             job.needed.add_if(kind, title, year, group, |k, key| {
-                !self.ratings.is_seen(k.as_char(), key)
+                job.dataset_at.map_or_else(|| !self.ratings.is_seen(k.as_char(), key), |at| self.ratings.needs_dataset(k.as_char(), key, at))
             });
             job.pos += 1;
             remaining -= 1;
@@ -2592,7 +2593,7 @@ impl Engine {
     }
 
     pub fn imdb_apply_records(&mut self, json: &str) -> Result<usize, String> {
-        #[derive(Deserialize)] struct Page { records: Vec<iptv_ratings::RatingRecord>, #[serde(default)] seen: Vec<(String, String)> }
+        #[derive(Deserialize)] struct Page { records: Vec<iptv_ratings::RatingRecord>, #[serde(default)] seen: Vec<crate::ratings::SeenState> }
         let page: Page = serde_json::from_str(json).map_err(|e| format!("notas inválidas: {e}"))?;
         let changed = self.ratings.apply_records(page.records, page.seen);
         if changed > 0 { self.recommendation_revision += 1; }
@@ -2603,10 +2604,14 @@ impl Engine {
 
     /// Funde o resultado (JSON de `ImdbJob.finish`) no cache; devolve quantas notas novas.
     pub fn imdb_merge(&mut self, result_json: &str) -> Result<usize, String> {
+        self.imdb_merge_at(result_json, 0)
+    }
+
+    pub fn imdb_merge_at(&mut self, result_json: &str, now: i64) -> Result<usize, String> {
         let res: iptv_ratings::RatingsResult =
             serde_json::from_str(result_json).map_err(|e| format!("resultado inválido: {e}"))?;
         self.recommendation_revision += 1;
-        Ok(self.ratings.merge(res))
+        Ok(self.ratings.merge(res, now))
     }
 
     /// Aplica a atualização diferencial (JSON `[{imdb_id,rating10,votes}]`); devolve os mudados.

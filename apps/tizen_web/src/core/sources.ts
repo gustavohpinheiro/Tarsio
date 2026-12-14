@@ -84,6 +84,7 @@ export class SourceLoader {
   private backgroundWorkers = new Map<string, WorkerRpc>();
   private backgroundCancels = new Map<string, AbortController>();
   private backgroundPreparing = new Set<string>();
+  private stagedGeneration: { id: string; generation: string } | null = null;
 
   constructor(private readonly d: LoaderDeps) {}
 
@@ -243,10 +244,67 @@ export class SourceLoader {
     return (hash >>> 0).toString(16);
   }
 
+  private async playlistGeneration(id: string): Promise<string> {
+    if (this.stagedGeneration?.id === id) return this.stagedGeneration.generation;
+    const value = await this.d.blobs.get(`parsed-generation:${id}`);
+    return value ? dec(value) : '';
+  }
+
+  private manifestKey(id: string, generation: string): string {
+    return generation ? `parsed:${id}:manifest:${generation}` : `parsed:${id}:manifest`;
+  }
+
+  private playlistKey(id: string, generation: string): string {
+    return generation ? `playlist:${id}:generation:${generation}` : `playlist:${id}`;
+  }
+
+  private async readManifest(id: string, generation: string): Promise<Uint8Array | null> {
+    const current = await this.d.blobs.get(this.manifestKey(id, generation));
+    if (current || !generation) return current;
+    const legacy = await this.d.blobs.get(`parsed:${id}:manifest`);
+    if (!legacy) return null;
+    try { return (JSON.parse(dec(legacy)) as { generation?: string }).generation === generation ? legacy : null; }
+    catch { return null; }
+  }
+
+  beginGeneration(id: string): void {
+    this.stagedGeneration = { id, generation: `${Date.now()}-${Math.random().toString(36).slice(2)}` };
+  }
+
+  async finishGeneration(id: string, publish: boolean): Promise<void> {
+    const stage = this.stagedGeneration;
+    if (!stage || stage.id !== id) throw new Error('geração não iniciada');
+    if (publish) {
+      this.checkCancelled();
+      await this.d.blobs.put(`parsed-generation:${id}`, enc(stage.generation), this.d.cancelSignal?.());
+      this.stagedGeneration = null;
+    } else {
+      try {
+        await this.d.blobs.delete(this.playlistKey(id, stage.generation));
+        const data = await this.d.blobs.get(this.manifestKey(id, stage.generation));
+        if (data) {
+          try {
+            const manifest = JSON.parse(dec(data)) as { parts?: { key: string }[] };
+            for (const part of manifest.parts ?? []) if (part.key.startsWith(`parsed:${id}:part:${stage.generation}:`)) await this.d.blobs.delete(part.key);
+          } catch { /* também tenta listar partes abaixo */ }
+        }
+        await this.d.blobs.delete(this.manifestKey(id, stage.generation));
+        for (const key of await this.d.blobs.listKeys?.(`parsed:${id}:part:${stage.generation}:`) ?? []) await this.d.blobs.delete(key);
+      } finally { this.stagedGeneration = null; }
+    }
+  }
+
   private async invalidateParsed(id: string): Promise<void> {
     this.parsedGeneration.set(id, (this.parsedGeneration.get(id) ?? 0) + 1);
     await this.parsedWrites.get(id);
+    if (this.stagedGeneration?.id === id) return;
     const prefix = `parsed:${id}:part:`;
+    const generation = await this.playlistGeneration(id);
+    if (generation) {
+      await this.d.blobs.delete(this.manifestKey(id, generation));
+      await this.d.blobs.delete(`parsed-generation:${id}`);
+      await this.d.blobs.delete(this.playlistKey(id, generation));
+    }
     const old = await this.d.blobs.get(`parsed:${id}:manifest`);
     await this.d.blobs.delete(`parsed:${id}:manifest`);
     if (this.d.blobs.listKeys) {
@@ -260,7 +318,9 @@ export class SourceLoader {
   private async cleanParsedOrphans(id: string): Promise<void> {
     if (!this.d.blobs.listKeys) return;
     const prefix = `parsed:${id}:part:`;
-    const manifest = await this.d.blobs.get(`parsed:${id}:manifest`);
+    const generation = await this.playlistGeneration(id);
+    const activeManifest = this.manifestKey(id, generation);
+    const manifest = await this.readManifest(id, generation);
     const keep = new Set<string>();
     if (manifest) {
       try {
@@ -273,19 +333,23 @@ export class SourceLoader {
       if (!keep.has(key)) await this.d.blobs.delete(key);
       if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
     }
+    for (const key of await this.d.blobs.listKeys(`parsed:${id}:manifest:`)) if (key !== activeManifest) await this.d.blobs.delete(key);
+    for (const key of await this.d.blobs.listKeys(`playlist:${id}:generation:`)) if (key !== this.playlistKey(id, generation)) await this.d.blobs.delete(key);
   }
 
   private async readParsed(s: SourceRecord): Promise<boolean> {
     const raw = this.d.core.raw;
     if (!raw.parsed_cache_version || !raw.parsed_cache_begin || !raw.parsed_cache_push || !raw.parsed_cache_commit) return false;
-    const data = await this.d.blobs.get(`parsed:${s.id}:manifest`);
+    const generation = await this.playlistGeneration(s.id);
+    const data = await this.readManifest(s.id, generation);
     if (!data) return false;
     let begun = false;
     const pushSamples = new TimingSamples();
     const indexSamples = new TimingSamples();
     let reader: ParsedBundleWorker | null = null;
     try {
-      const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+      const m = JSON.parse(dec(data)) as { version: number; signature: string; generation?: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+      if ((m.generation ?? '') !== generation) return false;
       if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== 4 || (m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : ['metadata', 'vod', 'live', 'episodes']).some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
       if (m.version >= 3) reader = await timeAsync('cache.parsed.worker_open', () => ParsedBundleWorker.open(this.d.backgroundTestLegacy));
@@ -376,7 +440,9 @@ export class SourceLoader {
     if (!raw.parsed_cache_version || !raw.parsed_cache_epoch || !raw.parsed_cache_page) return;
     const epoch = raw.parsed_cache_epoch();
     const gen = this.parsedGeneration.get(s.id) ?? 0;
-    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const generation = await this.playlistGeneration(s.id);
+    const nonce = this.stagedGeneration?.id === s.id ? generation : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const manifestKey = this.manifestKey(s.id, generation);
     const parts: { key: string; kind: string }[] = [];
     const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
     const current = () => !this.d.cancelSignal?.()?.aborted && raw.parsed_cache_epoch?.() === epoch && (this.parsedGeneration.get(s.id) ?? 0) === gen && this.d.sourceExists?.(s.id) !== false;
@@ -407,12 +473,12 @@ export class SourceLoader {
         }
       }
       if (!current()) throw new Error('geração alterada');
-      const previous = await this.d.blobs.get(`parsed:${s.id}:manifest`);
+      const previous = await this.d.blobs.get(manifestKey);
       if (!current()) throw new Error('geração alterada');
-      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: 4, signature: this.parsedSignature(s), counts, parts })), this.d.cancelSignal?.());
+      await this.d.blobs.put(manifestKey, enc(JSON.stringify({ version: 4, signature: this.parsedSignature(s), generation, counts, parts })), this.d.cancelSignal?.());
       if (!current()) {
-        const saved = await this.d.blobs.get(`parsed:${s.id}:manifest`);
-        if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) await this.d.blobs.delete(`parsed:${s.id}:manifest`); } catch { /* manifesto inválido */ } }
+        const saved = await this.d.blobs.get(manifestKey);
+        if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) await this.d.blobs.delete(manifestKey); } catch { /* manifesto inválido */ } }
         throw new Error('geração alterada');
       }
       this.d.store.save(backoffKey, 0);
@@ -434,7 +500,7 @@ export class SourceLoader {
       const entries = sources.map(s => ({ manifest: `parsed:${s.id}:manifest`, part: `parsed:${s.id}:part:` }));
       let started = performance.now();
       for (const key of await this.d.blobs.listKeys('parsed:')) {
-        if (!entries.some(entry => key === entry.manifest || key.startsWith(entry.part))) await this.d.blobs.delete(key);
+        if (!entries.some(entry => key === entry.manifest || key.startsWith(entry.manifest + ':') || key.startsWith(entry.part))) await this.d.blobs.delete(key);
         if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
       }
     }
@@ -568,7 +634,11 @@ export class SourceLoader {
   /** Bytes da playlist como gravados: `playlist:` (baixada) ou `upload:` (arquivo escolhido). */
   private async readPlaylist(id: string): Promise<{ key: string; bytes: Uint8Array } | null> {
     const ps = this.packedStore();
-    for (const key of [`playlist:${id}`, `upload:${id}`]) {
+    const generation = await this.playlistGeneration(id);
+    const legacy = generation && await this.d.blobs.get(`parsed:${id}:manifest`);
+    let legacyMatches = false;
+    if (legacy) { try { legacyMatches = (JSON.parse(dec(legacy)) as { generation?: string }).generation === generation; } catch { /* inválido */ } }
+    for (const key of generation ? [this.playlistKey(id, generation), ...(legacyMatches ? [`playlist:${id}`] : [])] : [`playlist:${id}`, `upload:${id}`]) {
       const bytes = ps ? await ps.getStored(key) : await this.d.blobs.get(key);
       if (bytes) return { key, bytes };
     }
@@ -930,7 +1000,11 @@ export class SourceLoader {
       if (!engine.load_m3u_prepare || !engine.load_m3u_commit) throw new Error('núcleo sem staging M3U');
       const ps = this.packedStore();
       const existing = source.kind === 'm3u_url' ? this.httpState(id) : undefined;
-      const valid = this.loadedSources.has(id) && existing?.signature === this.parsedSignature(source) && !!(await this.d.blobs.get(`parsed:${id}:manifest`)) ? existing : undefined;
+      const activeGeneration = this.stagedGeneration?.id === id ? this.stagedGeneration : null;
+      this.stagedGeneration = null;
+      const existingGeneration = await this.playlistGeneration(id);
+      this.stagedGeneration = activeGeneration;
+      const valid = this.loadedSources.has(id) && existing?.signature === this.parsedSignature(source) && !!(await this.readManifest(id, existingGeneration)) ? existing : undefined;
       const headers: Record<string, string> = {};
       if (valid?.etag) headers['If-None-Match'] = valid.etag;
       if (valid?.modified) headers['If-Modified-Since'] = valid.modified;
@@ -1031,7 +1105,7 @@ export class SourceLoader {
           checkCurrent();
           await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
           checkCurrent();
-          await timeAsync('update.put_stored', () => ps.putStored(`playlist:${id}`, packed!, this.d.cancelSignal?.()));
+          await timeAsync('update.put_stored', () => ps.putStored(this.playlistKey(id, this.stagedGeneration?.id === id ? this.stagedGeneration.generation : ''), packed!, this.d.cancelSignal?.()));
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
           checkCurrent();
@@ -1080,7 +1154,7 @@ export class SourceLoader {
         checkCurrent();
         await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
         checkCurrent();
-        if (!fromUpload) await timeAsync('update.put_stored', () => this.d.blobs.put(`playlist:${id}`, bytes, this.d.cancelSignal?.()));
+        if (!fromUpload) await timeAsync('update.put_stored', () => this.d.blobs.put(this.playlistKey(id, this.stagedGeneration?.id === id ? this.stagedGeneration.generation : ''), bytes, this.d.cancelSignal?.()));
         await this.waitUntilIdle();
         checkCurrent();
         raw = await timeAsync('update.commit', () => this.commitPreparedM3u(checkCurrent, true));
@@ -1127,7 +1201,7 @@ export class SourceLoader {
   /** Aguarda o manifesto completo antes de outra instância adotar a geração. */
   async waitForParsed(sourceId: string): Promise<boolean> {
     await this.parsedWrites.get(sourceId);
-    return !!(await this.d.blobs.get(`parsed:${sourceId}:manifest`));
+    return !!(await this.d.blobs.get(this.manifestKey(sourceId, await this.playlistGeneration(sourceId))));
   }
 
   private async stageXtreamPart(acc: { base: string; user: string; pass: string }, kind: string, cats: string, items: string, checkCurrent: () => void): Promise<number> {

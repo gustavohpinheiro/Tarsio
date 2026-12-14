@@ -236,6 +236,8 @@ fn cache_negativo_fila_e_refazer() {
     let q: Vec<_> = st.imdb_queue().unwrap().keys().map(|(_, k)| k).collect();
     assert_eq!(q, ["teta|0"]);
     assert_eq!(st.imdb_new_item_count().unwrap(), 1);
+    assert_eq!(st.imdb_queue_unrated(1000).unwrap().len(), 1);
+    assert_eq!(st.imdb_queue_unrated(1001).unwrap().len(), 4);
     // um novo casamento não mexe no que já estava casado
     st.merge_imdb_matches(
         &[rec("s", "teta|0", "tt3", 80, 10)],

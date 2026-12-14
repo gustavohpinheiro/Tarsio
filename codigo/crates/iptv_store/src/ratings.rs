@@ -208,11 +208,11 @@ impl Store {
     }
 
     /// Após mudança da base, reconsidera itens ainda sem nota, inclusive cache negativo.
-    pub fn imdb_queue_unrated(&self) -> Result<NeededSet> {
+    pub fn imdb_queue_unrated(&self, dataset_at: i64) -> Result<NeededSet> {
         let mut needed = self.ratings_needed()?;
         let rated: HashSet<(String, String)> = {
-            let mut st = self.conn.prepare("SELECT kind, k FROM imdb_ratings")?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut st = self.conn.prepare("SELECT kind, k FROM imdb_ratings UNION ALL SELECT kind, k FROM imdb_seen WHERE at >= ?1")?;
+            let rows = st.query_map([dataset_at], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         needed.retain(|k, key| !rated.contains(&(kind_str(k).to_string(), key.to_string())));

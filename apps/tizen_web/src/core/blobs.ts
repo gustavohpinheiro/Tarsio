@@ -172,9 +172,9 @@ export class PackedBlobStore implements BlobStore {
     return this.codec !== null;
   }
 
-  async put(key: string, bytes: Uint8Array): Promise<void> {
-    if (!this.codec || isPackedBlob(bytes)) return this.inner.put(key, bytes);
-    await this.inner.put(key, await packBytes(this.codec, bytes));
+  async put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+    if (!this.codec || isPackedBlob(bytes)) return this.inner.put(key, bytes, signal);
+    await this.inner.put(key, await packBytes(this.codec, bytes), signal);
   }
 
   async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {

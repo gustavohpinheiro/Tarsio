@@ -31,6 +31,7 @@ const SETTING_CHECKED: &str = "imdb.checked_at";
 const SETTING_AUTO: &str = "imdb.auto";
 const SETTING_ATTEMPT: &str = "imdb.attempt_at";
 const SETTING_FAILURES: &str = "imdb.attempt_failures";
+const SETTING_DATASET_AT: &str = "imdb.dataset_at";
 const SETTING_FULL_AT: &str = "imdb.full_at";
 const SETTING_INDEX_AT: &str = "imdb.index_at";
 const SETTING_INDEX_ON: &str = "imdb.index_on";
@@ -130,7 +131,7 @@ impl Runtime {
         let (ratings, updated_at, auto, queue, on) = self.read(|st| {
             (
                 st.imdb_rating_count().unwrap_or(0) as u32,
-                st.imdb_updated_at().ok().flatten(),
+                st.imdb_updated_at().ok().flatten().or_else(|| st.get_setting(SETTING_FULL_AT).ok().flatten().and_then(|s| s.parse().ok())),
                 st.get_setting(SETTING_AUTO).ok().flatten(),
                 st.imdb_new_item_count().unwrap_or(0) as u32,
                 st.get_setting(SETTING_INDEX_ON).ok().flatten(),
@@ -360,16 +361,13 @@ impl Runtime {
             client.allow_host(&h);
         }
         let mut did_something = false;
-        let mut ratings_changed = false;
 
-        if plan.ratings {
+        if plan.ratings && !plan.full {
             let ids = self.read(|s| s.imdb_known_ids())?;
             let prior = self
                 .read(|s| s.get_setting(SETTING_SIGNATURE).ok().flatten())
                 .map(|s| parse_signature(&s));
-            if ids.is_empty() {
-                self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
-            } else {
+            {
                 self.set_progress(ImdbMode::Ratings);
                 let mut cb = self.progress_cb();
                 let r = fetch_ratings_only(&client, &base, &ids, prior.as_ref(), cancel, &mut cb)
@@ -382,22 +380,31 @@ impl Runtime {
                         self.write(|s| -> Result<(), RuntimeError> {
                             s.apply_imdb_updates(&updates, now)?;
                             s.set_setting(SETTING_SIGNATURE, &signature)?;
+                            s.set_setting(SETTING_DATASET_AT, &now.to_string())?;
                             Ok(())
                         })?;
                         did_something = true;
-                        ratings_changed = true;
                     }
                 }
                 self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
             }
         }
 
+        let dataset_at = self.read(|s| s.get_setting(SETTING_DATASET_AT).ok().flatten())
+            .and_then(|s| s.parse::<i64>().ok()).unwrap_or_else(|| {
+                let full = self.read(|s| s.get_setting(SETTING_FULL_AT).ok().flatten())
+                    .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                full.max(self.imdb_status().updated_at.unwrap_or(0))
+            });
+        let queue = if dataset_at > 0 { self.read(|s| s.imdb_queue_unrated(dataset_at))? } else { queue };
         if !queue.is_empty() {
             let index = self.imdb_index_path();
-            if plan.full {
+            let full_age = self.read(|s| age(s.get_setting(SETTING_FULL_AT).ok().flatten(), now));
+            let old_enough = full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS);
+            if plan.full || (dataset_at > 0 && !index.exists() && queue.len() >= AUTO_NEW_ITEMS && old_enough) {
                 self.run_full(&client, &base, cancel, queue, now)?;
                 did_something = true;
-            } else if (plan.local || ratings_changed) && index.exists() {
+            } else if (plan.local || dataset_at > 0) && index.exists() {
                 self.set_progress(ImdbMode::Local);
                 let f = File::open(&index).map_err(|e| RuntimeError::Io(e.to_string()))?;
                 let res = match_index(std::io::BufReader::new(f), queue, current_year(), now)
@@ -460,6 +467,7 @@ impl Runtime {
         self.write(|s| -> Result<(), RuntimeError> {
             s.merge_imdb_matches(&result.records, &processed, now)?;
             s.set_setting(SETTING_FULL_AT, &now.to_string())?;
+            s.set_setting(SETTING_DATASET_AT, &now.to_string())?;
             s.set_setting(SETTING_CHECKED, &now.to_string())?;
             Ok(())
         })?;

@@ -17,6 +17,7 @@ export function serveWorker(port: HostPort, handlers: Record<string, HostHandler
     if (msg.type !== 'call' || typeof msg.method !== 'string' || !Array.isArray(msg.args) || pending.has(msg.id)) return;
     const controller = new AbortController(); pending.set(msg.id, controller);
     serial = serial.then(async () => {
+      let committed = false;
       try {
         if (closed || controller.signal.aborted) return;
         const handler = Object.prototype.hasOwnProperty.call(handlers, msg.method) ? handlers[msg.method] : undefined;
@@ -24,12 +25,13 @@ export function serveWorker(port: HostPort, handlers: Record<string, HostHandler
         const value = await handler(msg.args, controller.signal, (stage, percent) => {
           if (!closed && !controller.signal.aborted) port.postMessage({ type: 'progress', id: msg.id, stage, percent });
         });
-        if (!closed && !controller.signal.aborted) port.postMessage({ type: 'result', id: msg.id, value });
+        committed = !!value && typeof value === 'object' && (value as { commitComplete?: boolean }).commitComplete === true;
+        if (!closed && (!controller.signal.aborted || committed)) port.postMessage({ type: 'result', id: msg.id, value });
       } catch (error) {
         if (!closed && !controller.signal.aborted) port.postMessage({ type: 'failure', id: msg.id, message: error instanceof Error ? error.message : String(error) });
       } finally {
         pending.delete(msg.id);
-        if (!closed && controller.signal.aborted) port.postMessage({ type: 'cancelled', id: msg.id });
+        if (!closed && controller.signal.aborted && !committed) port.postMessage({ type: 'cancelled', id: msg.id });
       }
     });
   };

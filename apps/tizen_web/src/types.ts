@@ -471,7 +471,7 @@ export interface EngineApi {
   tmdb_clear(): void;
   imdb_queue_count(): number;
   imdb_queue_begin?(): void;
-  imdb_queue_begin_unrated?(): void;
+  imdb_queue_begin_unrated?(datasetAt: number): void;
   imdb_queue_step?(limit: number): boolean;
   imdb_queue_result?(): number;
   imdb_set_state(json: string): number;
@@ -484,6 +484,7 @@ export interface EngineApi {
   imdb_reserve_seen?(additional: number): void;
   imdb_apply_records?(json: string): number;
   imdb_merge(result_json: string): number;
+  imdb_merge_at?(result_json: string, now: number): number;
   imdb_apply_updates(json: string): number;
   imdb_clear(): void;
   imdb_rating_count(): number;

@@ -347,3 +347,46 @@ fn limpeza_incremental_de_notas_permite_restaurar_sem_manter_estado_antigo() {
     target.imdb_import_begin(0, 0);
     assert_eq!(target.imdb_rating_count(), 0);
 }
+
+#[test]
+fn fila_negativa_respeita_data_do_conjunto_e_persiste() {
+    let mut e = engine_with_ratings();
+    let legacy: Value = serde_json::from_str(&e.imdb_state_json()).unwrap();
+    let key = legacy["seen"][0][1].as_str().unwrap().to_string();
+    e.imdb_queue_begin_unrated(1000);
+    while e.imdb_queue_step(1).unwrap() {}
+    assert_eq!(e.imdb_queue_result().unwrap(), 1);
+    e.imdb_apply_records(&serde_json::json!({"records":[], "seen":[["m", key, 1000]]}).to_string()).unwrap();
+    let saved = e.imdb_state_json();
+    let mut restored = Engine::new();
+    restored.load_m3u("s1", M3U.as_bytes(), None).unwrap();
+    restored.imdb_set_state(&saved).unwrap();
+    restored.imdb_queue_begin_unrated(1000);
+    while restored.imdb_queue_step(2).unwrap() {}
+    assert_eq!(restored.imdb_queue_result().unwrap(), 0);
+    restored.imdb_queue_begin_unrated(1001);
+    while restored.imdb_queue_step(2).unwrap() {}
+    assert_eq!(restored.imdb_queue_result().unwrap(), 1);
+}
+#[test]
+fn casamento_atualiza_data_do_resultado_negativo() {
+    let mut e = engine_with_ratings();
+    e.imdb_queue_begin_unrated(1000);
+    while e.imdb_queue_step(16).unwrap() {}
+    assert_eq!(e.imdb_queue_result().unwrap(), 1);
+    e.imdb_job_prepare_begin(2026).unwrap();
+    while e.imdb_job_prepare_step(16).unwrap() {}
+    let mut job = e.imdb_job_prepare_finish().unwrap();
+    for (i, text) in [AKAS, BASICS, RATINGS].iter().enumerate() {
+        job.begin(iptv_ratings::DataFile::from_index(i as u8).unwrap()).unwrap();
+        job.push(&gz(text)).unwrap(); job.end().unwrap();
+    }
+    let result = job.finish(1000).unwrap();
+    e.imdb_merge_at(&serde_json::to_string(&result).unwrap(), 1000).unwrap();
+    e.imdb_queue_begin_unrated(1000);
+    while e.imdb_queue_step(16).unwrap() {}
+    assert_eq!(e.imdb_queue_result().unwrap(), 0);
+    e.imdb_queue_begin_unrated(1001);
+    while e.imdb_queue_step(16).unwrap() {}
+    assert_eq!(e.imdb_queue_result().unwrap(), 1);
+}
