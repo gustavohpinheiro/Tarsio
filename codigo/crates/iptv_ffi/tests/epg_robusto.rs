@@ -38,6 +38,9 @@ fn spawn_xmltv_server_gated(xml: String, ready: Arc<AtomicBool>) -> (String, Arc
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // No Windows, o socket aceito pode herdar o modo não bloqueante
+                    // do listener; ler antes de chegar a requisição causaria reset.
+                    stream.set_nonblocking(false).unwrap();
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                     let mut buf = [0u8; 1024];
                     let mut request = Vec::new();
@@ -85,7 +88,7 @@ fn consulta_antes_da_importacao_nao_congela_cache_sem_listener() {
     assert!(eng.now_next(ids.clone()).unwrap()[0].now.is_none());
     ready.store(true, Ordering::Relaxed);
     assert!(eng.wait_idle(20_000));
-    assert_eq!(eng.now_next(ids).unwrap()[0].now.as_ref().map(|p| p.title.as_str()), Some("Programa"));
+    assert_eq!(eng.now_next(ids).unwrap()[0].now.as_ref().map(|p| p.title.as_str()), Some("Programa"), "fontes: {:?}", eng.epg_sources().unwrap());
     stop.store(true, Ordering::Relaxed);
     server.join().unwrap();
 }

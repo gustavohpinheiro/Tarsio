@@ -178,6 +178,7 @@ export class Html5Adapter implements PlayerAdapter {
     const startMs = o.startMs && !o.live ? o.startMs : 0;
     const begin = () => {
       if (gen !== this.gen) return;
+      if (o.canStart && !o.canStart()) { this.stop(); return; }
       if (startMs) v.currentTime = startMs / 1000;
       void v.play().catch(() => { if (gen === this.gen) this.setState('paused'); });
     };
@@ -220,6 +221,7 @@ export class Html5Adapter implements PlayerAdapter {
         p.on('error', (...a: unknown[]) => { if (gen === this.gen) this.fail(String(a[1] ?? 'erro MPEG-TS')); });
         p.attachMediaElement(v);
         p.load();
+        if (o.canStart && !o.canStart()) { this.stop(); return; }
         const r = p.play();
         if (r && typeof (r as Promise<void>).catch === 'function') (r as Promise<void>).catch(() => { if (gen === this.gen) this.setState('paused'); });
         return;

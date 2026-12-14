@@ -157,6 +157,22 @@ impl Engine {
             MediaKind::Episode => false,
         }
     }
+
+    fn playback_allowed(&self, kind: MediaKind, source: &str, item: &str) -> bool {
+        let pid = self.profile_id();
+        self.rt.read(|st| match kind {
+            MediaKind::Live => st.channel(source, item).ok().flatten().is_some_and(|c| Self::category_allowed(st, pid, source, CategoryKind::Live, c.category_id.as_deref())),
+            MediaKind::Movie => st.vod(source, item).ok().flatten().is_some_and(|v| Self::category_allowed(st, pid, source, CategoryKind::Vod, v.category_id.as_deref())),
+            MediaKind::Episode => st.episode(source, item).ok().flatten().is_some_and(|e| {
+                match st.series(source, &e.series_id) {
+                    Ok(Some(s)) => Self::category_allowed(st, pid, source, CategoryKind::Series, s.category_id.as_deref()),
+                    Ok(None) => st.child_policy(pid).is_ok_and(|p| !p.child),
+                    Err(_) => false,
+                }
+            }),
+            MediaKind::Series => false,
+        })
+    }
     fn profile_id(&self) -> i64 {
         self.rt
             .snapshot()
@@ -227,6 +243,7 @@ impl Engine {
     ) -> Res<PlaybackInfo> {
         let s = self.rt.snapshot();
         Ok(PlaybackInfo {
+            access_ticket: self.access_revision.load(Ordering::SeqCst),
             url: self.rt.resolve_url(source_id, url)?,
             headers: self.headers(source_id, opts),
             title,
@@ -1964,18 +1981,19 @@ impl Engine {
         source_id: String,
         item_id: String,
     ) -> Res<PlaybackInfo> {
+        let ticket = self.access_revision.load(Ordering::SeqCst);
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
         let not_found = |what: &str| FfiError::NotFound {
             detail: format!("{what} {item_id}"),
         };
-        match kind {
+        let mut result = match kind {
             MediaKind::Live => {
                 let c = self
                     .rt
                     .read(|st| st.channel(&source_id, &item_id))?
                     .ok_or_else(|| not_found("canal"))?;
-                if !self.rt.read(|st| Self::category_allowed(st, pid, &source_id, CategoryKind::Live, c.category_id.as_deref())) { return Err(iptv_store::StoreError::Locked.into()); }
+                if !self.playback_allowed(kind, &source_id, &item_id) { return Err(iptv_store::StoreError::Locked.into()); }
                 self.playback(
                     kind,
                     &source_id,
@@ -1994,7 +2012,7 @@ impl Engine {
                     ))
                 })?;
                 let v = v.ok_or_else(|| not_found("filme"))?;
-                if !self.rt.read(|st| Self::category_allowed(st, pid, &source_id, CategoryKind::Vod, v.category_id.as_deref())) { return Err(iptv_store::StoreError::Locked.into()); }
+                if !self.playback_allowed(kind, &source_id, &item_id) { return Err(iptv_store::StoreError::Locked.into()); }
                 let resume = resume_point(
                     p.map(|p| (p.position_secs, p.duration_secs)),
                     v.duration_secs,
@@ -2017,11 +2035,7 @@ impl Engine {
                     ))
                 })?;
                 let e = e.ok_or_else(|| not_found("episódio"))?;
-                let allowed = self.rt.read(|st| -> Result<bool, iptv_store::StoreError> {
-                    let series = st.series(&source_id, &e.series_id)?;
-                    Ok(series.as_ref().map_or(!st.child_policy(pid)?.child, |s| Self::category_allowed(st, pid, &source_id, CategoryKind::Series, s.category_id.as_deref())))
-                })?;
-                if !allowed { return Err(iptv_store::StoreError::Locked.into()); }
+                if !self.playback_allowed(kind, &source_id, &item_id) { return Err(iptv_store::StoreError::Locked.into()); }
                 let resume = resume_point(
                     p.map(|p| (p.position_secs, p.duration_secs)),
                     e.duration_secs,
@@ -2039,7 +2053,17 @@ impl Engine {
             MediaKind::Series => Err(FfiError::Invalid {
                 detail: "uma série não é reproduzível; escolha um episódio".into(),
             }),
-        }
+        }?;
+        result.access_ticket = ticket;
+        Ok(result)
+    }
+
+    /// Confirma o ticket imediatamente antes de iniciar o player externo.
+    pub fn confirm_playback(&self, kind: MediaKind, source_id: String, item_id: String, ticket: u64) -> bool {
+        let r1 = self.access_revision.load(Ordering::SeqCst);
+        if r1 != ticket { return false; }
+        let allowed = self.playback_allowed(kind, &source_id, &item_id);
+        r1 == self.access_revision.load(Ordering::SeqCst) && allowed
     }
 
     /// URL de catch-up de um programa passado de um canal (instantes Unix UTC).
@@ -2050,6 +2074,7 @@ impl Engine {
         start: i64,
         stop: i64,
     ) -> Res<PlaybackInfo> {
+        let ticket = self.access_revision.load(Ordering::SeqCst);
         let _profile_guard = self.rt.profile_guard();
         let ch = self
             .rt
@@ -2083,6 +2108,7 @@ impl Engine {
             0,
         )?;
         info.is_live = false;
+        info.access_ticket = ticket;
         Ok(info)
     }
 
@@ -2614,11 +2640,19 @@ impl Engine {
     }
 
     pub fn set_pin(&self, pin: String) -> Res<()> {
-        Ok(self.rt.write(|st| st.set_pin(&pin))?)
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(true)?;
+        self.rt.write(|st| st.set_pin(&pin))?;
+        change.changed = true;
+        Ok(())
     }
 
     pub fn change_pin(&self, current: String, new_pin: String) -> Res<()> {
-        Ok(self.rt.write(|st| st.change_pin(&current, &new_pin))?)
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false)?;
+        self.rt.write(|st| st.change_pin(&current, &new_pin))?;
+        change.changed = true;
+        Ok(())
     }
 
     pub fn verify_pin(&self, pin: String) -> Res<bool> {
@@ -2626,7 +2660,11 @@ impl Engine {
     }
 
     pub fn clear_pin(&self, pin: String) -> Res<()> {
-        Ok(self.rt.write(|st| st.clear_pin(&pin))?)
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false)?;
+        self.rt.write(|st| st.clear_pin(&pin))?;
+        change.changed = true;
+        Ok(())
     }
 
     pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {

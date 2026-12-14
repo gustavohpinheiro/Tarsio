@@ -797,6 +797,7 @@ export class App implements Ctx {
   }
 
   persistUser(): void {
+    this.playback?.checkAccess();
     if (!this.userWritable) return;
     this.userRev++;
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
@@ -861,6 +862,7 @@ export class App implements Ctx {
   isBootLoading(): boolean { return !this.bootCatalogReady; }
 
   refresh(): void {
+    this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();
     this.entryIndicator.textContent = snap.screen === 'live' ? snap.entry ?? '' : '';

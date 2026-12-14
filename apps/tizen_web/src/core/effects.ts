@@ -7,7 +7,7 @@ import type { Effect, SourceRecord } from '../types';
 
 export interface PlayerPort {
   /** Inicia a reprodução em tela cheia do item da sessão. */
-  play(session: number, url: string, headers: Record<string, string>): void;
+  play(session: number, url: string, headers: Record<string, string>, itemId?: string, ticket?: number): void;
   stop(session: number): void;
 }
 
@@ -48,7 +48,7 @@ export class EffectExecutor {
         this.d.store.save('profile', e.profile_id);
         break;
       case 'play':
-        this.d.player.play(e.session, e.url, e.headers);
+        this.d.player.play(e.session, e.url, e.headers, e.item_id, e.access_ticket);
         break;
       case 'stop':
         this.d.player.stop(e.session);

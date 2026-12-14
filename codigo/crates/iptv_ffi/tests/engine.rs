@@ -997,15 +997,34 @@ fn revisao_de_acesso_e_limpeza_antecedem_mudancas_e_falham_fechadas() {
     e.set_source_enabled(source, false).unwrap();
     e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
     e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
-    assert_eq!(e.access_revision(), 4);
-    assert_eq!(*probe.events.lock().unwrap(), vec!["before", "after:1:true", "before", "after:2:true", "before", "after:3:true", "before", "after:4:true"]);
-    probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(e.enable_all_sources().is_err()); assert_eq!(e.access_revision(), 4);
-    e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
     assert_eq!(e.access_revision(), 5);
+    assert_eq!(*probe.events.lock().unwrap(), vec!["before", "after:2:true", "before", "after:3:true", "before", "after:4:true", "before", "after:5:true"]);
+    probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(e.enable_all_sources().is_err()); assert_eq!(e.access_revision(), 5);
+    e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    assert_eq!(e.access_revision(), 6);
 }
 
 struct ProfileProbe { engine: std::sync::Weak<Engine>, events: Mutex<Vec<i64>> }
+
+#[test]
+fn ticket_de_reproducao_expira_na_troca_de_perfil() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let src = e.add_source_m3u_bytes("Lista".into(), M3U.as_bytes().to_vec()).unwrap();
+    let items = e.items_page(MediaKind::Live, None, None, 10).unwrap().items;
+    e.set_pin("1234".into()).unwrap();
+    let kid = e.add_profile("Criança".into()).unwrap();
+    e.set_child_policy(kid, ChildProfilePolicy { child: true, allowed: vec![ChildCategoryGrant { source_id: src.clone(), kind: MediaKind::Live, category_id: items[0].category_id.clone().unwrap() }] }, "1234".into()).unwrap();
+    let a = e.playback_request(MediaKind::Live, src.clone(), items[0].id.clone()).unwrap();
+    let b = e.playback_request(MediaKind::Live, src.clone(), items[1].id.clone()).unwrap();
+    assert!(e.confirm_playback(MediaKind::Live, src.clone(), items[0].id.clone(), a.access_ticket));
+    e.select_profile(kid).unwrap();
+    assert!(!e.confirm_playback(MediaKind::Live, src.clone(), items[0].id.clone(), a.access_ticket));
+    assert!(!e.confirm_playback(MediaKind::Live, src.clone(), items[1].id.clone(), b.access_ticket));
+    let novo = e.playback_request(MediaKind::Live, src.clone(), items[0].id.clone()).unwrap();
+    assert!(e.confirm_playback(MediaKind::Live, src, items[0].id.clone(), novo.access_ticket));
+}
 impl iptv_ffi::AccessListener for ProfileProbe {
     fn before_access_change(&self) -> bool { self.events.lock().unwrap().push(self.engine.upgrade().unwrap().snapshot().profile_id); true }
     fn after_access_change(&self, _: u64, _: bool) {}
@@ -1043,8 +1062,8 @@ fn importar_bloquear_e_remover_fonte_invalidam_tela_inicial() {
     let listener = Arc::new(AccessProbe::default()); e.set_access_listener(Some(listener.clone()));
     e.lock_category(MediaKind::Movie, cat).unwrap();
     e.import_config(e.export_config()).unwrap(); e.remove_source(src).unwrap();
-    assert_eq!(e.access_revision(), 3);
-    assert_eq!(*listener.events.lock().unwrap(), vec!["before", "after:1:true", "before", "after:2:true", "before", "after:3:true"]);
+    assert_eq!(e.access_revision(), 4);
+    assert_eq!(*listener.events.lock().unwrap(), vec!["before", "after:2:true", "before", "after:3:true", "before", "after:4:true"]);
 }
 
 #[test]
@@ -1055,5 +1074,5 @@ fn provedor_indisponivel_nao_impede_restringir_perfil_adulto() {
     probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
     e.set_access_listener(Some(probe));
     e.set_child_policy(e.snapshot().profile_id, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
-    assert_eq!(e.access_revision(), 1);
+    assert_eq!(e.access_revision(), 2);
 }

@@ -264,6 +264,7 @@ export interface Snapshot {
 
 export interface PlayRequest {
   url: string;
+  access_ticket?: number;
   headers: Record<string, string>;
   name?: string;
   live?: boolean;
@@ -275,7 +276,7 @@ export type Effect =
   | { type: 'persist_settings'; settings: unknown }
   | { type: 'persist_sources'; sources: SourceRecord[] }
   | { type: 'persist_profile'; profile_id: string }
-  | { type: 'play'; session: number; url: string; headers: Record<string, string> }
+  | { type: 'play'; session: number; url: string; headers: Record<string, string>; item_id?: string; access_ticket?: number }
   | { type: 'stop'; session: number }
   | { type: 'config_imported'; sources: { id: string; secret_required: boolean }[] };
 
@@ -508,6 +509,8 @@ export interface EngineApi {
   epg_mark_wishlist_seen?(alert_key: string, seen_at: number): void;
   epg_wishlist_matches?(now: number): string;
   playback_request(id: string): string;
+  confirm_playback?(id: string, ticket: number): boolean;
+  access_revision?(): number;
   catchup_url(channel_id: string, start: number, stop: number, now: number): string;
   vote?(id: string): number;
   toggle_vote?(id: string, vote: number): number;

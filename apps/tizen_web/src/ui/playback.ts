@@ -61,6 +61,7 @@ interface OpenArgs {
 }
 
 export class PlaybackController implements PlayerPort {
+  private accessRevision: number | undefined;
   state: PlayerState = 'idle';
   lastError = '';
   lastErrorKind: ErrorKind | null = null;
@@ -359,6 +360,9 @@ export class PlaybackController implements PlayerPort {
 
   private async open(a: OpenArgs, reconnect = false): Promise<void> {
     const generation = ++this.openGeneration;
+    if (this.accessRevision === undefined) this.accessRevision = this.d.core.raw?.access_revision?.();
+    const canStart = () => generation === this.openGeneration && (!this.d.core.raw?.confirm_playback || (a.req.access_ticket !== undefined && this.d.core.raw.confirm_playback(a.id, a.req.access_ticket)));
+    if (!canStart()) { this.stopAll(); return; }
     if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
@@ -391,6 +395,7 @@ export class PlaybackController implements PlayerPort {
     this.d.adapter.setAspect(this.aspect);
     try {
       await this.d.adapter.open(url, {
+        canStart,
         live: a.live,
         bufferMs: snap.settings.buffer_ms,
         bufferTimeoutSec: this.d.core.raw?.buffer_timeout_seconds?.(snap.settings.buffer_ms),
@@ -404,12 +409,13 @@ export class PlaybackController implements PlayerPort {
   }
 
   /** Efeito `play` do núcleo (tela cheia). Reaproveita a prévia se for o mesmo fluxo. */
-  play(_session: number, liveUrl: string, headers: Record<string, string>): void {
+  play(_session: number, liveUrl: string, headers: Record<string, string>, itemId?: string, ticket?: number): void {
     const url = this.overrideNext ?? liveUrl;
     this.catchup = this.overrideNext !== null;
     this.overrideNext = null;
     const snap = this.d.core.snapshot();
-    const id = snap.session?.channel.id ?? '';
+    const id = itemId ?? snap.session?.channel.id ?? '';
+    if (this.d.core.raw?.confirm_playback && (ticket === undefined || !this.d.core.raw.confirm_playback(id, ticket))) { this.stopAll(); return; }
     const live = this.catchup ? false : (snap.session?.channel.live ?? true);
     const choice = this.choice;
     this.choice = null;
@@ -435,7 +441,7 @@ export class PlaybackController implements PlayerPort {
         else if (choice !== 'start') {
           // pergunta antes de abrir: "Continuar de 12:34" / "Do início"
           this.pending = { id, entry: e };
-          this.pendingArgs = { id, req: { url, headers }, rect: FULLSCREEN, live, startMs: 0, entry: e };
+          this.pendingArgs = { id, req: { url, headers, access_ticket: ticket }, rect: FULLSCREEN, live, startMs: 0, entry: e };
           this.currentId = id;
           this.currentUrl = null;
           this.live = false;
@@ -445,7 +451,7 @@ export class PlaybackController implements PlayerPort {
         }
       }
     }
-    void this.open({ id, req: { url, headers }, rect: FULLSCREEN, live, startMs });
+    void this.open({ id, req: { url, headers, access_ticket: ticket }, rect: FULLSCREEN, live, startMs });
   }
 
   /** Entrada de retomada válida (>= 30 s, não concluída), vinda do armazenamento ou do núcleo. */
@@ -497,6 +503,16 @@ export class PlaybackController implements PlayerPort {
     this.reconnecting = 0;
     this.state = 'idle';
     this.notify();
+  }
+
+  /** Interrompe o item atual se uma nova revisão deixou de autorizá-lo. */
+  checkAccess(): void {
+    const revision = this.d.core.raw.access_revision?.();
+    if (revision === undefined || revision === this.accessRevision) return;
+    this.accessRevision = revision;
+    if (!this.currentId) return;
+    try { this.d.core.playbackRequest(this.currentId); }
+    catch { this.stopAll(); }
   }
 
   /** Prévia de um canal numa caixa da tela (sem sessão do núcleo). */

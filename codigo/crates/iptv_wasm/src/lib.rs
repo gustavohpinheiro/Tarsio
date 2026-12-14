@@ -1074,6 +1074,12 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn access_revision(&self) -> f64 { self.inner.access_revision() as f64 }
+
+    pub fn confirm_playback(&self, id: &str, ticket: f64) -> bool {
+        ticket.is_finite() && ticket >= 0.0 && ticket.fract() == 0.0 && self.inner.confirm_playback(id, ticket as u64)
+    }
+
     pub fn catchup_url(
         &self,
         channel_id: &str,
