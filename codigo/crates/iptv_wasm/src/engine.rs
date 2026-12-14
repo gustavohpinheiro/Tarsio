@@ -253,7 +253,7 @@ pub struct Engine {
 }
 
 struct ImdbQueueJob {
-    epoch: u64, revision: u64, pos: usize, series: bool,
+    epoch: u64, revision: u64, pos: usize, series: bool, include_unrated: bool,
     names: [HashMap<String, String>; 2],
     needed: iptv_ratings::NeededSet,
 }
@@ -2489,7 +2489,13 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.imdb_queue_job = Some(ImdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+            pos: 0, series: false, include_unrated: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+    }
+
+    /// Inclui também resultados negativos anteriores quando a base de notas mudou.
+    pub fn imdb_queue_begin_unrated(&mut self) {
+        self.imdb_queue_begin();
+        if let Some(job) = self.imdb_queue_job.as_mut() { job.include_unrated = true; }
     }
 
     /// Devolve verdadeiro enquanto restam itens; erro se o catálogo ou notas mudaram.
@@ -2511,7 +2517,10 @@ impl Engine {
             };
             let names = &job.names[usize::from(job.series)];
             let group = cat.and_then(|id| names.get(id)).map_or("", String::as_str);
-            job.needed.add_if(kind, title, year, group, |k, key| !self.ratings.is_seen(k.as_char(), key));
+            job.needed.add_if(kind, title, year, group, |k, key| {
+                if job.include_unrated { !self.ratings.is_rated(k.as_char(), key) }
+                else { !self.ratings.is_seen(k.as_char(), key) }
+            });
             job.pos += 1;
             remaining -= 1;
         }
@@ -2572,12 +2581,24 @@ impl Engine {
         Ok(self.ratings.state_page(offset, limit))
     }
 
+    pub fn imdb_import_clear_step(&mut self, limit: usize) -> bool {
+        self.recommendation_revision += 1; self.ratings.import_clear_step(limit)
+    }
+
     pub fn imdb_import_begin(&mut self, seen: usize, tmdb: usize) {
         self.recommendation_revision += 1; self.ratings.import_begin(seen, tmdb);
     }
 
     pub fn imdb_import_page(&mut self, json: &str) -> Result<(), String> {
         self.recommendation_revision += 1; self.ratings.import_page(json)
+    }
+
+    pub fn imdb_apply_records(&mut self, json: &str) -> Result<usize, String> {
+        #[derive(Deserialize)] struct Page { records: Vec<iptv_ratings::RatingRecord>, #[serde(default)] seen: Vec<(String, String)> }
+        let page: Page = serde_json::from_str(json).map_err(|e| format!("notas inválidas: {e}"))?;
+        let changed = self.ratings.apply_records(page.records, page.seen);
+        if changed > 0 { self.recommendation_revision += 1; }
+        Ok(changed)
     }
 
     pub fn imdb_reserve_seen(&mut self, additional: usize) { self.ratings.reserve_seen(additional); }

@@ -146,6 +146,8 @@ impl GuideSourceJob {
         } else {
             bytes
         };
+        // Reserva limitada reduz rehash e realocações durante a importação XMLTV.
+        let expected_channels = (body.len() / 256).min(16_384);
         let input = xmltv::maybe_gzip(Cursor::new(body.to_vec()))
             .map_err(|e| format!("{}: {e}", epg_err::INVALID_XML))?;
         let offset_secs = i64::from(offset_minutes) * 60;
@@ -165,8 +167,8 @@ impl GuideSourceJob {
         Ok(Self {
             source_id,
             reader: XmltvReader::new(input),
-            channels: Vec::new(),
-            programmes_by_epg: HashMap::new(),
+            channels: Vec::with_capacity(expected_channels),
+            programmes_by_epg: HashMap::with_capacity(expected_channels),
             has_from,
             has_to,
             eff_from,
@@ -176,7 +178,7 @@ impl GuideSourceJob {
             kept: 0,
             skipped_invalid: 0,
             phase: 0,
-            keys: Vec::new(),
+            keys: Vec::with_capacity(expected_channels),
             pos: 0,
             index: None,
             by_id: HashMap::new(),
@@ -787,8 +789,7 @@ impl Guide {
         let win_to = self.topic_window_now + TOPIC_WINDOW_SECS;
         let mut batch: Vec<TopicIndexedItem> = Vec::new();
 
-        for idx in self.topic_pos..end {
-            let ch = &live[idx];
+        for ch in &live[self.topic_pos..end] {
             let cid = &ch.id;
             if !self.bindings.contains_key(cid) { continue; }
             let base_shift =

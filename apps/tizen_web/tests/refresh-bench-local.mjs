@@ -66,7 +66,7 @@ try {
     for (const n of ['prepareWithConfirmation','diffStaging','prepareNews','invalidateParsed','commitPreparedM3u']) wrap(loader,n);
     for (const n of ['load_m3u_reserve_begin','load_m3u_reserve_step','load_m3u_push','load_m3u_prepare','source_diff_begin','source_diff_step','parsed_cache_push','parsed_cache_index_begin','parsed_cache_index_step','parsed_cache_commit_indexed','retired_cleanup_step']) wrap(core.raw,n);
     const long = [], longDetails = []; new PerformanceObserver(list=>{for(const e of list.getEntries()) { if (e.startTime < (window.bench?.observeFrom ?? 0)) continue; long.push(e.duration); longDetails.push({ start:e.startTime, duration:e.duration }); }}).observe({entryTypes:['longtask']});
-    window.bench = { loader, source, events, timings, long, longDetails, state:'ready', restore: async () => {
+    window.bench = { core, blobs, store, loader, source, events, timings, long, longDetails, state:'ready', restore: async () => {
       WebAssembly.validate = () => false;
       const next = ${background} ? core : await loadCore(); WebAssembly.validate = validate;
       const nextBlobs = ${background} ? blobs : new PackedBlobStore(new IdbBlobStore()); nextBlobs.setCodec(next.codec);
@@ -134,6 +134,14 @@ try {
     await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
   }
   if (background) {
+    // Prepara notas persistidas antes do boot observado, como numa instalação já usada.
+    await evaluate(`(async () => {
+      const {ImdbManager} = await import('/src/core/imdb.ts');
+      const {core, blobs, store} = window.bench;
+      const seen = Array.from({length: 100000}, (_, i) => ['m', 'anterior|' + i]);
+      core.raw.imdb_set_state(JSON.stringify({records:[], seen, tmdb:[]}));
+      await new ImdbManager({core, blobs, store, net:{}, nowSec:()=>1797206400, localDir:()=>''}).persist();
+    })()`);
     // Reinicia a página para simular boot real e não manter duas gerações na memória.
     await send('Page.reload');
     await wait(3000);
@@ -163,16 +171,16 @@ try {
       const imdb = new ImdbManager({core, blobs, store, net, nowSec:()=>1797206400, localDir:()=>''});
       const epg = new EpgManager({core, blobs, store, net, nowSec:()=>1797206400, isPlaying:()=>false, onUserDataChanged:()=>{}});
       const list = await epg.addSource('Teste', 'http://example.invalid/epg', false);
+      // A restauração de notas acontece no boot, antes do casamento de novos títulos.
+      await imdb.restore();
       await imdb.run({redo:false, full:true, ratings:false});
       if (imdb.state.error) throw Error(imdb.state.error);
-      const {loadCore} = await import('/src/core/wasm.ts');
-      const restoredCore = await loadCore(true);
-      const restoredNotes = new ImdbManager({core:restoredCore, blobs, store, net, nowSec:()=>1797206400, localDir:()=>''});
-      await restoredNotes.restore();
-      const legacyCore = await loadCore(true);
       const { restoreImdbBytes } = await import('/src/core/imdb.ts');
       const legacy = new TextEncoder().encode(JSON.stringify({records:[],seen:[['m','sintetico|0']],tmdb:[]}));
-      await restoreImdbBytes(legacyCore.raw, legacy);
+      let legacyPages = 0;
+      const legacyRaw = { imdb_import_begin:()=>{}, imdb_import_page:()=>{ legacyPages++; }, imdb_rating_count:()=>0 };
+      await restoreImdbBytes(legacyRaw, legacy);
+      if (legacyPages !== 1) throw Error('restauração legada não executou no Worker');
       const tmdb = new TmdbManager({core, blobs, store, net, imdb, nowSec:()=>1797206400});
       await tmdb.queueItemsSliced(true);
       await epg.refreshSource(list[0].id);

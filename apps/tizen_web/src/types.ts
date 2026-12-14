@@ -388,6 +388,8 @@ export interface EngineApi {
   load_m3u_end(): string;
   refresh_retry_due?(hours: number | null | undefined, last_ms: number | null | undefined, failures: number, now_ms: number): boolean;
   refresh_due?(hours: number | null | undefined, last_ms: number | null | undefined, now_ms: number, playing: boolean): boolean;
+  refresh_in_window?(hours: number | null | undefined, last_ms: number | null | undefined, now_ms: number, activity: string, idle_ms: number, buffering: boolean, rate_limited: boolean, worker: boolean): boolean;
+  maintenance_notes_due?(enabled: boolean, updated_ms: number, checked_ms: number, now_ms: number, activity: string, idle_ms: number, buffering: boolean, rate_limited: boolean, worker: boolean): boolean;
   source_diff_begin?(): void;
   source_diff_step?(budget: number): boolean;
   source_diff_counts?(): string;
@@ -469,15 +471,18 @@ export interface EngineApi {
   tmdb_clear(): void;
   imdb_queue_count(): number;
   imdb_queue_begin?(): void;
+  imdb_queue_begin_unrated?(): void;
   imdb_queue_step?(limit: number): boolean;
   imdb_queue_result?(): number;
   imdb_set_state(json: string): number;
   imdb_state_json(): string;
   imdb_state_counts?(): string;
   imdb_state_page?(offset: number, limit: number, revision: number): string;
+  imdb_import_clear_step?(limit: number): boolean;
   imdb_import_begin?(seen: number, tmdb: number): void;
   imdb_import_page?(json: string): void;
   imdb_reserve_seen?(additional: number): void;
+  imdb_apply_records?(json: string): number;
   imdb_merge(result_json: string): number;
   imdb_apply_updates(json: string): number;
   imdb_clear(): void;

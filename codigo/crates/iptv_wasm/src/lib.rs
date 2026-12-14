@@ -347,6 +347,24 @@ impl Engine {
         iptv_app::refresh::refresh_due(hours, last_ms.map(|n| n as i64), now_ms as i64, playing)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh_in_window(&self, hours: Option<u32>, last_ms: Option<f64>, now_ms: f64,
+        activity: &str, idle_ms: f64, buffering: bool, rate_limited: bool, worker: bool) -> bool {
+        use iptv_app::refresh::RefreshActivity;
+        let activity = match activity { "menu" => RefreshActivity::Menu, "vod" => RefreshActivity::Vod, _ => RefreshActivity::Live };
+        iptv_app::refresh::refresh_in_window(hours, last_ms.map(|n| n as i64), now_ms as i64, activity,
+            idle_ms as i64, buffering, rate_limited, worker)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn maintenance_notes_due(&self, enabled: bool, updated_ms: f64, checked_ms: f64, now_ms: f64,
+        activity: &str, idle_ms: f64, buffering: bool, rate_limited: bool, worker: bool) -> bool {
+        use iptv_app::refresh::RefreshActivity;
+        let activity = match activity { "menu" => RefreshActivity::Menu, "vod" => RefreshActivity::Vod, _ => RefreshActivity::Live };
+        iptv_app::refresh::maintenance_notes_due(enabled, updated_ms as i64, checked_ms as i64, now_ms as i64,
+            activity, idle_ms as i64, buffering, rate_limited, worker)
+    }
+
     pub fn refresh_retry_due(
         &self,
         hours: Option<u32>,
@@ -664,6 +682,8 @@ impl Engine {
 
     pub fn imdb_queue_begin(&mut self) { self.inner.imdb_queue_begin(); }
 
+    pub fn imdb_queue_begin_unrated(&mut self) { self.inner.imdb_queue_begin_unrated(); }
+
     pub fn imdb_queue_step(&mut self, limit: u32) -> Result<bool, JsError> {
         self.inner.imdb_queue_step(limit as usize).map_err(|e| JsError::new(&e))
     }
@@ -694,8 +714,13 @@ impl Engine {
     pub fn imdb_state_page(&self, offset: u32, limit: u32, revision: f64) -> Result<String, JsError> {
         self.inner.imdb_state_page(offset as usize, limit as usize, revision as u64).map_err(js)
     }
+    pub fn imdb_import_clear_step(&mut self, limit: u32) -> bool { self.inner.imdb_import_clear_step(limit as usize) }
     pub fn imdb_import_begin(&mut self, seen: u32, tmdb: u32) { self.inner.imdb_import_begin(seen as usize, tmdb as usize); }
     pub fn imdb_import_page(&mut self, json: &str) -> Result<(), JsError> { self.inner.imdb_import_page(json).map_err(js) }
+
+    pub fn imdb_apply_records(&mut self, json: &str) -> Result<u32, JsError> {
+        self.inner.imdb_apply_records(json).map(|n| n as u32).map_err(js)
+    }
 
     pub fn imdb_reserve_seen(&mut self, additional: u32) { self.inner.imdb_reserve_seen(additional as usize); }
 

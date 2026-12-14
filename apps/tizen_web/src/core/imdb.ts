@@ -23,7 +23,7 @@ export const IMDB_FILES = ['title.akas.tsv.gz', 'title.basics.tsv.gz', 'title.ra
 /** Tamanhos aproximados (bytes comprimidos), para a barra de progresso sem Content-Length. */
 export const IMDB_APPROX = [530_000_000, 232_000_000, 9_000_000];
 export const ATTRIBUTION = 'Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.';
-export const AUTO_INTERVAL_SECS = 7 * 24 * 3600;
+export const AUTO_INTERVAL_SECS = 24 * 3600;
 export const AUTO_NEW_ITEMS = 25;
 export const AUTO_FULL_GAP_SECS = 30 * 24 * 3600;
 /** Tamanho de cada pedido de faixa (Range) quando a TV não tem fluxo (ReadableStream). */
@@ -230,6 +230,18 @@ export function signatureOf(res: { headers: { get(n: string): string | null } })
 
 const IMDB_PAGED_PREFIX = 'TNIMDB2 ';
 
+/** Descarta o estado anterior sem concentrar a liberação em uma única tarefa. */
+async function clearImdbForRestore(raw: EngineApi): Promise<void> {
+  if (!raw.imdb_import_clear_step) return;
+  const samples = new TimingSamples();
+  let more: boolean;
+  try {
+    do {
+      more = samples.sample(() => raw.imdb_import_clear_step!(64));
+      if (more) await yieldToUi();
+    } while (more);
+  } finally { samples.flush('background.imdb.clear.step'); }
+}
 /** Converte o formato legado em páginas num Worker; o buffer original permite fallback. */
 async function restoreLegacyInWorker(raw: EngineApi, bytes: Uint8Array): Promise<number | null> {
   if (typeof window === 'undefined' || typeof Worker === 'undefined' || !raw.imdb_import_begin || !raw.imdb_import_page) return null;
@@ -253,6 +265,7 @@ async function restoreLegacyInWorker(raw: EngineApi, bytes: Uint8Array): Promise
     });
     const copy = await concatAsync([bytes]);
     const counts = await call('begin', { bytes: copy.buffer }, [copy.buffer as ArrayBuffer]) as { seen: number; tmdb: number };
+    await clearImdbForRestore(raw);
     timeSync('background.imdb.legacy.begin', () => raw.imdb_import_begin!(counts.seen, counts.tmdb));
     const samples = new TimingSamples();
     let offset = 0, more = true;
@@ -280,6 +293,7 @@ export async function restoreImdbBytes(raw: EngineApi, bytes: Uint8Array): Promi
     return timeSync('background.imdb.restore', () => raw.imdb_set_state(decoder.decode(bytes)));
   }
   const counts = JSON.parse(first.slice(IMDB_PAGED_PREFIX.length)) as { seen: number; tmdb: number };
+  await clearImdbForRestore(raw);
   timeSync('background.imdb.restore.begin', () => raw.imdb_import_begin!(counts.seen, counts.tmdb));
   const samples = new TimingSamples();
   let pos = firstEnd + 1;
@@ -337,6 +351,8 @@ export interface ImdbDeps {
   /** Pedido de faixa (substituível nos testes). */
   range?: RangeFn;
   onChange?: () => void;
+  beforeWork?: () => Promise<void>;
+  persistResults?: boolean;
 }
 
 const META_KEY = 'imdb';
@@ -362,7 +378,9 @@ export class ImdbManager {
     try {
       const b = await this.d.blobs.get(BLOB_KEY, onProgress);
       if (!b) return 0;
-      return await restoreImdbBytes(this.raw, b);
+      const restored = await restoreImdbBytes(this.raw, b);
+      await yieldToUi();
+      return restored;
     } catch {
       return 0;
     }
@@ -505,7 +523,8 @@ export class ImdbManager {
       }
       if (plan.ratings && !didFull && this.known() > 0) await this.runRatings(now);
       else if (!didFull && !plan.ratings) this.state.upToDate = true;
-      await this.persist();
+      await this.d.beforeWork?.();
+      if (this.d.persistResults !== false) await this.persist();
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       this.state.error = msg === 'cancelado' ? null : msg;
@@ -602,9 +621,11 @@ export class ImdbManager {
           i === 2 ? (r) => (this.meta.signature = signatureOf(r)) : undefined,
         );
         timeSync('background.imdb.end', () => job.end());
+        await yieldToUi();
         const matched = hasMatched ? job.matched!() : null;
         this.setFraction((before + totals[i]) / sum(), matched, needed);
       }
+      await yieldToUi();
       if (job.finish_begin && job.finish_step && this.raw.imdb_reserve_seen) {
         timeSync('background.imdb.resolve.begin', () => job.finish_begin!(now));
         const batches: string[] = [];
@@ -671,7 +692,9 @@ export class ImdbManager {
       const onBytes = (n: number, total: number) => this.setFraction(n / (total || IMDB_APPROX[2]));
       if (res.body?.getReader) await pumpStream(res, (c) => job.push(c), { signal, onBytes });
       else await pumpRanges(this.d.net.resolve(url), (c) => job.push(c), { range: this.d.range ?? xhrRange, signal, onBytes });
+      await this.d.beforeWork?.();
       job.end();
+      await this.d.beforeWork?.();
       timeSync('background.imdb.apply', () => this.raw.imdb_apply_updates(job.finish()));
     } finally {
       job.free?.();

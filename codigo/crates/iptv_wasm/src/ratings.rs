@@ -36,18 +36,40 @@ pub struct Rated {
     pub matched_at: i64,
 }
 
+/// Conjuntos pequenos evitam reindexar todo o cache negativo ao crescer.
+struct SeenShards([HashSet<(char, String)>; 128]);
+
+impl Default for SeenShards {
+    fn default() -> Self { Self(std::array::from_fn(|_| HashSet::new())) }
+}
+
+impl SeenShards {
+    fn shard(key: &(char, String)) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hash);
+        (hash.finish() as usize) % 128
+    }
+    fn insert(&mut self, key: (char, String)) -> bool { self.0[Self::shard(&key)].insert(key) }
+    fn contains(&self, key: &(char, String)) -> bool { self.0[Self::shard(key)].contains(key) }
+    fn remove(&mut self, key: &(char, String)) -> bool { self.0[Self::shard(key)].remove(key) }
+    fn clear(&mut self) { for shard in &mut self.0 { shard.clear(); } }
+    fn iter(&self) -> impl Iterator<Item = &(char, String)> { self.0.iter().flat_map(|shard| shard.iter()) }
+}
 type Cache = RefCell<Option<(u64, u64, Vec<(u16, u32)>)>>;
 
 #[derive(Default)]
 pub struct Ratings {
     map: HashMap<(char, String), Rated>,
     /// Chaves já processadas (com nota ou no cache negativo).
-    seen: HashSet<(char, String)>,
+    seen: SeenShards,
     seen_order: Vec<(char, String)>,
     version: u64,
     /// Conferências pela capa (TMDb): registro e se já foi aplicado às notas.
     tmdb: HashMap<(char, String), (TmdbRecord, bool)>,
     tmdb_order: Vec<(char, String)>,
+    tmdb_pending: usize,
+    tmdb_confirmed_count: usize,
     /// Por tipo (filmes, séries): (época do catálogo, versão das notas, nota por posição).
     cache: [Cache; 2],
 }
@@ -80,7 +102,7 @@ impl Ratings {
 
     fn clear_all(&mut self) {
         self.map.clear(); self.seen.clear(); self.seen_order.clear();
-        self.tmdb.clear(); self.tmdb_order.clear();
+        self.tmdb.clear(); self.tmdb_order.clear(); self.tmdb_pending = 0; self.tmdb_confirmed_count = 0;
     }
 
     fn mark_seen(&mut self, key: (char, String)) {
@@ -89,7 +111,12 @@ impl Ratings {
 
     fn put_tmdb(&mut self, c: char, record: TmdbRecord, applied: bool) {
         let key = (c, record.key.clone());
-        if !self.tmdb.contains_key(&key) { self.tmdb_order.push(key.clone()); }
+        if let Some((old, old_applied)) = self.tmdb.get(&key) {
+            if !old_applied && !old.imdb_id.is_empty() { self.tmdb_pending -= 1; }
+            if old.confirmed() { self.tmdb_confirmed_count -= 1; }
+        } else { self.tmdb_order.push(key.clone()); }
+        if !applied && !record.imdb_id.is_empty() { self.tmdb_pending += 1; }
+        if record.confirmed() { self.tmdb_confirmed_count += 1; }
         self.tmdb.insert(key, (record, applied));
     }
 
@@ -131,8 +158,25 @@ impl Ratings {
         serde_json::json!({"records":records,"seen":seen,"tmdb":tmdb,"next":end,"more":end < total}).to_string()
     }
 
+    /// Libera registros antigos em lotes antes de restaurar outro estado.
+    pub fn import_clear_step(&mut self, limit: usize) -> bool {
+        for _ in 0..limit.max(1) {
+            if let Some(key) = self.seen_order.pop() {
+                self.map.remove(&key);
+                self.seen.remove(&key);
+            } else if let Some(key) = self.tmdb_order.pop() {
+                self.tmdb.remove(&key);
+            } else {
+                self.tmdb_pending = 0;
+                self.tmdb_confirmed_count = 0;
+                self.version += 1;
+                return false;
+            }
+        }
+        true
+    }
     pub fn import_begin(&mut self, seen: usize, tmdb: usize) {
-        self.clear_all(); self.seen.reserve(seen); self.seen_order.reserve(seen);
+        self.clear_all(); self.seen_order.reserve(seen);
         self.tmdb.reserve(tmdb); self.tmdb_order.reserve(tmdb);
         self.version += 1;
     }
@@ -177,7 +221,28 @@ impl Ratings {
         serde_json::json!({"records": records, "seen": seen, "tmdb": tmdb}).to_string()
     }
 
-    pub fn reserve_seen(&mut self, additional: usize) { self.seen.reserve(additional); self.seen_order.reserve(additional); }
+    pub fn reserve_seen(&mut self, additional: usize) { self.seen_order.reserve(additional); }
+
+    /// Aplica apenas alterações diferenciais do mesmo IMDb, preservando estado TMDb.
+    pub fn apply_records(&mut self, records: Vec<RatingRecord>, seen: Vec<(String, String)>) -> usize {
+        let mut changed = 0;
+        for record in records {
+            let Some(kind) = record.k.chars().next() else { continue };
+            let key = (kind, record.key.clone());
+            if let Some(old) = self.map.get_mut(&key) {
+                if old.id == record.imdb_id && (old.rating10 != record.rating10 || old.votes != record.votes) {
+                    old.rating10 = record.rating10; old.votes = record.votes; changed += 1;
+                }
+            } else { self.put(record); changed += 1; }
+        }
+        for (kind, key) in seen {
+            if let Some(kind) = kind.chars().next() {
+                if !self.seen.contains(&(kind, key.clone())) { self.mark_seen((kind, key)); changed += 1; }
+            }
+        }
+        if changed > 0 { self.version += 1; }
+        changed
+    }
 
     /// Funde o resultado de um casamento (notas novas + chaves processadas).
     pub fn merge(&mut self, res: RatingsResult) -> usize {
@@ -186,6 +251,7 @@ impl Ratings {
             // a nota veio do casamento por título: a capa (se houver) é aplicada de novo por cima
             if let Some(c) = r.k.chars().next() {
                 if let Some(t) = self.tmdb.get_mut(&(c, r.key.clone())) {
+                    if t.1 && !t.0.imdb_id.is_empty() { self.tmdb_pending += 1; }
                     t.1 = false;
                 }
             }
@@ -206,8 +272,10 @@ impl Ratings {
         self.map.clear();
         self.seen.clear();
         self.seen_order.clear();
+        self.tmdb_pending = 0;
         for t in self.tmdb.values_mut() {
             t.1 = false;
+            if !t.0.imdb_id.is_empty() { self.tmdb_pending += 1; }
         }
         self.version += 1;
     }
@@ -251,6 +319,7 @@ impl Ratings {
 
     /// `imdb_id` confirmados ainda sem aplicar cuja nota não é conhecida.
     pub fn tmdb_ids_without_rating(&self) -> Vec<String> {
+        if self.tmdb_pending == 0 { return Vec::new(); }
         let have: HashSet<&str> = self.map.values().map(|r| r.id.as_str()).collect();
         let mut v: Vec<String> = self
             .tmdb
@@ -263,16 +332,9 @@ impl Ratings {
         v
     }
 
-    pub fn tmdb_unapplied(&self) -> usize {
-        self.tmdb
-            .values()
-            .filter(|(r, ap)| !*ap && !r.imdb_id.is_empty())
-            .count()
-    }
+    pub fn tmdb_unapplied(&self) -> usize { self.tmdb_pending }
 
-    pub fn tmdb_confirmed(&self) -> usize {
-        self.tmdb.values().filter(|(r, _)| r.confirmed()).count()
-    }
+    pub fn tmdb_confirmed(&self) -> usize { self.tmdb_confirmed_count }
 
     pub fn tmdb_checked(&self) -> usize {
         self.tmdb.len()
@@ -282,11 +344,14 @@ impl Ratings {
     pub fn tmdb_clear(&mut self) {
         self.tmdb.clear();
         self.tmdb_order.clear();
+        self.tmdb_pending = 0;
+        self.tmdb_confirmed_count = 0;
     }
 
     /// Aplica as confirmações pendentes (a capa vence o casamento por título). `ratings` traz a
     /// nota dos ids novos. Devolve (trocadas, acrescentadas, removidas, confirmadas).
     pub fn tmdb_apply(&mut self, ratings: &[RatingUpdate], now: i64) -> (u32, u32, u32, u32) {
+        if self.tmdb_pending == 0 { return (0, 0, 0, 0); }
         let fresh: HashMap<&str, (u16, u32)> = ratings
             .iter()
             .map(|u| (u.imdb_id.as_str(), (u.rating10, u.votes)))
@@ -342,12 +407,15 @@ impl Ratings {
                 ApplyEffect::Nothing => {}
             }
             if let Some(t) = self.tmdb.get_mut(&(c, key)) {
+                if !t.1 && !t.0.imdb_id.is_empty() { self.tmdb_pending -= 1; }
                 t.1 = true;
             }
         }
         self.version += 1;
         (over, added, removed, conf)
     }
+
+    pub fn is_rated(&self, kind: char, key: &str) -> bool { self.map.contains_key(&(kind, key.to_string())) }
 
     pub fn is_seen(&self, kind: char, key: &str) -> bool {
         self.seen.contains(&(kind, key.to_string()))
@@ -490,5 +558,25 @@ mod tmdb_tests {
         assert_eq!(r2.tmdb_apply(&ups, 6), (0, 2, 0, 0));
         assert_eq!(r2.tmdb_done('m', "chao|0", 1), Some(true));
         assert_eq!(r2.tmdb_done('m', "chao|0", 2), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod seen_shard_tests {
+    use super::SeenShards;
+
+    #[test]
+    fn particiona_o_cache_sem_perder_nem_repetir_chaves() {
+        let mut set = SeenShards::default();
+        for n in 0..20_000 {
+            let key = ('m', format!("titulo|{n}"));
+            assert!(set.insert(key.clone()));
+            assert!(!set.insert(key.clone()));
+            assert!(set.contains(&key));
+        }
+        assert_eq!(set.iter().count(), 20_000);
+        assert!(set.0.iter().map(|s| s.len()).max().unwrap() < 256);
+        for n in 0..20_000 { assert!(set.remove(&('m', format!("titulo|{n}")))); }
+        assert_eq!(set.iter().count(), 0);
     }
 }

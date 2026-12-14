@@ -332,3 +332,18 @@ fn estado_de_notas_em_paginas_restaura_notas_e_cache_negativo() {
     let restored: Value = serde_json::from_str(&target.imdb_state_json()).unwrap();
     assert_eq!(restored, expected);
 }
+
+#[test]
+fn limpeza_incremental_de_notas_permite_restaurar_sem_manter_estado_antigo() {
+    let mut target = engine_with_ratings();
+    let before: Value = serde_json::from_str(&target.imdb_state_counts()).unwrap();
+    assert!(before["seen"].as_u64().unwrap() > 0);
+    let mut steps = 0;
+    while target.imdb_import_clear_step(1) { steps += 1; }
+    assert!(steps > 0);
+    let after: Value = serde_json::from_str(&target.imdb_state_counts()).unwrap();
+    assert_eq!(after["seen"], 0);
+    assert_eq!(after["tmdb"], 0);
+    target.imdb_import_begin(0, 0);
+    assert_eq!(target.imdb_rating_count(), 0);
+}

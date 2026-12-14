@@ -473,7 +473,8 @@ impl RatingsFinishJob {
     pub fn step(&mut self, limit: usize) -> (bool, RatingsResult) {
         let mut result = RatingsResult::default();
         if !self.candidates_reserved {
-            self.candidates.reserve(self.job.keys.len());
+            // Só títulos encontrados podem produzir candidatos; não reserve pelo catálogo inteiro.
+            self.candidates.reserve(self.titles.len().min(self.job.keys.len()));
             self.candidates_reserved = true;
             return (true, result);
         }
