@@ -477,6 +477,8 @@ struct M3uLoad {
     merge_job: Option<MergeJob>,
     base_epoch: u64,
     cache_sorted: bool,
+    preview_ids: HashMap<String, (Kind, u32)>,
+    preview_cats: [HashMap<String, Vec<u32>>; 3],
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
     chunk: usize,
@@ -712,6 +714,8 @@ impl Engine {
             merge_job: None,
             base_epoch: 0,
             cache_sorted: false,
+            preview_ids: HashMap::new(),
+            preview_cats: Default::default(),
             base: base_url,
             chunk: chunk.max(64),
             carry: Vec::new(),
@@ -884,6 +888,11 @@ impl Engine {
                     return Err("fonte inválida".into());
                 }
                 let n = rows.len();
+                for (i, row) in rows.iter().enumerate() {
+                    let pos = (st.staging.live.len() + i) as u32;
+                    st.preview_ids.insert(row.id.clone(), (Kind::Live, pos));
+                    st.preview_cats[0].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+                }
                 st.n_live += n;
                 st.staging.live.extend(rows);
                 n
@@ -896,6 +905,11 @@ impl Engine {
                     return Err("fonte inválida".into());
                 }
                 let n = rows.len();
+                for (i, row) in rows.iter().enumerate() {
+                    let pos = (st.staging.vod.len() + i) as u32;
+                    st.preview_ids.insert(row.id.clone(), (Kind::Vod, pos));
+                    st.preview_cats[1].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+                }
                 st.n_vod += n;
                 st.staging.vod.extend(rows);
                 n
@@ -908,6 +922,11 @@ impl Engine {
                     return Err("fonte inválida".into());
                 }
                 let n = rows.len();
+                for (i, row) in rows.iter().enumerate() {
+                    let pos = (st.staging.series.len() + i) as u32;
+                    st.preview_ids.insert(row.id.clone(), (Kind::Series, pos));
+                    st.preview_cats[2].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+                }
                 st.staging.series.extend(rows);
                 n
             }
@@ -2010,7 +2029,7 @@ impl Engine {
         self.user.favorites.iter().any(|f| f == id)
     }
 
-    /// Prévia limitada da primeira página enquanto a fonte ainda é validada.
+    /// Índice leve da geração em restauração, enquanto a fonte ainda é validada.
     fn preview_store(&self) -> Option<&Store> {
         if self.active_child() || (!self.unlocked && !self.user.locked_categories.is_empty())
             || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty()
@@ -2022,18 +2041,12 @@ impl Engine {
     }
 
     fn preview_pos(&self, id: &str) -> Option<(Kind, u32)> {
-        let store = self.preview_store()?;
-        if let Some(pos) = store.live.iter().take(64).position(|item| item.id == id) {
-            return Some((Kind::Live, pos as u32));
-        }
-        if let Some(pos) = store.vod.iter().take(64).position(|item| item.id == id) {
-            return Some((Kind::Vod, pos as u32));
-        }
-        store.series.iter().take(64).position(|item| item.id == id).map(|pos| (Kind::Series, pos as u32))
+        self.preview_store()?;
+        self.loading.as_ref()?.preview_ids.get(id).copied()
     }
 
     fn preview_vod_pos(&self, id: &str) -> Option<u32> {
-        self.preview_store()?.vod.iter().take(64).position(|item| item.id == id).map(|p| p as u32)
+        match self.preview_pos(id)? { (Kind::Vod, pos) => Some(pos), _ => None }
     }
 
     fn version_key(&self, kind: Kind, pos: u32) -> Option<String> {
@@ -2263,9 +2276,9 @@ impl Engine {
             return value;
         }
         json!({
-            "live": self.preview_store().map_or(self.store.live.len(), |store| store.live.len().min(64)),
-            "vod": self.preview_store().map_or(self.store.vod.len(), |store| store.vod.len().min(64)),
-            "series": self.preview_store().map_or(self.store.series.len(), |store| store.series.len().min(64)),
+            "live": self.preview_store().map_or(self.store.live.len(), |store| store.live.len()),
+            "vod": self.preview_store().map_or(self.store.vod.len(), |store| store.vod.len()),
+            "series": self.preview_store().map_or(self.store.series.len(), |store| store.series.len()),
             "epg_channels": self.guide.total_epg_channels(),
             "epg_matched": self.guide.bindings.len(),
         })
@@ -2274,12 +2287,9 @@ impl Engine {
     pub fn categories(&self, kind: &str) -> Result<Value, String> {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
         if let Some(store) = self.preview_store() {
-                let mut counts = HashMap::<&str, usize>::new();
-                for pos in 0..store.len(k).min(64) {
-                    if let Some(id) = store.category_of(k, pos as u32) { *counts.entry(id).or_default() += 1; }
-                }
+                let counts = &self.loading.as_ref().expect("prévia em carga").preview_cats[k as usize];
                 let out: Vec<Value> = store.cats[k as usize].iter().filter(|c| !c.hidden).map(|c| {
-                    json!({"id": c.id, "name": c.name, "count": counts.get(c.id.as_str()).copied().unwrap_or(0),
+                    json!({"id": c.id, "name": c.name, "count": counts.get(c.id.as_str()).map_or(0, Vec::len),
                         "locked": self.user.locked_categories.iter().any(|id| id == &c.id)})
                 }).collect();
                 return Ok(Value::Array(out));
@@ -2385,7 +2395,12 @@ impl Engine {
                 if !self.unlocked && !category.is_empty() && self.user.locked_categories.iter().any(|id| id == category) {
                     return Ok(json!({"total": 0, "items": [], "locked": true}));
                 }
-                let mut positions: Vec<u32> = (0..store.len(k).min(64) as u32)
+                if category.is_empty() && min_rating10 == 0 && (sort != "rating" || k == Kind::Live) && (self.unlocked || self.user.locked_categories.is_empty()) {
+                    let total = store.len(k);
+                    let items: Vec<_> = (offset..total).take(limit.min(500)).map(|p| self.summary_from(store, k, p as u32)).collect();
+                    return Ok(json!({"total": total, "items": items}));
+                }
+                let mut positions: Vec<u32> = (0..store.len(k) as u32)
                     .filter(|p| {
                         let id = match k { Kind::Live => &store.live[*p as usize].id, Kind::Vod => &store.vod[*p as usize].id, Kind::Series => &store.series[*p as usize].id };
                         let cat = store.category_of(k, *p);

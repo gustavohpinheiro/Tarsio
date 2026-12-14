@@ -302,6 +302,7 @@ export class SourceLoader {
         };
         const prioritize = async () => {
           if (m.version !== 5 || part.kind === 'metadata') return;
+          if (!parts.some(p => p.kind === 'live' || p.kind === 'vod' || p.kind === 'series')) return;
           const kind = requested();
           const index = parts.findIndex(p => p.kind === kind);
           if (index >= 0) await readPart(parts.splice(index, 1)[0]);

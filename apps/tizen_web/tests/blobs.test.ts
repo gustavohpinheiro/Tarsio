@@ -115,10 +115,10 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const initial = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     await initial.loadFromCache(src); await initial.persistPendingParsed([src]);
     const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
-    const observed: { counts: { live: number; vod: number; series: number }; categories: number; title: string | undefined }[] = [];
+    const observed: { counts: { live: number; vod: number; series: number }; categories: number; title: string | undefined; lateChannel: string | undefined }[] = [];
     const published: string[] = [];
     const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined, onCacheProgress: (kind, percent) => {
-      if (kind === 'vod' && percent > 0 && !observed.length) observed.push({ counts: JSON.parse(next.engine.counts()), categories: next.core.categories('vod').length, title: next.core.page('vod', '', 0, 1).items[0]?.name });
+      if (kind === 'vod' && percent > 0 && !observed.length) observed.push({ counts: JSON.parse(next.engine.counts()), categories: next.core.categories('vod').length, title: next.core.page('vod', '', 0, 1).items[0]?.name, lateChannel: next.core.page('live', '', 300, 1).items[0]?.name });
       if (percent > 0 && !published.includes(kind)) {
         published.push(kind);
         expect(next.core.page(kind, '', 0, 1).items).toHaveLength(1);
@@ -127,9 +127,10 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     } });
     expect(await reader.loadFromCache(src)).toBe(true);
     expect(observed).toHaveLength(1);
-    expect(observed[0].counts).toMatchObject({ live: 64, vod: 1, series: 0 });
+    expect(observed[0].counts).toMatchObject({ live: 400, vod: 1, series: 0 });
     expect(observed[0].categories).toBeGreaterThan(0);
     expect(observed[0].title).toBe('Um Filme');
+    expect(observed[0].lateChannel).toBeTruthy();
     expect(published).toEqual(['live', 'vod', 'series']);
     expect(next.engine.counts()).toBe(first.engine.counts());
   });
