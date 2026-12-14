@@ -976,3 +976,14 @@ fn importar_bloquear_e_remover_fonte_invalidam_tela_inicial() {
     assert_eq!(e.access_revision(), 3);
     assert_eq!(*listener.events.lock().unwrap(), vec!["before", "after:1:true", "before", "after:2:true", "before", "after:3:true"]);
 }
+
+#[test]
+fn provedor_indisponivel_nao_impede_restringir_perfil_adulto() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    e.set_pin("1234".into()).unwrap();
+    let probe = Arc::new(AccessProbe::default());
+    probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
+    e.set_access_listener(Some(probe));
+    e.set_child_policy(e.snapshot().profile_id, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    assert_eq!(e.access_revision(), 1);
+}
