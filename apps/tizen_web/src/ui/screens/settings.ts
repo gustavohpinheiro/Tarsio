@@ -2,7 +2,7 @@ import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
 
 import type { LogicalKey } from '../../input/keys';
-import type { SourceRecord } from '../../types';
+import type { EpgSourceConfig, SourceRecord } from '../../types';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
 import { diagnosticKey } from '../../core/errors';
@@ -11,10 +11,11 @@ import { randomSalt, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
+import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { epgErrorText, setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
 
@@ -29,6 +30,7 @@ interface Row {
   color?: Partial<Record<LogicalKey, () => void>>;
   /** Texto corrido (instruções): quebra linha e não recebe foco. */
   note?: boolean;
+  loading?: boolean;
 }
 
 type SectionId = 'profiles' | 'sources' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
@@ -334,27 +336,6 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'epg': {
-        const p = this.ctx.prefs();
-        rows.push({
-          label: tr('set.epg_url'),
-          value: p.epgUrl || p.epgAutoUrl || '—',
-          run: () =>
-            this.ctx.modal.form(tr('set.epg_url'), [{ key: 'url', label: 'URL', value: p.epgUrl, type: 'url' }], tr('common.save'), (v) => {
-              this.ctx.savePrefs({ epgUrl: v.url });
-              this.refresh();
-            }),
-        });
-        rows.push({
-          label: tr('set.epg_load'),
-          run: () => {
-            const u = this.ctx.prefs().epgUrl || this.ctx.prefs().epgAutoUrl;
-            if (!u) return this.ctx.toast(tr('set.epg_url'));
-            this.ctx.loader.refreshEpg(u).then(
-              () => this.ctx.refresh(),
-              (e) => this.ctx.toast('EPG: ' + (e instanceof Error ? e.message : String(e))),
-            );
-          },
-        });
         rows.push({
           label: tr('set.epg_shift'),
           value: String(snap.settings.epg_shift_hours),
@@ -366,7 +347,95 @@ export class SettingsScreen extends MainScreen {
               this.ctx.refresh();
             }),
         });
-        rows.push({ label: tr('set.epg_status', snap.counts.epg_matched) });
+        rows.push({ label: tr('set.epg_status', snap.counts.epg_matched), note: true });
+
+        rows.push({ label: tr('epg.sources_title'), note: true });
+        rows.push({ label: tr('epg.sources_hint'), note: true });
+        rows.push({
+          label: tr('epg.add_source'),
+          run: () =>
+            this.ctx.modal.form(
+              tr('epg.add_source'),
+              [
+                { key: 'name', label: tr('epg.add_name') },
+                { key: 'url', label: tr('epg.add_url'), type: 'url', required: true },
+              ],
+              tr('common.save'),
+              (v) => {
+                if (!/^https?:\/\//i.test(v.url.trim())) return tr('epg.bad_url');
+                void this.ctx.epg.addSource(v.name.trim(), v.url.trim(), true).then(
+                  () => this.ctx.refresh(),
+                  (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e))),
+                );
+              },
+            ),
+        });
+        const epgSources = this.ctx.epg.sources();
+        if (epgSources.length > 0) {
+          rows.push({
+            label: tr('epg.refresh_all'),
+            value: this.ctx.epg.isRefreshing() ? '…' : undefined,
+            run: () => {
+              void this.ctx.epg.refreshAllEnabled().then(
+                () => this.ctx.refresh(),
+                (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e))),
+              );
+            },
+          });
+          epgSources.forEach((src, i) => {
+            const originTag = src.origin === 'auto_playlist' ? tr('epg.auto_badge') : tr('epg.manual_badge');
+            const stateTag = src.enabled ? '' : ` · ${tr('epg.disabled_badge')}`;
+            rows.push({
+              label: `${i + 1}. ${src.name} [${originTag}${stateTag}]`,
+              value: tr('epg.source_stats', src.channel_count, src.programme_count, this.fmtEpgOffset(src.offset_minutes)),
+              hint: src.url,
+              run: () => this.openEpgSourceMenu(src, i, epgSources.length),
+            });
+            if (src.last_error) {
+              rows.push({
+                label: tr('set.source_error', epgErrorText(src.last_error)),
+                note: true,
+              });
+            }
+          });
+        } else {
+          rows.push({ label: tr('epg.source_empty'), note: true });
+        }
+
+        rows.push({ label: tr('epg.wishlist_title'), note: true });
+        rows.push({ label: tr('epg.wishlist_hint'), note: true });
+        rows.push({
+          label: tr('epg.wishlist_add'),
+          run: () =>
+            this.ctx.modal.form(
+              tr('epg.wishlist_add'),
+              [{ key: 'kw', label: tr('epg.wishlist_prompt'), required: true }],
+              tr('common.save'),
+              (v) => {
+                try {
+                  this.ctx.epg.addWishlist(v.kw);
+                  this.refresh();
+                } catch (e) {
+                  return epgErrorText(e instanceof Error ? e.message : String(e));
+                }
+              },
+            ),
+        });
+        const wishes = this.ctx.epg.wishlist();
+        if (wishes.length === 0) {
+          rows.push({ label: tr('epg.wishlist_empty'), note: true });
+        } else {
+          for (const kw of wishes) {
+            rows.push({
+              label: `★ ${kw}`,
+              value: tr('common.remove'),
+              run: () => {
+                this.ctx.epg.removeWishlist(kw);
+                this.refresh();
+              },
+            });
+          }
+        }
         break;
       }
       case 'imdb': {
@@ -374,7 +443,7 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
-          for (const label of imdbProgressLines(st)) rows.push({ label, note: true });
+          imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
           rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
@@ -426,7 +495,7 @@ export class SettingsScreen extends MainScreen {
         } else if (st.running) {
           rows.push({
             label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
-            note: true,
+            note: true, loading: true,
           });
           rows.push({ label: tr('tmdb.cancel'), run: () => tm.cancel() });
         } else {
@@ -440,7 +509,7 @@ export class SettingsScreen extends MainScreen {
           if (has) {
             rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
             rows.push({ label: tr('tmdb.test'), run: () => this.testTmdbKey() });
-            if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true });
+            if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true, loading: this.tmdbTest === tr('tmdb.testing') });
             const c = tm.counts;
             rows.push({ label: tr('tmdb.confirmed', c.confirmed), note: true });
             const q = tm.queueCount(tm.meta.all);
@@ -695,6 +764,7 @@ export class SettingsScreen extends MainScreen {
 
   /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */
   private rowEl(r: Row, i: number): HTMLElement {
+    if (r.loading) return h('div', { class: 'setting-loading' }, loadingIndicator(r.label, true));
     if (r.note) return h('div', { class: 'note', text: r.label });
     const focused = this.zone === 'content' && this.area === 'rows' && i === this.rowIdx;
     const line = h(
@@ -845,8 +915,10 @@ export class SettingsScreen extends MainScreen {
   }
 
   private commitSource(src: SourceRecord): void {
-    this.ctx.dispatch({ type: 'add_source', source: src });
-    this.ctx.refresh();
+    void withLoading(tr('loading.add_source'), () => {
+      this.ctx.dispatch({ type: 'add_source', source: src });
+      this.ctx.refresh();
+    }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
   }
 
   addM3u(): void {
@@ -905,10 +977,11 @@ export class SettingsScreen extends MainScreen {
     input.onchange = () => {
       const f = input.files?.[0];
       if (!f) return;
-      void f.arrayBuffer().then(async (buf) => {
+      void withLoading(tr('loading.read_file'), async () => {
+        const buf = await f.arrayBuffer();
         await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
         this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 12 });
-      });
+      }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
     };
     document.body.appendChild(input);
     input.click();
@@ -1056,6 +1129,10 @@ export class SettingsScreen extends MainScreen {
   // ----------------------------------------------------------------- backup
 
   private exportConfig(): void {
+    void withLoading(tr('loading.export'), () => this.exportConfigNow()).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
+  }
+
+  private exportConfigNow(): void {
     const json = this.ctx.core.raw.export_config();
     this.ctx.store.save('backup', json);
     if (!isTizen() && typeof Blob !== 'undefined') {
@@ -1070,6 +1147,11 @@ export class SettingsScreen extends MainScreen {
   }
 
   private importConfig(text: string): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
+    void withLoading(tr('loading.import'), () => this.importConfigNow(text));
+  }
+
+  private importConfigNow(text: string): void {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
@@ -1146,6 +1228,43 @@ export class SettingsScreen extends MainScreen {
     }
     this.paint();
     return true;
+  }
+
+  private fmtEpgOffset(minutes: number): string {
+    if (minutes === 0) return '0h';
+    const sign = minutes > 0 ? '+' : '-';
+    const abs = Math.abs(minutes);
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    return m === 0 ? `${sign}${h}h` : `${sign}${h}h${String(m).padStart(2, '0')}`;
+  }
+
+  private openEpgSourceMenu(src: EpgSourceConfig, index: number, total: number): void {
+    const opts: { label: string; value: () => Promise<unknown> | void }[] = [
+      {
+        label: src.enabled ? tr('epg.disable') : tr('epg.enable'),
+        value: () => this.ctx.epg.setSourceEnabled(src.id, !src.enabled),
+      },
+    ];
+    if (index > 0) {
+      opts.push({ label: tr('epg.move_up'), value: () => this.ctx.epg.moveSource(src.id, -1) });
+    }
+    if (index + 1 < total) {
+      opts.push({ label: tr('epg.move_down'), value: () => this.ctx.epg.moveSource(src.id, 1) });
+    }
+    opts.push(
+      { label: tr('epg.offset_minus'), value: () => this.ctx.epg.setSourceOffset(src.id, src.offset_minutes - 30) },
+      { label: tr('epg.offset_plus'), value: () => this.ctx.epg.setSourceOffset(src.id, src.offset_minutes + 30) },
+      { label: tr('epg.reload_one'), value: () => this.ctx.epg.refreshSource(src.id) },
+      { label: tr('epg.clear_cache'), value: () => this.ctx.epg.clearSourceCache(src.id) },
+      { label: tr('epg.remove_source'), value: () => this.ctx.epg.removeSource(src.id) },
+    );
+    this.ctx.modal.choose(`${src.name}`, opts, (run) => {
+      void Promise.resolve(run()).then(
+        () => this.ctx.refresh(),
+        (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e))),
+      );
+    });
   }
 }
 

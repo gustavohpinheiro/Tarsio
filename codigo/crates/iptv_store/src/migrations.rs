@@ -281,6 +281,77 @@ CREATE TABLE preferences (
 ) WITHOUT ROWID;
 ";
 
+/// Migração 9: múltiplas fontes de EPG com prioridade, ajuste de fuso por fonte,
+/// vínculos manuais canal↔EPG, cache de vínculos e lista de desejos persistida.
+const V9_EPG_ROBUSTO: &str = "
+CREATE TABLE epg_sources (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    url             TEXT NOT NULL,
+    origin          TEXT NOT NULL,
+    priority        INTEGER NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    offset_minutes  INTEGER NOT NULL DEFAULT 0,
+    last_loaded_at  INTEGER,
+    channel_count   INTEGER NOT NULL DEFAULT 0,
+    programme_count INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT
+);
+
+CREATE TABLE epg_source_channels (
+    epg_source_id TEXT NOT NULL REFERENCES epg_sources(id) ON DELETE CASCADE,
+    id            TEXT NOT NULL,
+    display_names TEXT NOT NULL,
+    icon          TEXT,
+    PRIMARY KEY (epg_source_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE epg_source_programmes (
+    epg_source_id TEXT NOT NULL REFERENCES epg_sources(id) ON DELETE CASCADE,
+    channel_id    TEXT NOT NULL,
+    start         INTEGER NOT NULL,
+    stop          INTEGER NOT NULL,
+    title         TEXT NOT NULL,
+    desc          TEXT,
+    category      TEXT,
+    PRIMARY KEY (epg_source_id, channel_id, start)
+) WITHOUT ROWID;
+CREATE INDEX idx_epg_src_prog_stop ON epg_source_programmes (epg_source_id, channel_id, stop);
+
+CREATE TABLE epg_channel_overrides (
+    source_id      TEXT NOT NULL,
+    channel_id     TEXT NOT NULL,
+    epg_source_id  TEXT,
+    epg_channel_id TEXT NOT NULL,
+    PRIMARY KEY (source_id, channel_id)
+) WITHOUT ROWID;
+
+CREATE TABLE epg_channel_bindings (
+    source_id      TEXT NOT NULL,
+    channel_id     TEXT NOT NULL,
+    epg_source_id  TEXT NOT NULL,
+    epg_channel_id TEXT NOT NULL,
+    rule           TEXT NOT NULL,
+    timeshift_secs INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_id, channel_id)
+) WITHOUT ROWID;
+
+CREATE TABLE epg_wishlist (
+    profile_id   INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    keyword_norm TEXT NOT NULL,
+    keyword      TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, keyword_norm)
+) WITHOUT ROWID;
+
+CREATE TABLE epg_wishlist_seen (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    alert_key  TEXT NOT NULL,
+    seen_at    INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, alert_key)
+) WITHOUT ROWID;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -291,6 +362,7 @@ pub const MIGRATIONS: &[&str] = &[
     V6_LISTAS_RAPIDAS_E_BUSCA,
     V7_CONFIRMACAO_PELA_CAPA,
     V8_PREFERENCIAS,
+    V9_EPG_ROBUSTO,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
@@ -300,6 +372,8 @@ const HOOKS: &[Option<Hook>] = &[
     None,
     None,
     Some(compact_legacy_rows),
+    None,
+    None,
     None,
     None,
     None,

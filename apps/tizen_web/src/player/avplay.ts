@@ -82,6 +82,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   private generation = 0;
   private quality: (VideoQuality & { sar: number | null }) | null = null;
   private qualityCheckedAt = -Infinity;
+  private bufferingPercent: number | null = null;
 
   constructor(private readonly api: AvPlayApi) {}
 
@@ -112,8 +113,9 @@ export class AvPlayAdapter implements PlayerAdapter {
         a.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', sec);
         a.setTimeoutForBuffer?.(o.bufferTimeoutSec ?? 20);
         a.setListener({
-          onbufferingstart: () => { if (current()) this.setState('buffering'); },
-          onbufferingcomplete: () => { if (current()) this.setState('playing'); },
+          onbufferingstart: () => { if (current()) { this.bufferingPercent = null; this.setState('buffering'); } },
+          onbufferingprogress: (percent) => { if (current() && Number.isFinite(percent)) this.bufferingPercent = Math.max(0, Math.min(100, percent)); },
+          onbufferingcomplete: () => { if (current()) { this.bufferingPercent = null; this.setState('playing'); } },
           oncurrentplaytime: (ms) => {
             if (!current()) return;
             if ((this.state === 'playing' || this.state === 'paused') && Date.now() - this.qualityCheckedAt >= 5000) this.refreshAspect();
@@ -214,6 +216,7 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   private close(): void {
     this.generation++;
+    this.bufferingPercent = null;
     if (!this.opened) return;
     this.opened = false;
     this.quality = null;
@@ -251,6 +254,8 @@ export class AvPlayAdapter implements PlayerAdapter {
   duration(): number {
     return this.safeDuration();
   }
+
+  bufferPercent(): number | null { return this.bufferingPercent; }
 
   videoQuality(): (VideoQuality & { sar: number | null }) | null {
     return this.quality;

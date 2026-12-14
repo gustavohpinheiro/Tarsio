@@ -5,6 +5,7 @@ import type { Item } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, ICONS } from '../dom';
+import { loadingIndicator } from '../loading';
 import { MIN_RESUME_SEC } from '../../core/resume';
 import { parseQuality } from '../../core/quality';
 import { toggleWatched } from '../watched';
@@ -31,7 +32,7 @@ export class DetailScreen implements Screen {
     private readonly close: () => void,
   ) {
     this.item = item;
-    this.el = h('div', { class: 'screen', style: { background: 'var(--bg)', zIndex: '8' } }, h('div', { class: 'content', style: { padding: '48px 64px' } }, this.body));
+    this.el = h('div', { class: 'screen', style: { background: 'var(--app-gradient)', zIndex: '21' } }, h('div', { class: 'content', style: { padding: '48px 64px' } }, this.body));
     this.load();
   }
 
@@ -168,7 +169,7 @@ export class DetailScreen implements Screen {
   private seriesBlock(): HTMLElement {
     const wrap = h('div', { style: { marginTop: '24px', display: 'flex', gap: '24px' } });
     if (this.loadingEps) {
-      wrap.appendChild(h('div', { class: 'muted', text: tr('detail.loading_eps') }));
+      wrap.appendChild(loadingIndicator(tr('detail.loading_eps'), true));
       return wrap;
     }
     const seasons = this.seasonList();

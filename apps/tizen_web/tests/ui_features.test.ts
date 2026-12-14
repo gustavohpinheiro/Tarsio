@@ -2,25 +2,58 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseQuality, setQualityParser } from '../src/core/quality';
 import { ResumeStore } from '../src/core/resume';
 import { MemoryKV, Store } from '../src/core/storage';
 import type { Item } from '../src/types';
 import { cardOfContinue, resolveContinueItem } from '../src/ui/cards';
-import { formatHomeSync, metaOf } from '../src/ui/screens/home';
+import { formatHomeSync, heroKey, metaOf, runHeroAction, showHomeSkeleton } from '../src/ui/screens/home';
 import { computeRailIndicator } from '../src/ui/rail';
 import { detectDeviceLang, fmtNumber, mapLocaleToLang, resolveInitialLangState, setLang } from '../src/ui/strings';
 import { resolveTheme } from '../src/ui/theme';
 import { computePageInfo, computeScrollBar, MIN_POS_COUNT } from '../src/ui/virtual';
 
 describe('metadados da Início', () => {
-  it('mantém o tipo e omite duração abaixo de um minuto', () => {
+  it('mostra esqueletos no cache inicial vazio e encerra após a restauração', () => {
+    expect(showHomeSkeleton(false, true, 0)).toBe(true);
+    expect(showHomeSkeleton(false, false, 0)).toBe(false);
+    expect(showHomeSkeleton(true, false, 0)).toBe(true);
+    expect(showHomeSkeleton(false, true, 2)).toBe(false);
+  });
+  it('entra no destaque, troca os botões, ativa e volta à fileira ou ao menu', () => {
+    expect(heroKey(null, 'up', true)).toBe(0);
+    expect(heroKey(null, 'up', false)).toBeNull();
+    expect(heroKey(0, 'right', true)).toBe(1);
+    expect(heroKey(0, 'right', true, false)).toBe(0);
+    expect(heroKey(0, 'ok', true)).toBe('activate');
+    expect(heroKey(1, 'ok', true)).toBe('activate');
+    expect(heroKey(1, 'left', true)).toBe(0);
+    expect(heroKey(0, 'left', true)).toBe('menu');
+    expect(heroKey(1, 'back', true)).toBeNull();
+    expect(heroKey(0, 'down', true)).toBeNull();
+    for (const key of ['info', 'menu', 'red', 'yellow', 'green', 'blue', '1'] as const) expect(heroKey(0, key, true)).toBe('pass');
+  });
+  it('executa assistir e detalhes para o item focado', () => {
+    const ctx = { playItem: vi.fn(), openDetail: vi.fn() };
+    const film: Item = { id: 'v', kind: 'vod', name: 'Filme' };
+    const series: Item = { id: 's', kind: 'series', name: 'Série' };
+    runHeroAction(ctx, { item: film }, 0);
+    expect(ctx.playItem).toHaveBeenCalledWith('v');
+    runHeroAction(ctx, { item: film }, 1);
+    expect(ctx.openDetail).toHaveBeenCalledWith(film);
+    runHeroAction(ctx, { item: series, entry: { id: 'ep' } }, 0);
+    expect(ctx.playItem).toHaveBeenCalledWith('ep', 'resume');
+    runHeroAction(ctx, { item: series }, 0);
+    expect(ctx.openDetail).toHaveBeenCalledWith(series);
+  });
+  it('omite a categoria repetida e a duração abaixo de um minuto', () => {
     setLang('pt-BR');
     const item: Item = { id: '1', kind: 'vod', name: 'Teste', dur: 59, year: 2024 };
-    expect(metaOf(item)).toBe('Filmes  ·  2024');
-    expect(metaOf({ ...item, dur: 60 })).toBe('Filmes  ·  1m  ·  2024');
-    expect(metaOf({ ...item, kind: 'series', dur: 6480 })).toBe('Séries  ·  1h 48m  ·  2024');
+    expect(metaOf(item)).toBe('2024');
+    expect(metaOf({ ...item, dur: 60 })).toBe('1m  ·  2024');
+    expect(metaOf({ ...item, kind: 'series', dur: 6480 })).toBe('1h 48m  ·  2024');
+    expect(metaOf({ ...item, dur: undefined, year: undefined })).toBe('');
   });
 });
 
