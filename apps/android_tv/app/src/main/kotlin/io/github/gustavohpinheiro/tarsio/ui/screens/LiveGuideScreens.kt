@@ -94,6 +94,7 @@ fun VideoSurface(controller: PlaybackController, modifier: Modifier = Modifier) 
             update = {
                 it.player = controller.player
                 it.subtitleView?.apply {
+                    setApplyEmbeddedStyles(!subtitle.custom)
                     setFractionalTextSize(listOf(0.04f, 0.0533f, 0.07f)[subtitle.size])
                     val foreground = listOf(android.graphics.Color.WHITE, android.graphics.Color.YELLOW, android.graphics.Color.CYAN)[subtitle.color]
                     val bg = if (subtitle.background) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT
