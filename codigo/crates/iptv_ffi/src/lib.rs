@@ -261,6 +261,26 @@ impl Engine {
 
 #[uniffi::export]
 impl Engine {
+    /// Extrai o título limpo e os selos de qualidade e idioma de nome e grupo.
+    pub fn parse_quality(&self, name: String, group: Option<String>) -> QualityInfo {
+        use iptv_core::quality::BadgeKind;
+        let info = iptv_core::quality::parse_quality(&name, group.as_deref());
+        QualityInfo {
+            title: info.title,
+            badges: info.badges.into_iter().map(|badge| QualityBadgeInfo {
+                label: badge.label.to_owned(),
+                kind: match badge.kind {
+                    BadgeKind::Res4k => QualityBadgeKind::Res4k,
+                    BadgeKind::ResFhd => QualityBadgeKind::ResFhd,
+                    BadgeKind::ResHd => QualityBadgeKind::ResHd,
+                    BadgeKind::ResSd => QualityBadgeKind::ResSd,
+                    BadgeKind::Hdr => QualityBadgeKind::Hdr,
+                    BadgeKind::Codec => QualityBadgeKind::Codec,
+                    BadgeKind::Lang => QualityBadgeKind::Lang,
+                },
+            }).collect(),
+        }
+    }
     /// Incremento do avanço acelerado em milissegundos.
     pub fn seek_step_ms(&self, repetitions: u32) -> u32 {
         iptv_core::playback::seek_step_ms(repetitions)
