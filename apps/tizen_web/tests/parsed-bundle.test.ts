@@ -16,5 +16,17 @@ describe('cache agrupado', () => {
       expect(push).not.toHaveBeenCalled();
     }
   });
+
+  it('agrupa buffers sem alterar o formato ou perder quadros nas fronteiras', async () => {
+    const normal = new ParsedBundleWriter(null);
+    const compact = new ParsedBundleWriter(null, true);
+    const encoder = new TextEncoder();
+    for (let i = 0; i < 1000; i++) {
+      const page = encoder.encode(JSON.stringify({ rows: [i, 'x'.repeat(i % 301)] }));
+      await normal.push('vod', page);
+      await compact.push('vod', page);
+    }
+    expect(await compact.finish()).toEqual(await normal.finish());
+  });
 });
 

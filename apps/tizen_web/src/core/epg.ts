@@ -9,13 +9,14 @@ import type {
 import { loadPrefs, type BlobStore, type Prefs, type Store } from './storage';
 import type { Core } from './engine';
 import type { Net } from './net';
+import { timeSync } from './timings';
 
 const EPG_RETENTION_PAST_SECS = 6 * 3600;
 const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
 const SLICE_BUDGET_MS = 8;
-const XMLTV_STEP_LIMIT = 240;
-const REMATCH_STEP_LIMIT = 48;
-const TOPIC_STEP_LIMIT = 40;
+const XMLTV_STEP_LIMIT = 32;
+const REMATCH_STEP_LIMIT = 16;
+const TOPIC_STEP_LIMIT = 16;
 
 export interface EpgManagerDeps {
   core: Core;
@@ -350,16 +351,16 @@ export class EpgManager {
     const to = now + EPG_RETENTION_FUTURE_SECS;
 
     if (raw.epg_import_source_begin && raw.epg_import_source_step && raw.epg_import_source_finish) {
-      raw.epg_import_source_begin(id, bytes, from, to, now);
+      timeSync('background.epg.import.begin', () => raw.epg_import_source_begin!(id, bytes, from, to, now));
       let more = true;
       while (more) {
         const t0 = perfNow();
         do {
-          more = raw.epg_import_source_step(XMLTV_STEP_LIMIT);
+          more = timeSync('background.epg.import.step', () => raw.epg_import_source_step!(XMLTV_STEP_LIMIT));
         } while (more && perfNow() - t0 < SLICE_BUDGET_MS);
         if (more) await nextFrame();
       }
-      raw.epg_import_source_finish(now);
+      timeSync('background.epg.import.finish', () => raw.epg_import_source_finish!(now));
       return;
     }
 
@@ -371,16 +372,16 @@ export class EpgManager {
   private async rematchSliced(): Promise<void> {
     const raw = this.raw();
     if (raw.epg_rematch_begin && raw.epg_rematch_step && raw.epg_rematch_finish) {
-      const moreStart = raw.epg_rematch_begin(true);
+      const moreStart = timeSync('background.epg.rematch.begin', () => raw.epg_rematch_begin!(true));
       let more = moreStart;
       while (more) {
         const t0 = perfNow();
         do {
-          more = raw.epg_rematch_step(REMATCH_STEP_LIMIT);
+          more = timeSync('background.epg.rematch.step', () => raw.epg_rematch_step!(REMATCH_STEP_LIMIT));
         } while (more && perfNow() - t0 < SLICE_BUDGET_MS);
         if (more) await nextFrame();
       }
-      raw.epg_rematch_finish();
+      timeSync('background.epg.rematch.finish', () => raw.epg_rematch_finish!());
     } else {
       raw.epg_rematch?.();
     }
@@ -447,13 +448,13 @@ export class EpgManager {
       return;
     }
     this.topicReady = false;
-    raw.epg_topic_index_begin(this.d.nowSec());
+    timeSync('background.epg.topic.begin', () => raw.epg_topic_index_begin!(this.d.nowSec()));
     const pump = () => {
       if (epoch !== this.topicEpoch) return;
       const t0 = perfNow();
       let more = false;
       do {
-        more = raw.epg_topic_index_step!(TOPIC_STEP_LIMIT);
+        more = timeSync('background.epg.topic.step', () => raw.epg_topic_index_step!(TOPIC_STEP_LIMIT));
       } while (more && perfNow() - t0 < SLICE_BUDGET_MS);
       if (more) {
         this.topicTimer = setTimeout(pump, 16);

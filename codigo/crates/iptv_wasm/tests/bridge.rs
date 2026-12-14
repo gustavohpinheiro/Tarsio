@@ -411,6 +411,57 @@ fn atualizacao_e_segunda_fonte_incrementais_preservam_geracao_e_resultado() {
 }
 
 #[test]
+fn reserva_incremental_evitaria_realocacao_da_mesma_fonte() {
+    let mut playlist = String::from("#EXTM3U\n");
+    for i in 0..2500 {
+        playlist.push_str(&format!("#EXTINF:-1 group-title=\"Filmes\",Filme {i}\nhttp://x/movie/{i}.mp4\n"));
+    }
+    let mut engine = Engine::new();
+    engine.load_m3u("s", playlist.as_bytes(), None).unwrap();
+    engine.load_m3u_begin("s", None, 4096).unwrap();
+    engine.load_m3u_reserve_begin().unwrap();
+    let mut steps = 0;
+    while !engine.load_m3u_reserve_step(7).unwrap() { steps += 1; }
+    assert!(steps > 2500 / 7);
+    for chunk in playlist.as_bytes().chunks(4096) {
+        engine.load_m3u_push(chunk).unwrap();
+    }
+    engine.load_m3u_prepare().unwrap();
+    engine.parsed_cache_index_begin().unwrap();
+    while !engine.parsed_cache_index_step(32).unwrap() {}
+    engine.parsed_cache_commit_indexed().unwrap();
+    assert_eq!(engine.counts()["vod"], 2500);
+}
+
+#[test]
+fn reserva_rejeita_catalogo_que_muda_durante_a_carga() {
+    let mut e = Engine::new();
+    e.load_xtream("x", "http://p.example", "u", "p", "vod", "[]", r#"[{"name":"Filme","stream_id":7}]"#).unwrap();
+    e.load_m3u_begin("s2", None, 4096).unwrap();
+    e.load_m3u_reserve_begin().unwrap();
+    while !e.load_m3u_reserve_step(1).unwrap() {}
+    e.load_vod_info("x:7", r#"{"info":{"plot":"Detalhe novo"}}"#, 1).unwrap();
+    e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,Outro\nhttp://x/other.ts\n").unwrap();
+    assert!(e.load_m3u_prepare().is_err());
+    e.abort_source_staging();
+    assert_eq!(e.vod_info("x:7").unwrap()["plot"], "Detalhe novo");
+}
+
+#[test]
+fn reserva_conta_apenas_a_fonte_atual_para_validar_reducao() {
+    let mut e = Engine::new();
+    let a = b"#EXTM3U\n#EXTINF:-1,A1\nhttp://x/movie/a1.mp4\n#EXTINF:-1,A2\nhttp://x/movie/a2.mp4\n";
+    let b = b"#EXTM3U\n#EXTINF:-1,B1\nhttp://x/movie/b1.mp4\n#EXTINF:-1,B2\nhttp://x/movie/b2.mp4\n#EXTINF:-1,B3\nhttp://x/movie/b3.mp4\n";
+    e.load_m3u("a", a, None).unwrap();
+    e.load_m3u("b", b, None).unwrap();
+    e.load_m3u_begin("a", None, 4096).unwrap();
+    e.load_m3u_reserve_begin().unwrap();
+    while !e.load_m3u_reserve_step(1).unwrap() {}
+    e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,A1\nhttp://x/movie/a1.mp4\n").unwrap();
+    e.load_m3u_prepare().unwrap();
+}
+
+#[test]
 fn numeracao_incremental_preserva_prioridade_e_cede_em_faixas_densas() {
     let mut m3u = String::from("#EXTM3U\n");
     for i in 1..=2000 {

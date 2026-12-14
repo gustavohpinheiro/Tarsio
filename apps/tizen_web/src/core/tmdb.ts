@@ -16,6 +16,7 @@ import type { Net } from './net';
 import type { Core } from './engine';
 import type { EngineApi, MediaMetadata } from '../types';
 import { tr } from '../ui/strings';
+import { timeSync } from './timings';
 
 export const TMDB_API = 'https://api.themoviedb.org/3';
 export const TMDB_SITE = 'https://www.themoviedb.org';
@@ -273,7 +274,7 @@ export class TmdbManager {
   queueItems(all: boolean): TmdbQueueItem[] {
     if (!this.supported) return [];
     try {
-      return JSON.parse(this.raw.tmdb_queue_json(all)) as TmdbQueueItem[];
+      return timeSync('background.tmdb.queue', () => JSON.parse(this.raw.tmdb_queue_json(all))) as TmdbQueueItem[];
     } catch {
       return [];
     }
@@ -483,7 +484,7 @@ export class TmdbManager {
     if (this.pending.length === 0) return;
     const recs = this.pending;
     this.pending = [];
-    this.raw.tmdb_merge('[' + recs.join(',') + ']');
+    timeSync('background.tmdb.merge', () => this.raw.tmdb_merge('[' + recs.join(',') + ']'));
     await this.d.imdb.persist();
   }
 
@@ -492,10 +493,10 @@ export class TmdbManager {
     const signal = ignoreCancel ? undefined : this.ctl?.signal;
     this.state.phase = 'ratings';
     this.emit();
-    const ids = JSON.parse(this.raw.tmdb_ids_without_rating_json()) as string[];
+    const ids = timeSync('background.tmdb.ids', () => JSON.parse(this.raw.tmdb_ids_without_rating_json())) as string[];
     let updates = '[]';
     if (ids.length > 0) updates = await this.d.imdb.ratingsFor(ids, { signal });
-    this.raw.tmdb_apply(updates, this.d.nowSec());
+    timeSync('background.tmdb.apply', () => this.raw.tmdb_apply(updates, this.d.nowSec()));
     await this.d.imdb.persist();
   }
 
@@ -506,7 +507,7 @@ export class TmdbManager {
     try {
       const b = await this.d.blobs.get(METADATA_BLOB_KEY);
       if (!b) return 0;
-      return this.raw.metadata_load_cache(new TextDecoder('utf-8').decode(b), this.d.nowSec());
+      return timeSync('background.tmdb.restore', () => this.raw.metadata_load_cache!(new TextDecoder('utf-8').decode(b), this.d.nowSec()));
     } catch {
       return 0;
     }

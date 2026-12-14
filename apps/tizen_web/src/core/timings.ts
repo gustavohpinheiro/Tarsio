@@ -37,3 +37,14 @@ export class TimingSamples {
   }
   flush(stage: string): void { if (this.count) recordTiming(stage, this.total, this.count, this.max); }
 }
+
+/** Mede chamadas síncronas sem guardar argumentos ou conteúdo. */
+export function timeSync<T>(stage: string, run: () => T): T {
+  if (!enabled) return run();
+  const start = performance.now();
+  try { return run(); } finally {
+    const ms = performance.now() - start;
+    // Chamadas de alimentação são frequentes; preserve eventos relevantes no buffer.
+    if ((!stage.endsWith('.step') && !stage.endsWith('.push')) || ms >= 8) recordTiming(stage, ms);
+  }
+}

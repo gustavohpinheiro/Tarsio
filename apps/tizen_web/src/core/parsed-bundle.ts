@@ -8,7 +8,35 @@ export class ParsedBundleWriter {
   private pages: Uint8Array[] = [];
   private size = 12;
   private hash = 2166136261;
-  constructor(private readonly codec: BlobCodec | null) {}
+  private tail: Uint8Array | null = null;
+  private tailUsed = 0;
+  constructor(private readonly codec: BlobCodec | null, private readonly compact = false) {}
+
+  /** Agrupa quadros pequenos para não manter milhares de buffers vivos no fallback local. */
+  private appendPart(bytes: Uint8Array): void {
+    for (let off = 0; off < bytes.length;) {
+      if (!this.tail || this.tailUsed === this.tail.length) {
+        if (this.tail) this.pages.push(this.tail);
+        this.tail = new Uint8Array(65536);
+        this.tailUsed = 0;
+      }
+      const count = Math.min(bytes.length - off, this.tail.length - this.tailUsed);
+      const part = bytes.subarray(off, off + count);
+      this.tail.set(part, this.tailUsed);
+      for (const b of part) this.hash = Math.imul(this.hash ^ b, 16777619);
+      this.tailUsed += count;
+      this.size += count;
+      off += count;
+    }
+  }
+
+  private async appendLarge(bytes: Uint8Array): Promise<void> {
+    let started = performance.now();
+    for (let off = 0; off < bytes.length; off += 16384) {
+      this.appendPart(bytes.subarray(off, off + 16384));
+      if (performance.now() - started >= 4) { await tick(); started = performance.now(); }
+    }
+  }
   async push(kind: string, page: Uint8Array): Promise<void> {
     const code = kinds.indexOf(kind);
     if (code < 0) throw new Error('tipo de cache inválido');
@@ -17,9 +45,13 @@ export class ParsedBundleWriter {
     frame[0] = code;
     new DataView(frame.buffer).setUint32(1, payload.length, true);
     for (const bytes of [frame, payload]) {
-      for (const b of bytes) this.hash = Math.imul(this.hash ^ b, 16777619);
-      this.pages.push(bytes);
-      this.size += bytes.length;
+      if (this.compact && bytes.length <= 16384) this.appendPart(bytes);
+      else if (this.compact) await this.appendLarge(bytes);
+      else {
+        for (const b of bytes) this.hash = Math.imul(this.hash ^ b, 16777619);
+        this.pages.push(bytes);
+        this.size += bytes.length;
+      }
     }
   }
   async finish(): Promise<Uint8Array> {
@@ -28,7 +60,12 @@ export class ParsedBundleWriter {
     view.setUint32(0, MAGIC, true);
     view.setUint32(4, this.size, true);
     view.setUint32(8, this.hash >>> 0, true);
-    return concatAsync([header, ...this.pages]);
+    const pages = this.pages;
+    this.pages = [];
+    const tail = this.tail?.subarray(0, this.tailUsed);
+    this.tail = null;
+    this.tailUsed = 0;
+    return concatAsync(tail?.length ? [header, ...pages, tail] : [header, ...pages]);
   }
 }
 

@@ -336,7 +336,7 @@ export class SourceLoader {
     const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
     const current = () => raw.parsed_cache_epoch?.() === epoch && (this.parsedGeneration.get(s.id) ?? 0) === gen && this.d.sourceExists?.(s.id) !== false;
     try {
-      let bundle = new ParsedBundleWriter(this.d.core.codec ?? null);
+      let bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
       for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', 'episodes']) {
         let offset = 0, done = false;
         while (!done) {
@@ -358,7 +358,7 @@ export class SourceLoader {
           const ps = this.packedStore();
           if (ps) await ps.putStored(key, bytes); else await this.d.blobs.put(key, bytes);
           parts.push({ key, kind: kind === 'meta_series' ? 'metadata' : kind });
-          bundle = new ParsedBundleWriter(this.d.core.codec ?? null);
+          bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
         }
       }
       if (!current()) throw new Error('geração alterada');
@@ -786,15 +786,27 @@ export class SourceLoader {
         if (!this.d.offThread && engine.load_m3u_begin_bounded) engine.load_m3u_begin_bounded(id, this.baseOf(source), slice);
         else engine.load_m3u_begin(id, this.baseOf(source));
       };
+      const reserve = async () => {
+        if (this.d.offThread || !engine.load_m3u_reserve_begin || !engine.load_m3u_reserve_step) return;
+        engine.load_m3u_reserve_begin();
+        let done = false;
+        while (!done) {
+          await this.waitUntilIdle();
+          checkCurrent();
+          done = engine.load_m3u_reserve_step(256);
+          if (!done) await tick();
+        }
+      };
       if (ps && this.d.core.codec && source.kind !== 'm3u_file') {
         // Rede, compactação e análise avançam juntas em fatias; nenhum catálogo é publicado ainda.
         const packer = new StreamPacker(this.d.core.codec);
         let finished = false;
         const head = new Uint8Array(262144);
         let hn = 0;
-        await this.waitUntilIdle();
-        begin();
         try {
+          await this.waitUntilIdle();
+          begin();
+          await timeAsync('update.reserve', reserve);
           await timeAsync('update.download_and_parse', () => this.d.net.fetchStream(applyAltServer(source.url, this.alt(source)), {
             timeoutMs: 60_000, userAgent: ua,
             onNetworkWait: timingsEnabled() ? ms => { networkWait += ms; } : undefined,
@@ -848,6 +860,7 @@ export class SourceLoader {
         this.status({ phase: 'parse', sourceId: id, message: source.name });
         await this.waitUntilIdle();
         begin();
+        await timeAsync('update.reserve', reserve);
         for (let offset = 0; offset < bytes.length; offset += slice) {
           await this.waitUntilIdle();
           checkCurrent();

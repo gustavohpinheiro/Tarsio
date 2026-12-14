@@ -12,6 +12,7 @@
  */
 
 import type { BlobStore, Store } from './storage';
+import { timeSync } from './timings';
 import type { Net, ResponseLike } from './net';
 import type { EngineApi } from '../types';
 
@@ -136,9 +137,9 @@ export const xhrRange: RangeFn = (url, from, to, signal) =>
   });
 
 /** Maior pedaço entregue ao núcleo de uma vez (uma faixa de 8 MB travaria a TV por segundos). */
-export const FEED_SLICE = 256 * 1024;
+export const FEED_SLICE = 4 * 1024;
 /** Tempo máximo de trabalho seguido antes de devolver a vez à interface (ms). */
-export const FEED_BUDGET_MS = 25;
+export const FEED_BUDGET_MS = 8;
 
 const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -156,7 +157,7 @@ export function slicedFeeder(sink: (c: Uint8Array) => void, slice = FEED_SLICE, 
   let since = nowMs();
   return async (c) => {
     for (let off = 0; off < c.length; off += slice) {
-      sink(off === 0 && c.length <= slice ? c : c.subarray(off, Math.min(c.length, off + slice)));
+      timeSync('background.imdb.push', () => sink(off === 0 && c.length <= slice ? c : c.subarray(off, Math.min(c.length, off + slice))));
       if (nowMs() - since >= budgetMs) {
         await yieldToUi();
         since = nowMs();
@@ -258,7 +259,7 @@ export class ImdbManager {
     try {
       const b = await this.d.blobs.get(BLOB_KEY, onProgress);
       if (!b) return 0;
-      return this.raw.imdb_set_state(new TextDecoder('utf-8').decode(b));
+      return timeSync('background.imdb.restore', () => this.raw.imdb_set_state(new TextDecoder('utf-8').decode(b)));
     } catch {
       return 0;
     }
@@ -268,14 +269,15 @@ export class ImdbManager {
   async persist(): Promise<void> {
     this.d.store.save(META_KEY, this.meta);
     try {
-      await this.d.blobs.put(BLOB_KEY, new TextEncoder().encode(this.raw.imdb_state_json()));
+      const bytes = timeSync('background.imdb.serialize', () => new TextEncoder().encode(this.raw.imdb_state_json()));
+      await this.d.blobs.put(BLOB_KEY, bytes);
     } catch {
       /* sem IndexedDB: as notas valem só nesta sessão */
     }
   }
 
   queue(): number {
-    return this.raw.imdb_queue_count();
+    return timeSync('background.imdb.queue', () => this.raw.imdb_queue_count());
   }
 
   known(): number {
@@ -410,7 +412,7 @@ export class ImdbManager {
   }
 
   private async runFull(now: number): Promise<void> {
-    const job = this.raw.imdb_job(new Date(now * 1000).getFullYear());
+    const job = timeSync('background.imdb.job', () => this.raw.imdb_job(new Date(now * 1000).getFullYear()));
     try {
       const hasMatched = typeof job.matched === 'function';
       const needed = typeof job.needed === 'function' ? job.needed() : this.queue();
@@ -437,7 +439,7 @@ export class ImdbManager {
         this.setFraction((before + totals[i]) / sum(), matched, needed);
       }
       const json = job.finish(now);
-      this.raw.imdb_merge(json);
+      timeSync('background.imdb.merge', () => this.raw.imdb_merge(json));
     } finally {
       job.free?.();
     }
@@ -471,7 +473,7 @@ export class ImdbManager {
       if (res.body?.getReader) await pumpStream(res, (c) => job.push(c), { signal, onBytes });
       else await pumpRanges(this.d.net.resolve(url), (c) => job.push(c), { range: this.d.range ?? xhrRange, signal, onBytes });
       job.end();
-      this.raw.imdb_apply_updates(job.finish());
+      timeSync('background.imdb.apply', () => this.raw.imdb_apply_updates(job.finish()));
     } finally {
       job.free?.();
     }

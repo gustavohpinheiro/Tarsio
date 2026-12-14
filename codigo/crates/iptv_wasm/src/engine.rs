@@ -72,6 +72,72 @@ mod access_cache_tests {
         e.set_source_enabled("a", false).unwrap();
         assert!(e.locked(Kind::Live, 0), "a mudança de permissão não pode usar o conjunto antigo");
     }
+
+    #[test]
+    fn mesclagem_de_uma_fonte_reaproveita_o_vetor_temporario() {
+        let mut e = Engine::new();
+        let playlist = b"#EXTM3U\n#EXTINF:-1,Filme A\nhttp://x/movie/1.mp4\n#EXTINF:-1,Filme B\nhttp://x/movie/2.mp4\n";
+        e.load_m3u("a", playlist, None).unwrap();
+        e.load_m3u_begin("a", None, 4096).unwrap();
+        e.load_m3u_push(playlist).unwrap();
+        e.load_m3u_prepare().unwrap();
+        let original = e.loading.as_ref().unwrap().staging.vod.as_ptr();
+        e.parsed_cache_index_begin().unwrap();
+        while e.loading.as_ref().unwrap().merge_job.is_some() {
+            e.parsed_cache_index_step(1).unwrap();
+        }
+        assert_eq!(e.loading.as_ref().unwrap().staging.vod.as_ptr(), original);
+        while !e.parsed_cache_index_step(1).unwrap() {}
+        e.parsed_cache_commit_indexed().unwrap();
+        assert_eq!(e.counts()["vod"], 2);
+    }
+
+    #[test]
+    fn reserva_evita_realocacao_ao_recarregar_filmes() {
+        let mut playlist = String::from("#EXTM3U\n");
+        for i in 0..2500 {
+            playlist.push_str(&format!("#EXTINF:-1,Filme {i}\nhttp://x/movie/{i}.mp4\n"));
+        }
+        let mut e = Engine::new();
+        e.load_m3u("a", playlist.as_bytes(), None).unwrap();
+        e.load_m3u_begin("a", None, 4096).unwrap();
+        e.load_m3u_reserve_begin().unwrap();
+        while !e.load_m3u_reserve_step(17).unwrap() {}
+        let initial_capacity = e.loading.as_ref().unwrap().staging.vod.capacity();
+        for part in playlist.as_bytes().chunks(4096) {
+            e.load_m3u_push(part).unwrap();
+            assert_eq!(e.loading.as_ref().unwrap().staging.vod.capacity(), initial_capacity);
+        }
+        e.load_m3u_prepare().unwrap();
+        assert_eq!(e.loading.as_ref().unwrap().staging.vod.len(), 2500);
+    }
+
+    #[test]
+    fn mesclagem_de_duas_fontes_reserva_antes_de_copiar() {
+        let mut e = Engine::new();
+        let a = b"#EXTM3U\n#EXTINF:-1,A1\nhttp://x/movie/a1.mp4\n#EXTINF:-1,A2\nhttp://x/movie/a2.mp4\n";
+        let b = b"#EXTM3U\n#EXTINF:-1,B1\nhttp://x/movie/b1.mp4\n#EXTINF:-1,B2\nhttp://x/movie/b2.mp4\n";
+        e.load_m3u("a", a, None).unwrap();
+        e.load_m3u("b", b, None).unwrap();
+        e.load_m3u_begin("a", None, 4096).unwrap();
+        e.load_m3u_push(a).unwrap();
+        e.load_m3u_prepare().unwrap();
+        e.parsed_cache_index_begin().unwrap();
+        let mut ptr = None;
+        while e.loading.as_ref().unwrap().merge_job.is_some() {
+            e.parsed_cache_index_step(1).unwrap();
+            if let Some(job) = e.loading.as_ref().unwrap().merge_job.as_ref() {
+                if job.reserved[1] && job.next.vod.capacity() > 0 {
+                    let current = job.next.vod.as_ptr();
+                    if let Some(first) = ptr { assert_eq!(current, first); } else { ptr = Some(current); }
+                }
+            }
+        }
+        assert_eq!(Some(e.loading.as_ref().unwrap().staging.vod.as_ptr()), ptr);
+        while !e.parsed_cache_index_step(1).unwrap() {}
+        e.parsed_cache_commit_indexed().unwrap();
+        assert_eq!(e.counts()["vod"], 4);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -375,22 +441,54 @@ struct M3uLoad {
     header: BTreeMap<String, String>,
     epg_urls: Vec<String>,
     eps: EpBlock,
+    reserve_job: Option<M3uReserveJob>,
+    reserved_old_count: Option<(u64, usize)>,
 }
+
+#[derive(Default)]
+struct M3uReserveJob { kind: usize, pos: usize, counts: [usize; 3], phase: u8, epoch: u64 }
+
 
 struct MergeJob {
     next: Store,
     source: String,
     kind: usize,
     pos: usize,
-    incoming_live: std::vec::IntoIter<iptv_core::model::Channel>,
-    incoming_vod: std::vec::IntoIter<iptv_core::model::Vod>,
-    incoming_series: std::vec::IntoIter<iptv_core::model::Series>,
+    incoming_live: Option<Vec<iptv_core::model::Channel>>,
+    incoming_vod: Option<Vec<iptv_core::model::Vod>>,
+    incoming_series: Option<Vec<iptv_core::model::Series>>,
+    live_iter: Option<std::vec::IntoIter<iptv_core::model::Channel>>,
+    vod_iter: Option<std::vec::IntoIter<iptv_core::model::Vod>>,
+    series_iter: Option<std::vec::IntoIter<iptv_core::model::Series>>,
+    scan_kind: usize,
+    scan_pos: usize,
+    others: [usize; 3],
+    reserved: [bool; 3],
 }
 
 impl MergeJob {
     fn step(&mut self, old: &Store, budget: usize) -> bool {
         let mut left = budget.max(1);
+        while self.scan_kind < 3 && left > 0 {
+            if let Some((source, _)) = indexed_source_item(old, self.scan_kind, self.scan_pos) {
+                if source != self.source { self.others[self.scan_kind] += 1; }
+                self.scan_pos += 1;
+                left -= 1;
+            } else { self.scan_kind += 1; self.scan_pos = 0; }
+        }
+        if self.scan_kind < 3 { return false; }
         while self.kind < 3 && left > 0 {
+            if !self.reserved[self.kind] {
+                self.reserved[self.kind] = true;
+                if self.others[self.kind] > 0 {
+                    match self.kind {
+                        0 => self.next.live.reserve_exact(self.others[0] + self.incoming_live.as_ref().map_or(0, Vec::len)),
+                        1 => self.next.vod.reserve_exact(self.others[1] + self.incoming_vod.as_ref().map_or(0, Vec::len)),
+                        _ => self.next.series.reserve_exact(self.others[2] + self.incoming_series.as_ref().map_or(0, Vec::len)),
+                    }
+                    return false;
+                }
+            }
             let size = old.len([Kind::Live, Kind::Vod, Kind::Series][self.kind]);
             if self.pos < size {
                 if indexed_source_item(old, self.kind, self.pos).is_some_and(|(source, _)| source != self.source) {
@@ -400,10 +498,18 @@ impl MergeJob {
                 left -= 1;
                 continue;
             }
+            // Se não sobrou outra fonte deste tipo, transfere o vetor sem recopiá-lo.
+            let moved = match self.kind {
+                0 if self.next.live.is_empty() && self.incoming_live.is_some() => { self.next.live = self.incoming_live.take().unwrap_or_default(); true }
+                1 if self.next.vod.is_empty() && self.incoming_vod.is_some() => { self.next.vod = self.incoming_vod.take().unwrap_or_default(); true }
+                2 if self.next.series.is_empty() && self.incoming_series.is_some() => { self.next.series = self.incoming_series.take().unwrap_or_default(); true }
+                _ => false,
+            };
+            if moved { self.kind += 1; self.pos = 0; left -= 1; continue; }
             let added = match self.kind {
-                0 => self.incoming_live.next().map(|item| self.next.live.push(item)),
-                1 => self.incoming_vod.next().map(|item| self.next.vod.push(item)),
-                _ => self.incoming_series.next().map(|item| self.next.series.push(item)),
+                0 => self.live_iter.get_or_insert_with(|| self.incoming_live.take().unwrap_or_default().into_iter()).next().map(|item| self.next.live.push(item)),
+                1 => self.vod_iter.get_or_insert_with(|| self.incoming_vod.take().unwrap_or_default().into_iter()).next().map(|item| self.next.vod.push(item)),
+                _ => self.series_iter.get_or_insert_with(|| self.incoming_series.take().unwrap_or_default().into_iter()).next().map(|item| self.next.series.push(item)),
             };
             if added.is_some() { left -= 1; } else { self.kind += 1; self.pos = 0; }
         }
@@ -564,6 +670,8 @@ impl Engine {
             header: Default::default(),
             epg_urls: Vec::new(),
             eps: EpBlock::new(),
+            reserve_job: None,
+            reserved_old_count: None,
         });
         Ok(())
     }
@@ -765,8 +873,9 @@ impl Engine {
             let next = self.store.merge_shell(&st.staging, &st.source_id);
             let incoming = std::mem::take(&mut st.staging);
             st.merge_job = Some(MergeJob { next, source: st.source_id.clone(), kind: 0, pos: 0,
-                incoming_live: incoming.live.into_iter(), incoming_vod: incoming.vod.into_iter(),
-                incoming_series: incoming.series.into_iter() });
+                incoming_live: Some(incoming.live), incoming_vod: Some(incoming.vod),
+                incoming_series: Some(incoming.series), live_iter: None, vod_iter: None, series_iter: None,
+                scan_kind: 0, scan_pos: 0, others: [0; 3], reserved: [false; 3] });
             return Ok(true);
         }
         st.staging.epoch = self.store.epoch;
@@ -887,6 +996,50 @@ impl Engine {
         Ok(())
     }
 
+    /// Conta a geração antiga e prepara um buffer por chamada, antes de receber texto.
+    pub fn load_m3u_reserve_begin(&mut self) -> Result<(), String> {
+        let st = self.loading.as_mut().ok_or("carga M3U não iniciada")?;
+        st.reserve_job = Some(M3uReserveJob { epoch: self.store.epoch, ..M3uReserveJob::default() });
+        Ok(())
+    }
+
+    pub fn load_m3u_reserve_step(&mut self, budget: usize) -> Result<bool, String> {
+        let st = self.loading.as_mut().ok_or("carga M3U não iniciada")?;
+        let job = st.reserve_job.as_mut().ok_or("reserva não iniciada")?;
+        if job.epoch != self.store.epoch { return Err("catálogo alterado durante carga".into()); }
+        let mut left = budget.max(1);
+        while job.phase == 0 && left > 0 {
+            if let Some((source, _)) = indexed_source_item(&self.store, job.kind, job.pos) {
+                if source == st.source_id { job.counts[job.kind] += 1; }
+                job.pos += 1;
+                left -= 1;
+            } else {
+                job.kind += 1;
+                job.pos = 0;
+                if job.kind == 3 { job.phase = 1; }
+            }
+        }
+        if job.phase == 0 { return Ok(false); }
+        let extra = |n: usize| n.saturating_add(n / 4).saturating_add(16);
+        let old_eps = self.store.m3u_eps.get(&st.source_id);
+        match job.phase {
+            1 => st.staging.live.reserve_exact(extra(job.counts[0])),
+            2 => st.staging.vod.reserve_exact(extra(job.counts[1])),
+            3 => st.staging.series.reserve_exact(extra(job.counts[2])),
+            4 => st.series_slots.reserve(extra(job.counts[2])),
+            5 => st.eps.reserve_records(extra(old_eps.map_or(0, |eps| eps.len()))),
+            6 => st.eps.reserve_arena(extra(old_eps.map_or(0, |eps| eps.arena_bytes()))),
+            7 => st.eps.reserve_series(extra(job.counts[2])),
+            _ => {
+                st.reserved_old_count = Some((job.epoch, job.counts.iter().sum()));
+                st.reserve_job = None;
+                return Ok(true);
+            }
+        }
+        job.phase += 1;
+        Ok(false)
+    }
+
     /// Termina a carga: ordena os episódios, reconstrói os índices e devolve o resumo.
     pub fn load_m3u_end(&mut self) -> Result<Value, String> {
         self.load_m3u_prepare()?;
@@ -898,7 +1051,13 @@ impl Engine {
         let mut st = self.loading.take().ok_or("carga M3U não iniciada")?;
         self.m3u_flush(&mut st, true);
         let n_new = st.n_live + st.n_vod + st.series_slots.len();
-        let n_old = self
+        let n_old = if let Some((epoch, count)) = st.reserved_old_count {
+            if epoch != self.store.epoch {
+                self.loading = Some(st);
+                return Err("catálogo alterado durante carga".into());
+            }
+            count
+        } else { self
             .store
             .live
             .iter()
@@ -915,7 +1074,7 @@ impl Engine {
                 .series
                 .iter()
                 .filter(|v| v.source_id == st.source_id)
-                .count();
+                .count() };
         let valid = st.n_live + st.n_vod + st.n_eps;
         let too_many_invalid =
             st.invalid_entries.saturating_mul(5) > valid.saturating_add(st.invalid_entries);

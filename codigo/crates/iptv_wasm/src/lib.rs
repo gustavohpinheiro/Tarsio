@@ -398,6 +398,14 @@ impl Engine {
         self.inner.load_m3u_push(chunk).map_err(js)
     }
 
+    pub fn load_m3u_reserve_begin(&mut self) -> Result<(), JsError> {
+        self.inner.load_m3u_reserve_begin().map_err(js)
+    }
+
+    pub fn load_m3u_reserve_step(&mut self, budget: usize) -> Result<bool, JsError> {
+        self.inner.load_m3u_reserve_step(budget).map_err(js)
+    }
+
     pub fn trust_current_m3u(&mut self) -> Result<(), JsError> {
         self.inner.trust_current_m3u().map_err(js)
     }

@@ -60,9 +60,9 @@ try {
     const events = []; const loader = new SourceLoader({core, blobs, store, net:new Net(), nowSec:()=>Date.now()/1000, onStatus:e=>events.push({phase:e.phase, at:performance.now()}), sourceExists:()=>true, onEpgUrls:()=>{}, backgroundCore:${!!process.env.TN_BENCH_WORKER || synthetic}, backgroundTestLegacy:true});
     const timings = {}; const wrap = (obj, name) => { const fn = obj[name]; if (!fn) return; obj[name] = function(...args) { const start = performance.now(); try { const result = fn.apply(this,args); if (result && typeof result.then === 'function') return result.finally(()=>{ const x=timings[name] ||= {count:0,total:0,max:0}; const d=performance.now()-start; x.count++; x.total+=d; x.max=Math.max(x.max,d); }); return result; } finally { if (!(fn.constructor.name === 'AsyncFunction')) { const x=timings[name] ||= {count:0,total:0,max:0}; const d=performance.now()-start; x.count++; x.total+=d; x.max=Math.max(x.max,d); } } }; };
     for (const n of ['prepareWithConfirmation','diffStaging','prepareNews','invalidateParsed','commitPreparedM3u']) wrap(loader,n);
-    for (const n of ['load_m3u_push','load_m3u_prepare','source_diff_begin','source_diff_step','parsed_cache_push','parsed_cache_index_begin','parsed_cache_index_step','parsed_cache_commit_indexed','retired_cleanup_step']) wrap(core.raw,n);
-    const long = []; new PerformanceObserver(list=>{for(const e of list.getEntries()) long.push(e.duration)}).observe({entryTypes:['longtask']});
-    window.bench = { loader, source, events, timings, long, state:'ready', restore: async () => {
+    for (const n of ['load_m3u_reserve_begin','load_m3u_reserve_step','load_m3u_push','load_m3u_prepare','source_diff_begin','source_diff_step','parsed_cache_push','parsed_cache_index_begin','parsed_cache_index_step','parsed_cache_commit_indexed','retired_cleanup_step']) wrap(core.raw,n);
+    const long = [], longDetails = []; new PerformanceObserver(list=>{for(const e of list.getEntries()) { long.push(e.duration); longDetails.push({ start:e.startTime, duration:e.duration }); }}).observe({entryTypes:['longtask']});
+    window.bench = { loader, source, events, timings, long, longDetails, state:'ready', restore: async () => {
       WebAssembly.validate = () => false;
       const next = await loadCore(); WebAssembly.validate = validate;
       const nextBlobs = new PackedBlobStore(new IdbBlobStore()); nextBlobs.setCodec(next.codec);
@@ -73,24 +73,38 @@ try {
   })()`);
   if (process.env.TN_WORKER_ONCE) {
     await evaluate(`window.bench.loader.loadAllFromCache([window.bench.source], true)`);
-    await evaluate(`window.bench.events.length=0; window.bench.long.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
+    await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
   }
   for (const phase of process.env.TN_CACHE_ONLY ? [] : process.env.TN_WORKER_ONCE ? ['update'] : ['first', 'update']) {
     await evaluate(`if (window.__tnTimings) window.__tnTimings.length = 0`);
     if (phase === 'update' && process.env.TN_TRACE) await send('Tracing.start', { categories: 'toplevel,devtools.timeline,v8', transferMode: 'ReportEvents' });
+    if (phase === 'update' && process.env.TN_PROFILE) { await send('Profiler.enable'); await send('Profiler.start'); }
     await evaluate(`window.bench.state='${phase}'; window.bench.started=performance.now(); void window.bench.loader.refresh(window.bench.source, true).then(r=>{window.bench.result=r;window.bench.state='done'}, e=>{window.bench.error=String(e);window.bench.state='error'}); null`);
     for (;;) {
       await wait(10000);
-      const status = await evaluate(`({state:window.bench.state, elapsed:Math.round((performance.now()-window.bench.started)/1000), events:window.bench.events.map(x=>x.phase), timings:window.bench.timings, trace:window.__tnTimings, long:window.bench.long.length, longest:Math.max(0,...window.bench.long), error:window.bench.error})`);
+      const status = await evaluate(`({state:window.bench.state, elapsed:Math.round((performance.now()-window.bench.started)/1000), events:window.bench.events.map(x=>x.phase), timings:window.bench.timings, trace:window.__tnTimings, long:window.bench.long.length, longDetails:window.bench.longDetails.map(x=>({start:x.start-window.bench.started,duration:x.duration})), longest:Math.max(0,...window.bench.long), error:window.bench.error})`);
       console.log(phase, JSON.stringify(status));
       if (status.state === 'error') throw Error(status.error);
       if (status.state === 'done') {
         await wait(300);
+        if (phase === 'update' && process.env.TN_PROFILE) {
+          const reply = await send('Profiler.stop');
+          const profile = reply.result.profile;
+          const nodes = new Map(profile.nodes.map(node => [node.id, node]));
+          const totals = new Map();
+          for (let i = 0; i < profile.samples.length; i++) {
+            const frame = nodes.get(profile.samples[i])?.callFrame;
+            if (!frame) continue;
+            const key = frame.functionName || '(sem nome)';
+            totals.set(key, (totals.get(key) || 0) + profile.timeDeltas[i]);
+          }
+          console.log('cpu_functions', JSON.stringify([...totals].sort((a,b)=>b[1]-a[1]).slice(0,20).map(([name,us])=>({name,ms:us/1000}))));
+        }
         if (phase === 'update' && process.env.TN_TRACE) {
           const done = new Promise(resolve => { traceDone = resolve; });
           await send('Tracing.end'); await done;
           const tasks = traceEvents.filter(e => (e.name === 'RunTask' || e.name === 'ThreadControllerImpl::RunTask') && e.dur >= 50000).sort((a, b) => b.dur - a.dur).slice(0, 10);
-          console.log('trace_tasks', JSON.stringify(tasks.map(t => ({ ms: t.dur / 1000, children: traceEvents.filter(e => e.pid === t.pid && e.tid === t.tid && e.ts >= t.ts && e.ts + (e.dur || 0) <= t.ts + t.dur && e.dur > 5000).sort((a, b) => b.dur - a.dur).slice(0, 5).map(e => ({ name: e.name, ms: e.dur / 1000 })) }))));
+          console.log('trace_tasks', JSON.stringify(tasks.map(t => ({ ms: t.dur / 1000, children: traceEvents.filter(e => e.pid === t.pid && e.tid === t.tid && e.ts >= t.ts && e.ts + (e.dur || 0) <= t.ts + t.dur && e.dur > 1000).sort((a, b) => b.dur - a.dur).slice(0, 10).map(e => ({ name: e.name, ms: e.dur / 1000, fn: e.args?.data?.functionName, line: e.args?.data?.lineNumber })) }))));
           console.log('trace_long', JSON.stringify(traceEvents.filter(e => e.dur >= 50000).sort((a, b) => b.dur - a.dur).slice(0, 15).map(e => ({ name:e.name, ms:e.dur / 1000 }))));
         }
         if (phase === 'update' && assertLatency) {
@@ -101,7 +115,7 @@ try {
             if (maxPush > 30) throw Error(`Parser local ultrapassou 30 ms: ${maxPush.toFixed(1)} ms`);
           } else if (!observed.stages.includes('worker.refresh') || observed.stages.includes('worker.fallback') || observed.stages.includes('worker.restore_fallback') || observed.mainPushes) throw Error('Atualização não executou no Worker');
           const limit = fallback ? 30 : 50;
-          const nativeStages = ['load_m3u_push','load_m3u_prepare','source_diff_begin','source_diff_step','parsed_cache_push','parsed_cache_index_begin','parsed_cache_index_step','parsed_cache_commit_indexed','retired_cleanup_step'];
+          const nativeStages = ['load_m3u_reserve_begin','load_m3u_reserve_step','load_m3u_push','load_m3u_prepare','source_diff_begin','source_diff_step','parsed_cache_push','parsed_cache_index_begin','parsed_cache_index_step','parsed_cache_commit_indexed','retired_cleanup_step'];
           for (const name of nativeStages) if (observed.timings[name]?.max > limit) throw Error(`${name} ultrapassou ${limit} ms: ${observed.timings[name].max.toFixed(1)} ms`);
           const durations = observed.durations;
           if (durations.length) throw Error(`Atualização bloqueou a thread: ${durations.length} tarefas longas, máxima ${Math.max(...durations).toFixed(1)} ms`);
@@ -111,7 +125,7 @@ try {
       if (status.elapsed > 900) throw Error('Tempo esgotado');
     }
     if (phase === 'first') await evaluate(`window.bench.loader.parsedWrites.get('benchmark') || Promise.resolve()`);
-    await evaluate(`window.bench.events.length=0; window.bench.long.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
+    await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
   }
   if (!synthetic) {
     if (!process.env.TN_CACHE_ONLY) await evaluate(`window.bench.loader.parsedWrites.get('benchmark') || Promise.resolve()`);

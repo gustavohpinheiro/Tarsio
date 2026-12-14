@@ -92,6 +92,14 @@ fn split_url(url: &str) -> (&str, &str) {
 }
 
 impl EpBlock {
+    pub(crate) fn reserve_records(&mut self, count: usize) { self.recs.reserve_exact(count); }
+    pub(crate) fn reserve_arena(&mut self, bytes: usize) { self.arena.reserve_exact(bytes); }
+    pub(crate) fn arena_bytes(&self) -> usize { self.arena.len() }
+    pub(crate) fn reserve_series(&mut self, count: usize) {
+        self.series.reserve_exact(count);
+        self.counts.reserve_exact(count);
+        self.series_ix.reserve(count);
+    }
     pub fn retire(mut self) -> RetiredEpBlock {
         RetiredEpBlock {
             prefixes: std::mem::take(&mut self.prefixes).into_iter(),

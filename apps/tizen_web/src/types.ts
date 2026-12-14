@@ -379,6 +379,8 @@ export interface EngineApi {
   parsed_cache_commit_indexed?(): string;
   load_m3u_begin(source_id: string, base_url?: string | null): void;
   load_m3u_begin_bounded?(source_id: string, base_url: string | null, chunk: number): void;
+  load_m3u_reserve_begin?(): void;
+  load_m3u_reserve_step?(budget: number): boolean;
   load_m3u_push(chunk: Uint8Array): void;
   load_m3u_end(): string;
   refresh_retry_due?(hours: number | null | undefined, last_ms: number | null | undefined, failures: number, now_ms: number): boolean;
