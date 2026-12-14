@@ -384,7 +384,9 @@ export class App implements Ctx {
     this.lightApplied = core.snapshot().settings.light_mode;
     setLight(this.lightApplied);
 
-    const voice = (window as unknown as { webapis?: { voiceinteraction?: VoiceInteraction } }).webapis?.voiceinteraction;
+    let voice: VoiceInteraction | undefined;
+    try { voice = (window as unknown as { webapis?: { voiceinteraction?: VoiceInteraction } }).webapis?.voiceinteraction; }
+    catch { /* aparelho ou privilégio indisponível */ }
     installSamsungVoice(voice, {
       isPlayer: () => this.core.snapshot().screen === 'player',
       authorize: action => {
