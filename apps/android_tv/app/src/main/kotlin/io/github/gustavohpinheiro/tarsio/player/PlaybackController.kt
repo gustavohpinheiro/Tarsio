@@ -205,6 +205,8 @@ class PlaybackController(
         _status.value = PlayerStatus()
     }
 
+    fun setPlaying(playing: Boolean) { exo?.playWhenReady = playing }
+
     override fun togglePause() {
         exo?.let { it.playWhenReady = !it.playWhenReady }
     }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -187,6 +189,7 @@ fun MovieDetailScreen(
     val parseQuality = LocalParseQuality.current
     val ctx = LocalContext.current
     val rich = st.rich
+    val compact = io.github.gustavohpinheiro.tarsio.currentDeviceForm() == io.github.gustavohpinheiro.tarsio.DeviceForm.PHONE
     val isWatched = watchedState.isWatched(item)
     val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
@@ -200,13 +203,13 @@ fun MovieDetailScreen(
 
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 44.dp, vertical = 32.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 44.dp, vertical = if (compact) 12.dp else 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             item(key = "header") {
                 Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.Top) {
                     val posterUrl = tmdbImageUrl(rich?.poster ?: item.image, "w780")
-                    RemoteImage(
+                    if (!compact) RemoteImage(
                         posterUrl,
                         Modifier
                             .width(236.dp)
@@ -387,6 +390,7 @@ fun SeriesDetailScreen(
     val ctx = LocalContext.current
     val rich = st.rich
     val item = d.item
+    val compact = io.github.gustavohpinheiro.tarsio.currentDeviceForm() == io.github.gustavohpinheiro.tarsio.DeviceForm.PHONE
     val isWatched = watchedState.isWatched(item)
     val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
@@ -405,12 +409,12 @@ fun SeriesDetailScreen(
 
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 40.dp, vertical = 28.dp),
+            contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 40.dp, vertical = if (compact) 12.dp else 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(key = "header") {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
-                    Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!compact) Column(Modifier.width(220.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         BackButton()
                         RemoteImage(
                             tmdbImageUrl(rich?.poster ?: item.image, "w780"),
@@ -426,6 +430,7 @@ fun SeriesDetailScreen(
                             .padding(22.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (compact) BackButton()
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -830,7 +835,8 @@ private fun VersionPickerDialog(
 // ------------------------------------------------------------------- player (OSD preservado para Parte 2)
 
 @Composable
-fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit) {
+fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit,
+    mobile: Boolean = false, inPip: Boolean = false, onPip: (() -> Unit)? = null) {
     val st by vm.state.collectAsState()
     val status by controller.status.collectAsState()
     val mapper = remember { KeyMapper() }
@@ -838,6 +844,10 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
     var position by remember { mutableLongStateOf(0) }
     var duration by remember { mutableLongStateOf(0) }
     val view = LocalView.current
+    val activity = view.context as? android.app.Activity
+    val audioManager = remember(view) { view.context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager }
+    var locked by remember { mutableStateOf(false) }
+    var seekPreview by remember { mutableStateOf<Long?>(null) }
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -879,9 +889,43 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             .background(Color.Black)
             .focusRequester(focus)
             .focusable()
-            .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleOsd() }, onDoubleTap = { offset -> vm.acceleratedSeek(if (offset.x < size.width / 2f) -1 else 1) }) }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
+            .pointerInput(mobile, locked, inPip) { detectTapGestures(onTap = { if (!locked && !inPip) vm.toggleOsd() }, onDoubleTap = { offset -> if (!locked && !inPip) vm.acceleratedSeek(if (offset.x < size.width / 2f) -1 else 1) }) }
+            .pointerInput(mobile, locked, inPip, st.isLive, duration) {
+                if (mobile && !locked && !inPip) {
+                    var start = androidx.compose.ui.geometry.Offset.Zero
+                    var total = androidx.compose.ui.geometry.Offset.Zero
+                    var direction = 0
+                    var initialBrightness = 0.5f
+                    var initialVolume = 0
+                    var initialPosition = 0L
+                    detectDragGestures(onDragStart = { offset ->
+                        start = offset; total = androidx.compose.ui.geometry.Offset.Zero; direction = 0
+                        initialBrightness = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+                        initialVolume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                        initialPosition = controller.positionMs()
+                    }, onDragEnd = {
+                        seekPreview?.let(vm::seekTo); seekPreview = null
+                    }, onDragCancel = { seekPreview = null }) { change, amount ->
+                        total += amount
+                        if (direction == 0 && (kotlin.math.abs(total.x) > 12 || kotlin.math.abs(total.y) > 12))
+                            direction = if (kotlin.math.abs(total.x) > kotlin.math.abs(total.y)) 1 else 2
+                        if (direction == 1 && !st.isLive && duration > 0) {
+                            seekPreview = io.github.gustavohpinheiro.tarsio.player.seekPreviewPosition(initialPosition, duration, total.x, size.width)
+                        } else if (direction == 2) {
+                            val delta = -total.y / size.height
+                            if (start.x < size.width / 2f) {
+                                activity?.window?.let { window -> window.attributes = window.attributes.apply { screenBrightness = (initialBrightness + delta).coerceIn(0.01f, 1f) } }
+                            } else {
+                                val max = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (initialVolume + delta * max).toInt().coerceIn(0, max), 0)
+                            }
+                        }
+                        change.consume()
+                    }
+                }
+            }
+            .pointerInput(mobile) {
+                if (!mobile) awaitPointerEventScope {
                     while (true) {
                         val ev = awaitPointerEvent()
                         if (ev.type == PointerEventType.Move) vm.showOsd()
@@ -919,6 +963,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
     ) {
         VideoSurface(controller, Modifier.fillMaxSize())
 
+        if (!inPip) {
         if ((st.loading || status.buffering) && st.reconnecting == 0 && st.fault == null) {
             TarsioLoadingIndicator(
                 stringResource(R.string.loading),
@@ -981,15 +1026,21 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             )
         }
 
-        if (st.osdVisible && st.resumePrompt == null) {
-            Osd(vm, controller, onExit, position, duration, Modifier.align(Alignment.BottomCenter))
+        seekPreview?.let { Text(formatDuration(it / 1000), Modifier.align(Alignment.Center).background(TN.Graphite).padding(16.dp), color = TN.OnSurface, fontSize = 24.sp) }
+        if (mobile && locked && !inPip) {
+            TvButton(stringResource(R.string.player_unlock), { locked = false; vm.showOsd() }, Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(16.dp))
         }
-        if (st.optionsOpen) {
+        if (st.osdVisible && st.resumePrompt == null && !locked && !inPip) {
+            Osd(vm, controller, onExit, position, duration, Modifier.align(Alignment.BottomCenter).then(if (mobile) Modifier.safeDrawingPadding() else Modifier),
+                onLock = if (mobile) ({ locked = true; vm.hideOsd() }) else null, onPip = onPip)
+        }
+        if (st.optionsOpen && !locked && !inPip) {
             OptionsPanel(vm, controller, Modifier.align(Alignment.CenterEnd))
+        }
         }
     }
 
-    st.resumePrompt?.let { info ->
+    if (!inPip) st.resumePrompt?.let { info ->
         ChoiceDialog(
             title = stringResource(R.string.resume_title),
             body = st.item?.title,
@@ -1005,7 +1056,8 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
 private fun tz(unix: Long) = TimeZone.getDefault().getOffset(unix * 1000) / 1000
 
 @Composable
-private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit, position: Long, duration: Long, modifier: Modifier) {
+private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit, position: Long, duration: Long, modifier: Modifier,
+    onLock: (() -> Unit)? = null, onPip: (() -> Unit)? = null) {
     val st by vm.state.collectAsState()
     val item = st.item ?: return
     val status by controller.status.collectAsState()
@@ -1048,6 +1100,8 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             TvButton(stringResource(R.string.player_aspect) + ": " + listOf(stringResource(R.string.aspect_auto), "16:9", "4:3", "21:9", stringResource(R.string.aspect_zoom), stringResource(R.string.aspect_fill))[aspect], controller::cycleAspect)
             if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
             st.introTargetMs?.let { TvButton(stringResource(R.string.skip_intro), vm::skipIntro) }
+            if (onPip != null) TvButton(stringResource(R.string.pip_enter), onPip)
+            if (onLock != null) TvButton(stringResource(R.string.player_lock), onLock)
             TvButton(stringResource(R.string.player_close), onExit)
         }
     }

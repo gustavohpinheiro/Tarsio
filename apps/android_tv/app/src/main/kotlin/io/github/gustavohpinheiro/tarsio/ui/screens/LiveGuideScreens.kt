@@ -132,6 +132,7 @@ fun LiveScreen(
     onAddSource: () -> Unit,
 ) {
     val snap by core.state.collectAsState()
+    val compact = io.github.gustavohpinheiro.tarsio.currentDeviceForm() == io.github.gustavohpinheiro.tarsio.DeviceForm.PHONE
     val st by vm.state.collectAsState()
     val nowNext by vm.nowNext.collectAsState()
     val focused by vm.focused.collectAsState()
@@ -162,7 +163,7 @@ fun LiveScreen(
         // 1) voltar + categorias
         // nomes sem o prefixo repetido ("FILMES | ..."); só exibição, o id não muda
             val catNames = androidx.compose.runtime.remember(st.categories) { io.github.gustavohpinheiro.tarsio.core.CategoryNames.display(st.categories.map { it.name }) }
-        Column(Modifier.width(260.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.width(if (compact) 110.dp else 260.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             BackButton(Modifier.fillMaxWidth())
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "all", contentType = "cat") {
@@ -192,6 +193,10 @@ fun LiveScreen(
                         EmptyMessage(stringResource(R.string.live_empty), stringResource(R.string.catalog_empty_body))
                     else -> {
                         val list = rememberLazyListState()
+                        if (io.github.gustavohpinheiro.tarsio.currentDeviceForm() != io.github.gustavohpinheiro.tarsio.DeviceForm.TV) LaunchedEffect(list, st.items.size) {
+                            androidx.compose.runtime.snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                                .collect { if (st.items.isNotEmpty() && it >= st.items.size - 15) vm.loadMore() }
+                        }
                         val totalCount = maxOf(st.items.size, if (!st.searching) st.total else st.items.size)
                         PositionAwareBox(
                             focusedIndex = focusedChannelIdx,
@@ -222,7 +227,7 @@ fun LiveScreen(
 
         // 3) prévia + agora/a seguir
         val colors = TarsioTheme.colors
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!compact) Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.fillMaxWidth().height(200.dp).background(colors.surface)) {
                 if (snap.showPreview && focused != null) {
                     VideoSurface(controller, Modifier.fillMaxSize())
@@ -305,6 +310,7 @@ fun GuideScreen(vm: GuideViewModel, child: Boolean, onPlay: (MediaItem) -> Unit)
     val st by vm.state.collectAsState()
     LaunchedEffect(Unit) { vm.load(null) }
     val hscroll = rememberScrollState()
+    val compact = io.github.gustavohpinheiro.tarsio.currentDeviceForm() == io.github.gustavohpinheiro.tarsio.DeviceForm.PHONE
     var info by remember { mutableStateOf<String?>(null) }
     var toolsOpen by remember { mutableStateOf(false) }
     var sourceName by remember { mutableStateOf("") }
@@ -368,7 +374,7 @@ fun GuideScreen(vm: GuideViewModel, child: Boolean, onPlay: (MediaItem) -> Unit)
         }
         // cabeçalho de horas (rola junto com a grade)
         Row {
-            Box(Modifier.width(170.dp))
+            Box(Modifier.width(if (compact) 100.dp else 170.dp))
             Row(Modifier.horizontalScroll(hscroll, enabled = false)) {
                 var t = st.windowStart
                 while (t < st.windowEnd) {
@@ -383,7 +389,7 @@ fun GuideScreen(vm: GuideViewModel, child: Boolean, onPlay: (MediaItem) -> Unit)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             itemsIndexed(st.channels, key = { _, c -> c.id }) { _, ch ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    FocusBox({ onPlay(ch) }, Modifier.width(166.dp).padding(end = 4.dp)) {
+                    FocusBox({ onPlay(ch) }, Modifier.width(if (compact) 96.dp else 166.dp).padding(end = 4.dp)) {
                         Text((ch.number?.toString()?.plus("  ") ?: "") + ch.title, Modifier.padding(8.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!child) TvButton("⋮", { vm.bindChannel(ch); toolsOpen = true })

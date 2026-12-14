@@ -377,4 +377,10 @@
     <string name="err_missing_secret">Credential unavailable in device keystore.</string>
     <string name="err_cancelled">Operation cancelled.</string>
     <string name="player_auto_next">Play next episode automatically</string>
+
+    <string name="pip_enter">Picture in picture</string>
+    <string name="pip_play">Play</string>
+    <string name="pip_pause">Pause</string>
+    <string name="player_lock">Lock screen</string>
+    <string name="player_unlock">Unlock screen</string>
 </resources>

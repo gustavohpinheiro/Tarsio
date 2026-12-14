@@ -377,4 +377,10 @@
     <string name="err_missing_secret">Credencial no disponible en el almacén del dispositivo.</string>
     <string name="err_cancelled">Operación cancelada.</string>
     <string name="player_auto_next">Reproducir el siguiente episodio automáticamente</string>
+
+    <string name="pip_enter">Imagen en imagen</string>
+    <string name="pip_play">Reproducir</string>
+    <string name="pip_pause">Pausar</string>
+    <string name="player_lock">Bloquear pantalla</string>
+    <string name="player_unlock">Desbloquear pantalla</string>
 </resources>

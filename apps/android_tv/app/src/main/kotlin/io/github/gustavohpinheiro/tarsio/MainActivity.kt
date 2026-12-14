@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -110,6 +113,22 @@ import uniffi.iptv_ffi.ScreenId
 import uniffi.iptv_ffi.UiAction
 
 class MainActivity : ComponentActivity() {
+    var requestPip: (() -> Unit)? = null
+    var pipActive by mutableStateOf(false)
+        private set
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        requestPip?.invoke()
+    }
+    override fun onPictureInPictureModeChanged(inPip: Boolean, configuration: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, configuration)
+        pipActive = inPip
+    }
+    override fun onDestroy() {
+        if (isFinishing) (application as TarsioApp).playback.stop()
+        super.onDestroy()
+    }
+
     private var homeLink by mutableStateOf<android.net.Uri?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -245,15 +264,57 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         onDispose { if (previous != null && form != DeviceForm.TV && route == Route.Player) activity?.requestedOrientation = previous }
     }
 
+    val playerState by playerVm.state.collectAsState()
+    val playbackStatus by app.playback.status.collectAsState()
+    val host = LocalView.current.context as? MainActivity
+    val pipSupported = android.os.Build.VERSION.SDK_INT >= 26 &&
+        host?.packageManager?.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE) == true
+    val pipAllowed = canEnterPip(form, android.os.Build.VERSION.SDK_INT, pipSupported,
+        route == Route.Player, playbackStatus.playing, playerState.resumePrompt != null)
+    val pipActionLabel = stringResource(if (playbackStatus.playing) R.string.pip_pause else R.string.pip_play)
+    DisposableEffect(host, route) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                if (host?.pipActive == true && route == Route.Player) {
+                    val wantPlay = intent?.action == "io.github.gustavohpinheiro.tarsio.PIP_PLAY"
+                    app.playback.setPlaying(wantPlay)
+                }
+            }
+        }
+        if (host != null) {
+            val filter = android.content.IntentFilter().apply {
+                addAction("io.github.gustavohpinheiro.tarsio.PIP_PLAY"); addAction("io.github.gustavohpinheiro.tarsio.PIP_PAUSE")
+            }
+            androidx.core.content.ContextCompat.registerReceiver(host, receiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        onDispose { if (host != null) host.unregisterReceiver(receiver) }
+    }
+    fun pipParams(): android.app.PictureInPictureParams {
+        val action = if (playbackStatus.playing) "io.github.gustavohpinheiro.tarsio.PIP_PAUSE" else "io.github.gustavohpinheiro.tarsio.PIP_PLAY"
+        val intent = android.content.Intent(action).setPackage(host!!.packageName)
+        val pending = android.app.PendingIntent.getBroadcast(host, if (playbackStatus.playing) 1 else 2, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+        val icon = android.graphics.drawable.Icon.createWithResource(host, if (playbackStatus.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
+        return android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9))
+            .setActions(listOf(android.app.RemoteAction(icon, pipActionLabel, pipActionLabel, pending))).build()
+    }
+    DisposableEffect(host, pipAllowed, playbackStatus.playing, pipActionLabel) {
+        if (host != null && android.os.Build.VERSION.SDK_INT >= 26) {
+            host.requestPip = if (pipAllowed) ({ runCatching { host.enterPictureInPictureMode(pipParams()) }; Unit }) else null
+            if (host.pipActive) host.setPictureInPictureParams(pipParams())
+        }
+        onDispose { if (host != null) host.requestPip = null }
+    }
+
     // Segurança contra queda/encerramento: ao pausar ou parar a tela grava a posição na hora.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, form, route) {
+    DisposableEffect(lifecycleOwner, form, route, host) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 playerVm.saveProgress(blocking = true)
             }
-            if (event == Lifecycle.Event.ON_STOP && form != DeviceForm.TV && route == Route.Player && app.playback.status.value.playing) {
-                playerVm.togglePause()
+            if (event == Lifecycle.Event.ON_STOP && form != DeviceForm.TV && route == Route.Player && host?.pipActive != true && (android.os.Build.VERSION.SDK_INT < 24 || host?.isInPictureInPictureMode != true)) {
+                app.playback.setPlaying(false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -352,7 +413,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         LocalToggleWatched provides watchedVm::toggle,
     ) {
         val screenBody: @Composable () -> Unit = {
-            Column(Modifier.fillMaxSize().then(if (form != DeviceForm.TV && route != Route.Player) Modifier.safeDrawingPadding() else Modifier)) {
+            Column(Modifier.fillMaxSize().then(if (form != DeviceForm.TV && route != Route.Player) Modifier.safeDrawingPadding().imePadding() else Modifier)) {
             Row(Modifier.weight(1f).fillMaxSize().onPreviewKeyEvent { event ->
                 val key = event.nativeKeyEvent
                 if ((key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
@@ -361,7 +422,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                     true
                 } else key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST
             }) {
-                if (route.isRoot && form != DeviceForm.PHONE) {
+                if (route.isRoot && !usesPhoneNavigation(form)) {
                     SideRail(
                         current = route,
                         onSelect = { go(it) },
@@ -399,11 +460,13 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs)
                         is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back)
                         is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back)
-                        Route.Player -> PlayerScreen(playerVm, app.playback, onExit = ::back)
+                        Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },
+                            mobile = form != DeviceForm.TV, inPip = host?.pipActive == true,
+                            onPip = if (pipAllowed) ({ host?.requestPip?.invoke() }) else null)
                     }
                 }
             }
-            if (route.isRoot && form == DeviceForm.PHONE) {
+            if (route.isRoot && usesPhoneNavigation(form)) {
                 PhoneNavigation(route, ::go, if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null)
             }
             }
@@ -469,7 +532,7 @@ private fun ProfilePickerDialog(
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.width(480.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
-                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val pending = pendingPinFor

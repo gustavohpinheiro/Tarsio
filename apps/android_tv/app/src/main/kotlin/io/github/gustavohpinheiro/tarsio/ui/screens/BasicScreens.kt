@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -275,6 +276,7 @@ private fun RailNavItem(entry: NavEntry, selected: Boolean, onClick: () -> Unit)
 @Composable
 fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
     val colors = TarsioTheme.colors
+    val mobile = io.github.gustavohpinheiro.tarsio.currentDeviceForm() != io.github.gustavohpinheiro.tarsio.DeviceForm.TV
     val (titleKey, bodyKey) = when (snap.onboardingStep) {
         OnboardingStep.WELCOME -> "onboarding.welcome.title" to "onboarding.welcome.body"
         OnboardingStep.LANGUAGE -> "onboarding.language.title" to "onboarding.language.body"
@@ -295,7 +297,7 @@ fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
 
     TarsioBackground(Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().padding(64.dp),
+            Modifier.fillMaxSize().then(if (mobile) Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp) else Modifier.padding(64.dp)),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -315,7 +317,7 @@ fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
             Text(core.text(bodyKey), fontSize = 17.sp, color = colors.muted, modifier = Modifier.padding(vertical = 16.dp).width(620.dp))
 
             when (snap.onboardingStep) {
-                OnboardingStep.LANGUAGE -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OnboardingStep.LANGUAGE -> Row(Modifier.then(if (mobile) Modifier.horizontalScroll(rememberScrollState()) else Modifier), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton(
                         stringResource(R.string.lang_auto),
                         {
@@ -350,7 +352,7 @@ fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
                 }
                 else -> {}
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 24.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.then(if (mobile) Modifier.horizontalScroll(rememberScrollState()) else Modifier).padding(top = 24.dp)) {
                 if (snap.onboardingStep != OnboardingStep.WELCOME) {
                     TvButton(core.text("onboarding.back"), { core.dispatch(UiAction.OnboardingBack) })
                 }
@@ -391,6 +393,10 @@ fun CatalogScreen(
     var focusedIndex by remember { mutableIntStateOf(-1) }
     val gridState = rememberLazyGridState()
     LaunchedEffect(Unit) { vm.start() }
+    if (io.github.gustavohpinheiro.tarsio.currentDeviceForm() != io.github.gustavohpinheiro.tarsio.DeviceForm.TV) LaunchedEffect(gridState, shown.size) {
+        androidx.compose.runtime.snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { if (shown.isNotEmpty() && it >= shown.size - 12) vm.loadMore() }
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
         ScreenHeader(title)
@@ -399,7 +405,7 @@ fun CatalogScreen(
             stringResource(if (st.searchAll || st.selectedCategory == null) R.string.search_in_all else R.string.search_in_category),
             allCategories = st.searchAll, onToggleAll = vm::toggleSearchAll,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
             listOf(R.string.filter_all, R.string.filter_unwatched, R.string.filter_watched).forEachIndexed { i, r ->
                 TvButton(stringResource(r), { filter = i }, selected = filter == i)
             }
@@ -515,6 +521,7 @@ fun SearchScreen(vm: SearchViewModel, language: String, onOpen: (MediaItem) -> U
     val toggleWatched = LocalToggleWatched.current
     val parseQuality = io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality.current
     val field = remember { FocusRequester() }
+    val mobile = io.github.gustavohpinheiro.tarsio.currentDeviceForm() != io.github.gustavohpinheiro.tarsio.DeviceForm.TV
     val hasKeyboard = LocalConfiguration.current.keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS
     LaunchedEffect(hasKeyboard) { if (hasKeyboard) runCatching { field.requestFocus() } }
     var focusedIndex by remember { mutableIntStateOf(-1) }
@@ -525,7 +532,7 @@ fun SearchScreen(vm: SearchViewModel, language: String, onOpen: (MediaItem) -> U
         SearchBar(st.query, vm::setQuery, stringResource(R.string.search_type_here), focusRequester = field)
         VoiceSearchButton(vm::setQuery)
         Row(Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Column(Modifier.width(380.dp)) {
+            if (!mobile) Column(Modifier.width(380.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     KEYS.chunked(6).forEach { rowKeys ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

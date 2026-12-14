@@ -23,3 +23,8 @@ fun currentDeviceForm(): DeviceForm {
     val mode = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
     return deviceForm(mode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION, configuration.smallestScreenWidthDp)
 }
+
+fun usesPhoneNavigation(form: DeviceForm): Boolean = form == DeviceForm.PHONE
+
+fun canEnterPip(form: DeviceForm, api: Int, supported: Boolean, playerOpen: Boolean, playing: Boolean, promptOpen: Boolean): Boolean =
+    form != DeviceForm.TV && api >= 26 && supported && playerOpen && playing && !promptOpen

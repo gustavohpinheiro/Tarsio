@@ -377,4 +377,10 @@
     <string name="err_missing_secret">Chave indisponível no cofre do aparelho.</string>
     <string name="err_cancelled">Operação cancelada.</string>
     <string name="player_auto_next">Reproduzir próximo episódio automaticamente</string>
+
+    <string name="pip_enter">Imagem sobre imagem</string>
+    <string name="pip_play">Reproduzir</string>
+    <string name="pip_pause">Pausar</string>
+    <string name="player_lock">Bloquear tela</string>
+    <string name="player_unlock">Desbloquear tela</string>
 </resources>
