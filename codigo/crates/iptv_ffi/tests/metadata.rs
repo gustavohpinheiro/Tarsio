@@ -125,3 +125,30 @@ fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn formato_e_conexoes_xtream_pela_ffi() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    e.dispatch(UiAction::OnboardingSkip);
+    let base = serve(|url| {
+        if url.contains("action=get_live_streams") {
+            r#"[{"stream_id":42,"name":"Canal Teste"}]"#.into()
+        } else if url.contains("action=") {
+            "[]".into()
+        } else {
+            r#"{"user_info":{"auth":1,"active_cons":"1","max_connections":"2"}}"#.into()
+        }
+    });
+    let src = e.add_source_xtream("Provedor".into(), base, "usuario".into(), "p@ss".into(), None, None).unwrap();
+    assert!(e.wait_idle(20_000));
+    let channel = e.items_page(MediaKind::Live, None, None, 10).unwrap().items.remove(0);
+    let info = e.playback_live_format(src.clone(), channel.id, "hls".into()).unwrap();
+    assert!(info.url.ends_with(".m3u8"));
+    assert!(info.url.contains("p%40ss"));
+    let counts = e.xtream_connections(src).unwrap().unwrap();
+    assert_eq!((counts.active, counts.maximum), (1, 2));
+    assert_eq!(e.preferred_live_format(Some("hls".into()), Some("ts".into())), "ts");
+    assert_eq!(e.playback_diagnostic("http 403".into(), true, false, Some(403)), "forbidden");
+    assert_eq!(e.playback_diagnostic("network".into(), false, true, None), "offline");
+}

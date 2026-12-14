@@ -791,6 +791,9 @@ pub struct HeaderPair {
     pub value: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct XtreamConnections { pub active: i64, pub maximum: i64 }
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PlaybackInfo {
     pub url: String,

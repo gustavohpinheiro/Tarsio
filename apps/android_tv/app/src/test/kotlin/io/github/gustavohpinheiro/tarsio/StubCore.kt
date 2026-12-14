@@ -58,6 +58,8 @@ open class StubCore : TvCore {
         message.contains("network") || message.contains("http 5") -> "network"
         else -> "unknown"
     }
+    override fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?) =
+        if (!online) "offline" else if (message.contains("codec")) "unsupported" else "unknown"
     override fun retryablePlayerError(kind: String) = kind in listOf("network", "timeout", "aborted", "unknown")
     override fun playbackRetryDelay(attempt: Int) = listOf(1000L, 3000L, 6000L).getOrNull(attempt)
     override fun nextEpisodeDue(position: Double, duration: Double, credits: Double?) = duration > 0 && position >= duration - 20000

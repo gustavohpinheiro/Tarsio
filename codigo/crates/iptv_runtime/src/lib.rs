@@ -703,6 +703,21 @@ impl Runtime {
         Ok(())
     }
 
+    /// Consulta a contagem atual da conta sem expor credenciais à interface.
+    pub fn xtream_connections(&self, source_id: &str) -> Result<Option<(i64, i64)>> {
+        let source = lock(&self.inner.reader).source(source_id)?
+            .ok_or_else(|| RuntimeError::Invalid("fonte não encontrada".into()))?;
+        if source.kind != iptv_core::model::SourceKind::Xtream { return Ok(None); }
+        let source = self.inner.with_alt(&source);
+        let key = source.secret_ref.as_deref().ok_or(RuntimeError::MissingSecret)?;
+        let password = self.inner.secrets.get(key)?.ok_or(RuntimeError::MissingSecret)?;
+        let http = sync::client_for(&source, &self.inner.net_cfg, &self.allowed_hosts());
+        let client = iptv_net::XtreamClient::new(&http, &source, &password)?;
+        let auth = client.authenticate()?;
+        if !auth.is_authenticated() { return Err(RuntimeError::AuthFailed); }
+        Ok(auth.user_info.active_cons.zip(auth.user_info.max_connections))
+    }
+
     /// Completa a URL de reprodução com a senha do cofre (catálogos Xtream) e aplica o
     /// "servidor alternativo" da fonte, se houver.
     pub fn resolve_url(&self, source_id: &str, url: &str) -> Result<String> {

@@ -248,4 +248,12 @@
     <string name="guide_clear_binding">Restaurar vínculo automático</string>
     <string name="aspect_fill">Estirar</string>
     <string name="subtitle_delay">Retraso</string>
+    <string name="select_source">Seleccionar</string>
+    <string name="player_switch_format">Cambiar formato</string>
+    <string name="player_account_format">Formato predeterminado de la cuenta</string>
+    <string name="connection_limit_warning">Límite de conexiones alcanzado. Pulse para cerrar.</string>
+    <string name="fault_offline">El dispositivo no tiene conexión a internet.</string>
+    <string name="fault_account_expired">La suscripción de esta cuenta ha caducado.</string>
+    <string name="fault_account_disabled">Esta cuenta está desactivada o bloqueada.</string>
+    <string name="fault_playlist_invalid">La lista está vacía o no es válida.</string>
 </resources>

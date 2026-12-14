@@ -97,6 +97,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel) {
                     subtitle = hostOf(s.url) + (s.error?.let { "  ⚠ $it" } ?: ""),
                     trailing = if (s.busy) stringResource(R.string.settings_updating) else s.kind.label(),
                 )
+                TvButton(stringResource(R.string.select_source), { vm.selectSource(s.id) }, selected = snap.activeSourceId == s.id)
                 TvButton(stringResource(R.string.settings_refresh), { vm.refreshSource(s.id) })
                 TvButton(stringResource(R.string.settings_remove), { vm.removeSource(s.id) })
             }

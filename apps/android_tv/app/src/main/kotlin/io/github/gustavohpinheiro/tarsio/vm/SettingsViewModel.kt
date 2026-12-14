@@ -202,6 +202,8 @@ class SettingsViewModel(
     }
 
     fun removeSource(id: String) = run { core.removeSource(id) }
+    fun selectSource(id: String) { core.setActiveSource(id) }
+
     fun refreshSource(id: String) = run { core.refreshSource(id) }
     fun refreshAll() = run { core.refreshAllSources() }
 

@@ -80,6 +80,7 @@ interface TvCore {
     fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean): Boolean = false
     fun introTarget(position: Double, start: Double, end: Double): Double? = null
     fun playerErrorKind(message: String, played: Boolean): String = "unknown"
+    fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?): String = "unknown"
     fun retryablePlayerError(kind: String): Boolean = false
     fun playbackRetryDelay(attempt: Int): Long? = null
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
@@ -99,6 +100,12 @@ interface TvCore {
     fun removeEpgWishlist(keyword: String) {}
     fun epgWishlistMatches(): List<uniffi.iptv_ffi.WishlistMatchInfo> = emptyList()
     fun markEpgWishlistSeen(key: String) {}
+    fun preferredLiveFormat(account: String?, channel: String?): String = account ?: "ts"
+    fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo = playbackRequest(MediaKind.LIVE, sourceId, itemId)
+    fun alternateLiveFormat(live: Boolean, current: String, tried: Boolean, hasOpen: Boolean, played: Boolean, error: String, online: Boolean): String = ""
+    fun rememberLiveFormat(formats: String, id: String, format: String, account: String): String = formats
+    fun xtreamConnections(sourceId: String): Pair<Long, Long>? = null
+    fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double): Boolean = false
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
 
@@ -326,6 +333,7 @@ class EngineCore(
     override fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean) = engine.sleepDue(deadline, now, atEnd, ended)
     override fun introTarget(position: Double, start: Double, end: Double) = engine.introSkipTarget(position, start, end)
     override fun playerErrorKind(message: String, played: Boolean) = engine.playerErrorKind(message, played)
+    override fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?) = engine.playbackDiagnostic(message, online, played, http?.toUInt())
     override fun retryablePlayerError(kind: String) = engine.retryablePlayerError(kind)
     override fun playbackRetryDelay(attempt: Int) = engine.playbackRetryDelay(attempt.toUInt())?.toLong()
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
@@ -345,6 +353,12 @@ class EngineCore(
     override fun removeEpgWishlist(keyword: String) { engine.removeEpgWishlist(keyword) }
     override fun epgWishlistMatches() = engine.epgWishlistMatches()
     override fun markEpgWishlistSeen(key: String) = engine.markEpgWishlistSeen(key)
+    override fun preferredLiveFormat(account: String?, channel: String?) = engine.preferredLiveFormat(account, channel)
+    override fun playbackLiveFormat(sourceId: String, itemId: String, format: String) = engine.playbackLiveFormat(sourceId, itemId, format)
+    override fun alternateLiveFormat(live: Boolean, current: String, tried: Boolean, hasOpen: Boolean, played: Boolean, error: String, online: Boolean) = engine.alternateLiveFormat(live, current, tried, hasOpen, played, error, online)
+    override fun rememberLiveFormat(formats: String, id: String, format: String, account: String) = engine.rememberLiveFormat(formats, id, format, account)
+    override fun xtreamConnections(sourceId: String) = engine.xtreamConnections(sourceId)?.let { it.active to it.maximum }
+    override fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double) = engine.connectionWarning(shown, max, active, checkedAt, now)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
 
@@ -411,7 +425,10 @@ class EngineCore(
     override fun removeSource(sourceId: String) = engine.removeSource(sourceId)
     override fun refreshSource(sourceId: String) = engine.refreshSource(sourceId)
     override fun refreshAllSources() = engine.refreshAllSources()
-    override fun setActiveSource(sourceId: String) = engine.setActiveSource(sourceId)
+    override fun setActiveSource(sourceId: String) {
+        engine.setActiveSource(sourceId)
+        _state.value = engine.snapshot()
+    }
 
     override fun setLanguage(tag: String) = engine.setLanguage(tag)
     override fun setLightMode(on: Boolean) = engine.setLightMode(on)

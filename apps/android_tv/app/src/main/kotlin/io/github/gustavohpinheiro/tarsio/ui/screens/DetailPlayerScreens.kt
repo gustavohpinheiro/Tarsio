@@ -248,7 +248,11 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
     LaunchedEffect(st.sleepFinished) { if (st.sleepFinished) onExit() }
     LaunchedEffect(status.ended) { if (status.ended) vm.onEnded() }
     // falhas do Media3 viram reconexão automática (3 tentativas) ou uma mensagem amigável
-    LaunchedEffect(status.fault) { status.fault?.let { vm.onFault(it) } }
+    LaunchedEffect(status.fault) { status.fault?.let {
+        val connectivity = view.context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val online = connectivity.activeNetwork?.let { network -> connectivity.getNetworkCapabilities(network)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) } == true
+        vm.onFault(it, online)
+    } }
     LaunchedEffect(status.playing) { if (status.playing) vm.onPlaying() }
 
     Box(
@@ -303,7 +307,21 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             Text(stringResource(R.string.loading), Modifier.align(Alignment.Center), fontSize = 18.sp, color = TN.Muted)
         }
         val fault = st.fault
-        val faultText = fault?.let { stringResource(it.messageRes(), (it as? PlayerFault.Http)?.code ?: 0) }
+        val diagnosticRes = when (st.diagnosticKind) {
+            "dns" -> R.string.fault_dns
+            "timeout" -> R.string.fault_timeout
+            "offline" -> R.string.fault_offline
+            "network" -> R.string.fault_network
+            "auth", "forbidden" -> R.string.fault_http_auth
+            "account_expired" -> R.string.fault_account_expired
+            "account_disabled" -> R.string.fault_account_disabled
+            "playlist_invalid" -> R.string.fault_playlist_invalid
+            "removed" -> R.string.fault_http_4xx
+            "provider_down" -> R.string.fault_http_5xx
+            "unsupported" -> R.string.fault_codec
+            else -> fault?.messageRes()
+        }
+        val faultText = if (fault != null && diagnosticRes != null) stringResource(diagnosticRes, (fault as? PlayerFault.Http)?.code ?: 0) else null
         val err = faultText ?: st.message
         if (err != null) {
             Column(
@@ -314,11 +332,16 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 Text(err, color = TN.Muted, fontSize = 15.sp, modifier = Modifier.padding(vertical = 10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton(stringResource(R.string.player_retry), { vm.retry() }, primary = true)
+                    if (st.liveFormat.isNotBlank()) TvButton(stringResource(R.string.player_switch_format), vm::switchLiveFormat)
                     TvButton(stringResource(R.string.back), onExit)
                 }
             }
         }
 
+        if (st.connectionWarning) {
+            TvButton(stringResource(R.string.connection_limit_warning), vm::dismissConnectionWarning,
+                Modifier.align(Alignment.TopCenter).padding(24.dp))
+        }
         if (st.entryText.isNotEmpty()) {
             Text(st.entryText, Modifier.align(Alignment.TopEnd).padding(32.dp).background(TN.Surface).padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 40.sp, color = TN.Turquoise)
         }
@@ -417,6 +440,13 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item { Text(status.statistics, color = TN.Muted) }
+        if (playerState.liveFormat.isNotBlank()) {
+            item { Text(stringResource(R.string.player_account_format), color = TN.Turquoise) }
+            items(listOf("ts", "hls")) { format ->
+                ListRow(format.uppercase(), { vm.setAccountFormat(format) }, selected = playerState.accountFormat == format)
+            }
+            item { TvButton(stringResource(R.string.player_switch_format) + ": " + playerState.liveFormat.uppercase(), vm::switchLiveFormat) }
+        }
         item { ListRow(stringResource(R.string.invert_channels), vm::toggleInvertChannels, Modifier.focusRequester(firstOption), selected = playerState.invertChannels) }
         if (playerState.item?.parentId != null) {
             item { ListRow(stringResource(R.string.mark_intro_start), { vm.markSeriesPoint("intro_start") }) }

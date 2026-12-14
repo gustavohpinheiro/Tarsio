@@ -349,6 +349,14 @@ impl Engine {
     }
     /// Classifica evidências de erro em um código lógico de reprodução.
     pub fn player_error_kind(&self, message: String, played: bool) -> String { iptv_core::retry::player_error_kind(&message, played).to_owned() }
+    /// Diagnóstico humano baseado apenas nas evidências observadas no player.
+    pub fn playback_diagnostic(&self, message: String, online: bool, played: bool, http_status: Option<u32>) -> String {
+        let evidence = iptv_core::diagnostics::DiagnosticEvidence {
+            offline: !online, has_played: played, message,
+            http_status: http_status.and_then(|v| u16::try_from(v).ok()), ..Default::default()
+        };
+        iptv_core::diagnostics::diagnostic_key(&evidence).to_owned()
+    }
     /// Indica se o código de erro permite reconexão automática.
     pub fn retryable_player_error(&self, kind: String) -> bool { iptv_core::retry::retryable_player_error(&kind) }
     /// Decide se há contexto e erro adequados para reconectar.
@@ -1820,6 +1828,24 @@ impl Engine {
     }
 
     // ------------------------------------------------------------------ reprodução
+
+    pub fn preferred_live_format(&self, account: Option<String>, channel: Option<String>) -> String {
+        iptv_core::xtream::preferred_live_format(account.as_deref(), channel.as_deref()).to_owned()
+    }
+
+    /// Alterna formato somente em fonte Xtream, sem modificar URLs arbitrárias.
+    pub fn playback_live_format(&self, source_id: String, item_id: String, format: String) -> Res<PlaybackInfo> {
+        let source = self.rt.read(|st| st.source(&source_id))?
+            .ok_or_else(|| FfiError::NotFound { detail: "fonte".into() })?;
+        if source.kind != SourceKind::Xtream { return Err(FfiError::Invalid { detail: "formato disponível somente para Xtream".into() }); }
+        let mut info = self.playback_request(MediaKind::Live, source_id, item_id)?;
+        info.url = iptv_core::xtream::with_live_format(&info.url, &format)
+            .ok_or_else(|| FfiError::Invalid { detail: "formato de URL não reconhecido".into() })?;
+        Ok(info)
+    }
+    pub fn xtream_connections(&self, source_id: String) -> Res<Option<XtreamConnections>> {
+        Ok(self.rt.xtream_connections(&source_id)?.map(|(active, maximum)| XtreamConnections { active, maximum }))
+    }
 
     pub fn playback_request(
         &self,

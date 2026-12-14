@@ -248,4 +248,12 @@
     <string name="guide_clear_binding">Restore automatic link</string>
     <string name="aspect_fill">Stretch</string>
     <string name="subtitle_delay">Delay</string>
+    <string name="select_source">Select</string>
+    <string name="player_switch_format">Switch format</string>
+    <string name="player_account_format">Account default format</string>
+    <string name="connection_limit_warning">Connection limit reached. Press to dismiss.</string>
+    <string name="fault_offline">The device is offline.</string>
+    <string name="fault_account_expired">This account subscription has expired.</string>
+    <string name="fault_account_disabled">This account is disabled or blocked.</string>
+    <string name="fault_playlist_invalid">The playlist is empty or invalid.</string>
 </resources>

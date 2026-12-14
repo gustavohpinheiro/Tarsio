@@ -212,6 +212,59 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("http://x/e2", port.played.last().url)
     }
 
+    @Test fun falhaConsultaNucleoEAlternaFormatoUmaVez() = runTest(dispatcher) {
+        val requests = mutableListOf<String>()
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val core = object : StubCore() {
+            override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
+            override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
+                requests += format
+                return playbackRequest(MediaKind.LIVE, sourceId, itemId)
+            }
+            override fun alternateLiveFormat(live: Boolean, current: String, tried: Boolean, hasOpen: Boolean, played: Boolean, error: String, online: Boolean): String =
+                if (live && current == "ts" && !tried && hasOpen && error == "decode" && online) "hls" else ""
+        }
+        val port = FakePlayer()
+        val vm = PlayerViewModel(core, port, dispatcher)
+        vm.open(item("c1")); advanceUntilIdle()
+        vm.onFault(io.github.gustavohpinheiro.tarsio.player.PlayerFault.Codec); advanceUntilIdle()
+        assertEquals(listOf("ts", "hls"), requests)
+        vm.onFault(io.github.gustavohpinheiro.tarsio.player.PlayerFault.Codec); advanceUntilIdle()
+        assertEquals(2, requests.size)
+        assertEquals("unsupported", vm.state.value.diagnosticKind)
+    }
+
+    @Test fun formatoEAlertaSaoDelegadosAoNucleoSemBloquear() = runTest(dispatcher) {
+        val calls = mutableListOf<String>()
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val core = object : StubCore() {
+            override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
+            override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
+                calls += format
+                return playbackRequest(MediaKind.LIVE, sourceId, itemId)
+            }
+            override fun xtreamConnections(sourceId: String) = 1L to 1L
+            override fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double): Boolean {
+                calls += "aviso:$active/$max"
+                return true
+            }
+            override fun rememberLiveFormat(formats: String, id: String, format: String, account: String): String {
+                calls += "salvar:$id:$format:$account"
+                return "[]"
+            }
+        }
+        val port = FakePlayer()
+        val vm = PlayerViewModel(core, port, dispatcher)
+        vm.open(item("c1")); advanceUntilIdle()
+        assertEquals("ts", calls.first())
+        assertTrue(vm.state.value.connectionWarning)
+        vm.switchLiveFormat(); advanceUntilIdle()
+        assertEquals("hls", vm.state.value.liveFormat)
+        vm.onPlaying()
+        assertTrue(calls.contains("salvar:c1:hls:ts"))
+        assertEquals(2, port.played.size)
+    }
+
     @Test fun temporizadorUsaPrazoEDecisaoDoNucleo() = runTest(dispatcher) {
         var now = 1000L
         val core = object : StubCore() {

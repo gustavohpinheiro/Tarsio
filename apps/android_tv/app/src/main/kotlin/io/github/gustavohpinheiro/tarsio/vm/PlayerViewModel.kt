@@ -73,6 +73,10 @@ data class PlayerUiState(
     val sleepFinished: Boolean = false,
     val invertChannels: Boolean = false,
     val introTargetMs: Long? = null,
+    val liveFormat: String = "",
+    val accountFormat: String = "ts",
+    val diagnosticKind: String = "unknown",
+    val connectionWarning: Boolean = false,
 ) {
     val isLive: Boolean get() = item?.kind == MediaKind.LIVE && !catchup
 }
@@ -92,6 +96,9 @@ class PlayerViewModel(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> get() = _state
 
+    private var lastOnline = true
+    private var triedAlternate = false
+    private var currentAccountFormat = "ts"
     private var nextDeadline = 0.0
     private var sleepDeadline = 0.0
     private var seekJob: Job? = null
@@ -104,6 +111,7 @@ class PlayerViewModel(
     private var catchupProgramme: ProgrammeItem? = null
     private var retryAttempt = 0
     private var retryJob: Job? = null
+    private var startJob: Job? = null
     private var playingSince = 0L
     private var watchedEpisodes: Set<String> = emptySet()
 
@@ -123,6 +131,12 @@ class PlayerViewModel(
             }
         }
         start(item, resumeCatchup = null, resume = resume)
+        if (item.kind == MediaKind.LIVE) viewModelScope.launch {
+            val counts = withContext(io) { runCatching { core.xtreamConnections(item.sourceId) }.getOrNull() }
+            val now = clockMs() / 1000.0
+            if (counts != null && _state.value.item?.id == item.id && core.connectionWarning(false, counts.second.toDouble(), counts.first.toDouble(), now, now))
+                _state.update { it.copy(connectionWarning = true) }
+        }
     }
 
     private fun start(item: MediaItem, resumeCatchup: ProgrammeItem?, resume: ResumeChoice = ResumeChoice.Ask) {
@@ -131,24 +145,36 @@ class PlayerViewModel(
         seekTarget = null
         seekRepeats = 0
         retryJob?.cancel()
+        startJob?.cancel()
         retryAttempt = 0
         playingSince = 0
         nextDeadline = 0.0
+        triedAlternate = false
         catchupProgramme = resumeCatchup
         _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it }
+        val xtream = item.kind == MediaKind.LIVE && core.state.value.sources.any { it.id == item.sourceId && it.kind == uniffi.iptv_ffi.SourceType.XTREAM }
+        currentAccountFormat = core.preferredLiveFormat(core.prefGet("live.format.account.${item.sourceId}"), null)
+        val saved = core.prefGet("live.formats.${item.sourceId}") ?: "[]"
+        val overrideFormat = runCatching {
+            val array = org.json.JSONArray(saved)
+            (0 until array.length()).mapNotNull { array.optJSONArray(it) }.firstOrNull { it.optString(0) == item.id }?.optString(1)
+        }.getOrNull()
+        val channelFormat = core.preferredLiveFormat(currentAccountFormat, overrideFormat)
         _state.update {
             it.copy(
-                item = item, loading = true, message = null, catchup = resumeCatchup != null,
+                liveFormat = if (xtream && resumeCatchup == null) channelFormat else "", accountFormat = currentAccountFormat, connectionWarning = false,
+                item = item, info = null, loading = true, message = null, catchup = resumeCatchup != null,
                 resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null,
             )
         }
-        viewModelScope.launch {
+        startJob = viewModelScope.launch {
             val result = withContext(io) {
                 runCatching {
                     val info = if (resumeCatchup != null) {
                         core.catchupUrl(item.sourceId, item.id, resumeCatchup.start, resumeCatchup.stop)
                     } else {
-                        core.playbackRequest(item.kind, item.sourceId, item.id)
+                        if (xtream) core.playbackLiveFormat(item.sourceId, item.id, channelFormat)
+                        else core.playbackRequest(item.kind, item.sourceId, item.id)
                     }
                     val nn = if (item.kind == MediaKind.LIVE) core.nowNext(listOf(item.id)).firstOrNull() else null
                     if (item.kind == MediaKind.LIVE && resumeCatchup == null) rememberLive(item)
@@ -163,7 +189,8 @@ class PlayerViewModel(
                     else -> begin(info, nn)
                 }
             }.onFailure { e ->
-                _state.update { it.copy(loading = false, message = e.message ?: "erro") }
+                val diagnostic = core.playbackDiagnostic(e.message.orEmpty(), true, false, null)
+                _state.update { it.copy(loading = false, fault = PlayerFault.Other, diagnosticKind = diagnostic) }
             }
         }
     }
@@ -401,6 +428,16 @@ class PlayerViewModel(
 
     /** O reprodutor começou a tocar (zera o contador de falhas depois de um tempo estável). */
     fun onPlaying() {
+        val item = _state.value.item
+        val format = _state.value.liveFormat
+        if (item != null && format.isNotBlank() && playingSince == 0L) {
+            val key = "live.formats.${item.sourceId}"
+            runCatching {
+                val old = core.prefGet(key) ?: "[]"
+                val updated = core.rememberLiveFormat(old, item.id, format, currentAccountFormat)
+                if (updated != "null") core.prefSet(key, updated)
+            }
+        }
         if (playingSince == 0L) playingSince = clockMs()
         if (_state.value.reconnecting != 0 || _state.value.fault != null) {
             _state.update { it.copy(reconnecting = 0, fault = null) }
@@ -411,9 +448,10 @@ class PlayerViewModel(
      * Falha do reprodutor: grava a posição e, se for falha de rede, tenta de novo (até
      * [MAX_RETRIES] vezes, com espera crescente) retomando de onde parou.
      */
-    fun onFault(fault: PlayerFault) {
+    fun onFault(fault: PlayerFault, online: Boolean = true) {
         val item = _state.value.item ?: return
         if (_state.value.resumePrompt != null) return
+        lastOnline = online
         val resumeAt = if (item.kind == MediaKind.LIVE || _state.value.catchup) 0L else port.positionMs() / 1000
         saveProgress()
         if (playingSince != 0L && clockMs() - playingSince >= STABLE_MS) retryAttempt = 0
@@ -428,6 +466,9 @@ class PlayerViewModel(
             PlayerFault.Other -> "unknown"
         }
         val kind = core.playerErrorKind(evidence, hadPlayed)
+        val diagnostic = core.playbackDiagnostic(evidence, online, hadPlayed, (fault as? PlayerFault.Http)?.code)
+        val alternate = core.alternateLiveFormat(item.kind == MediaKind.LIVE, _state.value.liveFormat, triedAlternate, _state.value.info != null, hadPlayed, kind, online)
+        if (alternate.isNotBlank()) { triedAlternate = true; changeLiveFormat(alternate); return }
         val retryDelay = core.playbackRetryDelay(retryAttempt)
         if (core.retryablePlayerError(kind) && retryDelay != null) {
             retryAttempt += 1
@@ -439,7 +480,7 @@ class PlayerViewModel(
                 reconnect(item, resumeAt)
             }
         } else {
-            _state.update { it.copy(reconnecting = 0, fault = fault, loading = false) }
+            _state.update { it.copy(reconnecting = 0, fault = fault, diagnosticKind = diagnostic, loading = false) }
         }
     }
 
@@ -450,18 +491,45 @@ class PlayerViewModel(
                 if (prog != null) {
                     core.catchupUrl(item.sourceId, item.id, prog.start, prog.stop)
                 } else {
-                    core.playbackRequest(item.kind, item.sourceId, item.id)
+                    val format = _state.value.liveFormat
+                    if (format.isNotBlank()) core.playbackLiveFormat(item.sourceId, item.id, format)
+                    else core.playbackRequest(item.kind, item.sourceId, item.id)
                 }
             }
         }.getOrNull()
         if (info == null) {
-            onFault(PlayerFault.Network)
+            onFault(PlayerFault.Network, lastOnline)
             return
         }
         val ready = info.copy(resumeSecs = resumeAt)
         port.play(ready)
         _state.update { it.copy(info = ready) }
     }
+
+    fun setAccountFormat(format: String) {
+        val item = _state.value.item ?: return
+        if (format !in listOf("ts", "hls")) return
+        currentAccountFormat = format
+        _state.update { it.copy(accountFormat = format) }
+        core.prefSet("live.format.account.${item.sourceId}", format)
+        changeLiveFormat(format)
+    }
+    fun switchLiveFormat() {
+        val format = _state.value.liveFormat
+        if (format.isNotBlank()) changeLiveFormat(if (format == "ts") "hls" else "ts")
+    }
+    private fun changeLiveFormat(format: String) {
+        val item = _state.value.item ?: return
+        retryJob?.cancel()
+        playingSince = 0
+        _state.update { it.copy(liveFormat = format, fault = null, reconnecting = 0, loading = true) }
+        viewModelScope.launch {
+            val result = withContext(io) { runCatching { core.playbackLiveFormat(item.sourceId, item.id, format) } }
+            result.onSuccess { begin(it, _state.value.nowNext) }
+                .onFailure { _state.update { state -> state.copy(loading = false, fault = PlayerFault.Other, diagnosticKind = "unsupported") } }
+        }
+    }
+    fun dismissConnectionWarning() = _state.update { it.copy(connectionWarning = false) }
 
     /** "Tentar de novo" na tela de erro: recomeça o ciclo de tentativas do ponto salvo. */
     fun retry() {
@@ -476,6 +544,7 @@ class PlayerViewModel(
     /** Fecha o player: grava o progresso e para a reprodução. */
     fun close() {
         retryJob?.cancel()
+        startJob?.cancel()
         seekJob?.cancel()
         seekTarget = null
         seekRepeats = 0
