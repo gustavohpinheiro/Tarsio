@@ -351,7 +351,9 @@ export class App implements Ctx {
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
-    this.resume.setProfile((JSON.parse(core.raw.profiles()) as { active: string }).active);
+    const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
+    this.resume.setProfile(activeProfile);
+    this.seedCacheHistory(activeProfile);
     const rawPrefs = this.store.load<Partial<Prefs>>('prefs', {});
     const prefs = this.prefs();
     const coreLang = core.snapshot().settings.language as Lang;
@@ -788,12 +790,13 @@ export class App implements Ctx {
 
   selectProfile(id: string): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-    if (id === state.active) { this.resume.setProfile(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
+    if (id === state.active) { this.resume.setProfile(id); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       this.core.raw.select_profile_with_pin(id, pin);
       this.resume.setProfile(id);
+      this.seedCacheHistory(id);
       this.persistUser();
       this.screenKey = '';
       this.refresh();
@@ -827,6 +830,20 @@ export class App implements Ctx {
       for (const [id, entry] of entries) { ids.push(id); if (entry.seriesId) ids.push(entry.seriesId); }
     }
     return ids;
+  }
+
+  private seedCacheHistory(profile: string): void {
+    const importHistory = this.core.raw.cache_import_history;
+    if (!this.userWritable || !importHistory) return;
+    const prefix = profile === 'default' ? '' : 'profile:' + profile + ':';
+    const resume = this.store.load<{ entries?: Record<string, { kind?: string; at?: number }> }>(prefix + 'resume', {});
+    const events: { id: string; kind: string; at: number }[] = [];
+    for (const [id, entry] of Object.entries(resume.entries ?? {})) {
+      if (entry && (entry.kind === 'vod' || entry.kind === 'episode') && typeof entry.at === 'number') events.push({ id, kind: entry.kind, at: entry.at });
+    }
+    const recent = this.store.load<{ id: string; at: number }[]>(prefix + 'recentlive', []);
+    if (Array.isArray(recent)) for (const item of recent) if (item && typeof item.id === 'string' && typeof item.at === 'number') events.push({ id: item.id, kind: 'live', at: item.at });
+    if (importHistory.call(this.core.raw, JSON.stringify(events))) this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
   }
 
   unlockPin(pin: string): boolean {

@@ -109,6 +109,21 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn importa_historico_tipado_sem_catalogo_e_nao_substitui_uso_atual() {
+        let mut e = Engine::new();
+        let data = json!([
+            {"id":"ep:s:1", "kind":"episode", "at":98},
+            {"id":"canal", "kind":"live", "at":99},
+            {"id":"ep:s:1", "kind":"episode", "at":100},
+            {"id":"invalido", "kind":"desconhecido", "at":101}
+        ]).to_string();
+        assert!(e.cache_import_history(&data).unwrap());
+        assert_eq!(e.cache_kind_order(101), json!(["series", "live", "vod"]));
+        assert_eq!(e.user.cache_uses.len(), 2);
+        assert!(!e.cache_import_history(&data).unwrap());
+    }
+
+    #[test]
     fn detalhes_antecipados_reconstroem_sinopses_sem_alterar_o_catalogo() {
         let mut original = Engine::new();
         original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/a.mp4\n#EXTINF:-1,Serie S01E01\nhttp://x/series/a.mp4\n", None).unwrap();
@@ -993,6 +1008,25 @@ impl Engine {
         events.sort_by_key(|item| item.at);
         if events.len() > 128 { events.drain(..events.len() - 128); }
         self.user.cache_uses = events;
+    }
+
+    /// Importa tipos e datas já conhecidos pela retomada anterior, sem precisar do catálogo.
+    pub fn cache_import_history(&mut self, data: &str) -> Result<bool, String> {
+        if !self.user.cache_uses.is_empty() { return Ok(false); }
+        let input: Vec<CacheUse> = serde_json::from_str(data).map_err(|e| e.to_string())?;
+        let mut events: Vec<_> = input.into_iter().filter_map(|mut event| {
+            event.kind = match event.kind.as_str() { "episode" | "series" => "series", "vod" => "vod", "live" => "live", _ => return None }.into();
+            (!event.id.is_empty() && event.at > 0).then_some(event)
+        }).collect();
+        events.sort_by_key(|event| event.at);
+        let mut seen = HashSet::new();
+        events.reverse();
+        events.retain(|event| seen.insert(event.id.clone()));
+        events.truncate(128);
+        events.reverse();
+        if events.is_empty() { return Ok(false); }
+        self.user.cache_uses = events;
+        Ok(true)
     }
 
     /// Itens pessoais de todas as contas, resolvidos por ID na geração publicada.

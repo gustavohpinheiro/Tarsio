@@ -381,6 +381,7 @@ export interface EngineApi {
   cache_kind_order?(now: number): string;
   cache_requested_kind?(): string;
   cache_seed_history?(): void;
+  cache_import_history?(data: string): boolean;
   cache_home_page?(source: string, ids: string): string;
   cache_home_load?(source: string, data: string): number;
   cache_home_clear?(): void;

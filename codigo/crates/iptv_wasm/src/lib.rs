@@ -467,6 +467,9 @@ impl Engine {
     pub fn cache_seed_history(&mut self) {
         self.inner.cache_seed_history();
     }
+    pub fn cache_import_history(&mut self, data: &str) -> Result<bool, JsError> {
+        self.inner.cache_import_history(data).map_err(js)
+    }
     pub fn cache_home_page(&self, source: &str, extra: &str) -> Result<String, JsError> {
         Ok(self.inner.cache_home_page(source, &ids(extra)?).to_string())
     }
