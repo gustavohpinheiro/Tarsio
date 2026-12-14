@@ -35,7 +35,10 @@ export class TimingSamples {
     const start = performance.now();
     try { return run(); } finally { const ms = performance.now() - start; this.total += ms; this.max = Math.max(this.max, ms); this.count++; }
   }
-  flush(stage: string): void { if (this.count) recordTiming(stage, this.total, this.count, this.max); }
+  flush(stage: string): void {
+    if (this.count) recordTiming(stage, this.total, this.count, this.max);
+    this.total = 0; this.max = 0; this.count = 0;
+  }
 }
 
 /** Mede chamadas síncronas sem guardar argumentos ou conteúdo. */

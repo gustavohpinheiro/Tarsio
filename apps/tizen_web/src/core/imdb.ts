@@ -155,14 +155,16 @@ export function yieldToUi(): Promise<void> {
  */
 export function slicedFeeder(sink: (c: Uint8Array) => void, slice = FEED_SLICE, budgetMs = FEED_BUDGET_MS): (c: Uint8Array) => Promise<void> {
   let since = nowMs();
+  const samples = new TimingSamples();
   return async (c) => {
     for (let off = 0; off < c.length; off += slice) {
-      timeSync('background.imdb.push', () => sink(off === 0 && c.length <= slice ? c : c.subarray(off, Math.min(c.length, off + slice))));
+      samples.sample(() => sink(off === 0 && c.length <= slice ? c : c.subarray(off, Math.min(c.length, off + slice))));
       if (nowMs() - since >= budgetMs) {
         await yieldToUi();
         since = nowMs();
       }
     }
+    samples.flush('background.imdb.push');
   };
 }
 

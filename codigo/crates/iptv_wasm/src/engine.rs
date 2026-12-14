@@ -230,6 +230,7 @@ pub struct Engine {
     /// Notas do IMDb (resultado do trabalho em fluxo) e ordens por nota em cache.
     ratings: Ratings,
     imdb_queue_job: Option<ImdbQueueJob>,
+    tmdb_queue_job: Option<TmdbQueueJob>,
     /// Metadados ricos (elenco, direção, gêneros, trailer, temporadas/episódios) em cache LRU.
     metadata_cache: MetadataCache,
     metadata_last_now: i64,
@@ -254,6 +255,12 @@ struct ImdbQueueJob {
     epoch: u64, revision: u64, pos: usize, series: bool,
     names: [HashMap<String, String>; 2],
     needed: iptv_ratings::NeededSet,
+}
+
+struct TmdbQueueJob {
+    epoch: u64, revision: u64, pos: usize, series: bool, all: bool,
+    names: [HashMap<String, String>; 2],
+    seen: HashSet<(char, String)>,
 }
 
 struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
@@ -552,6 +559,7 @@ impl Engine {
             live_context: None,
             ratings: Ratings::default(),
             imdb_queue_job: None,
+            tmdb_queue_job: None,
             metadata_cache: MetadataCache::default(),
             metadata_last_now: 0,
             loading: None,
@@ -2593,6 +2601,51 @@ impl Engine {
             }
         }
         serde_json::to_string(&out).unwrap_or_else(|_| "[]".into())
+    }
+
+    pub fn tmdb_queue_begin(&mut self, all: bool) {
+        let names = [Kind::Vod, Kind::Series].map(|kind| {
+            self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
+        });
+        self.tmdb_queue_job = Some(TmdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
+            pos: 0, series: false, all, names, seen: HashSet::new() });
+    }
+
+    /// Cada lote contém no máximo `limit` itens de entrada e é serializado separadamente.
+    pub fn tmdb_queue_step(&mut self, limit: usize) -> Result<String, String> {
+        use iptv_ratings::tmdb::{make_item, needs_check, poster_hash, CONFIDENCE_POSTER};
+        let job = self.tmdb_queue_job.as_mut().ok_or("fila TMDb não iniciada")?;
+        if job.epoch != self.store.epoch || job.revision != self.recommendation_revision {
+            return Err("catálogo ou notas alterados durante a contagem TMDb".into());
+        }
+        let mut out: Vec<iptv_ratings::tmdb::TmdbItemJson> = Vec::new();
+        let mut remaining = limit.max(1);
+        while remaining > 0 {
+            if !job.series && job.pos == self.store.vod.len() { job.series = true; job.pos = 0; }
+            if job.series && job.pos == self.store.series.len() { break; }
+            let (kind, title, year, cat, cover) = if job.series {
+                let item = &self.store.series[job.pos];
+                (iptv_ratings::Kind::Series, item.title.as_str(), None, item.category_id.as_deref(), item.cover.as_deref())
+            } else {
+                let item = &self.store.vod[job.pos];
+                (iptv_ratings::Kind::Movie, item.title.as_str(), item.year, item.category_id.as_deref(), item.cover.as_deref())
+            };
+            let group = cat.and_then(|id| job.names[usize::from(job.series)].get(id)).map_or("", String::as_str);
+            if !iptv_ratings::is_skipped_category(group) {
+                if let Some(item) = cover.and_then(|c| make_item(kind, title, year, c)) {
+                    let k = kind.as_char();
+                    let done = self.ratings.tmdb_done(k, &item.key, poster_hash(&item.poster));
+                    let conf = self.ratings.confidence(k, &item.key);
+                    if done != Some(true) && (done.is_some() || conf == Some(CONFIDENCE_POSTER) || needs_check(conf, job.all))
+                        && job.seen.insert((k, item.key.clone())) {
+                        out.push((&item).into());
+                    }
+                }
+            }
+            job.pos += 1; remaining -= 1;
+        }
+        let more = !job.series || job.pos < self.store.series.len();
+        Ok(json!({"more": more, "items": out}).to_string())
     }
 
     /// Guarda conferências (JSON `[TmdbRecord]`); devolve quantas.

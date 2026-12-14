@@ -233,7 +233,9 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.queueCount(true)).toBe(0);
     await s.tm.run(false);
     expect(s.n.tmdbCalls()).toHaveLength(first);
-    expect(s.tm.autoCheck()).toBe(false); // nada a conferir nem a aplicar
+    expect(s.tm.autoCheck()).toBe(true); // agenda a contagem em fatias
+    await vi.waitFor(() => expect((s.tm as unknown as { autoQueuePending: boolean }).autoQueuePending).toBe(false));
+    expect(s.tm.state.running).toBe(false);
     // "Conferir de novo" esquece e consulta tudo outra vez
     await s.tm.run(true);
     expect(s.n.tmdbCalls().length).toBeGreaterThanOrEqual(first * 2);
@@ -369,13 +371,24 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     s.imdb.state.running = false;
     expect(s.tm.autoCheck()).toBe(true);
     expect(s.tm.autoCheck()).toBe(false); // já em execução
-    while (s.tm.state.running) await new Promise((r) => setTimeout(r, 5));
-    expect(s.tm.counts.confirmed).toBe(1);
+    await vi.waitFor(() => expect(s.tm.counts.confirmed).toBe(1));
+  });
+
+  it('autoCheck processa a fila em lotes sem chamar a varredura integral', async () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    s.tm.setAll(true);
+    s.imdb.meta.updatedAt = NOW;
+    const integral = vi.spyOn(s.tm, 'queueItems');
+    expect(s.tm.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(s.tm.counts.confirmed).toBe(1));
+    expect(integral).not.toHaveBeenCalled();
   });
 
   it('autoCheck só lê contagens quando a fila está vazia', () => {
     const s = setup(goodTmdb);
     s.tm.setKey(KEY);
+    Object.assign(s.e, { tmdb_queue_begin: undefined, tmdb_queue_step: undefined });
     const counts = vi.spyOn(s.tm, 'counts', 'get').mockReturnValue({ confirmed: 0, checked: 0, unapplied: 1 });
     const queue = vi.spyOn(s.tm, 'queueCount').mockReturnValue(2);
     vi.spyOn(s.tm, 'run').mockResolvedValue(undefined);

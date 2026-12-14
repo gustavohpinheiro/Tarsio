@@ -16,7 +16,8 @@ import type { Net } from './net';
 import type { Core } from './engine';
 import type { EngineApi, MediaMetadata } from '../types';
 import { tr } from '../ui/strings';
-import { timeSync } from './timings';
+import { timeSync, TimingSamples } from './timings';
+import { yieldToUi } from './imdb';
 
 export const TMDB_API = 'https://api.themoviedb.org/3';
 export const TMDB_SITE = 'https://www.themoviedb.org';
@@ -153,6 +154,7 @@ export class TmdbManager {
   state: TmdbState = { running: false, phase: 'idle', done: 0, total: 0, confirmed: 0, error: null };
   meta: TmdbMeta;
   private ctl: AbortController | null = null;
+  private autoQueuePending = false;
   /** `rec` já em JSON (texto): o `ph` é um i64 de 64 bits e perderia precisão num JSON.parse/stringify. */
   private pending: string[] = [];
   /** A chave foi recusada nesta sessão: a conferência automática não insiste. */
@@ -307,18 +309,53 @@ export class TmdbManager {
 
   /** Política automática (momentos ociosos): só com chave do usuário. Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    const preflight = this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, true, false, 1, 0);
+    const preflight = this.raw.tmdb_auto_eligible(this.supported, this.state.running || this.autoQueuePending, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, true, false, 1, 0);
     if (!preflight) return false;
     const im = this.d.imdb;
     const eligible = (queue: number, unapplied: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue, unapplied);
     // Não calcula fila nem contagens enquanto o IMDb impede a varredura.
     if (!eligible(1, 0)) return false;
+    if (this.raw.tmdb_queue_begin && this.raw.tmdb_queue_step) {
+      this.autoQueuePending = true;
+      void this.checkAutoQueue();
+      return true;
+    }
     const queue = this.queueCount(this.meta.all);
     // A fila não vazia já basta: consultar contagens pode percorrer todo o catálogo.
     const unapplied = queue > 0 ? 0 : this.counts.unapplied;
     if (!eligible(queue, unapplied)) return false;
     void this.run(false);
     return true;
+  }
+
+  private async queueItemsSliced(all: boolean): Promise<TmdbQueueItem[]> {
+    if (!this.raw.tmdb_queue_begin || !this.raw.tmdb_queue_step) return this.queueItems(all);
+    timeSync('background.tmdb.queue.begin', () => this.raw.tmdb_queue_begin!(all));
+    const samples = new TimingSamples();
+    const items: TmdbQueueItem[] = [];
+    try {
+      let more: boolean;
+      do {
+        const part = samples.sample(() => JSON.parse(this.raw.tmdb_queue_step!(32))) as { more: boolean; items: TmdbQueueItem[] };
+        items.push(...part.items);
+        more = part.more;
+        if (more) await yieldToUi();
+      } while (more);
+      return items;
+    } finally { samples.flush('background.tmdb.queue.step'); }
+  }
+
+  private async checkAutoQueue(): Promise<void> {
+    try {
+      const all = this.meta.all;
+      const queue = await this.queueItemsSliced(all);
+      const im = this.d.imdb;
+      const unapplied = queue.length > 0 ? 0 : this.counts.unapplied;
+      if (all !== this.meta.all || !this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue.length, unapplied)) return;
+      void this.run(false, queue);
+    } catch {
+      // O catálogo ou as notas podem mudar durante a contagem; tenta no próximo ciclo.
+    } finally { this.autoQueuePending = false; }
   }
 
   // ------------------------------------------------------------------ rede
@@ -361,7 +398,7 @@ export class TmdbManager {
   // ------------------------------------------------------------------- run
 
   /** Confere os itens da fila (somente chave do usuário; `force` esquece as conferências antes). */
-  async run(force = false): Promise<void> {
+  async run(force = false, preparedQueue?: TmdbQueueItem[]): Promise<void> {
     if (this.state.running) return;
     const key = this.userKey();
     if (!this.supported || !key) return;
@@ -372,7 +409,7 @@ export class TmdbManager {
     let err: unknown = null;
     try {
       if (force) this.raw.tmdb_clear();
-      const queue = this.queueItems(this.meta.all);
+      const queue = preparedQueue ?? await this.queueItemsSliced(this.meta.all);
       this.state.total = queue.length;
       this.emit();
       await this.checkAll(queue, key);

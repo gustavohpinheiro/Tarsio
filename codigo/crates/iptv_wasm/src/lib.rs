@@ -697,6 +697,12 @@ impl Engine {
     // ---- confirmação pela capa (TMDb)
 
     /// Itens a conferir pela capa (JSON). `all` inclui os casamentos `ano`/`único`.
+    pub fn tmdb_queue_begin(&mut self, all: bool) { self.inner.tmdb_queue_begin(all); }
+
+    pub fn tmdb_queue_step(&mut self, limit: u32) -> Result<String, JsError> {
+        self.inner.tmdb_queue_step(limit as usize).map_err(|e| JsError::new(&e))
+    }
+
     pub fn tmdb_queue_json(&self, all: bool) -> String {
         self.inner.tmdb_queue_json(all)
     }

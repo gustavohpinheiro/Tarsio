@@ -238,3 +238,22 @@ fn fila_incremental_preserva_filtro_e_detecta_alteracao() {
     while rated.imdb_queue_step(2).unwrap() {}
     assert_eq!(rated.imdb_queue_result().unwrap(), rated.imdb_queue_count());
 }
+
+#[test]
+fn fila_tmdb_em_lotes_equivale_a_fila_integral() {
+    let mut e = Engine::new();
+    let playlist = "#EXTM3U\n#EXTINF:-1 tvg-logo=\"https://image.tmdb.org/t/p/w300/a.jpg\" group-title=\"Drama\",Alpha\nhttp://h/movie/u/p/1.mp4\n#EXTINF:-1 tvg-logo=\"https://image.tmdb.org/t/p/w300/a.jpg\" group-title=\"Drama\",Alpha\nhttp://h/movie/u/p/2.mp4\n#EXTINF:-1 tvg-logo=\"https://image.tmdb.org/t/p/w300/b.jpg\" group-title=\"ADULTOS\",Beta\nhttp://h/movie/u/p/3.mp4\n";
+    e.load_m3u("s1", playlist.as_bytes(), None).unwrap();
+    let expected: Value = serde_json::from_str(&e.tmdb_queue_json(true)).unwrap();
+    e.tmdb_queue_begin(true);
+    let mut items = Vec::new();
+    loop {
+        let part: Value = serde_json::from_str(&e.tmdb_queue_step(1).unwrap()).unwrap();
+        items.extend(part["items"].as_array().unwrap().iter().cloned());
+        if !part["more"].as_bool().unwrap() { break; }
+    }
+    assert_eq!(Value::Array(items), expected);
+    e.tmdb_queue_begin(false);
+    e.imdb_clear();
+    assert!(e.tmdb_queue_step(1).is_err());
+}

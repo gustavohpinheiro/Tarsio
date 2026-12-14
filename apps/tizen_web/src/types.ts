@@ -454,6 +454,8 @@ export interface EngineApi {
   imdb_ratings_job_for(ids_json: string): ImdbRatingsJobApi;
   /** Itens com capa do TMDb a conferir (JSON `[{k,key,title,year,poster}]`). */
   tmdb_queue_json(all: boolean): string;
+  tmdb_queue_begin?(all: boolean): void;
+  tmdb_queue_step?(limit: number): string;
   tmdb_merge(json: string): number;
   tmdb_ids_without_rating_json(): string;
   tmdb_apply(updates_json: string, now: number): string;
