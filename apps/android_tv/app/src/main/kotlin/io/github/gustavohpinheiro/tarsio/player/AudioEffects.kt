@@ -80,6 +80,7 @@ class AudioEffects(private val read: (String) -> String?, private val write: (St
             val effect = DynamicsProcessing(0, id, config)
             try {
                 effect.enabled = true
+                check(effect.enabled) { "Limitador indisponível" }
                 dynamics = effect
             } catch (e: Exception) {
                 effect.release()
