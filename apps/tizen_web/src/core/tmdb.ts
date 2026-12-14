@@ -10,11 +10,11 @@
  * Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.
  */
 
-import type { Secrets, Store } from './storage';
+import type { BlobStore, Secrets, Store } from './storage';
 import type { ImdbManager } from './imdb';
 import type { Net } from './net';
 import type { Core } from './engine';
-import type { EngineApi } from '../types';
+import type { EngineApi, MediaMetadata } from '../types';
 import { tr } from '../ui/strings';
 
 export const TMDB_API = 'https://api.themoviedb.org/3';
@@ -22,6 +22,7 @@ export const TMDB_SITE = 'https://www.themoviedb.org';
 export const TMDB_ATTRIBUTION = 'Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.';
 /** Chave no armazenamento de segredos (o mesmo das senhas Xtream; nunca nas preferências). */
 export const SECRET_REF = 'tmdb:key';
+const METADATA_BLOB_KEY = 'metadata-cache';
 export const WORKERS = 6;
 export const RATE_PER_SEC = 20;
 export const FLUSH_EVERY = 200;
@@ -136,8 +137,11 @@ export interface TmdbDeps {
   net: Net;
   store: Store;
   imdb: ImdbManager;
+  blobs?: BlobStore;
   nowSec: () => number;
   onChange?: () => void;
+  /** Chave embutida no build (menor prioridade que a chave do usuário). */
+  embeddedKey?: string;
   /** Substituíveis nos testes. */
   sleep?: SleepFn;
   ratePerSec?: number;
@@ -161,11 +165,18 @@ export class TmdbManager {
   private pending: string[] = [];
   /** A chave foi recusada nesta sessão: a conferência automática não insiste. */
   private authFailed = false;
+  private userAuthFailed = false;
+  private embeddedAuthFailed = false;
   private readonly sleep: SleepFn;
+  private readonly embeddedKey: string;
+  private readonly detailLimiter: RateLimiter;
 
   constructor(private readonly d: TmdbDeps) {
     this.meta = { ...DEFAULT_TMDB_META, ...d.store.load<Partial<TmdbMeta>>(META_KEY, {}) };
     this.sleep = d.sleep ?? realSleep;
+    const rawEmbedded = d.embeddedKey ?? (typeof __TN_TMDB_KEY__ !== 'undefined' && typeof __TN_TMDB_KEY__ === 'string' ? __TN_TMDB_KEY__ : '');
+    this.embeddedKey = rawEmbedded.trim();
+    this.detailLimiter = new RateLimiter(d.ratePerSec ?? 10, undefined, this.sleep);
   }
 
   private get raw(): EngineApi {
@@ -183,12 +194,41 @@ export class TmdbManager {
     return this.d.store.load<Secrets>('secrets', {});
   }
 
-  private key(): string {
+  private userKey(): string {
     return (this.secrets()[SECRET_REF] ?? '').trim();
   }
 
+  private detailKey(): string {
+    const uk = this.userKey();
+    if (uk && !this.userAuthFailed) return uk;
+    if (this.embeddedKey && !this.embeddedAuthFailed) return this.embeddedKey;
+    return '';
+  }
+
+  hasUserKey(): boolean {
+    return this.userKey() !== '';
+  }
+
+  hasEmbeddedKey(): boolean {
+    return this.embeddedKey !== '';
+  }
+
+  /** Varredura em massa (confirmação pela capa) exige estritamente chave do usuário. */
   hasKey(): boolean {
-    return this.key() !== '';
+    return this.hasUserKey();
+  }
+
+  /** Detalhes sob demanda podem usar a chave do usuário ou a embutida. */
+  hasDetailKey(): boolean {
+    return this.detailKey() !== '';
+  }
+
+  private scrubSafe(msg: string, activeKey: string): string {
+    let s = scrub(msg, activeKey);
+    if (this.embeddedKey) s = scrub(s, this.embeddedKey);
+    const uk = this.userKey();
+    if (uk) s = scrub(s, uk);
+    return s;
   }
 
   setKey(key: string): void {
@@ -197,6 +237,7 @@ export class TmdbManager {
     const s = this.secrets();
     s[SECRET_REF] = k;
     this.d.store.save('secrets', s);
+    this.userAuthFailed = false;
     this.authFailed = false;
     this.state.error = null;
     this.emit();
@@ -206,13 +247,14 @@ export class TmdbManager {
     const s = this.secrets();
     delete s[SECRET_REF];
     this.d.store.save('secrets', s);
+    this.userAuthFailed = false;
     this.authFailed = false;
     this.emit();
   }
 
-  /** `GET /configuration` com a chave dada (ou a guardada); não grava nada. */
+  /** `GET /configuration` com a chave dada (ou a do usuário/embutida); não grava nada. */
   async testKey(key?: string): Promise<{ ok: boolean; error?: string }> {
-    const k = (key ?? this.key()).trim();
+    const k = (key ?? (this.userKey() || this.embeddedKey)).trim();
     if (!k) return { ok: false, error: tr('tmdb.key_empty') };
     try {
       await this.request('/configuration', k, undefined, 1);
@@ -269,10 +311,10 @@ export class TmdbManager {
     this.d.onChange?.();
   }
 
-  /** Política automática (momentos ociosos). Devolve `true` se iniciou. */
+  /** Política automática (momentos ociosos): só com chave do usuário. Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    if (!this.supported || this.state.running || this.authFailed) return false;
-    if (!this.hasKey() || !this.meta.auto) return false;
+    if (!this.supported || this.state.running || this.authFailed || this.userAuthFailed) return false;
+    if (!this.hasUserKey() || !this.meta.auto) return false;
     const im = this.d.imdb;
     if (im.meta.updatedAt <= 0 || im.state.running) return false;
     if (this.queueCount(this.meta.all) <= 0 && this.counts.unapplied <= 0) return false;
@@ -318,10 +360,10 @@ export class TmdbManager {
 
   // ------------------------------------------------------------------- run
 
-  /** Confere os itens da fila (com `force`, esquece as conferências antes). Erros ficam em `state.error`. */
+  /** Confere os itens da fila (somente chave do usuário; `force` esquece as conferências antes). */
   async run(force = false): Promise<void> {
     if (this.state.running) return;
-    const key = this.key();
+    const key = this.userKey();
     if (!this.supported || !key) return;
     this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     this.state = { running: true, phase: 'checking', done: 0, total: 0, confirmed: 0, error: null };
@@ -358,7 +400,7 @@ export class TmdbManager {
         this.state.error = tr('tmdb.key_rejected');
       } else {
         const msg = err instanceof Error ? err.message : String(err);
-        this.state.error = msg === 'cancelado' ? null : scrub(msg, key);
+        this.state.error = msg === 'cancelado' ? null : this.scrubSafe(msg, key);
       }
     }
     this.state.running = false;
@@ -456,5 +498,136 @@ export class TmdbManager {
     if (ids.length > 0) updates = await this.d.imdb.ratingsFor(ids, { signal });
     this.raw.tmdb_apply(updates, this.d.nowSec());
     await this.d.imdb.persist();
+  }
+
+  // -------------------------------------------------- metadados sob demanda
+
+  async restoreMetadataCache(): Promise<number> {
+    if (!this.d.blobs || !this.raw.metadata_load_cache) return 0;
+    try {
+      const b = await this.d.blobs.get(METADATA_BLOB_KEY);
+      if (!b) return 0;
+      return this.raw.metadata_load_cache(new TextDecoder('utf-8').decode(b), this.d.nowSec());
+    } catch {
+      return 0;
+    }
+  }
+
+  async persistMetadataCache(): Promise<void> {
+    if (!this.d.blobs || !this.raw.metadata_cache_json) return;
+    try {
+      await this.d.blobs.put(METADATA_BLOB_KEY, new TextEncoder().encode(this.raw.metadata_cache_json()));
+    } catch {
+      /* sem IndexedDB: cache vale só nesta sessão */
+    }
+  }
+
+  /** Faz GET para detalhes sob demanda usando chave do usuário e fallback na embutida em caso de 401. */
+  private async detailRequest(path: string, signal?: AbortSignal): Promise<Reply> {
+    const uk = this.userKey();
+    if (uk && !this.userAuthFailed) {
+      try {
+        return await this.request(path, uk, signal, 2, this.detailLimiter);
+      } catch (e) {
+        if (e instanceof TmdbAuthError) {
+          this.userAuthFailed = true;
+          this.authFailed = true;
+          this.state.error = tr('tmdb.key_rejected');
+          this.emit();
+          if (this.embeddedKey && !this.embeddedAuthFailed) {
+            try {
+              return await this.request(path, this.embeddedKey, signal, 2, this.detailLimiter);
+            } catch (e2) {
+              if (e2 instanceof TmdbAuthError) this.embeddedAuthFailed = true;
+              throw e2;
+            }
+          }
+        }
+        throw e;
+      }
+    }
+    if (this.embeddedKey && !this.embeddedAuthFailed) {
+      try {
+        return await this.request(path, this.embeddedKey, signal, 2, this.detailLimiter);
+      } catch (e) {
+        if (e instanceof TmdbAuthError) this.embeddedAuthFailed = true;
+        throw e;
+      }
+    }
+    throw new TmdbSkip('sem chave');
+  }
+
+  /**
+   * Busca metadados ricos sob demanda ao abrir Detalhes (1 requisição se já houver `tmdb_id`,
+   * no máximo 2 se precisar buscar por título+ano). Nunca faz busca em massa. Tolerante a falhas.
+   */
+  async fetchItemMetadata(id: string, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
+    const now = this.d.nowSec();
+    const current = () => this.d.core.metadataGet(id, now);
+    if (!this.raw.metadata_tmdb_plan || !this.raw.metadata_apply_tmdb) return current();
+    let plan: {
+      needed: boolean;
+      kind?: string;
+      details_path?: string | null;
+      search_path?: string | null;
+      title?: string;
+      year?: number | null;
+      poster_file?: string | null;
+    };
+    try {
+      plan = JSON.parse(this.raw.metadata_tmdb_plan(id, lang, now));
+    } catch {
+      return current();
+    }
+    if (!plan.needed) return current();
+    if (!this.hasDetailKey()) return current();
+
+    try {
+      let detailsPath = plan.details_path ?? null;
+      if (!detailsPath && plan.search_path && this.raw.metadata_pick_search_hit) {
+        const sr = await this.detailRequest(plan.search_path, signal);
+        if (sr.status === 'ok') {
+          const hit = JSON.parse(
+            this.raw.metadata_pick_search_hit(plan.kind ?? 'movie', sr.body, plan.title ?? '', plan.year, plan.poster_file, lang),
+          ) as { tmdb_id?: number | null; details_path?: string | null };
+          detailsPath = hit.details_path ?? null;
+          if (!detailsPath) {
+            this.raw.metadata_mark_search_missed?.(id, now);
+            void this.persistMetadataCache();
+          }
+        } else if (sr.status === 'missing') {
+          this.raw.metadata_mark_search_missed?.(id, now);
+          void this.persistMetadataCache();
+        }
+      }
+      if (!detailsPath) return current();
+      const dr = await this.detailRequest(detailsPath, signal);
+      if (dr.status !== 'ok') return current();
+      const applied = JSON.parse(this.raw.metadata_apply_tmdb(id, dr.body, now)) as MediaMetadata;
+      void this.persistMetadataCache();
+      return applied;
+    } catch {
+      return current();
+    }
+  }
+
+  /** Busca detalhes de uma temporada (`/tv/{id}/season/{n}`) sob demanda (1 requisição). */
+  async fetchSeasonMetadata(id: string, season: number, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
+    const now = this.d.nowSec();
+    const current = () => this.d.core.metadataGet(id, now);
+    if (!this.raw.metadata_season_plan || !this.raw.metadata_apply_tmdb_season) return current();
+    const path = this.raw.metadata_season_plan(id, season, lang, now);
+    if (!path) return current();
+    if (!this.hasDetailKey()) return current();
+
+    try {
+      const r = await this.detailRequest(path, signal);
+      if (r.status !== 'ok') return current();
+      const applied = JSON.parse(this.raw.metadata_apply_tmdb_season(id, r.body, now)) as MediaMetadata;
+      void this.persistMetadataCache();
+      return applied;
+    } catch {
+      return current();
+    }
   }
 }

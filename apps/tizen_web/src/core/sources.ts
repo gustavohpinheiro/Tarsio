@@ -741,20 +741,36 @@ export class SourceLoader {
     }
   }
 
-  /** Busca temporadas/episódios de uma série Xtream sob demanda. */
-  async ensureSeriesInfo(seriesId: string): Promise<void> {
-    const info = this.d.core.seriesInfo(seriesId);
-    if (!info || info.loaded) return;
-    const sourceId = seriesId.slice(0, seriesId.indexOf(':'));
+  private async fetchXtreamDetail(itemId: string, action: 'get_vod_info' | 'get_series_info', param: 'vod_id' | 'series_id'): Promise<string> {
+    const sep = itemId.indexOf(':');
+    const sourceId = sep > 0 ? itemId.slice(0, sep) : '';
     const s = this.records.get(sourceId);
-    if (!s) throw new Error('fonte da série desconhecida');
+    if (!s) throw new Error('fonte desconhecida');
     const acc = this.account(s);
-    const raw = seriesId.slice(seriesId.indexOf(':') + 1);
-    const json = await this.d.net.fetchText(this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, 'get_series_info', { series_id: raw }), {
+    const raw = itemId.slice(sep + 1);
+    return this.d.net.fetchText(this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, action, { [param]: raw }), {
       userAgent: s.user_agent || undefined,
       timeoutMs: 30_000,
     });
+  }
+
+  /** Busca temporadas/episódios e metadados de uma série Xtream sob demanda. */
+  async ensureSeriesInfo(seriesId: string): Promise<void> {
+    const info = this.d.core.seriesInfo(seriesId);
+    if (!info || info.loaded) return;
+    const json = await this.fetchXtreamDetail(seriesId, 'get_series_info', 'series_id');
     this.d.core.raw.load_series_info(seriesId, json);
+  }
+
+  /** Busca metadados ricos de um filme Xtream (`get_vod_info`) sob demanda. */
+  async ensureVodInfo(vodId: string): Promise<void> {
+    if (!this.d.core.raw.load_vod_info) return;
+    const sep = vodId.indexOf(':');
+    if (sep <= 0) return;
+    const s = this.records.get(vodId.slice(0, sep));
+    if (!s || s.kind !== 'xtream') return;
+    const json = await this.fetchXtreamDetail(vodId, 'get_vod_info', 'vod_id');
+    this.d.core.raw.load_vod_info(vodId, json, this.d.nowSec());
   }
 
   // -------------------------------------------------------------------- EPG

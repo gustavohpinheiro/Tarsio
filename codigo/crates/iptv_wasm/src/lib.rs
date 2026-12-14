@@ -354,6 +354,18 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn load_vod_info(
+        &mut self,
+        vod_id: &str,
+        info_json: &str,
+        now: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .load_vod_info(vod_id, info_json, now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
     /// Monta a URL do `player_api.php` (extra: objeto JSON de parâmetros adicionais).
     pub fn xtream_api_url(
         base: &str,
@@ -519,6 +531,97 @@ impl Engine {
     /// "Conferir de novo": esquece as conferências.
     pub fn tmdb_clear(&mut self) {
         self.inner.tmdb_clear();
+    }
+
+    // ---- metadados ricos
+
+    pub fn metadata_get(&mut self, id: &str, now: f64) -> Option<String> {
+        self.inner.metadata_get(id, now as i64).map(|v| v.to_string())
+    }
+
+    pub fn metadata_tmdb_plan(
+        &mut self,
+        id: &str,
+        lang: &str,
+        now: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .metadata_tmdb_plan(id, lang, now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn metadata_pick_search_hit(
+        &self,
+        kind: &str,
+        search_json: &str,
+        title: &str,
+        year: Option<i32>,
+        poster_file: Option<String>,
+        lang: &str,
+    ) -> String {
+        engine::Engine::metadata_pick_search_hit(
+            kind,
+            search_json,
+            title,
+            year,
+            poster_file.as_deref(),
+            lang,
+        )
+        .to_string()
+    }
+
+    pub fn metadata_apply_tmdb(
+        &mut self,
+        id: &str,
+        details_json: &str,
+        now: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .metadata_apply_tmdb(id, details_json, now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn metadata_season_plan(
+        &mut self,
+        id: &str,
+        season: u32,
+        lang: &str,
+        now: f64,
+    ) -> Option<String> {
+        self.inner.metadata_season_plan(id, season, lang, now as i64)
+    }
+
+    pub fn metadata_apply_tmdb_season(
+        &mut self,
+        id: &str,
+        season_json: &str,
+        now: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .metadata_apply_tmdb_season(id, season_json, now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn metadata_cache_json(&self) -> String {
+        self.inner.metadata_cache_json()
+    }
+
+    pub fn metadata_load_cache(&mut self, json: &str, now: f64) -> Result<u32, JsError> {
+        self.inner
+            .metadata_load_cache(json, now as i64)
+            .map(|n| n as u32)
+            .map_err(js)
+    }
+
+    pub fn metadata_clear(&mut self) {
+        self.inner.metadata_clear();
+    }
+
+    pub fn metadata_mark_search_missed(&mut self, id: &str, now: f64) {
+        self.inner.metadata_mark_search_missed(id, now as i64);
     }
 
     pub fn imdb_rating_count(&self) -> u32 {

@@ -12,6 +12,7 @@ pub mod epg;
 pub mod episode;
 pub mod m3u;
 pub mod m3u_catalog;
+pub mod metadata;
 pub mod model;
 pub mod netpolicy;
 pub mod playback;

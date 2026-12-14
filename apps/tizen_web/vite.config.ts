@@ -13,11 +13,11 @@ const DEV_FILE_EXT = new Set(['.m3u', '.m3u8', '.xml', '.gz']);
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const DEV_ENV_FILE = path.join(REPO_ROOT, '.tarsio-local', 'teste.env');
 
-/** Lê `CHAVE=valor` (com `#` de comentário e aspas opcionais) de `.tarsio-local/teste.env`; `null` se não existir. */
-function readDevEnv(): Record<string, string> | null {
+/** Lê `CHAVE=valor` (com `#` de comentário e aspas opcionais) de um arquivo `.env`; `null` se não existir. */
+function parseEnvFile(filePath: string): Record<string, string> | null {
   let txt: string;
   try {
-    txt = fs.readFileSync(DEV_ENV_FILE, 'utf8');
+    txt = fs.readFileSync(filePath, 'utf8');
   } catch {
     return null;
   }
@@ -32,6 +32,32 @@ function readDevEnv(): Record<string, string> | null {
     out[line.slice(0, eq).trim()] = v;
   }
   return out;
+}
+
+function readDevEnv(): Record<string, string> | null {
+  return parseEnvFile(DEV_ENV_FILE);
+}
+
+/**
+ * Lê a chave embutida do TMDb (`TARSIO_TMDB_KEY`) do ambiente de build ou de `.tarsio-local/*.env`.
+ * Nunca imprime nem versiona o valor. Nos testes (Vitest), fica vazia por padrão.
+ */
+function readEmbeddedTmdbKey(): string {
+  if (process.env.VITEST) return '';
+  const direct = (process.env.TARSIO_TMDB_KEY ?? '').trim();
+  if (direct) return direct;
+  const dir = path.join(REPO_ROOT, '.tarsio-local');
+  try {
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.env')).sort();
+    for (const f of files) {
+      const env = parseEnvFile(path.join(dir, f));
+      const v = (env?.TARSIO_TMDB_KEY ?? '').trim();
+      if (v) return v;
+    }
+  } catch {
+    /* sem .tarsio-local: segue sem chave embutida */
+  }
+  return '';
 }
 
 /** Só aceita pedidos vindos do próprio computador (socket local e cabeçalho Host local). */
@@ -211,7 +237,10 @@ function testConfig(mode: string): { playlistUrl: string; playlistName: string; 
 export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [devTools()],
-  define: { __TN_TEST__: JSON.stringify(testConfig(mode)) },
+  define: {
+    __TN_TEST__: JSON.stringify(testConfig(mode)),
+    __TN_TMDB_KEY__: JSON.stringify(readEmbeddedTmdbKey()),
+  },
   server: { port: 5173, strictPort: false, host: '127.0.0.1' },
   build: {
     target: 'es2017',

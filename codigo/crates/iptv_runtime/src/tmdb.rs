@@ -86,28 +86,77 @@ fn user_error(e: &TmdbError) -> Option<String> {
 }
 
 impl Runtime {
-    /// Define (ou apaga, com `None`/vazio) a chave do TMDb usada nesta sessão.
+    /// Define (ou apaga, com `None`/vazio) a chave do TMDb do usuário (prioridade sobre a embutida).
     pub fn tmdb_set_key(&self, key: Option<&str>) {
         let k = key
             .map(str::trim)
             .filter(|k| !k.is_empty())
             .map(String::from);
         *lock(&self.inner.tmdb_key) = k;
+        self.inner
+            .tmdb_user_key_rejected
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.inner.emit(RuntimeEvent::TmdbChanged);
     }
 
+    /// Define a chave embutida no build publicado (usada apenas nos detalhes sob demanda).
+    pub fn tmdb_set_embedded_key(&self, key: Option<&str>) {
+        let k = key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(String::from);
+        *lock(&self.inner.tmdb_embedded_key) = k;
+        self.inner
+            .tmdb_embedded_key_rejected
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.inner.emit(RuntimeEvent::TmdbChanged);
+    }
+
+    pub fn user_tmdb_key(&self) -> Option<String> {
+        lock(&self.inner.tmdb_key).clone()
+    }
+
+    pub fn embedded_tmdb_key(&self) -> Option<String> {
+        lock(&self.inner.tmdb_embedded_key).clone()
+    }
+
+    /// A conferência em massa pela capa usa estritamente a chave informada pelo usuário.
     pub fn tmdb_has_key(&self) -> bool {
-        lock(&self.inner.tmdb_key).is_some()
+        self.user_tmdb_key().is_some()
+    }
+
+    pub fn effective_tmdb_key(&self) -> Option<String> {
+        if !self
+            .inner
+            .tmdb_user_key_rejected
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(uk) = self.user_tmdb_key() {
+                return Some(uk);
+            }
+        }
+        if !self
+            .inner
+            .tmdb_embedded_key_rejected
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return self.embedded_tmdb_key();
+        }
+        None
     }
 
     fn tmdb_key(&self) -> Option<String> {
-        lock(&self.inner.tmdb_key).clone()
+        self.user_tmdb_key()
     }
 
     fn tmdb_api_base(&self) -> String {
         self.read(|s| s.get_setting(SETTING_API_BASE).ok().flatten())
             .filter(|b| !b.trim().is_empty())
             .unwrap_or_else(|| iptv_ratings::tmdb::API_BASE.to_string())
+    }
+
+    pub(crate) fn tmdb_client_public(&self, key: &str, cancel: Arc<AtomicBool>) -> TmdbClient {
+        self.tmdb_client(key, cancel)
     }
 
     fn tmdb_client(&self, key: &str, cancel: Arc<AtomicBool>) -> TmdbClient {

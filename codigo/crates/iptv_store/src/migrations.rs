@@ -281,6 +281,21 @@ CREATE TABLE preferences (
 ) WITHOUT ROWID;
 ";
 
+/// Cache local de metadados ricos (Xtream + TMDb) com validade (30 dias) e limite LRU.
+const V9_METADADOS: &str = "
+CREATE TABLE media_metadata (
+    kind         TEXT NOT NULL,
+    source_id    TEXT NOT NULL,
+    item_id      TEXT NOT NULL,
+    tmdb_id      INTEGER,
+    fetched_at   INTEGER NOT NULL,
+    accessed_at  INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (kind, source_id, item_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_media_metadata_lru ON media_metadata (accessed_at);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -291,6 +306,7 @@ pub const MIGRATIONS: &[&str] = &[
     V6_LISTAS_RAPIDAS_E_BUSCA,
     V7_CONFIRMACAO_PELA_CAPA,
     V8_PREFERENCIAS,
+    V9_METADADOS,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.

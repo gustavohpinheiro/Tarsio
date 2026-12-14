@@ -129,9 +129,14 @@ impl<'a> XtreamClient<'a> {
     }
 
     pub fn series_info(&self, series_id: i64) -> Result<XtSeriesInfo, NetError> {
-        let id = series_id.to_string();
-        let v = self.fetch_value(Some("get_series_info"), &[("series_id", &id)])?;
+        let v = self.series_info_raw(series_id)?;
         serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
+    }
+
+    /// `get_series_info`: JSON bruto para extrair metadados ricos além dos episódios.
+    pub fn series_info_raw(&self, series_id: i64) -> Result<serde_json::Value, NetError> {
+        let id = series_id.to_string();
+        self.fetch_value(Some("get_series_info"), &[("series_id", &id)])
     }
 
     /// `get_vod_info`: JSON bruto (o formato varia muito entre painéis); o chamador extrai

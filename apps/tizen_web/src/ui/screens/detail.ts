@@ -1,10 +1,12 @@
-/** Detalhes de filme/série: sinopse, retomar, favoritar; séries: temporadas e episódios. */
+/** Detalhes ricos de filme/série: pôster/fundo, elenco, direção, trailer, sinopse expansível, temporadas e episódios. */
 
 import type { LogicalKey } from '../../input/keys';
-import type { Item } from '../../types';
+import type { EpisodeMeta, Item, MediaMetadata, SeasonMeta } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
+import { openTrailer } from '../../core/trailer';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, ICONS } from '../dom';
+import { lazyImg, releaseImages } from '../img';
 import { MIN_RESUME_SEC } from '../../core/resume';
 import { parseQuality } from '../../core/quality';
 import { toggleWatched } from '../watched';
@@ -12,17 +14,94 @@ import { ratingText, votesText } from '../../core/imdb';
 import { fmtDuration, getLang, tr } from '../strings';
 import { VirtualView } from '../virtual';
 
+const PLOT_COLLAPSE_THRESHOLD = 210;
+const MAX_CAST = 15;
+const SEASON_FETCH_DEBOUNCE_MS = 300;
+
+export function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+export function tmdbImgUrl(
+  path: string | null | undefined,
+  size: 'w185' | 'w300' | 'w780' | 'w1280',
+): string {
+  const raw = (path ?? '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (raw.startsWith('/')) return `https://image.tmdb.org/t/p/${size}${raw}`;
+  return '';
+}
+
+export function formatRuntimeLabel(secs: number | null | undefined): string {
+  if (!secs || secs < 60) return '';
+  const totalMins = Math.floor(secs / 60);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${mins}m`;
+}
+
+export function formatDetailMeta(it: Item, meta: MediaMetadata | null): string {
+  const year = meta?.year ?? it.year;
+  const dateLabel = meta?.release_date && year
+    ? meta.release_date
+    : year
+      ? String(year)
+      : '';
+  const dur = formatRuntimeLabel(meta?.duration_secs ?? it.dur);
+  const genresList = (meta?.genres && meta.genres.length > 0 ? meta.genres : it.genres ?? []).slice(0, 3);
+  const genres = genresList.join(', ');
+  return [dateLabel, dur, genres].filter(Boolean).join('  ·  ');
+}
+
+export function shouldShowTmdbAttribution(meta: MediaMetadata | null): boolean {
+  return meta?.origin === 'tmdb' || meta?.origin === 'merged';
+}
+
+/** Ponto único de carregamento (substituível pelo componente compartilhado `src/ui/loading.ts`). */
+export function renderDetailLoadingIndicator(label: string): HTMLElement {
+  return h(
+    'div',
+    { class: 'detail-loading' },
+    h('span', { class: 'detail-loading-dot' }),
+    h('span', { text: label }),
+  );
+}
+
+type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string };
+
 export class DetailScreen implements Screen {
   readonly el: HTMLElement;
   private item: Item;
   private info: SeriesInfo | null = null;
+  private meta: MediaMetadata | null = null;
   private btnIdx = 0;
-  private zone: 'buttons' | 'seasons' | 'episodes' = 'buttons';
+  private castIdx = 0;
+  private zone: 'plot' | 'buttons' | 'cast' | 'seasons' | 'episodes' = 'buttons';
+  private plotExpanded = false;
   private seasonIdx = 0;
   private epFocus = 0;
   private epView: VirtualView<Item> | null = null;
   private episodes: Item[] = [];
   private loadingEps = false;
+  private loadingMeta = false;
+  private alive = true;
+  private ctl: AbortController | null = null;
+  private requestedSeasons = new Set<number>();
+  private seasonFetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastArtKey = '';
+  private plotEl: HTMLElement | null = null;
+  private plotMoreEl: HTMLElement | null = null;
+  private btnEls: HTMLElement[] = [];
+  private castEls: HTMLElement[] = [];
+  private seasonRowEls: HTMLElement[] = [];
+  private epColEl: HTMLElement | null = null;
+  private backdropEl = h('div', { class: 'detail-backdrop' });
   private body = h('div', { class: 'detail' });
 
   constructor(
@@ -31,32 +110,167 @@ export class DetailScreen implements Screen {
     private readonly close: () => void,
   ) {
     this.item = item;
-    this.el = h('div', { class: 'screen', style: { background: 'var(--bg)', zIndex: '8' } }, h('div', { class: 'content', style: { padding: '48px 64px' } }, this.body));
+    this.el = h(
+      'div',
+      { class: 'screen detail-screen', style: { background: 'var(--bg)', zIndex: '8' } },
+      this.backdropEl,
+      h('div', { class: 'content detail-scroll', style: { padding: '40px 64px', position: 'relative', zIndex: '1' } }, this.body),
+    );
     this.load();
   }
 
+  onShow(): void {
+    this.alive = true;
+  }
+
+  onHide(): void {
+    this.alive = false;
+    this.clearSeasonTimer();
+    this.ctl?.abort();
+    releaseImages(this.el);
+  }
+
+  private clearSeasonTimer(): void {
+    if (this.seasonFetchTimer !== null) {
+      clearTimeout(this.seasonFetchTimer);
+      this.seasonFetchTimer = null;
+    }
+  }
+
+  private dismiss(): void {
+    this.onHide();
+    this.close();
+  }
+
   private load(): void {
+    this.ctl?.abort();
+    const ctl = new AbortController();
+    this.ctl = ctl;
+    const now = this.ctx.nowSec();
+    this.meta = this.ctx.core.metadataGet(this.item.id, now);
+
     if (this.item.kind === 'series') {
       this.info = this.ctx.core.seriesInfo(this.item.id);
       if (this.info && !this.info.loaded) {
         this.loadingEps = true;
         this.ctx.loader
           .ensureSeriesInfo(this.item.id)
-          .catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)))
+          .catch((e) => {
+            if (this.alive) this.ctx.toast(String(e instanceof Error ? e.message : e));
+          })
           .then(() => {
+            if (!this.alive || ctl.signal.aborted) return;
             this.loadingEps = false;
             this.info = this.ctx.core.seriesInfo(this.item.id);
+            this.item = this.ctx.core.item(this.item.id) ?? this.item;
+            this.meta = this.ctx.core.metadataGet(this.item.id, this.ctx.nowSec()) ?? this.meta;
             this.render();
+            void this.fetchRichMetadata(ctl.signal);
           });
+      } else {
+        void this.fetchRichMetadata(ctl.signal);
       }
     } else {
       this.item = this.ctx.core.vodInfo(this.item.id) ?? this.item;
+      if (this.ctx.loader.ensureVodInfo && !this.meta) {
+        this.loadingMeta = true;
+        this.ctx.loader
+          .ensureVodInfo(this.item.id)
+          .catch(() => false)
+          .then(() => {
+            if (!this.alive || ctl.signal.aborted) return;
+            this.item = this.ctx.core.vodInfo(this.item.id) ?? this.item;
+            this.meta = this.ctx.core.metadataGet(this.item.id, this.ctx.nowSec()) ?? this.meta;
+            this.render();
+            void this.fetchRichMetadata(ctl.signal);
+          });
+      } else {
+        void this.fetchRichMetadata(ctl.signal);
+      }
     }
     this.render();
   }
 
-  private buttons(): { label: string; run: () => void; primary?: boolean; icon?: string }[] {
-    const b: { label: string; run: () => void; primary?: boolean; icon?: string }[] = [];
+  private async fetchRichMetadata(signal: AbortSignal): Promise<void> {
+    if (!this.alive || signal.aborted) return;
+    this.loadingMeta = !this.meta || (this.meta.origin === 'provider' && this.ctx.tmdb.hasDetailKey());
+    this.render();
+    try {
+      const m = await this.ctx.tmdb.fetchItemMetadata(this.item.id, getLang(), signal);
+      if (!this.alive || signal.aborted) return;
+      if (m) this.meta = m;
+      this.item = (this.item.kind === 'vod' ? this.ctx.core.vodInfo(this.item.id) : null) ?? this.ctx.core.item(this.item.id) ?? this.item;
+    } finally {
+      if (this.alive && !signal.aborted) {
+        this.loadingMeta = false;
+        this.render();
+        if (this.item.kind === 'series') {
+          const seasons = this.seasonList();
+          const cur = seasons[this.seasonIdx];
+          if (cur) void this.ensureSeasonMeta(cur.season);
+        }
+      }
+    }
+  }
+
+  private scheduleSeasonMeta(seasonNum: number): void {
+    this.clearSeasonTimer();
+    this.seasonFetchTimer = setTimeout(() => {
+      this.seasonFetchTimer = null;
+      void this.ensureSeasonMeta(seasonNum);
+    }, SEASON_FETCH_DEBOUNCE_MS);
+  }
+
+  private async ensureSeasonMeta(seasonNum: number): Promise<void> {
+    if (!this.alive || this.requestedSeasons.has(seasonNum)) return;
+    const existing = this.seasonMetaOf(seasonNum);
+    if (existing?.tmdb_loaded) return;
+    const raw = this.ctx.core.raw;
+    const plan = raw.metadata_season_plan?.(this.item.id, seasonNum, getLang(), this.ctx.nowSec());
+    // Só marca como solicitada quando já existe plano/tmdb_id (evita travar a temporada inicial).
+    if (!plan) return;
+    this.requestedSeasons.add(seasonNum);
+    const signal = this.ctl?.signal;
+    const m = await this.ctx.tmdb.fetchSeasonMetadata(this.item.id, seasonNum, getLang(), signal);
+    if (!this.alive || signal?.aborted) return;
+    if (m) {
+      this.meta = m;
+      const curSeason = this.seasonList()[this.seasonIdx]?.season;
+      if (curSeason === seasonNum && this.epColEl) {
+        this.fillEpisodesColumn(seasonNum);
+        this.syncFocus();
+      } else {
+        this.render();
+      }
+    }
+  }
+
+  private seasonMetaOf(seasonNum: number): SeasonMeta | undefined {
+    return this.meta?.seasons?.find((s) => s.season === seasonNum);
+  }
+
+  private episodeMetaOf(ep: Item, seasonMeta: SeasonMeta | undefined): EpisodeMeta | undefined {
+    if (!seasonMeta?.episodes?.length) return undefined;
+    if (ep.number != null) {
+      return seasonMeta.episodes.find((m) => m.number === ep.number);
+    }
+    return undefined;
+  }
+
+  private effectivePlot(): string {
+    return (this.meta?.plot || this.item.plot || '').trim();
+  }
+
+  private isPlotCollapsible(): boolean {
+    return this.effectivePlot().length > PLOT_COLLAPSE_THRESHOLD;
+  }
+
+  private castList() {
+    return (this.meta?.cast ?? []).slice(0, MAX_CAST);
+  }
+
+  private buttons(): DetailButton[] {
+    const b: DetailButton[] = [];
     if (this.item.kind === 'vod') {
       const e = this.ctx.resume.get(this.item.id);
       const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);
@@ -64,6 +278,19 @@ export class DetailScreen implements Screen {
         b.push({ label: tr('detail.continue_from', fmtDuration(pos)), primary: true, run: () => this.ctx.playItem(this.item.id, 'resume') });
         b.push({ label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
       } else b.push({ label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
+    }
+    if (this.meta?.trailer_youtube_key) {
+      const key = this.meta.trailer_youtube_key;
+      b.push({
+        label: tr('detail.trailer'),
+        run: () => {
+          void openTrailer(key).then((res) => {
+            if (!res.ok) {
+              this.ctx.toast(res.reason === 'no_youtube' ? tr('detail.trailer_no_youtube') : tr('detail.trailer_unavailable'));
+            }
+          });
+        },
+      });
     }
     if (this.item.kind === 'vod' || this.item.kind === 'series') {
       b.push({
@@ -77,18 +304,22 @@ export class DetailScreen implements Screen {
     if ((this.item.kind === 'vod' || this.item.kind === 'series') && this.ctx.core.raw.toggle_vote) {
       for (const vote of [1, -1]) {
         const selected = this.ctx.core.raw.vote?.(this.item.id) === vote;
-        b.push({ icon: vote === 1 ? 'like' : 'dislike', label: (selected ? '✓ ' : '') + tr(vote === 1 ? 'recommend.like' : 'recommend.dislike'), run: () => {
-          this.ctx.core.raw.toggle_vote?.(this.item.id, vote);
-          this.ctx.persistUser();
-          this.render();
-        } });
+        b.push({
+          icon: vote === 1 ? 'like' : 'dislike',
+          label: (selected ? '✓ ' : '') + tr(vote === 1 ? 'recommend.like' : 'recommend.dislike'),
+          run: () => {
+            this.ctx.core.raw.toggle_vote?.(this.item.id, vote);
+            this.ctx.persistUser();
+            this.render();
+          },
+        });
       }
     }
     b.push({
       label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
       run: () => this.toggleFav(),
     });
-    b.push({ label: tr('common.back'), run: () => this.close() });
+    b.push({ label: tr('common.back'), run: () => this.dismiss() });
     return b;
   }
 
@@ -104,123 +335,271 @@ export class DetailScreen implements Screen {
     return this.info?.seasons ?? [];
   }
 
-  /** "★ 7.8 · 151 mil votos" (IMDb) ou "sem nota ainda". */
-  private imdbLine(it: Item): HTMLElement | null {
+  private ratingsLine(it: Item): HTMLElement | null {
+    const children: (HTMLElement | string)[] = [];
     if (it.imdb) {
-      return h('div', { class: 'imdb-line' }, h('b', { class: 'imdb-star', text: '★' }), ` ${ratingText(it.imdb.r)}`, h('span', { class: 'muted', text: '  ·  ' + votesText(it.imdb.v, getLang()) + '  ·  IMDb' }));
+      children.push(
+        h('span', { class: 'detail-rating-imdb' },
+          h('b', { class: 'imdb-star', text: '★' }),
+          ` ${ratingText(it.imdb.r)}`,
+          h('span', { class: 'muted', text: ' · ' + votesText(it.imdb.v, getLang()) + ' · IMDb' }),
+        ),
+      );
+    } else if (it.imdb_pending) {
+      children.push(h('span', { class: 'muted', text: tr('imdb.pending') }));
     }
-    if (it.imdb_pending) return h('div', { class: 'imdb-line muted', text: tr('imdb.pending') });
-    return null;
+    const tmdbScore = this.meta?.tmdb_rating;
+    const providerScore = this.meta?.provider_rating ?? it.rating;
+    const secondary = tmdbScore && tmdbScore > 0 ? tmdbScore : (!it.imdb && providerScore && providerScore > 0 ? providerScore : null);
+    if (secondary != null && secondary > 0) {
+      const label = tmdbScore && tmdbScore > 0
+        ? tr('detail.tmdb_rating', secondary.toFixed(1))
+        : `★ ${secondary.toFixed(1)}`;
+      children.push(h('span', { class: 'detail-tmdb-pill', text: label }));
+    }
+    if (children.length === 0) return null;
+    return h('div', { class: 'imdb-line detail-ratings' }, ...children);
+  }
+
+  private renderBackdrop(it: Item): void {
+    const logos = this.ctx.snap().settings.logos;
+    const raw = (!logos || this.ctx.isLight())
+      ? ''
+      : (tmdbImgUrl(this.meta?.backdrop, 'w1280') || tmdbImgUrl(this.meta?.poster || it.cover, 'w780'));
+    if (raw === this.lastArtKey) return;
+    this.lastArtKey = raw;
+    releaseImages(this.backdropEl);
+    clear(this.backdropEl);
+    if (raw) {
+      this.backdropEl.appendChild(lazyImg(raw, 1280, 720, 'detail-backdrop-img'));
+    }
+  }
+
+  private syncPlotUi(): void {
+    if (!this.plotEl) return;
+    const collapsible = this.isPlotCollapsible();
+    this.plotEl.classList.toggle('detail-plot-clamped', collapsible && !this.plotExpanded);
+    if (this.plotMoreEl) {
+      this.plotMoreEl.textContent = tr(this.plotExpanded ? 'detail.read_less' : 'detail.read_more');
+    }
+  }
+
+  /** Atualiza apenas classes de foco (sem recriar DOM nem recarregar imagens a cada tecla). */
+  private syncFocus(): void {
+    if (this.plotEl) {
+      this.plotEl.classList.toggle('focus', this.zone === 'plot');
+    }
+    this.btnEls.forEach((el, i) => {
+      el.classList.toggle('focus', this.zone === 'buttons' && i === this.btnIdx);
+    });
+    this.castEls.forEach((el, i) => {
+      const focused = this.zone === 'cast' && i === this.castIdx;
+      el.classList.toggle('focus', focused);
+      if (focused && typeof el.scrollIntoView === 'function') {
+        try {
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        } catch {
+          /* ambientes sem options */
+        }
+      }
+    });
+    this.seasonRowEls.forEach((el, i) => {
+      el.classList.toggle('current', i === this.seasonIdx);
+      el.classList.toggle('focus', this.zone === 'seasons' && i === this.seasonIdx);
+    });
+    this.epView?.setActive(this.zone === 'episodes');
+  }
+
+  private castSection(): HTMLElement | null {
+    const cast = this.castList();
+    this.castEls = [];
+    if (cast.length === 0) return null;
+    this.castIdx = Math.min(this.castIdx, cast.length - 1);
+    const showPhotos = this.ctx.snap().settings.logos && !this.ctx.isLight();
+    const list = h('div', { class: 'detail-cast-list' });
+    cast.forEach((member, idx) => {
+      const photoUrl = showPhotos ? tmdbImgUrl(member.photo, 'w185') : '';
+      const avatar = h('div', { class: 'detail-cast-avatar' }, h('span', { class: 'detail-cast-initials', text: initialsOf(member.name) }));
+      if (photoUrl) {
+        const img = lazyImg(photoUrl, 96, 96, 'detail-cast-img');
+        img.addEventListener('error', () => {
+          img.style.display = 'none';
+        });
+        avatar.appendChild(img);
+      }
+      const card = h(
+        'div',
+        { class: 'detail-cast-card focusable' },
+        avatar,
+        h('div', { class: 'detail-cast-name ell', text: member.name }),
+        member.character ? h('div', { class: 'detail-cast-char ell', text: member.character }) : null,
+      );
+      card.addEventListener('mouseenter', () => {
+        if (this.zone === 'cast' && this.castIdx === idx) return;
+        this.zone = 'cast';
+        this.castIdx = idx;
+        this.syncFocus();
+      });
+      this.castEls.push(card);
+      list.appendChild(card);
+    });
+    return h(
+      'div',
+      { class: 'detail-cast-section' },
+      h('div', { class: 'col-title', text: tr('detail.cast') }),
+      list,
+    );
   }
 
   private render(): void {
+    releaseImages(this.body);
     clear(this.body);
+    this.btnEls = [];
+    this.castEls = [];
+    this.seasonRowEls = [];
+    this.epColEl = null;
+    this.epView = null;
     const it = this.item;
+    this.renderBackdrop(it);
+
     const cover = h('div', { class: 'cover' });
-    if (it.cover && this.ctx.snap().settings.logos) cover.style.backgroundImage = `url("${it.cover.replace(/"/g, '%22')}")`;
-    const meta = [it.year ? String(it.year) : '', it.rating ? `★ ${it.rating}` : '', it.dur ? fmtDuration(it.dur) : ''].filter(Boolean).join('  ·  ');
+    const posterUrl = tmdbImgUrl(this.meta?.poster || it.cover, 'w780') || (it.cover ?? '');
+    if (posterUrl && this.ctx.snap().settings.logos) {
+      cover.appendChild(lazyImg(posterUrl, 300, 450, 'detail-cover-img'));
+    }
+
+    const metaText = formatDetailMeta(it, this.meta);
     const btns = this.buttons();
-    this.btnIdx = Math.min(this.btnIdx, btns.length - 1);
+    this.btnIdx = Math.min(this.btnIdx, Math.max(0, btns.length - 1));
     const btnEls = btns.map((b, i) => {
-      const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : '') + (this.zone === 'buttons' && i === this.btnIdx ? ' focus' : ''), text: b.label });
+      const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
       if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' }, style: { marginRight: '8px' } }), el.firstChild);
       el.addEventListener('mouseenter', () => {
         if (this.zone === 'buttons' && this.btnIdx === i) return;
         this.zone = 'buttons';
         this.btnIdx = i;
-        btnEls.forEach((x, j) => x.classList.toggle('focus', j === i));
-        this.epView?.setActive(false);
+        this.syncFocus();
       });
       el.addEventListener('click', () => b.run());
       return el;
     });
+    this.btnEls = btnEls;
+
     const q = parseQuality(it.name, it.cat);
     const titleEl = h('h1', { text: (this.ctx.resume.isWatched(it.id) ? '✓ ' : '') + q.title });
-    const badgesEl =
-      q.badges.length > 0
-        ? h('div', { class: 'detail-badges' }, ...q.badges.map((b) => h('span', { class: 'q-pill q-' + b.kind, text: b.label })))
-        : null;
+    const badgesEl = q.badges.length > 0
+      ? h('div', { class: 'detail-badges' }, ...q.badges.map((b) => h('span', { class: 'q-pill q-' + b.kind, text: b.label })))
+      : null;
+
+    const plotText = this.effectivePlot();
+    const collapsible = this.isPlotCollapsible();
+    this.plotMoreEl = collapsible ? h('span', { class: 'detail-plot-more', text: tr(this.plotExpanded ? 'detail.read_less' : 'detail.read_more') }) : null;
+    this.plotEl = plotText
+      ? h(
+          'div',
+          { class: 'plot' + (collapsible ? ' focusable detail-plot-toggle' : '') },
+          h('span', { text: plotText }),
+          this.plotMoreEl,
+        )
+      : null;
+    if (this.plotEl && collapsible) {
+      this.plotEl.addEventListener('click', () => {
+        this.plotExpanded = !this.plotExpanded;
+        this.syncPlotUi();
+      });
+    }
+    this.syncPlotUi();
+
+    const directors = this.meta?.directors ?? [];
+    const directorEl = directors.length > 0
+      ? h('div', { class: 'detail-director' }, h('strong', { text: tr('detail.director') + ': ' }), directors.slice(0, 3).join(', '))
+      : null;
+
     const info = h(
       'div',
       { class: 'info' },
       badgesEl ? h('div', { class: 'detail-head' }, titleEl, badgesEl) : titleEl,
       this.ctx.resume.isWatched(it.id) ? h('div', { class: 'watched-tag', text: tr('watched.badge') }) : null,
-      h('div', { class: 'meta', text: meta }),
-      this.imdbLine(it),
-      h('div', { class: 'plot', text: it.plot ?? '' }),
+      this.loadingMeta ? renderDetailLoadingIndicator(tr('detail.loading_meta')) : null,
+      metaText ? h('div', { class: 'meta', text: metaText }) : null,
+      this.ratingsLine(it),
+      directorEl,
+      this.plotEl,
       h('div', { class: 'btns' }, ...btnEls),
     );
-    if (it.kind === 'series') {
-      info.appendChild(this.seriesBlock());
+
+    const castEl = this.castSection();
+    if (castEl) info.appendChild(castEl);
+    if (it.kind === 'series') info.appendChild(this.seriesBlock());
+    if (shouldShowTmdbAttribution(this.meta)) {
+      info.appendChild(h('div', { class: 'detail-tmdb-attr', text: tr('tmdb.attribution') }));
     }
+
     this.body.appendChild(cover);
     this.body.appendChild(info);
+    this.syncFocus();
   }
 
-  private seriesBlock(): HTMLElement {
-    const wrap = h('div', { style: { marginTop: '24px', display: 'flex', gap: '24px' } });
-    if (this.loadingEps) {
-      wrap.appendChild(h('div', { class: 'muted', text: tr('detail.loading_eps') }));
-      return wrap;
-    }
+  private fillEpisodesColumn(seasonNum: number): void {
+    const col = this.epColEl;
+    if (!col) return;
+    releaseImages(col);
+    clear(col);
     const seasons = this.seasonList();
-    if (seasons.length === 0) {
-      wrap.appendChild(h('div', { class: 'muted', text: tr('common.none') }));
-      return wrap;
-    }
-    this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
-    const sl = h('div', { style: { width: '300px' } }, h('div', { class: 'col-title', text: tr('detail.seasons') }));
-    const total = seasons.reduce((n, s) => n + s.episodes.length, 0);
-    this.ctx.resume.setSeriesTotal(this.item.id, total);
-    seasons.forEach((s, i) => {
-      const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
-      // nome numa linha (sem quebrar "Temporada 1" em duas) e o progresso embaixo, menor
-      const row = h('div', { class: 'row focusable season-row' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '76px' } },
-        h('div', { class: 'season-text' },
-          h('div', { class: 'name ell', text: tr('detail.season', s.season) }),
-          // "0/24" parecia erro: mostra o total e só fala em vistos quando houver algum
-          h('div', { class: 'season-sub ell', text: done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length) }),
-        ),
-      );
-      row.addEventListener('mouseenter', () => {
-        if (this.zone === 'seasons' && this.seasonIdx === i) return;
-        this.zone = 'seasons';
-        this.seasonIdx = i;
-        this.epFocus = 0;
-        this.render();
-      });
-      row.addEventListener('click', () => {
-        this.seasonIdx = i;
-        this.zone = 'episodes';
-        this.epFocus = 0;
-        this.render();
-      });
-      sl.appendChild(row);
-    });
-    this.episodes = seasons[this.seasonIdx].episodes;
+    const activeSeason = seasons[this.seasonIdx];
+    if (!activeSeason) return;
+    const seasonMeta = this.seasonMetaOf(seasonNum);
+    this.episodes = activeSeason.episodes;
+
+    const showThumbs = this.ctx.snap().settings.logos && !this.ctx.isLight();
+    const hasRichEps = Boolean(seasonMeta?.episodes?.length) || showThumbs;
+    const rowH = hasRichEps ? 104 : 64;
     const ev = new VirtualView<Item>({
-      rowH: 64,
-      viewportH: 380,
+      rowH,
+      viewportH: hasRichEps ? 416 : 380,
       render: (el, e) => {
-        el.className = 'vcell row focusable';
+        el.className = 'vcell row focusable detail-ep-row';
+        releaseImages(el);
         el.textContent = '';
         if (!e) return;
-        el.appendChild(h('span', { class: 'num', text: String(e.number ?? '') }));
-        el.appendChild(h('span', { class: 'name ell', text: e.name }));
+        const epMeta = this.episodeMetaOf(e, seasonMeta);
+        const still = showThumbs ? tmdbImgUrl(epMeta?.still || e.cover, 'w300') : '';
+        if (still) {
+          el.appendChild(lazyImg(still, 160, 90, 'detail-ep-thumb'));
+        }
+        const epTitle = epMeta?.name && !e.name.includes(epMeta.name)
+          ? `${e.number ? e.number + '. ' : ''}${epMeta.name}`
+          : (e.number ? `${e.number}. ` : '') + e.name;
+        const epOverview = (epMeta?.overview || e.plot || '').trim();
+        const epRating = epMeta?.rating ?? e.rating;
+        const topLine = h(
+          'div',
+          { class: 'detail-ep-head' },
+          h('span', { class: 'name ell', text: epTitle }),
+          epRating && epRating > 0
+            ? h('span', { class: 'detail-ep-rating', text: `★ ${epRating.toFixed(1)}` })
+            : null,
+        );
+        const textCol = h(
+          'div',
+          { class: 'detail-ep-body' },
+          topLine,
+          epOverview ? h('div', { class: 'detail-ep-plot ell2', text: epOverview }) : null,
+        );
+        el.appendChild(textCol);
+
         const r = this.ctx.resume.get(e.id);
         if (this.ctx.resume.isWatched(e.id)) el.appendChild(h('span', { class: 'ok-mark', text: '✓' }));
         else if (r && r.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((r.pos / r.dur) * 100)}%` }));
         else if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
       },
       onHover: (i) => {
+        this.epFocus = i;
         if (this.zone !== 'episodes') {
           this.zone = 'episodes';
-          this.epFocus = i;
-          this.render();
-        } else {
-          this.epFocus = i;
-          this.epView?.setFocus(i, false);
+          this.syncFocus();
         }
+        this.epView?.setFocus(i, false);
       },
       onPick: (i) => {
         this.epFocus = i;
@@ -232,8 +611,79 @@ export class DetailScreen implements Screen {
     ev.setFocus(Math.min(this.epFocus, Math.max(0, this.episodes.length - 1)));
     ev.setActive(this.zone === 'episodes');
     this.epView = ev;
+
+    if (seasonMeta?.overview) {
+      col.appendChild(h('div', { class: 'detail-season-plot', text: seasonMeta.overview }));
+    }
+    col.appendChild(ev.el);
+  }
+
+  private switchSeason(newIdx: number, immediateFetch: boolean): void {
+    const seasons = this.seasonList();
+    if (newIdx < 0 || newIdx >= seasons.length) return;
+    if (newIdx !== this.seasonIdx) {
+      this.seasonIdx = newIdx;
+      this.epFocus = 0;
+      this.fillEpisodesColumn(seasons[this.seasonIdx].season);
+    }
+    this.syncFocus();
+    const seasonNum = seasons[this.seasonIdx].season;
+    if (immediateFetch) {
+      this.clearSeasonTimer();
+      void this.ensureSeasonMeta(seasonNum);
+    } else {
+      this.scheduleSeasonMeta(seasonNum);
+    }
+  }
+
+  private seriesBlock(): HTMLElement {
+    const wrap = h('div', { class: 'detail-series-wrap' });
+    if (this.loadingEps) {
+      wrap.appendChild(renderDetailLoadingIndicator(tr('detail.loading_eps')));
+      return wrap;
+    }
+    const seasons = this.seasonList();
+    if (seasons.length === 0) {
+      wrap.appendChild(h('div', { class: 'muted', text: tr('common.none') }));
+      return wrap;
+    }
+    this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
+    const activeSeason = seasons[this.seasonIdx];
+
+    const sl = h('div', { class: 'detail-seasons-col' }, h('div', { class: 'col-title', text: tr('detail.seasons') }));
+    const total = seasons.reduce((n, s) => n + s.episodes.length, 0);
+    this.ctx.resume.setSeriesTotal(this.item.id, total);
+    this.seasonRowEls = [];
+    seasons.forEach((s, i) => {
+      const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
+      const row = h(
+        'div',
+        { class: 'row focusable season-row', style: { height: '76px' } },
+        h(
+          'div',
+          { class: 'season-text' },
+          h('div', { class: 'name ell', text: tr('detail.season', s.season) }),
+          h('div', { class: 'season-sub ell', text: done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length) }),
+        ),
+      );
+      row.addEventListener('mouseenter', () => {
+        if (this.zone === 'seasons' && this.seasonIdx === i) return;
+        this.zone = 'seasons';
+        this.switchSeason(i, false);
+      });
+      row.addEventListener('click', () => {
+        this.zone = 'episodes';
+        this.switchSeason(i, true);
+      });
+      this.seasonRowEls.push(row);
+      sl.appendChild(row);
+    });
+
+    this.epColEl = h('div', { class: 'detail-episodes-col' });
+    this.fillEpisodesColumn(activeSeason.season);
+
     wrap.appendChild(sl);
-    wrap.appendChild(h('div', { style: { flex: '1', minWidth: '0' } }, ev.el));
+    wrap.appendChild(this.epColEl);
     return wrap;
   }
 
@@ -241,40 +691,89 @@ export class DetailScreen implements Screen {
     if (k === 'back') {
       if (this.zone !== 'buttons') {
         this.zone = 'buttons';
-        this.render();
-      } else this.close();
+        this.syncFocus();
+      } else {
+        this.dismiss();
+      }
       return true;
     }
+
+    const cast = this.castList();
+    const seasons = this.seasonList();
+
+    if (this.zone === 'plot') {
+      if (k === 'ok') {
+        this.plotExpanded = !this.plotExpanded;
+        this.syncPlotUi();
+      } else if (k === 'down') {
+        this.zone = 'buttons';
+        this.syncFocus();
+      }
+      return true;
+    }
+
     if (this.zone === 'buttons') {
       const btns = this.buttons();
       if (k === 'left') this.btnIdx = Math.max(0, this.btnIdx - 1);
       else if (k === 'right') this.btnIdx = Math.min(btns.length - 1, this.btnIdx + 1);
       else if (k === 'ok') {
-        btns[this.btnIdx].run();
+        btns[this.btnIdx]?.run();
         return true;
-      } else if (k === 'down' && this.item.kind === 'series' && this.seasonList().length) {
-        this.zone = 'seasons';
+      } else if (k === 'up' && this.isPlotCollapsible()) {
+        this.zone = 'plot';
+      } else if (k === 'down') {
+        if (cast.length > 0) this.zone = 'cast';
+        else if (this.item.kind === 'series' && seasons.length > 0) this.zone = 'seasons';
+        else return true;
       } else return true;
-      this.render();
+      this.syncFocus();
       return true;
     }
+
+    if (this.zone === 'cast') {
+      if (k === 'left') this.castIdx = Math.max(0, this.castIdx - 1);
+      else if (k === 'right') this.castIdx = Math.min(cast.length - 1, this.castIdx + 1);
+      else if (k === 'up') this.zone = 'buttons';
+      else if (k === 'down' && this.item.kind === 'series' && seasons.length > 0) this.zone = 'seasons';
+      else return true;
+      this.syncFocus();
+      return true;
+    }
+
     if (this.zone === 'seasons') {
-      const n = this.seasonList().length;
       if (k === 'up') {
-        if (this.seasonIdx === 0) this.zone = 'buttons';
-        else this.seasonIdx--;
-      } else if (k === 'down') this.seasonIdx = Math.min(n - 1, this.seasonIdx + 1);
-      else if (k === 'right' || k === 'ok') this.zone = 'episodes';
-      this.render();
+        if (this.seasonIdx > 0) {
+          this.switchSeason(this.seasonIdx - 1, false);
+          return true;
+        }
+        this.zone = cast.length > 0 ? 'cast' : 'buttons';
+        this.syncFocus();
+      } else if (k === 'down') {
+        if (this.seasonIdx < seasons.length - 1) {
+          this.switchSeason(this.seasonIdx + 1, false);
+        }
+      } else if (k === 'right' || k === 'ok') {
+        this.clearSeasonTimer();
+        const cur = seasons[this.seasonIdx];
+        if (cur) void this.ensureSeasonMeta(cur.season);
+        if (this.episodes.length > 0) {
+          this.zone = 'episodes';
+          this.syncFocus();
+        }
+      }
       return true;
     }
+
     const ev = this.epView;
     if (!ev) return true;
     if (k === 'up') {
-      if (ev.focusIndex === 0) this.zone = 'buttons';
-      else ev.setFocus(ev.focusIndex - 1);
-      this.epFocus = Math.max(0, ev.focusIndex);
-      if (this.zone === 'buttons') this.render();
+      if (ev.focusIndex === 0) {
+        this.zone = cast.length > 0 ? 'cast' : 'buttons';
+        this.syncFocus();
+      } else {
+        ev.setFocus(ev.focusIndex - 1);
+        this.epFocus = Math.max(0, ev.focusIndex);
+      }
     } else if (k === 'down') {
       ev.setFocus(ev.focusIndex + 1);
       this.epFocus = ev.focusIndex;
@@ -282,12 +781,16 @@ export class DetailScreen implements Screen {
       const e = this.episodes[ev.focusIndex];
       if (e) {
         this.ctx.resume.setWatched(e.id, !this.ctx.resume.isWatched(e.id));
-        this.render();
+        this.switchSeason(this.seasonIdx, false);
+        const curEl = this.epColEl;
+        if (curEl) {
+          this.fillEpisodesColumn(seasons[this.seasonIdx].season);
+          this.syncFocus();
+        }
       }
-    }
-    else if (k === 'left') {
+    } else if (k === 'left') {
       this.zone = 'seasons';
-      this.render();
+      this.syncFocus();
     } else if (k === 'ok') {
       const e = this.episodes[ev.focusIndex];
       if (e) this.ctx.playItem(e.id);
@@ -301,6 +804,7 @@ export class DetailScreen implements Screen {
       this.item = this.ctx.core.item(this.item.id) ?? this.item;
       this.info = this.ctx.core.seriesInfo(this.item.id);
     }
+    this.meta = this.ctx.core.metadataGet(this.item.id, this.ctx.nowSec()) ?? this.meta;
     this.render();
   }
 }

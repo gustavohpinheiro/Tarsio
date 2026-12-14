@@ -116,6 +116,7 @@ export class App implements Ctx {
       core,
       net: this.net,
       store: this.store,
+      blobs: this.blobs,
       imdb: this.imdb,
       nowSec: () => this.nowSec(),
       onChange: () => this.onTmdbChange(),
@@ -314,6 +315,7 @@ export class App implements Ctx {
       const imdbStart = bootTime();
       const n = await this.imdb.restore();
       bootMeasure('restaurar IMDb', imdbStart);
+      await this.tmdb.restoreMetadataCache();
       if (n > 0) this.refresh();
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       const epgStart = bootTime();

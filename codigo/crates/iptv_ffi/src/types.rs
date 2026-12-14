@@ -525,6 +525,113 @@ pub struct SeriesDetails {
     pub seasons: Vec<SeasonInfo>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CastMemberInfo {
+    pub name: String,
+    pub character: Option<String>,
+    pub photo: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EpisodeDetailInfo {
+    pub season: u32,
+    pub number: u32,
+    pub name: Option<String>,
+    pub overview: Option<String>,
+    pub rating: Option<f64>,
+    pub still: Option<String>,
+    pub duration_secs: Option<i64>,
+    pub air_date: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SeasonDetailInfo {
+    pub season: u32,
+    pub name: Option<String>,
+    pub overview: Option<String>,
+    pub air_date: Option<String>,
+    pub poster: Option<String>,
+    pub episodes: Vec<EpisodeDetailInfo>,
+}
+
+/// Metadados ricos (elenco, direção, gêneros, trailer, temporadas e notas de episódios).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct MediaDetails {
+    pub uses_tmdb: bool,
+    pub tmdb_id: Option<u64>,
+    pub imdb_id: Option<String>,
+    pub title: Option<String>,
+    pub plot: Option<String>,
+    pub genres: Vec<String>,
+    pub duration_secs: Option<i64>,
+    pub release_date: Option<String>,
+    pub year: Option<i32>,
+    pub tmdb_rating: Option<f64>,
+    pub provider_rating: Option<f64>,
+    pub poster: Option<String>,
+    pub backdrop: Option<String>,
+    pub cast: Vec<CastMemberInfo>,
+    pub directors: Vec<String>,
+    pub trailer_youtube_key: Option<String>,
+    pub seasons: Vec<SeasonDetailInfo>,
+}
+
+impl From<iptv_core::metadata::MediaMetadata> for MediaDetails {
+    fn from(m: iptv_core::metadata::MediaMetadata) -> Self {
+        Self {
+            uses_tmdb: m.origin.uses_tmdb(),
+            tmdb_id: m.tmdb_id,
+            imdb_id: m.imdb_id,
+            title: m.title,
+            plot: m.plot,
+            genres: m.genres,
+            duration_secs: m.duration_secs,
+            release_date: m.release_date,
+            year: m.year,
+            tmdb_rating: m.tmdb_rating,
+            provider_rating: m.provider_rating,
+            poster: m.poster,
+            backdrop: m.backdrop,
+            cast: m
+                .cast
+                .into_iter()
+                .map(|c| CastMemberInfo {
+                    name: c.name,
+                    character: c.character,
+                    photo: c.photo,
+                })
+                .collect(),
+            directors: m.directors,
+            trailer_youtube_key: m.trailer_youtube_key,
+            seasons: m
+                .seasons
+                .into_iter()
+                .map(|s| SeasonDetailInfo {
+                    season: s.season,
+                    name: s.name,
+                    overview: s.overview,
+                    air_date: s.air_date,
+                    poster: s.poster,
+                    episodes: s
+                        .episodes
+                        .into_iter()
+                        .map(|e| EpisodeDetailInfo {
+                            season: e.season,
+                            number: e.number,
+                            name: e.name,
+                            overview: e.overview,
+                            rating: e.rating,
+                            still: e.still,
+                            duration_secs: e.duration_secs,
+                            air_date: e.air_date,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProgrammeItem {
     pub channel_id: String,

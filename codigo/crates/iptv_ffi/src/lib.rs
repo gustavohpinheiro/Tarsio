@@ -854,10 +854,14 @@ impl Engine {
 
     // ------------------------------------------------------ confirmação pela capa (TMDb)
 
-    /// Entrega a chave do TMDb (guardada pela casca no cofre) a esta sessão; vazio apaga.
-    /// A chave nunca é gravada no banco.
+    /// Entrega a chave do TMDb do usuário (prioridade sobre a embutida); vazio apaga.
     pub fn tmdb_set_key(&self, key: String) {
         self.rt.tmdb_set_key(Some(&key));
+    }
+
+    /// Define a chave do TMDb embutida no build publicado (usada quando o usuário não tem a sua).
+    pub fn tmdb_set_embedded_key(&self, key: String) {
+        self.rt.tmdb_set_embedded_key(Some(&key));
     }
 
     /// Situação da confirmação pela capa.
@@ -1000,6 +1004,39 @@ impl Engine {
                 seasons,
             }))
         })
+    }
+
+    /// Metadados ricos sob demanda (Xtream + TMDb, com cache de 30 dias e tolerância a falhas).
+    pub fn media_details(
+        &self,
+        kind: MediaKind,
+        source_id: String,
+        item_id: String,
+        lang: String,
+    ) -> Res<Option<MediaDetails>> {
+        let mk = match kind {
+            MediaKind::Movie => iptv_core::metadata::MetadataKind::Vod,
+            MediaKind::Series => iptv_core::metadata::MetadataKind::Series,
+            _ => return Ok(None),
+        };
+        Ok(self
+            .rt
+            .fetch_media_metadata_blocking(mk, &source_id, &item_id, &lang)?
+            .map(MediaDetails::from))
+    }
+
+    /// Detalhes de uma temporada de série (`/tv/{id}/season/{n}`) sob demanda.
+    pub fn season_details(
+        &self,
+        source_id: String,
+        series_id: String,
+        season: u32,
+        lang: String,
+    ) -> Res<Option<MediaDetails>> {
+        Ok(self
+            .rt
+            .fetch_season_metadata_blocking(&source_id, &series_id, season, &lang)?
+            .map(MediaDetails::from))
     }
 
     // ------------------------------------------------------------------------ EPG

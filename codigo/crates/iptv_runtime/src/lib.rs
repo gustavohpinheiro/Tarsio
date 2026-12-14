@@ -12,6 +12,7 @@
 //!   plano — a UI continua lendo o catálogo antigo enquanto uma atualização grava o novo.
 
 pub mod error;
+pub mod metadata;
 pub mod ratings;
 pub mod sync;
 pub mod tmdb;
@@ -104,6 +105,9 @@ struct Inner {
     /// Conferência pela capa (TMDb) e a chave da sessão (só na memória).
     tmdb: Mutex<tmdb::TmdbRuntimeState>,
     tmdb_key: Mutex<Option<String>>,
+    tmdb_embedded_key: Mutex<Option<String>>,
+    tmdb_user_key_rejected: AtomicBool,
+    tmdb_embedded_key_rejected: AtomicBool,
     /// Índice local compacto do IMDb (ao lado do banco).
     index_path: PathBuf,
 }
@@ -152,6 +156,9 @@ impl Runtime {
             imdb: Mutex::new(ratings::ImdbRuntimeState::default()),
             tmdb: Mutex::new(tmdb::TmdbRuntimeState::default()),
             tmdb_key: Mutex::new(None),
+            tmdb_embedded_key: Mutex::new(None),
+            tmdb_user_key_rejected: AtomicBool::new(false),
+            tmdb_embedded_key_rejected: AtomicBool::new(false),
             index_path: db_path.with_file_name("imdb_index.tsv.gz"),
         });
         // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.
@@ -397,18 +404,36 @@ impl Runtime {
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
         let source = self.inner.with_alt(&source);
-        let (eps, cover, plot) = sync::fetch_series_info(
+        let now = unix_now();
+        let ((eps, cover, plot), meta) = sync::fetch_series_info_rich(
             &source,
             series_id,
             &self.inner.secrets,
             &self.inner.net_cfg,
             &self.allowed_hosts(),
+            now,
         )?;
         let mut w = lock(&self.inner.writer);
         if !eps.is_empty() {
             w.replace_episodes(source_id, series_id, &eps)?;
         }
         w.update_series_details(source_id, series_id, cover.as_deref(), plot.as_deref())?;
+        if let Some(m) = meta {
+            let prev = w.get_media_metadata(
+                iptv_core::metadata::MetadataKind::Series,
+                source_id,
+                series_id,
+                Some(now),
+            )?;
+            let merged = iptv_core::metadata::merge_metadata(prev, m);
+            let _ = w.save_media_metadata(
+                iptv_core::metadata::MetadataKind::Series,
+                source_id,
+                series_id,
+                &merged,
+                Some(now),
+            );
+        }
         Ok(())
     }
 
@@ -418,18 +443,37 @@ impl Runtime {
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
         let source = self.inner.with_alt(&source);
-        let (cover, plot, year, dur) = sync::fetch_vod_info(
+        let now = unix_now();
+        let ((cover, plot, year, dur), meta) = sync::fetch_vod_info_rich(
             &source,
             vod_id,
             &self.inner.secrets,
             &self.inner.net_cfg,
             &self.allowed_hosts(),
+            now,
         )?;
-        lock(&self.inner.writer).update_vod_details(
+        let mut w = lock(&self.inner.writer);
+        w.update_vod_details(
             source_id,
             vod_id,
             (cover.as_deref(), plot.as_deref(), year, dur),
         )?;
+        if let Some(m) = meta {
+            let prev = w.get_media_metadata(
+                iptv_core::metadata::MetadataKind::Vod,
+                source_id,
+                vod_id,
+                Some(now),
+            )?;
+            let merged = iptv_core::metadata::merge_metadata(prev, m);
+            let _ = w.save_media_metadata(
+                iptv_core::metadata::MetadataKind::Vod,
+                source_id,
+                vod_id,
+                &merged,
+                Some(now),
+            );
+        }
         Ok(())
     }
 

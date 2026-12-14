@@ -273,3 +273,34 @@ fn automatico_so_depois_da_primeira_passagem_do_imdb() {
     rt.tmdb_set_auto(false);
     assert!(!rt.tmdb_auto_check());
 }
+
+#[test]
+fn chave_embutida_nao_varre_catalogo_e_detalhes_fazem_fallback_de_401() {
+    let f = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    rt.tmdb_set_embedded_key(Some("boa"));
+
+    // Chave embutida não habilita varredura automática nem manual em massa
+    assert!(!rt.tmdb_has_key());
+    assert!(!rt.tmdb_status().has_key);
+    assert!(!rt.tmdb_auto_check());
+    rt.tmdb_start(false);
+    assert!(rt.wait_idle(Duration::from_secs(5)));
+    assert_eq!(f.tmdb_hits.load(Ordering::SeqCst), 0);
+
+    // Chave do usuário inválida (401) cai automaticamente para a chave embutida nos detalhes sob demanda
+    rt.tmdb_set_key(Some("ruim"));
+    let meta = rt
+        .fetch_media_metadata_blocking(
+            iptv_core::metadata::MetadataKind::Vod,
+            "s",
+            "1",
+            "pt-BR",
+        )
+        .unwrap()
+        .expect("metadados obtidos via fallback da chave embutida");
+    assert_eq!(meta.tmdb_id, Some(2));
+    assert!(meta.origin.uses_tmdb());
+    assert!(f.tmdb_hits.load(Ordering::SeqCst) >= 2);
+}

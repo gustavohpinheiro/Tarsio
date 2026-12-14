@@ -15,6 +15,11 @@ use iptv_app::Core;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
 use iptv_core::m3u::{self, stable_id};
+use iptv_core::metadata::{
+    apply_season_metadata, merge_metadata, parse_tmdb_details, parse_tmdb_season,
+    parse_xtream_series_info, parse_xtream_vod_info, pick_tmdb_search_hit, tmdb_details_path,
+    tmdb_search_path, tmdb_season_path, MediaMetadata, MetadataCache, MetadataKind, SeasonMeta,
+};
 use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, StreamOptions, Vod};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
@@ -95,6 +100,9 @@ pub struct Engine {
     live_context: Option<String>,
     /// Notas do IMDb (resultado do trabalho em fluxo) e ordens por nota em cache.
     ratings: Ratings,
+    /// Metadados ricos (elenco, direção, gêneros, trailer, temporadas/episódios) em cache LRU.
+    metadata_cache: MetadataCache,
+    metadata_last_now: i64,
     /// Carga M3U em fluxo em andamento (`load_m3u_begin` .. `load_m3u_end`).
     loading: Option<M3uLoad>,
     xtream_staging: Option<(String, Box<Engine>, u8, bool)>,
@@ -197,6 +205,8 @@ impl Engine {
             unlocked: false,
             live_context: None,
             ratings: Ratings::default(),
+            metadata_cache: MetadataCache::default(),
+            metadata_last_now: 0,
             loading: None,
             xtream_staging: None,
             xtream_bypass_shrink: false,
@@ -1201,9 +1211,70 @@ impl Engine {
             if s.plot.is_none() {
                 s.plot = i.plot.clone();
             }
+            if s.rating.is_none() {
+                s.rating = i.rating;
+            }
+        }
+        if let Ok(mut meta) = parse_xtream_series_info(info_json, self.metadata_last_now) {
+            if let Some(tid) = self.ratings.tmdb_id_for(Kind::Series, &self.store, pos) {
+                if meta.tmdb_id.is_none() {
+                    meta.tmdb_id = Some(tid);
+                }
+            }
+            let prev = self.metadata_cache.peek(series_id, None).cloned();
+            let merged = merge_metadata(prev, meta);
+            self.metadata_cache
+                .put(series_id.to_string(), merged, self.metadata_last_now);
+            self.recommendation_revision += 1;
         }
         self.store.episodes.insert(series_id.to_string(), eps);
         Ok(n)
+    }
+
+    /// Detalhes de um filme Xtream (resposta de `get_vod_info`).
+    pub fn load_vod_info(
+        &mut self,
+        vod_id: &str,
+        info_json: &str,
+        now: i64,
+    ) -> Result<Value, String> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let (_, pos) = *self
+            .store
+            .by_id
+            .get(vod_id)
+            .filter(|(k, _)| *k == Kind::Vod)
+            .ok_or("filme desconhecido")?;
+        let mut meta = parse_xtream_vod_info(info_json, now)?;
+        {
+            let v = &mut self.store.vod[pos as usize];
+            if v.plot.is_none() {
+                v.plot = meta.plot.clone();
+            }
+            if v.year.is_none() {
+                v.year = meta.year;
+            }
+            if v.duration_secs.is_none() {
+                v.duration_secs = meta.duration_secs;
+            }
+            if v.rating.is_none() {
+                v.rating = meta.provider_rating;
+            }
+            if v.cover.is_none() {
+                v.cover = meta.poster.clone();
+            }
+        }
+        if let Some(tid) = self.ratings.tmdb_id_for(Kind::Vod, &self.store, pos) {
+            if meta.tmdb_id.is_none() {
+                meta.tmdb_id = Some(tid);
+            }
+        }
+        let prev = self.metadata_cache.get(vod_id, now).cloned();
+        let merged = merge_metadata(prev, meta);
+        self.metadata_cache
+            .put(vod_id.to_string(), merged.clone(), now);
+        self.recommendation_revision += 1;
+        serde_json::to_value(merged).map_err(|e| e.to_string())
     }
 
     /// URL da API `player_api.php` (a casca só faz o GET e devolve o JSON).
@@ -1236,6 +1307,8 @@ impl Engine {
     pub fn remove_source_items(&mut self, source_id: &str) {
         self.store.remove_source(source_id);
         self.guide.map.retain(|k, _| !k.starts_with(source_id));
+        self.metadata_cache
+            .remove_prefix(&format!("{source_id}:"));
     }
 
     // ---------------------------------------------------------------- catálogo
@@ -1302,6 +1375,29 @@ impl Engine {
             v["pos"] = json!(pr.pos);
             if kind != Kind::Live && pr.dur > 0 {
                 v["dur"] = json!(pr.dur);
+            }
+        }
+        if kind != Kind::Live {
+            let now = (self.metadata_last_now > 0).then_some(self.metadata_last_now);
+            if let Some(meta) = self.metadata_cache.peek(&id, now) {
+                if !meta.genres.is_empty() {
+                    v["genres"] = json!(meta.genres);
+                }
+                if v["dur"].is_null() {
+                    if let Some(d) = meta.duration_secs {
+                        v["dur"] = json!(d);
+                    }
+                }
+                if v["year"].is_null() {
+                    if let Some(y) = meta.year {
+                        v["year"] = json!(y);
+                    }
+                }
+                if v["plot"].is_null() {
+                    if let Some(p) = &meta.plot {
+                        v["plot"] = json!(p);
+                    }
+                }
             }
         }
         v
@@ -1608,6 +1704,317 @@ impl Engine {
     pub fn tmdb_clear(&mut self) {
         self.recommendation_revision += 1;
         self.ratings.tmdb_clear();
+    }
+
+    // -------------------------------------------------------- metadados ricos
+
+    fn base_metadata(&self, id: &str, now: i64) -> Option<MediaMetadata> {
+        let &(kind, pos) = self.store.by_id.get(id)?;
+        let mk = match kind {
+            Kind::Vod => MetadataKind::Vod,
+            Kind::Series => MetadataKind::Series,
+            Kind::Live => return None,
+        };
+        let mut m = MediaMetadata::empty(mk, now);
+        m.tmdb_id = self.ratings.tmdb_id_for(kind, &self.store, pos);
+        match kind {
+            Kind::Vod => {
+                let v = &self.store.vod[pos as usize];
+                m.title = Some(v.title.clone());
+                m.plot = v.plot.clone();
+                m.year = v.year;
+                m.duration_secs = v.duration_secs;
+                m.provider_rating = v.rating;
+                m.poster = v.cover.clone();
+            }
+            Kind::Series => {
+                let s = &self.store.series[pos as usize];
+                m.title = Some(s.title.clone());
+                m.plot = s.plot.clone();
+                m.provider_rating = s.rating;
+                m.poster = s.cover.clone();
+                if let Some(eps) = self.store.episodes_of(id) {
+                    let mut seasons: Vec<SeasonMeta> = Vec::new();
+                    for e in eps {
+                        let sm = match seasons.last_mut().filter(|x| x.season == e.season) {
+                            Some(x) => x,
+                            None => {
+                                seasons.push(SeasonMeta {
+                                    season: e.season,
+                                    name: None,
+                                    overview: None,
+                                    air_date: None,
+                                    poster: None,
+                                    tmdb_loaded: false,
+                                    episodes: Vec::new(),
+                                });
+                                seasons.last_mut().expect("inserido acima")
+                            }
+                        };
+                        sm.episodes.push(iptv_core::metadata::EpisodeMeta {
+                            season: e.season,
+                            number: e.number,
+                            name: Some(e.title),
+                            overview: None,
+                            rating: None,
+                            still: None,
+                            duration_secs: e.duration_secs,
+                            air_date: None,
+                        });
+                    }
+                    m.seasons = seasons;
+                }
+            }
+            Kind::Live => return None,
+        }
+        Some(m)
+    }
+
+    pub fn metadata_get(&mut self, id: &str, now: i64) -> Option<Value> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let &(kind, pos) = self.store.by_id.get(id)?;
+        if kind == Kind::Live {
+            return None;
+        }
+        let confirmed_tid = self.ratings.tmdb_id_for(kind, &self.store, pos);
+        if let Some(mut cached) = self.metadata_cache.get(id, now).cloned() {
+            let mut changed = false;
+            if cached.fetched_at == 0 && now > 0 {
+                cached.fetched_at = now;
+                changed = true;
+            }
+            if cached.tmdb_id.is_none() && confirmed_tid.is_some() {
+                cached.tmdb_id = confirmed_tid;
+                changed = true;
+            }
+            if changed {
+                self.metadata_cache.put(id.to_string(), cached.clone(), now);
+            }
+            return serde_json::to_value(cached).ok();
+        }
+        self.base_metadata(id, now)
+            .and_then(|m| serde_json::to_value(m).ok())
+    }
+
+    pub fn metadata_tmdb_plan(
+        &mut self,
+        id: &str,
+        lang: &str,
+        now: i64,
+    ) -> Result<Value, String> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let &(kind, pos) = self
+            .store
+            .by_id
+            .get(id)
+            .filter(|(k, _)| *k != Kind::Live)
+            .ok_or("item inválido para metadados")?;
+        let mk = if kind == Kind::Vod {
+            MetadataKind::Vod
+        } else {
+            MetadataKind::Series
+        };
+        let cached_entry = self.metadata_cache.get(id, now);
+        if let Some(m) = cached_entry {
+            if m.has_rich_tmdb() && m.is_fresh(now) {
+                return Ok(json!({ "needed": false }));
+            }
+        }
+        let cached_tid = self
+            .metadata_cache
+            .peek(id, Some(now))
+            .and_then(|m| m.tmdb_id);
+        let cached_year = self.metadata_cache.peek(id, Some(now)).and_then(|m| m.year);
+        let tmdb_id = cached_tid.or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+        if tmdb_id.is_none()
+            && self
+                .metadata_cache
+                .peek(id, Some(now))
+                .is_some_and(|m| m.has_negative_search(now))
+        {
+            return Ok(json!({ "needed": false }));
+        }
+        let (raw_title, explicit_year, cover) = match kind {
+            Kind::Vod => {
+                let v = &self.store.vod[pos as usize];
+                (v.title.as_str(), v.year, v.cover.as_deref())
+            }
+            Kind::Series => {
+                let s = &self.store.series[pos as usize];
+                (s.title.as_str(), None, s.cover.as_deref())
+            }
+            Kind::Live => unreachable!(),
+        };
+        let cleaned = iptv_ratings::clean_title(raw_title);
+        let title = iptv_ratings::tmdb::search_title(raw_title);
+        let year = cleaned.year.or(explicit_year).or(cached_year);
+        let poster_file = cover.and_then(iptv_ratings::tmdb::poster_path);
+        let details_path = tmdb_id.map(|tid| tmdb_details_path(mk, tid, lang));
+        let search_path = tmdb_search_path(mk, &title, year, lang);
+        Ok(json!({
+            "needed": true,
+            "kind": mk.tmdb_media(),
+            "tmdb_id": tmdb_id,
+            "details_path": details_path,
+            "search_path": search_path,
+            "title": title,
+            "year": year,
+            "poster_file": poster_file,
+        }))
+    }
+
+    pub fn metadata_pick_search_hit(
+        kind: &str,
+        search_json: &str,
+        title: &str,
+        year: Option<i32>,
+        poster_file: Option<&str>,
+        lang: &str,
+    ) -> Value {
+        let Some(mk) = MetadataKind::from_str_kind(kind) else {
+            return json!({ "tmdb_id": null, "details_path": null });
+        };
+        let hit = pick_tmdb_search_hit(search_json, title, year, poster_file);
+        json!({
+            "tmdb_id": hit,
+            "details_path": hit.map(|tid| tmdb_details_path(mk, tid, lang)),
+        })
+    }
+
+    pub fn metadata_apply_tmdb(
+        &mut self,
+        id: &str,
+        details_json: &str,
+        now: i64,
+    ) -> Result<Value, String> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let &(kind, pos) = self
+            .store
+            .by_id
+            .get(id)
+            .filter(|(k, _)| *k != Kind::Live)
+            .ok_or("item desconhecido")?;
+        let mk = if kind == Kind::Vod {
+            MetadataKind::Vod
+        } else {
+            MetadataKind::Series
+        };
+        let incoming = parse_tmdb_details(mk, details_json, now)?;
+        let prev = self
+            .metadata_cache
+            .get(id, now)
+            .cloned()
+            .or_else(|| self.base_metadata(id, now));
+        let merged = merge_metadata(prev, incoming);
+        match kind {
+            Kind::Vod => {
+                let v = &mut self.store.vod[pos as usize];
+                if v.plot.is_none() {
+                    v.plot = merged.plot.clone();
+                }
+                if v.year.is_none() {
+                    v.year = merged.year;
+                }
+                if v.duration_secs.is_none() {
+                    v.duration_secs = merged.duration_secs;
+                }
+            }
+            Kind::Series => {
+                let s = &mut self.store.series[pos as usize];
+                if s.plot.is_none() {
+                    s.plot = merged.plot.clone();
+                }
+            }
+            Kind::Live => {}
+        }
+        self.metadata_cache
+            .put(id.to_string(), merged.clone(), now);
+        self.recommendation_revision += 1;
+        serde_json::to_value(merged).map_err(|e| e.to_string())
+    }
+
+    pub fn metadata_season_plan(
+        &mut self,
+        id: &str,
+        season: u32,
+        lang: &str,
+        now: i64,
+    ) -> Option<String> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let &(kind, pos) = self.store.by_id.get(id)?;
+        if kind != Kind::Series {
+            return None;
+        }
+        let cached = self.metadata_cache.get(id, now);
+        if let Some(m) = cached {
+            if m.is_fresh(now)
+                && m.seasons
+                    .iter()
+                    .any(|s| s.season == season && s.tmdb_loaded)
+            {
+                return None;
+            }
+        }
+        let tid = cached
+            .and_then(|m| m.tmdb_id)
+            .or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos))?;
+        Some(tmdb_season_path(tid, season, lang))
+    }
+
+    pub fn metadata_apply_tmdb_season(
+        &mut self,
+        id: &str,
+        season_json: &str,
+        now: i64,
+    ) -> Result<Value, String> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let &(kind, _) = self
+            .store
+            .by_id
+            .get(id)
+            .filter(|(k, _)| *k == Kind::Series)
+            .ok_or("série desconhecida")?;
+        let _ = kind;
+        let sm = parse_tmdb_season(season_json)?;
+        let mut meta = self
+            .metadata_cache
+            .get(id, now)
+            .cloned()
+            .or_else(|| self.base_metadata(id, now))
+            .ok_or("série desconhecida")?;
+        apply_season_metadata(&mut meta, sm, now);
+        self.metadata_cache.put(id.to_string(), meta.clone(), now);
+        serde_json::to_value(meta).map_err(|e| e.to_string())
+    }
+
+    pub fn metadata_mark_search_missed(&mut self, id: &str, now: i64) {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let Some(mut m) = self
+            .metadata_cache
+            .get(id, now)
+            .cloned()
+            .or_else(|| self.base_metadata(id, now))
+        else {
+            return;
+        };
+        m.tmdb_search_missed_at = Some(now);
+        self.metadata_cache.put(id.to_string(), m, now);
+    }
+
+    pub fn metadata_cache_json(&self) -> String {
+        self.metadata_cache.export_json()
+    }
+
+    pub fn metadata_load_cache(&mut self, json: &str, now: i64) -> Result<usize, String> {
+        self.metadata_last_now = self.metadata_last_now.max(now);
+        let n = self.metadata_cache.import_json(json, now)?;
+        self.recommendation_revision += 1;
+        Ok(n)
+    }
+
+    pub fn metadata_clear(&mut self) {
+        self.metadata_cache.clear();
+        self.recommendation_revision += 1;
     }
 
     pub fn imdb_rating_count(&self) -> usize {
@@ -1940,6 +2347,14 @@ impl Engine {
         self.recommendation_ranker = None;
     }
 
+    fn metadata_genres(&self, id: &str) -> Vec<u32> {
+        let now = (self.metadata_last_now > 0).then_some(self.metadata_last_now);
+        self.metadata_cache
+            .peek(id, now)
+            .map(|m| m.genre_ids.clone())
+            .unwrap_or_default()
+    }
+
     fn recommendation_attributes(
         &self,
         kind: Kind,
@@ -1958,7 +2373,7 @@ impl Engine {
                     year: v.year,
                     series: false,
                     rating,
-                    genres: vec![],
+                    genres: self.metadata_genres(&v.id),
                 })
             }
             Kind::Series => {
@@ -1968,7 +2383,7 @@ impl Engine {
                     year: None,
                     series: true,
                     rating,
-                    genres: vec![],
+                    genres: self.metadata_genres(&v.id),
                 })
             }
             Kind::Live => None,
@@ -2009,7 +2424,7 @@ impl Engine {
                                 year: item.year,
                                 series: false,
                                 rating: None,
-                                genres: Vec::new(),
+                                genres: self.metadata_genres(&item.id),
                             },
                         )
                     }
@@ -2022,7 +2437,7 @@ impl Engine {
                                 year: None,
                                 series: true,
                                 rating: None,
-                                genres: Vec::new(),
+                                genres: self.metadata_genres(&item.id),
                             },
                         )
                     }

@@ -5,6 +5,7 @@ import type {
   EngineApi,
   Item,
   Kind,
+  MediaMetadata,
   NowNext,
   Page,
   PlayRequest,
@@ -74,6 +75,15 @@ export class Core {
   seriesInfo(id: string): SeriesInfo | null {
     const s = this.raw.series_info(id);
     return s ? (JSON.parse(s) as SeriesInfo) : null;
+  }
+
+  metadataGet(id: string, nowSec: number): MediaMetadata | null {
+    const s = this.raw.metadata_get?.(id, nowSec);
+    return s ? (JSON.parse(s) as MediaMetadata) : null;
+  }
+
+  metadataClear(): void {
+    this.raw.metadata_clear?.();
   }
 
   nowNext(ids: string[], nowSec: number): Record<string, NowNext> {

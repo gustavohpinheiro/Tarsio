@@ -11,6 +11,7 @@ mod epg;
 pub mod error;
 mod extras;
 mod maintenance;
+mod metadata;
 pub mod migrations;
 mod prefix;
 mod ratings;

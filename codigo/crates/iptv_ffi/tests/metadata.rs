@@ -1,0 +1,127 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use iptv_ffi::{Engine, MediaKind, SecretStore, UiAction};
+
+#[derive(Default)]
+struct Vault(Mutex<HashMap<String, String>>);
+
+impl SecretStore for Vault {
+    fn set(&self, key: String, secret: String) -> bool {
+        self.0.lock().unwrap().insert(key, secret);
+        true
+    }
+    fn get(&self, key: String) -> Option<String> {
+        self.0.lock().unwrap().get(&key).cloned()
+    }
+    fn delete(&self, key: String) -> bool {
+        self.0.lock().unwrap().remove(&key);
+        true
+    }
+}
+
+fn serve(handler: impl Fn(&str) -> String + Send + 'static) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}",
+        server.server_addr().to_ip().unwrap().port()
+    );
+    thread::spawn(move || {
+        for req in server.incoming_requests() {
+            let body = handler(req.url());
+            let _ = req.respond(tiny_http::Response::from_string(body));
+        }
+    });
+    base
+}
+
+#[test]
+fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(
+        dir.path().to_string_lossy().into_owned(),
+        Arc::new(Vault::default()),
+        "Tarsio/test".into(),
+    )
+    .unwrap();
+    e.dispatch(UiAction::OnboardingSkip);
+
+    // A chave embutida NAO libera a varredura em massa pela capa (`has_key` reflete somente a chave do usuario)
+    assert!(!e.tmdb_status().has_key);
+    e.tmdb_set_embedded_key("embedded-key-only".into());
+    assert!(!e.tmdb_status().has_key);
+    e.tmdb_set_key("user-override-key".into());
+    assert!(e.tmdb_status().has_key);
+    e.tmdb_set_key("".into());
+    assert!(!e.tmdb_status().has_key);
+    e.tmdb_set_embedded_key("".into());
+    assert!(!e.tmdb_status().has_key);
+
+    // Sem chave TMDb: Xtream get_vod_info ainda preenche metadados ricos completos e fica em cache
+    let base = serve(|url| {
+        if url.contains("action=get_vod_categories") {
+            serde_json::json!([{ "category_id": "1", "category_name": "Geral" }]).to_string()
+        } else if url.contains("action=get_vod_streams") {
+            serde_json::json!([
+                { "stream_id": 42, "name": "Filme FFI (2024)", "category_id": "1", "stream_icon": "http://127.0.0.1:9/p.jpg" }
+            ])
+            .to_string()
+        } else if url.contains("action=get_vod_info") {
+            serde_json::json!({
+                "info": {
+                    "movie_image": "http://127.0.0.1:9/p_big.jpg",
+                    "plot": "Sinopse rica do Xtream via FFI",
+                    "genre": "Drama, Suspense",
+                    "director": "Sofia Diretora",
+                    "cast": "Pedro Ator, Clara Atriz",
+                    "duration_secs": 5400,
+                    "releasedate": "2024-08-15",
+                    "rating": "8.2",
+                    "youtube_trailer": "xvFZjo5PgG0"
+                }
+            })
+            .to_string()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+
+    let src = e
+        .add_source_xtream(
+            "Provedor".into(),
+            base,
+            "user".into(),
+            "pass".into(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+
+    let page = e.items_page(MediaKind::Movie, None, None, 10).unwrap();
+    assert_eq!(page.total, 1);
+    let vod_id = page.items[0].id.clone();
+
+    let vod = e.vod_info(src.clone(), vod_id.clone()).unwrap().unwrap();
+    assert_eq!(vod.year, Some(2024));
+
+    let det = e
+        .media_details(MediaKind::Movie, src.clone(), vod_id, "pt-BR".into())
+        .unwrap()
+        .expect("metadados persistidos no SQLite pelo Xtream");
+    assert_eq!(det.genres, vec!["Drama", "Suspense"]);
+    assert_eq!(det.directors, vec!["Sofia Diretora"]);
+    assert_eq!(det.cast.len(), 2);
+    assert_eq!(det.trailer_youtube_key.as_deref(), Some("xvFZjo5PgG0"));
+
+    // Item inexistente retorna None sem falha
+    assert!(e
+        .media_details(MediaKind::Movie, src.clone(), "9999".into(), "pt-BR".into())
+        .unwrap()
+        .is_none());
+    assert!(e
+        .season_details(src, "9999".into(), 1, "pt-BR".into())
+        .unwrap()
+        .is_none());
+}

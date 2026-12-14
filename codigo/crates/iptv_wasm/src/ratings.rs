@@ -180,6 +180,15 @@ impl Ratings {
             .map(|(r, _)| r.ph == ph)
     }
 
+    /// `tmdb_id` já confirmado pela capa para este item, se houver.
+    pub fn tmdb_id_for(&self, kind: Kind, store: &Store, pos: u32) -> Option<u64> {
+        let k = Self::key_of(kind, store, pos as usize)?;
+        self.tmdb
+            .get(&k)
+            .map(|(r, _)| r.tmdb_id)
+            .filter(|&id| id > 0)
+    }
+
     /// `imdb_id` do casamento atual.
     pub fn lookup_id(&self, kind: char, key: &str) -> Option<String> {
         self.map.get(&(kind, key.to_string())).map(|r| r.id.clone())

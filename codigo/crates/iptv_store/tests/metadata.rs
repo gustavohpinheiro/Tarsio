@@ -1,0 +1,82 @@
+use iptv_core::metadata::{CastMember, EpisodeMeta, MediaMetadata, MetadataKind, MetadataOrigin, SeasonMeta};
+use iptv_store::Store;
+
+#[test]
+fn salva_le_expira_em_30_dias_e_limpa_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meta.sqlite");
+    let mut st = Store::open(&path).unwrap();
+
+    let mut meta = MediaMetadata::empty(MetadataKind::Vod, 1_000);
+    meta.origin = MetadataOrigin::Merged;
+    meta.tmdb_id = Some(603);
+    meta.title = Some("The Matrix".into());
+    meta.genres = vec!["Ação".into(), "Ficção científica".into()];
+    meta.genre_ids = vec![28, 878];
+    meta.directors = vec!["Lana Wachowski".into(), "Lilly Wachowski".into()];
+    meta.cast.push(CastMember {
+        name: "Keanu Reeves".into(),
+        character: Some("Neo".into()),
+        photo: Some("/rRdru6REr9i3WIHv2mntpcgxnoY.jpg".into()),
+    });
+    meta.trailer_youtube_key = Some("vKQi3bBA1y8".into());
+    meta.seasons.push(SeasonMeta {
+        season: 1,
+        name: Some("Temporada 1".into()),
+        overview: Some("Resumo".into()),
+        air_date: None,
+        poster: None,
+        tmdb_loaded: true,
+        episodes: vec![EpisodeMeta {
+            season: 1,
+            number: 1,
+            name: Some("Piloto".into()),
+            overview: Some("Abertura".into()),
+            rating: Some(8.4),
+            still: Some("/ep1.jpg".into()),
+            duration_secs: Some(2700),
+            air_date: None,
+        }],
+    });
+
+    st.save_media_metadata(MetadataKind::Vod, "src1", "vod1", &meta, Some(1_000))
+        .unwrap();
+
+    let got = st
+        .get_media_metadata(MetadataKind::Vod, "src1", "vod1", Some(1_000 + 86_400))
+        .unwrap()
+        .expect("cache dentro da validade de 30 dias");
+    assert_eq!(got.tmdb_id, Some(603));
+    assert_eq!(got.cast[0].name, "Keanu Reeves");
+    assert_eq!(got.trailer_youtube_key.as_deref(), Some("vKQi3bBA1y8"));
+
+    // Após 30 dias segue servindo offline como fallback, embora marcada como vencida (`!is_fresh`)
+    let stale_ts = 1_000 + 31 * 86_400;
+    let stale = st
+        .get_media_metadata(MetadataKind::Vod, "src1", "vod1", Some(stale_ts))
+        .unwrap()
+        .expect("entrada vencida segue disponivel offline");
+    assert!(!stale.is_fresh(stale_ts));
+    assert_eq!(stale.tmdb_id, Some(603));
+
+    // Cache negativo de busca (7 dias) persiste
+    let mut missed = MediaMetadata::empty(MetadataKind::Vod, 2_000);
+    missed.tmdb_search_missed_at = Some(2_000);
+    st.save_media_metadata(MetadataKind::Vod, "src1", "vod_miss", &missed, Some(2_000))
+        .unwrap();
+    let loaded_miss = st
+        .get_media_metadata(MetadataKind::Vod, "src1", "vod_miss", Some(2_000 + 86_400))
+        .unwrap()
+        .unwrap();
+    assert!(loaded_miss.has_negative_search(2_000 + 6 * 86_400));
+    assert!(!loaded_miss.has_negative_search(2_000 + 8 * 86_400));
+
+    // Limpeza manual
+    st.save_media_metadata(MetadataKind::Vod, "src1", "vod2", &meta, Some(2_000))
+        .unwrap();
+    st.clear_media_metadata().unwrap();
+    assert!(st
+        .get_media_metadata(MetadataKind::Vod, "src1", "vod2", Some(2_010))
+        .unwrap()
+        .is_none());
+}

@@ -28,6 +28,57 @@ export interface Item {
   imdb?: { r: number; v: number; id: string };
   /** Sem nota ainda: o item está na fila de casamento. */
   imdb_pending?: boolean;
+  /** Gêneros em cache (usados no destaque da Início e detalhes). */
+  genres?: string[];
+}
+
+export interface CastMember {
+  name: string;
+  character?: string | null;
+  photo?: string | null;
+}
+
+export interface EpisodeMeta {
+  season: number;
+  number: number;
+  name?: string | null;
+  overview?: string | null;
+  rating?: number | null;
+  still?: string | null;
+  duration_secs?: number | null;
+  air_date?: string | null;
+}
+
+export interface SeasonMeta {
+  season: number;
+  name?: string | null;
+  overview?: string | null;
+  air_date?: string | null;
+  poster?: string | null;
+  tmdb_loaded?: boolean;
+  episodes?: EpisodeMeta[];
+}
+
+export interface MediaMetadata {
+  kind: 'vod' | 'series';
+  origin: 'provider' | 'tmdb' | 'merged';
+  tmdb_id?: number | null;
+  imdb_id?: string | null;
+  title?: string | null;
+  plot?: string | null;
+  genres?: string[];
+  genre_ids?: number[];
+  duration_secs?: number | null;
+  release_date?: string | null;
+  year?: number | null;
+  tmdb_rating?: number | null;
+  provider_rating?: number | null;
+  poster?: string | null;
+  backdrop?: string | null;
+  cast?: CastMember[];
+  directors?: string[];
+  trailer_youtube_key?: string | null;
+  seasons?: SeasonMeta[];
 }
 
 export interface Page {
@@ -233,6 +284,24 @@ export interface EngineApi {
   xtream_stage_validate?(): void;
   xtream_stage_commit?(): void;
   load_series_info(series_id: string, info_json: string): number;
+  load_vod_info?(vod_id: string, info_json: string, now: number): string;
+  metadata_get?(id: string, now: number): string | undefined;
+  metadata_tmdb_plan?(id: string, lang: string, now: number): string;
+  metadata_pick_search_hit?(
+    kind: string,
+    search_json: string,
+    title: string,
+    year: number | null | undefined,
+    poster_file: string | null | undefined,
+    lang: string,
+  ): string;
+  metadata_apply_tmdb?(id: string, details_json: string, now: number): string;
+  metadata_season_plan?(id: string, season: number, lang: string, now: number): string | undefined;
+  metadata_apply_tmdb_season?(id: string, season_json: string, now: number): string;
+  metadata_cache_json?(): string;
+  metadata_load_cache?(json: string, now: number): number;
+  metadata_clear?(): void;
+  metadata_mark_search_missed?(id: string, now: number): void;
   remove_source_items(source_id: string): void;
   counts(): string;
   categories(kind: string): string;

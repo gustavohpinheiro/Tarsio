@@ -234,8 +234,21 @@ pub fn fetch_series_info(
     cfg: &NetConfig,
     extra_hosts: &[String],
 ) -> Result<SeriesDetails> {
+    let (details, _) = fetch_series_info_rich(source, series_id, secrets, cfg, extra_hosts, 0)?;
+    Ok(details)
+}
+
+/// Consulta `get_series_info` e devolve também metadados ricos extraídos do JSON bruto.
+pub fn fetch_series_info_rich(
+    source: &Source,
+    series_id: &str,
+    secrets: &Arc<dyn SecretStore>,
+    cfg: &NetConfig,
+    extra_hosts: &[String],
+    now: i64,
+) -> Result<(SeriesDetails, Option<iptv_core::metadata::MediaMetadata>)> {
     if source.kind != SourceKind::Xtream {
-        return Ok((Vec::new(), None, None));
+        return Ok(((Vec::new(), None, None), None));
     }
     let key = source
         .secret_ref
@@ -247,7 +260,10 @@ pub fn fetch_series_info(
     let id: i64 = series_id
         .parse()
         .map_err(|_| RuntimeError::Invalid("id de série não numérico".into()))?;
-    let info = xt.series_info(id)?;
+    let raw_val = xt.series_info_raw(id)?;
+    let raw_json = raw_val.to_string();
+    let info: iptv_core::xtream::XtSeriesInfo = serde_json::from_value(raw_val)
+        .map_err(|e| RuntimeError::Net(iptv_net::NetError::Parse(e.to_string())))?;
     let acc = XtreamAccount {
         base: &source.url,
         username: source.username.as_deref().unwrap_or(""),
@@ -255,7 +271,8 @@ pub fn fetch_series_info(
     };
     let eps = info.to_episodes(series_id, &acc);
     let (cover, plot) = info.info.map(|i| (i.cover, i.plot)).unwrap_or((None, None));
-    Ok((eps, cover, plot))
+    let meta = iptv_core::metadata::parse_xtream_series_info(&raw_json, now).ok();
+    Ok(((eps, cover, plot), meta))
 }
 
 /// Consulta `get_vod_info` e extrai (capa, sinopse, ano, duração em segundos).
@@ -266,8 +283,21 @@ pub fn fetch_vod_info(
     cfg: &NetConfig,
     extra_hosts: &[String],
 ) -> Result<VodDetails> {
+    let (details, _) = fetch_vod_info_rich(source, vod_id, secrets, cfg, extra_hosts, 0)?;
+    Ok(details)
+}
+
+/// Consulta `get_vod_info` e devolve também metadados ricos extraídos do JSON bruto.
+pub fn fetch_vod_info_rich(
+    source: &Source,
+    vod_id: &str,
+    secrets: &Arc<dyn SecretStore>,
+    cfg: &NetConfig,
+    extra_hosts: &[String],
+    now: i64,
+) -> Result<(VodDetails, Option<iptv_core::metadata::MediaMetadata>)> {
     if source.kind != SourceKind::Xtream {
-        return Ok((None, None, None, None));
+        return Ok(((None, None, None, None), None));
     }
     let key = source
         .secret_ref
@@ -282,6 +312,7 @@ pub fn fetch_vod_info(
         .parse()
         .map_err(|_| RuntimeError::Invalid("id de filme não numérico".into()))?;
     let v = xt.vod_info_raw(id)?;
+    let meta = iptv_core::metadata::parse_xtream_vod_info(&v.to_string(), now).ok();
     let info = v.get("info").cloned().unwrap_or_default();
     let text = |k: &str| {
         info.get(k)
@@ -300,9 +331,12 @@ pub fn fetch_vod_info(
         .and_then(|d| d.get(..4).and_then(|y| y.parse::<i32>().ok()))
         .or_else(|| num("year").map(|y| y as i32));
     Ok((
-        text("movie_image").or_else(|| text("cover_big")),
-        text("plot").or_else(|| text("description")),
-        year,
-        num("duration_secs"),
+        (
+            text("movie_image").or_else(|| text("cover_big")),
+            text("plot").or_else(|| text("description")),
+            year,
+            num("duration_secs"),
+        ),
+        meta,
     ))
 }

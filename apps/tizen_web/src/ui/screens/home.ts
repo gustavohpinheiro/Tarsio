@@ -63,9 +63,13 @@ export function activateItem(ctx: Ctx, it: Item): void {
 }
 
 export function metaOf(it: Item): string {
-  const kind = it.kind === 'live' ? tr('nav.live') : it.kind === 'vod' ? tr('nav.movies') : tr('nav.series');
   const duration = it.dur && it.dur >= 60 ? `${Math.floor(it.dur / 3600) ? Math.floor(it.dur / 3600) + 'h ' : ''}${Math.floor(it.dur % 3600 / 60)}m` : '';
-  return [kind, duration, it.year ? String(it.year) : ''].filter(Boolean).join('  ·  ');
+  const year = it.year ? String(it.year) : '';
+  if (it.genres && it.genres.length > 0) {
+    return [...it.genres.slice(0, 3), duration, year].filter(Boolean).join('  ·  ');
+  }
+  const kind = it.kind === 'live' ? tr('nav.live') : it.kind === 'vod' ? tr('nav.movies') : tr('nav.series');
+  return [kind, duration, year].filter(Boolean).join('  ·  ');
 }
 
 function railItemOfItem(ctx: Ctx, it: Item): RailItem {

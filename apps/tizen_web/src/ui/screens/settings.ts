@@ -349,6 +349,8 @@ export class SettingsScreen extends MainScreen {
         if (isTizen()) rows.push({ label: tr('imdb.tizen_note'), note: true });
         rows.push({ label: tr('imdb.attribution'), note: true });
         rows.push({ label: tr('imdb.noncommercial'), note: true });
+        rows.push({ label: tr('tmdb.attribution'), note: true });
+        rows.push({ label: tr('tmdb.link'), value: tr('tmdb.link_hint'), note: true });
         break;
       }
       case 'tmdb': {
@@ -364,17 +366,20 @@ export class SettingsScreen extends MainScreen {
           });
           rows.push({ label: tr('tmdb.cancel'), run: () => tm.cancel() });
         } else {
-          const has = tm.hasKey();
-          // a chave nunca é mostrada: só bolinhas
+          const hasUser = tm.hasUserKey();
+          const hasDetail = tm.hasDetailKey();
+          // a chave nunca é mostrada: só bolinhas (ou estado da chave embutida)
           rows.push({
             label: tr('tmdb.key'),
-            value: has ? '••••••••' : '—',
+            value: hasUser ? '••••••••' : hasDetail ? tr('tmdb.key_embedded') : '—',
             run: () => this.askTmdbKey(),
           });
-          if (has) {
-            rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
+          if (hasDetail) {
             rows.push({ label: tr('tmdb.test'), run: () => this.testTmdbKey() });
             if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true });
+          }
+          if (hasUser) {
+            rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
             const c = tm.counts;
             rows.push({ label: tr('tmdb.confirmed', c.confirmed), note: true });
             const q = tm.queueCount(tm.meta.all);
@@ -600,6 +605,8 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('set.clear_cache'), run: () => this.clearCache() });
         rows.push({ label: tr('imdb.attribution'), note: true });
         rows.push({ label: tr('imdb.noncommercial'), note: true });
+        rows.push({ label: tr('tmdb.attribution'), note: true });
+        rows.push({ label: tr('tmdb.link'), value: tr('tmdb.link_hint'), note: true });
         break;
       }
     }
@@ -960,6 +967,8 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.confirm(tr('confirm.clear'), () => {
       for (const s of this.ctx.snap().sources) this.ctx.loader.forget(s.id);
       this.ctx.core.raw.clear_epg();
+      this.ctx.core.metadataClear();
+      void this.ctx.tmdb.persistMetadataCache();
       this.ctx.toast(tr('common.ok'));
       this.ctx.refresh();
     });
