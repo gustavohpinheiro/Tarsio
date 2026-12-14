@@ -178,6 +178,7 @@ interface TvCore {
 
     /** Política automática (momento ocioso). `true` se iniciou algo. */
     fun imdbAutoCheck(): Boolean
+    fun imdbMaintenanceCheck(): Boolean = imdbAutoCheck()
 
     /** Casa já os itens à vista pelo índice local (se existir); devolve quantas notas novas. */
     fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int
@@ -510,6 +511,7 @@ class EngineCore(
     override fun imdbSetAuto(on: Boolean) = engine.imdbSetAuto(on)
     override fun imdbSetIndexEnabled(on: Boolean) = engine.imdbSetIndexEnabled(on)
     override fun imdbAutoCheck() = engine.imdbAutoCheck()
+    override fun imdbMaintenanceCheck() = engine.imdbMaintenanceCheck()
     override fun imdbMatchVisible(kind: MediaKind, ids: List<String>) = engine.imdbMatchVisible(kind, ids).toInt()
 
     override fun addSourceM3u(name: String, url: String, userAgent: String?) =

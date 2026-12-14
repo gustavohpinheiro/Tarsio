@@ -181,7 +181,7 @@
     <string name="imdb_running_local" formatted="true">Casando con el índice local… %1$d %%</string>
     <string name="imdb_status" formatted="true">%1$d notas · %2$d sin nota aún</string>
     <string name="imdb_up_to_date">Las notas ya están al día.</string>
-    <string name="imdb_auto">Actualización semanal automática</string>
+    <string name="imdb_auto">Actualización diaria automática</string>
     <string name="imdb_index">Índice local de IMDb</string>
     <string name="imdb_index_size" formatted="true">Índice local: %1$s (casa elementos nuevos sin descargar de nuevo)</string>
     <string name="imdb_index_none">Sin índice local: los elementos nuevos esperan la próxima descarga completa.</string>

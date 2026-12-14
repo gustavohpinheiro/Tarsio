@@ -184,23 +184,24 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         base.createConfigurationContext(cfg)
     }
 
-    // Tick periódico: dispara as atualizações agendadas das fontes (refresh_hours).
+    // Uma janela de manutenção: fontes em sequência com as notas, sem sobreposição.
     LaunchedEffect(Unit) {
         core.refreshEpgIfStale()
+        var automaticImdb = false
         while (true) {
+            while (withContext(Dispatchers.IO) { core.imdbStatus().running }) {
+                if (automaticImdb && core.state.value.screen == ScreenId.PLAYER) withContext(Dispatchers.IO) { core.imdbCancel() }
+                delay(1000)
+            }
+            automaticImdb = false
             core.dispatch(UiAction.Tick(SystemClock.elapsedRealtime()))
-            delay(60_000)
-        }
-    }
-
-    // Notas do IMDb: atualização automática só em momento ocioso (20 s depois de abrir e fora do player).
-    LaunchedEffect(Unit) {
-        delay(20_000)
-        if (core.state.value.screen != ScreenId.PLAYER) {
+            delay(250)
+            while (core.state.value.sources.any { it.busy }) delay(500)
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
-                runCatching { core.imdbAutoCheck() }
+                automaticImdb = runCatching { core.imdbMaintenanceCheck() }.getOrDefault(false)
             }
+            delay(60_000)
         }
     }
 
