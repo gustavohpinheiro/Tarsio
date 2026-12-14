@@ -766,8 +766,8 @@ impl Guide {
         self.topic_pos = 0;
         self.topic_window_now = now;
         self.topic_ready = false;
-        self.topic_ready = live.is_empty();
-        live.len()
+        self.topic_ready = live.is_empty() || self.bindings.is_empty();
+        if self.topic_ready { 0 } else { live.len() }
     }
 
     pub fn topic_index_step(

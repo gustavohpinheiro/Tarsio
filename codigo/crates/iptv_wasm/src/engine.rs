@@ -262,6 +262,7 @@ struct TmdbQueueJob {
     epoch: u64, revision: u64, pos: usize, series: bool, all: bool,
     names: [HashMap<String, String>; 2],
     seen: HashSet<(char, String)>,
+    cleanup: Option<std::collections::hash_set::IntoIter<(char, String)>>,
 }
 
 struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
@@ -2655,7 +2656,7 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.tmdb_queue_job = Some(TmdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, all, names, seen: HashSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+            pos: 0, series: false, all, names, seen: HashSet::with_capacity(self.store.vod.len() + self.store.series.len()), cleanup: None });
     }
 
     /// Cada lote contém no máximo `limit` itens de entrada e é serializado separadamente.
@@ -2669,7 +2670,11 @@ impl Engine {
         let mut remaining = limit.max(1);
         while remaining > 0 {
             if !job.series && job.pos == self.store.vod.len() { job.series = true; job.pos = 0; }
-            if job.series && job.pos == self.store.series.len() { break; }
+            if job.series && job.pos == self.store.series.len() {
+                if job.cleanup.is_none() { job.cleanup = Some(std::mem::take(&mut job.seen).into_iter()); }
+                if job.cleanup.as_mut().is_some_and(|it| it.next().is_some()) { remaining -= 1; continue; }
+                return Ok(json!({"more": false, "items": out}).to_string());
+            }
             let (kind, title, year, cat, cover) = if job.series {
                 let item = &self.store.series[job.pos];
                 (iptv_ratings::Kind::Series, item.title.as_str(), None, item.category_id.as_deref(), item.cover.as_deref())
@@ -2691,8 +2696,7 @@ impl Engine {
             }
             job.pos += 1; remaining -= 1;
         }
-        let more = !job.series || job.pos < self.store.series.len();
-        Ok(json!({"more": more, "items": out}).to_string())
+        Ok(json!({"more": true, "items": out}).to_string())
     }
 
     /// Guarda conferências (JSON `[TmdbRecord]`); devolve quantas.
