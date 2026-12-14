@@ -201,7 +201,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await reader.loadFromCache(src)).toBe(true);
     await reader.persistPendingParsed([src]);
     const upgraded = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:migrar:manifest'))!));
-    expect(upgraded.version).toBe(5);
+    expect(upgraded.version).toBe(6);
     expect(upgraded.parts).toHaveLength(5);
     expect(second.engine.counts()).toBe(first.engine.counts());
   });
@@ -234,11 +234,13 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     }
     await first.blobs.put('parsed:v3:manifest', enc(JSON.stringify({ ...manifest, version: 3, parts })));
     const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const parse = vi.spyOn(next.engine, 'load_m3u_begin');
     const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     expect(await reader.loadFromCache(src)).toBe(true);
+    expect(parse).not.toHaveBeenCalled();
     expect(next.engine.counts()).toBe(first.engine.counts());
     await reader.persistPendingParsed([src]);
-    expect(JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v3:manifest'))!)).version).toBe(5);
+    expect(JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v3:manifest'))!)).version).toBe(6);
   });
 
   it('separa séries de episódios e migra o grupo misturado v4 sem perder dados', async () => {
@@ -267,7 +269,24 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     }
     const key = 'parsed:v4:part:old-mixed';
     await first.inner.put(key, await mixed.finish());
-    const parts = manifest.parts.filter(p => p.kind !== 'series' && p.kind !== 'episodes');
+    const parts: { key: string; kind: string }[] = [];
+    let oldBundle = new ParsedBundleWriter(first.codec);
+    for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod']) {
+      let offset = 0;
+      for (;;) {
+        const page = first.engine.parsed_cache_page!('v4', kind, offset, 64);
+        await oldBundle.push(kind, enc(page));
+        const info = JSON.parse(page) as { next: number; done: boolean };
+        if (info.done) break;
+        offset = info.next;
+      }
+      if (kind === 'meta_series' || kind === 'live' || kind === 'vod') {
+        const oldKey = `parsed:v4:part:old-${kind}`;
+        await first.inner.put(oldKey, await oldBundle.finish());
+        parts.push({ key: oldKey, kind: kind === 'meta_series' ? 'metadata' : kind });
+        oldBundle = new ParsedBundleWriter(first.codec);
+      }
+    }
     parts.push({ key, kind: 'episodes' });
     await first.blobs.put('parsed:v4:manifest', enc(JSON.stringify({ ...manifest, version: 4, parts })));
     const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
@@ -276,8 +295,50 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(next.engine.counts()).toBe(first.engine.counts());
     await reader.persistPendingParsed([src]);
     const migrated = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v4:manifest'))!));
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(6);
     expect(migrated.parts.map((p: {kind: string}) => p.kind)).toContain('series');
+    const series = first.core.page('series', '', 0, 1).items[0];
+    expect(next.core.seriesInfo(series.id)).toEqual(first.core.seriesInfo(series.id));
+  });
+
+  it('migra páginas v5 para o formato com modelo e dicionário', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'v5', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net(); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:v5', enc(playlist()));
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = JSON.parse(new TextDecoder().decode((await first.blobs.get('parsed:v5:manifest'))!));
+    const parts: { key: string; kind: string }[] = [];
+    let bundle = new ParsedBundleWriter(first.codec);
+    for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', 'episodes']) {
+      let offset = 0;
+      for (;;) {
+        const page = first.engine.parsed_cache_page!('v5', kind, offset, 64);
+        await bundle.push(kind, enc(page));
+        const info = JSON.parse(page) as { next: number; done: boolean };
+        if (info.done) break;
+        offset = info.next;
+      }
+      if (kind === 'meta_series' || ['live', 'vod', 'series', 'episodes'].includes(kind)) {
+        const key = `parsed:v5:part:legacy:${parts.length}`;
+        await first.inner.put(key, await bundle.finish());
+        parts.push({ key, kind: kind === 'meta_series' ? 'metadata' : kind }); bundle = new ParsedBundleWriter(first.codec);
+      }
+    }
+    await first.blobs.put('parsed:v5:manifest', enc(JSON.stringify({ ...manifest, version: 5, parts })));
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(next.engine.counts()).toBe(first.engine.counts());
+    await reader.persistPendingParsed([src]);
+    const upgraded = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v5:manifest'))!));
+    expect(upgraded.version).toBe(6);
+    expect(upgraded.template).toBe('http://srv.invalid/');
+    const vod = upgraded.parts.find((part: { kind: string }) => part.kind === 'vod');
+    const pages: { compact?: number; strings?: string[] }[] = [];
+    await readParsedBundle((await first.inner.get(vod.key))!, next.codec, (_kind, json) => { pages.push(JSON.parse(json)); });
+    expect(pages[0].compact).toBe(1);
+    expect(pages[0].strings).toBeInstanceOf(Array);
     const series = first.core.page('series', '', 0, 1).items[0];
     expect(next.core.seriesInfo(series.id)).toEqual(first.core.seriesInfo(series.id));
   });

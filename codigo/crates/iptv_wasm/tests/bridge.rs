@@ -1246,6 +1246,35 @@ fn cache_analisado_restaura_catalogo_e_episodios_sem_parser() {
 }
 
 #[test]
+fn cache_compacto_equivale_ao_formato_anterior() {
+    let playlist = format!("{}#EXTINF:-1 group-title=\"Séries\",Exemplo S01 E01\nhttp://srv.example/series/u/p/50.mp4\n", M3U);
+    let mut original = Engine::new();
+    original.load_m3u("s1", playlist.as_bytes(), None).unwrap();
+    let template = original.parsed_cache_template("s1");
+    let mut restored = Engine::new();
+    restored.parsed_cache_begin("s1").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series", "episodes"] {
+        let mut offset = 0;
+        loop {
+            let page = original.parsed_cache_page_compact("s1", kind, offset, 2, &template).unwrap();
+            restored.parsed_cache_push_compact(kind, &page.to_string(), &template).unwrap();
+            offset = page["next"].as_u64().unwrap() as usize;
+            if page["done"] == true { break; }
+        }
+    }
+    restored.parsed_cache_commit().unwrap();
+    for kind in ["live", "vod", "series"] {
+        assert_eq!(page(&original, kind, "", 0, 100), page(&restored, kind, "", 0, 100));
+    }
+    for kind in ["live", "vod", "series", "episodes"] {
+        assert_eq!(original.parsed_cache_page("s1", kind, 0, 256).unwrap(), restored.parsed_cache_page("s1", kind, 0, 256).unwrap());
+    }
+    let series = page(&original, "series", "", 0, 10);
+    let id = series["items"][0]["id"].as_str().unwrap();
+    assert_eq!(original.series_info(id).unwrap(), restored.series_info(id).unwrap());
+}
+
+#[test]
 fn xtream_em_fatias_acumula_sem_publicar_antes_do_commit() {
     let mut engine = Engine::new();
     engine.xtream_stage_begin("x");

@@ -94,6 +94,19 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn ordem_migra_historico_anterior_quando_catalogo_fica_disponivel() {
+        let mut e = Engine::new();
+        e.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/a.mp4\n", None).unwrap();
+        let id = e.store.vod[0].id.clone();
+        e.user.progress.insert(id, Progress { pos: 10, dur: 100, at: 100 });
+        e.cache_seed_history();
+        assert_eq!(e.cache_kind_order(101), json!(["vod", "live", "series"]));
+        assert_eq!(e.user.cache_uses.len(), 1);
+        e.cache_seed_history();
+        assert_eq!(e.user.cache_uses.len(), 1);
+    }
+
+    #[test]
     fn consultas_usam_cache_e_revisao_de_permissoes_o_invalida() {
         let mut e = Engine::new();
         e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1,Canal A\nhttp://x/a.ts\n", None).unwrap();
@@ -502,6 +515,18 @@ struct M3uLoad {
 #[derive(Default)]
 struct M3uReserveJob { kind: usize, pos: usize, counts: [usize; 3], phase: u8, epoch: u64 }
 
+fn push_cached_episodes(st: &mut M3uLoad, rows: Vec<Episode>) -> Result<usize, String> {
+    let prefix = format!("{}:", st.source_id);
+    if rows.iter().any(|x| !x.series_id.starts_with(&prefix)) { return Err("fonte inválida".into()); }
+    let n = rows.len();
+    for ep in rows {
+        let slot = st.eps.series_slot(&ep.series_id);
+        st.eps.push(slot, ep.season, ep.number, &ep.title, &ep.url);
+        st.n_eps += 1;
+    }
+    Ok(n)
+}
+
 
 struct MergeJob {
     next: Store,
@@ -764,6 +789,33 @@ impl Engine {
         self.store.epoch
     }
 
+    /// Modelo comum da fonte; URLs de outras origens são preservadas integralmente.
+    pub fn parsed_cache_template(&self, source: &str) -> String {
+        let url = self.store.live.iter().find(|x| x.source_id == source).map(|x| x.url.clone())
+            .or_else(|| self.store.vod.iter().find(|x| x.source_id == source).map(|x| x.url.clone()))
+            .or_else(|| self.store.m3u_eps.get(source).and_then(|eps| eps.cache_page(0, 1).into_iter().next()).map(|ep| ep.url));
+        let Some(url) = url else { return String::new(); };
+        let Some(scheme) = url.find("://") else { return String::new(); };
+        let start = scheme + 3;
+        url[start..].find('/').map_or_else(String::new, |end| url[..start + end + 1].to_string())
+    }
+
+    pub fn parsed_cache_page_compact(&self, source: &str, kind: &str, offset: usize, limit: usize, template: &str) -> Result<Value, String> {
+        let page = self.parsed_cache_page(source, kind, offset, limit)?;
+        if kind == "episodes" { crate::cache_compact::compact_episodes(page, template) }
+        else { crate::cache_compact::compact(page, template) }
+    }
+
+    pub fn parsed_cache_push_compact(&mut self, kind: &str, data: &str, template: &str) -> Result<usize, String> {
+        if kind == "episodes" {
+            let rows = crate::cache_compact::expand_episodes(data, template)?;
+            return push_cached_episodes(self.loading.as_mut().ok_or("cache não iniciado")?, rows);
+        }
+        let page = serde_json::from_str(data).map_err(|e| format!("página compacta inválida: {e}"))?;
+        let expanded = crate::cache_compact::expand(page, template)?;
+        self.parsed_cache_push_impl(kind, "", Some(expanded))
+    }
+
     /// Registra reproduções reais, sem incluir prévias nem tentativas de abertura.
     pub fn cache_record_use(&mut self, id: &str, now: i64) -> bool {
         let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
@@ -790,6 +842,20 @@ impl Engine {
         }
         scores.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| (a.2 as u8).cmp(&(b.2 as u8))));
         json!(scores.map(|(_, _, kind)| kind.name()))
+    }
+
+    /// Converte o histórico anterior a esta versão quando o catálogo já está disponível.
+    pub fn cache_seed_history(&mut self) {
+        if !self.user.cache_uses.is_empty() { return; }
+        let mut events: Vec<CacheUse> = self.user.progress.iter().chain(self.user.recommendation_history.iter())
+            .filter_map(|(id, progress)| {
+                let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
+                    .or_else(|| self.find_episode(id).map(|_| Kind::Series))?;
+                Some(CacheUse { kind: kind.name().into(), at: progress.at })
+            }).collect();
+        events.sort_by_key(|item| item.at);
+        if events.len() > 128 { events.drain(..events.len() - 128); }
+        self.user.cache_uses = events;
     }
 
     pub fn parsed_cache_page(
@@ -870,6 +936,9 @@ impl Engine {
         Ok(())
     }
     pub fn parsed_cache_push(&mut self, kind: &str, json: &str) -> Result<usize, String> {
+        self.parsed_cache_push_impl(kind, json, None)
+    }
+    fn parsed_cache_push_impl(&mut self, kind: &str, json: &str, value: Option<Value>) -> Result<usize, String> {
         #[derive(Deserialize)]
         struct Rows<T> {
             rows: Vec<T>,
@@ -878,12 +947,16 @@ impl Engine {
         struct Metadata {
             cats: [Vec<Category>; 3],
         }
+        fn decode<T: serde::de::DeserializeOwned>(json: &str, value: Option<Value>) -> Result<T, String> {
+            match value {
+                Some(value) => serde_json::from_value(value).map_err(|e| e.to_string()),
+                None => serde_json::from_str(json).map_err(|e| e.to_string()),
+            }
+        }
         let st = self.loading.as_mut().ok_or("cache não iniciado")?;
         let count = match kind {
             "live" => {
-                let rows: Vec<Channel> = serde_json::from_str::<Rows<Channel>>(json)
-                    .map_err(|e| e.to_string())?
-                    .rows;
+                let rows: Vec<Channel> = decode::<Rows<Channel>>(json, value)?.rows;
                 if rows.iter().any(|x| x.source_id != st.source_id) {
                     return Err("fonte inválida".into());
                 }
@@ -898,9 +971,7 @@ impl Engine {
                 n
             }
             "vod" => {
-                let rows: Vec<Vod> = serde_json::from_str::<Rows<Vod>>(json)
-                    .map_err(|e| e.to_string())?
-                    .rows;
+                let rows: Vec<Vod> = decode::<Rows<Vod>>(json, value)?.rows;
                 if rows.iter().any(|x| x.source_id != st.source_id) {
                     return Err("fonte inválida".into());
                 }
@@ -915,9 +986,7 @@ impl Engine {
                 n
             }
             "series" => {
-                let rows: Vec<Series> = serde_json::from_str::<Rows<Series>>(json)
-                    .map_err(|e| e.to_string())?
-                    .rows;
+                let rows: Vec<Series> = decode::<Rows<Series>>(json, value)?.rows;
                 if rows.iter().any(|x| x.source_id != st.source_id) {
                     return Err("fonte inválida".into());
                 }
@@ -931,30 +1000,16 @@ impl Engine {
                 n
             }
             "episodes" => {
-                let rows: Vec<Episode> = serde_json::from_str::<Rows<Episode>>(json)
-                    .map_err(|e| e.to_string())?
-                    .rows;
-                let prefix = format!("{}:", st.source_id);
-                if rows.iter().any(|x| !x.series_id.starts_with(&prefix)) {
-                    return Err("fonte inválida".into());
-                }
-                let n = rows.len();
-                for ep in rows {
-                    let slot = st.eps.series_slot(&ep.series_id);
-                    st.eps.push(slot, ep.season, ep.number, &ep.title, &ep.url);
-                    st.n_eps += 1;
-                }
-                n
+                let rows: Vec<Episode> = decode::<Rows<Episode>>(json, value)?.rows;
+                push_cached_episodes(st, rows)?
             }
             "metadata" => {
-                st.staging.cats = serde_json::from_str::<Metadata>(json)
-                    .map_err(|e| e.to_string())?
-                    .cats;
+                st.staging.cats = decode::<Metadata>(json, value)?.cats;
                 0
             }
             "meta_live" | "meta_vod" | "meta_series" => {
                 let kind = match kind { "meta_live" => 0, "meta_vod" => 1, _ => 2 };
-                let rows = serde_json::from_str::<Rows<Category>>(json).map_err(|e| e.to_string())?.rows;
+                let rows = decode::<Rows<Category>>(json, value)?.rows;
                 if rows.iter().any(|c| c.kind != [iptv_core::model::CategoryKind::Live, iptv_core::model::CategoryKind::Vod, iptv_core::model::CategoryKind::Series][kind]) {
                     return Err("categoria inválida".into());
                 }
@@ -4460,6 +4515,7 @@ impl Engine {
         self.user.favorite_keys = next.favorite_keys;
         self.user.version_choices = next.version_choices;
         self.user.active_profile = id.into();
+        self.cache_seed_history();
         self.access_revision += 1;
         let name = self.user.profiles.iter().find(|p| p.id == id).unwrap().name.clone();
         self.core.dispatch(Action::SelectProfile { id: id.into(), name });

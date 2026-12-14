@@ -264,9 +264,9 @@ export class SourceLoader {
     if (!data) { recordTiming('cache.parsed.missing', 0); return false; }
     let begun = false;
     try {
-      const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+      const m = JSON.parse(dec(data)) as { version: number; signature: string; template?: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
       const expectedKinds = m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : m.version === 4 ? ['metadata', 'vod', 'live', 'episodes'] : ['metadata', 'vod', 'live', 'series', 'episodes'];
-      if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4, 5].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version === 5 ? 5 : m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== expectedKinds.length || expectedKinds.some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
+      if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4, 5, 6].includes(m.version) || (m.version === 6 && (typeof m.template !== 'string' || !raw.parsed_cache_push_compact)) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version >= 5 ? 5 : m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== expectedKinds.length || expectedKinds.some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
       raw.parsed_cache_begin(s.id); begun = true;
       const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
@@ -291,8 +291,8 @@ export class SourceLoader {
           if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
           if (m.version === 3 && (part.kind === 'metadata' ? !['episodes', 'metadata'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
           if (m.version === 4 && (part.kind === 'metadata' ? !['meta_live', 'meta_vod', 'meta_series'].includes(kind) : part.kind === 'episodes' ? !['series', 'episodes'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
-          if (m.version === 5 && (part.kind === 'metadata' ? !['meta_live', 'meta_vod', 'meta_series'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
-          const count = raw.parsed_cache_push!(kind, json);
+          if (m.version >= 5 && (part.kind === 'metadata' ? !['meta_live', 'meta_vod', 'meta_series'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
+          const count = m.version === 6 ? raw.parsed_cache_push_compact!(kind, json, m.template!) : raw.parsed_cache_push!(kind, json);
           if (kind === 'metadata') metadata++;
           else if (kind.startsWith('meta_')) metadataKinds.add(kind);
           else counts[kind] += count;
@@ -301,18 +301,18 @@ export class SourceLoader {
           }
         };
         const prioritize = async () => {
-          if (m.version !== 5 || part.kind === 'metadata') return;
+          if (m.version < 5 || part.kind === 'metadata') return;
           if (!parts.some(p => p.kind === 'live' || p.kind === 'vod' || p.kind === 'series')) return;
           const kind = requested();
           const index = parts.findIndex(p => p.kind === kind);
           if (index >= 0) await readPart(parts.splice(index, 1)[0]);
         };
-        if (m.version >= 3) await readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled(), m.version === 5 ? prioritize : undefined);
+        if (m.version >= 3) await readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled(), m.version >= 5 ? prioritize : undefined);
         else push(part.kind, dec(bytes));
         if (performance.now() - sliceStart >= 8) { await tick(); sliceStart = performance.now(); }
       };
       while (parts.length) {
-        if (m.version === 5 && parts[0].kind !== 'metadata') {
+        if (m.version >= 5 && parts[0].kind !== 'metadata') {
           const selected = requested();
           let preferred: string[] = [];
           try { const result: unknown = JSON.parse(raw.cache_kind_order?.(this.d.nowSec()) ?? '[]'); if (Array.isArray(result)) preferred = result.filter((x): x is string => typeof x === 'string'); } catch { /* ordem padrão */ }
@@ -338,7 +338,8 @@ export class SourceLoader {
         recordTiming('cache.index', performance.now() - indexStart);
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
       } else raw.parsed_cache_commit();
-      if (m.version < 5) this.pendingParsed.add(s.id);
+      const latest = raw.parsed_cache_template && raw.parsed_cache_page_compact && raw.parsed_cache_push_compact ? 6 : 5;
+      if (m.version < latest) this.pendingParsed.add(s.id);
       return true;
     } catch (error) {
       recordTiming('cache.parsed.failed', 0);
@@ -367,6 +368,8 @@ export class SourceLoader {
     const raw = this.d.core.raw;
     if (!raw.parsed_cache_version || !raw.parsed_cache_epoch || !raw.parsed_cache_page) return false;
     const epoch = raw.parsed_cache_epoch();
+    const compact = !!(raw.parsed_cache_template && raw.parsed_cache_page_compact && raw.parsed_cache_push_compact);
+    const template = compact ? raw.parsed_cache_template!(s.id) : '';
     const gen = this.parsedGeneration.get(s.id) ?? 0;
     const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const parts: { key: string; kind: string }[] = [];
@@ -379,8 +382,9 @@ export class SourceLoader {
         while (!done) {
           if (!published) this.checkCancelled();
           if (!current()) throw new Error('geração alterada');
-          // Também limita a desserialização de cada página quando ela for adotada na interface.
-          const page = raw.parsed_cache_page(s.id, kind, offset, 64);
+          // Episódios têm representação tipada compacta; índices visíveis usam fatias menores.
+          const limit = compact && kind === 'episodes' ? 128 : 64;
+          const page = compact ? raw.parsed_cache_page_compact!(s.id, kind, offset, limit, template) : raw.parsed_cache_page(s.id, kind, offset, limit);
           const info = JSON.parse(page) as { next: number; done: boolean; rows: unknown[] };
           if (!kind.startsWith('meta_')) counts[kind] += info.rows.length;
           await bundle.push(kind, enc(page));
@@ -401,7 +405,7 @@ export class SourceLoader {
       if (!current()) throw new Error('geração alterada');
       const previous = await this.d.blobs.get(`parsed:${s.id}:manifest`);
       if (!current()) throw new Error('geração alterada');
-      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: 5, signature: this.parsedSignature(s), counts, parts })));
+      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: compact ? 6 : 5, ...(compact ? { template } : {}), signature: this.parsedSignature(s), counts, parts })));
       if (!current()) {
         const saved = await this.d.blobs.get(`parsed:${s.id}:manifest`);
         if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) { if (previous) await this.d.blobs.put(`parsed:${s.id}:manifest`, previous); else await this.d.blobs.delete(`parsed:${s.id}:manifest`); } } catch { /* manifesto inválido */ } }
@@ -448,6 +452,7 @@ export class SourceLoader {
     onStage?.('search', loaded, sources.length);
     if (onStage) await tick();
     this.d.core.raw.prepare_search();
+    this.d.core.raw.cache_seed_history?.();
     // Após um fallback, comece a gravação fatiada sem esperar EPG ou reprodução terminar.
     void this.persistPendingParsed(sources);
     if (!deferExtras) {
