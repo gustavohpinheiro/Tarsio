@@ -106,6 +106,27 @@ fn perfil_infantil_filtra_pagina_e_resolucao_por_numero() {
 }
 
 #[test]
+fn perfil_infantil_sem_pin_filtra_e_permite_sair() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = m3u_source("s1", "http://127.0.0.1:9/lista");
+    rt.write(|st| st.add_source(&source).unwrap());
+    rt.dispatch(Action::SourcesLoaded(vec![source]));
+    rt.dispatch(Action::SourceFetched { source_id: "s1".into(), bytes: Arc::from(M3U.as_bytes()) });
+    idle(&rt);
+    let id = rt.write(|st| {
+        let id = st.add_profile("Criança").unwrap();
+        st.set_child_policy(id, &ChildPolicy { child: true, allowed: vec![] }, "").unwrap();
+        id
+    });
+    rt.select_profile(id, "Criança".into(), None).unwrap();
+    idle(&rt);
+    assert_eq!(rt.snapshot().catalog.total, 0);
+    rt.select_profile(1, "Padrão".into(), None).unwrap();
+    assert_eq!(rt.snapshot().profile.id, "1");
+}
+
+#[test]
 fn adicionar_fonte_m3u_baixa_grava_e_reinjeta_actions() {
     let srv = serve(|_| (200, M3U.to_string()));
     let dir = tempfile::tempdir().unwrap();

@@ -2602,7 +2602,7 @@ impl Engine {
 
     pub fn child_policy(&self, id: i64, pin: String) -> Res<ChildProfilePolicy> {
         self.rt.read(|st| {
-            if pin.len() != 4 || !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
+            if st.has_pin()? && !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
             let policy = st.child_policy(id)?;
             Ok(ChildProfilePolicy { child: policy.child, allowed: policy.allowed.into_iter().map(|g| ChildCategoryGrant {
                 source_id: g.source_id, category_id: g.category_id,
@@ -2614,7 +2614,7 @@ impl Engine {
     pub fn child_categories(&self, id: i64, source_id: String, kind: MediaKind, pin: String) -> Res<Vec<ChildCategoryOption>> {
         if kind == MediaKind::Episode { return Err(FfiError::Invalid { detail: "episódios usam a categoria da série".into() }); }
         self.rt.read(|st| {
-            if pin.len() != 4 || !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
+            if st.has_pin()? && !st.verify_pin(&pin)? { return Err(iptv_store::StoreError::WrongPin.into()); }
             let policy = st.child_policy(id)?;
             Ok(st.categories(&source_id, kind.store_kind(), false)?.into_iter().map(|c| {
                 let allowed = policy.allowed.iter().any(|g| g.source_id == source_id && g.kind == kind.store_kind() && g.category_id == c.id);

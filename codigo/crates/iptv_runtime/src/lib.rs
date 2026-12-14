@@ -291,9 +291,9 @@ impl Runtime {
         let current = self.snapshot().profile.id.parse().unwrap_or(1);
         let st = lock(&self.inner.reader);
         let policy = st.child_policy(current)?;
-        if current != id && policy.child {
+        if current != id && policy.child && st.has_pin()? {
             let pin = pin.unwrap_or("");
-            if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) || !st.verify_pin(pin)? {
+            if !st.verify_pin(pin)? {
                 return Err(iptv_store::StoreError::WrongPin.into());
             }
         }

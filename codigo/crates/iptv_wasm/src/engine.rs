@@ -4228,8 +4228,7 @@ impl Engine {
     }
 
     fn valid_child_pin(&mut self, pin: &str) -> bool {
-        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) { return false; }
-        self.verify_pin(pin)
+        !self.has_pin() || self.verify_pin(pin)
     }
 
     fn verify_pin(&mut self, pin: &str) -> bool {
@@ -4315,9 +4314,6 @@ impl Engine {
     /// Define (ou remove, com PIN vazio) o PIN parental. `salt` vem da casca (aleatório).
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
         if self.active_child() { return Err("PIN necessário".into()); }
-        if self.user.profiles.iter().any(|p| p.child) && (pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit())) {
-            return Err("perfis infantis exigem PIN de quatro dígitos".into());
-        }
         self.recommendation_revision += 1;
         if pin.is_empty() {
             self.access_revision += 1;

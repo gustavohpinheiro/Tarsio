@@ -851,11 +851,12 @@ fn politica_infantil_nativa_persiste_por_perfil_e_exige_pin() {
     assert_eq!(st.count_items_for_profile(Some(ana), CategoryKind::Live, "s1", None, Default::default()).unwrap(), 1);
     assert_eq!(st.count_items_for_profile(Some(ana), CategoryKind::Vod, "s1", None, Default::default()).unwrap(), 0);
     assert!(!st.child_policy(DEFAULT_PROFILE_ID).unwrap().child);
-    assert!(st.clear_pin("1234").is_err());
-    assert!(st.change_pin("1234", "12345").is_err());
+    st.change_pin("1234", "12345").unwrap();
+    st.clear_pin("12345").unwrap();
+    st.set_child_policy(ana, &policy, "").unwrap();
+    assert_eq!(st.child_policy(ana).unwrap(), policy);
     st.remove_profile(ana).unwrap();
     assert!(st.child_policy(ana).is_err());
-    st.clear_pin("1234").unwrap();
 }
 
 #[test]

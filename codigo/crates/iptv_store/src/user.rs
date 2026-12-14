@@ -115,9 +115,9 @@ impl Store {
             .unwrap_or_else(|| Ok(ChildPolicy::default()))
     }
 
-    /// A edição de uma política infantil sempre exige o PIN parental de quatro dígitos.
+    /// A edição de uma política infantil exige o PIN parental quando configurado.
     pub fn set_child_policy(&mut self, id: i64, policy: &ChildPolicy, pin: &str) -> Result<()> {
-        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) || !self.verify_pin(pin)? {
+        if self.has_pin()? && !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
         }
         if !self.profiles()?.iter().any(|p| p.id == id) {
@@ -442,9 +442,6 @@ impl Store {
         if !self.verify_pin(current)? {
             return Err(StoreError::WrongPin);
         }
-        if new.len() != 4 && self.profiles()?.iter().any(|p| self.child_policy(p.id).map_or(true, |policy| policy.child)) {
-            return Err(StoreError::Invalid("perfis infantis exigem PIN de quatro dígitos".into()));
-        }
         self.store_pin(new)
     }
 
@@ -496,9 +493,6 @@ impl Store {
     pub fn clear_pin(&mut self, pin: &str) -> Result<()> {
         if !self.verify_pin(pin)? {
             return Err(StoreError::WrongPin);
-        }
-        if self.profiles()?.iter().any(|p| self.child_policy(p.id).map_or(true, |policy| policy.child)) {
-            return Err(StoreError::Invalid("perfis infantis exigem PIN de quatro dígitos".into()));
         }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM parental", [])?;
