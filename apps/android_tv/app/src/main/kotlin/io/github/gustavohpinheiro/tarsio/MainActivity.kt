@@ -174,7 +174,6 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         if (core.state.value.screen != ScreenId.PLAYER) {
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
-                runCatching { core.tmdbLoadStoredKey() }
                 runCatching { core.imdbAutoCheck() }
             }
         }
