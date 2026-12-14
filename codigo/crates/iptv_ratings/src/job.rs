@@ -107,6 +107,10 @@ impl NeededSet {
         Self::default()
     }
 
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { items: HashMap::with_capacity(capacity), skipped: HashSet::new(), active_count: 0 }
+    }
+
     /// Registra um item. `group` é o nome da categoria na playlist (dicas e ignorados).
     /// Devolve `false` se o título é vazio ou a categoria é ignorada.
     pub fn add(
@@ -389,17 +393,30 @@ pub struct RatingsJobBuilder {
     key_targets: HashMap<String, Vec<usize>>,
     matched_flags: Vec<bool>,
     current_year: i32,
+    expected: usize,
+    reserve_phase: u8,
 }
 
 impl RatingsJobBuilder {
     pub fn new(needed: NeededSet, current_year: i32) -> Self {
+        let expected = needed.len();
         Self { pending: needed.items.into_iter(), skipped: Some(needed.skipped), skipped_rest: None,
             needed: NeededSet::new(), keys: HashSet::new(), targets: Vec::new(),
-            key_targets: HashMap::new(), matched_flags: Vec::new(), current_year }
+            key_targets: HashMap::new(), matched_flags: Vec::new(), current_year, expected, reserve_phase: 0 }
     }
 
     /// Devolve verdadeiro enquanto há mais trabalho.
     pub fn step(&mut self, limit: usize) -> bool {
+        // Cada reserva é uma etapa distinta, antes de inserir itens e provocar realocações grandes.
+        match self.reserve_phase {
+            0 => self.needed = NeededSet::with_capacity(self.expected),
+            1 => self.keys = HashSet::with_capacity(self.expected),
+            2 => self.key_targets = HashMap::with_capacity(self.expected),
+            3 => self.targets = Vec::with_capacity(self.expected),
+            4 => self.matched_flags = Vec::with_capacity(self.expected),
+            _ => {}
+        }
+        if self.reserve_phase < 5 { self.reserve_phase += 1; return true; }
         for _ in 0..limit.max(1) {
             if let Some((key, item)) = self.pending.next() {
                 if self.skipped.as_ref().is_some_and(|s| s.contains(&key)) { continue; }

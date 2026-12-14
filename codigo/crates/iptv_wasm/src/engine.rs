@@ -2472,7 +2472,7 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.imdb_queue_job = Some(ImdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, names, needed: iptv_ratings::NeededSet::new() });
+            pos: 0, series: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
     }
 
     /// Devolve verdadeiro enquanto restam itens; erro se o catálogo ou notas mudaram.
@@ -2635,7 +2635,7 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.tmdb_queue_job = Some(TmdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, all, names, seen: HashSet::new() });
+            pos: 0, series: false, all, names, seen: HashSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
     }
 
     /// Cada lote contém no máximo `limit` itens de entrada e é serializado separadamente.

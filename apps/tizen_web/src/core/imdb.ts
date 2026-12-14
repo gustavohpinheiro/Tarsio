@@ -325,7 +325,12 @@ export class ImdbManager {
       let more: boolean;
       do {
         if (this.ctl?.signal.aborted) throw new Error('cancelado');
-        more = samples.sample(() => this.raw.imdb_queue_step!(32));
+        more = samples.sample(() => {
+          const start = nowMs();
+          let pending: boolean;
+          do { pending = this.raw.imdb_queue_step!(32); } while (pending && nowMs() - start < 8);
+          return pending;
+        });
         if (more) await yieldToUi();
       } while (more);
       return timeSync('background.imdb.queue.result', () => this.raw.imdb_queue_result!());
@@ -353,7 +358,12 @@ export class ImdbManager {
       let more: boolean;
       do {
         if (this.ctl?.signal.aborted) throw new Error('cancelado');
-        more = samples.sample(() => this.raw.imdb_job_prepare_step!(32));
+        more = samples.sample(() => {
+          const start = nowMs();
+          let pending: boolean;
+          do { pending = this.raw.imdb_job_prepare_step!(32); } while (pending && nowMs() - start < 8);
+          return pending;
+        });
         if (more) await yieldToUi();
       } while (more);
       return timeSync('background.imdb.job.finish', () => this.raw.imdb_job_prepare_finish!());

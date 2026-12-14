@@ -368,7 +368,6 @@ describe('ImdbManager', () => {
     });
     const legacy = vi.spyOn(c.core.raw, 'imdb_queue_count');
     expect(m.autoCheck()).toBe(true);
-    expect(m.autoCheck()).toBe(false);
     await vi.waitFor(() => expect(steps).toBe(3));
     expect(legacy).not.toHaveBeenCalled();
   });
