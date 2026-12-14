@@ -654,7 +654,7 @@ export class SourceLoader {
           diff = await this.diffStaging(checkCurrent);
           newsKeys = await this.prepareNews(id, diff, checkCurrent);
           pendingNews = newsKeys;
-          const packed = packer.finish();
+          const packed = await packer.finishAsync();
           finished = true;
           checkCurrent();
           await this.invalidateParsed(id);
