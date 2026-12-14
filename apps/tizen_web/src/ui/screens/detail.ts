@@ -521,6 +521,11 @@ export class DetailScreen implements Screen {
   }
 
   private render(): void {
+    const posterUrl = tmdbImgUrl(this.meta?.poster || this.item.cover, 'w780') || (this.item.cover ?? '');
+    const existingPoster = this.body.querySelector<HTMLImageElement>('.detail-cover-img');
+    const poster = existingPoster && existingPoster.dataset.posterUrl === posterUrl && this.ctx.snap().settings.logos
+      ? existingPoster : null;
+    if (poster) poster.remove();
     releaseImages(this.body);
     clear(this.body);
     this.btnEls = [];
@@ -532,9 +537,10 @@ export class DetailScreen implements Screen {
     this.renderBackdrop(it);
 
     const cover = h('div', { class: 'cover' });
-    const posterUrl = tmdbImgUrl(this.meta?.poster || it.cover, 'w780') || (it.cover ?? '');
     if (posterUrl && this.ctx.snap().settings.logos) {
-      cover.appendChild(lazyImg(posterUrl, 300, 450, 'detail-cover-img'));
+      const img = poster || lazyImg(posterUrl, 300, 450, 'detail-cover-img');
+      img.dataset.posterUrl = posterUrl;
+      cover.appendChild(img);
     }
 
     const metaText = formatDetailMeta(it, this.meta);
