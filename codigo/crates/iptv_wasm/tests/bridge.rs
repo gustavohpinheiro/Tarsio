@@ -67,6 +67,11 @@ fn versoes_exigem_ano_e_escolha_e_por_perfil() {
     let other = versions[1]["id"].as_str().unwrap();
     e.choose_version(other).unwrap();
     assert_eq!(page(&e, "vod", "", 0, 10)["items"][0]["id"], other);
+    let saved = e.user_json();
+    let mut restored = Engine::new();
+    restored.load_user_json(&saved).unwrap();
+    restored.load_m3u("s", playlist, None).unwrap();
+    assert_eq!(page(&restored, "vod", "", 0, 10)["items"][0]["id"], other);
     e.add_profile("p", "Pessoa").unwrap();
     e.select_profile("p").unwrap();
     assert_eq!(page(&e, "vod", "", 0, 10)["items"][0]["id"], first);

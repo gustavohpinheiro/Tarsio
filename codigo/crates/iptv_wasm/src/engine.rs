@@ -1579,15 +1579,23 @@ impl Engine {
 
     fn prepare_version_index(&self, kind: Kind) {
         if self.version_indexes.borrow()[kind as usize].as_ref().is_some_and(|index| index.epoch == self.store.epoch) { return; }
-        let mut candidates: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut candidates: HashMap<(iptv_core::model::CategoryKind, String, i32), Vec<u32>> = HashMap::new();
         for pos in 0..self.store.len(kind) as u32 {
-            if let Some(key) = self.version_key(kind, pos) { candidates.entry(key).or_default().push(pos); }
+            let (title, year) = match kind {
+                Kind::Live => (self.store.live[pos as usize].name.as_str(), None),
+                Kind::Vod => { let x = &self.store.vod[pos as usize]; (x.title.as_str(), x.year) },
+                Kind::Series => (self.store.series[pos as usize].title.as_str(), None),
+            };
+            if let Some(key) = iptv_core::versions::title_key(kind.category_kind(), title, year) {
+                candidates.entry(key).or_default().push(pos);
+            }
         }
         let mut groups = vec![u32::MAX; self.store.len(kind)];
         let mut keys = Vec::new();
         let mut members = Vec::new();
         for (key, positions) in candidates {
             if positions.len() < 2 { continue; }
+            let Ok(key) = serde_json::to_string(&key) else { continue; };
             let group = keys.len() as u32;
             keys.push(key);
             for &pos in &positions { groups[pos as usize] = group; }
