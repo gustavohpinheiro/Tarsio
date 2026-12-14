@@ -3,7 +3,7 @@
 import { Core } from '../core/engine';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
-import { autoRefreshDelay } from '../core/boot-delay';
+import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
 import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
@@ -598,13 +598,17 @@ export class App implements Ctx {
     const idleMs = Math.max(0, performance.now() - this.lastInteraction);
     const attempts = this.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
     let retryIdle = false;
+    let nextCheckMs = 15 * 60_000;
+    const now = Date.now();
     const dueSources: SourceRecord[] = [];
     for (const source of sources) {
       const last = fetched[source.id];
       const lastMs = last === undefined ? undefined : last * 1000;
       const worker = isTizen() && typeof Worker !== 'undefined' && source.kind === 'm3u_url';
+      nextCheckMs = nextMaintenanceCheck(nextCheckMs, now, lastMs, source.refresh_hours ?? 24, worker);
       const due = this.core.raw.refresh_in_window?.(source.refresh_hours, lastMs, Date.now(), activity, idleMs, buffering, true, worker)
         ?? this.core.raw.refresh_due?.(source.refresh_hours, lastMs, Date.now(), playing) ?? false;
+      if (activity === 'vod' && buffering && worker && this.core.raw.refresh_due?.(source.refresh_hours, lastMs, now, false)) nextCheckMs = Math.min(nextCheckMs, 5000);
       const attempt = attempts[source.id];
       const retry = this.core.raw.refresh_retry_due?.(source.refresh_hours, attempt?.last, attempt?.failures ?? 0, Date.now()) ?? false;
       if (due && retry) dueSources.push(source);
@@ -612,13 +616,18 @@ export class App implements Ctx {
     }
     const meta = this.imdb.meta;
     const worker = isTizen() && typeof Worker !== 'undefined';
+    if (meta.auto && meta.updatedAt > 0) {
+      nextCheckMs = nextMaintenanceCheck(nextCheckMs, now, (meta.checkedAt || meta.updatedAt) * 1000, 24, worker);
+    }
     const notesDue = (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
+    if (activity === 'vod' && buffering && worker && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, now, activity, idleMs, false, true, worker)) nextCheckMs = Math.min(nextCheckMs, 5000);
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
     if (dueSources.length || notesDue) void this.runMaintenance(dueSources, notesDue);
-    if (retryIdle) this.autoRefreshTimer = window.setTimeout(() => {
+    if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
+    this.autoRefreshTimer = window.setTimeout(() => {
       this.autoRefreshTimer = undefined;
       this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
-    }, Math.max(1000, 180_000 - idleMs));
+    }, Math.max(1000, nextCheckMs));
     bootMeasure('agendar autoRefresh', refreshStart);
   }
 
