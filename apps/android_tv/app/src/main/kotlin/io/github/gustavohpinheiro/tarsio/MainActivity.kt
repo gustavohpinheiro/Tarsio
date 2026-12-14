@@ -19,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -211,7 +213,14 @@ private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
     }
 
     CompositionLocalProvider(LocalBack provides ::back, LocalWatched provides watched, LocalToggleWatched provides watchedVm::toggle) {
-        Row(Modifier.fillMaxSize().background(TN.Graphite)) {
+        Row(Modifier.fillMaxSize().background(TN.Graphite).onPreviewKeyEvent { event ->
+            val key = event.nativeKeyEvent
+            if ((key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                if (route == Route.Player) playerVm.close()
+                go(Route.Search)
+                true
+            } else key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST
+        }) {
             if (route.isRoot) SideRail(current = route, onSelect = { go(it) })
             when (val r = route) {
                 Route.Home -> HomeScreen(
