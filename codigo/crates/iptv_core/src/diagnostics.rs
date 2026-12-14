@@ -60,10 +60,16 @@ fn d(fault: Fault, message: &str, hint: &str, retryable: bool) -> Diagnosis {
 /// Classifica um erro e produz a explicação para o usuário.
 pub fn classify(err: &PlaybackError) -> Diagnosis {
     match err {
-        PlaybackError::HttpStatus(401 | 403) => d(
+        PlaybackError::HttpStatus(401) => d(
             Fault::Provider,
             "O provedor recusou o acesso (usuário ou senha inválidos, assinatura vencida ou limite de conexões).",
             "Confira os dados da fonte e a validade da assinatura com o seu provedor.",
+            false,
+        ),
+        PlaybackError::HttpStatus(403) => d(
+            Fault::Provider,
+            "Acesso negado pelo servidor: pode ser bloqueio da conta, da região ou do IP.",
+            "Fale com o provedor para verificar o acesso.",
             false,
         ),
         PlaybackError::HttpStatus(404 | 410) => d(
@@ -74,8 +80,8 @@ pub fn classify(err: &PlaybackError) -> Diagnosis {
         ),
         PlaybackError::HttpStatus(429) => d(
             Fault::Provider,
-            "O provedor limitou as requisições (muitas conexões simultâneas).",
-            "Feche outras telas ou aparelhos usando a mesma conta e tente de novo.",
+            "O servidor do provedor limitou as requisições.",
+            "Aguarde e tente novamente; se persistir, fale com o provedor.",
             true,
         ),
         PlaybackError::HttpStatus(c) if (500..=599).contains(c) => d(
@@ -161,4 +167,229 @@ pub fn classify_message(msg: &str) -> Option<PlaybackError> {
         }
     }
     None
+}
+
+/// Evidências já observadas pela plataforma; nenhum teste de rede é feito aqui.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct DiagnosticEvidence {
+    pub offline: bool,
+    pub has_played: bool,
+    pub message: String,
+    pub http_status: Option<u16>,
+    pub account_status: Option<String>,
+    pub expires_at: Option<i64>,
+    pub now: Option<i64>,
+    pub active_connections: Option<u32>,
+    pub max_connections: Option<u32>,
+}
+
+/// Chave estável para localização na interface; não expõe endereço nem credenciais.
+pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
+    let message = e.message.to_ascii_lowercase();
+    if e.offline {
+        return "offline";
+    }
+    if let Some(status) = &e.account_status {
+        let status = status.to_ascii_lowercase();
+        if status == "expired" {
+            return "account_expired";
+        }
+        if status == "disabled" || status == "banned" || status == "blocked" {
+            return "account_disabled";
+        }
+    }
+    if e.expires_at
+        .zip(e.now)
+        .is_some_and(|(expires, now)| expires > 0 && expires <= now)
+    {
+        return "account_expired";
+    }
+    if message.contains("account_expired") {
+        return "account_expired";
+    }
+    if message.contains("account_disabled") {
+        return "account_disabled";
+    }
+    if message.contains("account_auth") {
+        return "auth";
+    }
+    if message.contains("source_empty")
+        || message.contains("source_invalid")
+        || message.contains("source_truncated")
+    {
+        return "playlist_invalid";
+    }
+    if message.contains("dns")
+        || message.contains("enotfound")
+        || message.contains("eai_again")
+        || message.contains("unknownhost")
+    {
+        return "dns";
+    }
+    if e.has_played
+        && (message.contains("erro de mídia 4") || message.contains("media_err_src_not_supported"))
+    {
+        return "network";
+    }
+    if message.contains("not_supported")
+        || message.contains("nosupport")
+        || message.contains("codec")
+        || message.contains("erro de mídia 4")
+        || message.contains("media_err_src_not_supported")
+        || message.contains("player_error_not_supported")
+    {
+        return "unsupported";
+    }
+    if message.contains("timeout")
+        || message.contains("timed out")
+        || message.contains("tempo esgotado")
+    {
+        return "timeout";
+    }
+    let http = e.http_status.or_else(|| {
+        let text = message
+            .strip_prefix("http ")
+            .or_else(|| message.strip_prefix("http:"))?;
+        text.split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    });
+    match http {
+        Some(401) => "auth",
+        Some(403) => "forbidden",
+        Some(404 | 410) => "removed",
+        Some(500..=599) => "provider_down",
+        _ if message.contains("network")
+            || message.contains("failed to fetch")
+            || message.contains("connection_failed")
+            || message.contains("erro de rede") =>
+        {
+            "network"
+        }
+        _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod human_diagnostic_tests {
+    use super::*;
+    #[test]
+    fn conexoes_sao_aviso_e_erro_ambiguo_apos_reproducao_e_rede() {
+        let e = DiagnosticEvidence {
+            active_connections: Some(1),
+            max_connections: Some(1),
+            http_status: Some(503),
+            ..Default::default()
+        };
+        assert_eq!(diagnostic_key(&e), "provider_down");
+        let e = DiagnosticEvidence {
+            has_played: true,
+            message: "erro de mídia 4".into(),
+            ..Default::default()
+        };
+        assert_eq!(diagnostic_key(&e), "network");
+        let e = DiagnosticEvidence {
+            message: "erro de mídia 4".into(),
+            ..Default::default()
+        };
+        assert_eq!(diagnostic_key(&e), "unsupported");
+        let e = DiagnosticEvidence {
+            http_status: Some(401),
+            ..Default::default()
+        };
+        assert_eq!(diagnostic_key(&e), "auth");
+        let e = DiagnosticEvidence {
+            http_status: Some(403),
+            ..Default::default()
+        };
+        assert_eq!(diagnostic_key(&e), "forbidden");
+    }
+    #[test]
+    fn classifica_evidencias_sem_inventar_causa() {
+        for (input, expected) in [
+            (
+                DiagnosticEvidence {
+                    offline: true,
+                    ..Default::default()
+                },
+                "offline",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "getaddrinfo ENOTFOUND".into(),
+                    ..Default::default()
+                },
+                "dns",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "timeout".into(),
+                    ..Default::default()
+                },
+                "timeout",
+            ),
+            (
+                DiagnosticEvidence {
+                    http_status: Some(403),
+                    ..Default::default()
+                },
+                "forbidden",
+            ),
+            (
+                DiagnosticEvidence {
+                    http_status: Some(410),
+                    ..Default::default()
+                },
+                "removed",
+            ),
+            (
+                DiagnosticEvidence {
+                    http_status: Some(503),
+                    ..Default::default()
+                },
+                "provider_down",
+            ),
+            (
+                DiagnosticEvidence {
+                    account_status: Some("Disabled".into()),
+                    ..Default::default()
+                },
+                "account_disabled",
+            ),
+            (
+                DiagnosticEvidence {
+                    expires_at: Some(100),
+                    now: Some(101),
+                    ..Default::default()
+                },
+                "account_expired",
+            ),
+            (
+                DiagnosticEvidence {
+                    active_connections: Some(2),
+                    max_connections: Some(2),
+                    ..Default::default()
+                },
+                "unknown",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "PLAYER_ERROR_NOT_SUPPORTED_FORMAT".into(),
+                    ..Default::default()
+                },
+                "unsupported",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "source_empty".into(),
+                    ..Default::default()
+                },
+                "playlist_invalid",
+            ),
+        ] {
+            assert_eq!(diagnostic_key(&input), expected);
+        }
+    }
 }

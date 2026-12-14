@@ -78,6 +78,7 @@ export class LiveScreen extends MainScreen {
       rowH: 76,
       viewportH: 748,
       focusRerender: true,
+      showPosition: true,
       render: (el, it, i) => {
         el.className = 'vcell row focusable';
         el.textContent = '';
@@ -135,8 +136,16 @@ export class LiveScreen extends MainScreen {
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
     const left = h('div', { class: 'col', style: { width: '440px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
     const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.empty);
-    const right = h('div', { class: 'col', style: { flex: '1' } }, this.previewBox, this.epgBox);
-    this.content.appendChild(h('div', { class: 'cols' }, left, mid, right));
+    const right = h(
+      'div',
+      { class: 'col col-preview', style: { flex: '1' } },
+      h('div', { class: 'preview-frame' }, this.previewBox),
+      this.epgBox,
+    );
+    this.el.classList.add('screen-live');
+    this.content.appendChild(
+      h('div', { class: 'cols' }, left, h('div', { class: 'col-gap' }), mid, h('div', { class: 'col-gap' }), right),
+    );
     this.buildCats();
     const last = ctx.prefs().lastLiveCategory;
     const idx = Math.max(0, this.cats.findIndex((c) => c.id === last));

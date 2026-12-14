@@ -58,6 +58,8 @@ pub struct Store {
     pub cats: [Vec<Category>; 3],
     /// categoria → posições; a chave "" agrupa os itens sem categoria.
     pub by_cat: [HashMap<String, Vec<u32>>; 3],
+    /// Nome normalizado → categorias originais; reconstruído com o mesmo epoch de `by_cat`.
+    pub recommendation_categories: HashMap<String, Vec<(Kind, String)>>,
     pub by_id: HashMap<String, (Kind, u32)>,
     pub by_number: HashMap<u32, u32>,
     /// Episódios Xtream (carregados sob demanda por série), em forma completa.
@@ -73,6 +75,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub fn is_auto_numbered(&self, id: &str) -> bool {
+        self.auto_numbered.contains(id)
+    }
+
     pub fn len(&self, kind: Kind) -> usize {
         match kind {
             Kind::Live => self.live.len(),
@@ -174,6 +180,20 @@ impl Store {
                 .entry(s.category_id.clone().unwrap_or_default())
                 .or_default()
                 .push(i as u32);
+        }
+        self.recommendation_categories.clear();
+        for kind in [Kind::Vod, Kind::Series] {
+            let mut keys: Vec<_> = self.by_cat[kind as usize].keys().collect();
+            keys.sort_unstable();
+            for id in keys {
+                let normalized = iptv_core::recommendations::normalize_category(id);
+                if !normalized.is_empty() {
+                    self.recommendation_categories
+                        .entry(normalized)
+                        .or_default()
+                        .push((kind, id.clone()));
+                }
+            }
         }
         // categorias sem itens somem; ordem estável
         for k in 0..3 {

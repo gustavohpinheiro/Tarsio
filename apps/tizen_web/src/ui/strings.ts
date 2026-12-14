@@ -26,6 +26,7 @@ const S: Record<string, Row> = {
   'common.loading': ['Carregando…', 'Loading…', 'Cargando…'],
   'common.none': ['Nada por aqui', 'Nothing here', 'Nada aquí'],
   'common.items': ['itens', 'items', 'elementos'],
+  'home.source_news': ['Novidades da lista', 'New from your lists', 'Novedades de la lista'],
   'home.continue': ['Continuar assistindo', 'Continue watching', 'Continuar viendo'],
   'home.favorites': ['Favoritos', 'Favorites', 'Favoritos'],
   'home.sources': ['Suas fontes', 'Your sources', 'Tus fuentes'],
@@ -39,10 +40,17 @@ const S: Record<string, Row> = {
   'live.favorite': ['Favoritar', 'Favorite', 'Favorito'],
   'live.favorites_cat': ['★ Favoritos', '★ Favorites', '★ Favoritos'],
   'live.locked': ['Categoria bloqueada. Digite o PIN.', 'Locked category. Enter the PIN.', 'Categoría bloqueada. Introduce el PIN.'],
+  'player.next_button': ['Próximo episódio', 'Next episode', 'Próximo episodio'],
+  'player.channel_up': ['Canal +', 'Channel +', 'Canal +'],
+  'player.channel_down': ['Canal −', 'Channel −', 'Canal −'],
+  'player.last': ['Último canal', 'Last channel', 'Último canal'],
   'player.tracks': ['Faixas e opções', 'Tracks and options', 'Pistas y opciones'],
   'player.audio': ['Áudio', 'Audio', 'Audio'],
   'player.subtitles': ['Legendas', 'Subtitles', 'Subtítulos'],
   'player.subtitles_off': ['Sem legenda', 'No subtitles', 'Sin subtítulos'],
+  'player.aspect_auto': ['Automático', 'Automatic', 'Automático'],
+  'player.aspect_zoom': ['Zoom', 'Zoom', 'Zoom'],
+  'player.aspect_fill': ['Esticar', 'Stretch', 'Estirar'],
   'player.aspect': ['Proporção', 'Aspect ratio', 'Proporción'],
   'player.catchup': ['Reassistir (catch-up)', 'Watch again (catch-up)', 'Ver de nuevo (catch-up)'],
   'player.catchup_none': ['Este canal não oferece catch-up.', 'This channel has no catch-up.', 'Este canal no ofrece catch-up.'],
@@ -50,7 +58,7 @@ const S: Record<string, Row> = {
   'player.error': ['Não foi possível reproduzir.', 'Could not play this stream.', 'No se pudo reproducir.'],
   'player.buffering': ['Carregando…', 'Buffering…', 'Cargando…'],
   'player.resume_from': ['Retomando de {0}', 'Resuming from {0}', 'Reanudando desde {0}'],
-  'player.tracks_none': ['Nenhuma faixa extra disponível', 'No extra tracks available', 'No hay pistas adicionales'],
+  'player.tracks_none': ['Este conteúdo não tem faixas alternativas', 'This content has no alternative tracks', 'Este contenido no tiene pistas alternativas'],
   'guide.title': ['Guia de programação', 'Programme guide', 'Guía de programación'],
   'guide.no_epg': ['Sem EPG carregado. Configure a URL do EPG em Configurações.', 'No EPG loaded. Set the EPG URL in Settings.', 'Sin EPG cargada. Configura la URL en Ajustes.'],
   'guide.no_programme': ['(sem programação)', '(no programme)', '(sin programación)'],
@@ -69,6 +77,45 @@ const S: Record<string, Row> = {
   'search.empty': ['Nenhum resultado', 'No results', 'Sin resultados'],
   'set.sources': ['Fontes', 'Sources', 'Fuentes'],
   'set.epg': ['Guia (EPG)', 'Guide (EPG)', 'Guía (EPG)'],
+  'key.up': ["Cima", "Up", "Arriba"],
+  'key.down': ["Baixo", "Down", "Abajo"],
+  'key.left': ["Esquerda", "Left", "Izquierda"],
+  'key.right': ["Direita", "Right", "Derecha"],
+  'key.ok': ["Confirmar", "Confirm", "Confirmar"],
+  'key.back': ["Voltar", "Back", "Volver"],
+  'key.play_pause': ["Reproduzir / pausar", "Play / pause", "Reproducir / pausar"],
+  'key.play': ["Reproduzir", "Play", "Reproducir"],
+  'key.pause': ["Pausar", "Pause", "Pausar"],
+  'key.stop': ["Parar", "Stop", "Detener"],
+  'key.ff': ["Avançar", "Fast forward", "Avanzar"],
+  'key.rw': ["Retroceder", "Rewind", "Retroceder"],
+  'key.ch_up': ["Canal +", "Channel +", "Canal +"],
+  'key.ch_down': ["Canal −", "Channel −", "Canal −"],
+  'key.red': ["Vermelho", "Red", "Rojo"],
+  'key.green': ["Verde", "Green", "Verde"],
+  'key.yellow': ["Amarelo", "Yellow", "Amarillo"],
+  'key.blue': ["Azul", "Blue", "Azul"],
+  'key.info': ["Informações", "Information", "Información"],
+  'key.guide': ["Guia", "Guide", "Guía"],
+  'key.menu': ["Menu", "Menu", "Menú"],
+  'key.0': ["0", "0", "0"],
+  'key.1': ["1", "1", "1"],
+  'key.2': ["2", "2", "2"],
+  'key.3': ["3", "3", "3"],
+  'key.4': ["4", "4", "4"],
+  'key.5': ["5", "5", "5"],
+  'key.6': ["6", "6", "6"],
+  'key.7': ["7", "7", "7"],
+  'key.8': ["8", "8", "8"],
+  'key.9': ["9", "9", "9"],
+  'set.shortcuts_conflict': ['Tecla já usada; escolha outra. Voltar cancela.', 'Key already in use; choose another. Back cancels.', 'Tecla ya asignada; elige otra. Volver cancela.'],
+  'set.profile_tizen': ['Samsung Tizen', 'Samsung Tizen', 'Samsung Tizen'],
+  'set.profile_webos': ['LG webOS', 'LG webOS', 'LG webOS'],
+  'set.profile_android': ['Android TV', 'Android TV', 'Android TV'],
+  'set.profile_pc': ['Teclado do PC', 'PC keyboard', 'Teclado de PC'],
+  'set.shortcuts': ['Atalhos', 'Shortcuts', 'Atajos'],
+  'set.shortcuts_reset': ['Restaurar padrão', 'Restore defaults', 'Restaurar valores'],
+  'set.shortcuts_pick': ['Pressione a próxima tecla. Voltar cancela.', 'Press the next key. Back cancels.', 'Pulsa la siguiente tecla. Volver cancela.'],
   'set.player': ['Player', 'Player', 'Reproductor'],
   'set.parental': ['Controle parental', 'Parental control', 'Control parental'],
   'set.language': ['Idioma', 'Language', 'Idioma'],
@@ -85,6 +132,9 @@ const S: Record<string, Row> = {
   'set.epg_load': ['Baixar EPG agora', 'Download EPG now', 'Descargar EPG ahora'],
   'set.epg_shift': ['Ajuste de horário do EPG (horas)', 'EPG time shift (hours)', 'Ajuste horario de la EPG (horas)'],
   'set.epg_status': ['EPG: {0} canais casados', 'EPG: {0} channels matched', 'EPG: {0} canales emparejados'],
+  'buffer.fast': ['Troca rápida de canal', 'Fast channel switching', 'Cambio rápido de canal'],
+  'buffer.balanced': ['Equilibrado', 'Balanced', 'Equilibrado'],
+  'buffer.unstable': ['Rede instável', 'Unstable network', 'Red inestable'],
   'set.buffer': ['Buffer inicial', 'Initial buffer', 'Búfer inicial'],
   'set.passthrough': ['Áudio passthrough', 'Audio passthrough', 'Audio passthrough'],
   'set.user_agent': ['User-Agent global (opcional)', 'Global User-Agent (optional)', 'User-Agent global (opcional)'],
@@ -123,6 +173,8 @@ const S: Record<string, Row> = {
   'status.done': ['Fonte atualizada: {0}', 'Source updated: {0}', 'Fuente actualizada: {0}'],
   'status.error': ['Falha em {0}: {1}', 'Failed on {0}: {1}', 'Error en {0}: {1}'],
   'onb.lang_hint': ['Escolha com as setas e OK.', 'Pick with the arrows and OK.', 'Elige con las flechas y OK.'],
+  'onb.instructions': ['1. Peça ao seu provedor uma lista M3U (endereço ou arquivo) ou dados Xtream. 2. Em Fontes, informe a lista ou endereço, usuário e senha. 3. Atualize a fonte e escolha o que assistir.', '1. Ask your provider for an M3U playlist (URL or file) or Xtream details. 2. In Sources, enter the playlist or server, username and password. 3. Refresh the source and choose what to watch.', '1. Pide a tu proveedor una lista M3U (URL o archivo) o datos Xtream. 2. En Fuentes, introduce la lista o servidor, usuario y contraseña. 3. Actualiza la fuente y elige qué ver.'],
+  'onb.demo': ['Ver lista de demonstração', 'View demo playlist', 'Ver lista de demostración'],
   'onb.disclaimer': ['O Tarsio é apenas um reprodutor: não fornece canais, listas nem conteúdo.', 'Tarsio is only a player: it provides no channels, playlists or content.', 'Tarsio es solo un reproductor: no ofrece canales, listas ni contenido.'],
   'confirm.remove': ['Remover a fonte "{0}"?', 'Remove source "{0}"?', '¿Eliminar la fuente "{0}"?'],
   'confirm.clear': ['Apagar playlists e EPG guardados neste aparelho?', 'Delete playlists and EPG stored on this device?', '¿Borrar listas y EPG guardadas en este equipo?'],
@@ -130,8 +182,15 @@ const S: Record<string, Row> = {
   'toast.fav_off': ['Removido dos favoritos', 'Removed from favorites', 'Quitado de favoritos'],
   'toast.secret': ['Fontes Xtream importadas precisam da senha.', 'Imported Xtream sources need the password.', 'Las fuentes Xtream importadas necesitan la contraseña.'],
   'confirm.exit': ['Sair do Tarsio?', 'Exit Tarsio?', '¿Salir de Tarsio?'],
-  'player.hints': ['Vermelho ★ · Verde catch-up · Azul faixas · Amarelo último canal', 'Red ★ · Green catch-up · Blue tracks · Yellow last channel', 'Rojo ★ · Verde catch-up · Azul pistas · Amarillo último canal'],
+  'player.hints': ['Setas navegam · OK seleciona · Voltar retorna', 'Arrows navigate · OK selects · Back returns', 'Flechas navegan · OK selecciona · Volver regresa'],
   'boot.loading': ['Iniciando…', 'Starting…', 'Iniciando…'],
+  'recommend.like': ['Gostei', 'Like', 'Me gusta'],
+  'recommend.dislike': ['Não gostei', 'Dislike', 'No me gusta'],
+  'recommend.title': ['Recomendados para você', 'Recommended for you', 'Recomendados para ti'],
+  'recommend.because': ['Porque você assistiu {0}', 'Because you watched {0}', 'Porque viste {0}'],
+  'recommend.clear': ['Limpar curtidas e histórico (favoritos continuam)', 'Clear likes and history (favorites remain)', 'Borrar gustos e historial (conservar favoritos)'],
+  'recommend.clear_confirm': ['Limpar curtidas e histórico de recomendações? Favoritos continuarão contando.', 'Clear likes and recommendation history? Favorites will still count.', '¿Borrar gustos e historial de recomendaciones? Los favoritos seguirán contando.'],
+  'recommend.cleared': ['Preferências de recomendações apagadas', 'Recommendation preferences cleared', 'Preferencias de recomendaciones borradas'],
   'watched.badge': ['Assistido', 'Watched', 'Visto'],
   'watched.mark': ['Marcar como assistido', 'Mark as watched', 'Marcar como visto'],
   'watched.unmark': ['Desmarcar assistido', 'Unmark watched', 'Desmarcar visto'],
@@ -146,6 +205,9 @@ const S: Record<string, Row> = {
   'imdb.estimate_ratings': ['~9 MB de download (só as notas)', '~9 MB download (ratings only)', '~9 MB de descarga (solo las notas)'],
   'imdb.estimate_none': ['Nada a baixar', 'Nothing to download', 'Nada que descargar'],
   'imdb.running_full': ['Baixando e casando… {0} %', 'Downloading and matching… {0}%', 'Descargando y casando… {0} %'],
+  'imdb.running_full_head': ['Baixando e casando…', 'Downloading and matching…', 'Descargando y casando…'],
+  'imdb.running_download': ['Download: {0} %', 'Download: {0}%', 'Descarga: {0} %'],
+  'imdb.running_match': ['Encontrados: {0} de {1} ({2} %)', 'Found: {0} of {1} ({2}%)', 'Encontrados: {0} de {1} ({2} %)'],
   'imdb.running_ratings': ['Atualizando notas… {0} %', 'Updating ratings… {0}%', 'Actualizando notas… {0} %'],
   'imdb.cancel': ['Cancelar', 'Cancel', 'Cancelar'],
   'imdb.status': ['{0} notas · {1} sem nota ainda', '{0} ratings · {1} without rating yet', '{0} notas · {1} sin nota aún'],
@@ -206,16 +268,43 @@ const S: Record<string, Row> = {
   'detail.season_done': ['✓ Vista', '✓ Watched', '✓ Vista'],
   'boot.error': ['Não foi possível iniciar o núcleo: {0}', 'Could not start the core: {0}', 'No se pudo iniciar el núcleo: {0}'],
   'nav.continue': ['Continuar', 'Continue', 'Continuar'],
+  'nav.watched': ['Assistidos', 'Watched', 'Vistos'],
   'nav.back_btn': ['← Voltar', '← Back', '← Volver'],
+  'watched.title': ['Assistidos', 'Watched', 'Vistos'],
+  'watched.empty': ['Nada assistido ainda. Filmes concluídos e séries com episódios vistos aparecem aqui.', 'Nothing watched yet. Finished movies and series with watched episodes show up here.', 'Aún no hay nada visto. Las películas terminadas y series con episodios vistos aparecen aquí.'],
+  'watched.hint': ['OK abre detalhes · Amarelo ou Vermelho desmarca assistido', 'OK opens details · Yellow or Red unmarks watched', 'OK abre detalles · Amarillo o Rojo desmarca visto'],
+  'watched.confirm_unmark_movie': ['Desmarcar "{0}" dos assistidos?', 'Remove "{0}" from watched?', '¿Quitar "{0}" de vistos?'],
+  'watched.confirm_unmark_series': ['Desmarcar "{0}"? Isso apaga o progresso de todos os episódios desta série.', 'Unmark "{0}"? This erases the progress of all episodes in this series.', '¿Desmarcar "{0}"? Esto borra el progreso de todos los episodios de esta serie.'],
+  'watched.unmark_btn': ['Desmarcar', 'Unmark', 'Desmarcar'],
+  'favorites.empty': ['Nenhum favorito ainda. Use a tecla Vermelha ou os detalhes para favoritar.', 'No favorites yet. Use the Red key or details to favorite.', 'Aún no hay favoritos. Usa la tecla Roja o los detalles para marcar favoritos.'],
+  'favorites.hint': ['OK abre detalhes · Vermelho remove dos favoritos · Amarelo marca assistido', 'OK opens details · Red removes from favorites · Yellow marks watched', 'OK abre detalles · Rojo quita de favoritos · Amarillo marca visto'],
+  'home.sync_never': ['Ainda não sincronizado', 'Not synced yet', 'Aún sin sincronizar'],
+  'home.sync_one': ['Sincronizado em {0}', 'Synced on {0}', 'Sincronizado el {0}'] ,
+  'home.sync_multi': ['Sincronização: {0}', 'Synced: {0}', 'Sincronización: {0}'],
+  'home.sync_more': ['+{0}', '+{0}', '+{0}'],
+  'set.appearance': ['Idioma e aparência', 'Language & appearance', 'Idioma y apariencia'],
+  'set.theme': ['Tema', 'Theme', 'Tema'],
+  'set.theme_dark': ['Escuro (padrão)', 'Dark (default)', 'Oscuro (predeterminado)'],
+  'set.theme_light': ['Claro', 'Light', 'Claro'],
+  'set.theme_auto': ['Automático (sistema)', 'Auto (system)', 'Automático (sistema)'],
+  'set.lang_auto': ['Automático (idioma da TV)', 'Automatic (TV language)', 'Automático (idioma de la TV)'],
+  'set.lang_pt': ['Português (Brasil)', 'Português (Brasil)', 'Português (Brasil)'],
+  'set.lang_en': ['English', 'English', 'English'],
+  'set.lang_es': ['Español', 'Español', 'Español'],
+  'set.kind_m3u_file': ['M3U (arquivo)', 'M3U (file)', 'M3U (archivo)'],
+  'set.kind_m3u_url': ['M3U', 'M3U', 'M3U'],
+  'set.kind_xtream': ['Xtream', 'Xtream', 'Xtream'],
+  'list.pos': ['Item {0} de {1}', 'Item {0} of {1}', 'Elemento {0} de {1}'],
   'home.recent': ['Canais recentes', 'Recent channels', 'Canales recientes'],
   'home.movies': ['Filmes', 'Movies', 'Películas'],
   'home.series': ['Séries', 'Series', 'Series'],
   'home.hero_empty': ['Selecione um item para ver os detalhes', 'Select an item to see details', 'Selecciona un elemento para ver detalles'],
   'cont.title': ['Continuar assistindo', 'Continue watching', 'Continuar viendo'],
   'cont.empty': ['Nada em andamento. Filmes e episódios que você começar a assistir aparecem aqui.', 'Nothing in progress. Movies and episodes you start watching show up here.', 'Nada en curso. Las películas y episodios que empieces aparecen aquí.'],
-  'cont.hint': ['OK retoma · Vermelho remove da lista', 'OK resumes · Red removes from the list', 'OK reanuda · Rojo quita de la lista'],
+  'cont.hint': ['OK retoma · Info/Menu detalhes · Vermelho remove da lista', 'OK resumes · Info/Menu details · Red removes from the list', 'OK reanuda · Info/Menu detalles · Rojo quita de la lista'],
   'cont.removed': ['Removido de "Continuar assistindo"', 'Removed from "Continue watching"', 'Quitado de "Continuar viendo"'],
   'cont.remove': ['Remover da lista', 'Remove from list', 'Quitar de la lista'],
+  'cont.details': ['Ver detalhes', 'View details', 'Ver detalles'],
   'search.in_cat': ['Buscar nesta categoria', 'Search in this category', 'Buscar en esta categoría'],
   'search.all_cats': ['Todas as categorias', 'All categories', 'Todas las categorías'],
   'search.this_cat': ['Só esta categoria', 'This category only', 'Solo esta categoría'],
@@ -233,10 +322,43 @@ const S: Record<string, Row> = {
   'player.next_ep': ['Próximo episódio: {0}. Reproduzir agora?', 'Next episode: {0}. Play now?', 'Siguiente episodio: {0}. ¿Reproducir ahora?'],
   'player.play': ['Reproduzir', 'Play', 'Reproducir'],
   'player.pause': ['Pausar', 'Pause', 'Pausar'],
+  'player.seek_options': ['▼ mais opções', '▼ more options', '▼ más opciones'],
   'player.rew': ['−10 s', '−10 s', '−10 s'],
   'player.fwd': ['+10 s', '+10 s', '+10 s'],
   'player.options': ['Faixas', 'Tracks', 'Pistas'],
   'player.back': ['← Voltar', '← Back', '← Volver'],
+  'diagnosis.unknown': ['Não foi possível acessar a fonte. Confira os dados e tente novamente; se persistir, consulte o provedor.', 'Could not access the source. Check its details and retry; if it continues, contact the provider.', 'No se pudo acceder a la fuente. Comprueba los datos e inténtalo de nuevo; si persiste, consulta al proveedor.'],
+  'diagnosis.offline': ['Este aparelho está sem conexão. Verifique a rede e tente de novo.', 'This device is offline. Check its network and try again.', 'Este dispositivo está sin conexión. Comprueba la red y vuelve a intentarlo.'],
+  'diagnosis.dns': ['Não foi possível localizar o servidor. Confira o endereço e o DNS da rede.', 'The server address could not be resolved. Check the address and network DNS.', 'No se pudo encontrar el servidor. Comprueba la dirección y el DNS de la red.'],
+  'diagnosis.timeout': ['O servidor demorou para responder. Verifique a internet e tente novamente; se persistir, consulte seu provedor. O Tarsio é apenas o reprodutor.', 'The server took too long to respond. Check your connection and retry; if it continues, contact your provider. Tarsio is only the player.', 'El servidor tardó demasiado en responder. Comprueba la conexión e inténtalo de nuevo; si persiste, consulta a tu proveedor. Tarsio es solo el reproductor.'],
+  'diagnosis.forbidden': ['Acesso negado pelo servidor: pode ser bloqueio da conta, da região ou do IP. Fale com o provedor. O Tarsio é apenas o reprodutor.', 'Access denied by the server: the account, region or IP may be blocked. Contact the provider. Tarsio is only the player.', 'Acceso denegado por el servidor: la cuenta, región o IP pueden estar bloqueadas. Habla con el proveedor. Tarsio es solo el reproductor.'],
+  'diagnosis.auth': ['O provedor recusou o acesso. Confira usuário, senha e situação da conta com ele. O Tarsio é apenas o reprodutor.', 'The provider refused access. Check your username, password and account with them. Tarsio is only the player.', 'El proveedor rechazó el acceso. Comprueba usuario, contraseña y cuenta con él. Tarsio es solo el reproductor.'],
+  'diagnosis.removed': ['O conteúdo não foi encontrado no provedor. Atualize a lista ou consulte-o. O Tarsio é apenas o reprodutor.', 'The content was not found at the provider. Refresh the playlist or contact them. Tarsio is only the player.', 'No se encontró el contenido en el proveedor. Actualiza la lista o consúltale. Tarsio es solo el reproductor.'],
+  'diagnosis.provider_down': ['O servidor do provedor está indisponível. Tente novamente ou consulte-o. O Tarsio é apenas o reprodutor.', 'The provider server is unavailable. Retry or contact them. Tarsio is only the player.', 'El servidor del proveedor no está disponible. Inténtalo de nuevo o consúltale. Tarsio es solo el reproductor.'],
+  'diagnosis.network': ['Não foi possível conectar. Confira a internet; se ela funcionar, consulte o provedor. O Tarsio é apenas o reprodutor.', 'Could not connect. Check your internet; if it works, contact the provider. Tarsio is only the player.', 'No se pudo conectar. Comprueba internet; si funciona, consulta al proveedor. Tarsio es solo el reproductor.'],
+  'diagnosis.unsupported': ['Este aparelho não reconheceu o formato. Tente outro formato ou consulte seu provedor.', 'This device did not recognize the format. Try another format or contact your provider.', 'Este dispositivo no reconoce el formato. Prueba otro formato o consulta a tu proveedor.'],
+  'diagnosis.playlist_invalid': ['A lista está vazia ou incompleta. Confira o endereço com seu provedor. O Tarsio é apenas o reprodutor.', 'The playlist is empty or incomplete. Check its address with your provider. Tarsio is only the player.', 'La lista está vacía o incompleta. Comprueba su dirección con tu proveedor. Tarsio es solo el reproductor.'],
+  'diagnosis.account_expired': ['Sua conta expirou. Consulte seu provedor. O Tarsio é apenas o reprodutor.', 'Your account has expired. Contact your provider. Tarsio is only the player.', 'Tu cuenta ha caducado. Consulta a tu proveedor. Tarsio es solo el reproductor.'],
+  'diagnosis.account_disabled': ['Sua conta está desativada. Consulte seu provedor. O Tarsio é apenas o reprodutor.', 'Your account is disabled. Contact your provider. Tarsio is only the player.', 'Tu cuenta está desactivada. Consulta a tu proveedor. Tarsio es solo el reproductor.'],
+  'diagnosis.connections_full': ['Na última consulta, todas as conexões da conta estavam em uso. Feche outra tela ou consulte seu provedor.', 'At the last check, all account connections were in use. Close another screen or contact your provider.', 'En la última consulta, todas las conexiones de la cuenta estaban en uso. Cierra otra pantalla o consulta a tu proveedor.'],
+  'player.connection_limit': ['Na última consulta, sua conta permitia {0} telas e todas estavam em uso.', 'At the last check, your account allowed {0} screens and all were in use.', 'En la última consulta, tu cuenta permitía {0} pantallas y todas estaban en uso.'],
+  'player.format': ['Trocar formato (TS/HLS)', 'Change format (TS/HLS)', 'Cambiar formato (TS/HLS)'],
+  'player.stats': ['Estatísticas', 'Statistics', 'Estadísticas'],
+  'player.stats_resolution': ['Resolução', 'Resolution', 'Resolución'],
+  'player.stats_codec': ['Codec', 'Codec', 'Códec'],
+  'player.stats_bitrate': ['Taxa de bits', 'Bitrate', 'Tasa de bits'],
+  'player.stats_format': ['Formato', 'Format', 'Formato'],
+  'player.state_idle': ['Parado', 'Idle', 'Detenido'],
+  'player.state_loading': ['Abrindo', 'Opening', 'Abriendo'],
+  'player.state_buffering': ['Carregando', 'Buffering', 'Cargando'],
+  'player.state_playing': ['Reproduzindo', 'Playing', 'Reproduciendo'],
+  'player.state_paused': ['Pausado', 'Paused', 'Pausado'],
+  'player.state_ended': ['Concluído', 'Ended', 'Terminado'],
+  'player.state_error': ['Erro', 'Error', 'Error'],
+  'player.stats_buffer': ['Estado', 'State', 'Estado'],
+  'player.stats_open': ['Tempo de abertura', 'Opening time', 'Tiempo de apertura'],
+  'player.stats_reconnects': ['Reconexões', 'Reconnections', 'Reconexiones'],
+  'player.retry': ['Tentar de novo', 'Try again', 'Intentar de nuevo'],
   'err.dns': ['Não foi possível acessar o servidor (DNS). Tente outro DNS em Configurações.', 'Could not reach the server (DNS). Try another DNS in Settings.', 'No se pudo acceder al servidor (DNS). Prueba otro DNS en Ajustes.'],
   'err.dns_tv': ['Não foi possível acessar o servidor (DNS). Configure o DNS manual da TV (Rede > Configurações de IP > DNS 8.8.8.8) ou defina um servidor alternativo na fonte.', 'Could not reach the server (DNS). Set a manual DNS on the TV (Network > IP settings > DNS 8.8.8.8) or set an alternative server on the source.', 'No se pudo acceder al servidor (DNS). Configura el DNS manual de la TV (Red > Ajustes de IP > DNS 8.8.8.8) o define un servidor alternativo en la fuente.'],
   'err.unsupported': ['Não foi possível abrir este vídeo: formato não suportado ou servidor inacessível. Se acontece em tudo, tente outro DNS em Configurações.', 'Could not open this video: unsupported format or unreachable server. If it happens everywhere, try another DNS in Settings.', 'No se pudo abrir este vídeo: formato no compatible o servidor inaccesible. Si ocurre en todo, prueba otro DNS en Ajustes.'],
@@ -258,6 +380,24 @@ const S: Record<string, Row> = {
   'set.dns_tv_help3': ['Ou use "Servidor alternativo" na fonte (Fontes > OK na fonte).', 'Or use "Alternative server" on the source (Sources > OK on the source).', 'O usa "Servidor alternativo" en la fuente (Fuentes > OK en la fuente).'],
   'set.light_hint2': ['Sem transições, sombras, logos nas listas nem prévia. Liga sozinho em TVs antigas.', 'No transitions, shadows, list logos or preview. Turns on automatically on old TVs.', 'Sin transiciones, sombras, logos en listas ni vista previa. Se activa solo en TV antiguas.'],
   'set.source_menu': ['Opções da fonte', 'Source options', 'Opciones de la fuente'],
+  'source.shrink': ['A lista {0} encolheu de {1} para {2} itens. Aceitar mesmo assim?', 'List {0} shrank from {1} to {2} items. Accept anyway?', 'La lista {0} pasó de {1} a {2} elementos. ¿Aceptar de todos modos?'],
+  'source.invalid': ['Lista inválida.', 'Invalid list.', 'Lista inválida.'],
+  'source.truncated': ['Lista truncada: falta a URL da última entrada.', 'Truncated list: the last entry has no URL.', 'Lista truncada: falta la URL de la última entrada.'],
+  'source.invalid_ratio': ['Muitas entradas inválidas na lista.', 'Too many invalid entries in the list.', 'Demasiadas entradas inválidas en la lista.'],
+  'source.empty': ['Lista vazia.', 'Empty list.', 'Lista vacía.'],
+  'source.shrink_rejected': ['Lista anterior mantida.', 'Previous list kept.', 'Se mantuvo la lista anterior.'],
+  'source.shrink_accept': ['Aceitar', 'Accept', 'Aceptar'],
+  'source.shrink_keep': ['Manter a anterior', 'Keep previous', 'Mantener la anterior'],
+  'source.updated': ['Lista {0} atualizada: +{1} filmes, +{2} séries, +{3} canais', 'List {0} updated: +{1} movies, +{2} series, +{3} channels', 'Lista {0} actualizada: +{1} películas, +{2} series, +{3} canales'],
+  'source.result': ['+{0} / −{1}', '+{0} / −{1}', '+{0} / −{1}'],
+  'set.refresh_all': ['Atualizar todas', 'Refresh all', 'Actualizar todas'],
+  'set.refresh_interval': ['Intervalo de atualização', 'Refresh interval', 'Intervalo de actualización'],
+  'set.refresh_manual': ['Só manual', 'Manual only', 'Solo manual'],
+  'set.refresh_every': ['A cada {0} h', 'Every {0} h', 'Cada {0} h'],
+  'set.refresh_invalid': ['Escolha 0, 6, 12, 24 ou 48 horas.', 'Choose 0, 6, 12, 24 or 48 hours.', 'Elige 0, 6, 12, 24 o 48 horas.'],
+  'set.last_refresh': ['Última atualização: {0}', 'Last refresh: {0}', 'Última actualización: {0}'],
+  'set.refresh_never': ['nunca', 'never', 'nunca'],
+  'set.source_error': ['Erro: {0}', 'Error: {0}', 'Error: {0}'],
   'set.refresh_now': ['Atualizar agora', 'Refresh now', 'Actualizar ahora'],
   'set.alt_edit': ['Servidor alternativo…', 'Alternative server…', 'Servidor alternativo…'],
   'set.alt_value': ['Alternativo: {0}', 'Alternative: {0}', 'Alternativo: {0}'],
@@ -271,10 +411,93 @@ let current: Lang = 'pt-BR';
 
 export function setLang(l: Lang): void {
   current = l;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = l;
+  }
 }
 
 export function getLang(): Lang {
   return current;
+}
+
+/** Mapeia um código de idioma/localidade (BCP-47 ou POSIX da TV) para `pt-BR`, `es` ou `en`. */
+export function mapLocaleToLang(tag: string | null | undefined): Lang {
+  const norm = (tag ?? '').trim().toLowerCase().replace(/_/g, '-').split('.')[0].split('@')[0];
+  if (norm === 'pt' || norm.startsWith('pt-')) return 'pt-BR';
+  if (norm === 'es' || norm.startsWith('es-')) return 'es';
+  return 'en';
+}
+
+/** Detecta o idioma mais próximo dentre `pt-BR`, `es` e `en` a partir da TV/navegador. */
+export function detectDeviceLang(env?: {
+  tizenLocale?: string | null;
+  language?: string | null;
+  languages?: readonly string[] | null;
+}): Lang {
+  const candidates: string[] = [];
+  if (env?.tizenLocale) candidates.push(env.tizenLocale);
+  if (env?.language) candidates.push(env.language);
+  if (env?.languages) for (const l of env.languages) if (l) candidates.push(l);
+  const first = candidates.find((c) => c.trim().length > 0);
+  return first ? mapLocaleToLang(first) : 'en';
+}
+
+export function browserDeviceLang(tizenLocale?: string | null): Lang {
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  return detectDeviceLang({
+    tizenLocale,
+    language: nav?.language,
+    languages: nav?.languages,
+  });
+}
+
+/**
+ * Resolve o idioma inicial preservando a escolha já existente no núcleo caso o usuário
+ * ainda não tenha `langMode` gravado (migração sem sobrescrever pelo idioma do aparelho).
+ */
+export function resolveInitialLangState(
+  rawLangMode: 'auto' | Lang | undefined,
+  coreLang: Lang | null | undefined,
+  hasSavedSettings: boolean,
+  deviceLang: Lang,
+): { lang: Lang; mode: 'auto' | Lang; persistLangMode?: Lang } {
+  if (rawLangMode === undefined) {
+    if (hasSavedSettings && coreLang) {
+      return { lang: coreLang, mode: coreLang, persistLangMode: coreLang };
+    }
+    return { lang: deviceLang, mode: 'auto' };
+  }
+  if (rawLangMode === 'auto') return { lang: deviceLang, mode: 'auto' };
+  return { lang: rawLangMode, mode: rawLangMode };
+}
+
+/** Lê `tizen.systeminfo` LOCALE assincronamente quando disponível na TV Samsung. */
+export function readTizenLocale(cb: (locale: string | null) => void): void {
+  try {
+    const w = typeof window !== 'undefined' ? (window as unknown as {
+      tizen?: {
+        systeminfo?: {
+          getPropertyValue?: (
+            prop: string,
+            onOk: (v: { language?: string; locale?: string }) => void,
+            onErr?: () => void,
+          ) => void;
+        };
+      };
+    }) : undefined;
+    const getProp = w?.tizen?.systeminfo?.getPropertyValue;
+    if (typeof getProp !== 'function') {
+      cb(null);
+      return;
+    }
+    getProp(
+      'LOCALE',
+      (v) => cb(v?.language || v?.locale || null),
+      () => cb(null),
+    );
+  } catch {
+    cb(null);
+  }
 }
 
 const IDX: Record<Lang, 0 | 1 | 2> = { 'pt-BR': 0, en: 1, es: 2 };
@@ -322,4 +545,75 @@ export function fmtClock(sec: number): string {
   const d = new Date(sec * 1000);
   const p = (n: number) => (n < 10 ? '0' + n : String(n));
   return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Formata data e hora curta (ex.: `13/12 16:20`) para resumos de sincronização. */
+export function fmtDateTime(sec: number, lang: Lang = current): string {
+  const d = new Date(sec * 1000);
+  const p = (n: number) => (n < 10 ? '0' + n : String(n));
+  try {
+    if (typeof Intl !== 'undefined' && Intl.DateTimeFormat) {
+      return new Intl.DateTimeFormat(lang, {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(d);
+    }
+  } catch {
+    /* fallback manual */
+  }
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const numFormatters = new Map<Lang, Intl.NumberFormat>();
+
+/** Formata um inteiro segundo o idioma ativo (ex.: `2.480` em pt-BR/es, `2,480` em en). */
+export function fmtNumber(n: number, lang: Lang = current): string {
+  const v = Math.round(n);
+  try {
+    if (typeof Intl !== 'undefined' && Intl.NumberFormat) {
+      let nf = numFormatters.get(lang);
+      if (!nf) {
+        nf = new Intl.NumberFormat(lang);
+        numFormatters.set(lang, nf);
+      }
+      return nf.format(v);
+    }
+  } catch {
+    /* fallback */
+  }
+  return String(v);
+}
+
+export function sourceErrorText(error: string): string {
+  const keys: Record<string, string> = {
+    source_invalid: 'source.invalid', source_truncated: 'source.truncated',
+    source_invalid_ratio: 'source.invalid_ratio', source_empty: 'source.empty',
+    source_shrink_rejected: 'source.shrink_rejected', account_expired: 'diagnosis.account_expired',
+    account_disabled: 'diagnosis.account_disabled', account_auth: 'diagnosis.auth',
+  };
+  return keys[error] ? tr(keys[error]) : tr('diagnosis.unknown');
+}
+
+
+/** Nome legível dos códigos de áudio e legenda mais comuns. */
+export function trackLanguage(code: string): string {
+  const key = code.trim().toLowerCase().split(/[-_]/)[0];
+  const names: Record<string, [string, string, string]> = {
+    pt: ['Português', 'Portuguese', 'Portugués'], por: ['Português', 'Portuguese', 'Portugués'],
+    en: ['Inglês', 'English', 'Inglés'], eng: ['Inglês', 'English', 'Inglés'],
+    es: ['Espanhol', 'Spanish', 'Español'], spa: ['Espanhol', 'Spanish', 'Español'],
+    fr: ['Francês', 'French', 'Francés'], fra: ['Francês', 'French', 'Francés'], fre: ['Francês', 'French', 'Francés'],
+    de: ['Alemão', 'German', 'Alemán'], deu: ['Alemão', 'German', 'Alemán'], ger: ['Alemão', 'German', 'Alemán'],
+    it: ['Italiano', 'Italian', 'Italiano'], ita: ['Italiano', 'Italian', 'Italiano'],
+    ja: ['Japonês', 'Japanese', 'Japonés'], jpn: ['Japonês', 'Japanese', 'Japonés'],
+    ko: ['Coreano', 'Korean', 'Coreano'], kor: ['Coreano', 'Korean', 'Coreano'],
+    zh: ['Chinês', 'Chinese', 'Chino'], zho: ['Chinês', 'Chinese', 'Chino'], chi: ['Chinês', 'Chinese', 'Chino'],
+    ru: ['Russo', 'Russian', 'Ruso'], rus: ['Russo', 'Russian', 'Ruso'],
+    ar: ['Árabe', 'Arabic', 'Árabe'], ara: ['Árabe', 'Arabic', 'Árabe'],
+  };
+  const value = names[key];
+  return value ? value[current === 'pt-BR' ? 0 : current === 'en' ? 1 : 2] : code.toUpperCase();
 }

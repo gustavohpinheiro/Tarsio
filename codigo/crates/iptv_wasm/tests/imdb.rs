@@ -34,6 +34,8 @@ fn engine_with_ratings() -> Engine {
     e.load_m3u("s1", M3U.as_bytes(), None).unwrap();
     assert_eq!(e.imdb_queue_count(), 4, "3 filmes + 1 série; adultos fora");
     let mut job = e.imdb_job(2026);
+    assert_eq!(job.needed_len(), 4);
+    assert_eq!(job.matched_len(), 0);
     for (i, t) in [AKAS, BASICS, RATINGS].iter().enumerate() {
         job.begin(iptv_ratings::DataFile::from_index(i as u8).unwrap())
             .unwrap();
@@ -42,6 +44,11 @@ fn engine_with_ratings() -> Engine {
             job.push(c).unwrap();
         }
         job.end().unwrap();
+        if i == 0 {
+            assert_eq!(job.matched_len(), 0);
+        } else if i == 1 {
+            assert_eq!(job.matched_len(), 3);
+        }
     }
     let res = job.finish(1_000).unwrap();
     let json = serde_json::to_string(&res).unwrap();

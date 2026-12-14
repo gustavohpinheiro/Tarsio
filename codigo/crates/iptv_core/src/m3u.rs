@@ -39,6 +39,8 @@ pub struct Playlist {
     pub header_attrs: BTreeMap<String, String>,
     pub entries: Vec<M3uEntry>,
     pub warnings: Vec<Warning>,
+    /// A última diretiva EXTINF não tinha URL quando o texto terminou.
+    pub trailing_orphan: bool,
 }
 
 impl Playlist {
@@ -153,7 +155,7 @@ fn parse_channels_with(
 ) -> ParsedChannels {
     let mut out = ParsedChannels::default();
     let mut header: BTreeMap<String, String> = BTreeMap::new();
-    scan_chunks(bytes, base, chunk, |pl, first| {
+    scan_chunks(bytes, base, chunk, |pl, first, _last| {
         if first {
             header = pl.header_attrs.clone();
             out.epg_urls = pl.epg_urls();
@@ -169,7 +171,12 @@ fn parse_channels_with(
 
 /// Percorre a lista em blocos (cortes sempre antes de `#EXTINF`); `f` recebe o bloco já
 /// analisado e se é o primeiro (o único com o cabeçalho `#EXTM3U` verdadeiro).
-fn scan_chunks(bytes: &[u8], base: Option<&Url>, chunk: usize, mut f: impl FnMut(&Playlist, bool)) {
+fn scan_chunks(
+    bytes: &[u8],
+    base: Option<&Url>,
+    chunk: usize,
+    mut f: impl FnMut(&Playlist, bool, bool),
+) {
     const MARK: &[u8] = b"\n#EXTINF";
     let mut start = 0usize;
     let mut first = true;
@@ -192,7 +199,7 @@ fn scan_chunks(bytes: &[u8], base: Option<&Url>, chunk: usize, mut f: impl FnMut
             buf.extend_from_slice(part);
             parse(&buf, base)
         };
-        f(&pl, first);
+        f(&pl, first, end == bytes.len());
         first = false;
         start = end;
     }
@@ -204,6 +211,10 @@ pub struct ParsedCatalog {
     pub catalog: crate::m3u_catalog::M3uCatalog,
     pub epg_urls: Vec<String>,
     pub warnings: usize,
+    /// Entrada EXTINF incompleta indica arquivo truncado.
+    pub incomplete: bool,
+    pub invalid_entries: usize,
+    pub valid_entries: usize,
 }
 
 /// Como [`parse_channels`], mas classifica cada entrada (ao vivo, filme, episódio) e já devolve
@@ -211,16 +222,25 @@ pub struct ParsedCatalog {
 pub fn parse_catalog(bytes: &[u8], base: Option<&Url>, source_id: &str) -> ParsedCatalog {
     let mut out = ParsedCatalog::default();
     let mut b = crate::m3u_catalog::M3uCatalogBuilder::new(source_id);
-    scan_chunks(bytes, base, CHANNELS_CHUNK, |pl, first| {
+    scan_chunks(bytes, base, CHANNELS_CHUNK, |pl, first, last| {
         if first {
             b.set_header(pl.header_attrs.clone());
             out.epg_urls = pl.epg_urls();
         }
+        out.incomplete |= last && pl.trailing_orphan;
+        out.invalid_entries += pl
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, Warning::OrphanExtinf(_)))
+            .count();
+        out.valid_entries += pl.entries.len();
         out.warnings += pl.warnings.len();
         for e in &pl.entries {
             b.push_entry(e);
         }
     });
+    out.incomplete |= out.invalid_entries.saturating_mul(5)
+        > out.valid_entries.saturating_add(out.invalid_entries);
     out.catalog = b.finish();
     out
 }
@@ -357,6 +377,17 @@ fn resolve_url(raw: &str, base: Option<&Url>) -> String {
     }
 }
 
+/// Detecta respostas HTML/JSON de erro e conteúdo binário que não são playlists.
+pub fn invalid_payload_prefix(bytes: &[u8]) -> bool {
+    let prefix = &bytes[..bytes.len().min(4096)];
+    if prefix.contains(&0) {
+        return true;
+    }
+    let text = String::from_utf8_lossy(prefix);
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    trimmed.starts_with('<') || trimmed.starts_with('{') || trimmed.starts_with('[')
+}
+
 /// Faz o parsing de uma playlist M3U. `base` (URL da playlist) resolve URLs relativas.
 pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
     let (text, fallback) = decode_text(bytes);
@@ -455,6 +486,7 @@ pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
         }
     }
     if let Some(p) = pending.take() {
+        pl.trailing_orphan = true;
         pl.warnings.push(Warning::OrphanExtinf(p.line));
     }
     pl

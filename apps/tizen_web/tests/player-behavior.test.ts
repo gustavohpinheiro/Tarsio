@@ -1,0 +1,266 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
+import { PlayerScreen } from '../src/ui/screens/player';
+import { ModalHost } from '../src/ui/modal';
+import type { Ctx } from '../src/ui/ctx';
+import type { TrackInfo } from '../src/player/adapter';
+import { AvPlayAdapter, type AvPlayApi } from '../src/player/avplay';
+import { Html5Adapter } from '../src/player/html5';
+import { defaultBindings, mapKey, remapKey } from '../src/input/keys';
+
+class FakeElement {
+  children: FakeElement[] = [];
+  parent: FakeElement | null = null;
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  className = '';
+  textContent = '';
+  innerHTML = '';
+  attributes: Record<string, string> = {};
+  classList = {
+    add: (c: string) => { if (!this.className.split(' ').includes(c)) this.className += ' ' + c; },
+    remove: (c: string) => { this.className = this.className.split(' ').filter(x => x !== c).join(' '); },
+    contains: (c: string) => this.className.split(' ').includes(c),
+    toggle: (c: string, force?: boolean) => { const on = force === undefined ? !this.classList.contains(c) : force; if (on) this.classList.add(c); else this.classList.remove(c); return on; },
+  };
+  appendChild(c: FakeElement) { this.children.push(c); c.parent = this; return c; }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); }
+  addEventListener() { /* not needed by keyboard tests */ }
+  setAttribute(k: string, v: string) { this.attributes[k] = v; }
+  querySelector(sel: string): FakeElement | null { return this.find(x => sel[0] === '.' && x.classList.contains(sel.slice(1))); }
+  find(f: (x: FakeElement) => boolean): FakeElement | null { for (const x of this.children) { if (f(x)) return x; const c = x.find(f); if (c) return c; } return null; }
+  get offsetTop() { return 0; }
+  scrollTop = 0;
+}
+const fakeDocument = { createElement: () => new FakeElement(), createTextNode: (s: string) => { const n = new FakeElement(); n.textContent = s; return n; } };
+function setup() {
+  const root = new FakeElement();
+  const modal = new ModalHost(root as unknown as HTMLElement);
+  const tracks: TrackInfo[] = [
+    { index: 0, kind: 'audio', lang: 'pt', label: 'Português', selected: true },
+    { index: 1, kind: 'audio', lang: 'en', label: 'English' },
+    { index: 2, kind: 'subtitle', lang: 'pt', label: 'Português', selected: true },
+  ];
+  const seekTo = vi.fn(); const seekBy = vi.fn(); const selectTrack = vi.fn(); const dispatch = vi.fn();
+  const prefs: { seekStepSeconds?: number } = {}; const savePrefs = vi.fn((p: typeof prefs) => Object.assign(prefs, p));
+  const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
+  let hasNext = false;
+  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeOf: () => hasNext ? { id: 'next' } : null, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn() };
+  const ctx = { playback, modal, dispatch, prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
+  const screen = new PlayerScreen(ctx); screen.onShow();
+  const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
+  return { screen, root, modal, key, seekTo, seekBy, prefs, savePrefs, ctx, selectTrack, dispatch, playback, setNext: (v: boolean) => { hasNext = v; } };
+}
+beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('document', fakeDocument); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+describe('OSD com player falso', () => {
+  it('navega, marca faixa selecionada, escolhe e fecha com Voltar', () => {
+    const t = setup();
+    t.key('right'); t.key('right'); t.key('ok');
+    expect(t.modal.open).toBe(true);
+    expect(t.root.find(x => x.textContent === '● Português')).not.toBeNull();
+    t.key('down'); t.key('ok'); expect(t.selectTrack).toHaveBeenCalledWith(expect.objectContaining({ index: 1, kind: 'audio' }));
+    t.key('right'); t.key('ok'); expect(t.modal.open).toBe(true);
+    t.key('up'); t.key('ok'); expect(t.selectTrack).toHaveBeenCalledWith(expect.objectContaining({ index: -1, kind: 'subtitle' }));
+    t.key('ok'); t.key('back'); expect(t.modal.open).toBe(false); expect(t.dispatch).not.toHaveBeenCalled();
+    t.screen.onHide();
+  });
+  it('mantém menu aberto e reinicia o temporizador nas teclas', () => {
+    const t = setup(); const osd = (t.screen.el as unknown as FakeElement).querySelector('.osd')!;
+    vi.advanceTimersByTime(4000); t.key('right'); vi.advanceTimersByTime(4000); expect(osd.classList.contains('hidden')).toBe(false);
+    t.key('right'); t.key('ok'); vi.advanceTimersByTime(11000); expect(osd.classList.contains('hidden')).toBe(false);
+    t.key('back'); vi.advanceTimersByTime(4999); expect(osd.classList.contains('hidden')).toBe(false);
+    vi.advanceTimersByTime(1); expect(osd.classList.contains('hidden')).toBe(true); t.screen.onHide();
+  });
+  it('preserva a ação focada quando próximo episódio aparece e desaparece', () => {
+    const t = setup(); for (let i = 0; i < 6; i++) t.key('right');
+    const focused = (t.screen.el as unknown as FakeElement).find(x => x.classList.contains('pbtn') && x.classList.contains('focus'));
+    expect(focused?.attributes['aria-label']).toContain('Voltar');
+    t.setNext(true); t.screen.refresh(); expect(focused?.classList.contains('focus')).toBe(true);
+    t.setNext(false); t.screen.refresh(); expect(focused?.classList.contains('focus')).toBe(true); t.screen.onHide();
+  });
+  it('OK na linha do tempo sem busca pendente pausa ou retoma', () => {
+    const t = setup(); t.key('up'); t.key('ok'); expect(t.playback.togglePause).toHaveBeenCalledTimes(1); t.screen.onHide();
+  });
+  it('configura salto comum e persiste, e Voltar cancela', () => {
+    const t = setup(); t.key('left'); t.key('down'); t.key('down'); t.key('down'); t.key('ok');
+    expect(t.prefs.seekStepSeconds).toBe(60); t.key('ok'); expect(t.seekBy).toHaveBeenLastCalledWith(-60000);
+    t.key('right'); t.key('right'); t.key('ok'); expect(t.seekBy).toHaveBeenLastCalledWith(60000);
+    t.key('down'); t.key('down'); t.key('back'); expect(t.prefs.seekStepSeconds).toBe(60);
+    t.screen.onHide(); const another = new PlayerScreen(t.ctx); another.onShow();
+    another.onKey('left'); another.onKey('ok'); expect(t.seekBy).toHaveBeenLastCalledWith(-60000); another.onHide();
+  });
+  it('omite Zoom no AVPlay', () => {
+    const t = setup(); Object.assign(t.playback.adapter, { name: 'avplay' });
+    t.key('right'); t.key('right'); t.key('right'); t.key('right'); t.key('ok');
+    expect(t.modal.open).toBe(true); expect(t.root.find(x => x.textContent === 'Zoom')).toBeNull(); t.screen.onHide();
+  });
+  it('mostra alvo, busca uma vez e cancela com Voltar', () => {
+    const t = setup(); t.key('up'); for (let i=0;i<4;i++) t.key('right');
+    expect(t.seekTo).not.toHaveBeenCalled(); vi.advanceTimersByTime(700); expect(t.seekTo).toHaveBeenCalledTimes(1); expect(t.seekTo).toHaveBeenCalledWith(160000);
+    t.key('left'); t.key('back'); vi.advanceTimersByTime(700); expect(t.seekTo).toHaveBeenCalledTimes(1); expect(t.dispatch).not.toHaveBeenCalled(); t.screen.onHide();
+  });
+});
+describe('retângulos dos adaptadores', () => {
+  it('usa coordenadas de tela no AVPlay', async () => {
+    const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
+    const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+    const a = new AvPlayAdapter(api); a.setRect({ x: 100, y: 50, w: 1280, h: 720 }); await a.open('video.mp4', { live: false, bufferMs: 1000 }); a.setAspect('4:3');
+    expect(setDisplayRect).toHaveBeenLastCalledWith(260, 50, 960, 720); expect(setDisplayMethod).toHaveBeenLastCalledWith('PLAYER_DISPLAY_MODE_FULL_SCREEN');
+  });
+  it('reaplica letterbox depois de preparar e após troca de resolução', async () => {
+    const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
+    let width = 1920; let height = 800; let hdr = 'HDR10'; let onTime = (_n: number) => {};
+    const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: {oncurrentplaytime: (ms: number) => void}) => { onTime = l.oncurrentplaytime; }, setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [], getCurrentStreamInfo: () => [{index:0,type:'VIDEO',extra_info: JSON.stringify({Width:width,Height:height,fourCC:'hvc1',HDR:hdr,Bitrate:4500000})}] } as unknown as AvPlayApi;
+    const a = new AvPlayAdapter(api); a.setRect({x:0,y:0,w:1920,h:1080}); await a.open('video.mp4', {live:false,bufferMs:1000});
+    expect(setDisplayRect).toHaveBeenLastCalledWith(0,140,1920,800); expect(setDisplayMethod).toHaveBeenLastCalledWith('PLAYER_DISPLAY_MODE_FULL_SCREEN');
+    expect(a.videoQuality()).toMatchObject({width:1920,height:800,codec:'HEVC',hdr:true,bitrate:4500000});
+    width=1440; height=1080; hdr='SDR'; vi.advanceTimersByTime(5000); onTime(1000); expect(a.videoQuality()?.hdr).toBe(false); expect(setDisplayRect).toHaveBeenLastCalledWith(0,0,1920,1080);
+  });
+  it('usa coordenadas do palco no HTML5', () => {
+    const host = new FakeElement(); const a = new Html5Adapter(); a.init(host as unknown as HTMLElement); a.setRect({ x: 0, y: 0, w: 1920, h: 1080 }); a.setAspect('21:9');
+    const video = host.children[0]; expect(video.style.left).toBe('0px'); expect(video.style.top).toBe('139px'); expect(video.style.width).toBe('1920px'); expect(video.style.height).toBe('803px'); expect(video.style.objectFit).toBe('contain');
+  });
+});
+describe('remapeamento', () => {
+  it('recusa conflito e mantém as funções essenciais', () => {
+    const map = remapKey(65, 'play_pause', {}, 'pc')!; expect(mapKey({ keyCode: 65 }, map, 'pc')).toBe('play_pause');
+    expect(remapKey(37, 'play_pause', map, 'pc')).toBeNull();
+    for (const c of [37, 38, 39, 40, 13, 27]) expect(mapKey({ keyCode: c }, map, 'pc')).toBe(defaultBindings('pc')[c]);
+    expect(mapKey({ keyCode: 461 }, {}, 'webos')).toBe('back'); expect(mapKey({ keyCode: 85 }, {}, 'android')).toBe('play_pause');
+  });
+});
+
+it('aplica aspecto persistido antes de abrir e salva alterações via dependência', () => {
+  const order: string[] = [];
+  const adapter = { name:'html5', on:vi.fn(), setAspect:(m:string)=>order.push('aspect:' + m), setRect:vi.fn(), open:()=>{order.push('open'); return Promise.resolve();} };
+  const save = vi.fn();
+  const deps = { adapter, initialAspect:'4:3', onAspectChanged:save, core:{snapshot:()=>({session:{channel:{id:'a',name:'A',live:true}},settings:{buffer_ms:1000,audio_passthrough:false}})}, net:{playbackUrl:(u:string)=>u}, toScreen:(r:unknown)=>r, nowSec:()=>0, resume:{setLastLive:vi.fn()}, altServers:()=>({servers:{},hosts:{}}) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps); p.play(1,'https://example.invalid/video',{});
+  expect(order).toEqual(['aspect:4:3','aspect:4:3','open']); p.setAspect('16:9'); expect(save).toHaveBeenCalledWith('16:9');
+});
+
+
+describe('AVPlay aspecto automático e consultas nativas', () => {
+  it.each([
+    [1920, 800, 1920, 1080, 0, 140, 1920, 800, 'PLAYER_DISPLAY_MODE_FULL_SCREEN'],
+    [3840, 1600, 1920, 1080, 0, 140, 1920, 800, 'PLAYER_DISPLAY_MODE_FULL_SCREEN'],
+    [1440, 1080, 1920, 1080, 0, 0, 1920, 1080, 'PLAYER_DISPLAY_MODE_LETTER_BOX'],
+    [1920, 1080, 1920, 1080, 0, 0, 1920, 1080, 'PLAYER_DISPLAY_MODE_LETTER_BOX'],
+    [1920, 800, 1280, 720, 0, 94, 1280, 533, 'PLAYER_DISPLAY_MODE_FULL_SCREEN'],
+  ])('centraliza %ix%i no palco %ix%i', async (width, height, w, h, x, y, rw, rh, method) => {
+    let listener: { oncurrentplaytime?: (ms: number) => void } = {};
+    const getCurrentStreamInfo = vi.fn(() => [{ index: 0, type: 'VIDEO', extra_info: JSON.stringify({ Width: width, Height: height }) }]);
+    const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
+    const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: typeof listener) => { listener = l; }, setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [], getCurrentStreamInfo, getDuration: () => 0 } as unknown as AvPlayApi;
+    const a = new AvPlayAdapter(api); a.setRect({ x: 0, y: 0, w, h });
+    await a.open('video', { live: false, bufferMs: 1000 });
+    expect(setDisplayRect).toHaveBeenLastCalledWith(x, y, rw, rh);
+    expect(setDisplayMethod).toHaveBeenLastCalledWith(method);
+    for (let i = 0; i < 600; i++) { listener.oncurrentplaytime?.(i * 100); a.videoQuality(); vi.advanceTimersByTime(100); }
+    expect(getCurrentStreamInfo.mock.calls.length).toBeLessThanOrEqual(14);
+    a.stop(); const count = getCurrentStreamInfo.mock.calls.length; listener.oncurrentplaytime?.(0); a.videoQuality(); expect(getCurrentStreamInfo).toHaveBeenCalledTimes(count);
+  });
+});
+
+
+it('localiza códigos de idiomas das faixas', async () => { const { trackLanguage, setLang } = await import('../src/ui/strings'); setLang('pt-BR'); expect(trackLanguage('por')).toBe('Português'); expect(trackLanguage('eng')).toBe('Inglês'); setLang('en'); expect(trackLanguage('eng')).toBe('English'); expect(trackLanguage('xyz')).toBe('XYZ'); setLang('pt-BR'); });
+
+
+describe('reconexão com adaptador falso', () => {
+  function player(fails: number, xtream = false) {
+    const events: Record<string, (...args: any[]) => void> = {};
+    let calls = 0; const saved = vi.fn();
+    const adapter = { name: 'fake', on: (key: string, cb: (...args: any[]) => void) => { events[key] = cb; }, setAspect: vi.fn(), setRect: vi.fn(), position: () => 0, duration: () => 0, stop: vi.fn(),
+      open: vi.fn(async () => { calls++; if (calls > 1 && calls <= fails + 1) { events.error('network'); throw new Error('network'); } events.state('playing'); }) };
+    const core = { raw: { xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
+    const deps = { adapter, core, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }), formatFor: () => xtream ? 'ts' : null, onFormatWorking: saved } as unknown as PlaybackDeps;
+    const p = new PlaybackController(deps); p.play(1, 'http://example.invalid/live/u/p/1.ts', {});
+    return { p, adapter, events, saved };
+  }
+  it('faz três tentativas em 1, 3 e 6 segundos e apresenta erro após esgotar', async () => {
+    const t = player(3); t.events.error('network');
+    await vi.advanceTimersByTimeAsync(999); expect(t.adapter.open).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); expect(t.adapter.open).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(3000); expect(t.adapter.open).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(6000); expect(t.adapter.open).toHaveBeenCalledTimes(4);
+    expect(t.p.state).toBe('error'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
+  });
+  it('encerra após sucesso na segunda tentativa', async () => {
+    const t = player(1); t.events.error('network');
+    await vi.advanceTimersByTimeAsync(1000); expect(t.p.reconnecting).toBe(2);
+    await vi.advanceTimersByTimeAsync(3000); expect(t.p.state).toBe('playing'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
+  });
+  it('queda após iniciar conserva o formato e tenta o mesmo fluxo', async () => {
+    const t = player(0, true); expect(t.saved).not.toHaveBeenCalled(); t.events.error('erro de mídia 4');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.adapter.open).toHaveBeenLastCalledWith(expect.stringMatching(/\.ts$/), expect.anything());
+    expect(t.saved).not.toHaveBeenCalled(); t.p.stopAll();
+  });
+  it('mantém o formato ativo na queda mesmo se a preferência ainda não foi persistida', async () => {
+    const t = player(0, true); t.events.error('PLAYER_ERROR_NOT_SUPPORTED_FORMAT');
+    await vi.advanceTimersByTimeAsync(1000); expect(t.p.currentFormat).toBe('hls');
+    t.events.error('network'); await vi.advanceTimersByTimeAsync(1000);
+    expect(t.adapter.open).toHaveBeenLastCalledWith(expect.stringMatching(/\.m3u8$/), expect.anything()); t.p.stopAll();
+  });
+  it('aguarda a rede voltar sem gastar tentativas', async () => {
+    const net = { onLine: false }; const handlers: Record<string, () => void> = {};
+    vi.stubGlobal('navigator', net); vi.stubGlobal('window', { addEventListener: (k: string, f: () => void) => { handlers[k] = f; }, removeEventListener: (k: string) => { delete handlers[k]; } });
+    const t = player(0); t.events.error('erro de mídia 4');
+    await vi.advanceTimersByTimeAsync(10000); expect(t.adapter.open).toHaveBeenCalledTimes(1); expect(t.p.reconnectTotal).toBe(0);
+    net.onLine = true; handlers.online(); await vi.advanceTimersByTimeAsync(999); expect(t.adapter.open).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); expect(t.adapter.open).toHaveBeenCalledTimes(2); expect(t.p.state).toBe('playing'); t.p.stopAll();
+  });
+  it('aguarda se a rede cai durante a espera sem gastar tentativa', async () => {
+    const net = { onLine: true }; const handlers: Record<string, () => void> = {};
+    vi.stubGlobal('navigator', net); vi.stubGlobal('window', { addEventListener: (k: string, f: () => void) => { handlers[k] = f; }, removeEventListener: (k: string) => { delete handlers[k]; } });
+    const t = player(0); t.events.error('network'); net.onLine = false;
+    await vi.advanceTimersByTimeAsync(1000); expect(t.adapter.open).toHaveBeenCalledTimes(1); expect(t.p.reconnectTotal).toBe(0);
+    net.onLine = true; handlers.online(); await vi.advanceTimersByTimeAsync(1000); expect(t.adapter.open).toHaveBeenCalledTimes(2); t.p.stopAll();
+  });
+  it('troca manual cancela a tentativa agendada', async () => {
+    const t = player(0, true); t.events.error('network'); t.p.reopenFormat();
+    expect(t.adapter.open).toHaveBeenCalledTimes(2); await vi.advanceTimersByTimeAsync(10000); expect(t.adapter.open).toHaveBeenCalledTimes(2); t.p.stopAll();
+  });
+  it('guarda HLS somente depois que a troca automática reproduz', async () => {
+    const t = player(0, true); t.saved.mockClear(); t.events.error('PLAYER_ERROR_NOT_SUPPORTED_FORMAT');
+    expect(t.saved).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.adapter.open).toHaveBeenLastCalledWith(expect.stringMatching(/\.m3u8$/), expect.anything());
+    expect(t.saved).toHaveBeenCalledWith('s:1', 'hls'); t.p.stopAll();
+  });
+});
+
+
+it.each([[1000, 12], [2500, 20], [10000, 40]])('aplica buffer %i e timeout %i no AVPlay', async (bufferMs, timeout) => {
+  const setBufferingParam = vi.fn(); const setTimeoutForBuffer = vi.fn();
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam, setTimeoutForBuffer, setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  const adapter = new AvPlayAdapter(api); await adapter.open('video', { live: true, bufferMs, bufferTimeoutSec: timeout });
+  expect(setBufferingParam).toHaveBeenCalledWith('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', Math.max(1, Math.round(bufferMs / 1000)));
+  expect(setTimeoutForBuffer).toHaveBeenCalledWith(timeout); adapter.stop();
+});
+
+
+it('ignora rejeição tardia de uma abertura substituída', async () => {
+  let rejectOld!: (error: Error) => void; const old = new Promise<void>((_, reject) => { rejectOld = reject; });
+  const adapter = { name: 'fake', on: vi.fn(), setAspect: vi.fn(), setRect: vi.fn(), stop: vi.fn(), open: vi.fn().mockImplementationOnce(() => old).mockResolvedValue(undefined) };
+  const deps = { adapter, core: { raw: {}, snapshot: () => ({ session: { channel: { id: 's:1', name: 'A', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps); p.play(1, 'http://example.invalid/a', {}); p.play(1, 'http://example.invalid/b', {});
+  rejectOld(new Error('network')); await Promise.resolve(); await Promise.resolve();
+  expect(p.currentUrl).toBe('http://example.invalid/b'); expect(p.state).not.toBe('error'); expect(p.reconnecting).toBe(0); p.stopAll();
+});
+
+it('AVPlay ignora callbacks de uma abertura anterior', async () => {
+  const listeners: { onerror?: (message: string) => void }[] = [];
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: { onerror?: (message: string) => void }) => listeners.push(l), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  const a = new AvPlayAdapter(api); const error = vi.fn(); a.on('error', error);
+  await a.open('one', { live: true, bufferMs: 1000 }); await a.open('two', { live: true, bufferMs: 1000 });
+  listeners[0].onerror?.('old'); expect(error).not.toHaveBeenCalled(); listeners[1].onerror?.('new'); expect(error).toHaveBeenCalledWith('new'); a.stop();
+});
+it('não avisa conexões em prévia e avisa ao promovê-la a tela cheia', () => {
+  const openLive = vi.fn(); const adapter = { name: 'fake', on: vi.fn(), setAspect: vi.fn(), setRect: vi.fn(), stop: vi.fn(), open: vi.fn().mockResolvedValue(undefined) };
+  const req = { url: 'http://example.invalid/live/u/p/1.ts', headers: {} };
+  const deps = { adapter, onOpenLive: openLive, core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 's:1', name: 'A', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps); p.preview('s:1', { x: 0, y: 0, w: 100, h: 100 }); expect(openLive).not.toHaveBeenCalled();
+  Object.assign(p, { state: 'playing' }); p.play(1, req.url, {}); expect(openLive).toHaveBeenCalledTimes(1); p.stopAll();
+});

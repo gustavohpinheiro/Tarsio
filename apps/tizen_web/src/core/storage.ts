@@ -74,6 +74,23 @@ export class Store {
     }
   }
 
+  /** Importa a preferência antiga sem envelope uma única vez. */
+  migrateLegacyAspect(): void {
+    try {
+      const existing = this.kv.getItem(PREFIX + 'prefs');
+      if (existing !== null) {
+        const envelope = JSON.parse(existing) as Envelope<unknown>;
+        if (!envelope || typeof envelope.v !== 'number' || envelope.v > SCHEMA_VERSION) return;
+      }
+      const prefs = this.load<Partial<Prefs>>('prefs', {});
+      const old = this.kv.getItem(PREFIX + 'aspect');
+      if (old && ['auto', '16:9', '4:3', '21:9', 'zoom', 'fill'].includes(old) && !prefs.aspect) {
+        if (!this.save('prefs', { ...prefs, aspect: old })) return;
+      }
+      if (old !== null) this.kv.removeItem(PREFIX + 'aspect');
+    } catch { /* armazenamento indisponível */ }
+  }
+
   remove(key: string): void {
     try {
       this.kv.removeItem(PREFIX + key);
@@ -85,6 +102,11 @@ export class Store {
 
 /** Preferências da casca que não pertencem ao núcleo. */
 export interface Prefs {
+  aspect?: import('../player/adapter').AspectMode;
+  xtreamFormats?: Record<string, 'ts' | 'hls'>;
+  xtreamChannelFormats?: Record<string, 'ts' | 'hls'>;
+  seekStepSeconds?: number;
+  keyOverrides?: Record<string, import('../input/keys').LogicalKey>;
   epgUrl: string;
   epgAutoUrl: string;
   epgRefreshHours: number;
@@ -101,10 +123,16 @@ export interface Prefs {
   srcHosts: Record<string, string[]>;
   /** O Modo leve automático já foi avaliado neste aparelho. */
   lightChecked: boolean;
+  /** Revisão da regra do Modo leve automático aplicada (2 = build legado sozinho não liga mais). */
+  lightRule?: number;
   /** Dica "reabrir último canal" já recusada nesta sessão não é persistida; guarda só o ligar/desligar. */
   reopenLastLive: boolean;
   /** Pasta local com os .gz do IMDb (somente DEV no PC; vazio = baixar). */
   imdbDir?: string;
+  /** Tema visual da interface ('dark' padrão | 'light' | 'auto' via prefers-color-scheme). */
+  theme: 'dark' | 'light' | 'auto';
+  /** Modo de idioma ('auto' segue idioma do aparelho; valor explícito sobrepõe). */
+  langMode: 'auto' | 'pt-BR' | 'en' | 'es';
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -121,9 +149,12 @@ export const DEFAULT_PREFS: Prefs = {
   srcHosts: {},
   lightChecked: false,
   reopenLastLive: true,
+  theme: 'dark',
+  langMode: 'auto',
 };
 
 export function loadPrefs(store: Store): Prefs {
+  store.migrateLegacyAspect();
   return { ...DEFAULT_PREFS, ...store.load<Partial<Prefs>>('prefs', {}) };
 }
 
@@ -143,6 +174,7 @@ export interface BlobStore {
   put(key: string, bytes: Uint8Array): Promise<void>;
   get(key: string): Promise<Uint8Array | null>;
   delete(key: string): Promise<void>;
+  listKeys?(prefix: string): Promise<string[]>;
 }
 
 export class MemoryBlobStore implements BlobStore {
@@ -155,6 +187,9 @@ export class MemoryBlobStore implements BlobStore {
   }
   async delete(key: string): Promise<void> {
     this.m.delete(key);
+  }
+  async listKeys(prefix: string): Promise<string[]> {
+    return Array.from(this.m.keys()).filter(k => k.startsWith(prefix));
   }
 }
 
@@ -202,6 +237,11 @@ export class IdbBlobStore implements BlobStore {
 
   async delete(key: string): Promise<void> {
     await this.run('readwrite', (s) => s.delete(key));
+  }
+
+  async listKeys(prefix: string): Promise<string[]> {
+    const keys = await this.run<IDBValidKey[]>('readonly', s => s.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff')));
+    return keys.filter((k): k is string => typeof k === 'string' && k.startsWith(prefix));
   }
 }
 

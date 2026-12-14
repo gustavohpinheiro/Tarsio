@@ -5,15 +5,18 @@
  */
 
 import type { LogicalKey } from '../../input/keys';
+import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf } from '../../core/resume';
-import type { AspectMode } from '../../player/adapter';
+import { classifyQuality, streamType, type AspectMode } from '../../player/adapter';
+import { seekStep } from '../../player/seek';
 import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
-import { h } from '../dom';
-import { fmtClock, fmtDuration, tr } from '../strings';
+import { h, ICONS } from '../dom';
+import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 
 const OSD_MS = 5000;
+const SEEK_STEPS = [10, 30, 60, 300, 600];
 
 export class PlayerScreen implements Screen {
   readonly el: HTMLElement;
@@ -23,6 +26,7 @@ export class PlayerScreen implements Screen {
   private status: HTMLElement;
   private chNum: HTMLElement;
   private chName: HTMLElement;
+  private quality: HTMLElement;
   private progLine: HTMLElement;
   private nextLine: HTMLElement;
   private bar: HTMLElement;
@@ -33,23 +37,38 @@ export class PlayerScreen implements Screen {
   private tDur: HTMLElement;
   private hints: HTMLElement;
   private btnPlay: HTMLElement;
+  private btnRetry: HTMLElement;
+  private btnFormat: HTMLElement;
   private btnRew: HTMLElement;
   private btnFwd: HTMLElement;
   private btnUp: HTMLElement;
   private btnDown: HTMLElement;
+  private buttons: { el: HTMLElement; run: () => void; kind: 'vod' | 'live' | 'both' }[] = [];
+  private focusedButton: HTMLElement | null = null;
+  private timeline = false;
+  private seekTarget: number | null = null;
+  private seekCount = 0;
+  private seekDirection = 0;
+  private seekTimer: ReturnType<typeof setTimeout> | undefined;
   private osdTimer: ReturnType<typeof setTimeout> | undefined;
   private tick: ReturnType<typeof setInterval> | undefined;
   private osdVisible = true;
   private unsub: (() => void)[] = [];
   private promptOpen = false;
   private last: Record<string, string> = {};
+  private seekMenu: HTMLElement | null = null;
+  private seekMenuIndex = 0;
+  private seekSeconds = 10;
 
   constructor(private readonly ctx: Ctx) {
+    const savedSeek = ctx.prefs?.().seekStepSeconds;
+    if (savedSeek && SEEK_STEPS.includes(savedSeek)) this.seekSeconds = savedSeek;
     this.clock = h('div', { class: 'player-clock' });
     this.entry = h('div', { class: 'player-entry' });
     this.status = h('div', { class: 'player-status' });
     this.chNum = h('span', { class: 'chnum' });
     this.chName = h('span', { class: 'chname ell' });
+    this.quality = h('span', { class: 'q-badges' });
     this.progLine = h('div', { class: 'prog' });
     this.nextLine = h('div', { class: 'next' });
     this.barFill = h('i');
@@ -59,8 +78,10 @@ export class PlayerScreen implements Screen {
     this.tDur = h('span');
     this.times = h('div', { class: 'times' }, this.tPos, this.tState, this.tDur);
     this.hints = h('div', { class: 'hints', text: tr('player.hints') });
-    const mk = (label: string, run: () => void, cls = '') => {
-      const b = h('span', { class: 'pbtn ' + cls, text: label });
+    const mk = (label: string, icon: string, run: () => void, cls = '', kind: 'vod' | 'live' | 'both' = 'both') => {
+      const b = h('span', { class: 'pbtn ' + cls, attrs: { 'aria-label': label } }, h('span', { class: 'pbtn-icon', html: ICONS[icon] }), h('span', { class: 'pbtn-label', text: label }));
+      this.buttons.push({ el: b, run, kind });
+      b.addEventListener('mouseenter', () => { this.focusedButton = b; this.timeline = false; this.paintFocus(); });
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         run();
@@ -68,14 +89,26 @@ export class PlayerScreen implements Screen {
       });
       return b;
     };
-    this.btnRew = mk('⏪ ' + tr('player.rew'), () => ctx.playback.seekBy(-10_000));
-    this.btnPlay = mk(tr('player.pause'), () => ctx.playback.togglePause(), 'main');
-    this.btnFwd = mk(tr('player.fwd') + ' ⏩', () => ctx.playback.seekBy(10_000));
-    this.btnUp = mk('▲ CH', () => ctx.dispatch({ type: 'key', key: 'ch_up' }));
-    this.btnDown = mk('▼ CH', () => ctx.dispatch({ type: 'key', key: 'ch_down' }));
-    const btnTracks = mk(tr('player.options'), () => this.tracksMenu());
-    const btnBack = mk(tr('player.back'), () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnTracks, btnBack);
+    this.btnRew = mk(tr('player.rew'), 'rewind', () => ctx.playback.seekBy(-this.seekSeconds * 1000), '', 'vod');
+    this.btnPlay = mk(tr('player.pause'), 'pause', () => ctx.playback.togglePause(), 'main', 'vod');
+    this.focusedButton = this.btnPlay;
+    this.btnFwd = mk(tr('player.fwd'), 'forward', () => ctx.playback.seekBy(this.seekSeconds * 1000), '', 'vod');
+    this.btnDown = mk(tr('player.channel_down'), 'channelDown', () => ctx.dispatch({ type: 'key', key: 'ch_down' }), '', 'live');
+    this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => ctx.dispatch({ type: 'key', key: 'ch_up' }), '', 'live');
+    const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
+    const btnSub = mk(tr('player.subtitles'), 'subtitles', () => this.trackMenu('subtitle'));
+    const btnAspect = mk(tr('player.aspect'), 'aspect', () => this.aspectMenu());
+    const btnNext = mk(tr('player.next_button'), 'next', () => { const id = ctx.playback.currentId; const next = id && ctx.playback.nextEpisodeOf(id); if (next) ctx.playItem(next.id, 'start'); }, '', 'vod');
+    btnNext.dataset.nextEpisode = '1';
+    const btnCatchup = mk(tr('player.catchup'), 'catchup', () => this.catchupMenu(), '', 'live');
+    btnCatchup.dataset.catchup = '1';
+    const btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
+    const btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
+    this.btnFormat = mk(tr('player.format'), 'aspect', () => this.formatMenu(), '', 'live');
+    const btnStats = mk(tr('player.stats'), 'aspect', () => this.statsMenu());
+    this.btnRetry = mk(tr('player.retry'), 'play', () => ctx.playback.retry());
+    const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, btnStats, this.btnRetry, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -84,7 +117,8 @@ export class PlayerScreen implements Screen {
       if (r.width > 0) ctx.playback.seekToFraction(Math.max(0, Math.min(1, ((e as MouseEvent).clientX - r.left) / r.width)));
       this.showOsd();
     });
-    this.osd = h('div', { class: 'osd' }, h('div', { class: 'top' }, this.chNum, this.chName), this.progLine, this.nextLine, this.bar, this.times, ctl, this.hints);
+    this.updateSeekLabels();
+    this.osd = h('div', { class: 'osd' }, h('div', { class: 'top' }, this.chNum, this.chName, this.quality), this.progLine, this.nextLine, this.bar, this.times, ctl, this.hints);
     this.osd.addEventListener('click', (e) => e.stopPropagation());
     this.el = h('div', { class: 'player' }, this.clock, this.entry, this.status, this.osd);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
@@ -105,11 +139,15 @@ export class PlayerScreen implements Screen {
   }
 
   onHide(): void {
+    this.closeSeekMenu();
     if (this.tick) clearInterval(this.tick);
+    if (this.seekTimer) clearTimeout(this.seekTimer);
     if (this.osdTimer) clearTimeout(this.osdTimer);
     for (const u of this.unsub) u();
     this.unsub = [];
   }
+
+  modalKey(): void { this.showOsd(); }
 
   refresh(): void {
     this.draw();
@@ -125,6 +163,7 @@ export class PlayerScreen implements Screen {
     this.osd.classList.remove('hidden');
     if (this.osdTimer) clearTimeout(this.osdTimer);
     this.osdTimer = setTimeout(() => {
+      if (this.ctx.modal.open || this.ctx.playback.state === 'error' || this.seekMenu || this.seekTarget !== null) { this.showOsd(); return; }
       this.osdVisible = false;
       this.osd.classList.add('hidden');
     }, OSD_MS);
@@ -144,6 +183,8 @@ export class PlayerScreen implements Screen {
     this.set('clock', this.clock, fmtClock(this.ctx.nowSec()));
     this.set('entry', this.entry, snap.entry ?? '');
     const st = pb.state;
+    if (st === 'error' && this.last.errorState !== st) this.showOsd();
+    this.last.errorState = st;
     let msg = '';
     if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, PlaybackController.MAX_RETRIES);
     else if (st === 'error') msg = pb.errorMessage();
@@ -153,13 +194,38 @@ export class PlayerScreen implements Screen {
     this.status.classList.toggle('err', st === 'error' && pb.reconnecting === 0);
     if (!ch) return;
     const live = pb.live && ch.live;
+    for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
+    this.btnRetry.style.display = st === 'error' ? '' : 'none';
+    this.btnFormat.style.display = live && pb.currentFormat ? '' : 'none';
+    const id = pb.currentId;
+    const catchupButton = this.buttons.find(b => b.el.dataset.catchup === '1');
+    if (catchupButton) catchupButton.el.style.display = live && ch.catchup_days > 0 ? '' : 'none';
+    const nextButton = this.buttons.find(b => b.el.dataset.nextEpisode === '1');
+    if (nextButton) nextButton.el.style.display = !live && id && pb.nextEpisodeOf(id) ? '' : 'none';
+    this.paintFocus();
     this.set('num', this.chNum, ch.number ? String(ch.number) : '');
     const entry = pb.currentId ? this.ctx.resume.get(pb.currentId) : undefined;
     const tag = entry ? episodeTag(entry) : '';
     this.set('name', this.chName, tag ? `${ch.name}  ·  ${tag}` : ch.name);
+    const quality = pb.adapter.videoQuality?.() || null;
+    const grade = classifyQuality(quality);
+    const signature = [grade, quality?.hdr, quality?.codec].join('|');
+    if (this.last.quality !== signature) {
+      this.last.quality = signature;
+      this.quality.textContent = '';
+      if (grade) this.quality.appendChild(h('span', { class: 'q-badge ' + (grade === '4K' ? 'q-4k' : ''), text: grade }));
+      if (quality?.hdr) this.quality.appendChild(h('span', { class: 'q-badge q-hdr', text: 'HDR' }));
+      if (quality?.codec) this.quality.appendChild(h('span', { class: 'q-badge q-codec', text: quality.codec }));
+    }
     this.btnRew.style.display = this.btnFwd.style.display = live ? 'none' : '';
     this.btnUp.style.display = this.btnDown.style.display = live ? '' : 'none';
-    this.set('play', this.btnPlay, st === 'paused' ? '▶ ' + tr('player.play') : '⏸ ' + tr('player.pause'));
+    const playLabel = st === 'paused' ? tr('player.play') : tr('player.pause');
+    this.set('play', this.btnPlay.querySelector('.pbtn-label') as HTMLElement, playLabel);
+    if (this.last.playState !== st) {
+      this.last.playState = st;
+      this.btnPlay.setAttribute('aria-label', playLabel);
+      (this.btnPlay.querySelector('.pbtn-icon') as HTMLElement).innerHTML = ICONS[st === 'paused' ? 'play' : 'pause'];
+    }
     this.btnPlay.style.display = live ? 'none' : '';
     if (live) {
       const nn = this.ctx.core.nowNext([ch.id], this.ctx.nowSec())[ch.id];
@@ -174,7 +240,7 @@ export class PlayerScreen implements Screen {
       }
       this.times.style.display = 'none';
     } else {
-      const pos = pb.adapter.position() / 1000;
+      const pos = (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) / 1000;
       const dur = pb.adapter.duration() / 1000;
       this.set('prog', this.progLine, '');
       this.set('next', this.nextLine, '');
@@ -225,54 +291,55 @@ export class PlayerScreen implements Screen {
     const pb = this.ctx.playback;
     const snap = this.ctx.snap();
     const live = pb.live;
+    if (this.osdVisible) this.showOsd();
+    if (this.seekMenu) {
+      if (k === 'up' || k === 'down') { this.seekMenuIndex = Math.max(0, Math.min(SEEK_STEPS.length - 1, this.seekMenuIndex + (k === 'up' ? -1 : 1))); this.paintSeekMenu(); }
+      else if (k === 'ok') { this.seekSeconds = SEEK_STEPS[this.seekMenuIndex]; this.ctx.savePrefs({ seekStepSeconds: this.seekSeconds }); this.updateSeekLabels(); this.closeSeekMenu(); }
+      else if (k === 'back') this.closeSeekMenu();
+      this.showOsd(); return true;
+    }
     if (isDigit(k)) {
       this.ctx.dispatch({ type: 'key', key: k });
       return true;
     }
     switch (k) {
       case 'back':
-      case 'stop':
+        if (this.seekTarget !== null) { this.finishSeek(false); return true; }
         pb.saveProgress(true);
         this.ctx.dispatch({ type: 'key', key: 'back' });
         return true;
+      case 'stop':
+        pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); return true;
       case 'ok':
-        if (!this.osdVisible) this.showOsd();
-        else if (!live) pb.togglePause();
-        else this.showOsd();
-        return true;
-      case 'info':
-        this.showOsd();
-        return true;
-      case 'play_pause':
-        if (!live) pb.togglePause();
-        this.showOsd();
-        return true;
-      case 'play':
-        pb.adapter.play();
-        return true;
-      case 'pause':
-        pb.adapter.pause();
-        return true;
-      case 'up':
-      case 'ch_up':
-        if (live) this.ctx.dispatch({ type: 'key', key: 'ch_up' });
-        this.showOsd();
-        return true;
-      case 'down':
-      case 'ch_down':
-        if (live) this.ctx.dispatch({ type: 'key', key: 'ch_down' });
-        this.showOsd();
-        return true;
-      case 'left':
-      case 'rw':
-        if (!live) pb.seekBy(k === 'rw' ? -30_000 : -10_000);
-        this.showOsd();
-        return true;
-      case 'right':
-      case 'ff':
-        if (!live) pb.seekBy(k === 'ff' ? 30_000 : 10_000);
-        this.showOsd();
-        return true;
+        if (this.seekTarget !== null) this.finishSeek(true);
+        else if (!this.osdVisible) this.showOsd();
+        else if (this.timeline) pb.togglePause();
+        else this.visibleButtons().find(b => b.el === this.focusedButton)?.run();
+        this.showOsd(); return true;
+      case 'info': this.showOsd(); return true;
+      case 'play_pause': if (!live) pb.togglePause(); this.showOsd(); return true;
+      case 'play': pb.adapter.play(); return true;
+      case 'pause': pb.adapter.pause(); return true;
+      case 'ch_up': case 'ch_down':
+        if (live) this.ctx.dispatch({ type: 'key', key: k });
+        this.showOsd(); return true;
+      case 'up': case 'down':
+        if (k === 'down' && this.osdVisible && !live && !this.timeline && (this.focusedButton === this.btnRew || this.focusedButton === this.btnFwd)) { this.openSeekMenu(); return true; }
+        if (!this.osdVisible && live) this.ctx.dispatch({ type: 'key', key: k === 'up' ? 'ch_up' : 'ch_down' });
+        else if (this.osdVisible && !live) { this.timeline = k === 'up'; this.paintFocus(); }
+        this.showOsd(); return true;
+      case 'left': case 'right':
+        if (!live && (!this.osdVisible || this.timeline)) this.previewSeek(k === 'left' ? -1 : 1);
+        else if (this.osdVisible) {
+          const bs = this.visibleButtons();
+          const index = bs.findIndex(b => b.el === this.focusedButton);
+          this.focusedButton = bs[Math.max(0, Math.min(bs.length - 1, index + (k === 'left' ? -1 : 1)))]?.el ?? null;
+          this.paintFocus();
+        }
+        this.showOsd(); return true;
+      case 'rw': case 'ff':
+        if (!live) this.previewSeek(k === 'rw' ? -1 : 1);
+        this.showOsd(); return true;
       case 'red': {
         const id = snap.session?.channel.id;
         if (id) {
@@ -290,27 +357,109 @@ export class PlayerScreen implements Screen {
         return true;
       case 'blue':
       case 'menu':
-        this.tracksMenu();
+        this.trackMenu('audio');
         return true;
       default:
         return false;
     }
   }
 
-  private tracksMenu(): void {
+  private stepLabel(seconds: number): string { return seconds < 60 ? `${seconds} s` : `${seconds / 60} min`; }
+
+  private updateSeekLabels(): void {
+    for (const [button, prefix] of [[this.btnRew, '−'], [this.btnFwd, '+']] as [HTMLElement, string][]) {
+      const label = prefix + this.stepLabel(this.seekSeconds);
+      const text = button.querySelector('.pbtn-label'); if (text) text.textContent = label;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('title', tr('player.seek_options'));
+    }
+  }
+
+  private openSeekMenu(): void {
+    this.seekMenuIndex = SEEK_STEPS.indexOf(this.seekSeconds);
+    this.seekMenu = h('div', { class: 'seek-options' });
+    (this.focusedButton || this.btnRew).appendChild(this.seekMenu);
+    this.paintSeekMenu(); this.showOsd();
+  }
+  private paintSeekMenu(): void {
+    if (!this.seekMenu) return;
+    this.seekMenu.textContent = '';
+    SEEK_STEPS.forEach((n, i) => this.seekMenu?.appendChild(h('div', { class: i === this.seekMenuIndex ? 'selected' : '', text: this.stepLabel(n) })));
+  }
+  private closeSeekMenu(): void { this.seekMenu?.remove(); this.seekMenu = null; }
+
+  private visibleButtons() { return this.buttons.filter(b => b.el.style.display !== 'none'); }
+
+  private paintFocus(): void {
+    const bs = this.visibleButtons();
+    if (!bs.some(b => b.el === this.focusedButton)) {
+      const previous = this.buttons.findIndex(b => b.el === this.focusedButton);
+      this.focusedButton = (bs.find(b => this.buttons.indexOf(b) > previous) ?? bs[bs.length - 1])?.el ?? null;
+    }
+    this.buttons.forEach(b => b.el.classList.toggle('focus', !this.timeline && b.el === this.focusedButton));
+    this.bar.classList.toggle('focus', this.timeline);
+  }
+
+  private previewSeek(direction: number): void {
     const pb = this.ctx.playback;
-    const opts: { label: string; value: () => void; selected?: boolean }[] = [];
-    for (const t of pb.tracks().filter((x) => x.kind === 'audio')) {
-      opts.push({ label: `${tr('player.audio')}: ${t.label}`, selected: t.selected, value: () => pb.adapter.selectTrack(t) });
-    }
-    for (const t of pb.tracks().filter((x) => x.kind === 'subtitle')) {
-      opts.push({ label: `${tr('player.subtitles')}: ${t.label}`, selected: t.selected, value: () => pb.adapter.selectTrack(t) });
-    }
-    const aspects: AspectMode[] = ['auto', '16:9', '4:3', 'fill'];
-    for (const a of aspects) {
-      opts.push({ label: `${tr('player.aspect')}: ${a}`, selected: pb.aspect === a, value: () => pb.setAspect(a) });
-    }
-    this.ctx.modal.choose(tr('player.tracks'), opts, (fn) => fn());
+    const dur = pb.adapter.duration();
+    if (dur <= 0) return;
+    if (this.seekDirection !== direction || this.seekTarget === null) this.seekCount = 0;
+    this.seekDirection = direction;
+    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) + direction * seekStep(this.seekCount++)));
+    this.timeline = true;
+    if (this.seekTimer) clearTimeout(this.seekTimer);
+    this.seekTimer = setTimeout(() => this.finishSeek(true), 700);
+    this.draw();
+  }
+
+  private finishSeek(commit: boolean): void {
+    if (this.seekTimer) clearTimeout(this.seekTimer);
+    if (commit && this.seekTarget !== null) this.ctx.playback.adapter.seekTo(this.seekTarget);
+    this.seekTarget = null; this.seekCount = 0; this.seekDirection = 0; this.draw();
+  }
+
+  private trackMenu(kind: 'audio' | 'subtitle'): void {
+    const pb = this.ctx.playback;
+    const tracks = pb.tracks().filter(t => t.kind === kind);
+    if (!tracks.length) { this.ctx.toast(tr('player.tracks_none')); return; }
+    const opts = tracks.map(t => ({ label: t.lang ? trackLanguage(t.lang) : t.label, selected: t.selected, value: () => pb.adapter.selectTrack(t) }));
+    if (kind === 'subtitle') opts.unshift({ label: tr('player.subtitles_off'), selected: !tracks.some(t => t.selected), value: () => pb.adapter.selectTrack({ index: -1, kind: 'subtitle', lang: '', label: '' }) });
+    this.ctx.modal.choose(tr(kind === 'audio' ? 'player.audio' : 'player.subtitles'), opts, fn => { fn(); this.showOsd(); }, () => this.showOsd());
+  }
+
+  private formatMenu(): void {
+    const pb = this.ctx.playback;
+    const id = pb.currentId;
+    if (!id || !pb.currentFormat) return;
+    this.ctx.modal.choose(tr('player.format'), (['ts', 'hls'] as const).map(format => ({ label: format.toUpperCase(), value: format, selected: pb.currentFormat === format })), format => {
+      const prefs = this.ctx.prefs();
+      const source = this.ctx.snap().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+      if (!source) return;
+      const updated = rememberChannelFormat(prefs.xtreamChannelFormats, id, format, prefs.xtreamFormats?.[source.id] ?? 'ts');
+      if (updated) this.ctx.savePrefs({ xtreamChannelFormats: updated });
+      pb.reopenFormat(); this.showOsd();
+    }, () => this.showOsd());
+  }
+
+  private statsMenu(): void {
+    const pb = this.ctx.playback;
+    const quality = pb.adapter.videoQuality?.();
+    const info = [
+      [tr('player.stats_resolution'), quality ? `${quality.width} × ${quality.height}` : '—'],
+      [tr('player.stats_codec'), quality?.codec || '—'],
+      [tr('player.stats_bitrate'), quality?.bitrate ? `${(quality.bitrate / 1000000).toFixed(1)} Mb/s` : '—'],
+      [tr('player.stats_format'), pb.currentFormat?.toUpperCase() ?? (pb.currentUrl ? streamType(pb.currentUrl).toUpperCase() : '—')],
+      [tr('player.stats_buffer'), tr('player.state_' + pb.state)],
+      [tr('player.stats_open'), pb.openingMs === null ? '—' : `${pb.openingMs} ms`],
+      [tr('player.stats_reconnects'), String(pb.reconnectTotal)],
+    ];
+    this.ctx.modal.choose(tr('player.stats'), info.map(([label, value]) => ({ label: `${label}: ${value}`, value: false })), () => this.showOsd(), () => this.showOsd());
+  }
+
+  private aspectMenu(): void {
+    const modes: AspectMode[] = ['auto', '16:9', '4:3', '21:9', ...(this.ctx.playback.adapter.name === 'avplay' ? [] : ['zoom' as AspectMode]), 'fill'];
+    this.ctx.modal.choose(tr('player.aspect'), modes.map(a => ({ label: a === 'auto' ? tr('player.aspect_auto') : a === 'zoom' ? tr('player.aspect_zoom') : a === 'fill' ? tr('player.aspect_fill') : a, value: a, selected: this.ctx.playback.aspect === a })), a => { this.ctx.playback.setAspect(a); this.showOsd(); }, () => this.showOsd());
   }
 
   private catchupMenu(): void {

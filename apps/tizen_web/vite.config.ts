@@ -215,6 +215,10 @@ export default defineConfig(({ mode }) => ({
   server: { port: 5173, strictPort: false, host: '127.0.0.1' },
   build: {
     target: 'es2017',
+    // `es2017` não é alvo de CSS: sem isto o minificador junta top/right/bottom/left em `inset`, que o
+    // Chromium 85 da Tizen 6.5 não entende (o player ficava 0x0 e a barra de controle saía da tela).
+    // chrome56 = Tizen 4.0, a TV mais antiga suportada.
+    cssTarget: 'chrome56',
     outDir: 'dist',
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 2500,

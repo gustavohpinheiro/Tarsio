@@ -1,0 +1,62 @@
+import { describe, it, expect } from 'vitest';
+import { seekStep } from '../src/player/seek';
+import { aspectRect, classifyQuality, codecName, letterboxRect, pixelAspect, automaticVideoRect, parsePixelAspect } from '../src/player/adapter';
+import { detectKeyProfile, mapKey, isBackCode, remapKey } from '../src/input/keys';
+describe('key profiles', () => {
+  it('detects platforms and applies overrides', () => {
+    expect(detectKeyProfile('Mozilla Tizen')).toBe('tizen');
+    expect(detectKeyProfile('webOS')).toBe('webos');
+    expect(detectKeyProfile('Mozilla/5.0 (Web0S; Linux/SmartTV)')).toBe('webos');
+    for (const code of [4, 8, 27, 461, 10009]) { expect(isBackCode(code)).toBe(true); expect(remapKey(code, 'pause', {}, 'pc')).toBeNull(); }
+    expect(mapKey({ keyCode: 461 }, {}, 'pc')).toBe('back');
+    expect(detectKeyProfile('Android TV')).toBe('android');
+    expect(mapKey({ keyCode: 461 }, {}, 'webos')).toBe('back');
+    expect(mapKey({ keyCode: 65 }, { '65': 'pause' }, 'pc')).toBe('pause');
+  });
+});
+describe('player OSD calculations', () => {
+  it('accelerates in steps of three repeats', () => {
+    expect([0, 3, 6, 9, 12, 30].map(seekStep)).toEqual([10000, 30000, 60000, 120000, 300000, 300000]);
+  });
+  it('centers forced ratios', () => {
+    const r = { x: 0, y: 0, w: 1920, h: 1080 };
+    expect(aspectRect(r, '4:3')).toEqual({ x: 240, y: 0, w: 1440, h: 1080 });
+    expect(aspectRect(r, '21:9')).toEqual({ x: 0, y: 139, w: 1920, h: 803 });
+  });
+});
+
+describe('qualidade real', () => {
+  it('classifica dimensões, inclusive vídeo ultrawide', () => {
+    expect(classifyQuality({width: 1920, height: 800})).toBe('FULL HD');
+    expect(classifyQuality({width: 3840, height: 1600})).toBe('4K');
+    expect(classifyQuality({width: 1280, height: 720})).toBe('HD');
+    expect(classifyQuality({width: 720, height: 480})).toBe('SD');
+    expect(classifyQuality(null)).toBeNull();
+    expect(codecName('hvc1')).toBe('HEVC');
+    expect(codecName('avc1')).toBe('H.264');
+  });
+});
+
+describe('letterbox automático', () => {
+  it('centraliza vídeo sem deformar, inclusive no palco escalado', () => {
+    const r = {x:0,y:0,w:1920,h:1080};
+    expect(letterboxRect(r,1920,800)).toEqual({x:0,y:140,w:1920,h:800});
+    expect(letterboxRect(r,3840,1600)).toEqual({x:0,y:140,w:1920,h:800});
+    expect(letterboxRect(r,1440,1080)).toEqual({x:240,y:0,w:1440,h:1080});
+    expect(letterboxRect(r,1920,1080)).toEqual(r);
+    expect(letterboxRect({x:0,y:0,w:1280,h:720},1920,800)).toEqual({x:0,y:94,w:1280,h:533});
+    expect(pixelAspect('4:3')).toBeCloseTo(4/3);
+    expect(letterboxRect(r,1440,1080,pixelAspect('4:3'))).toEqual(r);
+  });
+});
+
+
+it('preserva formatos potencialmente anamórficos quando SAR não é informado', () => {
+  const r = {x:0,y:0,w:1920,h:1080};
+  for (const [w,h] of [[720,576],[720,480],[1440,1080],[960,1080],[1280,1080],[704,576],[544,576],[528,576],[480,480],[352,576]]) expect(automaticVideoRect(r,w,h,null)).toEqual(r);
+  expect(automaticVideoRect(r,1920,800,null)).toEqual({x:0,y:140,w:1920,h:800});
+  expect(automaticVideoRect(r,3840,1600,null)).toEqual({x:0,y:140,w:1920,h:800});
+  expect(automaticVideoRect(r,720,576,1)).toEqual({x:285,y:0,w:1350,h:1080});
+  expect(automaticVideoRect(r,1440,1080,4/3)).toEqual(r);
+  expect(parsePixelAspect(undefined)).toBeNull(); expect(parsePixelAspect('0:0')).toBeNull(); expect(parsePixelAspect('1:1')).toBe(1);
+});

@@ -12,7 +12,7 @@ import type { Item, Snapshot } from '../types';
 import type { PlaybackController } from './playback';
 import type { ModalHost } from './modal';
 
-export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'guide' | 'favorites' | 'search' | 'settings';
+export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'watched' | 'guide' | 'favorites' | 'search' | 'settings';
 
 export interface Ctx {
   core: Core;
@@ -44,6 +44,8 @@ export interface Ctx {
   isLight(): boolean;
   /** Re-lê o snapshot e redesenha a tela atual. */
   refresh(): void;
+  /** Versão monotônica do estado de usuário/retomada (favoritos, assistidos, progresso). */
+  stateRevision(): number;
   /** Rect do #stage em coordenadas base -> tela (para o vídeo nativo). */
   isLoading(): boolean;
 }

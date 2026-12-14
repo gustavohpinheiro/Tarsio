@@ -109,8 +109,12 @@ export class ResumeStore {
 
   /** Cópia em memória (evita reler/parsear o JSON a cada célula desenhada). */
   private cache: Data | null = null;
+  private revision = 0;
+  recommendationRevision(): number { return this.revision; }
   /** Marcados à mão como assistidos (Set em memória; gravado em `tn:watched`). */
   private manual: Set<string> | null = null;
+  /** Data/hora (Unix s) da última conclusão/marcação por id (`tn:watchedat`). */
+  private watchedAt: Record<string, number> | null = null;
   /** Totais de episódios por série (gravados quando a série é aberta). */
   private totals: Record<string, number> | null = null;
 
@@ -130,6 +134,15 @@ export class ResumeStore {
 
   private saveManual(): void {
     this.store.save('watched', Array.from(this.manualSet()));
+  }
+
+  private watchedAtMap(): Record<string, number> {
+    if (!this.watchedAt) this.watchedAt = this.store.load<Record<string, number>>('watchedat', {}) ?? {};
+    return this.watchedAt;
+  }
+
+  private saveWatchedAt(): void {
+    this.store.save('watchedat', this.watchedAtMap());
   }
 
   private totalsMap(): Record<string, number> {
@@ -179,42 +192,98 @@ export class ResumeStore {
     return Array.from(out);
   }
 
+  /** Timestamp (Unix s) da conclusão ou marcação de um item/episódio. */
+  watchedTimestamp(id: string): number {
+    return Math.max(this.load().entries[id]?.at ?? 0, this.watchedAtMap()[id] ?? 0);
+  }
+
+  /** Ids de episódios assistidos de uma série (marcados ou concluídos). */
+  watchedEpisodeIds(seriesId: string): string[] {
+    const prefix = 'ep:' + seriesId + ':';
+    const out = new Set<string>();
+    this.manualSet().forEach((id) => {
+      if (id.startsWith(prefix)) out.add(id);
+    });
+    const ent = this.load().entries;
+    for (const id of Object.keys(ent)) {
+      const e = ent[id];
+      if (e.done && (id.startsWith(prefix) || e.seriesId === seriesId)) out.add(id);
+    }
+    return Array.from(out);
+  }
+
+  /**
+   * Candidatos para a tela "Assistidos" (filmes concluídos/marcados e séries com episódios
+   * vistos ou marcadas), ordenados do mais recente ao mais antigo.
+   */
+  watchedSummary(): { id: string; at: number }[] {
+    const map = new Map<string, { at: number; order: number }>();
+    const ent = this.load().entries;
+    const touch = (rawId: string, at: number, order: number) => {
+      const e = ent[rawId];
+      const targetId = e?.kind === 'episode' ? (e.seriesId ?? seriesOfEpisodeId(rawId) ?? rawId) : (seriesOfEpisodeId(rawId) ?? rawId);
+      const prev = map.get(targetId);
+      if (!prev) map.set(targetId, { at, order });
+      else map.set(targetId, { at: Math.max(prev.at, at), order: Math.max(prev.order, order) });
+    };
+    let seq = 0;
+    this.manualSet().forEach((id) => touch(id, this.watchedTimestamp(id), ++seq));
+    for (const id of Object.keys(ent)) {
+      if (ent[id].done) touch(id, this.watchedTimestamp(id), ++seq);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1].at - a[1].at || b[1].order - a[1].order)
+      .map(([id, v]) => ({ id, at: v.at }));
+  }
+
   /** Marca/desmarca. Marcar tira o item de "Continuar assistindo"; desmarcar limpa o "concluído". */
   setWatched(id: string, on: boolean): void {
+    this.revision++;
     const m = this.manualSet();
     const d = this.load();
+    const wat = this.watchedAtMap();
+    const now = this.nowSec();
     if (on) {
       m.add(id);
+      wat[id] = now;
       const e = d.entries[id];
       if (e) {
-        d.entries[id] = { ...e, done: true, pos: 0, at: this.nowSec() };
+        d.entries[id] = { ...e, done: true, pos: 0, at: now };
         this.store.save('resume', d);
       }
     } else {
       m.delete(id);
+      delete wat[id];
       if (d.entries[id]) {
         delete d.entries[id];
         this.store.save('resume', d);
       }
     }
+    this.saveWatchedAt();
     this.saveManual();
   }
 
   /** Marca/desmarca vários de uma vez (episódios de uma série), com uma única gravação. */
   setWatchedMany(ids: string[], on: boolean): void {
+    this.revision++;
+    const m = this.manualSet();
+    const d = this.load();
+    const wat = this.watchedAtMap();
+    const now = this.nowSec();
     for (const id of ids) {
-      const m = this.manualSet();
-      const d = this.load();
       if (on) {
         m.add(id);
+        wat[id] = now;
         const e = d.entries[id];
-        if (e) d.entries[id] = { ...e, done: true, pos: 0, at: this.nowSec() };
+        if (e) d.entries[id] = { ...e, done: true, pos: 0, at: now };
       } else {
         m.delete(id);
+        delete wat[id];
         delete d.entries[id];
       }
     }
-    this.store.save('resume', this.load());
+    this.store.save('resume', d);
+    this.saveWatchedAt();
     this.saveManual();
   }
 
@@ -247,6 +316,15 @@ export class ResumeStore {
       done,
     };
     d.entries[meta.id] = entry;
+    this.revision++;
+    const wat = this.watchedAtMap();
+    if (done) {
+      wat[meta.id] = entry.at;
+      this.saveWatchedAt();
+    } else if (meta.id in wat) {
+      delete wat[meta.id];
+      this.saveWatchedAt();
+    }
     // reassistindo (< 95 %): deixa de contar como marcado à mão
     if (!done && this.manualSet().delete(meta.id)) this.saveManual();
     this.trim(d);
@@ -258,6 +336,12 @@ export class ResumeStore {
     const d = this.load();
     if (!(id in d.entries)) return;
     delete d.entries[id];
+    const wat = this.watchedAtMap();
+    if (id in wat) {
+      delete wat[id];
+      this.saveWatchedAt();
+    }
+    this.revision++;
     this.store.save('resume', d);
   }
 
@@ -288,7 +372,7 @@ export class ResumeStore {
 }
 
 /** Política de reconexão: tentativas com espera crescente (ms). */
-export const RETRY_DELAYS_MS = [1000, 3000, 8000];
+export const RETRY_DELAYS_MS = [1000, 3000, 6000];
 
 export function retryDelay(attempt: number): number | null {
   return attempt >= 0 && attempt < RETRY_DELAYS_MS.length ? RETRY_DELAYS_MS[attempt] : null;

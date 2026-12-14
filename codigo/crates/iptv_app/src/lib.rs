@@ -10,6 +10,7 @@ pub mod keys;
 pub mod onboarding;
 pub mod pairing;
 pub mod reduce;
+pub mod refresh;
 pub mod runtime;
 pub mod selectors;
 pub mod sessions;

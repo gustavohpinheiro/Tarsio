@@ -26,6 +26,7 @@ export interface ExecutorDeps {
 export class EffectExecutor {
   /** Fontes em atualização (evita duplicar pedidos). */
   private inflight = new Set<string>();
+  private serial: Promise<void> = Promise.resolve();
 
   constructor(private readonly d: ExecutorDeps) {}
 
@@ -77,19 +78,38 @@ export class EffectExecutor {
   }
 
   /** Atualiza uma fonte; falhas viram aviso do núcleo (`source_fetch_failed`). */
-  async fetchSource(source: SourceRecord): Promise<void> {
-    if (this.inflight.has(source.id)) return;
+  fetchSource(source: SourceRecord, manual = true): Promise<void> {
+    if (this.inflight.has(source.id)) return Promise.resolve();
     this.inflight.add(source.id);
-    try {
-      await this.d.loader.refresh(source);
-    } catch (err) {
-      const fx = this.d.core.dispatch({ type: 'source_fetch_failed', source_id: source.id });
-      this.execute(fx);
-      this.d.toast(this.d.failText(source.name, err instanceof Error ? err.message : String(err)));
-    } finally {
-      this.inflight.delete(source.id);
-      this.d.onChange();
-    }
+    const run = async () => {
+      try {
+        while (this.d.core.snapshot().screen === 'player') {
+          await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+        }
+        const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+        attempts[source.id] = { last: Date.now(), failures: (attempts[source.id]?.failures ?? 0) + 1 };
+        this.d.store.save('source_attempts', attempts);
+        await this.d.loader.refresh(source, manual);
+        const success = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+        success[source.id] = { last: success[source.id]?.last ?? Date.now(), failures: 0 };
+        this.d.store.save('source_attempts', success);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'source_removed') return;
+        const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+        if (attempts[source.id]) {
+          attempts[source.id].last = Date.now();
+          this.d.store.save('source_attempts', attempts);
+        }
+        const fx = this.d.core.dispatch({ type: 'source_fetch_failed', source_id: source.id });
+        this.execute(fx);
+        this.d.toast(this.d.failText(source.name, err instanceof Error ? err.message : String(err)));
+      } finally {
+        this.inflight.delete(source.id);
+        this.d.onChange();
+      }
+    };
+    this.serial = this.serial.then(run, run);
+    return this.serial;
   }
 
   isLoading(): boolean {

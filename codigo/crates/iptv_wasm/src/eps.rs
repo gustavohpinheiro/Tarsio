@@ -64,6 +64,15 @@ impl EpBlock {
         self.recs.is_empty()
     }
 
+    pub fn cache_page(&self, offset: usize, limit: usize) -> Vec<Episode> {
+        self.recs
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|r| self.build(&self.series[r.series as usize], r))
+            .collect()
+    }
+
     pub fn len(&self) -> usize {
         self.recs.len()
     }

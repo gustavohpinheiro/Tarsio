@@ -53,3 +53,19 @@ impl RetryPolicy {
         Some(Duration::from_secs_f64(exp.min(self.max.as_secs_f64())))
     }
 }
+
+/// Recuo determinístico para reconexão de reprodução, em milissegundos.
+pub fn playback_retry_delay(attempt: usize) -> Option<u32> {
+    [1000, 3000, 6000].get(attempt).copied()
+}
+
+#[cfg(test)]
+mod playback_retry_tests {
+    #[test]
+    fn tres_tentativas() {
+        assert_eq!(
+            (0..4).map(super::playback_retry_delay).collect::<Vec<_>>(),
+            vec![Some(1000), Some(3000), Some(6000), None]
+        );
+    }
+}

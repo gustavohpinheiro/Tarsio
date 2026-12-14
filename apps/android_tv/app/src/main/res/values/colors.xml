@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="tn_graphite">#FF121417</color>
-    <color name="tn_graphite_light">#FF1B1F24</color>
-    <color name="tn_turquoise">#FF2BB3A3</color>
+    <color name="tn_graphite">#FF0D1B30</color>
+    <color name="tn_graphite_light">#FF1A2E4C</color>
+    <color name="tn_turquoise">#FF00C2FF</color>
 </resources>

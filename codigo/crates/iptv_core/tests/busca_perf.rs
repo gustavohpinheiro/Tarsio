@@ -84,3 +84,74 @@ fn busca_300_mil_em_menos_de_50ms() {
         assert!(dt < Duration::from_millis(50), "{q:?} levou {dt:?}");
     }
 }
+
+#[test]
+fn indice_incremental_equivale_ao_convencional() {
+    use iptv_core::search::SearchIndexBuilder;
+    let items = corpus(5_000);
+    let normal = SearchIndex::build(items.clone());
+    let mut builder = SearchIndexBuilder::new();
+    for item in items {
+        builder.push(item);
+    }
+    while !builder.step(113) {}
+    let incremental = builder.finish().unwrap();
+    for query in [
+        "vingadores",
+        "casa gra",
+        "titulo 4999",
+        "zzzz",
+        "leao noite sol",
+    ] {
+        let a: Vec<_> = normal
+            .search(query, 20)
+            .iter()
+            .map(|h| (&h.item.id, h.tier))
+            .collect();
+        let b: Vec<_> = incremental
+            .search(query, 20)
+            .iter()
+            .map(|h| (&h.item.id, h.tier))
+            .collect();
+        assert_eq!(a, b, "consulta {query}");
+    }
+}
+
+#[test]
+#[ignore = "benchmark em release"]
+fn indice_incremental_300_mil_mede_fatias() {
+    use iptv_core::search::SearchIndexBuilder;
+    let items = corpus(300_000);
+    let start = Instant::now();
+    let mut max_slice = Duration::ZERO;
+    let mut builder = SearchIndexBuilder::new();
+    let mut items = items.into_iter();
+    loop {
+        let t = Instant::now();
+        let mut count = 0;
+        for item in items.by_ref().take(250) {
+            builder.push(item);
+            count += 1;
+        }
+        max_slice = max_slice.max(t.elapsed());
+        if count == 0 {
+            break;
+        }
+    }
+    loop {
+        let t = Instant::now();
+        let done = builder.step(2_000);
+        max_slice = max_slice.max(t.elapsed());
+        if done {
+            break;
+        }
+    }
+    let index = builder.finish().unwrap();
+    eprintln!(
+        "índice incremental 300k: total {:?}, maior fatia {:?}",
+        start.elapsed(),
+        max_slice
+    );
+    assert_eq!(index.len(), 300_000);
+    assert_eq!(index.search("titulo 299999", 1)[0].item.id, "id299999");
+}

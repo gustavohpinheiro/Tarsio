@@ -22,6 +22,7 @@ import {
 } from '../src/core/imdb';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { sortParams, SORT_MODES } from '../src/ui/screens/catalog';
+import { imdbProgressLines } from '../src/ui/screens/settings';
 import { allKeys, rowOf } from '../src/ui/strings';
 import type { EngineApi } from '../src/types';
 
@@ -145,18 +146,22 @@ describe('entrega em fluxo e por faixas', () => {
 class FakeJob {
   pushed = 0;
   files: number[] = [];
+  matchedCount = 0;
+  neededCount = 5;
+  withMatched = true;
   begin(f?: number): void {
     if (f !== undefined) this.files.push(f);
+    if (f === 1) this.matchedCount = 2;
   }
   push(c: Uint8Array): void {
     this.pushed += c.length;
   }
   end(): void {}
   needed(): number {
-    return 1;
+    return this.neededCount;
   }
-  known(): number {
-    return 2;
+  matched(): number {
+    return this.matchedCount;
   }
   finish(): string {
     return '{"records":[],"processed":[]}';
@@ -178,7 +183,13 @@ function fakeCore(queue: number, known: number) {
     imdb_ratings_job: () => {
       const j = new FakeJob();
       jobs.push(j);
-      return j;
+      return {
+        begin: () => j.begin(),
+        push: (c: Uint8Array) => j.push(c),
+        end: () => j.end(),
+        known: () => 2,
+        finish: () => j.finish(),
+      };
     },
     imdb_merge: (j: string) => {
       log.push('merge');
@@ -241,6 +252,42 @@ describe('ImdbManager', () => {
     expect(m.meta.fullAt).toBe(NOW);
     expect(m.meta.signature).toBe('"x"|');
     expect(m.state.running).toBe(false);
+    expect(m.state.needed).toBe(5);
+    expect(m.state.matched).toBe(2);
+  });
+
+  it('fallback quando o job não expõe matched() e oculta linha na UI', async () => {
+    const c = fakeCore(4, 0);
+    const origJob = c.core.raw.imdb_job;
+    c.core.raw.imdb_job = (y: number) => {
+      const j = origJob(y);
+      return {
+        begin: (f: number) => j.begin(f),
+        push: (ch: Uint8Array) => j.push(ch),
+        end: () => j.end(),
+        needed: () => j.needed(),
+        finish: (n: number) => j.finish(n),
+      };
+    };
+    const m = manager(c, fakeNet());
+    await m.run(m.userPlan(false));
+    expect(m.state.needed).toBe(5);
+    expect(m.state.matched).toBeNull();
+
+    // UI: com matched null ou fila vazia, não mostra a linha "Encontrados" / "0 de 0"
+    expect(imdbProgressLines({ running: true, mode: 'full', fraction: 0.4, matched: null, needed: 5, error: null, upToDate: false })).toEqual([
+      'Baixando e casando…',
+      'Download: 40 %',
+    ]);
+    expect(imdbProgressLines({ running: true, mode: 'full', fraction: 0.4, matched: 0, needed: 0, error: null, upToDate: false })).toEqual([
+      'Baixando e casando…',
+      'Download: 40 %',
+    ]);
+    expect(imdbProgressLines({ running: true, mode: 'full', fraction: 0.5, matched: 3, needed: 5, error: null, upToDate: false })).toEqual([
+      'Baixando e casando…',
+      'Download: 50 %',
+      'Encontrados: 3 de 5 (60 %)',
+    ]);
   });
 
   it('só notas: manda If-None-Match e trata 304 sem baixar o corpo', async () => {
@@ -331,11 +378,15 @@ describe.runIf(has)('wasm real: passagem completa, fila, diferencial e ordem por
     expect(e.imdb_queue_count()).toBe(3);
 
     const job = e.imdb_job(2026);
+    expect(job.needed()).toBe(3);
+    expect(job.matched?.()).toBe(0);
     [AKAS, BASICS, RATINGS('7.8')].forEach((t, i) => {
       job.begin(i);
       const z = text(t);
       for (let o = 0; o < z.length; o += 11) job.push(new Uint8Array(z.subarray(o, o + 11)));
       job.end();
+      if (i === 0) expect(job.matched?.()).toBe(0);
+      if (i === 1) expect(job.matched?.()).toBe(2);
     });
     expect(e.imdb_merge(job.finish(NOW))).toBe(2);
     expect(e.imdb_queue_count()).toBe(0);

@@ -5,6 +5,7 @@
 
 import { releaseImages } from './img';
 import { profile } from './perfstate';
+import { fmtNumber, tr } from './strings';
 
 export interface Window {
   /** Primeira linha a renderizar. */
@@ -49,6 +50,62 @@ export function scrollForRow(
 /** Índices de item (inclusive/exclusivo) cobertos por uma janela de linhas em grade com `cols` colunas. */
 export function itemRange(w: Window, cols: number, count: number): { from: number; to: number } {
   return { from: w.firstRow * cols, to: Math.min(count, w.endRow * cols) };
+}
+
+export const MIN_POS_COUNT = 30;
+
+export interface ScrollBarMetrics {
+  visible: boolean;
+  thumbH: number;
+  thumbY: number;
+  progress: number;
+}
+
+/** Calcula altura e posição proporcionais do indicador vertical sem depender do DOM. */
+export function computeScrollBar(
+  scrollTop: number,
+  viewportH: number,
+  rowH: number,
+  count: number,
+  cols = 1,
+): ScrollBarMetrics {
+  if (count <= 0 || rowH <= 0 || viewportH <= 0) {
+    return { visible: false, thumbH: 0, thumbY: 0, progress: 0 };
+  }
+  const c = Math.max(1, cols);
+  const totalRows = Math.ceil(count / c);
+  const totalH = totalRows * rowH;
+  if (totalH <= viewportH) {
+    return { visible: false, thumbH: viewportH, thumbY: 0, progress: 0 };
+  }
+  const thumbH = Math.max(28, Math.min(viewportH, Math.round(viewportH * (viewportH / totalH))));
+  const maxScroll = totalH - viewportH;
+  const progress = maxScroll > 0 ? Math.max(0, Math.min(1, scrollTop / maxScroll)) : 0;
+  const maxTrack = Math.max(0, viewportH - thumbH);
+  const thumbY = Math.round(progress * maxTrack);
+  return { visible: true, thumbH, thumbY, progress };
+}
+
+export interface PageInfo {
+  item: number;
+  total: number;
+  page: number;
+  pages: number;
+}
+
+/** Posição do item focado e página equivalente (1 página = linhas visíveis). */
+export function computePageInfo(focusIndex: number, count: number, cols: number, viewportH: number, rowH: number): PageInfo {
+  if (count <= 0) return { item: 0, total: 0, page: 0, pages: 0 };
+  const c = Math.max(1, cols);
+  const rowsPerPage = Math.max(1, Math.floor(viewportH / Math.max(1, rowH)));
+  const perPage = rowsPerPage * c;
+  const idx = Math.max(0, Math.min(count - 1, focusIndex < 0 ? 0 : focusIndex));
+  return {
+    item: idx + 1,
+    total: count,
+    page: Math.floor(idx / perPage) + 1,
+    pages: Math.max(1, Math.ceil(count / perPage)),
+  };
 }
 
 /** Movimento de foco em grade; devolve o novo índice ou `null` se bateu na borda. */
@@ -131,6 +188,8 @@ export interface VirtualOptions<T> {
   onPick?: (i: number) => void;
   /** Redesenha o item que perde e o que ganha o foco (Modo leve: imagem só no item focado). */
   focusRerender?: boolean;
+  /** Mostra indicador discreto "Item X de Y" ao mover foco em listas grandes (>= 30 itens). */
+  showPosition?: boolean;
 }
 
 /**
@@ -141,6 +200,12 @@ export interface VirtualOptions<T> {
 export class VirtualView<T> {
   readonly el: HTMLElement;
   private inner: HTMLElement;
+  private bar: HTMLElement;
+  private thumb: HTMLElement;
+  private posEl: HTMLElement;
+  private posTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastThumbH = -1;
+  private lastThumbY = -1;
   private rows = new Map<number, HTMLElement>();
   private pool: HTMLElement[] = [];
   private scrollTop = 0;
@@ -164,6 +229,16 @@ export class VirtualView<T> {
     this.inner = document.createElement('div');
     this.inner.className = 'vview-inner';
     this.el.appendChild(this.inner);
+    this.bar = document.createElement('div');
+    this.bar.className = 'vview-bar';
+    this.bar.style.display = 'none';
+    this.thumb = document.createElement('div');
+    this.thumb.className = 'vview-thumb';
+    this.bar.appendChild(this.thumb);
+    this.el.appendChild(this.bar);
+    this.posEl = document.createElement('div');
+    this.posEl.className = 'vview-pos';
+    this.el.appendChild(this.posEl);
     if (o.onHover) {
       this.inner.addEventListener('mouseover', (e) => {
         const i = this.indexOf(e.target as Node);
@@ -219,6 +294,8 @@ export class VirtualView<T> {
     this.focus = Math.min(this.focus, count - 1);
     this.lastHover = -1;
     this.scrollTop = 0;
+    this.updateBarSize();
+    if (count <= 0) this.hidePos();
     this.redraw();
   }
 
@@ -269,6 +346,46 @@ export class VirtualView<T> {
     }
     if (prev !== i) this.paintFocus(prev);
     this.paintFocus(i);
+    if (this.o.showPosition && this.el.classList.contains('active') && this.count >= MIN_POS_COUNT && prev >= 0 && prev !== i) {
+      this.showPos();
+    }
+  }
+
+  private updateBarSize(): void {
+    const m = computeScrollBar(this.scrollTop, this.o.viewportH, this.o.rowH, this.count, this.cols);
+    this.bar.style.display = m.visible ? '' : 'none';
+    if (m.visible && m.thumbH !== this.lastThumbH) {
+      this.lastThumbH = m.thumbH;
+      this.thumb.style.height = `${m.thumbH}px`;
+    }
+    if (m.visible && m.thumbY !== this.lastThumbY) {
+      this.lastThumbY = m.thumbY;
+      this.thumb.style.transform = `translateY(${m.thumbY}px)`;
+    }
+  }
+
+  private updateBarPos(): void {
+    const m = computeScrollBar(this.scrollTop, this.o.viewportH, this.o.rowH, this.count, this.cols);
+    if (!m.visible) return;
+    if (m.thumbY !== this.lastThumbY) {
+      this.lastThumbY = m.thumbY;
+      this.thumb.style.transform = `translateY(${m.thumbY}px)`;
+    }
+  }
+
+  private showPos(): void {
+    if (this.count <= 0 || this.focus < 0) return;
+    this.posEl.textContent = tr('list.pos', fmtNumber(this.focus + 1), fmtNumber(this.count));
+    this.posEl.classList.add('visible');
+    if (this.posTimer) clearTimeout(this.posTimer);
+    this.posTimer = setTimeout(() => {
+      this.posEl.classList.remove('visible');
+    }, 1500);
+  }
+
+  private hidePos(): void {
+    if (this.posTimer) clearTimeout(this.posTimer);
+    this.posEl.classList.remove('visible');
   }
 
   /** Reexecuta `render` na célula visível do item `i` (se houver). */
@@ -315,6 +432,7 @@ export class VirtualView<T> {
       this.tf = tf;
       this.inner.style.transform = tf;
     }
+    this.updateBarPos();
     if (from === this.from && to === this.to && w.firstRow === this.firstRow) return;
     const rebase = w.firstRow !== this.firstRow;
     this.from = from;
@@ -353,6 +471,8 @@ export class VirtualView<T> {
   /** Marca a vista como ativa (foco visível) ou inativa. */
   setActive(active: boolean): void {
     this.el.classList.toggle('active', active);
+    this.bar.classList.toggle('active', active);
+    if (!active) this.hidePos();
     this.draw();
     this.paintFocus(this.focus);
   }

@@ -22,6 +22,7 @@ export interface BlobCodec {
   packer(level: number): PackerApi;
   /** Descomprime um blob inteiro (formato novo ou antigo). */
   unpack(bytes: Uint8Array): Uint8Array;
+  unpacker?(bytes: Uint8Array): { next(limit: number): Uint8Array; free?(): void };
 }
 
 /** Nível 1: ~6,5 MB para 82 MB, 0,2 s no PC; o nível 6 só ganha ~10% e custa 5x em ARM lento. */
@@ -153,6 +154,10 @@ export class PackedBlobStore implements BlobStore {
 
   delete(key: string): Promise<void> {
     return this.inner.delete(key);
+  }
+
+  listKeys(prefix: string): Promise<string[]> {
+    return this.inner.listKeys ? this.inner.listKeys(prefix) : Promise.resolve([]);
   }
 }
 

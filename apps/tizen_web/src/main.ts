@@ -1,7 +1,10 @@
 import './ui/styles.css';
+import { bootMeasure, bootTime } from './core/boot-metrics';
+import { createKV, loadPrefs, Store, type Prefs } from './core/storage';
 import { loadCore } from './core/wasm';
 import { App } from './ui/app';
-import { setLang, tr } from './ui/strings';
+import { browserDeviceLang, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
+import { applyTheme } from './ui/theme';
 
 /** `gap` em flexbox só existe no Chromium 84+; sem ele, o CSS usa margens (classe `no-flexgap`). */
 function supportsFlexGap(): boolean {
@@ -22,14 +25,25 @@ function buildStage(): void {
   app.innerHTML = '<div id="stage"><div id="video-host"></div><div id="ui"></div></div>';
 }
 
+if (import.meta.env.DEV || __TN_TEST__) {
+  void import('./devtools/snapshot').then((m) => m.installSnapshot());
+}
+
 async function boot(): Promise<void> {
   buildStage();
   if (!supportsFlexGap()) document.body.classList.add('no-flexgap');
-  const nav = (navigator.language || 'pt-BR').toLowerCase();
-  setLang(nav.startsWith('es') ? 'es' : nav.startsWith('en') ? 'en' : 'pt-BR');
+  const kvStore = new Store(createKV());
+  const rawPrefs = kvStore.load<Partial<Prefs>>('prefs', {});
+  const savedSettings = kvStore.load<{ language?: Lang } | null>('settings', null);
+  const prefs = loadPrefs(kvStore);
+  applyTheme(prefs.theme);
+  const initLang = resolveInitialLangState(rawPrefs.langMode, savedSettings?.language, savedSettings !== null, browserDeviceLang());
+  setLang(initLang.lang);
   App.splash(tr('boot.loading'));
   try {
+    const wasmStart = bootTime();
     const core = await loadCore();
+    bootMeasure('carregar wasm', wasmStart);
     const app = new App();
     (window as unknown as { __tarsio?: App }).__tarsio = app;
     await app.start(core);

@@ -1,6 +1,10 @@
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';
+import { diagnosticKey } from '../core/errors';
+import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
+import { autoRefreshDelay } from '../core/boot-delay';
+import { bootMeasure, bootStart, bootTime } from '../core/boot-metrics';
 import { EffectExecutor } from '../core/effects';
 import { Net } from '../core/net';
 import { dnsParam } from '../core/dns';
@@ -13,12 +17,12 @@ import { ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { PackedBlobStore } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
-import { isDigit, mapKey, registerTizenKeys, type LogicalKey } from '../input/keys';
+import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h, LOGO_SVG } from './dom';
-import { applyStage, rectMapperFor } from './layout';
+import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
 import { CatalogScreen } from './screens/catalog';
@@ -32,8 +36,10 @@ import { OnboardingScreen } from './screens/onboarding';
 import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
 import { SettingsScreen } from './screens/settings';
-import { setLang, tr, type Lang } from './strings';
+import { WatchedScreen } from './screens/watched';
+import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
+import { applyTheme, watchSystemTheme } from './theme';
 
 const RUST_SCREEN: Record<Route, string> = {
   home: 'home',
@@ -41,6 +47,7 @@ const RUST_SCREEN: Record<Route, string> = {
   movies: 'movies',
   series: 'series',
   continue: 'home',
+  watched: 'home',
   guide: 'guide',
   favorites: 'home',
   search: 'search',
@@ -70,8 +77,13 @@ export class App implements Ctx {
   private toastEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
   private t0 = Date.now();
+  private readonly bootClock = performance.now();
+  private autoRefreshTimer: number | undefined;
   private lightApplied: boolean | null = null;
   private pointerOn = false;
+  private userRev = 0;
+  private connectionWarnings = new ConnectionWarnings();
+  private bootReady = false;
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -112,6 +124,34 @@ export class App implements Ctx {
       store: this.store,
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
+      isPlaying: () => this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle'),
+      isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
+      sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
+      confirmShrink: (source, oldCount, newCount) => new Promise<boolean>((resolve) => {
+        const message = tr('source.shrink', source.name, oldCount, newCount);
+        if (this.core.snapshot().screen !== 'settings') this.toast(message);
+        let finished = false;
+        const finish = (accepted: boolean) => {
+          if (finished) return;
+          finished = true;
+          clearInterval(poll);
+          clearTimeout(deadline);
+          resolve(accepted);
+        };
+        const show = () => {
+          if (finished) return;
+          if (!this.core.snapshot().sources.some((item) => item.id === source.id)) { finish(false); return; }
+          if (this.core.snapshot().screen !== 'settings') return;
+          clearInterval(poll);
+          this.modal.choose(message, [
+            { label: tr('source.shrink_keep'), value: false, selected: true },
+            { label: tr('source.shrink_accept'), value: true },
+          ], finish, () => finish(false));
+        };
+        const poll = setInterval(show, 1000);
+        const deadline = setTimeout(() => finish(false), 15 * 60_000);
+        show();
+      }),
     });
     const adapter = createPlayer();
     const host = document.getElementById('video-host') as HTMLElement;
@@ -121,6 +161,28 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
+      initialAspect: this.prefs().aspect,
+      onAspectChanged: (aspect) => this.savePrefs({ aspect }),
+      formatFor: (id) => {
+        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        if (!source) return null;
+        const p = this.prefs();
+        const value = this.core.raw.xtream_preferred_format?.(p.xtreamFormats?.[source.id], p.xtreamChannelFormats?.[id]);
+        return value === 'hls' ? 'hls' : value === 'ts' ? 'ts' : p.xtreamChannelFormats?.[id] ?? p.xtreamFormats?.[source.id] ?? 'ts';
+      },
+      onFormatWorking: (id, format) => {
+        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        if (!source) return;
+        const p = this.prefs();
+        const updated = rememberChannelFormat(p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
+        if (updated) this.savePrefs({ xtreamChannelFormats: updated });
+      },
+      onOpenLive: (id) => {
+        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        if (!source) return;
+        const info = this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {})[source.id];
+        if (info && this.connectionWarnings.shouldWarn(source.id, info, this.nowSec())) this.toast(tr('player.connection_limit', info.max));
+      },
       // AVPlay desenha em coordenadas reais da tela; o <video> do HTML5 já fica no palco escalado por CSS
       toScreen: rectMapperFor(adapter.name),
       nowSec: () => this.nowSec(),
@@ -139,13 +201,15 @@ export class App implements Ctx {
       player: this.playback,
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
-      failText: (name, err) => tr('status.error', name, err),
+      failText: (name, err) => { const key = diagnosticKey(core.raw, err); return err === 'source_shrink_rejected' ? sourceErrorText(err) : tr('status.error', name, key && key !== 'unknown' ? tr('diagnosis.' + key) : sourceErrorText(err)); },
     });
 
     // estado persistido -> núcleo
     const settings = this.store.load<unknown>('settings', null);
     if (settings) this.safeDispatch({ type: 'settings_loaded', settings });
-    const sources = this.store.load<SourceRecord[]>('sources', []);
+    const savedSources = this.store.load<SourceRecord[]>('sources', []);
+    const sources = savedSources.map((s) => ({ ...s, refresh_hours: s.refresh_hours ?? 12 }));
+    if (savedSources.some((s) => s.refresh_hours == null)) this.store.save('sources', sources);
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
     const user = this.store.load<string | Record<string, unknown>>('user', '');
@@ -156,25 +220,43 @@ export class App implements Ctx {
         /* dados do usuário corrompidos: segue com os padrões */
       }
     }
-    setLang(core.snapshot().settings.language as Lang);
-    // notas do IMDb guardadas (pequenas) voltam ao núcleo antes da primeira tela
-    void this.imdb.restore().then((n) => {
-      if (n > 0) this.refresh();
-      // atualização automática só em momento ocioso (passados 20 s e sem vídeo tocando)
-      window.setTimeout(() => {
-        if (this.core.snapshot().screen !== 'player') {
-          this.imdb.autoCheck();
-          // com o IMDb em andamento a conferência espera o fim dele (onImdbChange)
-          this.tmdb.autoCheck();
+    const rawPrefs = this.store.load<Partial<Prefs>>('prefs', {});
+    const prefs = this.prefs();
+    const coreLang = core.snapshot().settings.language as Lang;
+    const initLang = resolveInitialLangState(rawPrefs.langMode, coreLang, settings !== null, browserDeviceLang());
+    if (initLang.persistLangMode) this.savePrefs({ langMode: initLang.persistLangMode });
+    if (coreLang !== initLang.lang) this.safeDispatch({ type: 'set_language', lang: initLang.lang });
+    setLang(initLang.lang);
+    if (initLang.mode === 'auto') {
+      readTizenLocale((loc) => {
+        if (!loc || this.prefs().langMode !== 'auto') return;
+        const mapped = mapLocaleToLang(loc);
+        if (mapped !== getLang()) {
+          this.safeDispatch({ type: 'set_language', lang: mapped });
+          setLang(mapped);
+          this.screenKey = '';
+          this.refresh();
         }
-      }, 20_000);
+      });
+    }
+    applyTheme(prefs.theme);
+    watchSystemTheme(() => {
+      if (this.prefs().theme === 'auto') applyTheme('auto');
     });
     // Modo leve automático (uma vez): build legado, <= 1 GB de RAM ou Tizen <= 4.0
+    const perfEnv = {
+      legacyWasm: detectWasmFlavor() === 'legacy',
+      deviceMemory: (navigator as unknown as { deviceMemory?: number }).deviceMemory,
+      userAgent: navigator.userAgent,
+    };
     if (!this.prefs().lightChecked) {
-      this.savePrefs({ lightChecked: true });
-      const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
-      const auto = shouldAutoLight({ legacyWasm: detectWasmFlavor() === 'legacy', deviceMemory: mem, userAgent: navigator.userAgent });
-      if (auto && !core.snapshot().settings.light_mode) this.safeDispatch({ type: 'set_light_mode', on: true });
+      this.savePrefs({ lightChecked: true, lightRule: 2 });
+      if (shouldAutoLight(perfEnv) && !core.snapshot().settings.light_mode) this.safeDispatch({ type: 'set_light_mode', on: true });
+    } else if ((this.prefs().lightRule ?? 1) < 2) {
+      // regra antiga ligava o Modo leve só pelo build legado: desliga uma vez onde a regra nova não o ligaria
+      this.savePrefs({ lightRule: 2 });
+      if (perfEnv.legacyWasm && !shouldAutoLight(perfEnv) && core.snapshot().settings.light_mode)
+        this.safeDispatch({ type: 'set_light_mode', on: false });
     }
     this.lightApplied = core.snapshot().settings.light_mode;
     setLight(this.lightApplied);
@@ -200,19 +282,52 @@ export class App implements Ctx {
     const flush = () => this.playback.saveProgress(true);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) flush();
+      else this.fit();
     });
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
     this.fit();
+    // a TV pode terminar de montar a janela depois do primeiro quadro sem mandar `resize`: confere de novo
+    window.addEventListener('load', () => this.fit());
+    for (const ms of [0, 250, 1000, 3000]) setTimeout(() => this.fit(), ms);
     this.stage.appendChild(this.statusEl);
     registerTizenKeys();
     this.refresh();
+    requestAnimationFrame(() => {
+      bootMeasure('primeiro desenho', bootStart());
+      window.setTimeout(loadCatalog, 0);
+    });
 
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
-    void this.loader.loadAllFromCache(sources).then(() => {
+    const loadCatalog = () => {
+    const cacheStart = bootTime();
+    void this.loader.loadAllFromCache(sources, true).then(async () => {
+      bootMeasure('cache e índices', cacheStart);
       this.refresh();
-      this.autoRefresh(sources);
       this.offerLastLive();
+      await this.loader.persistPendingParsed(sources);
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      const imdbStart = bootTime();
+      const n = await this.imdb.restore();
+      bootMeasure('restaurar IMDb', imdbStart);
+      if (n > 0) this.refresh();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      const epgStart = bootTime();
+      await this.loader.loadCachedEpg().catch(() => undefined);
+      bootMeasure('restaurar EPG', epgStart);
+      this.refresh();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await this.loader.autoEpg().catch(() => undefined);
+      bootMeasure('EPG automático', epgStart);
+      this.refresh();
+      this.bootReady = true;
+      this.autoRefresh(sources);
+      const autoRatings = () => {
+        if (this.core.snapshot().screen === 'player' || this.exec.isLoading()) { window.setTimeout(autoRatings, 5000); return; }
+        this.imdb.autoCheck();
+        this.tmdb.autoCheck();
+      };
+      window.setTimeout(autoRatings, 20_000);
       // só no `npm run dev`: o Vite troca `import.meta.env.DEV` por `false` e remove este bloco do build
       if (import.meta.env.DEV && isDevBrowser() && sources.length === 0) {
         void import('../core/devbootstrap').then((m) =>
@@ -232,8 +347,14 @@ export class App implements Ctx {
             source: { id: 'stest', name: 'Playlist de teste', kind: 'm3u_url', url: __TN_TEST__.playlistUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: null },
           });
       }
+    }).catch((error) => {
+      console.error('Falha ao restaurar cache:', error);
+      this.bootReady = true;
+      this.autoRefresh(sources);
     });
+    };
     setInterval(() => this.tick(), 500);
+    setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
   }
 
   private dnsParamNow(): string {
@@ -250,9 +371,26 @@ export class App implements Ctx {
     this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), true);
   }
 
+  private fitKey = '';
+
+  /** Escala o palco para a janela; só refaz se o tamanho mudou (barato para chamar no `tick`). */
   private fit(): void {
-    applyStage(this.stage, window.innerWidth, window.innerHeight);
+    const de = document.documentElement;
+    const v = viewportSize(
+      { w: window.innerWidth, h: window.innerHeight },
+      { w: de.clientWidth, h: de.clientHeight },
+      { w: window.screen?.width ?? 0, h: window.screen?.height ?? 0 },
+    );
+    const key = v.w + 'x' + v.h;
+    if (key === this.fitKey) return;
+    const a = document.activeElement as HTMLElement | null;
+    const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable);
+    if (keepForKeyboard(this.fitSize, v, typing)) return;
+    this.fitKey = key;
+    this.fitSize = v;
+    applyStage(this.stage, v.w, v.h);
   }
+  private fitSize: { w: number; h: number } | null = null;
 
   nowSec(): number {
     return Math.floor(Date.now() / 1000);
@@ -267,27 +405,47 @@ export class App implements Ctx {
   }
 
   private autoRefresh(sources: SourceRecord[]): void {
-    const fetched = this.store.load<Record<string, number>>('fetched', {});
-    for (const s of sources) {
-      const hours = s.refresh_hours ?? 0;
-      const last = fetched[s.id];
-      const stale = last === undefined || (hours > 0 && this.nowSec() - last > hours * 3600);
-      if (stale) void this.exec.fetchSource(s);
+    const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running);
+    if (delay > 0) {
+      if (this.autoRefreshTimer) clearTimeout(this.autoRefreshTimer);
+      this.autoRefreshTimer = window.setTimeout(() => {
+        this.autoRefreshTimer = undefined;
+        this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+      }, delay);
+      return;
     }
-    void this.loader.autoEpg().then(() => this.refresh()).catch(() => undefined);
+    if (this.autoRefreshTimer) { clearTimeout(this.autoRefreshTimer); this.autoRefreshTimer = undefined; }
+    const refreshStart = bootTime();
+    const fetched = this.store.load<Record<string, number>>('fetched', {});
+    const playing = this.core.snapshot().screen === 'player';
+    const attempts = this.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+    for (const source of sources) {
+      const last = fetched[source.id];
+      const due = this.core.raw.refresh_due?.(source.refresh_hours, last === undefined ? undefined : last * 1000, Date.now(), playing) ?? false;
+      const attempt = attempts[source.id];
+      const retry = this.core.raw.refresh_retry_due?.(source.refresh_hours, attempt?.last, attempt?.failures ?? 0, Date.now()) ?? false;
+      if (due && retry) void this.exec.fetchSource(source, false);
+    }
+    bootMeasure('agendar autoRefresh', refreshStart);
   }
 
   private tick(): void {
+    this.fit();
     if (!this.core) return;
     const fx = this.core.dispatch({ type: 'tick', now_ms: Date.now() - this.t0 });
-    if (fx.length) this.exec.execute(fx);
+    // A casca usa timestamps persistidos e backoff; ignora apenas agendamentos lógicos do tick.
+    if (fx.length) this.exec.execute(fx.filter((e) => e.type !== 'fetch_source'));
     const snap = this.core.snapshot();
+    const playing = snap.screen === 'player';
+    if (this.wasPlaying && !playing) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    this.wasPlaying = playing;
     if (snap.entry !== null || this.lastEntry) {
       this.lastEntry = snap.entry !== null;
       this.refresh();
     }
   }
   private lastEntry = false;
+  private wasPlaying = false;
 
   private onStatus(e: StatusEvent): void {
     const src = this.core.snapshot().sources.find((s) => s.id === e.sourceId)?.name ?? e.message;
@@ -303,10 +461,26 @@ export class App implements Ctx {
         const f = this.store.load<Record<string, number>>('fetched', {});
         f[e.sourceId] = this.nowSec();
         this.store.save('fetched', f);
-        this.toast(tr('status.done', src));
+        const errors = this.store.load<Record<string, string>>('source_errors', {});
+        delete errors[e.sourceId];
+        this.store.save('source_errors', errors);
+        if (e.diff) {
+          const results = this.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
+          results[e.sourceId] = { added: e.diff.added.reduce((a, b) => a + b, 0), removed: e.diff.removed.reduce((a, b) => a + b, 0) };
+          this.store.save('source_results', results);
+          this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
+        } else this.toast(tr('status.done', src));
       }
       this.refresh();
-    } else if (e.phase === 'error') text = '';
+    } else if (e.phase === 'error') {
+      text = '';
+      if (e.sourceId) {
+        const errors = this.store.load<Record<string, string>>('source_errors', {});
+        errors[e.sourceId] = e.message;
+        this.store.save('source_errors', errors);
+        this.refresh();
+      }
+    }
     this.statusEl.textContent = text;
   }
 
@@ -354,7 +528,8 @@ export class App implements Ctx {
 
   go(route: Route): void {
     this.closeOverlay();
-    this.override = route === 'favorites' || route === 'continue' ? route : null;
+    this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
+    if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
     this.dispatch({ type: 'navigate', screen: RUST_SCREEN[route] });
     this.lastRust = '';
     this.refresh();
@@ -382,12 +557,17 @@ export class App implements Ctx {
   }
 
   persistUser(): void {
+    this.userRev++;
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+  }
+
+  stateRevision(): number {
+    return this.userRev + this.resume.recommendationRevision();
   }
 
   openDetail(item: Item): void {
     this.closeOverlay();
-    const d = new DetailScreen(this, item, () => this.closeOverlay());
+    const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
     this.overlay = d;
     this.refresh();
   }
@@ -423,6 +603,7 @@ export class App implements Ctx {
 
   refresh(): void {
     const snap = this.core.snapshot();
+    document.body.classList.toggle('has-player', snap.screen === 'player');
     if (this.lightApplied !== snap.settings.light_mode) {
       this.lightApplied = snap.settings.light_mode;
       setLight(snap.settings.light_mode);
@@ -466,6 +647,9 @@ export class App implements Ctx {
         break;
       case 'continue':
         s = new ContinueScreen(this);
+        break;
+      case 'watched':
+        s = new WatchedScreen(this);
         break;
       case 'guide':
         s = new GuideScreen(this);
@@ -512,9 +696,10 @@ export class App implements Ctx {
       this.pointerOn = false;
       document.body.classList.remove('pointer');
     }
+    if (this.modal.onRawKey(e)) { e.preventDefault(); return; }
     const active = document.activeElement;
     const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
-    const k = mapKey(e);
+    const k = mapKey(e, this.prefs().keyOverrides, detectKeyProfile(navigator.userAgent));
     if (typing) {
       // dentro de um campo de texto só OK, Voltar (Esc/Return), cima/baixo e Sair são navegação;
       // setas laterais, espaço, dígitos, Backspace e letras pertencem ao campo
@@ -538,7 +723,10 @@ export class App implements Ctx {
   }
 
   private route(k: LogicalKey): boolean {
-    if (this.modal.open) return this.modal.onKey(k);
+    if (this.modal.open) {
+      if (this.screenKey === 'player') (this.screen as Screen & { modalKey?: () => void })?.modalKey?.();
+      return this.modal.onKey(k);
+    }
     // dígitos: troca de canal por número no Ao vivo
     if (isDigit(k) && this.screenKey === 'live') {
       this.dispatch({ type: 'key', key: k });
@@ -572,3 +760,4 @@ export class App implements Ctx {
     ui.appendChild(h('div', { class: 'splash' }, h('div', { html: LOGO_SVG }), h('div', { text })));
   }
 }
+

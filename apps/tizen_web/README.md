@@ -56,6 +56,44 @@ carga, página de 100 itens, busca no índice, varredura e filtro por categoria;
 
 `id`/`package` do widget são fictícios (`Tarsio`); troque-os se for publicar.
 
+## Testar na TV
+
+Os scripts em `devtools/tv/*.mjs` (Node 24+, sem dependências) automatizam o ciclo de build, instalação e depuração via CDP na TV Samsung (Tizen).
+
+### Configuração (`.tarsio-local/tv.env`, fora do Git)
+
+Crie `<raiz do repositório>/.tarsio-local/tv.env` (ou passe por variáveis de ambiente):
+
+- `TV_TARGET`: endereço IP e porta do SDB da TV (ex.: `192.168.1.100:26101`).
+- `TV_CERT_PROFILE`: nome do perfil de certificado criado no *Certificate Manager* (ex.: `TV_QUARTO`).
+- `TIZEN_HOME`: pasta do Tizen Studio (padrão no Windows: `C:\tizen-studio`).
+- `JAVA_HOME`: JDK usado pelo `tizen.bat` (padrão: `<TIZEN_HOME>\jdk`).
+- `PC_IP`: IP do PC na rede local (opcional; detectado automaticamente para montar `TN_TEST_PLAYLIST_URL`).
+
+Qualquer ocorrência de `TMDB_API_KEY` (lida de `.tarsio-local/teste.env` apenas para filtro) é mascarada como `***` na saída dos comandos.
+
+### Comandos
+
+```bash
+npm run build:legacy                      # gera o wasm MVP obrigatório para a TV (src/wasm-legacy/)
+npm run tv:deploy                         # build (--mode teste), empacota, instala, abre debug e encaminha CDP 9222
+npm run tv:deploy -- --dry-run            # mostra os comandos sem executar nada na TV
+npm run tv:eval -- "document.title"       # avalia expressão JS (ou --file script.js) via CDP
+npm run tv:key -- ok right right back     # envia teclas lógicas do controle (ver src/input/keys.ts)
+npm run tv:logs -- 10                     # imprime console e exceções da TV por 10 s (0 = contínuo)
+npm run tv:shot -- saida.png              # gera PNG 1920x1080 do palco (#stage) via window.__tnSnapshot()
+```
+
+Se usar playlist local no build de teste, mantenha `TN_SKIP_BUILD=1 npm run teste:tv` em outro terminal para servir `/playlist.m3u` na porta `8765`.
+
+### Fluxo e limitações conhecidas
+
+1. `tv:deploy` exige `src/wasm-legacy/iptv_wasm_bg.wasm` (gerado por `npm run build:legacy`), roda `vite build --mode teste`, `node scripts/package-tizen.mjs`, `tizen.bat package` em `build/`, renomeia o `.wgt` gerado (que sai com acento) para `Tarsio.wgt`, conecta com `sdb connect`, instala, encerra o app anterior (`kill Tarsio`), abre em depuração (`debug Tarsio.App`, repetindo uma vez se responder `closed`) e faz `sdb forward tcp:9222 tcp:<porta>`.
+2. **Teclas via CDP**: `Input.dispatchKeyEvent` do CDP não chega ao listener da aplicação na Tizen 6.5. Por isso `tv:key` despacha `new KeyboardEvent('keydown')` em `window` com `keyCode` e `which` redefinidos via `Object.defineProperty`.
+3. **Captura de tela (`tv:shot`)**: `Page.captureScreenshot` do CDP **não funciona** nesta TV (trava o depurador). Em builds `dev` e `--mode teste`, `window.__tnSnapshot()` desenha a árvore DOM visível de `#stage` (1920×1080) num `<canvas>` próprio (compatível com Chromium 85) e devolve o PNG; essa função é removida do build de produção (`npm run build`).
+4. **Vídeo, `background-image` e capas sem CORS**: o vídeo do AVPlay fica num plano de hardware abaixo da página, então não aparece no snapshot. Imagens `<img>` e `background-image: url(...)` simples já em cache de outra origem sem cabeçalho CORS (`Access-Control-Allow-Origin`) sujariam o canvas e impediriam `toDataURL()`; o snapshot testa cada imagem num canvas de prova 1×1 e, quando bloqueada, desenha um retângulo "capa" com o texto `alt` ou a URL encurtada. Gradientes CSS (`linear-gradient`) não são desenhados.
+5. **Prévia do casamento IMDb**: durante "Baixando e casando…", a linha `Encontrados: X de N (Y %)` mostra quantos itens da fila já encontraram título compatível em `title.basics` (é uma prévia antes da leitura de `title.ratings` e do desempate final por votos).
+
 ## Estrutura
 
 - `src/core/`: carga do wasm (XHR, funciona em `file://`), `Core` tipado, executor de efeitos, `Net` (fetch com tempo-limite), carga de fontes M3U/Xtream/EPG, persistência (`localStorage` versionado, IndexedDB comprimido para playlist/EPG offline: `blobs.ts`).

@@ -147,7 +147,7 @@ export class Net {
    * de 80 MB não precisa existir inteira na memória do JavaScript). Devolve o total de bytes.
    * Sem `ReadableStream` (TVs antigas) lê o corpo de uma vez e o entrega em pedaços de 1 MB.
    */
-  async fetchStream(url: string, o: FetchOpts, onChunk: (chunk: Uint8Array) => void): Promise<number> {
+  async fetchStream(url: string, o: FetchOpts, onChunk: (chunk: Uint8Array) => void | Promise<void>): Promise<number> {
     const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timedOut = false;
@@ -171,8 +171,9 @@ export class Net {
           timedOut = true;
           ctl?.abort();
         });
+        if (timer) clearTimeout(timer);
         const all = new Uint8Array(buf);
-        for (let off = 0; off < all.length; off += 1 << 20) onChunk(all.subarray(off, off + (1 << 20)));
+        for (let off = 0; off < all.length; off += 1 << 20) await onChunk(all.subarray(off, off + (1 << 20)));
         o.onProgress?.(all.length, total || all.length);
         return all.length;
       }
@@ -181,7 +182,9 @@ export class Net {
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
-          onChunk(value);
+          // O consumidor pode aguardar o player; esse tempo não é timeout de rede.
+          if (timer) clearTimeout(timer);
+          await onChunk(value);
           received += value.length;
           o.onProgress?.(received, total);
         }

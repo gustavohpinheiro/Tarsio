@@ -404,7 +404,7 @@ fn t_classifica_erro() {
     use PlaybackError::*;
     let casos: Vec<(PlaybackError, Fault, bool, &str)> = vec![
         (HttpStatus(401), Fault::Provider, false, "provedor"),
-        (HttpStatus(403), Fault::Provider, false, "provedor"),
+        (HttpStatus(403), Fault::Provider, false, "Acesso negado"),
         (HttpStatus(404), Fault::Provider, false, "não existe mais"),
         (HttpStatus(429), Fault::Provider, true, "limitou"),
         (

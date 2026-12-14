@@ -47,6 +47,7 @@ export class GuideScreen extends MainScreen {
     this.view = new VirtualView<Item>({
       rowH: 76,
       viewportH: 820,
+      showPosition: true,
       render: (el, it) => this.renderRow(el, it),
       onHover: (i) => {
         this.enterContent();

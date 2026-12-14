@@ -543,3 +543,69 @@ impl XtSeriesInfo {
         out
     }
 }
+
+/// Troca apenas extensões reconhecidas de uma URL ao vivo Xtream.
+pub fn with_live_format(input: &str, format: &str) -> Option<String> {
+    let mut url = url::Url::parse(input).ok()?;
+    let ext = match format {
+        "ts" => "ts",
+        "hls" => "m3u8",
+        _ => return None,
+    };
+    let segments: Vec<_> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() < 4 || segments[segments.len() - 4] != "live" {
+        return None;
+    }
+    let name = segments.last()?;
+    let stem = name
+        .strip_suffix(".ts")
+        .or_else(|| name.strip_suffix(".m3u8"))?;
+    if stem.is_empty() {
+        return None;
+    }
+    let prefix = url.path().rsplit_once('/')?.0;
+    let path = format!("{prefix}/{stem}.{ext}");
+    url.set_path(&path);
+    Some(url.into())
+}
+
+#[cfg(test)]
+mod live_format_tests {
+    use super::*;
+    #[test]
+    fn muda_formato_sem_tocar_em_outros_fluxos() {
+        assert_eq!(
+            with_live_format("http://exemplo.invalid/live/u/p/12.ts?q=1", "hls").unwrap(),
+            "http://exemplo.invalid/live/u/p/12.m3u8?q=1"
+        );
+        assert_eq!(
+            with_live_format("http://exemplo.invalid/live/u/p/12.m3u8", "ts").unwrap(),
+            "http://exemplo.invalid/live/u/p/12.ts"
+        );
+        assert!(with_live_format("http://exemplo.invalid/movie/u/p/12.ts", "hls").is_none());
+        assert_eq!(
+            with_live_format("http://exemplo.invalid/live/u%40x/p%2Fz/12.ts", "hls").unwrap(),
+            "http://exemplo.invalid/live/u%40x/p%2Fz/12.m3u8"
+        );
+    }
+}
+
+/// Preferência do canal sobrepõe a da conta; desconhecidos usam TS.
+pub fn preferred_live_format(account: Option<&str>, channel: Option<&str>) -> &'static str {
+    match channel.or(account) {
+        Some("hls") => "hls",
+        _ => "ts",
+    }
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+    #[test]
+    fn canal_sobrepoe_conta() {
+        assert_eq!(preferred_live_format(None, None), "ts");
+        assert_eq!(preferred_live_format(Some("hls"), None), "hls");
+        assert_eq!(preferred_live_format(Some("hls"), Some("ts")), "ts");
+        assert_eq!(preferred_live_format(Some("ts"), Some("hls")), "hls");
+    }
+}

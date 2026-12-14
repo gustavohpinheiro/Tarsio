@@ -97,6 +97,7 @@ export class CatalogScreen extends MainScreen {
       viewportH: 848,
       cellClass: 'poster focusable',
       focusRerender: true,
+      showPosition: true,
       render: (el, it, i) => {
         el.style.width = `${CELL_W - 24}px`;
         el.style.height = `${CELL_H - 16}px`;
@@ -159,14 +160,14 @@ export class CatalogScreen extends MainScreen {
 
   refresh(): void {
     const c = this.ctx.snap().counts;
-    const sig = `${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
+    const sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
     if (sig === this.sig) return;
     this.build();
   }
 
   private build(): void {
     const c = this.ctx.snap().counts;
-    this.sig = `${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
+    this.sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
     this.scoped.invalidate();
     const infos = this.ctx.core.categories(this.kind);
     this.cats = [

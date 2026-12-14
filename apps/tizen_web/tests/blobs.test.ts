@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isPackedBlob, packBytes, PackedBlobStore, type BlobCodec } from '../src/core/blobs';
 import { Core } from '../src/core/engine';
 import { Net, type FetchLike } from '../src/core/net';
@@ -21,6 +21,7 @@ const available = fs.existsSync(glue);
 interface Glue {
   Engine: new () => EngineApi;
   Packer: new (level: number) => { push(c: Uint8Array): Uint8Array; finish(): Uint8Array };
+  Unpacker: new (data: Uint8Array) => { next(limit: number): Uint8Array; free(): void };
   blob_unpack(b: Uint8Array): Uint8Array;
 }
 
@@ -42,7 +43,7 @@ function playlist(): string {
 
 function stack() {
   const g = createRequire(import.meta.url)(glue) as Glue;
-  const codec: BlobCodec = { packer: (l) => new g.Packer(l), unpack: (b) => g.blob_unpack(b) };
+  const codec: BlobCodec = { packer: (l) => new g.Packer(l), unpack: (b) => g.blob_unpack(b), unpacker: (b) => new g.Unpacker(b) };
   const engine = new g.Engine();
   const core = new Core(engine, () => '', codec);
   const inner = new MemoryBlobStore();
@@ -69,6 +70,98 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(isPackedBlob(gz)).toBe(true);
     await blobs.put('epg', gz);
     expect(await inner.get('epg')).toEqual(gz);
+  });
+
+  it('reabre cache analisado sem reexecutar o parser e cai para M3U se incompatível', async () => {
+    const first = stack(); const text = enc(playlist());
+    const src: SourceRecord = { id: 'cache', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } });
+    const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:cache', text);
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await loader.loadFromCache(src)).toBe(true);
+    await loader.persistPendingParsed([src]);
+    expect(await first.blobs.get('parsed:cache:manifest')).not.toBeNull();
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const parse = vi.spyOn(next.engine, 'load_m3u_begin');
+    const read = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await read.loadFromCache(src)).toBe(true);
+    expect(parse).not.toHaveBeenCalled();
+    expect(next.engine.counts()).toBe(first.engine.counts());
+    const item = first.core.page('series', '', 0, 1).items[0];
+    expect(next.core.seriesInfo(item.id)).toEqual(first.core.seriesInfo(item.id));
+    const manifest = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:cache:manifest'))!));
+    manifest.version = 999; await blobs.put('parsed:cache:manifest', enc(JSON.stringify(manifest)));
+    const fallback = stack(); const fallbackBlobs = new PackedBlobStore(first.inner); fallbackBlobs.setCodec(fallback.codec);
+    const fallbackParser = vi.spyOn(fallback.engine, 'load_m3u_begin');
+    const legacy = new SourceLoader({ core: fallback.core, blobs: fallbackBlobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await legacy.loadFromCache(src)).toBe(true); expect(fallbackParser).toHaveBeenCalledOnce();
+    expect(fallback.engine.counts()).toBe(first.engine.counts());
+  });
+
+  it('remove partes órfãs e invalida cache quando muda a versão do analisador ou a fonte', async () => {
+    const first = stack(); const text = enc(playlist());
+    const src: SourceRecord = { id: 'versao', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:versao', text);
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const valid = await first.inner.listKeys('parsed:versao:part:'); expect(valid.length).toBeGreaterThan(1);
+    await first.inner.put('parsed:versao:part:interrompida:0', enc('lixo'));
+    const second = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(second.codec);
+    const parse = vi.spyOn(second.engine, 'load_m3u_begin');
+    const versioned = second.engine as EngineApi & { parsed_cache_version(): number };
+    const version = versioned.parsed_cache_version();
+    vi.spyOn(versioned, 'parsed_cache_version').mockReturnValue(version + 1);
+    const reader = new SourceLoader({ core: second.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await reader.loadFromCache(src); expect(parse).toHaveBeenCalledOnce();
+    expect(await first.inner.get('parsed:versao:part:interrompida:0')).toBeNull();
+    expect(await first.inner.listKeys('parsed:versao:part:')).toEqual(valid);
+    const changed = stack(); const blobs2 = new PackedBlobStore(first.inner); blobs2.setCodec(changed.codec);
+    const changedParse = vi.spyOn(changed.engine, 'load_m3u_begin');
+    await new SourceLoader({ core: changed.core, blobs: blobs2, net, store, nowSec: () => 1, onStatus: () => undefined }).loadFromCache({ ...src, url: 'http://outra.invalid/lista' });
+    expect(changedParse).toHaveBeenCalledOnce();
+  });
+
+  it('cai para o M3U quando uma parte publicada está corrompida e invalida no upload', async () => {
+    const first = stack(); const text = enc(playlist());
+    const src: SourceRecord = { id: 'corr', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:corr', text);
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = JSON.parse(new TextDecoder().decode((await first.blobs.get('parsed:corr:manifest'))!)) as { parts: { key: string }[] };
+    await first.blobs.put(manifest.parts[0].key, enc('{'));
+    const other = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(other.codec);
+    const parser = vi.spyOn(other.engine, 'load_m3u_begin');
+    const reader = new SourceLoader({ core: other.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true); expect(parser).toHaveBeenCalledOnce();
+    await reader.storeUpload('corr', text); expect(await blobs.get('parsed:corr:manifest')).toBeNull();
+  });
+
+  it('remove manifesto e todas as partes após remoção de fonte', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'remover', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:remover', enc(playlist()));
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    await first.inner.put('parsed:remover:part:incompleta:0', enc('incompleta'));
+    loader.forget(src.id);
+    for (let i = 0; i < 100 && (await first.inner.listKeys('parsed:remover:')).length; i++) await new Promise(resolve => setTimeout(resolve, 1));
+    expect(await first.inner.listKeys('parsed:remover:')).toEqual([]);
+  });
+
+  it('invalida o cache analisado antes de substituir a playlist num refresh', async () => {
+    const a = stack(); let text = enc(playlist());
+    const src: SourceRecord = { id: 'refreshcache', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer }) });
+    const loader = new SourceLoader({ core: a.core, blobs: a.blobs, net, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await a.blobs.put('playlist:refreshcache', text); await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    expect(await a.blobs.get('parsed:refreshcache:manifest')).not.toBeNull();
+    const del = vi.spyOn(a.blobs, 'delete');
+    text = enc(playlist() + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
+    await loader.refresh(src); expect(del).toHaveBeenCalledWith('parsed:refreshcache:manifest');
+    expect(JSON.parse(a.engine.counts()).live).toBe(401);
   });
 
   it('JSON e texto pequeno', async () => {
@@ -130,6 +223,290 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(other.core.playbackRequest(info?.seasons?.[0].episodes[0].id as string).url).toBe(
       'http://srv.invalid/series/u/p/101.mkv',
     );
+  });
+
+  it('preserva catálogo e cache quando a resposta é truncada ou vazia', async () => {
+    const { core, inner, blobs, engine } = stack();
+    let text = enc(playlist());
+    const fetchImpl: FetchLike = async () => ({
+      ok: true, status: 200, headers: { get: () => null },
+      arrayBuffer: async () => text.buffer as ArrayBuffer,
+    });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const events: string[] = [];
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: (e) => events.push(e.phase) });
+    await loader.refresh(src);
+    const old = await inner.get('playlist:s1');
+    const counts = engine.counts();
+    for (const bad of ['#EXTM3U\n', '#EXTM3U\n#EXTINF:-1,truncado\n']) {
+      text = enc(bad);
+      await expect(loader.refresh(src)).rejects.toThrow();
+      expect(engine.counts()).toEqual(counts);
+      expect(await inner.get('playlist:s1')).toEqual(old);
+      expect(events[events.length - 1]).toBe('error');
+    }
+  });
+
+  it('interrupção de rede após o início da resposta não altera a geração anterior', async () => {
+    const { core, inner, blobs, engine } = stack();
+    const text = enc(playlist());
+    let fail = false;
+    const fetchImpl: FetchLike = async () => ({
+      ok: true, status: 200, headers: { get: () => null },
+      arrayBuffer: async () => text.buffer as ArrayBuffer,
+      body: { getReader: () => { let read = false; return { read: async () => {
+        if (!read) { read = true; return { done: false, value: text.subarray(0, 1000) }; }
+        if (fail) throw new Error('conexão interrompida');
+        return { done: false, value: text.subarray(1000) };
+      } }; } },
+    });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    // A primeira versão é semeada diretamente para que o leitor falhe só na segunda.
+    await blobs.put('playlist:s1', text);
+    engine.load_m3u('s1', text);
+    const old = await inner.get('playlist:s1');
+    const counts = engine.counts();
+    fail = true;
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await expect(loader.refresh(src)).rejects.toThrow();
+    expect(engine.counts()).toEqual(counts);
+    expect(await inner.get('playlist:s1')).toEqual(old);
+  });
+
+  it('falha ao gravar cache não publica a geração preparada', async () => {
+    const { core, inner, blobs, engine } = stack();
+    const text = enc(playlist());
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    await blobs.put('playlist:s1', text);
+    engine.load_m3u('s1', text);
+    const old = await inner.get('playlist:s1');
+    const counts = engine.counts();
+    vi.spyOn(inner, 'put').mockRejectedValue(new Error('disco cheio'));
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await expect(loader.refresh(src)).rejects.toThrow('disco cheio');
+    expect(engine.counts()).toEqual(counts);
+    expect(await inner.get('playlist:s1')).toEqual(old);
+  });
+
+  it('pausa análise e publicação quando player abre durante download', async () => {
+    const { core, blobs, engine } = stack();
+    const old = enc(playlist());
+    const next = enc(playlist() + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
+    engine.load_m3u('s1', old);
+    let playing = false;
+    let notify: (() => void) | undefined;
+    const playerOpened = new Promise<void>((resolve) => { notify = resolve; });
+    const fetchImpl: FetchLike = async () => ({
+      ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => next.buffer as ArrayBuffer,
+      body: { getReader: () => { let phase = 0; return { read: async () => {
+        if (phase++ === 0) return { done: false, value: next.subarray(0, 1000) };
+        if (phase === 2) { playing = true; notify?.(); return { done: false, value: next.subarray(1000) }; }
+        return { done: true };
+      } }; } },
+    });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, isPlaying: () => playing });
+    const refresh = loader.refresh(src);
+    await playerOpened;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(JSON.parse(engine.counts()).live).toBe(400);
+    playing = false;
+    await refresh;
+    expect(JSON.parse(engine.counts()).live).toBe(401);
+  });
+
+  it('calcula contagens e mostra novidades que permanecem por até 72 horas', async () => {
+    const { core, blobs } = stack();
+    let now = 1000;
+    let text = enc('#EXTM3U\n#EXTINF:-1,Filme A\nhttp://srv.invalid/movie/u/p/a.mp4\n#EXTINF:-1,Filme B\nhttp://srv.invalid/movie/u/p/b.mp4\n');
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const events: { phase: string; diff?: { added: number[]; removed: number[] } }[] = [];
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => now, onStatus: (e) => events.push(e) });
+    await loader.refresh(src);
+    expect(await loader.recentNews()).toEqual([]);
+    text = enc('#EXTM3U\n#EXTINF:-1,Filme B\nhttp://srv.invalid/movie/u/p/b.mp4\n#EXTINF:-1,Filme C\nhttp://srv.invalid/movie/u/p/c.mp4\n');
+    now += 30;
+    await loader.refresh(src);
+    expect(events.filter((e) => e.phase === 'done').slice(-1)[0]?.diff).toEqual({ added: [0, 1, 0], removed: [0, 1, 0], previous: 2 });
+    expect((await loader.recentNews()).map((i) => i.name)).toEqual(['Filme C']);
+    now += 72 * 3600;
+    expect(await loader.recentNews()).toEqual([]);
+  });
+
+  it('não publica uma geração se o player abriu durante a gravação do cache', async () => {
+    const { core, inner, blobs, engine } = stack();
+    const old = enc('#EXTM3U\n#EXTINF:-1,Canal Um\nhttp://srv.invalid/1.ts\n');
+    const next = enc('#EXTM3U\n#EXTINF:-1,Canal Dois\nhttp://srv.invalid/2.ts\n');
+    engine.load_m3u('s1', old);
+    let playing = false;
+    let notify: (() => void) | undefined;
+    const playerOpened = new Promise<void>((resolve) => { notify = resolve; });
+    const put = inner.put.bind(inner);
+    vi.spyOn(inner, 'put').mockImplementation(async (key, value) => {
+      await put(key, value);
+      if (key === 'playlist:s1') { playing = true; notify?.(); }
+    });
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => next.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, isPlaying: () => playing });
+    const refresh = loader.refresh(src);
+    await playerOpened;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(core.page('live', '', 0, 10).items[0].name).toBe('Canal Um');
+    playing = false;
+    await refresh;
+    expect(core.page('live', '', 0, 10).items[0].name).toBe('Canal Dois');
+  });
+
+  it('cache já aceito abre com órfão final sem aplicar qualidade novamente', async () => {
+    const { core, blobs, engine } = stack();
+    const text = enc('#EXTM3U\n#EXTINF:-1,Canal\nhttp://srv.invalid/1.ts\n#EXTINF:-1,sem URL\n');
+    await blobs.put('playlist:s1', text);
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadAllFromCache([src]);
+    expect(JSON.parse(engine.counts()).live).toBe(1);
+  });
+
+  it('recusa redução, não repete automaticamente e permite confirmação manual', async () => {
+    const { core, blobs, engine } = stack();
+    let text = enc('#EXTM3U\n' + [1,2,3,4,5,6].map((i) => `#EXTINF:-1,Canal ${i}\nhttp://srv.invalid/${i}.ts\n`).join(''));
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    let accept = false;
+    const confirmShrink = vi.fn(async () => accept);
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, confirmShrink });
+    await loader.refresh(src);
+    text = enc('#EXTM3U\n#EXTINF:-1,Canal 1\nhttp://srv.invalid/1.ts\n');
+    await expect(loader.refresh(src, false)).rejects.toThrow('source_shrink_rejected');
+    expect(JSON.parse(engine.counts()).live).toBe(6);
+    await expect(loader.refresh(src, false)).rejects.toThrow('source_shrink_rejected');
+    expect(confirmShrink).toHaveBeenCalledTimes(1);
+    text = enc('#EXTM3U\n#EXTINF:-1,Canal 1\nhttp://srv.invalid/1.ts\n#EXTINF:-1,Canal 2\nhttp://srv.invalid/2.ts\n');
+    await expect(loader.refresh(src, false)).rejects.toThrow('source_shrink_rejected');
+    expect(confirmShrink).toHaveBeenCalledTimes(2);
+    accept = true;
+    await loader.refresh(src, true);
+    expect(confirmShrink).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(engine.counts()).live).toBe(2);
+  });
+
+  it('remover fonte durante atualização impede que os itens voltem', async () => {
+    const { core, inner, blobs, engine } = stack();
+    const old = enc('#EXTM3U\n#EXTINF:-1,Canal Um\nhttp://srv.invalid/1.ts\n');
+    const next = enc('#EXTM3U\n#EXTINF:-1,Canal Dois\nhttp://srv.invalid/2.ts\n');
+    engine.load_m3u('s1', old);
+    const put = inner.put.bind(inner);
+    let loader: SourceLoader;
+    vi.spyOn(inner, 'put').mockImplementation(async (key, bytes) => {
+      await put(key, bytes);
+      if (key === 'playlist:s1') { engine.remove_source_items('s1'); loader.forget('s1'); }
+    });
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => next.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await expect(loader.refresh(src)).rejects.toThrow('source_removed');
+    expect(JSON.parse(engine.counts()).live).toBe(0);
+  });
+
+  it('não conta o tempo que o consumidor espera como timeout de rede', async () => {
+    let signal: AbortSignal | undefined;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      signal = init?.signal;
+      let read = 0;
+      return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0),
+        body: { getReader: () => ({ read: async () => read++ === 0 ? { done: false, value: enc('parte') } : { done: true } }) } };
+    };
+    const net = new Net({ fetchImpl });
+    await net.fetchStream('http://local.invalid/lista', { timeoutMs: 20 }, async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+    expect(signal?.aborted).toBe(false);
+  });
+
+  it('classifica expiração e desativação Xtream e registra o limite informado', async () => {
+    const { codec, engine, blobs } = stack(); const core = new Core(engine, (base, _u, _p, action) => `${base}?action=${action ?? 'auth'}`, codec);
+    const store = new Store(new MemoryKV()); store.save('secrets', { secret: 'segredo' });
+    let status = 'Active', expires = '50';
+    const fetchImpl: FetchLike = async () => {
+      const bytes = enc(JSON.stringify({ user_info: { auth: 0, status, exp_date: expires, max_connections: '2', active_cons: '2' } }));
+      return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => bytes.buffer as ArrayBuffer };
+    };
+    const source: SourceRecord = { id: 'acc', name: 'Teste', kind: 'xtream', url: 'http://example.invalid', username: 'u', secret_ref: 'secret', user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, blobs, net: new Net({ fetchImpl }), store, nowSec: () => 100, isSourcePlaying: id => id === 'acc', onStatus: () => undefined });
+    await expect(loader.refresh(source)).rejects.toThrow('account_expired');
+    expect(store.load<Record<string, { max: number; active: number }>>('xtream_account_info', {}).acc).toMatchObject({ max: 2, active: 1 });
+    status = 'Disabled'; expires = '999'; await expect(loader.refresh(source)).rejects.toThrow('account_disabled');
+  });
+
+  it('Xtream publica as três partes por manifesto e preserva cache anterior em erro', async () => {
+    const { codec, engine, inner, blobs } = stack();
+    const core = new Core(engine, (base, _user, _pass, action) => `${base}?action=${action ?? 'auth'}`, codec);
+    const store = new Store(new MemoryKV());
+    store.save('secrets', { secret: 'senha-local' });
+    let broken = false;
+    const fetchImpl: FetchLike = async (url) => {
+      const action = new URL(url).searchParams.get('action');
+      let body = '[]';
+      if (action === 'auth') body = '{"user_info":{"auth":1}}';
+      if (action === 'get_live_streams') body = '[{"name":"Canal","stream_id":1}]';
+      if (action === 'get_series' && broken) body = '{inválido';
+      const bytes = enc(body);
+      return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => bytes.buffer as ArrayBuffer };
+    };
+    const src: SourceRecord = { id: 'sx', name: 'Teste', kind: 'xtream', url: 'http://lista.invalid', username: 'u', secret_ref: 'secret', user_agent: null, refresh_hours: 12 };
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.refresh(src);
+    const manifest = await inner.get('xtream:sx:manifest');
+    expect(manifest).not.toBeNull();
+    expect(JSON.parse(engine.counts()).live).toBe(1);
+    broken = true;
+    await expect(loader.refresh(src)).rejects.toThrow();
+    expect(await inner.get('xtream:sx:manifest')).toEqual(manifest);
+    expect(JSON.parse(engine.counts()).live).toBe(1);
+    const other = stack();
+    const cached = new PackedBlobStore(inner);
+    cached.setCodec(codec);
+    const otherCore = new Core(other.engine, () => '', codec);
+    const reader = new SourceLoader({ core: otherCore, net: new Net({ fetchImpl }), blobs: cached, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(JSON.parse(other.engine.counts()).live).toBe(1);
+  });
+
+  it('a fileira limita a quarenta itens e não consulta o catálogo inteiro', async () => {
+    const { core, blobs } = stack();
+    let text = enc('#EXTM3U\n#EXTINF:-1,Inicial\nhttp://srv.invalid/movie/u/p/0.mp4\n');
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await loader.refresh(src);
+    let expanded = '#EXTM3U\n#EXTINF:-1,Inicial\nhttp://srv.invalid/movie/u/p/0.mp4\n';
+    for (let i = 1; i <= 100; i++) expanded += `#EXTINF:-1,Filme ${i}\nhttp://srv.invalid/movie/u/p/${i}.mp4\n`;
+    text = enc(expanded);
+    await loader.refresh(src);
+    const item = vi.spyOn(core, 'item');
+    expect(await loader.recentNews()).toHaveLength(40);
+    expect(item).toHaveBeenCalledTimes(40);
+  });
+
+  it('adia a notificação de erro de rede enquanto há vídeo', async () => {
+    const { core, blobs } = stack();
+    let playing = true;
+    let rejectFetch: ((error: Error) => void) | undefined;
+    const fetchImpl: FetchLike = () => new Promise((_resolve, reject) => { rejectFetch = reject; });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const events: string[] = [];
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: (e) => events.push(e.phase), isPlaying: () => playing });
+    // Xtream inicia a rede sem análise enquanto o vídeo está aberto.
+    const xtream = { ...src, kind: 'xtream' as const, username: 'u', secret_ref: null };
+    const refresh = loader.refresh(xtream);
+    for (let i = 0; i < 20 && !rejectFetch; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    rejectFetch?.(new Error('rede indisponível'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events).not.toContain('error');
+    playing = false;
+    await expect(refresh).rejects.toThrow();
+    expect(events).toContain('error');
   });
 
   it('cache antigo (texto puro) carrega e é regravado comprimido', async () => {

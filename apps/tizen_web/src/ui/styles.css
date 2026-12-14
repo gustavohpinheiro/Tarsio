@@ -1,16 +1,21 @@
-/* Tarsio — tema grafite #121417 com destaque turquesa #2BB3A3. Resolução base 1920x1080. */
+/* Tarsio — resolução base 1920x1080. */
+@font-face {
+  font-family: 'Tarsio Rounded';
+  src: local('Tarsio Rounded'), url('../assets/fonts/TarsioRounded.woff2') format('woff2');
+  font-display: swap;
+}
 :root {
-  --bg: #121417;
-  --panel: #1a1e23;
-  --raised: #232930;
-  --line: #2c333b;
+  --bg: #0d1b30;
+  --panel: #1a2e4c;
+  --raised: #243d60;
+  --line: #365170;
   --text: #e8edf2;
-  --muted: #8b97a5;
-  --accent: #2bb3a3;
-  --accent-dim: #1f7f74;
+  --muted: #aebdce;
+  --accent: #00c2ff;
+  --accent-dim: #006887;
   --danger: #e0645c;
-  --warn: #e0b45c;
-  --radius: 10px;
+  --warn: #f5a623;
+  --radius: 12px;
 }
 
 html,
@@ -21,7 +26,7 @@ body {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
-  font-family: system-ui, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: 'Tarsio Rounded', 'Trebuchet MS', 'Segoe UI', Roboto, Arial, sans-serif;
 }
 
 /* a TV desenha o vídeo atrás da página: com AVPlay ativo o fundo fica transparente */
@@ -1373,3 +1378,519 @@ body.pointer .poster:hover .card-w {
   overflow: hidden;
   word-break: break-word;
 }
+
+.pbtn.focus { outline: 3px solid white; background: #365780; }
+.osd .bar.focus { outline: 3px solid white; }
+
+.pbtn .pbtn-icon { display: inline-block; font-size: 30px; line-height: 1; }
+.pbtn .pbtn-label { display: none; margin-left: 8px; }
+.pbtn.focus .pbtn-label, .pbtn:hover .pbtn-label { display: inline; }
+
+.player .q-badges { display: inline-block; white-space: nowrap; margin-left: 12px; vertical-align: middle; }
+.player .q-badge { display: inline-block; color: #d7e1ea; border: 1px solid #667985; border-radius: 4px; padding: 2px 7px; margin-right: 5px; font-size: 16px; font-weight: 700; letter-spacing: .04em; background: #1c2931; }
+.player .q-4k { color: #f2d58b; border-color: #ae8841; background: #332b1b; }
+.player .q-hdr { color: #fff; background: linear-gradient(110deg, #57417d, #287b84); border-color: #8c88ad; }
+body.light .player .q-hdr, body.light-mode .player .q-hdr { background: #57417d; }
+/* ===================== resumo na Início e cartões compartilhados ===================== */
+.home-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  height: 32px;
+  margin-bottom: 10px;
+  padding: 0 6px;
+  font-size: 21px;
+}
+.no-flexgap .home-summary > * + * {
+  margin-left: 24px;
+}
+.home-counts {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.home-sync {
+  font-size: 19px;
+  min-width: 0;
+  text-align: right;
+}
+.home-has-summary .hero {
+  height: 264px;
+}
+.home-has-summary .rails-view {
+  height: 672px;
+  margin-top: 14px;
+}
+.pc-fav {
+  color: #f5c518;
+}
+.pcard.focus .card-w,
+body.pointer .pcard:hover .card-w {
+  display: flex;
+}
+.card-x.card-x-paired {
+  right: 54px;
+}
+
+/* ===================== tema claro (contraste AA; compatível com Modo leve) ===================== */
+body.theme-light {
+  --bg: #f4f7fb;
+  --panel: #ffffff;
+  --raised: #e3edf6;
+  --line: #c4cfd9;
+  --text: #0d1b30;
+  --muted: #435770;
+  --accent: #006780;
+  --accent-dim: #006780;
+  --danger: #b91c1c;
+  --warn: #92400e;
+  --focus-ring: #00a9db;
+}
+body.theme-light .focus,
+body.theme-light .focusable.focus {
+  outline-color: var(--focus-ring);
+}
+body.theme-light .field.focus input,
+body.theme-light .field.focus select,
+body.theme-light .search-field.focus {
+  border-color: var(--focus-ring);
+}
+body.theme-light .btn.primary,
+body.theme-light .pc-badge,
+body.theme-light .watched-tag {
+  color: #0d1b30;
+}
+body.theme-light .btn.danger {
+  background: #fde8e8;
+  color: #991b1b;
+}
+body.theme-light .pc-img,
+body.theme-light .row .logo {
+  background: #dde4ec;
+}
+body.theme-light .pcard,
+body.theme-light .poster,
+body.theme-light .rcard {
+  border: 1px solid var(--line);
+}
+body.theme-light .card-w,
+body.theme-light .card-x,
+body.theme-light .pc-imdb {
+  background: rgba(17, 24, 39, 0.84);
+  color: #ffffff;
+}
+body.theme-light .pc-fav {
+  color: #b45309;
+}
+body.theme-light .hero {
+  background: #e7eef5;
+  border: 1px solid var(--line);
+}
+body.theme-light .hero-bg::after {
+  background: linear-gradient(to right, #e7eef5 0%, rgba(231, 238, 245, 0) 65%);
+}
+body.theme-light.light .hero {
+  background: var(--panel);
+}
+body.theme-light .toast {
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+body.theme-light .modal-bg {
+  background: rgba(15, 23, 42, 0.55);
+}
+body.theme-light .screen.compact-menu.menu-open .menu {
+  box-shadow: 18px 0 36px rgba(15, 23, 42, 0.18);
+}
+/* Player e OSD permanecem escuros/transparentes mesmo no tema claro */
+body.theme-light .player {
+  --bg: #121417;
+  --panel: #1a1e23;
+  --raised: #232930;
+  --line: #2c333b;
+  --text: #e8edf2;
+  --muted: #b0bac5;
+  --accent: #00c2ff;
+  --accent-dim: #006887;
+  color: #e8edf2;
+}
+body.theme-light .player .pbtn:hover,
+body.theme-light .player .pbtn.main {
+  color: #05100f;
+}
+body.theme-light.has-player:not(.native-video) #stage,
+body.theme-light.has-player:not(.native-video) #video-host {
+  background: #000;
+}
+body.theme-light:not(.has-player) #video-host .html5-video {
+  background: transparent !important;
+}
+body.theme-light.native-video,
+body.theme-light.native-video #stage {
+  background: transparent;
+}
+
+/* ===================== selos de qualidade e idioma ===================== */
+.pc-img {
+  position: relative;
+}
+.pcard.watched .pc-img {
+  opacity: 1;
+}
+.pcard.watched .pc-photo,
+.pcard.watched .pc-ph {
+  opacity: 0.4;
+}
+.pc-q {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.no-flexgap .pc-q > * {
+  margin-right: 5px;
+  margin-bottom: 4px;
+}
+.q-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  line-height: 1.25;
+  background: rgba(15, 18, 22, 0.84);
+  color: #e8edf2;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+.q-pill.q-res4k {
+  background: rgba(38, 30, 12, 0.9);
+  color: #f6cf65;
+  border-color: rgba(246, 207, 101, 0.6);
+}
+.q-pill.q-res_fhd {
+  background: rgba(18, 26, 36, 0.86);
+  color: #e2ecf6;
+  border-color: rgba(226, 236, 246, 0.36);
+}
+.q-pill.q-res_hd {
+  background: rgba(18, 26, 36, 0.84);
+  color: #bfd0e0;
+  border-color: rgba(191, 208, 224, 0.3);
+}
+.q-pill.q-res_sd {
+  background: rgba(18, 24, 30, 0.8);
+  color: #a3b1bf;
+  border-color: rgba(163, 177, 191, 0.26);
+}
+.q-pill.q-hdr {
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.92), rgba(43, 179, 163, 0.92));
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.32);
+}
+body.light .q-pill.q-hdr {
+  background: #5b3a8c;
+}
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  margin-bottom: 14px;
+}
+.detail-head h1 {
+  margin: 0;
+}
+.detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.no-flexgap .detail-head > * {
+  margin-right: 16px;
+  margin-bottom: 8px;
+}
+.no-flexgap .detail-badges > * {
+  margin-right: 8px;
+}
+.detail-badges .q-pill {
+  font-size: 18px;
+  padding: 3px 11px;
+}
+body.theme-light .detail-badges .q-pill {
+  background: var(--raised);
+  color: var(--text);
+  border-color: var(--line);
+}
+body.theme-light .detail-badges .q-pill.q-res4k {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #d97706;
+}
+body.theme-light .detail-badges .q-pill.q-hdr {
+  background: linear-gradient(135deg, #6d28d9, #0c6e64);
+  color: #ffffff;
+  border-color: transparent;
+}
+body.theme-light.light .detail-badges .q-pill.q-hdr {
+  background: #5b21b6;
+}
+
+/* ===================== indicadores de posição (VirtualView e HRail) ===================== */
+.vview-bar {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  bottom: 0;
+  width: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  z-index: 5;
+}
+.vview-thumb {
+  width: 100%;
+  border-radius: 3px;
+  background: rgba(139, 151, 165, 0.65);
+  will-change: transform;
+}
+.vview-bar.active .vview-thumb {
+  background: var(--accent);
+}
+.vview-pos {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 6;
+  padding: 5px 14px;
+  border-radius: 16px;
+  background: rgba(13, 15, 18, 0.86);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.vview-pos.visible {
+  opacity: 1;
+}
+.hrail-bar {
+  position: absolute;
+  left: 8px;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+.hrail-thumb {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--muted);
+  will-change: transform;
+}
+.hrail-bar.active .hrail-thumb {
+  background: var(--accent);
+}
+.rail-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin: 0 0 6px 6px;
+}
+.no-flexgap .rail-head > * + * {
+  margin-left: 14px;
+}
+.rail-head .rail-title {
+  margin: 0;
+}
+.rail-pos {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.rail-pos.on {
+  opacity: 1;
+}
+body.theme-light .vview-bar,
+body.theme-light .hrail-bar {
+  background: rgba(15, 23, 42, 0.1);
+}
+body.theme-light .vview-pos {
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text);
+  border-color: var(--line);
+}
+body.light .vview-thumb,
+body.light .hrail-thumb {
+  will-change: auto;
+}
+
+/* ===================== correções de auditoria: native-video, Ao vivo e ação de cartões ===================== */
+/* Em TVs com AVPlay (`body.native-video`), body/#stage são transparentes para expor o vídeo.
+   Por isso cada tela não-player pinta `var(--bg)`, exceto Ao vivo que deixa `.preview` transparente. */
+.splash {
+  background: var(--bg);
+}
+body:not(.has-player) .screen:not(.screen-live) {
+  background: var(--bg);
+}
+.screen-live {
+  background: transparent;
+}
+.screen-live .content {
+  padding: 0;
+  border-top: 40px solid var(--bg);
+  border-bottom: 40px solid var(--bg);
+  border-left: 48px solid var(--bg);
+  border-right: 48px solid var(--bg);
+  background: transparent;
+}
+.screen-live .cols {
+  gap: 0;
+}
+.no-flexgap .screen-live .cols > * + * {
+  margin-left: 0;
+}
+.screen-live .col-gap {
+  width: 24px;
+  flex: none;
+  background: var(--bg);
+}
+.screen-live .col,
+.screen-live .preview-frame,
+.screen-live .epg-card {
+  border-radius: 0;
+}
+.screen-live .col-preview {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: transparent;
+}
+.screen-live .preview-frame {
+  border-top: 12px solid var(--panel);
+  border-left: 12px solid var(--panel);
+  border-right: 12px solid var(--panel);
+  background: transparent;
+}
+.screen-live .preview {
+  border-radius: 0;
+}
+.screen-live .epg-card {
+  flex: 1;
+  margin-top: 0;
+  padding: 18px 12px 12px;
+  background: var(--panel);
+}
+
+/* Botões de ação no cartão abaixo da nota IMDb (nunca cobrem `.pc-imdb` em top: 8px; right: 8px) */
+.card-w,
+.card-x,
+.card-i {
+  top: 46px;
+}
+.card-x.card-x-paired {
+  right: 54px;
+}
+.card-i {
+  position: absolute;
+  top: 46px;
+  right: 54px;
+  z-index: 4;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 700;
+}
+.card-i.card-i-paired {
+  right: 100px;
+}
+.pcard.focus .card-i,
+body.pointer .pcard:hover .card-i {
+  display: flex;
+}
+.card-i:hover {
+  background: var(--accent-dim);
+}
+body.theme-light .card-i {
+  background: rgba(17, 24, 39, 0.84);
+  color: #ffffff;
+}
+
+/* ===================== temporadas: nome em uma linha, progresso embaixo ===================== */
+.season-row .season-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.season-row .name {
+  white-space: nowrap;
+  line-height: 1.2;
+}
+.season-row .season-sub {
+  font-size: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+  margin-top: 4px;
+}
+/* Opções de salto ancoradas ao botão focado do player. */
+.player .pbtn { position: relative; }
+.player .pbtn.focus[title]::after { content: '▼'; font-size: 10px; opacity: .7; }
+.player .seek-options { position: absolute; z-index: 5; bottom: 100%; left: 0; min-width: 90px; padding: 5px; background: #222; border-radius: 6px; text-align: center; }
+.player .seek-options > div { padding: 5px 10px; }
+.player .seek-options > .selected { background: #555; }
+
+/* Identidade Tarsio: elementos compartilhados por todas as telas. */
+.brand { padding-left: 0; gap: 8px; }
+.brand-mascot { width: 62px; height: 62px; object-fit: contain; border-radius: 10px; flex: none; }
+.brand-words { display: flex; flex-direction: column; line-height: 1; }
+.brand-words strong { font-size: 28px; letter-spacing: 1px; }
+.brand-words small { font-size: 10px; letter-spacing: .3px; margin-top: 4px; white-space: nowrap; }
+.splash .brand-mascot { width: 120px; height: 120px; }
+.menu-item.current { background: var(--raised); }
+.menu-settings { margin-top: auto; }
+.no-flexgap .menu > .menu-settings { margin-top: auto; }
+.menu-back { margin-top: 8px; }
+.no-flexgap .menu > .menu-back { margin-top: 8px; }
+.screen.compact-menu:not(.menu-open) .brand-words { display: none; }
+.screen.compact-menu:not(.menu-open) .brand-mascot { width: 56px; height: 56px; }
+.focusable.focus { box-shadow: 0 0 14px rgba(0, 194, 255, .42); }
+.menu-item.focus { transform: none; }
+.hero { background: #1a2e4c; border: 1px solid var(--line); }
+.hero-bg::after { background: linear-gradient(to right, #1a2e4c 0%, rgba(26, 46, 76, 0) 72%); }
+.hero-info { width: 45%; top: 30px; bottom: auto; }
+body.light .hero-info { width: 45%; }
+.hero-title { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.1; max-height: 110px; overflow-wrap: break-word; }
+.hero-category { display: inline-block; color: #0d1b30; background: #00c2ff; border-radius: 20px; padding: 5px 16px; font-size: 19px; font-weight: 700; margin-bottom: 10px; }
+.hero-category:empty { display: none; }
+.hero-meta { color: var(--muted); }
+.pc-badge { top: 8px; left: 8px; right: auto; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 24px; }
+.pc-imdb { color: #fff; }
+.imdb-star, .imdb-line .imdb-star, .pc-fav { color: #f5a623; }
+.skel-card, .skel-title { animation: none; }
+body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: #00c2ff; color: #0d1b30; }
+body.theme-light .hero-category { color: #0d1b30; }

@@ -363,7 +363,7 @@ describe('retomada: gravação, limiares e "Continuar assistindo"', () => {
   });
 
   it('reconexão: 3 tentativas com espera crescente', () => {
-    expect([0, 1, 2].map(retryDelay)).toEqual([1000, 3000, 8000]);
+    expect([0, 1, 2].map(retryDelay)).toEqual([1000, 3000, 6000]);
     expect(retryDelay(3)).toBeNull();
     expect(retryDelay(-1)).toBeNull();
   });
@@ -520,7 +520,10 @@ describe('agendador de imagens (TVs fracas)', () => {
 // ------------------------------------------------------------------ desempenho / Modo leve
 describe('Modo leve automático', () => {
   it('liga em build legado, <= 1 GB de RAM ou Tizen <= 4.x', () => {
-    expect(shouldAutoLight({ legacyWasm: true })).toBe(true);
+    // build legado sozinho não liga (Tizen 6.5 com 2 GB caía aqui e ficava sem capas)
+    expect(shouldAutoLight({ legacyWasm: true })).toBe(false);
+    expect(shouldAutoLight({ legacyWasm: true, deviceMemory: 2, userAgent: 'Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit' })).toBe(false);
+    expect(shouldAutoLight({ legacyWasm: true, userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 4.0) AppleWebKit' })).toBe(true);
     expect(shouldAutoLight({ deviceMemory: 1 })).toBe(true);
     expect(shouldAutoLight({ deviceMemory: 0.5 })).toBe(true);
     expect(shouldAutoLight({ deviceMemory: 4 })).toBe(false);

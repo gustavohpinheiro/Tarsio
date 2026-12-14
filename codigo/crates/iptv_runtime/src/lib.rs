@@ -729,6 +729,15 @@ impl Inner {
     fn store_fetched(&self, source: &Source, fetched: sync::Fetched) -> Result<RefreshStats> {
         let mut w = lock(&self.writer);
         w.add_source(source)?;
+        let old = w.source_catalog_count(&source.id)?;
+        let next = fetched.catalog.channels.len()
+            + fetched.catalog.vod.len()
+            + fetched.catalog.series.len();
+        if fetched.incomplete || next == 0 || next.saturating_mul(2) < old {
+            return Err(RuntimeError::Invalid(
+                "lista inválida, vazia ou com menos da metade dos itens anteriores".into(),
+            ));
+        }
         let stats = w.refresh_source(&source.id, &fetched.catalog)?;
         // importação grande: esvazia o WAL e devolve as páginas da geração antiga ao sistema
         // (melhor-esforço; nunca falha a atualização)

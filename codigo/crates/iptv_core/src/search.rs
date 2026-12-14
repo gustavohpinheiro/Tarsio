@@ -90,6 +90,97 @@ pub struct SearchIndex {
     post: Vec<u32>,
 }
 
+/// Construtor incremental de índice. O chamador intercala `push` e `step` com a UI.
+/// Cada chamada de `step` limita também a cópia das listas de ocorrências.
+pub struct SearchIndexBuilder {
+    index: SearchIndex,
+    tokens: std::collections::BTreeMap<String, (u32, u32, Vec<u32>)>,
+    active: Option<(Vec<u32>, usize)>,
+    sealing: bool,
+}
+
+impl Default for SearchIndexBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SearchIndexBuilder {
+    pub fn new() -> Self {
+        let mut index = SearchIndex::default();
+        index.offs.push(0);
+        index.post_start.push(0);
+        Self {
+            index,
+            tokens: std::collections::BTreeMap::new(),
+            active: None,
+            sealing: false,
+        }
+    }
+
+    /// Adiciona um item enquanto o catálogo temporário é percorrido em lotes.
+    pub fn push(&mut self, item: SearchItem) {
+        assert!(!self.sealing, "índice já em finalização");
+        let name = fold(&item.name);
+        let base = self.index.buf.len() as u32;
+        let pos = self.index.items.len() as u32;
+        let mut seen: [&str; 16] = [""; 16];
+        let mut n_seen = 0usize;
+        for (k, token) in name.split(' ').enumerate() {
+            if token.is_empty() || seen[..n_seen].contains(&token) {
+                continue;
+            }
+            if n_seen < 16 {
+                seen[n_seen] = token;
+                n_seen += 1;
+            }
+            let offset = (token.as_ptr() as usize - name.as_ptr() as usize) as u32;
+            let entry = self
+                .tokens
+                .entry(token.to_owned())
+                .or_insert_with(|| (base + offset, token.len() as u32, Vec::new()));
+            entry.2.push((pos << 1) | u32::from(k == 0));
+        }
+        self.index.buf.push_str(&name);
+        self.index.buf.push('\n');
+        self.index.offs.push(self.index.buf.len() as u32);
+        self.index.items.push(item);
+    }
+
+    /// Avança a compactação ordenada até `budget` ocorrências/tokens. Retorna se terminou.
+    pub fn step(&mut self, budget: usize) -> bool {
+        self.sealing = true;
+        let mut left = budget.max(1);
+        while left > 0 {
+            if let Some((values, offset)) = self.active.as_mut() {
+                let count = left.min(values.len() - *offset);
+                self.index
+                    .post
+                    .extend_from_slice(&values[*offset..*offset + count]);
+                *offset += count;
+                left -= count;
+                if *offset == values.len() {
+                    self.index.post_start.push(self.index.post.len() as u32);
+                    self.active = None;
+                }
+                continue;
+            }
+            let Some((_, (start, len, values))) = self.tokens.pop_first() else {
+                return true;
+            };
+            self.index.uniq.push((start, len));
+            self.active = Some((values, 0));
+            left -= 1;
+        }
+        self.tokens.is_empty() && self.active.is_none()
+    }
+
+    /// Entrega o índice somente após a compactação terminar.
+    pub fn finish(self) -> Option<SearchIndex> {
+        (self.sealing && self.tokens.is_empty() && self.active.is_none()).then_some(self.index)
+    }
+}
+
 fn is_subsequence(needle: &str, hay: &str) -> bool {
     if needle.is_ascii() {
         let mut it = hay.bytes();

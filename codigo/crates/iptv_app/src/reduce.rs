@@ -144,7 +144,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Vec<Effect> {
         Action::SourceFetchFailed { source_id } => {
             state.notice = Some(Notice::FetchFailed { source_id });
         }
-        Action::PlaylistParsed { .. } => {
+        Action::PlaylistParsed { source_id, .. } => {
+            state.last_fetch_ms.insert(source_id, state.now_ms);
             let page = state.catalog.page;
             request_page(state, page, LoadFocus::Keep, &mut fx);
         }
@@ -568,11 +569,14 @@ fn tick(state: &mut AppState, now_ms: i64, fx: &mut Fx) {
         .sources
         .iter()
         .filter(|s| {
-            let hours = s.refresh_hours.filter(|h| *h > 0);
-            match (hours, state.last_fetch_ms.get(&s.id)) {
-                (Some(h), Some(last)) => now - last >= i64::from(h) * 3_600_000,
-                _ => false,
-            }
+            state.last_fetch_ms.get(&s.id).is_some_and(|last| {
+                crate::refresh::refresh_due(
+                    s.refresh_hours,
+                    Some(*last),
+                    now,
+                    state.screen == Screen::Player,
+                )
+            })
         })
         .cloned()
         .collect();

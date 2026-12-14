@@ -408,3 +408,43 @@ fn servidor_alternativo_baixa_lista_e_troca_url_de_reproducao() {
         "http://x.invalid/a"
     );
 }
+
+#[test]
+fn importacao_vazia_truncada_e_menor_nao_substitui_catalogo() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = m3u_source("s1", "http://127.0.0.1/list.m3u");
+    rt.import_m3u_bytes(&source, M3U.as_bytes()).unwrap();
+    for input in [
+        "<html>erro</html>",
+        "#EXTM3U\n",
+        "#EXTM3U\n#EXTINF:-1,truncado\n",
+        "#EXTM3U\n#EXTINF:-1,um\nhttp://host/1\n",
+    ] {
+        assert!(rt.import_m3u_bytes(&source, input.as_bytes()).is_err());
+        assert_eq!(rt.read(|s| s.channel_count("s1", None).unwrap()), 3);
+    }
+}
+
+#[test]
+fn importa_mil_entradas_com_um_orfao_no_meio() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = m3u_source("s1", "http://127.0.0.1/list.m3u");
+    let mut list = String::from("#EXTM3U\n");
+    for i in 0..1000 {
+        list.push_str(&format!("#EXTINF:-1,Canal {i}\n"));
+        if i != 500 {
+            list.push_str(&format!("http://127.0.0.1/{i}.ts\n"));
+        }
+    }
+    assert_eq!(
+        rt.import_m3u_bytes(&source, list.as_bytes())
+            .unwrap()
+            .channels,
+        999
+    );
+    list.push_str("#EXTINF:-1,truncado\n");
+    assert!(rt.import_m3u_bytes(&source, list.as_bytes()).is_err());
+    assert_eq!(rt.read(|s| s.channel_count("s1", None).unwrap()), 999);
+}

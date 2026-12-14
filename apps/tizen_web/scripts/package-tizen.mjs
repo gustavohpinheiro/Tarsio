@@ -11,6 +11,17 @@ if (!fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('dist/ não existe: rode `npm run build` antes.');
   process.exit(1);
 }
+// Trava: propriedades CSS que os Chromium das TVs (56-85) não entendem e o minificador pode gerar.
+// `inset` (Chromium 87) deixava o player com tamanho zero na Tizen 6.5.
+for (const f of fs.readdirSync(path.join(dist, 'assets'))) {
+  if (!/\.(css|js)$/.test(f)) continue;
+  const txt = fs.readFileSync(path.join(dist, 'assets', f), 'utf8');
+  const bad = /[{;]\s*(inset|aspect-ratio)\s*:/.exec(txt);
+  if (bad) {
+    console.error(`dist/assets/${f}: CSS com \`${bad[1]}\`, que as TVs não suportam (confira build.cssTarget).`);
+    process.exit(1);
+  }
+}
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 fs.cpSync(dist, out, { recursive: true });

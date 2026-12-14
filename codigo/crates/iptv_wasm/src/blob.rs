@@ -5,7 +5,7 @@
 //! (usado quando a entrada já é gzip, p.ex. um XMLTV `.gz`, que não comprime de novo).
 //! O byte 4 não é texto imprimível, então nenhum M3U, JSON ou XML antigo começa assim.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
@@ -82,6 +82,36 @@ impl Packer {
         if let Some(enc) = self.enc.take() {
             out.extend(enc.finish()?);
         }
+        Ok(out)
+    }
+}
+
+/// Leitor paginado para ceder o navegador entre blocos de descompressão.
+pub struct Unpacker {
+    reader: Box<dyn Read>,
+}
+
+impl Unpacker {
+    pub fn new(packed: &[u8]) -> Self {
+        let (codec, body) = if is_packed(packed) {
+            (packed[3], &packed[4..])
+        } else if packed.starts_with(&GZIP_MAGIC) {
+            (CODEC_GZIP, packed)
+        } else {
+            (CODEC_STORED, packed)
+        };
+        let input = Cursor::new(body.to_vec());
+        let reader: Box<dyn Read> = if codec == CODEC_GZIP {
+            Box::new(MultiGzDecoder::new(input))
+        } else {
+            Box::new(input)
+        };
+        Self { reader }
+    }
+    pub fn next(&mut self, limit: usize) -> io::Result<Vec<u8>> {
+        let mut out = vec![0u8; limit.clamp(1, 16 * 1024)];
+        let n = self.reader.read(&mut out)?;
+        out.truncate(n);
         Ok(out)
     }
 }

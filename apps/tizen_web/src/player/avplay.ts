@@ -2,6 +2,10 @@
 
 import {
   Emitter,
+  codecName,
+  automaticVideoRect,
+  parsePixelAspect,
+  aspectRect,
   type AspectMode,
   type OpenOptions,
   type PlayerAdapter,
@@ -9,6 +13,7 @@ import {
   type PlayerState,
   type Rect,
   type TrackInfo,
+  type VideoQuality,
 } from './adapter';
 
 interface AvPlayListener {
@@ -38,7 +43,7 @@ export interface AvPlayApi {
   setDisplayRect(x: number, y: number, w: number, h: number): void;
   setDisplayMethod(m: string): void;
   getTotalTrackInfo(): { index: number; type: string; extra_info: string }[];
-  getCurrentStreamInfo?(): { index: number; type: string }[];
+  getCurrentStreamInfo?(): { index: number; type: string; extra_info?: string }[];
   setSelectTrack(type: string, index: number): void;
   setStreamingProperty(prop: string, value: string): void;
   setBufferingParam(option: string, unit: string, amount: number): void;
@@ -47,9 +52,11 @@ export interface AvPlayApi {
 }
 
 const ASPECT: Record<AspectMode, string> = {
-  auto: 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO',
+  auto: 'PLAYER_DISPLAY_MODE_LETTER_BOX',
   '16:9': 'PLAYER_DISPLAY_MODE_LETTER_BOX',
-  '4:3': 'PLAYER_DISPLAY_MODE_ASPECT_RATIO_4_3',
+  '4:3': 'PLAYER_DISPLAY_MODE_LETTER_BOX',
+  '21:9': 'PLAYER_DISPLAY_MODE_LETTER_BOX',
+  zoom: 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO',
   fill: 'PLAYER_DISPLAY_MODE_FULL_SCREEN',
 };
 
@@ -68,8 +75,13 @@ export class AvPlayAdapter implements PlayerAdapter {
   private ev = new Emitter();
   private state: PlayerState = 'idle';
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
+  private aspect: AspectMode = 'auto';
+  private aspectSignature = '';
   private cached: TrackInfo[] = [];
   private opened = false;
+  private generation = 0;
+  private quality: (VideoQuality & { sar: number | null }) | null = null;
+  private qualityCheckedAt = -Infinity;
 
   constructor(private readonly api: AvPlayApi) {}
 
@@ -86,6 +98,8 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   open(url: string, o: OpenOptions): Promise<void> {
     this.close();
+    const generation = ++this.generation;
+    const current = () => generation === this.generation;
     const a = this.api;
     return new Promise<void>((resolve, reject) => {
       try {
@@ -96,30 +110,37 @@ export class AvPlayAdapter implements PlayerAdapter {
         const sec = Math.max(1, Math.round(o.bufferMs / 1000));
         a.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', sec);
         a.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', sec);
-        a.setTimeoutForBuffer?.(20);
+        a.setTimeoutForBuffer?.(o.bufferTimeoutSec ?? 20);
         a.setListener({
-          onbufferingstart: () => this.setState('buffering'),
-          onbufferingcomplete: () => this.setState('playing'),
-          oncurrentplaytime: (ms) => this.ev.emit('time', ms, this.safeDuration()),
+          onbufferingstart: () => { if (current()) this.setState('buffering'); },
+          onbufferingcomplete: () => { if (current()) this.setState('playing'); },
+          oncurrentplaytime: (ms) => {
+            if (!current()) return;
+            if ((this.state === 'playing' || this.state === 'paused') && Date.now() - this.qualityCheckedAt >= 5000) this.refreshAspect();
+            this.ev.emit('time', ms, this.safeDuration());
+          },
           onstreamcompleted: () => {
+            if (!current()) return;
             this.setState('ended');
           },
           onerror: (t) => {
+            if (!current()) return;
             this.setState('error');
             this.ev.emit('error', String(t));
           },
           onevent: () => undefined,
         });
-        a.setDisplayRect(this.rect.x, this.rect.y, this.rect.w, this.rect.h);
         this.setState('loading');
         a.prepareAsync(
           () => {
+            if (!current()) { resolve(); return; }
             try {
-              this.cached = this.readTracks();
-              this.ev.emit('tracks', this.cached);
               if (o.startMs && !o.live) a.seekTo(o.startMs);
               a.play();
               this.setState('playing');
+              this.refreshAspect(true);
+              this.cached = this.readTracks();
+              this.ev.emit('tracks', this.cached);
               resolve();
             } catch (e) {
               this.setState('error');
@@ -127,6 +148,7 @@ export class AvPlayAdapter implements PlayerAdapter {
             }
           },
           (e) => {
+            if (!current()) { resolve(); return; }
             this.setState('error');
             this.ev.emit('error', String(e));
             reject(new Error(String(e)));
@@ -149,11 +171,15 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   private readTracks(): TrackInfo[] {
     const out: TrackInfo[] = [];
+    let current: { index: number; type: string }[] = [];
+    if (this.state === 'playing' || this.state === 'paused') {
+      try { current = this.api.getCurrentStreamInfo?.() || []; } catch { /* indisponível */ }
+    }
     for (const t of this.api.getTotalTrackInfo()) {
       const kind = t.type === 'AUDIO' ? 'audio' : t.type === 'TEXT' ? 'subtitle' : t.type === 'VIDEO' ? 'video' : null;
       if (!kind || kind === 'video') continue;
       const lang = parseLang(t.extra_info);
-      out.push({ index: t.index, kind, lang, label: lang || `${kind} ${t.index + 1}` });
+      out.push({ index: t.index, kind, lang, label: lang || `${kind} ${t.index + 1}`, selected: current.some(x => x.type === t.type && x.index === t.index) });
     }
     return out;
   }
@@ -181,8 +207,12 @@ export class AvPlayAdapter implements PlayerAdapter {
   }
 
   private close(): void {
+    this.generation++;
     if (!this.opened) return;
     this.opened = false;
+    this.quality = null;
+    this.qualityCheckedAt = -Infinity;
+    this.aspectSignature = '';
     try {
       this.api.stop();
     } catch {
@@ -216,15 +246,38 @@ export class AvPlayAdapter implements PlayerAdapter {
     return this.safeDuration();
   }
 
+  videoQuality(): (VideoQuality & { sar: number | null }) | null {
+    return this.quality;
+  }
+
+  private readQuality(): (VideoQuality & { sar: number | null }) | null {
+    try {
+      const v = this.api.getCurrentStreamInfo?.().find(t => t.type === 'VIDEO');
+      if (!v || !v.extra_info) return null;
+      const info = JSON.parse(v.extra_info) as Record<string, unknown>;
+      const width = Number(info.Width || info.width || 0), height = Number(info.Height || info.height || 0);
+      if (!width || !height) return null;
+      const hdr = Object.keys(info).some(key => {
+        const value = info[key];
+        if (/^hdr$/i.test(key) && (value === true || value === 1 || /^(true|1|hdr)$/i.test(String(value)))) return true;
+        return /HDR10|HLG|SMPTE.?2084|ARIB.?STD.?B67/i.test(String(value));
+      });
+      const bitrate = Number(info.Bitrate || info.bitrate || info.bit_rate || 0);
+      return { width, height, bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : undefined, sar: parsePixelAspect(info.SAR ?? info.sar ?? info.PixelAspectRatio ?? info.pixel_aspect_ratio), codec: codecName(String(info.fourCC || info.fourcc || info.codec || '')), hdr };
+    } catch { return null; }
+  }
+
   tracks(): TrackInfo[] {
     return this.cached;
   }
 
   selectTrack(t: TrackInfo): void {
     try {
+      if (t.kind === 'subtitle' && t.index === -1) { this.api.setSilentSubtitle?.(true); this.cached = this.cached.map(x => x.kind === 'subtitle' ? { ...x, selected: false } : x); return; }
       this.api.setSelectTrack(t.kind === 'audio' ? 'AUDIO' : 'TEXT', t.index);
       if (t.kind === 'subtitle') this.api.setSilentSubtitle?.(false);
       this.cached = this.cached.map((x) => (x.kind === t.kind ? { ...x, selected: x.index === t.index } : x));
+      this.refreshAspect(true);
     } catch {
       /* faixa indisponível */
     }
@@ -233,18 +286,41 @@ export class AvPlayAdapter implements PlayerAdapter {
   setRect(r: Rect): void {
     this.rect = r;
     try {
-      if (this.opened) this.api.setDisplayRect(r.x, r.y, r.w, r.h);
+      if (this.opened) this.applyAspect();
     } catch {
-      /* ainda não preparado */
+      console.warn('AVPlay: não foi possível atualizar o retângulo.');
     }
   }
 
-  setAspect(mode: AspectMode): void {
-    try {
-      this.api.setDisplayMethod(ASPECT[mode]);
-    } catch {
-      /* ignorado */
+  private refreshAspect(force = false): void {
+    if (this.state !== 'playing' && this.state !== 'paused') return;
+    const now = Date.now();
+    if (!force && now - this.qualityCheckedAt < 5000) return;
+    this.qualityCheckedAt = now;
+    this.quality = this.readQuality();
+    const q = this.quality;
+    const signature = q ? `${q.width}:${q.height}:${q.sar}` : '';
+    if (force || signature !== this.aspectSignature) {
+      try { if (this.opened) this.applyAspect(); } catch { console.warn('AVPlay: não foi possível atualizar o aspecto.'); }
     }
+  }
+
+  private applyAspect(): void {
+    const q = this.quality;
+    const r = this.aspect === 'auto' && q ? automaticVideoRect(this.rect, q.width, q.height, q.sar) : aspectRect(this.rect, this.aspect);
+    // Samsung documenta a área seguida do método e o estado READY após prepareAsync:
+    // https://developer.samsung.com/smarttv/develop/guides/multimedia/media-playback/using-avplay.html
+    this.api.setDisplayRect(r.x, r.y, r.w, r.h);
+    const whole = r.x === this.rect.x && r.y === this.rect.y && r.w === this.rect.w && r.h === this.rect.h;
+    const method = this.aspect === 'auto' ? (whole ? 'PLAYER_DISPLAY_MODE_LETTER_BOX' : 'PLAYER_DISPLAY_MODE_FULL_SCREEN')
+      : this.aspect === 'zoom' ? ASPECT.zoom : 'PLAYER_DISPLAY_MODE_FULL_SCREEN';
+    this.api.setDisplayMethod(method);
+    this.aspectSignature = q ? `${q.width}:${q.height}:${q.sar}` : '';
+  }
+
+  setAspect(mode: AspectMode): void {
+    this.aspect = mode;
+    try { if (this.opened) this.applyAspect(); } catch { console.warn('AVPlay: não foi possível atualizar o aspecto.'); }
   }
 
   on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void {
@@ -255,3 +331,4 @@ export class AvPlayAdapter implements PlayerAdapter {
     this.close();
   }
 }
+

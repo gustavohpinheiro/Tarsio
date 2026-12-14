@@ -47,6 +47,10 @@ export interface ImdbState {
   mode: ImdbMode;
   /** 0..1 */
   fraction: number;
+  /** Prévia de itens da fila que já encontraram título compatível no IMDb (`null` se indisponível). */
+  matched: number | null;
+  /** Total de itens da fila na execução atual. */
+  needed: number;
   error: string | null;
   upToDate: boolean;
 }
@@ -139,6 +143,36 @@ export const xhrRange: RangeFn = (url, from, to, signal) =>
     xhr.send();
   });
 
+/** Maior pedaço entregue ao núcleo de uma vez (uma faixa de 8 MB travaria a TV por segundos). */
+export const FEED_SLICE = 256 * 1024;
+/** Tempo máximo de trabalho seguido antes de devolver a vez à interface (ms). */
+export const FEED_BUDGET_MS = 25;
+
+const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+/** Devolve a vez ao laço de eventos (tarefa nova, não microtarefa: a interface e o controle respondem). */
+export function yieldToUi(): Promise<void> {
+  return new Promise((r) => setTimeout(r, 0));
+}
+
+/**
+ * Embrulha o `sink` em fatias de `FEED_SLICE` bytes, cedendo a vez à interface a cada `FEED_BUDGET_MS`.
+ * Sem isto a descompressão e a leitura das bases (vários GB descompactados) rodavam de uma vez na
+ * thread da interface: na TV o app congelava e as notas pareciam não funcionar.
+ */
+export function slicedFeeder(sink: (c: Uint8Array) => void, slice = FEED_SLICE, budgetMs = FEED_BUDGET_MS): (c: Uint8Array) => Promise<void> {
+  let since = nowMs();
+  return async (c) => {
+    for (let off = 0; off < c.length; off += slice) {
+      sink(off === 0 && c.length <= slice ? c : c.subarray(off, Math.min(c.length, off + slice)));
+      if (nowMs() - since >= budgetMs) {
+        await yieldToUi();
+        since = nowMs();
+      }
+    }
+  };
+}
+
 /**
  * Lê todo o recurso por pedaços de `chunk` bytes (Range) e entrega cada um a `sink`. Se o servidor
  * ignorar Range (200 com corpo inteiro), entrega o corpo todo de uma vez.
@@ -149,19 +183,20 @@ export async function pumpRanges(
   o: { range: RangeFn; chunk?: number; signal?: AbortSignal; onBytes?: (n: number, total: number) => void },
 ): Promise<void> {
   const chunk = o.chunk ?? RANGE_CHUNK;
+  const feed = slicedFeeder(sink);
   let from = 0;
   let total = 0;
   for (;;) {
     if (o.signal?.aborted) throw new Error('cancelado');
     const r = await o.range(url, from, from + chunk - 1, o.signal);
     if (r.status === 200) {
-      sink(r.bytes);
+      await feed(r.bytes);
       o.onBytes?.(r.bytes.length, r.bytes.length);
       return;
     }
     total = r.total || total;
     if (r.bytes.length === 0) return;
-    sink(r.bytes);
+    await feed(r.bytes);
     from += r.bytes.length;
     o.onBytes?.(from, total);
     if (total > 0 && from >= total) return;
@@ -178,13 +213,14 @@ export async function pumpStream(
   const total = Number(res.headers.get('content-length') ?? 0) || 0;
   const reader = res.body?.getReader ? res.body.getReader() : null;
   if (!reader) throw new Error('sem fluxo');
+  const feed = slicedFeeder(sink);
   let n = 0;
   for (;;) {
     if (o.signal?.aborted) throw new Error('cancelado');
     const { done, value } = await reader.read();
     if (done) return;
     if (value && value.length) {
-      sink(value);
+      await feed(value);
       n += value.length;
       o.onBytes?.(n, total);
     }
@@ -213,7 +249,7 @@ const BLOB_KEY = 'imdb-state';
 
 /** Orquestra os trabalhos de notas na casca. */
 export class ImdbManager {
-  state: ImdbState = { running: false, mode: 'idle', fraction: 0, error: null, upToDate: false };
+  state: ImdbState = { running: false, mode: 'idle', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
   meta: ImdbMeta;
   private ctl: AbortController | null = null;
 
@@ -290,7 +326,8 @@ export class ImdbManager {
   async run(plan: ImdbPlan): Promise<void> {
     if (this.state.running) return;
     this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    this.state = { running: true, mode: plan.full ? 'full' : 'ratings', fraction: 0, error: null, upToDate: false };
+    this.lastEmit = { at: 0, f: -1, m: -1 };
+    this.state = { running: true, mode: plan.full ? 'full' : 'ratings', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
     this.emit();
     try {
       if (plan.redo) {
@@ -317,8 +354,24 @@ export class ImdbManager {
     }
   }
 
-  private setFraction(f: number): void {
+  private lastEmit = { at: 0, f: -1, m: -1 };
+
+  /** Progresso: avisa a interface só a cada 0,5% ou 500 ms (repintar a cada pedaço pesava na TV). */
+  private setFraction(f: number, matched?: number | null, needed?: number): void {
     this.state.fraction = Math.max(0, Math.min(1, f));
+    if (matched !== undefined) this.state.matched = matched;
+    if (needed !== undefined) this.state.needed = needed;
+    const matchFrac = this.state.matched !== null && this.state.needed > 0 ? this.state.matched / this.state.needed : 0;
+    const t = nowMs();
+    if (
+      this.state.fraction < 1 &&
+      this.state.fraction - this.lastEmit.f < 0.005 &&
+      matchFrac - this.lastEmit.m < 0.005 &&
+      t - this.lastEmit.at < 500
+    ) {
+      return;
+    }
+    this.lastEmit = { at: t, f: this.state.fraction, m: matchFrac };
     this.emit();
   }
 
@@ -365,6 +418,10 @@ export class ImdbManager {
   private async runFull(now: number): Promise<void> {
     const job = this.raw.imdb_job(new Date(now * 1000).getFullYear());
     try {
+      const hasMatched = typeof job.matched === 'function';
+      const needed = typeof job.needed === 'function' ? job.needed() : this.queue();
+      this.state.needed = needed;
+      this.state.matched = hasMatched ? 0 : null;
       const totals = [...IMDB_APPROX];
       const sum = () => totals.reduce((a, b) => a + b, 0);
       for (let i = 0; i < 3; i++) {
@@ -375,12 +432,15 @@ export class ImdbManager {
           (c) => job.push(c),
           (n, total) => {
             if (total > 0) totals[i] = total;
-            this.setFraction((before + Math.min(n, totals[i])) / sum());
+            const matched = hasMatched ? job.matched!() : null;
+            this.setFraction((before + Math.min(n, totals[i])) / sum(), matched, needed);
           },
           // assinatura do arquivo de notas: o diferencial parte dela
           i === 2 ? (r) => (this.meta.signature = signatureOf(r)) : undefined,
         );
         job.end();
+        const matched = hasMatched ? job.matched!() : null;
+        this.setFraction((before + totals[i]) / sum(), matched, needed);
       }
       const json = job.finish(now);
       this.raw.imdb_merge(json);

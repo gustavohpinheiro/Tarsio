@@ -146,3 +146,22 @@ fn cancelamento_pelo_leitor() {
     let r = job.feed_reader(DataFile::Akas, &z[..], &mut |_| false);
     assert_eq!(r.unwrap_err(), "cancelado");
 }
+
+#[test]
+fn matched_len_acompanha_progresso_durante_basics() {
+    let mut job = RatingsJob::new(needed(), 2026);
+    assert_eq!(job.needed_len(), 7);
+    assert_eq!(job.matched_len(), 0);
+    job.begin(DataFile::Akas).unwrap();
+    job.push(&gz(AKAS)).unwrap();
+    job.end().unwrap();
+    assert_eq!(job.matched_len(), 0);
+
+    job.begin(DataFile::Basics).unwrap();
+    job.push(&gz(BASICS)).unwrap();
+    job.end().unwrap();
+    // Poderoso Chefao (1972), Vingadores, The Dark Knight, Duna (2021), Breaking Bad, Sem Nota -> 6;
+    // Duna 2005 é rejeitada pelo ano (1984/2021) e Filme Adulto foi filtrado.
+    assert_eq!(job.matched_len(), 6);
+    assert!(job.matched_len() <= job.needed_len());
+}

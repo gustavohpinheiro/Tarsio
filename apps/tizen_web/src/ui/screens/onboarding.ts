@@ -29,11 +29,16 @@ export class OnboardingScreen implements Screen {
         a.push({
           label: l === 'pt-BR' ? 'Português' : l === 'en' ? 'English' : 'Español',
           run: () => {
+            this.ctx.savePrefs({ langMode: l });
             this.ctx.dispatch({ type: 'set_language', lang: l });
             setLang(l);
           },
         });
       }
+    }
+    const demoUrl = import.meta.env.VITE_DEMO_PLAYLIST_URL as string | undefined;
+    if (snap.onboarding.step === 'welcome' && demoUrl && /^https?:\/\//i.test(demoUrl)) {
+      a.push({ label: tr('onb.demo'), run: () => this.ctx.dispatch({ type: 'add_source', source: { id: 'demo', name: tr('onb.demo'), kind: 'm3u_url', url: demoUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: null } }) });
     }
     if (snap.onboarding.step === 'addsource') {
       a.push({ label: tr('empty.cta'), run: this.openAddSource, primary: true });
@@ -67,7 +72,7 @@ export class OnboardingScreen implements Screen {
         { class: 'center-box' },
         h('div', { html: LOGO_SVG, style: { fontSize: '110px' } }),
         h('h1', { text: snap.onboarding.title }),
-        h('p', { text: snap.onboarding.body }),
+        h('p', { text: snap.onboarding.step === 'welcome' ? tr('onb.instructions') : snap.onboarding.body }),
         h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...btns),
         h('div', { class: 'disclaimer', text: tr('onb.disclaimer') }),
       ),

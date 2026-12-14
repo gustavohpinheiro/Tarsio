@@ -1,7 +1,8 @@
-import initModern, { Engine as EngineModern, Packer as PackerModern, blob_unpack as blobUnpackModern, tmdb_session as tmdbSessionModern } from '../wasm/iptv_wasm.js';
+import initModern, { Engine as EngineModern, Packer as PackerModern, Unpacker as UnpackerModern, blob_unpack as blobUnpackModern, parse_quality as parseQualityModern, tmdb_session as tmdbSessionModern } from '../wasm/iptv_wasm.js';
 import modernUrl from '../wasm/iptv_wasm_bg.wasm?url';
 import { Core } from './engine';
 import type { BlobCodec } from './blobs';
+import { setQualityParser, type RawQualityParser } from './quality';
 import { detectWasmFlavor, missingWasmFeatures } from './wasmfeatures';
 import type { EngineApi, TmdbSessionApi, XtreamApiUrl } from '../types';
 
@@ -26,8 +27,10 @@ interface WasmGlue {
   Engine: { new (): unknown; xtream_api_url(base: string, u: string, p: string, a: string | undefined, extra: string): string };
   Packer: new (level: number) => { push(c: Uint8Array): Uint8Array; finish(): Uint8Array; free?(): void };
   blob_unpack(b: Uint8Array): Uint8Array;
+  Unpacker?: new (b: Uint8Array) => { next(limit: number): Uint8Array; free?(): void };
   /** Ausente em pacotes legados antigos (sem a confirmação pela capa). */
   tmdb_session?: (itemJson: string) => TmdbSessionApi;
+  parse_quality?: RawQualityParser;
 }
 
 // Build "legado" (wasm MVP, `npm run build:legacy`): opcional; só entra no pacote se existir.
@@ -61,10 +64,11 @@ export async function loadCore(): Promise<Core> {
   let glue: WasmGlue;
   if (flavor === 'modern') {
     await initModern({ module_or_path: await readBinary(modernUrl) });
-    glue = { Engine: EngineModern, Packer: PackerModern, blob_unpack: blobUnpackModern, tmdb_session: tmdbSessionModern } as unknown as WasmGlue;
+    glue = { Engine: EngineModern, Packer: PackerModern, Unpacker: UnpackerModern, blob_unpack: blobUnpackModern, tmdb_session: tmdbSessionModern, parse_quality: parseQualityModern } as unknown as WasmGlue;
   } else {
     glue = await loadLegacy();
   }
+  setQualityParser(glue.parse_quality ?? null);
   const Engine = glue.Engine;
   const engine = new Engine() as unknown as EngineApi;
   const xtreamUrl: XtreamApiUrl = (base, user, pass, action, extra) =>
@@ -72,6 +76,7 @@ export async function loadCore(): Promise<Core> {
   const codec: BlobCodec = {
     packer: (level) => new glue.Packer(level),
     unpack: (b) => glue.blob_unpack(b),
+    unpacker: glue.Unpacker ? (b) => new glue.Unpacker!(b) : undefined,
   };
   const session = glue.tmdb_session;
   return new Core(engine, xtreamUrl, codec, session ? (j) => session(j) : undefined);

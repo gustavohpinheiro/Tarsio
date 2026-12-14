@@ -22,6 +22,38 @@ export function computeMetrics(vw: number, vh: number): StageMetrics {
   };
 }
 
+/** Menor janela aceita como real; abaixo disso a medida é provisória (TV ainda montando a janela). */
+const MIN_W = 640;
+const MIN_H = 360;
+
+function plausible(w: number, h: number): boolean {
+  return w >= MIN_W && h >= MIN_H;
+}
+
+/**
+ * Tamanho da janela para escalar o palco. Na primeira abertura a TV (Tizen) pode informar em
+ * `innerWidth/innerHeight` um tamanho provisório, bem menor que a tela, e nem sempre manda `resize`
+ * depois: o palco ficava encolhido numa faixa da tela. Usa a primeira medida plausível entre a
+ * janela, o documento e a tela inteira (o app roda em tela cheia).
+ */
+export function viewportSize(
+  inner: { w: number; h: number },
+  client: { w: number; h: number },
+  screen: { w: number; h: number },
+): { w: number; h: number } {
+  for (const c of [inner, client, screen]) if (plausible(c.w, c.h)) return c;
+  return { w: Math.max(inner.w, client.w, screen.w) || BASE_W, h: Math.max(inner.h, client.h, screen.h) || BASE_H };
+}
+
+/**
+ * O teclado virtual da TV encolhe a janela (só a altura) enquanto se digita: reescalar o palco nesse
+ * momento deixava o app inteiro espremido na metade de cima. Nesse caso mantém a medida anterior; o
+ * teclado fica por cima da parte de baixo do palco, como nos outros apps de TV.
+ */
+export function keepForKeyboard(prev: { w: number; h: number } | null, next: { w: number; h: number }, typing: boolean): boolean {
+  return !!prev && typing && next.w === prev.w && next.h < prev.h;
+}
+
 export function applyStage(stage: HTMLElement, vw: number, vh: number): StageMetrics {
   metrics = computeMetrics(vw, vh);
   stage.style.transform = `translate(${metrics.offsetX}px, ${metrics.offsetY}px) scale(${metrics.scale})`;

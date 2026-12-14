@@ -15,7 +15,7 @@ use iptv_app::Core;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
 use iptv_core::m3u::{self, stable_id};
-use iptv_core::model::{Category, Channel, Programme, Series, Source, StreamOptions, Vod};
+use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, StreamOptions, Vod};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
 use serde::{Deserialize, Serialize};
@@ -24,13 +24,13 @@ use url::Url;
 
 use crate::episode::{classify, EntryClass};
 use crate::eps::EpBlock;
-use crate::guide::Guide;
+use crate::guide::{Guide, GuideJob};
 use crate::ratings::Ratings;
 use crate::store::{Account, Kind, Store};
 
 /// Tamanho dos blocos em que uma playlist grande é analisada: o pico transitório do parser é
-/// ~30x o bloco, então 512 KB mantém o pico de memória baixo em TVs de 1 GB.
-pub(crate) const M3U_CHUNK: usize = 512 * 1024;
+/// ~30x o bloco; 32 KB reduz a duração indivisível da análise em TVs.
+pub(crate) const M3U_CHUNK: usize = 32 * 1024;
 const PIN_NAMESPACE: &str = "tarsio-pin";
 /// Pseudo-categoria de favoritos.
 pub const FAVORITES: &str = "__fav";
@@ -76,6 +76,9 @@ pub struct UserData {
     pub version: u32,
     pub favorites: Vec<String>,
     pub progress: HashMap<String, Progress>,
+    pub recommendation_history: HashMap<String, Progress>,
+    pub votes: HashMap<String, i8>,
+    pub recommendation_cleared_at: i64,
     pub pin_salt: String,
     pub pin_hash: String,
     pub locked_categories: Vec<String>,
@@ -85,6 +88,8 @@ pub struct Engine {
     core: Core,
     store: Store,
     guide: Guide,
+    guide_job: Option<GuideJob>,
+    guide_job_epoch: u64,
     user: UserData,
     unlocked: bool,
     live_context: Option<String>,
@@ -92,11 +97,63 @@ pub struct Engine {
     ratings: Ratings,
     /// Carga M3U em fluxo em andamento (`load_m3u_begin` .. `load_m3u_end`).
     loading: Option<M3uLoad>,
+    xtream_staging: Option<(String, Box<Engine>, u8, bool)>,
+    xtream_bypass_shrink: bool,
+    xtream_partial: Option<String>,
+    source_diff: Option<SourceDiffJob>,
+    recommendation_ranker: Option<iptv_core::recommendations::Ranker>,
+    recommendation_revision: u64,
+    recommendation_candidates: Vec<(Kind, u32)>,
+}
+
+/// Comparação em passos limitados entre a geração visível e a temporária.
+struct SourceDiffJob {
+    source_id: String,
+    phase: u8,
+    kind: usize,
+    pos: usize,
+    old: [Vec<HashSet<String>>; 3],
+    new: [Vec<HashSet<String>>; 3],
+    added: [Vec<String>; 3],
+    removed: [usize; 3],
+    previous: usize,
+}
+
+fn diff_shard(id: &str) -> usize {
+    let mut hash = 0xcbf29ce484222325u64;
+    for b in id.bytes() {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    (hash & 255) as usize
+}
+
+fn indexed_source_item(store: &Store, kind: usize, pos: usize) -> Option<(&str, &str)> {
+    match kind {
+        0 => store
+            .live
+            .get(pos)
+            .map(|x| (x.source_id.as_str(), x.id.as_str())),
+        1 => store
+            .vod
+            .get(pos)
+            .map(|x| (x.source_id.as_str(), x.id.as_str())),
+        _ => store
+            .series
+            .get(pos)
+            .map(|x| (x.source_id.as_str(), x.id.as_str())),
+    }
 }
 
 /// Estado de uma carga M3U em fluxo.
 struct M3uLoad {
     source_id: String,
+    staging: Store,
+    fatal: bool,
+    trusted: bool,
+    shrink_pending: bool,
+    trailing_orphan: bool,
+    invalid_entries: usize,
+    prepared: bool,
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
     chunk: usize,
@@ -131,6 +188,8 @@ impl Engine {
             core: Core::default(),
             store: Store::default(),
             guide: Guide::default(),
+            guide_job: None,
+            guide_job_epoch: 0,
             user: UserData {
                 version: 1,
                 ..UserData::default()
@@ -139,6 +198,13 @@ impl Engine {
             live_context: None,
             ratings: Ratings::default(),
             loading: None,
+            xtream_staging: None,
+            xtream_bypass_shrink: false,
+            xtream_partial: None,
+            source_diff: None,
+            recommendation_ranker: None,
+            recommendation_revision: 0,
+            recommendation_candidates: Vec::new(),
         }
     }
 
@@ -200,6 +266,13 @@ impl Engine {
         }
     }
 
+    /// Descarta uma geração temporária após falha de rede ou armazenamento.
+    pub fn abort_source_staging(&mut self) {
+        self.loading = None;
+        self.xtream_staging = None;
+        self.source_diff = None;
+    }
+
     /// Começa uma carga em fluxo: `load_m3u_push` com os pedaços do texto e `load_m3u_end`.
     pub fn load_m3u_begin(
         &mut self,
@@ -211,15 +284,16 @@ impl Engine {
             Some(b) => Some(Url::parse(b).map_err(|e| format!("base_url inválida: {e}"))?),
             None => None,
         };
-        self.store.drop_items(source_id);
-        let seen: HashSet<String> = self
-            .store
-            .cats
-            .iter()
-            .flat_map(|v| v.iter().map(|c| c.id.clone()))
-            .collect();
+        let seen = HashSet::new();
         self.loading = Some(M3uLoad {
             source_id: source_id.to_string(),
+            staging: Store::default(),
+            fatal: false,
+            trusted: false,
+            shrink_pending: false,
+            trailing_orphan: false,
+            invalid_entries: 0,
+            prepared: false,
             base: base_url,
             chunk: chunk.max(64),
             carry: Vec::new(),
@@ -237,10 +311,201 @@ impl Engine {
         Ok(())
     }
 
+    /// O cache já foi aceito anteriormente; ignora política de qualidade e encolhimento.
+    pub fn trust_current_m3u(&mut self) -> Result<(), String> {
+        let st = self.loading.as_mut().ok_or("carga M3U não iniciada")?;
+        st.trusted = true;
+        Ok(())
+    }
+
+    pub fn load_m3u_packed_cache(
+        &mut self,
+        id: &str,
+        packed: &[u8],
+        base: Option<&str>,
+    ) -> Result<Value, String> {
+        self.load_m3u_begin(id, base, M3U_CHUNK)?;
+        self.trust_current_m3u()?;
+        match crate::blob::unpack_stream(packed, |c| self.load_m3u_push(c)) {
+            Ok(()) => self.load_m3u_end(),
+            Err(e) => {
+                self.loading = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// Páginas pequenas do catálogo já analisado; o chamador valida o epoch entre páginas.
+    pub fn parsed_cache_epoch(&self) -> u64 {
+        self.store.epoch
+    }
+
+    pub fn parsed_cache_page(
+        &self,
+        source: &str,
+        kind: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let limit = limit.clamp(1, 256);
+        match kind {
+            "live" => {
+                let end = offset.saturating_add(limit).min(self.store.live.len());
+                let rows: Vec<_> = self
+                    .store
+                    .live
+                    .get(offset..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|x| x.source_id == source)
+                    .map(|x| {
+                        let mut x = x.clone();
+                        if self.store.is_auto_numbered(&x.id) {
+                            x.number = None;
+                        }
+                        x
+                    })
+                    .collect();
+                Ok(json!({"next": end, "done": end >= self.store.live.len(), "rows": rows}))
+            }
+            "vod" => {
+                let end = offset.saturating_add(limit).min(self.store.vod.len());
+                let rows: Vec<_> = self
+                    .store
+                    .vod
+                    .get(offset..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|x| x.source_id == source)
+                    .collect();
+                Ok(json!({"next": end, "done": end >= self.store.vod.len(), "rows": rows}))
+            }
+            "series" => {
+                let end = offset.saturating_add(limit).min(self.store.series.len());
+                let rows: Vec<_> = self
+                    .store
+                    .series
+                    .get(offset..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|x| x.source_id == source)
+                    .collect();
+                Ok(json!({"next": end, "done": end >= self.store.series.len(), "rows": rows}))
+            }
+            "episodes" => {
+                let eps = self.store.m3u_eps.get(source);
+                let len = eps.map_or(0, EpBlock::len);
+                let end = offset.saturating_add(limit).min(len);
+                let rows = eps.map_or_else(Vec::new, |e| e.cache_page(offset, limit));
+                Ok(json!({"next": end, "done": end >= len, "rows": rows}))
+            }
+            "metadata" => Ok(json!({"cats": self.store.cats})),
+            _ => Err("tipo de cache inválido".into()),
+        }
+    }
+
+    /// Restaura páginas já analisadas na mesma área temporária usada pelo parser.
+    pub fn parsed_cache_begin(&mut self, source: &str) -> Result<(), String> {
+        self.load_m3u_begin(source, None, M3U_CHUNK)?;
+        self.trust_current_m3u()
+    }
+    pub fn parsed_cache_push(&mut self, kind: &str, json: &str) -> Result<usize, String> {
+        #[derive(Deserialize)]
+        struct Rows<T> {
+            rows: Vec<T>,
+        }
+        #[derive(Deserialize)]
+        struct Metadata {
+            cats: [Vec<Category>; 3],
+        }
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        let count = match kind {
+            "live" => {
+                let rows: Vec<Channel> = serde_json::from_str::<Rows<Channel>>(json)
+                    .map_err(|e| e.to_string())?
+                    .rows;
+                if rows.iter().any(|x| x.source_id != st.source_id) {
+                    return Err("fonte inválida".into());
+                }
+                let n = rows.len();
+                st.n_live += n;
+                st.staging.live.extend(rows);
+                n
+            }
+            "vod" => {
+                let rows: Vec<Vod> = serde_json::from_str::<Rows<Vod>>(json)
+                    .map_err(|e| e.to_string())?
+                    .rows;
+                if rows.iter().any(|x| x.source_id != st.source_id) {
+                    return Err("fonte inválida".into());
+                }
+                let n = rows.len();
+                st.n_vod += n;
+                st.staging.vod.extend(rows);
+                n
+            }
+            "series" => {
+                let rows: Vec<Series> = serde_json::from_str::<Rows<Series>>(json)
+                    .map_err(|e| e.to_string())?
+                    .rows;
+                if rows.iter().any(|x| x.source_id != st.source_id) {
+                    return Err("fonte inválida".into());
+                }
+                let n = rows.len();
+                st.staging.series.extend(rows);
+                n
+            }
+            "episodes" => {
+                let rows: Vec<Episode> = serde_json::from_str::<Rows<Episode>>(json)
+                    .map_err(|e| e.to_string())?
+                    .rows;
+                let prefix = format!("{}:", st.source_id);
+                if rows.iter().any(|x| !x.series_id.starts_with(&prefix)) {
+                    return Err("fonte inválida".into());
+                }
+                let n = rows.len();
+                for ep in rows {
+                    let slot = st.eps.series_slot(&ep.series_id);
+                    st.eps.push(slot, ep.season, ep.number, &ep.title, &ep.url);
+                    st.n_eps += 1;
+                }
+                n
+            }
+            "metadata" => {
+                st.staging.cats = serde_json::from_str::<Metadata>(json)
+                    .map_err(|e| e.to_string())?
+                    .cats;
+                0
+            }
+            _ => return Err("tipo de cache inválido".into()),
+        };
+        Ok(count)
+    }
+    pub fn parsed_cache_commit(&mut self) -> Result<Value, String> {
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        st.prepared = true;
+        self.load_m3u_commit()
+    }
+
+    /// Confirma uma redução já detectada, sem desativar validação de conteúdo.
+    pub fn accept_m3u_shrink(&mut self) -> Result<(), String> {
+        let st = self.loading.as_mut().ok_or("carga M3U não iniciada")?;
+        if !st.shrink_pending {
+            return Err("nenhuma redução pendente".into());
+        }
+        st.shrink_pending = false;
+        st.prepared = true;
+        Ok(())
+    }
+
     /// Entrega mais texto da playlist. Só os blocos completos (cortados antes de um `#EXTINF`)
     /// são analisados; o resto espera o próximo pedaço, então o pico de memória é um bloco.
     pub fn load_m3u_push(&mut self, data: &[u8]) -> Result<(), String> {
         let mut st = self.loading.take().ok_or("carga M3U não iniciada")?;
+        if st.prepared {
+            self.loading = Some(st);
+            return Err("carga já preparada".into());
+        }
         for piece in data.chunks(st.chunk) {
             st.carry.extend_from_slice(piece);
             if st.carry.len() >= st.chunk {
@@ -253,8 +518,79 @@ impl Engine {
 
     /// Termina a carga: ordena os episódios, reconstrói os índices e devolve o resumo.
     pub fn load_m3u_end(&mut self) -> Result<Value, String> {
+        self.load_m3u_prepare()?;
+        self.load_m3u_commit()
+    }
+
+    /// Finaliza e valida, mantendo a geração antiga visível até o commit.
+    pub fn load_m3u_prepare(&mut self) -> Result<(), String> {
         let mut st = self.loading.take().ok_or("carga M3U não iniciada")?;
         self.m3u_flush(&mut st, true);
+        let n_new = st.n_live + st.n_vod + st.series_slots.len();
+        let n_old = self
+            .store
+            .live
+            .iter()
+            .filter(|v| v.source_id == st.source_id)
+            .count()
+            + self
+                .store
+                .vod
+                .iter()
+                .filter(|v| v.source_id == st.source_id)
+                .count()
+            + self
+                .store
+                .series
+                .iter()
+                .filter(|v| v.source_id == st.source_id)
+                .count();
+        let valid = st.n_live + st.n_vod + st.n_eps;
+        let too_many_invalid =
+            st.invalid_entries.saturating_mul(5) > valid.saturating_add(st.invalid_entries);
+        if !st.trusted {
+            if st.fatal {
+                return Err("source_invalid".into());
+            }
+            if st.trailing_orphan {
+                return Err("source_truncated".into());
+            }
+            if too_many_invalid {
+                return Err("source_invalid_ratio".into());
+            }
+            if n_new == 0 {
+                return Err("source_empty".into());
+            }
+        }
+        if !st.trusted && n_new.saturating_mul(2) < n_old {
+            st.shrink_pending = true;
+            self.loading = Some(st);
+            return Err(format!("source_shrunk:{n_old}:{n_new}"));
+        }
+        st.prepared = true;
+        self.loading = Some(st);
+        Ok(())
+    }
+
+    /// Publica uma geração previamente validada.
+    pub fn load_m3u_commit(&mut self) -> Result<Value, String> {
+        let mut st = self.loading.take().ok_or("carga M3U não preparada")?;
+        if !st.prepared {
+            self.loading = Some(st);
+            return Err("carga M3U não preparada".into());
+        }
+        self.store.drop_items(&st.source_id);
+        self.store.live.append(&mut st.staging.live);
+        self.store.vod.append(&mut st.staging.vod);
+        self.store.series.append(&mut st.staging.series);
+        for kind in 0..3 {
+            let known: HashSet<_> = self.store.cats[kind].iter().map(|c| c.id.clone()).collect();
+            self.store.cats[kind].extend(
+                st.staging.cats[kind]
+                    .drain(..)
+                    .filter(|c| !known.contains(&c.id)),
+            );
+        }
         let mut eps = std::mem::take(&mut st.eps);
         eps.finish();
         let n_series = st.series_slots.len();
@@ -291,6 +627,9 @@ impl Engine {
         }
         let pl = {
             let part = &st.carry[..cut];
+            if st.first && m3u::invalid_payload_prefix(part) {
+                st.fatal = true;
+            }
             if st.first {
                 m3u::parse(part, st.base.as_ref())
             } else {
@@ -306,6 +645,12 @@ impl Engine {
             st.header = pl.header_attrs.clone();
             st.epg_urls = pl.epg_urls();
         }
+        st.trailing_orphan = pl.trailing_orphan;
+        st.invalid_entries += pl
+            .warnings
+            .iter()
+            .filter(|w| matches!(w, m3u::Warning::OrphanExtinf(_)))
+            .count();
         st.warnings += pl.warnings.len();
         let source_id = st.source_id.clone();
         for e in &pl.entries {
@@ -322,7 +667,16 @@ impl Engine {
         };
         let cat_id = e.group.as_deref().filter(|g| !g.is_empty()).map(|g| {
             let id = stable_id(&format!("grp|{}|{g}", kind.name()));
-            self.add_category(&mut st.seen, kind, &id, g);
+            if st.seen.insert(id.clone()) {
+                st.staging.cats[kind as usize].push(Category {
+                    id: id.clone(),
+                    name: g.to_string(),
+                    kind: kind.category_kind(),
+                    order: st.staging.cats[kind as usize].len() as u32,
+                    hidden: false,
+                    locked: self.user.locked_categories.iter().any(|l| l == &id),
+                });
+            }
             id
         });
         let logo = e.attrs.get("tvg-logo").filter(|s| !s.is_empty()).cloned();
@@ -330,11 +684,11 @@ impl Engine {
             EntryClass::Live => {
                 let mut ch = m3u::entry_to_channel(e, source_id, &st.header);
                 ch.category_id = cat_id;
-                self.store.live.push(ch);
+                st.staging.live.push(ch);
                 st.n_live += 1;
             }
             EntryClass::Movie => {
-                self.store.vod.push(Vod {
+                st.staging.vod.push(Vod {
                     id: stable_id(&e.url),
                     source_id: source_id.to_string(),
                     title: e.title.clone(),
@@ -360,7 +714,7 @@ impl Engine {
                     None => {
                         let id =
                             format!("{source_id}:m3u-{}", iptv_core::episode::series_hash(&key));
-                        self.store.series.push(Series {
+                        st.staging.series.push(Series {
                             id: id.clone(),
                             source_id: source_id.to_string(),
                             title: name.clone(),
@@ -402,6 +756,32 @@ impl Engine {
         categories_json: &str,
         items_json: &str,
     ) -> Result<Value, String> {
+        self.load_xtream_fragment(
+            source_id,
+            base,
+            username,
+            password,
+            kind,
+            categories_json,
+            items_json,
+            false,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn load_xtream_fragment(
+        &mut self,
+        source_id: &str,
+        base: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+        categories_json: &str,
+        items_json: &str,
+        append: bool,
+        reindex: bool,
+    ) -> Result<Value, String> {
         let kind = Kind::parse(kind).ok_or_else(|| format!("tipo desconhecido: {kind}"))?;
         let cats: Vec<XtCategory> = serde_json::from_str(categories_json)
             .map_err(|e| format!("categorias inválidas: {e}"))?;
@@ -413,13 +793,15 @@ impl Engine {
                 password: password.to_string(),
             },
         );
-        match kind {
-            Kind::Live => self.store.live.retain(|c| c.source_id != source_id),
-            Kind::Vod => self.store.vod.retain(|c| c.source_id != source_id),
-            Kind::Series => {
-                self.store.series.retain(|c| c.source_id != source_id);
-                let prefix = format!("{source_id}:");
-                self.store.episodes.retain(|k, _| !k.starts_with(&prefix));
+        if !append {
+            match kind {
+                Kind::Live => self.store.live.retain(|c| c.source_id != source_id),
+                Kind::Vod => self.store.vod.retain(|c| c.source_id != source_id),
+                Kind::Series => {
+                    self.store.series.retain(|c| c.source_id != source_id);
+                    let prefix = format!("{source_id}:");
+                    self.store.episodes.retain(|k, _| !k.starts_with(&prefix));
+                }
             }
         }
         let mut seen: HashSet<String> = self.store.cats[kind as usize]
@@ -479,8 +861,312 @@ impl Engine {
                 items.len()
             }
         };
-        self.store.reindex();
+        if reindex {
+            self.store.reindex();
+        }
         Ok(json!({ "kind": kind.name(), "items": count }))
+    }
+
+    /// Inicia a comparação depois que o staging da fonte foi validado.
+    pub fn source_diff_begin(&mut self) -> Result<(), String> {
+        let source_id = if let Some(st) = &self.loading {
+            if !st.prepared {
+                return Err("carga M3U não preparada".into());
+            }
+            st.source_id.clone()
+        } else if let Some((id, _, _, _)) = &self.xtream_staging {
+            self.xtream_stage_validate()?;
+            id.clone()
+        } else {
+            return Err("fonte sem staging".into());
+        };
+        self.source_diff = Some(SourceDiffJob {
+            source_id,
+            phase: 0,
+            kind: 0,
+            pos: 0,
+            old: std::array::from_fn(|_| (0..256).map(|_| HashSet::new()).collect()),
+            new: std::array::from_fn(|_| (0..256).map(|_| HashSet::new()).collect()),
+            added: std::array::from_fn(|_| Vec::new()),
+            removed: [0; 3],
+            previous: 0,
+        });
+        Ok(())
+    }
+
+    /// Limita o número de itens processados por chamada.
+    pub fn source_diff_step(&mut self, budget: usize) -> Result<bool, String> {
+        let stage = if let Some(st) = &self.loading {
+            &st.staging
+        } else if let Some((_, engine, _, _)) = &self.xtream_staging {
+            &engine.store
+        } else {
+            return Err("fonte sem staging".into());
+        };
+        let job = self.source_diff.as_mut().ok_or("comparação não iniciada")?;
+        for _ in 0..budget.max(1) {
+            if job.phase == 4 {
+                return Ok(true);
+            }
+            let store = if job.phase == 1 || job.phase == 3 {
+                stage
+            } else {
+                &self.store
+            };
+            if let Some((source_id, id)) = indexed_source_item(store, job.kind, job.pos) {
+                job.pos += 1;
+                if source_id != job.source_id {
+                    continue;
+                }
+                let k = job.kind;
+                let shard = diff_shard(id);
+                match job.phase {
+                    0 => {
+                        if job.old[k][shard].insert(id.to_owned()) {
+                            job.previous += 1;
+                        }
+                    }
+                    1 => {
+                        if job.new[k][shard].insert(id.to_owned())
+                            && !job.old[k][shard].contains(id)
+                        {
+                            job.added[k].push(id.to_owned());
+                        }
+                    }
+                    2 => {
+                        if job.old[k][shard].remove(id) && !job.new[k][shard].contains(id) {
+                            job.removed[k] += 1;
+                        }
+                    }
+                    _ => {
+                        job.new[k][shard].remove(id);
+                    }
+                }
+            } else {
+                job.pos = 0;
+                job.kind += 1;
+                if job.kind == 3 {
+                    job.kind = 0;
+                    job.phase += 1;
+                }
+            }
+        }
+        Ok(job.phase == 4)
+    }
+
+    pub fn source_diff_counts(&self) -> Result<Value, String> {
+        let job = self
+            .source_diff
+            .as_ref()
+            .filter(|job| job.phase == 4)
+            .ok_or("comparação incompleta")?;
+        Ok(
+            json!({ "added": job.added.each_ref().map(Vec::len), "removed": job.removed, "previous": job.previous }),
+        )
+    }
+
+    pub fn source_diff_added_page(
+        &self,
+        kind: usize,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let job = self
+            .source_diff
+            .as_ref()
+            .filter(|job| job.phase == 4)
+            .ok_or("comparação incompleta")?;
+        let ids = job.added.get(kind).ok_or("tipo desconhecido")?;
+        let start = offset.min(ids.len());
+        let end = start.saturating_add(limit).min(ids.len());
+        Ok(json!(&ids[start..end]))
+    }
+
+    pub fn source_diff_clear_step(&mut self, budget: usize) -> bool {
+        let Some(job) = self.source_diff.as_mut() else {
+            return true;
+        };
+        for _ in 0..budget.max(1) {
+            if let Some(ids) = job.added.iter_mut().find(|ids| !ids.is_empty()) {
+                ids.pop();
+            } else {
+                self.source_diff = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn source_diff_clear(&mut self) {
+        self.source_diff = None;
+    }
+
+    pub fn source_diff_result(&mut self) -> Result<Value, String> {
+        if self.source_diff.as_ref().is_none_or(|job| job.phase != 4) {
+            return Err("comparação incompleta".into());
+        }
+        let job = self.source_diff.take().ok_or("comparação não iniciada")?;
+        Ok(json!({ "added": job.added, "removed": job.removed }))
+    }
+
+    /// Prepara as três partes Xtream sem tocar no catálogo visível.
+    pub fn xtream_stage_begin(&mut self, source_id: &str) {
+        self.xtream_bypass_shrink = false;
+        self.xtream_partial = None;
+        self.xtream_staging = Some((source_id.to_owned(), Box::new(Engine::new()), 0, false));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn xtream_stage_part(
+        &mut self,
+        base: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+        categories: &str,
+        items: &str,
+    ) -> Result<Value, String> {
+        let (id, stage, parts, failed) = self
+            .xtream_staging
+            .as_mut()
+            .ok_or("staging Xtream não iniciado")?;
+        let bit = match kind {
+            "live" => 1,
+            "vod" => 2,
+            "series" => 4,
+            _ => 0,
+        };
+        if bit == 0 || (*parts & bit) != 0 || *failed {
+            *failed = true;
+            return Err("parte Xtream inválida ou duplicada".into());
+        }
+        let result = stage.load_xtream(id, base, username, password, kind, categories, items);
+        if result.is_ok() {
+            *parts |= bit;
+        } else {
+            *failed = true;
+        }
+        result
+    }
+
+    /// Recebe um trecho JSON de uma parte Xtream; apenas a última página conclui a parte.
+    #[allow(clippy::too_many_arguments)]
+    pub fn xtream_stage_chunk(
+        &mut self,
+        base: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+        categories: &str,
+        items: &str,
+        last: bool,
+    ) -> Result<Value, String> {
+        let bit = match kind {
+            "live" => 1,
+            "vod" => 2,
+            "series" => 4,
+            _ => 0,
+        };
+        let first = self.xtream_partial.is_none();
+        let (id, stage, parts, failed) = self
+            .xtream_staging
+            .as_mut()
+            .ok_or("staging Xtream não iniciado")?;
+        if bit == 0
+            || *failed
+            || (*parts & bit) != 0
+            || self.xtream_partial.as_deref().is_some_and(|x| x != kind)
+        {
+            *failed = true;
+            return Err("parte Xtream inválida ou duplicada".into());
+        }
+        let result = stage.load_xtream_fragment(
+            id, base, username, password, kind, categories, items, !first, false,
+        );
+        if result.is_err() {
+            *failed = true;
+            return result;
+        }
+        if last {
+            *parts |= bit;
+            self.xtream_partial = None;
+        } else {
+            self.xtream_partial = Some(kind.to_owned());
+        }
+        result
+    }
+
+    pub fn xtream_stage_validate(&self) -> Result<(), String> {
+        let (id, stage, parts, failed) = self
+            .xtream_staging
+            .as_ref()
+            .ok_or("staging Xtream não iniciado")?;
+        if *failed || *parts != 7 {
+            return Err("staging Xtream incompleto".into());
+        }
+        let n = stage.store.live.len() + stage.store.vod.len() + stage.store.series.len();
+        let old = self
+            .store
+            .live
+            .iter()
+            .filter(|x| x.source_id == *id)
+            .count()
+            + self.store.vod.iter().filter(|x| x.source_id == *id).count()
+            + self
+                .store
+                .series
+                .iter()
+                .filter(|x| x.source_id == *id)
+                .count();
+        if !self.xtream_bypass_shrink && n == 0 {
+            return Err("source_empty".into());
+        }
+        if !self.xtream_bypass_shrink && n.saturating_mul(2) < old {
+            return Err(format!("source_shrunk:{old}:{n}"));
+        }
+        Ok(())
+    }
+
+    pub fn xtream_trust_cache(&mut self) {
+        self.xtream_bypass_shrink = true;
+    }
+
+    pub fn xtream_accept_shrink(&mut self) -> Result<(), String> {
+        let err = self
+            .xtream_stage_validate()
+            .err()
+            .ok_or("nenhuma redução pendente")?;
+        if !err.starts_with("source_shrunk:") {
+            return Err(err);
+        }
+        self.xtream_bypass_shrink = true;
+        Ok(())
+    }
+
+    pub fn xtream_stage_commit(&mut self) -> Result<(), String> {
+        self.xtream_stage_validate()?;
+        let (id, mut stage, _, _) = self
+            .xtream_staging
+            .take()
+            .ok_or("staging Xtream não iniciado")?;
+        self.store.drop_items(&id);
+        self.store.live.append(&mut stage.store.live);
+        self.store.vod.append(&mut stage.store.vod);
+        self.store.series.append(&mut stage.store.series);
+        for k in 0..3 {
+            let known: HashSet<_> = self.store.cats[k].iter().map(|c| c.id.clone()).collect();
+            self.store.cats[k].extend(
+                stage.store.cats[k]
+                    .drain(..)
+                    .filter(|c| !known.contains(&c.id)),
+            );
+        }
+        if let Some(acc) = stage.store.accounts.remove(&id) {
+            self.store.accounts.insert(id, acc);
+        }
+        self.store.reindex();
+        self.store.prepare_search();
+        Ok(())
     }
 
     /// Episódios de uma série (resposta de `get_series_info`).
@@ -792,6 +1478,7 @@ impl Engine {
 
     /// Instala o estado guardado (notas + cache negativo).
     pub fn imdb_set_state(&mut self, json: &str) -> Result<usize, String> {
+        self.recommendation_revision += 1;
         self.ratings.set_json(json)
     }
 
@@ -803,6 +1490,7 @@ impl Engine {
     pub fn imdb_merge(&mut self, result_json: &str) -> Result<usize, String> {
         let res: iptv_ratings::RatingsResult =
             serde_json::from_str(result_json).map_err(|e| format!("resultado inválido: {e}"))?;
+        self.recommendation_revision += 1;
         Ok(self.ratings.merge(res))
     }
 
@@ -810,11 +1498,13 @@ impl Engine {
     pub fn imdb_apply_updates(&mut self, json: &str) -> Result<usize, String> {
         let ups: Vec<iptv_ratings::RatingUpdate> =
             serde_json::from_str(json).map_err(|e| format!("atualização inválida: {e}"))?;
+        self.recommendation_revision += 1;
         Ok(self.ratings.apply_updates(&ups))
     }
 
     /// "Refazer casamento": esquece notas e cache negativo.
     pub fn imdb_clear(&mut self) {
+        self.recommendation_revision += 1;
         self.ratings.clear_matches();
     }
 
@@ -885,6 +1575,7 @@ impl Engine {
     pub fn tmdb_merge(&mut self, json: &str) -> Result<usize, String> {
         let recs: Vec<iptv_ratings::TmdbRecord> =
             serde_json::from_str(json).map_err(|e| format!("conferências inválidas: {e}"))?;
+        self.recommendation_revision += 1;
         Ok(self.ratings.tmdb_merge(recs))
     }
 
@@ -899,6 +1590,7 @@ impl Engine {
     pub fn tmdb_apply(&mut self, updates_json: &str, now: i64) -> Result<String, String> {
         let ups: Vec<iptv_ratings::RatingUpdate> =
             serde_json::from_str(updates_json).map_err(|e| format!("atualização inválida: {e}"))?;
+        self.recommendation_revision += 1;
         let (o, a, r, c) = self.ratings.tmdb_apply(&ups, now);
         Ok(json!({"overridden": o, "added": a, "removed": r, "confirmed": c}).to_string())
     }
@@ -914,6 +1606,7 @@ impl Engine {
     }
 
     pub fn tmdb_clear(&mut self) {
+        self.recommendation_revision += 1;
         self.ratings.tmdb_clear();
     }
 
@@ -1033,6 +1726,34 @@ impl Engine {
             "epg_channels": st.epg_channels, "programmes": st.programmes, "kept": st.kept,
             "matched": st.matched, "skipped_invalid": st.skipped_invalid,
         }))
+    }
+
+    pub fn epg_import_begin(&mut self, bytes: &[u8], from: i64, to: i64) -> Result<(), String> {
+        self.guide_job = Some(GuideJob::new(bytes, from, to)?);
+        self.guide_job_epoch = self.store.epoch;
+        Ok(())
+    }
+    pub fn epg_import_step(&mut self, limit: usize) -> Result<bool, String> {
+        if self.guide_job_epoch != self.store.epoch {
+            self.guide_job = None;
+            return Err("catálogo alterado durante importação EPG".into());
+        }
+        self.guide_job
+            .as_mut()
+            .ok_or("EPG não iniciado")?
+            .step(limit, &self.store.live)
+    }
+    pub fn epg_import_finish(&mut self) -> Result<Value, String> {
+        if self.guide_job_epoch != self.store.epoch {
+            self.guide_job = None;
+            return Err("catálogo alterado durante importação EPG".into());
+        }
+        let job = self.guide_job.take().ok_or("EPG não iniciado")?;
+        let (guide, st) = job.finish()?;
+        self.guide = guide;
+        Ok(
+            json!({"epg_channels": st.epg_channels, "programmes": st.programmes, "kept": st.kept, "matched": st.matched, "skipped_invalid": st.skipped_invalid}),
+        )
     }
 
     pub fn clear_epg(&mut self) {
@@ -1188,7 +1909,266 @@ impl Engine {
 
     // ------------------------------------------------------------ dados do usuário
 
+    pub fn vote(&self, id: &str) -> i8 {
+        self.user.votes.get(id).copied().unwrap_or(0)
+    }
+
+    pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
+        if !matches!(vote, -1 | 1)
+            || !self
+                .store
+                .by_id
+                .get(id)
+                .is_some_and(|(k, _)| *k != Kind::Live)
+        {
+            return 0;
+        }
+        self.recommendation_revision += 1;
+        if self.vote(id) == vote {
+            self.user.votes.remove(id);
+            0
+        } else {
+            self.user.votes.insert(id.to_string(), vote);
+            vote
+        }
+    }
+
+    pub fn clear_recommendation_history(&mut self, now: i64) {
+        self.user.votes.clear();
+        self.recommendation_revision += 1;
+        self.user.recommendation_cleared_at = now;
+        self.recommendation_ranker = None;
+    }
+
+    fn recommendation_attributes(
+        &self,
+        kind: Kind,
+        pos: u32,
+    ) -> Option<iptv_core::recommendations::Attributes> {
+        use iptv_core::recommendations::Attributes;
+        let rating = self
+            .ratings
+            .lookup(kind, &self.store, pos)
+            .map(|r| f64::from(r.rating10) / 10.0);
+        match kind {
+            Kind::Vod => {
+                let v = self.store.vod.get(pos as usize)?;
+                Some(Attributes {
+                    category: v.category_id.clone().unwrap_or_default(),
+                    year: v.year,
+                    series: false,
+                    rating,
+                    genres: vec![],
+                })
+            }
+            Kind::Series => {
+                let v = self.store.series.get(pos as usize)?;
+                Some(Attributes {
+                    category: v.category_id.clone().unwrap_or_default(),
+                    year: None,
+                    series: true,
+                    rating,
+                    genres: vec![],
+                })
+            }
+            Kind::Live => None,
+        }
+    }
+
+    pub fn recommendations_begin(&mut self, now: i64, watched: &[String]) -> bool {
+        use iptv_core::recommendations::{Ranker, Signal};
+        let watched_set: HashSet<&String> = if self.user.recommendation_cleared_at == 0 {
+            watched.iter().collect()
+        } else {
+            HashSet::new()
+        };
+        let ids: HashSet<&String> = self
+            .user
+            .recommendation_history
+            .keys()
+            .chain(self.user.progress.keys())
+            .chain(self.user.votes.keys())
+            .chain(self.user.favorites.iter())
+            .chain(watched_set.iter().copied())
+            .collect();
+        let signals = ids
+            .into_iter()
+            .filter_map(|id| {
+                let &(kind, pos) = self.store.by_id.get(id)?;
+                if self.locked(kind, pos) {
+                    return None;
+                }
+                // O perfil não usa nota do item sinalizado; evite serializar o resumo e consultar IMDb.
+                let (title, attrs) = match kind {
+                    Kind::Vod => {
+                        let item = self.store.vod.get(pos as usize)?;
+                        (
+                            item.title.clone(),
+                            iptv_core::recommendations::Attributes {
+                                category: item.category_id.clone().unwrap_or_default(),
+                                year: item.year,
+                                series: false,
+                                rating: None,
+                                genres: Vec::new(),
+                            },
+                        )
+                    }
+                    Kind::Series => {
+                        let item = self.store.series.get(pos as usize)?;
+                        (
+                            item.title.clone(),
+                            iptv_core::recommendations::Attributes {
+                                category: item.category_id.clone().unwrap_or_default(),
+                                year: None,
+                                series: true,
+                                rating: None,
+                                genres: Vec::new(),
+                            },
+                        )
+                    }
+                    Kind::Live => return None,
+                };
+                let p = self
+                    .user
+                    .recommendation_history
+                    .get(id)
+                    .filter(|p| p.at > self.user.recommendation_cleared_at)
+                    .or_else(|| {
+                        self.user
+                            .progress
+                            .get(id)
+                            .filter(|p| p.at > self.user.recommendation_cleared_at)
+                    });
+                let fraction = if watched_set.contains(id) {
+                    1.0
+                } else {
+                    p.filter(|p| p.dur > 0)
+                        .map_or(0.0, |p| p.pos as f64 / p.dur as f64)
+                };
+                Some(Signal {
+                    id: id.clone(),
+                    title,
+                    attributes: attrs,
+                    fraction,
+                    at: p.map_or(now, |p| p.at),
+                    favorite: self.is_fav(id),
+                    vote: self.vote(id),
+                })
+            })
+            .collect();
+        let mut ranker = Ranker::new(signals, now, 240);
+        for id in watched
+            .iter()
+            .chain(self.user.recommendation_history.keys())
+        {
+            ranker.exclude(id.clone());
+        }
+        for (id, p) in &self.user.progress {
+            if p.dur > 0 && p.pos as f64 / p.dur as f64 >= 0.9 {
+                ranker.exclude(id.clone());
+            }
+        }
+        let categories = ranker.top_categories(5);
+        let weight_sum: f64 = categories.iter().map(|(_, w)| w).sum();
+        let mut candidates = Vec::new();
+        for (category, weight) in categories {
+            let groups: Vec<(Kind, &Vec<u32>)> = self
+                .store
+                .recommendation_categories
+                .get(&category)
+                .into_iter()
+                .flatten()
+                .filter_map(|(kind, id)| {
+                    self.store.by_cat[*kind as usize]
+                        .get(id)
+                        .map(|positions| (*kind, positions))
+                })
+                .collect();
+            let count: usize = groups.iter().map(|(_, positions)| positions.len()).sum();
+            if count == 0 {
+                continue;
+            }
+            let budget = ((3000.0 * weight / weight_sum).ceil() as usize)
+                .min(count)
+                .min(3000 - candidates.len());
+            // Amostragem uniforme de cada conjunto concatenado, sem materializar seus itens.
+            let mut group_idx = 0;
+            let mut group_start = 0;
+            for sample in 0..budget {
+                let index = sample * count / budget;
+                while index >= group_start + groups[group_idx].1.len() {
+                    group_start += groups[group_idx].1.len();
+                    group_idx += 1;
+                }
+                candidates.push((
+                    groups[group_idx].0,
+                    groups[group_idx].1[index - group_start],
+                ));
+            }
+            if candidates.len() == 3000 {
+                break;
+            }
+        }
+        self.recommendation_candidates = candidates;
+        let has_signals = ranker.has_signals() && !self.recommendation_candidates.is_empty();
+        self.recommendation_ranker = Some(ranker);
+        has_signals
+    }
+
+    /// Processa uma janela limitada do catálogo; retorna o próximo deslocamento.
+    pub fn recommendations_total(&self) -> usize {
+        self.recommendation_candidates.len()
+    }
+
+    pub fn recommendations_step(&mut self, offset: usize, limit: usize) -> usize {
+        let end = offset
+            .saturating_add(limit.min(2000))
+            .min(self.recommendation_candidates.len());
+        for i in offset..end {
+            let (kind, pos) = self.recommendation_candidates[i];
+            if self.locked(kind, pos) {
+                continue;
+            }
+            let Some(attributes) = self.recommendation_attributes(kind, pos) else {
+                continue;
+            };
+            let id = match kind {
+                Kind::Vod => &self.store.vod[pos as usize].id,
+                Kind::Series => &self.store.series[pos as usize].id,
+                Kind::Live => unreachable!(),
+            };
+            if let Some(ranker) = &mut self.recommendation_ranker {
+                ranker.push(iptv_core::recommendations::Candidate {
+                    id: id.clone(),
+                    attributes,
+                });
+            }
+        }
+        end
+    }
+
+    pub fn recommendations_finish(&mut self) -> Value {
+        let Some(ranker) = self.recommendation_ranker.take() else {
+            return json!([]);
+        };
+        Value::Array(
+            ranker
+                .finish(4)
+                .into_iter()
+                .filter_map(|r| {
+                    let mut item = self.item(&r.id)?;
+                    item["because"] = json!(r.because);
+                    Some(item)
+                })
+                .collect(),
+        )
+    }
+    pub fn recommendation_revision(&self) -> String {
+        format!("{}:{}", self.store.epoch, self.recommendation_revision)
+    }
+
     pub fn toggle_favorite(&mut self, id: &str) -> bool {
+        self.recommendation_revision += 1;
         if let Some(i) = self.user.favorites.iter().position(|f| f == id) {
             self.user.favorites.remove(i);
             false
@@ -1198,10 +2178,47 @@ impl Engine {
         }
     }
 
+    pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
+        if !self
+            .store
+            .by_id
+            .get(id)
+            .is_some_and(|(kind, _)| *kind != Kind::Live)
+        {
+            return;
+        }
+        self.recommendation_revision += 1;
+        if on {
+            self.user.recommendation_history.insert(
+                id.to_string(),
+                Progress {
+                    pos: 100,
+                    dur: 100,
+                    at: now.max(self.user.recommendation_cleared_at.saturating_add(1)),
+                },
+            );
+            self.trim_recommendation_history();
+        } else {
+            self.user.recommendation_history.remove(id);
+        }
+    }
+
     pub fn set_progress(&mut self, id: &str, pos: i64, dur: i64, now: i64) {
+        self.recommendation_revision += 1;
         // concluído (>95%): limpa para não ficar em "continuar assistindo"
         if dur > 0 && pos * 100 >= dur * 95 {
             self.user.progress.remove(id);
+            if self
+                .store
+                .by_id
+                .get(id)
+                .is_some_and(|(kind, _)| *kind != Kind::Live)
+            {
+                self.user
+                    .recommendation_history
+                    .insert(id.to_string(), Progress { pos, dur, at: now });
+                self.trim_recommendation_history();
+            }
         } else if pos > 0 {
             self.user
                 .progress
@@ -1232,6 +2249,21 @@ impl Engine {
         )
     }
 
+    fn trim_recommendation_history(&mut self) {
+        if self.user.recommendation_history.len() > 500 {
+            let mut entries: Vec<_> = self
+                .user
+                .recommendation_history
+                .iter()
+                .map(|(id, p)| (id.clone(), p.at))
+                .collect();
+            entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for (id, _) in entries.into_iter().skip(500) {
+                self.user.recommendation_history.remove(&id);
+            }
+        }
+    }
+
     pub fn user_json(&self) -> String {
         serde_json::to_string(&self.user).expect("UserData serializável")
     }
@@ -1240,6 +2272,8 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.trim_recommendation_history();
+        self.recommendation_revision += 1;
         Ok(())
     }
 
@@ -1253,6 +2287,7 @@ impl Engine {
 
     /// Define (ou remove, com PIN vazio) o PIN parental. `salt` vem da casca (aleatório).
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
+        self.recommendation_revision += 1;
         if pin.is_empty() {
             self.user.pin_hash.clear();
             self.user.pin_salt.clear();
@@ -1270,6 +2305,7 @@ impl Engine {
 
     /// Libera o conteúdo bloqueado até `lock_now`.
     pub fn unlock(&mut self, pin: &str) -> bool {
+        self.recommendation_revision += 1;
         let ok = self.has_pin() && Self::pin_hash(&self.user.pin_salt, pin) == self.user.pin_hash;
         if ok {
             self.unlocked = true;
@@ -1278,6 +2314,7 @@ impl Engine {
     }
 
     pub fn lock_now(&mut self) {
+        self.recommendation_revision += 1;
         self.unlocked = false;
     }
 
@@ -1286,6 +2323,7 @@ impl Engine {
     }
 
     pub fn set_category_locked(&mut self, id: &str, locked: bool) {
+        self.recommendation_revision += 1;
         self.user.locked_categories.retain(|c| c != id);
         if locked {
             self.user.locked_categories.push(id.to_string());

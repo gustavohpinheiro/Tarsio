@@ -109,7 +109,7 @@ fun SideRail(current: Route, onSelect: (Route) -> Unit) {
 fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
     val (titleKey, bodyKey) = when (snap.onboardingStep) {
         OnboardingStep.WELCOME -> "onboarding.welcome.title" to "onboarding.welcome.body"
-        OnboardingStep.LANGUAGE -> "onboarding.language.title" to "onboarding.welcome.body"
+        OnboardingStep.LANGUAGE -> "onboarding.language.title" to "onboarding.language.body"
         OnboardingStep.ADD_SOURCE -> "onboarding.source.title" to "onboarding.source.body"
         OnboardingStep.DONE -> "onboarding.done.title" to "onboarding.done.body"
     }

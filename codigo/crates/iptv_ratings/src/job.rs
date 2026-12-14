@@ -357,6 +357,10 @@ fn resolve(
 pub struct RatingsJob {
     needed: NeededSet,
     keys: HashSet<String>,
+    targets: Vec<(Kind, Option<i32>)>,
+    key_targets: HashMap<String, Vec<usize>>,
+    matched_flags: Vec<bool>,
+    matched_count: usize,
     current_year: i32,
     index_mode: bool,
     file: Option<DataFile>,
@@ -384,9 +388,20 @@ impl RatingsJob {
     fn build(mut needed: NeededSet, current_year: i32, index_mode: bool) -> Self {
         needed.finalize();
         let keys = needed.items.values().map(|i| i.key.clone()).collect();
+        let mut targets = Vec::with_capacity(needed.items.len());
+        let mut key_targets: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, it) in needed.items.values().enumerate() {
+            targets.push((it.kind, it.year));
+            key_targets.entry(it.key.clone()).or_default().push(idx);
+        }
+        let matched_flags = vec![false; targets.len()];
         Self {
             needed,
             keys,
+            targets,
+            key_targets,
+            matched_flags,
+            matched_count: 0,
             current_year,
             index_mode,
             file: None,
@@ -422,6 +437,13 @@ impl RatingsJob {
         self.needed.items.len()
     }
 
+    /// Prévia barata (O(1)) dos itens da fila que já encontraram ao menos um título compatível
+    /// (tipo e janela de ano ±1) durante `title.basics`, antes da confirmação de nota e desempate
+    /// por votos em `finish()`.
+    pub fn matched_len(&self) -> usize {
+        self.matched_count
+    }
+
     /// Tamanhos das tabelas internas (akas, títulos, notas).
     pub fn table_sizes(&self) -> (usize, usize, usize) {
         (self.akas.len(), self.titles.len(), self.rated.len())
@@ -453,6 +475,10 @@ impl RatingsJob {
                 file,
                 index: self.index_mode,
                 keys: &self.keys,
+                key_targets: &self.key_targets,
+                targets: &self.targets,
+                matched_flags: &mut self.matched_flags,
+                matched_count: &mut self.matched_count,
                 akas: &mut self.akas,
                 titles: &mut self.titles,
                 rated: &mut self.rated,
@@ -624,6 +650,10 @@ struct Sink<'a> {
     file: DataFile,
     index: bool,
     keys: &'a HashSet<String>,
+    key_targets: &'a HashMap<String, Vec<usize>>,
+    targets: &'a [(Kind, Option<i32>)],
+    matched_flags: &'a mut [bool],
+    matched_count: &'a mut usize,
     akas: &'a mut HashMap<u32, Vec<String>>,
     titles: &'a mut HashMap<u32, TitleInfo>,
     rated: &'a mut HashMap<u32, (u16, u32)>,
@@ -668,10 +698,17 @@ impl Sink<'_> {
             return;
         }
         if self.index {
+            let mut hit = None;
             if let Some(t) = self.titles.get_mut(&id) {
                 if !t.keys.contains(&k) {
-                    t.keys.push(k);
+                    t.keys.push(k.clone());
+                    if self.keys.contains(&k) {
+                        hit = Some((t.kind, t.year));
+                    }
                 }
+            }
+            if let Some((kind, year)) = hit {
+                self.mark_matched(std::slice::from_ref(&k), kind, year);
             }
         } else if self.keys.contains(&k) {
             let v = self.akas.entry(id).or_default();
@@ -734,6 +771,9 @@ impl Sink<'_> {
         }
         let year = std::str::from_utf8(start).ok().and_then(|s| s.parse().ok());
         let genres = std::str::from_utf8(genres).map(genre_mask).unwrap_or(0);
+        if wanted {
+            self.mark_matched(&keys, kind, year);
+        }
         self.titles.insert(
             id,
             TitleInfo {
@@ -758,6 +798,30 @@ impl Sink<'_> {
         let votes = std::str::from_utf8(v).ok().and_then(|s| s.parse().ok());
         if let (Some(r), Some(v)) = (rating, votes) {
             self.rated.insert(id, (r, v));
+        }
+    }
+
+    fn mark_matched(&mut self, keys: &[String], kind: Kind, year: Option<i32>) {
+        for k in keys {
+            let Some(idxs) = self.key_targets.get(k) else {
+                continue;
+            };
+            for &idx in idxs {
+                if self.matched_flags[idx] {
+                    continue;
+                }
+                let (tk, ty) = self.targets[idx];
+                if tk != kind {
+                    continue;
+                }
+                if let Some(y) = ty {
+                    if !year.is_some_and(|cy| (cy - y).abs() <= 1) {
+                        continue;
+                    }
+                }
+                self.matched_flags[idx] = true;
+                *self.matched_count += 1;
+            }
         }
     }
 }

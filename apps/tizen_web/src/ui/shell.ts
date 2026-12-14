@@ -11,6 +11,7 @@ export const MENU: { route: Route; icon: string; key: string }[] = [
   { route: 'movies', icon: 'movies', key: 'nav.movies' },
   { route: 'series', icon: 'series', key: 'nav.series' },
   { route: 'continue', icon: 'play', key: 'nav.continue' },
+  { route: 'watched', icon: 'watched', key: 'nav.watched' },
   { route: 'guide', icon: 'guide', key: 'nav.guide' },
   { route: 'favorites', icon: 'favorites', key: 'nav.favorites' },
   { route: 'search', icon: 'search', key: 'nav.search' },
@@ -33,9 +34,9 @@ export abstract class MainScreen implements Screen {
   ) {
     this.menuIdx = Math.max(0, MENU.findIndex((m) => m.route === route));
     this.content = h('div', { class: 'content' });
-    const menu = h('div', { class: 'menu' }, h('div', { class: 'brand', html: LOGO_SVG + '<span>Tarsio</span>' }));
+    const menu = h('div', { class: 'menu' }, h('div', { class: 'brand', html: `${LOGO_SVG}<span class="brand-words"><strong>TARSIO</strong><small>OPEN IPTV PLAYER</small></span>` }));
     MENU.forEach((m, i) => {
-      const it = h('div', { class: 'menu-item focusable', html: `${ICONS[m.icon]}<span>${tr(m.key)}</span>` });
+      const it = h('div', { class: 'menu-item focusable' + (m.route === 'settings' ? ' menu-settings' : ''), html: `${ICONS[m.icon]}<span>${tr(m.key)}</span>` });
       // mouse: passar por cima foca; clicar abre (o D-pad continua valendo: o foco é um só)
       it.addEventListener('mouseenter', () => {
         if (this.zone === 'menu' && this.menuIdx === i) return;

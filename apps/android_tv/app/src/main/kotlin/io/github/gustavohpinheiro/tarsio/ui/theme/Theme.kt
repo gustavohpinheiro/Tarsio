@@ -30,18 +30,18 @@ import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.darkColorScheme
 
-/** Identidade Tarsio: grafite #121417 e turquesa #2BB3A3. */
+/** Identidade Tarsio: grafite #0D1B30 e ciano #00C2FF. */
 object TN {
-    val Graphite = Color(0xFF121417)
-    val Surface = Color(0xFF1B1F24)
-    val SurfaceHigh = Color(0xFF262C33)
-    val Turquoise = Color(0xFF2BB3A3)
+    val Graphite = Color(0xFF0D1B30)
+    val Surface = Color(0xFF1A2E4C)
+    val SurfaceHigh = Color(0xFF243D60)
+    val Turquoise = Color(0xFF00C2FF)
     val OnSurface = Color(0xFFE8ECEF)
     val Muted = Color(0xFF9AA5AF)
     val Error = Color(0xFFE5604D)
 
     /** Amarelo da estrela do IMDb. */
-    val ImdbYellow = Color(0xFFF5C518)
+    val ImdbYellow = Color(0xFFF5A623)
     const val FocusScale = 1.06f
 }
 

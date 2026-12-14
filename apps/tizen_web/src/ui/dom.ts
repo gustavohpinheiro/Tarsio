@@ -1,3 +1,5 @@
+import mascotUrl from '../assets/brand/mascot.png';
+
 /** Utilitários mínimos de DOM (sem framework) e ícones SVG próprios. */
 
 type Child = Node | string | null | undefined | false;
@@ -46,17 +48,27 @@ export const ICONS: Record<string, string> = {
   favorites: P('<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
   search: P('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>'),
   settings: P('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>'),
+  like: P('<path d="M7 10v10H3V10h4zm0 0 5-7c1-1 3 0 3 2l-1 4h5c1 0 2 1 2 2l-2 7c-.2 1-1 2-2 2H7"/>'),
+  dislike: P('<path d="M7 14V4H3v10h4zm0 0 5 7c1 1 3 0 3-2l-1-4h5c1 0 2-1 2-2l-2-7c-.2-1-1-2-2-2H7"/>'),
   play: P('<path d="M7 4l13 8-13 8z"/>'),
   pause: P('<path d="M8 4v16M16 4v16"/>'),
+  rewind: P('<path d="M11 5L3 12l8 7zM21 5l-8 7 8 7z"/>'),
+  forward: P('<path d="M3 5l8 7-8 7zM13 5l8 7-8 7z"/>'),
+  channelDown: P('<path d="M5 9l7 7 7-7M12 3v13"/>'),
+  channelUp: P('<path d="M5 15l7-7 7 7M12 21V8"/>'),
+  audio: P('<path d="M3 9h4l5-4v14l-5-4H3zM16 8c2 2 2 6 0 8M19 5c4 4 4 10 0 14"/>'),
+  subtitles: P('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M10 9H7v6h3M17 9h-3v6h3"/>'),
+  aspect: P('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M5 10V8h3M19 14v2h-3"/>'),
+  next: P('<path d="M4 5l10 7-10 7zM19 5v14"/>'),
+  catchup: P('<path d="M3 12a9 9 0 1 0 3-7M3 4v5h5M12 7v5l4 2"/>'),
+  lastChannel: P('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M9 3l3 3 3-3M8 13h8M11 10l-3 3 3 3"/>'),
+  back: P('<path d="M10 5l-7 7 7 7M3 12h18"/>'),
   star: P('<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
+  watched: P('<circle cx="12" cy="12" r="9"/><path d="M8.5 12.5l2.5 2.5 4.8-5.2"/>'),
 };
 
-/** Logo do Tarsio (marca própria: núcleo com ondas de sinal). */
-export const LOGO_SVG = `<svg viewBox="0 0 64 64" width="1em" height="1em" aria-hidden="true">
-<rect width="64" height="64" rx="14" fill="#1b1f24"/>
-<circle cx="32" cy="32" r="8" fill="#2BB3A3"/>
-<path d="M18 32a14 14 0 0 1 14-14M46 32a14 14 0 0 1-14 14" fill="none" stroke="#2BB3A3" stroke-width="3.5" stroke-linecap="round"/>
-<path d="M10 32a22 22 0 0 1 22-22M54 32a22 22 0 0 1-22 22" fill="none" stroke="#2BB3A3" stroke-opacity=".45" stroke-width="3.5" stroke-linecap="round"/></svg>`;
+/** Mascote provisório: substitua src/assets/brand/mascot.png pela arte final. */
+export const LOGO_SVG = `<img class="brand-mascot" src="${mascotUrl}" alt="" />`;
 
 export function escapeText(s: string | null | undefined): string {
   return (s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);

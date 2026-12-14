@@ -36,7 +36,7 @@ impl Step {
     pub fn text_keys(self) -> (&'static str, &'static str) {
         match self {
             Step::Welcome => ("onboarding.welcome.title", "onboarding.welcome.body"),
-            Step::Language => ("onboarding.language.title", "onboarding.welcome.body"),
+            Step::Language => ("onboarding.language.title", "onboarding.language.body"),
             Step::AddSource => ("onboarding.source.title", "onboarding.source.body"),
             Step::Done => ("onboarding.done.title", "onboarding.done.body"),
         }

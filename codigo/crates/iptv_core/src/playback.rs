@@ -72,3 +72,27 @@ impl PlaybackPrefs {
         self.buffer_ms.min(MAX_BUFFER_MS)
     }
 }
+
+/// Tempo máximo de espera do buffer para os perfis disponíveis na interface.
+pub fn buffer_timeout_seconds(buffer_ms: u32) -> u32 {
+    if buffer_ms <= 1000 {
+        12
+    } else if buffer_ms <= 2500 {
+        20
+    } else {
+        40
+    }
+}
+
+#[cfg(test)]
+mod buffer_preset_tests {
+    use super::*;
+    #[test]
+    fn perfis_de_buffer() {
+        assert_eq!(
+            [1000, 2500, 10000].map(buffer_timeout_seconds),
+            [12, 20, 40]
+        );
+        assert_eq!(PlaybackPrefs::default().buffer_ms, 2500);
+    }
+}

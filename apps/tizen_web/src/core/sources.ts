@@ -1,12 +1,16 @@
 /** Carga de fontes (M3U/Xtream) e EPG: rede/arquivo -> IndexedDB -> núcleo Rust. */
 
 import type { Core } from './engine';
+import { otherConnections } from './format-memory';
+import { xtreamJsonBatches } from './xtream-batches';
 import type { Net } from './net';
 import type { BlobStore, Prefs, Secrets, Store } from './storage';
-import { isPackedBlob, isPackedStore, packBytes, StreamPacker, STEP, tick, type PackedBlobStore } from './blobs';
+import { isPackedBlob, isPackedStore, packBytes, StreamPacker, tick, type PackedBlobStore } from './blobs';
 import { DEFAULT_PREFS, loadPrefs } from './storage';
-import type { SourceRecord } from '../types';
+import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
+
+export interface SourceDiffCounts { added: number[]; removed: number[]; previous: number }
 
 export interface StatusEvent {
   phase: 'download' | 'parse' | 'epg' | 'done' | 'error';
@@ -14,7 +18,10 @@ export interface StatusEvent {
   message: string;
   loaded?: number;
   total?: number;
+  diff?: SourceDiffCounts;
 }
+
+interface NewsBatch { sourceId: string; at: number; keys: string[] }
 
 export interface LoaderDeps {
   core: Core;
@@ -24,6 +31,11 @@ export interface LoaderDeps {
   /** Relógio em segundos Unix (injetável). */
   nowSec: () => number;
   onStatus: (e: StatusEvent) => void;
+  /** CPU e publicação aguardam quando houver reprodução em tela cheia. */
+  isPlaying?: () => boolean;
+  isSourcePlaying?: (sourceId: string) => boolean;
+  confirmShrink?: (source: SourceRecord, oldCount: number, newCount: number) => Promise<boolean>;
+  sourceExists?: (id: string) => boolean;
 }
 
 const XTREAM_PARTS: { kind: 'live' | 'vod' | 'series'; cats: string; items: string }[] = [
@@ -40,8 +52,131 @@ export class SourceLoader {
   private records = new Map<string, SourceRecord>();
   /** Versão de cada chave de blob gravada na sessão (a migração não sobrescreve dados novos). */
   private gen = new Map<string, number>();
+  private removed = new Map<string, number>();
+  private parsedGeneration = new Map<string, number>();
+  private pendingParsed = new Set<string>();
+  private parsedWrites = new Map<string, Promise<void>>();
+  private cacheLoading: Promise<void> | null = null;
+  private epgSerial: Promise<void> = Promise.resolve();
 
   constructor(private readonly d: LoaderDeps) {}
+
+  private async waitUntilIdle(): Promise<void> {
+    while (this.d.isPlaying?.()) await new Promise<void>((resolve) => setTimeout(resolve, 250));
+  }
+
+  /** Compara em lotes pequenos e cede o navegador antes de continuar. */
+  private async diffStaging(checkCurrent: () => void): Promise<SourceDiffCounts> {
+    const raw = this.d.core.raw;
+    if (!raw.source_diff_begin || !raw.source_diff_step || !raw.source_diff_counts) throw new Error('núcleo sem comparação incremental');
+    await this.waitUntilIdle();
+    raw.source_diff_begin();
+    let done = false;
+    while (!done) {
+      await this.waitUntilIdle();
+      checkCurrent();
+      const started = performance.now();
+      do { done = raw.source_diff_step(128); } while (!done && performance.now() - started < 8);
+      if (!done) await tick();
+    }
+    return JSON.parse(raw.source_diff_counts()) as SourceDiffCounts;
+  }
+
+  private async clearDiff(): Promise<void> {
+    const raw = this.d.core.raw;
+    if (!raw.source_diff_clear_step) { raw.source_diff_clear?.(); return; }
+    let done = false;
+    while (!done) {
+      await this.waitUntilIdle();
+      const started = performance.now();
+      do { done = raw.source_diff_clear_step(256); } while (!done && performance.now() - started < 8);
+      if (!done) await tick();
+    }
+  }
+
+  /** Prepara blocos pequenos para não serializar uma lista inteira em um único quadro. */
+  private async prepareNews(sourceId: string, diff: SourceDiffCounts, checkCurrent: () => void): Promise<string[]> {
+    if (diff.previous === 0) return [];
+    const page = this.d.core.raw.source_diff_added_page;
+    if (!page) throw new Error('núcleo sem páginas de novidades');
+    const keys: string[] = [];
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      for (const kind of [1, 2]) {
+        for (let offset = 0; offset < diff.added[kind]; offset += 200) {
+          await this.waitUntilIdle();
+          checkCurrent();
+          const ids = JSON.parse(page.call(this.d.core.raw, kind, offset, 200)) as string[];
+          const key = `news:${sourceId}:${nonce}:${kind}:${offset}`;
+          await this.d.blobs.put(key, enc(JSON.stringify(ids)));
+          keys.push(key);
+          await tick();
+        }
+      }
+      return keys;
+    } catch (e) {
+      for (const key of keys) void this.d.blobs.delete(key);
+      throw e;
+    }
+  }
+
+  private publishNews(sourceId: string, keys: string[]): void {
+    const now = this.d.nowSec();
+    const old = this.d.store.load<NewsBatch[]>('source_news', []);
+    const keep = old.filter((batch) => now - batch.at < 72 * 3600);
+    if (keys.length) keep.push({ sourceId, at: now, keys });
+    if (this.d.store.save('source_news', keep)) {
+      this.d.store.save('source_news_revision', this.d.store.load<number>('source_news_revision', 0) + 1);
+      for (const batch of old) if (!keep.includes(batch)) for (const key of batch.keys) void this.d.blobs.delete(key);
+    }
+  }
+
+  /** Itens adicionados nas últimas 72 h ainda presentes no catálogo, em blocos. */
+  async recentNews(): Promise<Item[]> {
+    const now = this.d.nowSec();
+    const batches = this.d.store.load<NewsBatch[]>('source_news', []).filter((b) => now - b.at < 72 * 3600).reverse();
+    const seen = new Set<string>();
+    const items: Item[] = [];
+    let examined = 0;
+    for (const batch of batches) for (const key of batch.keys) {
+      const bytes = await this.d.blobs.get(key);
+      if (!bytes) continue;
+      const ids = JSON.parse(dec(bytes)) as string[];
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (++examined > 400) return items;
+        const item = this.d.core.item(id);
+        if (item && (item.kind === 'vod' || item.kind === 'series')) items.push(item);
+        if (items.length >= 40) return items;
+      }
+      await tick();
+    }
+    return items;
+  }
+
+  private async prepareWithConfirmation(source: SourceRecord, manual: boolean, prepare: () => void, accept: (() => void) | undefined): Promise<void> {
+    try { prepare(); return; } catch (error) {
+      const match = /source_shrunk:(\d+):(\d+)/.exec(error instanceof Error ? error.message : String(error));
+      if (!match) throw error;
+      const oldCount = Number(match[1]);
+      const newCount = Number(match[2]);
+      const signature = `${oldCount}:${newCount}`;
+      const rejected = this.d.store.load<Record<string, string>>('source_shrink_rejected', {});
+      if ((!manual && rejected[source.id] === signature) || !this.d.confirmShrink || !accept) throw new Error('source_shrink_rejected');
+      await this.waitUntilIdle();
+      const allowed = await this.d.confirmShrink(source, oldCount, newCount);
+      if (this.d.sourceExists?.(source.id) === false) throw new Error('source_removed');
+      if (!allowed) {
+        rejected[source.id] = signature;
+        this.d.store.save('source_shrink_rejected', rejected);
+        throw new Error('source_shrink_rejected');
+      }
+      delete rejected[source.id];
+      this.d.store.save('source_shrink_rejected', rejected);
+      accept();
+    }
+  }
 
   private secrets(): Secrets {
     return this.d.store.load<Secrets>('secrets', {});
@@ -55,8 +190,135 @@ export class SourceLoader {
     this.d.onStatus(e);
   }
 
+  private parsedSignature(s: SourceRecord): string {
+    const value = [this.d.core.raw.parsed_cache_version?.() ?? 'unsupported', s.kind, s.url, s.username, s.secret_ref, this.baseOf(s)].join('\n');
+    let hash = 2166136261;
+    for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+    return (hash >>> 0).toString(16);
+  }
+
+  private async invalidateParsed(id: string): Promise<void> {
+    this.parsedGeneration.set(id, (this.parsedGeneration.get(id) ?? 0) + 1);
+    await this.parsedWrites.get(id);
+    const prefix = `parsed:${id}:part:`;
+    const old = await this.d.blobs.get(`parsed:${id}:manifest`);
+    await this.d.blobs.delete(`parsed:${id}:manifest`);
+    if (this.d.blobs.listKeys) {
+      for (const key of await this.d.blobs.listKeys(prefix)) await this.d.blobs.delete(key);
+    } else if (old) {
+      try { const m = JSON.parse(dec(old)) as { parts?: { key: string }[] }; for (const part of m.parts ?? []) if (part.key.startsWith(prefix)) await this.d.blobs.delete(part.key); } catch { /* manifesto inválido */ }
+    }
+  }
+
+  /** Recupera espaço de gravações interrompidas sem tocar nas partes publicadas. */
+  private async cleanParsedOrphans(id: string): Promise<void> {
+    if (!this.d.blobs.listKeys) return;
+    const prefix = `parsed:${id}:part:`;
+    const manifest = await this.d.blobs.get(`parsed:${id}:manifest`);
+    const keep = new Set<string>();
+    if (manifest) {
+      try {
+        const parsed = JSON.parse(dec(manifest)) as { parts?: { key?: unknown }[] };
+        if (Array.isArray(parsed.parts)) for (const part of parsed.parts) if (typeof part.key === 'string' && part.key.startsWith(prefix)) keep.add(part.key);
+      } catch { /* manifesto danificado: nenhuma parte é publicada */ }
+    }
+    let started = performance.now();
+    for (const key of await this.d.blobs.listKeys(prefix)) {
+      if (!keep.has(key)) await this.d.blobs.delete(key);
+      if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
+    }
+  }
+
+  private async readParsed(s: SourceRecord): Promise<boolean> {
+    const raw = this.d.core.raw;
+    if (!raw.parsed_cache_version || !raw.parsed_cache_begin || !raw.parsed_cache_push || !raw.parsed_cache_commit) return false;
+    const data = await this.d.blobs.get(`parsed:${s.id}:manifest`);
+    if (!data) return false;
+    let begun = false;
+    try {
+      const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+      if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || m.parts?.filter(p => p.kind === 'metadata').length !== 1 || m.version !== 2 || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > 100000 || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind))) return false;
+      const gen = this.parsedGeneration.get(s.id) ?? 0;
+      raw.parsed_cache_begin(s.id); begun = true;
+      const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
+      let sliceStart = performance.now();
+      for (const part of m.parts) {
+        const bytes = await this.d.blobs.get(part.key);
+        if (!bytes || (this.parsedGeneration.get(s.id) ?? 0) !== gen) throw new Error('cache incompleto');
+        const json = dec(bytes);
+        const count = raw.parsed_cache_push(part.kind, json);
+        if (part.kind !== 'metadata') counts[part.kind] += count;
+        if (performance.now() - sliceStart >= 8) { await tick(); sliceStart = performance.now(); }
+      }
+      if (['live', 'vod', 'series', 'episodes'].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
+      raw.parsed_cache_commit();
+      return true;
+    } catch {
+      if (begun) raw.abort_source_staging?.();
+      return false;
+    }
+  }
+
+  private queueParsedWrite(s: SourceRecord): Promise<void> {
+    const previous = this.parsedWrites.get(s.id) ?? Promise.resolve();
+    const work = previous.then(() => this.writeParsed(s));
+    this.parsedWrites.set(s.id, work);
+    void work.finally(() => { if (this.parsedWrites.get(s.id) === work) this.parsedWrites.delete(s.id); });
+    return work;
+  }
+
+  private async writeParsed(s: SourceRecord): Promise<void> {
+    const raw = this.d.core.raw;
+    if (!raw.parsed_cache_version || !raw.parsed_cache_epoch || !raw.parsed_cache_page) return;
+    const epoch = raw.parsed_cache_epoch();
+    const gen = this.parsedGeneration.get(s.id) ?? 0;
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const parts: { key: string; kind: string }[] = [];
+    const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
+    const current = () => raw.parsed_cache_epoch?.() === epoch && (this.parsedGeneration.get(s.id) ?? 0) === gen && this.d.sourceExists?.(s.id) !== false;
+    try {
+      for (const kind of ['live', 'vod', 'series', 'episodes', 'metadata']) {
+        let offset = 0, done = false;
+        while (!done) {
+          await this.waitUntilIdle();
+          if (!current()) throw new Error('geração alterada');
+          const page = raw.parsed_cache_page(s.id, kind, offset, 64);
+          const info = kind === 'metadata' ? null : JSON.parse(page) as { next: number; done: boolean; rows: unknown[] };
+          if (info) counts[kind] += info.rows.length;
+          const key = `parsed:${s.id}:part:${nonce}:${parts.length}`;
+          await this.d.blobs.put(key, enc(page));
+          parts.push({ key, kind });
+          if (info && (!Number.isInteger(info.next) || info.next < offset || (!info.done && info.next === offset))) throw new Error('página inválida');
+          done = info ? info.done : true; offset = info?.next ?? 0;
+          await tick();
+        }
+      }
+      if (!current()) throw new Error('geração alterada');
+      const previous = await this.d.blobs.get(`parsed:${s.id}:manifest`);
+      if (!current()) throw new Error('geração alterada');
+      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: 2, signature: this.parsedSignature(s), counts, parts })));
+      if (!current()) {
+        const saved = await this.d.blobs.get(`parsed:${s.id}:manifest`);
+        if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) await this.d.blobs.delete(`parsed:${s.id}:manifest`); } catch { /* manifesto inválido */ } }
+        throw new Error('geração alterada');
+      }
+      if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) void this.d.blobs.delete(p.key); } catch { /* manifesto antigo inválido */ } }
+    } catch { for (const p of parts) void this.d.blobs.delete(p.key); }
+  }
+
   /** Lê o cache offline de todas as fontes (inicialização rápida, sem rede). */
-  async loadAllFromCache(sources: SourceRecord[]): Promise<void> {
+  async loadAllFromCache(sources: SourceRecord[], deferExtras = false): Promise<void> {
+    let release!: () => void;
+    this.cacheLoading = new Promise<void>(resolve => { release = resolve; });
+    try {
+    if (this.d.blobs.listKeys) {
+      const entries = sources.map(s => ({ manifest: `parsed:${s.id}:manifest`, part: `parsed:${s.id}:part:` }));
+      let started = performance.now();
+      for (const key of await this.d.blobs.listKeys('parsed:')) {
+        if (!entries.some(entry => key === entry.manifest || key.startsWith(entry.part))) await this.d.blobs.delete(key);
+        if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
+      }
+    }
     for (const s of sources) {
       this.records.set(s.id, s);
       try {
@@ -66,38 +328,101 @@ export class SourceLoader {
       }
     }
     this.d.core.raw.prepare_search();
+    if (!deferExtras) {
+      void this.persistPendingParsed(sources);
+      await this.loadCachedEpg();
+    }
+    } finally { release(); this.cacheLoading = null; }
+  }
+
+  async persistPendingParsed(sources: SourceRecord[]): Promise<void> {
+    const pending = sources.filter(s => this.pendingParsed.has(s.id));
+    this.pendingParsed.clear();
+    for (const source of pending) await this.queueParsedWrite(source);
+  }
+
+  private queueEpg<T>(run: () => Promise<T>): Promise<T> {
+    const task = this.epgSerial.then(run, run);
+    this.epgSerial = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  async loadCachedEpg(): Promise<void> {
+    return this.queueEpg(() => this.loadCachedEpgNow());
+  }
+
+  private async loadCachedEpgNow(): Promise<void> {
     // EPG: o blob comprimido vai direto ao importador (ele detecta o gzip e descomprime em fluxo)
     const ps = this.packedStore();
     const epg = ps ? await ps.getStored('epg') : await this.d.blobs.get('epg');
-    if (epg) this.importEpg(epg);
+    if (epg) await this.importEpg(epg);
   }
 
   async loadFromCache(s: SourceRecord): Promise<boolean> {
+    await this.cleanParsedOrphans(s.id);
     if (s.kind === 'xtream') {
       const acc = this.account(s);
-      let any = false;
-      for (const part of XTREAM_PARTS) {
-        const blob = await this.d.blobs.get(`xtream:${s.id}:${part.kind}`);
-        if (!blob) continue;
-        const { cats, items } = JSON.parse(dec(blob)) as { cats: string; items: string };
-        this.d.core.raw.load_xtream(s.id, acc.base, acc.user, acc.pass, part.kind, cats, items);
-        any = true;
+      const manifestBytes = await this.d.blobs.get(`xtream:${s.id}:manifest`);
+      const manifest = manifestBytes ? JSON.parse(dec(manifestBytes)) as Record<string, string> : null;
+      const complete = manifest ? null : await this.d.blobs.get(`xtream:${s.id}:complete`);
+      const data: Record<string, { cats: string; items: string }> = complete
+        ? JSON.parse(dec(complete)) as Record<string, { cats: string; items: string }> : {};
+      if (!complete && !manifest) {
+        for (const part of XTREAM_PARTS) {
+          const blob = await this.d.blobs.get(`xtream:${s.id}:${part.kind}`);
+          if (!blob) return false;
+          data[part.kind] = JSON.parse(dec(blob)) as { cats: string; items: string };
+        }
       }
-      return any;
+      const raw = this.d.core.raw;
+      if (!raw.xtream_stage_begin || !raw.xtream_stage_part || !raw.xtream_stage_validate || !raw.xtream_stage_commit)
+        throw new Error('núcleo sem staging Xtream');
+      raw.xtream_stage_begin(s.id);
+      for (const part of XTREAM_PARTS) {
+        const blob = manifest ? await this.d.blobs.get(manifest[part.kind]) : null;
+        const entry = manifest ? (blob ? JSON.parse(dec(blob)) as { cats: string; items: string } : null) : data[part.kind];
+        if (!entry) throw new Error('cache Xtream incompleto');
+        await this.stageXtreamPart(acc, part.kind, entry.cats, entry.items, () => undefined);
+      }
+      if (!raw.xtream_trust_cache) throw new Error('núcleo sem modo de cache Xtream');
+      raw.xtream_trust_cache();
+      raw.xtream_stage_validate();
+      raw.xtream_stage_commit();
+      return true;
     }
+    if (await this.readParsed(s)) return true;
     const found = await this.readPlaylist(s.id);
     if (!found) return false;
     const { key, bytes } = found;
     const ps = this.packedStore();
     if (ps && isPackedBlob(bytes)) {
       // descomprime em fluxo dentro do núcleo: o texto de 80 MB nunca existe inteiro
-      this.d.core.raw.load_m3u_packed(s.id, bytes, this.baseOf(s));
+      const raw = this.d.core.raw;
+      if (this.d.core.codec?.unpacker && raw.trust_current_m3u) {
+        const unpacker = this.d.core.codec.unpacker(bytes);
+        try {
+          raw.load_m3u_begin(s.id, this.baseOf(s));
+          raw.trust_current_m3u();
+          for (;;) {
+            const chunk = unpacker.next(16 * 1024);
+            if (!chunk.length) break;
+            raw.load_m3u_push(chunk);
+            await tick();
+          }
+          raw.load_m3u_end();
+        } catch (e) { raw.abort_source_staging?.(); throw e; }
+        finally { unpacker.free?.(); }
+      } else {
+        if (!raw.load_m3u_packed_cache) throw new Error('núcleo sem modo de cache M3U');
+        raw.load_m3u_packed_cache(s.id, bytes, this.baseOf(s));
+      }
     } else {
       // blob antigo (sem compressão): carrega em pedaços e regrava comprimido em segundo plano
       this.rememberHosts(s.id, bytes);
-      this.loadPlain(s.id, bytes, this.baseOf(s));
+      await this.loadPlain(s.id, bytes, this.baseOf(s));
       if (ps) void this.migrate(key, bytes);
     }
+    this.pendingParsed.add(s.id);
     return true;
   }
 
@@ -117,13 +442,20 @@ export class SourceLoader {
     return null;
   }
 
-  /** Texto puro em pedaços de 1 MB (síncrono: o núcleo troca os itens da fonte sem a UI no meio). */
-  private loadPlain(id: string, bytes: Uint8Array, base: string | null): string {
+  /** Texto puro em blocos, preservando a geração anterior até a publicação. */
+  private async loadPlain(id: string, bytes: Uint8Array, base: string | null): Promise<string> {
     const raw = this.d.core.raw;
     if (typeof raw.load_m3u_begin !== 'function') return raw.load_m3u(id, bytes, base);
     raw.load_m3u_begin(id, base);
-    for (let o = 0; o < bytes.length; o += STEP) raw.load_m3u_push(bytes.subarray(o, o + STEP));
-    return raw.load_m3u_end();
+    if (!raw.trust_current_m3u) throw new Error('núcleo sem modo de cache M3U');
+    raw.trust_current_m3u();
+    try {
+      for (let o = 0; o < bytes.length; o += 16 * 1024) {
+        raw.load_m3u_push(bytes.subarray(o, o + 16 * 1024));
+        await tick();
+      }
+      return raw.load_m3u_end();
+    } catch (e) { raw.abort_source_staging?.(); throw e; }
   }
 
   /** Regrava um blob antigo comprimido (só se ninguém gravou a mesma chave nesse meio-tempo). */
@@ -171,114 +503,116 @@ export class SourceLoader {
 
   /** Guarda bytes de um arquivo escolhido pelo usuário (M3U local) como se fosse a playlist. */
   async storeUpload(sourceId: string, bytes: Uint8Array): Promise<void> {
+    await this.invalidateParsed(sourceId);
     this.touch(`upload:${sourceId}`);
     await this.d.blobs.put(`upload:${sourceId}`, bytes);
   }
 
-  /**
-   * Obtém a playlist já comprimida: baixa em fluxo (cada pedaço vai direto ao compressor; os 80 MB
-   * de texto nunca existem inteiros no JavaScript) ou reaproveita o arquivo escolhido. Grava o
-   * blob e devolve também o começo do texto (para descobrir os hosts dos streams).
-   */
-  private async fetchPacked(
-    source: SourceRecord,
-    ua: string | undefined,
-    ps: PackedBlobStore,
-  ): Promise<{ packed: Uint8Array; head: Uint8Array }> {
-    const id = source.id;
-    const codec = this.d.core.codec as NonNullable<Core['codec']>;
-    const HEAD = 262144;
-    if (source.kind === 'm3u_file') {
-      const up = await ps.getStored(`upload:${id}`);
-      if (up) {
-        // o arquivo escolhido já é o cache; sem cópia duplicada em `playlist:`
-        let packed = up;
-        let head: Uint8Array;
-        if (isPackedBlob(up)) {
-          head = new Uint8Array(0);
-        } else {
-          head = up.subarray(0, HEAD);
-          packed = await packBytes(codec, up);
-          this.touch(`upload:${id}`);
-          await ps.putStored(`upload:${id}`, packed);
-        }
-        void ps.delete(`playlist:${id}`);
-        return { packed, head };
-      }
-    }
-    const sp = new StreamPacker(codec);
-    const head = new Uint8Array(HEAD);
-    let hn = 0;
-    const onChunk = (c: Uint8Array) => {
-      if (hn < HEAD) {
-        const n = Math.min(HEAD - hn, c.length);
-        head.set(c.subarray(0, n), hn);
-        hn += n;
-      }
-      sp.push(c);
-    };
-    try {
-      if (source.kind === 'm3u_file') {
-        await this.d.net.fetchStream(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 }, onChunk);
-      } else {
-        await this.d.net.fetchStream(
-          applyAltServer(source.url, this.alt(source)),
-          {
-            timeoutMs: 60_000,
-            userAgent: ua,
-            onProgress: (loaded, total) =>
-              this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
-          },
-          onChunk,
-        );
-      }
-    } catch (e) {
-      sp.abort();
-      throw e;
-    }
-    const packed = sp.finish();
-    this.touch(`playlist:${id}`);
-    await ps.putStored(`playlist:${id}`, packed);
-    return { packed, head: head.subarray(0, hn) };
-  }
-
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
-  async refresh(source: SourceRecord): Promise<{ live: number; vod: number; series: number }> {
+  async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
+    if (this.cacheLoading) await this.cacheLoading;
+    const generation = this.removed.get(source.id) ?? 0;
+    const checkCurrent = () => {
+      if ((this.removed.get(source.id) ?? 0) !== generation || this.d.sourceExists?.(source.id) === false) throw new Error('source_removed');
+    };
+    checkCurrent();
     this.records.set(source.id, source);
     const ua = source.user_agent || this.prefs().userAgent || undefined;
     const id = source.id;
+    let pendingNews: string[] = [];
     try {
-      if (source.kind === 'xtream') return await this.refreshXtream(source, ua);
+      if (source.kind === 'xtream') return await this.refreshXtream(source, ua, manual, checkCurrent);
 
       this.status({ phase: 'download', sourceId: id, message: source.name });
+      const engine = this.d.core.raw;
+      if (!engine.load_m3u_prepare || !engine.load_m3u_commit) throw new Error('núcleo sem staging M3U');
       const ps = this.packedStore();
       let raw: string;
-      if (ps && this.d.core.codec) {
-        const { packed, head } = await this.fetchPacked(source, ua, ps);
-        this.rememberHosts(id, head);
-        this.status({ phase: 'parse', sourceId: id, message: source.name });
-        await nextFrame();
-        // troca atômica: o núcleo descomprime e analisa tudo numa chamada, sem a UI no meio
-        raw = this.d.core.raw.load_m3u_packed(id, packed, this.baseOf(source));
+      let diff: SourceDiffCounts;
+      let newsKeys: string[];
+      if (ps && this.d.core.codec && source.kind !== 'm3u_file') {
+        // Rede, compactação e análise avançam juntas em fatias; nenhum catálogo é publicado ainda.
+        const packer = new StreamPacker(this.d.core.codec);
+        let finished = false;
+        const head = new Uint8Array(262144);
+        let hn = 0;
+        await this.waitUntilIdle();
+        engine.load_m3u_begin(id, this.baseOf(source));
+        try {
+          await this.d.net.fetchStream(applyAltServer(source.url, this.alt(source)), {
+            timeoutMs: 60_000, userAgent: ua,
+            onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
+          }, async (chunk) => {
+            const n = Math.min(head.length - hn, chunk.length);
+            if (n > 0) { head.set(chunk.subarray(0, n), hn); hn += n; }
+            const slice = 16 * 1024;
+            for (let offset = 0; offset < chunk.length; offset += slice) {
+              await this.waitUntilIdle();
+              checkCurrent();
+              const part = chunk.subarray(offset, offset + slice);
+              engine.load_m3u_push(part);
+              packer.push(part);
+              await tick();
+            }
+          });
+          this.status({ phase: 'parse', sourceId: id, message: source.name });
+          await this.waitUntilIdle();
+          checkCurrent();
+          await this.prepareWithConfirmation(source, manual, () => engine.load_m3u_prepare?.(), engine.accept_m3u_shrink?.bind(engine));
+          diff = await this.diffStaging(checkCurrent);
+          newsKeys = await this.prepareNews(id, diff, checkCurrent);
+          pendingNews = newsKeys;
+          const packed = packer.finish();
+          finished = true;
+          checkCurrent();
+          await this.invalidateParsed(id);
+          await ps.putStored(`playlist:${id}`, packed);
+          this.touch(`playlist:${id}`);
+          await this.waitUntilIdle();
+          checkCurrent();
+          raw = engine.load_m3u_commit();
+          this.rememberHosts(id, head.subarray(0, hn));
+        } catch (err) {
+          if (!finished) packer.abort();
+          throw err;
+        }
       } else {
         let bytes: Uint8Array;
+        let fromUpload = false;
         if (source.kind === 'm3u_file') {
           const up = await this.d.blobs.get(`upload:${id}`);
-          if (up) bytes = up;
-          else bytes = await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
+          fromUpload = !!up;
+          bytes = up ?? await this.d.net.fetchBytes(this.d.net.devFileUrl(source.url), { timeoutMs: 120_000 });
         } else {
           bytes = await this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
-            timeoutMs: 60_000,
-            userAgent: ua,
-            onProgress: (loaded, total) =>
-              this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
+            timeoutMs: 60_000, userAgent: ua,
+            onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
           });
         }
-        await this.d.blobs.put(`playlist:${id}`, bytes);
-        this.rememberHosts(id, bytes);
         this.status({ phase: 'parse', sourceId: id, message: source.name });
-        await nextFrame();
-        raw = this.loadPlain(id, bytes, this.baseOf(source));
+        await this.waitUntilIdle();
+        engine.load_m3u_begin(id, this.baseOf(source));
+        const slice = 16 * 1024;
+        for (let offset = 0; offset < bytes.length; offset += slice) {
+          await this.waitUntilIdle();
+          checkCurrent();
+          engine.load_m3u_push(bytes.subarray(offset, offset + slice));
+          await tick();
+        }
+        await this.waitUntilIdle();
+        checkCurrent();
+        await this.prepareWithConfirmation(source, manual, () => engine.load_m3u_prepare?.(), engine.accept_m3u_shrink?.bind(engine));
+        diff = await this.diffStaging(checkCurrent);
+        newsKeys = await this.prepareNews(id, diff, checkCurrent);
+        pendingNews = newsKeys;
+        checkCurrent();
+        await this.invalidateParsed(id);
+        if (!fromUpload) await this.d.blobs.put(`playlist:${id}`, bytes);
+        await this.waitUntilIdle();
+        checkCurrent();
+        raw = engine.load_m3u_commit();
+        if (fromUpload) void this.d.blobs.delete(`playlist:${id}`);
+        this.rememberHosts(id, bytes);
       }
       const res = JSON.parse(raw) as {
         live: number;
@@ -289,47 +623,122 @@ export class SourceLoader {
       };
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: id, channels: res.live, warnings: res.warnings });
       this.rememberEpgUrl(res.epg_urls[0]);
-      this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}/${res.series ?? 0}` });
+      this.publishNews(id, newsKeys);
+      pendingNews = [];
+      await this.clearDiff();
+      this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}/${res.series ?? 0}`, diff });
+      void this.queueParsedWrite(source);
       void this.autoEpg();
       return { live: res.live, vod: res.vod, series: res.series ?? 0 };
     } catch (e) {
+      for (const key of pendingNews) void this.d.blobs.delete(key);
+      if (!(e instanceof Error && e.message === 'source_removed')) await this.waitUntilIdle();
+      this.d.core.raw.abort_source_staging?.();
+      if (e instanceof Error && e.message === 'source_removed') {
+        void this.d.blobs.delete(`playlist:${id}`);
+        throw e;
+      }
       this.status({ phase: 'error', sourceId: id, message: e instanceof Error ? e.message : String(e) });
       throw e;
     }
   }
 
-  private async refreshXtream(s: SourceRecord, ua?: string) {
+  private async stageXtreamPart(acc: { base: string; user: string; pass: string }, kind: string, cats: string, items: string, checkCurrent: () => void): Promise<number> {
+    const raw = this.d.core.raw;
+    if (!raw.xtream_stage_chunk) return (JSON.parse(raw.xtream_stage_part!(acc.base, acc.user, acc.pass, kind, cats, items)) as { items: number }).items;
+    let first = true, count = 0;
+    await xtreamJsonBatches(items, async (batch, last) => {
+      await this.waitUntilIdle(); checkCurrent();
+      const result = JSON.parse(raw.xtream_stage_chunk!(acc.base, acc.user, acc.pass, kind, first ? cats : '[]', batch, last)) as { items: number };
+      first = false; count += result.items;
+    });
+    return count;
+  }
+
+  private async refreshXtream(s: SourceRecord, ua?: string, manual = true, checkCurrent: () => void = () => undefined) {
     const acc = this.account(s);
     const url = (action: string | null, extra: Record<string, string> = {}) =>
       this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, action, extra);
     this.status({ phase: 'download', sourceId: s.id, message: s.name });
-    const auth = await this.d.net.fetchJson<{ user_info?: { auth?: number | string | boolean } }>(url(null), {
+    const auth = await this.d.net.fetchJson<{ user_info?: { auth?: number | string | boolean; status?: string; exp_date?: string | number | null; active_cons?: string | number; max_connections?: string | number } }>(url(null), {
       userAgent: ua,
       timeoutMs: 30_000,
     });
-    const a = auth.user_info?.auth;
-    if (!(a === 1 || a === '1' || a === true)) throw new Error('autenticação recusada pelo servidor');
+    const info = auth.user_info;
+    const number = (value: unknown): number | undefined => { const n = Number(value); return value !== null && value !== undefined && value !== '' && Number.isFinite(n) ? n : undefined; };
+    const max = number(info?.max_connections), active = number(info?.active_cons);
+    const accounts = this.d.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {});
+    if (max !== undefined && active !== undefined && max > 0) accounts[s.id] = { max, active: otherConnections(active, this.d.isSourcePlaying?.(s.id) === true), checkedAt: this.d.nowSec() };
+    else delete accounts[s.id];
+    this.d.store.save('xtream_account_info', accounts);
+    const diagnostic = this.d.core.raw.diagnostic_key?.(JSON.stringify({ account_status: info?.status, expires_at: number(info?.exp_date), now: this.d.nowSec() }));
+    if (diagnostic === 'account_expired' || diagnostic === 'account_disabled') throw new Error(diagnostic);
+    const a = info?.auth;
+    if (!(a === 1 || a === '1' || a === true)) throw new Error('account_auth');
     const totals = { live: 0, vod: 0, series: 0 };
-    for (const part of XTREAM_PARTS) {
-      this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})` });
-      const [cats, items] = [
-        await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000 }),
-        await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000 }),
-      ];
-      this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
-      await nextFrame();
-      const r = JSON.parse(this.d.core.raw.load_xtream(s.id, acc.base, acc.user, acc.pass, part.kind, cats, items)) as {
-        items: number;
-      };
-      totals[part.kind] = r.items;
-      await this.d.blobs.put(`xtream:${s.id}:${part.kind}`, enc(JSON.stringify({ cats, items })));
+    const raw = this.d.core.raw;
+    if (!raw.xtream_stage_begin || !raw.xtream_stage_part || !raw.xtream_stage_validate || !raw.xtream_stage_commit)
+      throw new Error('núcleo sem staging Xtream');
+    const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const manifest: Record<string, string> = {};
+    let newsKeys: string[] = [];
+    let oldManifestBytes: Uint8Array | null = null;
+    let manifestPublished = false;
+    let committed = false;
+    raw.xtream_stage_begin(s.id);
+    try {
+      for (const part of XTREAM_PARTS) {
+        checkCurrent();
+        this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})` });
+        const cats = await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000 });
+        const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000 });
+        this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
+        await nextFrame();
+        await this.waitUntilIdle();
+        checkCurrent();
+        totals[part.kind] = await this.stageXtreamPart(acc, part.kind, cats, items, checkCurrent);
+        const key = `xtream:${s.id}:stage:${nonce}:${part.kind}`;
+        await this.d.blobs.put(key, enc(JSON.stringify({ cats, items })));
+        manifest[part.kind] = key;
+      }
+      await this.waitUntilIdle();
+      checkCurrent();
+      await this.prepareWithConfirmation(s, manual, () => raw.xtream_stage_validate?.(), raw.xtream_accept_shrink?.bind(raw));
+      const diff = await this.diffStaging(checkCurrent);
+      newsKeys = await this.prepareNews(s.id, diff, checkCurrent);
+      oldManifestBytes = await this.d.blobs.get(`xtream:${s.id}:manifest`);
+      checkCurrent();
+      await this.d.blobs.put(`xtream:${s.id}:manifest`, enc(JSON.stringify(manifest)));
+      manifestPublished = true;
+      await this.waitUntilIdle();
+      checkCurrent();
+      raw.xtream_stage_commit();
+      committed = true;
+      if (oldManifestBytes) {
+        const old = JSON.parse(dec(oldManifestBytes)) as Record<string, string>;
+        for (const key of Object.values(old)) void this.d.blobs.delete(key);
+      }
+      for (const part of XTREAM_PARTS) void this.d.blobs.delete(`xtream:${s.id}:${part.kind}`);
+      void this.d.blobs.delete(`xtream:${s.id}:complete`);
+      this.d.core.dispatch({ type: 'playlist_parsed', source_id: s.id, channels: totals.live, warnings: 0 });
+      this.rememberEpgUrl(`${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`);
+      this.publishNews(s.id, newsKeys);
+      await this.clearDiff();
+      this.status({ phase: 'done', sourceId: s.id, message: `${totals.live}/${totals.vod}/${totals.series}`, diff });
+      void this.autoEpg();
+      return totals;
+    } catch (error) {
+      if (committed) throw error;
+      if (manifestPublished && error instanceof Error && error.message === 'source_removed') {
+        await this.d.blobs.delete(`xtream:${s.id}:manifest`);
+      } else if (manifestPublished) {
+        if (oldManifestBytes) await this.d.blobs.put(`xtream:${s.id}:manifest`, oldManifestBytes);
+        else await this.d.blobs.delete(`xtream:${s.id}:manifest`);
+      }
+      for (const key of Object.values(manifest)) void this.d.blobs.delete(key);
+      for (const key of newsKeys) void this.d.blobs.delete(key);
+      throw error;
     }
-    this.d.core.raw.prepare_search();
-    this.d.core.dispatch({ type: 'playlist_parsed', source_id: s.id, channels: totals.live, warnings: 0 });
-    this.rememberEpgUrl(`${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`);
-    this.status({ phase: 'done', sourceId: s.id, message: `${totals.live}/${totals.vod}/${totals.series}` });
-    void this.autoEpg();
-    return totals;
   }
 
   /** Busca temporadas/episódios de uma série Xtream sob demanda. */
@@ -367,6 +776,10 @@ export class SourceLoader {
   }
 
   async refreshEpg(url: string): Promise<{ matched: number; kept: number }> {
+    return this.queueEpg(() => this.refreshEpgNow(url));
+  }
+
+  private async refreshEpgNow(url: string): Promise<{ matched: number; kept: number }> {
     this.status({ phase: 'epg', sourceId: '', message: 'EPG' });
     try {
       const bytes = await this.d.net.fetchBytes(url, {
@@ -374,7 +787,7 @@ export class SourceLoader {
         userAgent: this.prefs().userAgent || undefined,
       });
       await this.d.blobs.put('epg', bytes);
-      const st = this.importEpg(bytes);
+      const st = await this.importEpg(bytes);
       const p = this.prefs();
       this.d.store.save('prefs', { ...DEFAULT_PREFS, ...p, lastEpgAt: this.d.nowSec() });
       this.status({ phase: 'done', sourceId: '', message: `EPG ${st.kept}` });
@@ -385,21 +798,47 @@ export class SourceLoader {
     }
   }
 
-  private importEpg(bytes: Uint8Array): { matched: number; kept: number } {
+  private async importEpg(bytes: Uint8Array): Promise<{ matched: number; kept: number }> {
     const now = this.d.nowSec();
-    // poda: de 6 h atrás a 3 dias à frente (poupa memória em TVs)
-    const r = JSON.parse(this.d.core.raw.import_xmltv(bytes, now - 6 * 3600, now + 3 * 86400)) as {
-      matched: number;
-      kept: number;
-    };
-    return r;
+    const raw = this.d.core.raw;
+    if (raw.epg_import_begin && raw.epg_import_step && raw.epg_import_finish) {
+      raw.epg_import_begin(bytes, now - 6 * 3600, now + 3 * 86400);
+      let done = false;
+      while (!done) {
+        await this.waitUntilIdle();
+        const started = performance.now();
+        do { done = raw.epg_import_step(16); } while (!done && performance.now() - started < 8);
+        await tick();
+      }
+      return JSON.parse(raw.epg_import_finish()) as { matched: number; kept: number };
+    }
+    return JSON.parse(raw.import_xmltv(bytes, now - 6 * 3600, now + 3 * 86400)) as { matched: number; kept: number };
   }
 
   forget(sourceId: string): void {
+    void this.invalidateParsed(sourceId);
+    this.removed.set(sourceId, (this.removed.get(sourceId) ?? 0) + 1);
     this.records.delete(sourceId);
+    const batches = this.d.store.load<NewsBatch[]>('source_news', []);
+    const keep = batches.filter((batch) => batch.sourceId !== sourceId);
+    if (keep.length !== batches.length && this.d.store.save('source_news', keep)) {
+      this.d.store.save('source_news_revision', this.d.store.load<number>('source_news_revision', 0) + 1);
+      for (const batch of batches) if (batch.sourceId === sourceId) for (const key of batch.keys) void this.d.blobs.delete(key);
+    }
+    for (const key of ['fetched', 'source_errors', 'source_results', 'source_attempts', 'source_shrink_rejected', 'xtream_account_info']) {
+      const values = this.d.store.load<Record<string, unknown>>(key, {});
+      delete values[sourceId];
+      this.d.store.save(key, values);
+    }
     void this.d.blobs.delete(`playlist:${sourceId}`);
     void this.d.blobs.delete(`upload:${sourceId}`);
-    for (const k of ['live', 'vod', 'series']) void this.d.blobs.delete(`xtream:${sourceId}:${k}`);
+    void this.d.blobs.get(`xtream:${sourceId}:manifest`).then((bytes) => {
+      if (bytes) {
+        try { for (const key of Object.values(JSON.parse(dec(bytes)) as Record<string, string>)) void this.d.blobs.delete(key); } catch { /* cache antigo inválido */ }
+      }
+      void this.d.blobs.delete(`xtream:${sourceId}:manifest`);
+    });
+    for (const k of ['live', 'vod', 'series', 'complete']) void this.d.blobs.delete(`xtream:${sourceId}:${k}`);
   }
 }
 

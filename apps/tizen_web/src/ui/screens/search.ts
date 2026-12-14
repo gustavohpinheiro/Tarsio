@@ -34,7 +34,8 @@ export const SEARCH_DEBOUNCE_MS = 180;
 type Zone2 = 'field' | 'kbd' | 'results';
 
 export class SearchScreen extends MainScreen {
-  private lastKey: string | null = null;
+  private lastQueryKey: string | null = null;
+  private lastRenderKey: string | null = null;
   private zone2: Zone2 = 'field';
   private field: SearchField;
   private kbdBtn: HTMLElement;
@@ -67,6 +68,7 @@ export class SearchScreen extends MainScreen {
       viewportH: 848,
       cellClass: 'poster focusable',
       focusRerender: true,
+      showPosition: true,
       render: (el, it, i) => {
         el.style.width = `${CELL_W - 24}px`;
         el.style.height = `${CELL_H - 16}px`;
@@ -131,12 +133,16 @@ export class SearchScreen extends MainScreen {
 
   private runSearch(): void {
     const q = this.field.value();
-    const key = searchKey(q, this.ctx.snap().counts);
-    if (key === this.lastKey) return; // consulta e catálogo iguais: nada a refazer
-    this.lastKey = key;
+    const queryKey = searchKey(q, this.ctx.snap().counts);
+    const renderKey = `${queryKey}|${this.ctx.stateRevision()}|${this.ctx.isLight() ? 1 : 0}`;
+    if (renderKey === this.lastRenderKey) return; // consulta, estado e modo iguais: nada a refazer
+    const sameQuery = queryKey === this.lastQueryKey;
+    this.lastQueryKey = queryKey;
+    this.lastRenderKey = renderKey;
+    const keep = this.view.focusIndex;
     this.results = q.trim() ? this.ctx.core.search(q, 200) : [];
     this.view.setData(this.results.length, (i) => this.results[i]);
-    if (this.results.length) this.view.setFocus(0);
+    if (this.results.length) this.view.setFocus(sameQuery && keep >= 0 ? Math.min(keep, this.results.length - 1) : 0);
     this.info.textContent = q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : tr('search.type_hint');
     this.paint();
   }
@@ -171,7 +177,7 @@ export class SearchScreen extends MainScreen {
       { label: tr('search.space'), act: 'space' },
       { label: '⌫', act: 'back' },
       { label: tr('search.clear'), act: 'clear' },
-      { label: 'OK', act: 'done' },
+      { label: tr('common.ok'), act: 'done' },
     ];
     let idx = 0;
     const box = h('div', { class: 'search-box' });

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EffectExecutor } from '../src/core/effects';
 import { Net, NetError, type FetchLike } from '../src/core/net';
-import { MemoryKV, Store } from '../src/core/storage';
+import { MemoryKV, Store, loadPrefs } from '../src/core/storage';
 import { mapKey, registerTizenKeys, TIZEN_KEYS_TO_REGISTER, RETURN_CODE } from '../src/input/keys';
 import { allKeys, rowOf } from '../src/ui/strings';
 import { computeWindow, itemRange, moveInGrid, PageCache, scrollForRow } from '../src/ui/virtual';
 import { alignWindow, slotLayout } from '../src/ui/screens/guide';
 import { streamType } from '../src/player/adapter';
-import { computeMetrics, rectMapperFor, toScreenRect } from '../src/ui/layout';
+import { computeMetrics, keepForKeyboard, rectMapperFor, toScreenRect, viewportSize } from '../src/ui/layout';
 import { detectWasmFlavor, FEATURE_PROBES, missingWasmFeatures } from '../src/core/wasmfeatures';
 import { SEARCH_DEBOUNCE_MS, searchKey } from '../src/ui/screens/search';
 import { realignRowFocus } from '../src/ui/screens/settings';
@@ -140,6 +140,25 @@ describe('layout', () => {
     const wide = computeMetrics(2000, 720);
     expect(wide.offsetX).toBeGreaterThan(0);
   });
+
+  it('não reescala o palco quando o teclado virtual encolhe a janela', () => {
+    const full = { w: 1920, h: 1080 };
+    expect(keepForKeyboard(full, { w: 1920, h: 540 }, true)).toBe(true);
+    expect(keepForKeyboard(full, { w: 1920, h: 540 }, false)).toBe(false); // sem campo de texto: é redimensionamento de verdade
+    expect(keepForKeyboard(full, { w: 1280, h: 540 }, true)).toBe(false); // largura mudou: janela mudou
+    expect(keepForKeyboard(null, { w: 1920, h: 540 }, true)).toBe(false); // primeira medida
+  });
+
+  it('ignora a medida provisória da janela no primeiro boot da TV', () => {
+    const full = { w: 1920, h: 1080 };
+    // janela já montada: vale a medida da janela
+    expect(viewportSize({ w: 1280, h: 720 }, full, full)).toEqual({ w: 1280, h: 720 });
+    // janela provisória (palco ficaria numa faixa de ~25% da tela): cai para o documento ou a tela
+    expect(viewportSize({ w: 480, h: 270 }, { w: 1920, h: 1080 }, full)).toEqual(full);
+    expect(viewportSize({ w: 1920, h: 300 }, { w: 0, h: 0 }, full)).toEqual(full);
+    // nada plausível: a maior medida, ou a base se tudo for zero
+    expect(viewportSize({ w: 0, h: 0 }, { w: 0, h: 0 }, { w: 0, h: 0 })).toEqual({ w: 1920, h: 1080 });
+  });
 });
 
 describe('textos', () => {
@@ -244,9 +263,26 @@ describe('executor de efeitos', () => {
     expect(played).toEqual(['http://x/1.m3u8']);
   });
 
+  it('atualiza fontes diferentes em sequência', async () => {
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    const refresh = vi.fn(async (source: { id: string }) => {
+      order.push(source.id);
+      if (source.id === 'a') await new Promise<void>((resolve) => { release = resolve; });
+    });
+    const { ex } = setup(refresh as unknown as () => Promise<unknown>);
+    const a = ex.fetchSource({ id: 'a', name: 'A' } as never);
+    const b = ex.fetchSource({ id: 'b', name: 'B' } as never);
+    await Promise.resolve();
+    expect(order).toEqual(['a']);
+    release?.();
+    await Promise.all([a, b]);
+    expect(order).toEqual(['a', 'b']);
+  });
+
   it('falha de fonte vira ação do núcleo e aviso, sem duplicar pedidos em andamento', async () => {
     const refresh = vi.fn(() => Promise.reject(new Error('HTTP 500')));
-    const { ex, dispatched, toasts } = setup(refresh);
+    const { ex, store, dispatched, toasts } = setup(refresh);
     const src = { id: 's1', name: 'Lista' } as never;
     const p1 = ex.fetchSource(src);
     const p2 = ex.fetchSource(src);
@@ -254,6 +290,7 @@ describe('executor de efeitos', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(dispatched).toContainEqual({ type: 'source_fetch_failed', source_id: 's1' });
     expect(toasts[0]).toBe('Lista: HTTP 500');
+    expect(store.load<Record<string, { last: number; failures: number }>>('source_attempts', {}).s1).toMatchObject({ failures: 1, last: expect.any(Number) });
     expect(ex.isLoading()).toBe(false);
   });
 });
@@ -315,4 +352,12 @@ describe('configurações: foco da lista de linhas', () => {
     for (let i = 0; i < 3; i++) idx = Math.min(rows.length - 1, idx + 1);
     expect(rows[idx]).toBe('+ Xtream');
   });
+});
+
+it('migra aspecto legado para preferências sem sobrescrever envelope futuro', () => {
+  const kv = new MemoryKV(); const store = new Store(kv);
+  kv.setItem('tn:aspect','4:3'); expect(loadPrefs(store).aspect).toBe('4:3');
+  expect(kv.getItem('tn:aspect')).toBeNull(); expect(store.load<{aspect:string}>('prefs',{aspect:''}).aspect).toBe('4:3');
+  kv.setItem('tn:prefs', JSON.stringify({v:999,data:{aspect:'auto'}})); kv.setItem('tn:aspect','21:9');
+  loadPrefs(store); expect(JSON.parse(kv.getItem('tn:prefs')!).v).toBe(999); expect(kv.getItem('tn:aspect')).toBe('21:9');
 });

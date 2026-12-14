@@ -18,6 +18,7 @@ export interface ModalBase {
   /** Devolve `true` se a tecla foi consumida. */
   onKey(k: LogicalKey): boolean;
   el: HTMLElement;
+  onRawKey?(e: KeyboardEvent): boolean;
   close?: () => void;
 }
 
@@ -62,6 +63,12 @@ export class ModalHost {
     if (!top) return false;
     top.onKey(k);
     return true;
+  }
+
+  /** Captura antes do mapeamento lógico, inclusive teclas ainda desconhecidas. */
+  onRawKey(e: KeyboardEvent): boolean {
+    const top = this.stack[this.stack.length - 1];
+    return top?.onRawKey ? top.onRawKey(e) : false;
   }
 
   // ---------------------------------------------------------------- atalhos

@@ -14,7 +14,12 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "package:tizen": "node scripts/package-tizen.mjs",
-    "teste:tv": "node scripts/teste-tv.mjs"
+    "teste:tv": "node scripts/teste-tv.mjs",
+    "tv:deploy": "node devtools/tv/deploy.mjs",
+    "tv:eval": "node devtools/tv/eval.mjs",
+    "tv:key": "node devtools/tv/key.mjs",
+    "tv:logs": "node devtools/tv/logs.mjs",
+    "tv:shot": "node devtools/tv/shot.mjs"
   },
   "dependencies": {
     "hls.js": "1.5.20",

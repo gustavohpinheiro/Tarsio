@@ -15,9 +15,43 @@ export interface RailOptions<T> {
   onPick?: (i: number) => void;
 }
 
+export interface RailIndicator {
+  visible: boolean;
+  thumbW: number;
+  thumbX: number;
+  progress: number;
+}
+
+/** Calcula largura e deslocamento do indicador fino abaixo de uma fileira horizontal. */
+export function computeRailIndicator(
+  scrollX: number,
+  cardW: number,
+  gap: number,
+  viewportW: number,
+  count: number,
+): RailIndicator {
+  if (count <= 0 || viewportW <= 0 || cardW <= 0) {
+    return { visible: false, thumbW: 0, thumbX: 0, progress: 0 };
+  }
+  const step = cardW + gap;
+  const contentW = count * step - gap;
+  if (contentW <= viewportW) {
+    return { visible: false, thumbW: viewportW, thumbX: 0, progress: 0 };
+  }
+  const maxScroll = contentW - viewportW;
+  const thumbW = Math.max(36, Math.min(viewportW, Math.round(viewportW * (viewportW / contentW))));
+  const progress = maxScroll > 0 ? Math.max(0, Math.min(1, scrollX / maxScroll)) : 0;
+  const thumbX = Math.round(progress * Math.max(0, viewportW - thumbW));
+  return { visible: true, thumbW, thumbX, progress };
+}
+
 export class HRail<T> {
   readonly el: HTMLElement;
   private track: HTMLElement;
+  private bar: HTMLElement;
+  private thumb: HTMLElement;
+  private lastThumbW = -1;
+  private lastThumbX = -1;
   private items: T[] = [];
   private cells = new Map<number, HTMLElement>();
   private pool: HTMLElement[] = [];
@@ -31,11 +65,18 @@ export class HRail<T> {
   constructor(private readonly o: RailOptions<T>) {
     this.el = document.createElement('div');
     this.el.className = 'hrail';
-    this.el.style.height = `${o.cardH + 24}px`;
+    this.el.style.height = `${o.cardH + 28}px`;
     this.el.style.width = `${o.viewportW}px`;
     this.track = document.createElement('div');
     this.track.className = 'hrail-track';
     this.el.appendChild(this.track);
+    this.bar = document.createElement('div');
+    this.bar.className = 'hrail-bar';
+    this.bar.style.display = 'none';
+    this.thumb = document.createElement('div');
+    this.thumb.className = 'hrail-thumb';
+    this.bar.appendChild(this.thumb);
+    this.el.appendChild(this.bar);
     this.track.addEventListener('mouseover', (e) => {
       const i = this.indexOf(e.target as Node);
       if (i >= 0 && i !== this.lastHover) {
@@ -90,6 +131,7 @@ export class HRail<T> {
     this.lastHover = -1;
     this.focus = Math.min(this.focus, items.length - 1);
     this.scrollX = Math.min(this.scrollX, this.maxScroll());
+    this.updateBarSize();
     this.draw();
   }
 
@@ -127,7 +169,30 @@ export class HRail<T> {
 
   setActive(on: boolean): void {
     this.active = on;
+    this.bar.classList.toggle('active', on);
     this.paintOne(this.focus);
+  }
+
+  private updateBarSize(): void {
+    const m = computeRailIndicator(this.scrollX, this.o.cardW, this.o.gap, this.o.viewportW, this.items.length);
+    this.bar.style.display = m.visible ? '' : 'none';
+    if (m.visible && m.thumbW !== this.lastThumbW) {
+      this.lastThumbW = m.thumbW;
+      this.thumb.style.width = `${m.thumbW}px`;
+    }
+    if (m.visible && m.thumbX !== this.lastThumbX) {
+      this.lastThumbX = m.thumbX;
+      this.thumb.style.transform = `translateX(${m.thumbX}px)`;
+    }
+  }
+
+  private updateBarPos(): void {
+    const m = computeRailIndicator(this.scrollX, this.o.cardW, this.o.gap, this.o.viewportW, this.items.length);
+    if (!m.visible) return;
+    if (m.thumbX !== this.lastThumbX) {
+      this.lastThumbX = m.thumbX;
+      this.thumb.style.transform = `translateX(${m.thumbX}px)`;
+    }
   }
 
   private paintOne(i: number): void {
@@ -143,6 +208,7 @@ export class HRail<T> {
   private draw(): void {
     const step = this.step();
     this.track.style.transform = `translateX(${-this.scrollX}px)`;
+    this.updateBarPos();
     const from = Math.max(0, Math.floor(this.scrollX / step) - 1);
     const to = Math.min(this.items.length, Math.ceil((this.scrollX + this.o.viewportW) / step) + 1);
     if (from === this.from && to === this.to) return;

@@ -1,18 +1,21 @@
+import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from '../../input/keys';
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
 
 import type { LogicalKey } from '../../input/keys';
 import type { SourceRecord } from '../../types';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
+import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { randomSalt, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
 import { MainScreen } from '../shell';
-import { estimateMb } from '../../core/imdb';
+import { estimateMb, type ImdbState } from '../../core/imdb';
 import { TMDB_SITE } from '../../core/tmdb';
-import { setLang, tr, type Lang } from '../strings';
+import { setLang, sourceErrorText, tr, browserDeviceLang, mapLocaleToLang, readTizenLocale, type Lang } from '../strings';
+import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
 
 export const APP_VERSION = '0.1.0';
@@ -38,12 +41,12 @@ const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'player', key: 'set.player' },
   { id: 'network', key: 'set.network' },
   { id: 'parental', key: 'set.parental' },
-  { id: 'look', key: 'set.language' },
+  { id: 'look', key: 'set.appearance' },
   { id: 'backup', key: 'set.backup' },
   { id: 'about', key: 'set.about' },
 ];
 
-const BUFFERS = [1000, 2500, 5000, 10000, 20000, 30000, 50000];
+const BUFFERS = [{ value: 1000, key: 'buffer.fast' }, { value: 2500, key: 'buffer.balanced' }, { value: 10000, key: 'buffer.unstable' }];
 
 function newId(): string {
   return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
@@ -69,7 +72,45 @@ export function realignRowFocus(prevLabels: string[], prevIdx: number, labels: s
   return actionable[clamped] ? clamped : first;
 }
 
+export function imdbProgressLines(st: ImdbState): string[] {
+  const pct = Math.round(st.fraction * 100);
+  if (st.mode !== 'full') return [tr('imdb.running_ratings', pct)];
+  const lines = [tr('imdb.running_full_head'), tr('imdb.running_download', pct)];
+  if (st.matched !== null && st.needed > 0) {
+    const matchPct = Math.round((st.matched / st.needed) * 100);
+    lines.push(tr('imdb.running_match', st.matched, st.needed, matchPct));
+  }
+  return lines;
+}
+
 export class SettingsScreen extends MainScreen {
+  private shortcuts(): void {
+    const profile = detectKeyProfile(navigator.userAgent);
+    const overrides = this.ctx.prefs().keyOverrides || {};
+    const bindings: Record<string, LogicalKey> = { ...defaultBindings(profile), ...overrides };
+    const actions: LogicalKey[] = ['up', 'down', 'left', 'right', 'ok', 'back', 'play_pause', 'play', 'pause', 'stop', 'ff', 'rw', 'ch_up', 'ch_down', 'red', 'green', 'yellow', 'blue', 'info', 'guide', 'menu', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+    this.ctx.modal.choose(tr('set.shortcuts'), [
+      ...actions.map(action => ({ label: `${tr('key.' + action)}: ${Object.keys(bindings).filter(c => bindings[c] === action).map(c => keyName(Number(c))).join(', ') || '—'}`, value: action as string })),
+      { label: tr('set.shortcuts_reset'), value: 'reset' },
+    ], action => {
+      if (action === 'reset') { this.ctx.savePrefs({ keyOverrides: {} }); this.shortcuts(); return; }
+      const label = h('div', { text: tr('set.shortcuts_pick') });
+      const modal: ModalBase = {
+        el: h('div', { class: 'modal' }, h('h2', { text: tr('key.' + action) }), label),
+        onKey: () => true,
+        onRawKey: e => {
+          if (e.repeat) return true;
+          const current = this.ctx.prefs().keyOverrides || {};
+          if (isBackCode(e.keyCode)) { this.ctx.modal.closeTop(); this.shortcuts(); return true; }
+          const changed = remapKey(e.keyCode, action as LogicalKey, current, profile);
+          if (!changed) { label.textContent = tr('set.shortcuts_conflict'); return true; }
+          this.ctx.savePrefs({ keyOverrides: changed }); this.ctx.modal.closeTop(); this.shortcuts(); return true;
+        },
+      };
+      this.ctx.modal.show(modal);
+    });
+  }
+
   private lastSec = -1;
   private secIdx = 0;
   private rowIdx = 0;
@@ -203,15 +244,24 @@ export class SettingsScreen extends MainScreen {
     switch (id) {
       case 'sources': {
         if (snap.sources.length === 0) rows.push({ label: tr('set.no_sources') });
+        const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
+        const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+        const results = this.ctx.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
         for (const s of snap.sources) {
+          const diagnosis = errors[s.id] ? diagnosticKey(this.ctx.core.raw, errors[s.id]) : null;
+          const last = fetched[s.id] ? new Date(fetched[s.id] * 1000).toLocaleString() : tr('set.refresh_never');
           rows.push({
             label: s.name,
-            value: s.kind === 'xtream' ? 'Xtream' : s.kind === 'm3u_file' ? 'M3U (arquivo)' : 'M3U',
-            hint: tr('set.source_actions', s.name),
+            value: `${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : tr('set.refresh_every', s.refresh_hours ?? 12)}`,
+            hint: errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
         }
+        if (snap.sources.length > 0) rows.push({
+          label: tr('set.refresh_all'),
+          run: () => { for (const source of snap.sources) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
+        });
         rows.push({ label: '+ ' + tr('set.add_m3u_url'), run: () => this.addM3u() });
         if (!isTizen()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
         rows.push({ label: '+ ' + tr('set.add_xtream'), run: () => this.addXtream() });
@@ -258,8 +308,7 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
-          const pct = Math.round(st.fraction * 100);
-          rows.push({ label: tr(st.mode === 'ratings' ? 'imdb.running_ratings' : 'imdb.running_full', pct), note: true });
+          for (const label of imdbProgressLines(st)) rows.push({ label, note: true });
           rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
@@ -374,13 +423,14 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'player': {
+        rows.push({ label: tr('set.shortcuts'), value: tr('set.profile_' + detectKeyProfile(navigator.userAgent)), run: () => this.shortcuts() });
         rows.push({
           label: tr('set.buffer'),
-          value: `${snap.settings.buffer_ms / 1000} s`,
+          value: BUFFERS.find(b => b.value === snap.settings.buffer_ms) ? tr(BUFFERS.find(b => b.value === snap.settings.buffer_ms)!.key) : `${snap.settings.buffer_ms / 1000} s`,
           run: () =>
             this.ctx.modal.choose(
               tr('set.buffer'),
-              BUFFERS.map((b) => ({ label: `${b / 1000} s`, value: b, selected: b === snap.settings.buffer_ms })),
+              BUFFERS.map((b) => ({ label: tr(b.key), value: b.value, selected: b.value === snap.settings.buffer_ms })),
               (b) => {
                 set({ playback: { buffer_ms: b } });
                 this.ctx.refresh();
@@ -447,17 +497,52 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'look': {
+        const p = this.ctx.prefs();
+        const langMode = p.langMode ?? 'auto';
+        const langLabel = (l: Lang) => (l === 'pt-BR' ? tr('set.lang_pt') : l === 'en' ? tr('set.lang_en') : tr('set.lang_es'));
         rows.push({
           label: tr('set.language'),
-          value: snap.settings.language,
+          value: langMode === 'auto' ? `${tr('set.lang_auto')} (${snap.settings.language})` : langLabel(langMode),
           run: () =>
-            this.ctx.modal.choose(
+            this.ctx.modal.choose<'auto' | Lang>(
               tr('set.language'),
-              (['pt-BR', 'en', 'es'] as Lang[]).map((l) => ({ label: l === 'pt-BR' ? 'Português (Brasil)' : l === 'en' ? 'English' : 'Español', value: l, selected: l === snap.settings.language })),
-              (l) => {
-                this.ctx.dispatch({ type: 'set_language', lang: l });
-                setLang(l);
-                this.ctx.go('settings');
+              [
+                { label: tr('set.lang_auto'), value: 'auto', selected: langMode === 'auto' },
+                ...(['pt-BR', 'en', 'es'] as Lang[]).map((l) => ({ label: langLabel(l), value: l, selected: langMode === l })),
+              ],
+              (choice) => {
+                this.ctx.savePrefs({ langMode: choice });
+                const applyLang = (l: Lang) => {
+                  this.ctx.dispatch({ type: 'set_language', lang: l });
+                  setLang(l);
+                  this.ctx.go('settings');
+                };
+                if (choice === 'auto') {
+                  const fallback = browserDeviceLang();
+                  readTizenLocale((loc) => applyLang(loc ? mapLocaleToLang(loc) : fallback));
+                } else {
+                  applyLang(choice);
+                }
+              },
+            ),
+        });
+        const themeNames: Record<ThemePref, string> = {
+          dark: tr('set.theme_dark'),
+          light: tr('set.theme_light'),
+          auto: tr('set.theme_auto'),
+        };
+        const curTheme: ThemePref = p.theme ?? 'dark';
+        rows.push({
+          label: tr('set.theme'),
+          value: themeNames[curTheme],
+          run: () =>
+            this.ctx.modal.choose<ThemePref>(
+              tr('set.theme'),
+              THEME_PREFS.map((t) => ({ label: themeNames[t], value: t, selected: t === curTheme })),
+              (t) => {
+                this.ctx.savePrefs({ theme: t });
+                applyTheme(t);
+                this.refresh();
               },
             ),
         });
@@ -472,7 +557,7 @@ export class SettingsScreen extends MainScreen {
         });
         rows.push({
           label: tr('set.reopen_live'),
-          value: this.ctx.prefs().reopenLastLive ? tr('common.on') : tr('common.off'),
+          value: p.reopenLastLive ? tr('common.on') : tr('common.off'),
           run: () => {
             this.ctx.savePrefs({ reopenLastLive: !this.ctx.prefs().reopenLastLive });
             this.refresh();
@@ -481,6 +566,7 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'backup': {
+        if (this.ctx.core.raw.clear_recommendation_history) rows.push({ label: tr('recommend.clear'), run: () => this.ctx.modal.confirm(tr('recommend.clear_confirm'), () => { this.ctx.core.raw.clear_recommendation_history?.(Math.floor(Date.now() / 1000)); this.ctx.persistUser(); this.ctx.toast(tr('recommend.cleared')); this.ctx.refresh(); }) });
         rows.push({ label: tr('set.export'), run: () => this.exportConfig() });
         rows.push({
           label: tr('set.import_url'),
@@ -571,19 +657,36 @@ export class SettingsScreen extends MainScreen {
   /** OK na fonte: atualizar, servidor alternativo ou remover. */
   private sourceMenu(id: string, name: string): void {
     const alt = (this.ctx.prefs().altServers ?? {})[id];
-    this.ctx.modal.choose<'refresh' | 'alt' | 'remove'>(
+    this.ctx.modal.choose<'refresh' | 'interval' | 'alt' | 'format' | 'remove'>(
       `${tr('set.source_menu')}: ${name}`,
       [
-        { label: tr('set.refresh_now'), value: 'refresh' },
+        { label: this.ctx.store.load<Record<string, string>>('source_errors', {})[id] ? tr('player.retry') : tr('set.refresh_now'), value: 'refresh' },
+        { label: tr('set.refresh_interval'), value: 'interval' },
         { label: tr('set.alt_edit') + (alt ? `  (${tr('set.alt_value', alt)})` : ''), value: 'alt' },
+        ...(this.ctx.snap().sources.find(s => s.id === id)?.kind === 'xtream' ? [{ label: tr('player.format'), value: 'format' as const }] : []),
         { label: tr('common.remove'), value: 'remove' },
       ],
       (v) => {
         if (v === 'refresh') this.ctx.dispatch({ type: 'refresh_source', id });
+        else if (v === 'interval') this.editRefreshInterval(id, name);
         else if (v === 'alt') this.editAlt(id, name);
+        else if (v === 'format') this.ctx.modal.choose(tr('player.format'), ['ts', 'hls'].map(format => ({ label: format.toUpperCase(), value: format as 'ts' | 'hls', selected: (this.ctx.prefs().xtreamFormats?.[id] ?? 'ts') === format })), format => { const p = this.ctx.prefs(); this.ctx.savePrefs({ xtreamFormats: { ...p.xtreamFormats, [id]: format } }); });
         else this.removeSource(id, name);
       },
     );
+  }
+
+  private editRefreshInterval(id: string, name: string): void {
+    this.ctx.modal.choose<number>(`${tr('set.refresh_interval')}: ${name}`, [
+      ...[6, 12, 24, 48].map((hours) => ({ label: tr('set.refresh_every', hours), value: hours })),
+      { label: tr('set.refresh_manual'), value: 0 },
+    ], (hours) => {
+      const sources = this.ctx.store.load<SourceRecord[]>('sources', []);
+      const next = sources.map((source) => source.id === id ? { ...source, refresh_hours: hours } : source);
+      this.ctx.store.save('sources', next);
+      this.ctx.dispatch({ type: 'sources_loaded', sources: next });
+      this.refresh();
+    });
   }
 
   private setAlt(id: string, alt: string | null): void {
@@ -616,8 +719,18 @@ export class SettingsScreen extends MainScreen {
   private removeSource(id: string, name: string): void {
     this.ctx.modal.confirm(tr('confirm.remove', name), () => {
       this.setAlt(id, null);
+      const prefs = this.ctx.prefs();
+      const formats = { ...prefs.xtreamFormats }; delete formats[id];
+      const channels = { ...prefs.xtreamChannelFormats };
+      for (const key of Object.keys(channels)) if (key.startsWith(id + ':')) delete channels[key];
+      this.ctx.savePrefs({ xtreamFormats: formats, xtreamChannelFormats: channels });
       this.ctx.dispatch({ type: 'remove_source', id });
       this.ctx.loader.forget(id);
+      const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+      if (id in fetched) {
+        delete fetched[id];
+        this.ctx.store.save('fetched', fetched);
+      }
       const secrets = this.ctx.store.load<Secrets>('secrets', {});
       delete secrets['src:' + id];
       this.ctx.store.save('secrets', secrets);
@@ -637,12 +750,13 @@ export class SettingsScreen extends MainScreen {
         { key: 'name', label: tr('form.name'), required: true },
         { key: 'url', label: tr('form.url'), type: 'url', required: true },
         { key: 'ua', label: tr('form.ua') },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '12' },
         { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
       (v) => {
         if (!/^https?:\/\//i.test(v.url)) return tr('form.required');
+        if (![0, 6, 12, 24, 48].includes(Number(v.hours))) return tr('set.refresh_invalid');
         const alt = normalizeAltServer(v.alt);
         if (v.alt && !alt) return tr('set.alt_bad');
         const id = newId();
@@ -655,7 +769,7 @@ export class SettingsScreen extends MainScreen {
           username: null,
           secret_ref: null,
           user_agent: v.ua || null,
-          refresh_hours: Number(v.hours) > 0 ? Number(v.hours) : null,
+          refresh_hours: Number(v.hours),
         });
       },
       isHttp('http://') ? tr('form.cleartext') : undefined,
@@ -670,7 +784,7 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.form(tr('set.add_m3u_file'), fields, tr('form.submit'), (v) => {
       const id = newId();
       if (dev && v.path) {
-        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: null });
+        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: 12 });
         return;
       }
       this.pickFile(id, v.name);
@@ -687,7 +801,7 @@ export class SettingsScreen extends MainScreen {
       if (!f) return;
       void f.arrayBuffer().then(async (buf) => {
         await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
-        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: null });
+        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 12 });
       });
     };
     document.body.appendChild(input);
@@ -702,12 +816,13 @@ export class SettingsScreen extends MainScreen {
         { key: 'server', label: tr('form.server'), type: 'url', required: true },
         { key: 'user', label: tr('form.user'), required: true },
         { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '12' },
         { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
       (v) => {
         if (!/^https?:\/\//i.test(v.server)) return tr('form.required');
+        if (![0, 6, 12, 24, 48].includes(Number(v.hours))) return tr('set.refresh_invalid');
         const alt = normalizeAltServer(v.alt);
         if (v.alt && !alt) return tr('set.alt_bad');
         const id = newId();
@@ -724,7 +839,7 @@ export class SettingsScreen extends MainScreen {
           username: v.user,
           secret_ref: ref,
           user_agent: null,
-          refresh_hours: Number(v.hours) > 0 ? Number(v.hours) : null,
+          refresh_hours: Number(v.hours),
         });
       },
     );
@@ -842,7 +957,7 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.confirm(tr('confirm.clear'), () => {
       for (const s of this.ctx.snap().sources) this.ctx.loader.forget(s.id);
       this.ctx.core.raw.clear_epg();
-      this.ctx.toast(tr('set.exported').replace(/.*/, 'OK'));
+      this.ctx.toast(tr('common.ok'));
       this.ctx.refresh();
     });
   }
@@ -905,3 +1020,4 @@ export class SettingsScreen extends MainScreen {
     return true;
   }
 }
+

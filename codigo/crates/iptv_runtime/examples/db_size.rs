@@ -84,6 +84,10 @@ fn main() {
             catalog,
             epg_urls: pl.epg_urls(),
             warnings: pl.warnings.len(),
+            incomplete: pl
+                .warnings
+                .iter()
+                .any(|w| matches!(w, iptv_core::m3u::Warning::OrphanExtinf(_))),
         }
     } else {
         sync::from_m3u_bytes(&source, &bytes)

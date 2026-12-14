@@ -61,6 +61,7 @@ pub const KEYS: &[&str] = &[
     "onboarding.welcome.title",
     "onboarding.welcome.body",
     "onboarding.language.title",
+    "onboarding.language.body",
     "onboarding.source.title",
     "onboarding.source.body",
     "onboarding.done.title",
@@ -109,9 +110,10 @@ pub const PT_BR: &[(&str, &str)] = &[
     ("onboarding.welcome.title", "Bem-vindo"),
     (
         "onboarding.welcome.body",
-        "Este player não inclui nenhum conteúdo. Você adiciona suas próprias fontes.",
+        "O Tarsio é apenas um reprodutor: não fornece canais, listas nem conteúdo. 1. Peça ao seu provedor uma lista M3U (um endereço ou arquivo) ou dados Xtream. 2. Em Fontes, informe a lista ou endereço, usuário e senha. 3. Atualize a fonte e escolha o que assistir.",
     ),
     ("onboarding.language.title", "Escolha o idioma"),
+    ("onboarding.language.body", "Escolha o idioma da interface."),
     ("onboarding.source.title", "Adicione sua fonte"),
     (
         "onboarding.source.body",
@@ -175,9 +177,10 @@ pub const EN: &[(&str, &str)] = &[
     ("onboarding.welcome.title", "Welcome"),
     (
         "onboarding.welcome.body",
-        "This player includes no content. You add your own sources.",
+        "Tarsio is only a player: it provides no channels, playlists or content. 1. Ask your provider for an M3U playlist (URL or file) or Xtream details. 2. In Sources, enter the playlist or server, username and password. 3. Refresh the source and choose what to watch.",
     ),
     ("onboarding.language.title", "Choose a language"),
+    ("onboarding.language.body", "Choose the interface language."),
     ("onboarding.source.title", "Add your source"),
     (
         "onboarding.source.body",
@@ -241,9 +244,10 @@ pub const ES: &[(&str, &str)] = &[
     ("onboarding.welcome.title", "Bienvenido"),
     (
         "onboarding.welcome.body",
-        "Este reproductor no incluye contenido. Tú añades tus propias fuentes.",
+        "Tarsio es solo un reproductor: no ofrece canales, listas ni contenido. 1. Pide a tu proveedor una lista M3U (URL o archivo) o datos Xtream. 2. En Fuentes, introduce la lista o servidor, usuario y contraseña. 3. Actualiza la fuente y elige qué ver.",
     ),
     ("onboarding.language.title", "Elige el idioma"),
+    ("onboarding.language.body", "Elige el idioma de la interfaz."),
     ("onboarding.source.title", "Añade tu fuente"),
     (
         "onboarding.source.body",

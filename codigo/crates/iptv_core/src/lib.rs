@@ -14,6 +14,8 @@ pub mod m3u_catalog;
 pub mod model;
 pub mod netpolicy;
 pub mod playback;
+pub mod quality;
+pub mod recommendations;
 pub mod retry;
 pub mod search;
 pub mod secrets;

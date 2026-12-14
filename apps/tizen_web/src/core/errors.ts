@@ -5,7 +5,7 @@ export type ErrorKind = 'dns' | 'aborted' | 'network' | 'decode' | 'unsupported'
 /** Marca emitida pelo adaptador quando o proxy de DEV respondeu `x-tn-error: dns`. */
 export const DNS_MARK = 'tn-error:dns';
 
-export function classifyPlayerError(message: string): ErrorKind {
+export function classifyPlayerError(message: string, hasPlayed = false): ErrorKind {
   const m = (message || '').toLowerCase();
   if (!m) return 'unknown';
   if (m.includes(DNS_MARK) || /enotfound|getaddrinfo|eai_again|\bdns\b/.test(m)) return 'dns';
@@ -19,7 +19,7 @@ export function classifyPlayerError(message: string): ErrorKind {
       case '3':
         return 'decode';
       case '4':
-        return 'unsupported';
+        return hasPlayed ? 'network' : 'unsupported';
     }
   }
   if (/not_supported|invalid_uri|nosupport/.test(m)) return 'unsupported';
@@ -50,5 +50,14 @@ export function errorTextKey(kind: ErrorKind, tizen: boolean): string {
 
 /** Erros que valem nova tentativa automática (rede/queda), não os de formato/DNS. */
 export function isRetryable(kind: ErrorKind): boolean {
-  return kind === 'network' || kind === 'timeout' || kind === 'aborted' || kind === 'unknown' || kind === 'unsupported';
+  return kind === 'network' || kind === 'timeout' || kind === 'aborted' || kind === 'unknown';
+}
+
+/** A plataforma fornece apenas evidências já disponíveis; o núcleo escolhe a chave. */
+export function diagnosticKey(raw: { diagnostic_key?(json: string): string } | undefined, message: string, evidence: Record<string, number | boolean> = {}): string | null {
+  if (!raw?.diagnostic_key) return null;
+  try {
+    const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    return raw.diagnostic_key(JSON.stringify({ ...evidence, offline, message }));
+  } catch { return null; }
 }

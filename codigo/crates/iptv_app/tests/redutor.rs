@@ -550,3 +550,29 @@ fn relogio_logico_nunca_retrocede_e_fonte_xtream_nao_vira_m3u() {
     );
     assert!(fx.is_empty());
 }
+
+#[test]
+fn agenda_padrao_de_doze_horas_aguarda_fechar_player() {
+    let mut s = pronto(1, 1);
+    reduce(
+        &mut s,
+        Action::SourcesLoaded(vec![fonte("auto", None), fonte("manual", Some(0))]),
+    );
+    s.screen = Screen::Player;
+    assert!(!reduce(
+        &mut s,
+        Action::Tick {
+            now_ms: 12 * 3_600_000
+        }
+    )
+    .iter()
+    .any(Effect::is_network));
+    s.screen = Screen::Home;
+    let effects = reduce(
+        &mut s,
+        Action::Tick {
+            now_ms: 12 * 3_600_000 + 1,
+        },
+    );
+    assert!(matches!(&effects[..], [Effect::FetchSource { source }] if source.id == "auto"));
+}

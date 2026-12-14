@@ -3,6 +3,7 @@
 import { DNS_MARK } from '../core/errors';
 import {
   Emitter,
+  aspectRect,
   sniffBytes,
   streamType,
   type AspectMode,
@@ -19,6 +20,8 @@ interface HlsLike {
   attachMedia(v: HTMLVideoElement): void;
   destroy(): void;
   on(ev: string, cb: (...a: unknown[]) => void): void;
+  currentLevel?: number;
+  levels?: { bitrate?: number }[];
   audioTracks: { name?: string; lang?: string }[];
   audioTrack: number;
   subtitleTracks: { name?: string; lang?: string }[];
@@ -83,6 +86,7 @@ export class Html5Adapter implements PlayerAdapter {
   private state: PlayerState = 'idle';
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
   private url = '';
+  private aspect: AspectMode = 'auto';
   /** Evita que erros de uma abertura antiga (já trocada) contaminem a atual. */
   private gen = 0;
 
@@ -111,11 +115,12 @@ export class Html5Adapter implements PlayerAdapter {
   private fail(message: string): void {
     this.setState('error');
     const url = this.url;
+    const generation = this.gen;
     if (!url.includes('/__proxy?')) {
       this.ev.emit('error', message);
       return;
     }
-    void probeProxyError(url).then((k) => this.ev.emit('error', k === 'dns' ? DNS_MARK : message));
+    void probeProxyError(url).then((k) => { if (generation === this.gen) this.ev.emit('error', k === 'dns' ? DNS_MARK : message); });
   }
 
   private setState(s: PlayerState) {
@@ -139,10 +144,10 @@ export class Html5Adapter implements PlayerAdapter {
   async open(url: string, o: OpenOptions): Promise<void> {
     const v = this.video;
     if (!v) throw new Error('player não inicializado');
+    const gen = ++this.gen;
     this.teardown();
     this.setState('loading');
     this.url = url;
-    const gen = ++this.gen;
     let type = streamType(url);
     if (type === 'unknown') {
       // sem extensão: olha o conteúdo (HLS -> MPEG-TS -> nativo)
@@ -153,23 +158,25 @@ export class Html5Adapter implements PlayerAdapter {
     }
     const startMs = o.startMs && !o.live ? o.startMs : 0;
     const begin = () => {
+      if (gen !== this.gen) return;
       if (startMs) v.currentTime = startMs / 1000;
-      void v.play().catch(() => this.setState('paused'));
+      void v.play().catch(() => { if (gen === this.gen) this.setState('paused'); });
     };
     if (type === 'hls') {
       const { default: Hls } = (await import('hls.js')) as unknown as {
         default: { new (cfg: object): HlsLike; isSupported(): boolean };
       };
+      if (gen !== this.gen) return;
       if (Hls.isSupported()) {
         const hls = new Hls({ maxBufferLength: Math.max(2, o.bufferMs / 1000), lowLatencyMode: false });
         this.hls = hls;
         hls.on('hlsManifestParsed', () => {
           begin();
         });
-        hls.on('hlsAudioTracksUpdated', () => this.ev.emit('tracks', this.tracks()));
+        hls.on('hlsAudioTracksUpdated', () => { if (gen === this.gen) this.ev.emit('tracks', this.tracks()); });
         hls.on('hlsError', (_e: unknown, data: unknown) => {
-          const d = data as { fatal?: boolean; details?: string };
-          if (d?.fatal) this.fail(d.details ?? 'erro HLS');
+          const d = data as { fatal?: boolean; details?: string; response?: { code?: number } };
+          if (gen === this.gen && d?.fatal) this.fail(d.response?.code ? `HTTP ${d.response.code}` : d.details ?? 'erro HLS');
         });
         hls.attachMedia(v);
         hls.loadSource(url);
@@ -186,15 +193,16 @@ export class Html5Adapter implements PlayerAdapter {
           createPlayer(cfg: object, opts?: object): MpegtsLike;
         };
       };
+      if (gen !== this.gen) return;
       const M = mod.default;
       if (M.isSupported()) {
         const p = M.createPlayer({ type: 'mpegts', isLive: o.live, url }, { enableWorker: false, liveBufferLatencyChasing: o.live });
         this.ts = p;
-        p.on('error', (...a: unknown[]) => this.fail(String(a[1] ?? 'erro MPEG-TS')));
+        p.on('error', (...a: unknown[]) => { if (gen === this.gen) this.fail(String(a[1] ?? 'erro MPEG-TS')); });
         p.attachMediaElement(v);
         p.load();
         const r = p.play();
-        if (r && typeof (r as Promise<void>).catch === 'function') (r as Promise<void>).catch(() => this.setState('paused'));
+        if (r && typeof (r as Promise<void>).catch === 'function') (r as Promise<void>).catch(() => { if (gen === this.gen) this.setState('paused'); });
         return;
       }
     }
@@ -212,6 +220,7 @@ export class Html5Adapter implements PlayerAdapter {
   }
 
   stop(): void {
+    this.gen++;
     this.teardown();
     this.setState('idle');
   }
@@ -227,6 +236,13 @@ export class Html5Adapter implements PlayerAdapter {
   duration(): number {
     const d = this.video?.duration ?? 0;
     return Number.isFinite(d) ? Math.floor(d * 1000) : 0;
+  }
+
+  videoQuality() {
+    const v = this.video;
+    const level = this.hls?.currentLevel;
+    const bitrate = typeof level === 'number' && level >= 0 ? this.hls?.levels?.[level]?.bitrate : undefined;
+    return v && v.videoWidth && v.videoHeight ? { width: v.videoWidth, height: v.videoHeight, bitrate } : null;
   }
 
   tracks(): TrackInfo[] {
@@ -257,15 +273,17 @@ export class Html5Adapter implements PlayerAdapter {
     const v = this.video;
     if (!v) return;
     // coordenadas na resolução base 1920x1080; o contêiner já é escalado por CSS
-    v.style.left = `${this.rect.x}px`;
-    v.style.top = `${this.rect.y}px`;
-    v.style.width = `${this.rect.w}px`;
-    v.style.height = `${this.rect.h}px`;
+    const r = aspectRect(this.rect, this.aspect);
+    v.style.left = `${r.x}px`;
+    v.style.top = `${r.y}px`;
+    v.style.width = `${r.w}px`;
+    v.style.height = `${r.h}px`;
+    v.style.objectFit = this.aspect === 'zoom' ? 'cover' : this.aspect === 'fill' ? 'fill' : 'contain';
   }
 
   setAspect(mode: AspectMode): void {
-    if (!this.video) return;
-    this.video.style.objectFit = mode === 'fill' ? 'fill' : mode === 'auto' ? 'contain' : 'contain';
+    this.aspect = mode;
+    this.applyRect();
   }
 
   on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void {

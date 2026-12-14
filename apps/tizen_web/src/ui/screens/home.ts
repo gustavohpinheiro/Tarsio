@@ -4,17 +4,18 @@
  * vazio com chamada para adicionar fonte. No Modo leve: sem imagens e sem transições.
  */
 
+import { yieldToUi } from '../../core/imdb';
 import type { LogicalKey } from '../../input/keys';
 import { episodeTag, type ResumeEntry } from '../../core/resume';
-import type { Item } from '../../types';
-import { cardOfItem, cardOfResume, fillCard, type CardData } from '../cards';
+import type { Item, SourceInfo } from '../../types';
+import { cardOfContinue, cardOfItem, fillCard, resolveContinueItem, type CardData } from '../cards';
 import type { Ctx } from '../ctx';
 import { clear, h } from '../dom';
 import { lazyImg, releaseImages } from '../img';
 import { HRail } from '../rail';
 import { MainScreen } from '../shell';
-import { tr } from '../strings';
-import { toggleWatched } from '../watched';
+import { fmtDateTime, fmtNumber, getLang, tr, type Lang } from '../strings';
+import { toggleWatched, watchToggleClick } from '../watched';
 
 const CARD_W = 168;
 const IMG_H = 252;
@@ -23,7 +24,9 @@ const GAP = 20;
 const BLOCK_H = 40 + CARD_H + 24 + 10;
 const RAIL_W = 1544;
 
-type RailId = 'continue' | 'favorites' | 'recent' | 'movies' | 'series';
+const recommendationCache = new WeakMap<object, { signature: string; items: Item[] }>();
+
+type RailId = 'news' | 'recommended' | 'because' | 'continue' | 'favorites' | 'recent' | 'movies' | 'series';
 
 interface RailItem {
   card: CardData;
@@ -32,6 +35,7 @@ interface RailItem {
   kind: Item['kind'];
   name: string;
   meta: string;
+  rating?: number | null;
   plot: string;
   art?: string | null;
 }
@@ -41,6 +45,16 @@ interface RailState {
   title: string;
   items: RailItem[];
   view: HRail<RailItem>;
+  countEl: HTMLElement;
+}
+
+export function formatHomeSync(sources: SourceInfo[], fetched: Record<string, number>, lang: Lang = getLang()): string {
+  const synced = sources.map((s) => ({ name: s.name, at: fetched[s.id] ?? 0 }));
+  if (!synced.some((s) => s.at > 0)) return tr('home.sync_never');
+  if (sources.length <= 1) return tr('home.sync_one', fmtDateTime(synced[0].at, lang));
+  const shown = synced.slice(0, 3).map((s) => `${s.name}: ${s.at > 0 ? fmtDateTime(s.at, lang) : '—'}`);
+  if (synced.length > 3) shown.push(tr('home.sync_more', synced.length - 3));
+  return tr('home.sync_multi', shown.join(' · '));
 }
 
 export function activateItem(ctx: Ctx, it: Item): void {
@@ -48,19 +62,37 @@ export function activateItem(ctx: Ctx, it: Item): void {
   else ctx.playItem(it.id);
 }
 
-function metaOf(it: Item): string {
+export function metaOf(it: Item): string {
   const kind = it.kind === 'live' ? tr('nav.live') : it.kind === 'vod' ? tr('nav.movies') : tr('nav.series');
-  return [kind, it.year ? String(it.year) : '', it.rating ? `★ ${it.rating}` : ''].filter(Boolean).join('  ·  ');
+  const duration = it.dur && it.dur >= 60 ? `${Math.floor(it.dur / 3600) ? Math.floor(it.dur / 3600) + 'h ' : ''}${Math.floor(it.dur % 3600 / 60)}m` : '';
+  return [kind, duration, it.year ? String(it.year) : ''].filter(Boolean).join('  ·  ');
 }
 
 function railItemOfItem(ctx: Ctx, it: Item): RailItem {
-  return { card: cardOfItem(it, ctx.resume), item: it, kind: it.kind, name: it.name, meta: metaOf(it), plot: it.plot ?? '', art: it.kind === 'live' ? it.logo : it.cover || it.logo };
+  const card = cardOfItem(it, ctx.resume);
+  return { card, item: it, kind: it.kind, name: card.name, meta: metaOf(it), rating: it.imdb?.r ?? it.rating, plot: it.plot ?? '', art: it.kind === 'live' ? it.logo : it.cover || it.logo };
 }
 
-function railItemOfEntry(e: ResumeEntry): RailItem {
+function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
+  const item = resolveContinueItem(c.core, e);
+  const card = cardOfContinue(e, item, c.resume);
   const tag = episodeTag(e);
-  const title = e.kind === 'episode' && e.series ? e.series : e.name;
-  return { card: cardOfResume(e), entry: e, kind: e.kind === 'episode' ? 'episode' : 'vod', name: title, meta: [tag, tag ? e.name : '', Math.round((e.pos / Math.max(1, e.dur)) * 100) + '%'].filter(Boolean).join('  ·  '), plot: '', art: e.img };
+  const title = card.name;
+  const pct = Math.round((e.pos / Math.max(1, e.dur)) * 100) + '%';
+  const meta = item
+    ? [metaOf(item), tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ')
+    : [tag, tag ? e.name : '', pct].filter(Boolean).join('  ·  ');
+  return {
+    card,
+    item: item ?? undefined,
+    entry: e,
+    kind: item ? item.kind : (e.kind === 'episode' ? 'episode' : 'vod'),
+    name: title,
+    meta,
+    rating: item?.imdb?.r ?? item?.rating,
+    plot: item?.plot ?? '',
+    art: item?.cover || item?.logo || e.img,
+  };
 }
 
 export class HomeScreen extends MainScreen {
@@ -70,15 +102,22 @@ export class HomeScreen extends MainScreen {
   private hero!: HTMLElement;
   private heroBg!: HTMLElement;
   private heroTitle!: HTMLElement;
+  private heroCategory!: HTMLElement;
   private heroMeta!: HTMLElement;
   private heroPlot!: HTMLElement;
   private stack!: HTMLElement;
   private heroTimer: ReturnType<typeof setTimeout> | undefined;
   private heroKey = '';
   private sig = '';
+  private recommendationItems: Item[] = [];
+  private recommendationGeneration = 0;
+  private newsGeneration = 0;
+  private newsVersion = '';
+  private newsItems: Item[] = [];
 
   constructor(ctx: Ctx) {
     super(ctx, 'home');
+    this.recommendationItems = recommendationCache.get(ctx.core)?.items ?? [];
     this.build();
   }
 
@@ -87,6 +126,8 @@ export class HomeScreen extends MainScreen {
   }
 
   onHide(): void {
+    this.recommendationGeneration++;
+    this.newsGeneration++;
     if (this.heroTimer) clearTimeout(this.heroTimer);
     for (const r of this.rails) r.view.setItems([]);
   }
@@ -94,23 +135,40 @@ export class HomeScreen extends MainScreen {
   private signature(): string {
     const snap = this.ctx.snap();
     const c = snap.counts;
+    const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+    const fetchSig = snap.sources.map((s) => `${s.id}:${fetched[s.id] ?? 0}`).join(',');
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
-    return [snap.sources.length, c.live, c.vod, c.series, this.ctx.isLoading() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.resume.watchedIds().length].join('|');
+    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.stateRevision(), this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
   }
 
   private build(): void {
     const snap = this.ctx.snap();
     const sig = this.signature();
     if (sig === this.sig && this.rails.length + (this.cta ? 1 : 0) > 0) return; // nada mudou
+    const focused = this.rails[this.r];
+    const focusedId = focused?.id;
+    const focusedIndex = focused?.view.focusIndex ?? 0;
     this.sig = sig;
+    const newsVersion = this.newsSignature();
+    if (this.newsVersion !== newsVersion) {
+      this.newsVersion = newsVersion;
+      void this.loadNews(newsVersion);
+    }
+    if (!this.skipRecommendationLoad) {
+      const recSig = this.recommendationSignature();
+      const cached = recommendationCache.get(this.ctx.core);
+      if (cached?.signature === recSig) this.recommendationItems = cached.items;
+      else void this.loadRecommendations(recSig);
+    }
     if (this.heroTimer) clearTimeout(this.heroTimer);
     clear(this.content);
     this.rails = [];
     this.cta = null;
     this.heroKey = '';
     if (snap.sources.length === 0) {
+      this.content.classList.remove('home-has-summary');
       const t = this.ctx.core.raw.t.bind(this.ctx.core.raw);
       this.cta = h('span', { class: 'btn primary focusable', text: tr('empty.cta') });
       this.cta.addEventListener('mouseenter', () => this.enterContent());
@@ -133,11 +191,20 @@ export class HomeScreen extends MainScreen {
     }
 
     const light = this.ctx.isLight();
+    const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
+    const summaryBar = h(
+      'div',
+      { class: 'home-summary' },
+      h('span', { class: 'home-counts', text: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }) }),
+      h('span', { class: 'home-sync muted ell', text: '⟳  ' + formatHomeSync(snap.sources, fetched, getLang()) }),
+    );
+    this.content.classList.add('home-has-summary');
     this.heroBg = h('div', { class: 'hero-bg' });
-    this.heroTitle = h('div', { class: 'hero-title ell' });
+    this.heroCategory = h('div', { class: 'hero-category' });
+    this.heroTitle = h('div', { class: 'hero-title' });
     this.heroMeta = h('div', { class: 'hero-meta ell' });
     this.heroPlot = h('div', { class: 'hero-plot' });
-    this.hero = h('div', { class: 'hero' }, this.heroBg, h('div', { class: 'hero-info' }, this.heroTitle, this.heroMeta, this.heroPlot));
+    this.hero = h('div', { class: 'hero' }, this.heroBg, h('div', { class: 'hero-info' }, this.heroCategory, this.heroTitle, this.heroMeta, this.heroPlot));
     this.stack = h('div', { class: 'rails-stack' });
     const viewport = h('div', { class: 'rails-view' }, this.stack);
     viewport.addEventListener(
@@ -150,6 +217,7 @@ export class HomeScreen extends MainScreen {
       },
       { passive: false },
     );
+    this.content.appendChild(summaryBar);
     this.content.appendChild(this.hero);
     this.content.appendChild(viewport);
 
@@ -161,7 +229,12 @@ export class HomeScreen extends MainScreen {
         cardH: CARD_H,
         gap: GAP,
         viewportW: RAIL_W,
-        render: (el, it) => fillCard(el, it.card, { w: CARD_W, imgH: IMG_H, light }),
+        render: (el, it) => {
+          fillCard(el, it.card, { w: CARD_W, imgH: IMG_H, light });
+          if (d.id === 'continue' && it.item) {
+            el.appendChild(h('span', { class: it.card.toggle ? 'card-i' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));
+          }
+        },
         onHover: (i) => {
           this.enterContent();
           this.focusRail(this.rails.findIndex((x) => x.view === view), i, false);
@@ -171,9 +244,33 @@ export class HomeScreen extends MainScreen {
           this.activate();
         },
       });
+      watchToggleClick(view.el, (n) => view.indexOf(n), (i) => {
+        const railItem = d.items[i];
+        if (railItem?.item && railItem.item.kind !== 'live') {
+          toggleWatched(this.ctx, railItem.item);
+          this.sig = '';
+          this.build();
+        }
+      });
+      if (d.id === 'continue') {
+        view.el.addEventListener(
+          'click',
+          (ev) => {
+            const t = ev.target as HTMLElement;
+            if (t && t.classList && t.classList.contains('card-i')) {
+              ev.stopPropagation();
+              const i = view.indexOf(t);
+              const railItem = d.items[i];
+              if (railItem?.item) activateItem(this.ctx, railItem.item);
+            }
+          },
+          true,
+        );
+      }
       view.setItems(d.items);
-      this.rails.push({ id: d.id, title: d.title, items: d.items, view });
-      this.stack.appendChild(h('div', { class: 'rail-block' }, h('h2', { class: 'rail-title', text: d.title }), view.el));
+      const countEl = h('span', { class: 'rail-pos muted' });
+      this.rails.push({ id: d.id, title: d.title, items: d.items, view, countEl });
+      this.stack.appendChild(h('div', { class: 'rail-block' }, h('div', { class: 'rail-head' }, h('h2', { class: 'rail-title', text: d.title }), countEl), view.el));
     }
 
     if (this.rails.length === 0) {
@@ -189,18 +286,78 @@ export class HomeScreen extends MainScreen {
         this.heroTitle.textContent = tr('nav.home');
         this.heroPlot.textContent = tr('home.hint');
       }
-    } else {
-      this.heroMeta.textContent = tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series });
     }
-    this.r = Math.max(0, Math.min(this.r, this.rails.length - 1));
+    const restored = this.rails.findIndex((rail) => rail.id === focusedId);
+    this.r = restored >= 0 ? restored : Math.max(0, Math.min(this.r, this.rails.length - 1));
+    if (restored >= 0) this.rails[restored].view.setFocus(focusedIndex, true);
     this.paint();
     this.settleFocus();
   }
 
+  private newsSignature(): string {
+    const counts = this.ctx.snap().counts;
+    return `${this.ctx.store.load<number>('source_news_revision', 0)}:${Math.floor(this.ctx.nowSec() / 3600)}:${counts.live}:${counts.vod}:${counts.series}`;
+  }
+
+  private async loadNews(version: string): Promise<void> {
+    const generation = ++this.newsGeneration;
+    let items: Item[];
+    try { items = await this.ctx.loader.recentNews(); } catch { items = []; }
+    if (generation !== this.newsGeneration || version !== this.newsSignature()) return;
+    this.newsItems = items;
+    this.sig = '';
+    this.buildWithoutRecommendationReload();
+  }
+
+  private recommendationSignature(): string {
+    return [this.ctx.core.raw.recommendation_revision?.() ?? '', this.ctx.resume.recommendationRevision()].join('|');
+  }
+
+  private async loadRecommendations(signature: string): Promise<void> {
+    const raw = this.ctx.core.raw;
+    const generation = ++this.recommendationGeneration;
+    if (!raw.recommendations_begin || !raw.recommendations_total || !raw.recommendations_step || !raw.recommendations_finish) return;
+    await yieldToUi();
+    if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+    const hasSignals = raw.recommendations_begin(Math.floor(Date.now() / 1000), JSON.stringify(this.ctx.resume.watchedIds()));
+    const total = hasSignals ? raw.recommendations_total() : 0;
+    if (total) {
+      await yieldToUi();
+      if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+    }
+    let offset = 0;
+    while (offset < total) {
+      const started = performance.now();
+      do { offset = raw.recommendations_step(offset, 100); } while (offset < total && performance.now() - started < 10);
+      if (offset < total) await yieldToUi();
+      if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+    }
+    const items = hasSignals ? JSON.parse(raw.recommendations_finish()) as Item[] : [];
+    if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
+    recommendationCache.set(this.ctx.core, { signature, items });
+    this.recommendationItems = items;
+    this.sig = '';
+    this.buildWithoutRecommendationReload();
+  }
+
+  private buildWithoutRecommendationReload(): void {
+    // Reutiliza o resultado calculado sem iniciar outra varredura.
+    this.skipRecommendationLoad = true;
+    this.build();
+    this.skipRecommendationLoad = false;
+  }
+  private skipRecommendationLoad = false;
+
   private railDefs(): { id: RailId; title: string; items: RailItem[] }[] {
     const c = this.ctx;
+    const because = this.recommendationItems.find((i) => i.because)?.because;
+    const explained = because && this.recommendationItems.length > 1 ? this.recommendationItems.filter((i) => i.because === because).slice(0, Math.min(6, this.recommendationItems.length - 1)) : [];
+    const explainedIds = new Set(explained.map((i) => i.id));
     const defs: { id: RailId; title: string; items: RailItem[] }[] = [
-      { id: 'continue', title: tr('home.continue'), items: c.resume.continueList(12).map(railItemOfEntry) },
+      { id: 'news', title: tr('home.source_news'), items: this.newsItems.map((i) => railItemOfItem(c, i)) },
+      { id: 'recommended', title: tr('recommend.title'), items: this.recommendationItems.filter((i) => !explainedIds.has(i.id)).slice(0, 12).map((i) => railItemOfItem(c, i)) },
+      { id: 'because', title: tr('recommend.because', because ?? ''), items: explained.map((i) => railItemOfItem(c, i)) },
+      { id: 'continue', title: tr('home.continue'), items: c.resume.continueList(12).map((e) => railItemOfEntry(c, e)) },
       { id: 'favorites', title: tr('home.favorites'), items: c.core.favorites(12).map((i) => railItemOfItem(c, i)) },
       {
         id: 'recent',
@@ -243,8 +400,15 @@ export class HomeScreen extends MainScreen {
   private paint(): void {
     if (this.stack) this.stack.style.transform = `translateY(${-Math.min(this.r, Math.max(0, this.rails.length - 1)) * BLOCK_H}px)`;
     this.rails.forEach((r, i) => {
-      if (this.zone === 'content' && i === this.r && r.view.focusIndex < 0) r.view.setFocus(0);
-      r.view.setActive(this.zone === 'content' && i === this.r);
+      const active = this.zone === 'content' && i === this.r;
+      if (active && r.view.focusIndex < 0) r.view.setFocus(0);
+      r.view.setActive(active);
+      if (active && r.items.length > 0 && r.view.focusIndex >= 0) {
+        r.countEl.textContent = `${fmtNumber(r.view.focusIndex + 1)} / ${fmtNumber(r.items.length)}`;
+        r.countEl.classList.add('on');
+      } else {
+        r.countEl.classList.remove('on');
+      }
     });
     this.scheduleHero();
   }
@@ -269,8 +433,13 @@ export class HomeScreen extends MainScreen {
     if (!it || !this.heroBg) return;
     releaseImages(this.heroBg);
     this.heroBg.textContent = '';
+    this.heroCategory.textContent = it.kind === 'live' ? tr('nav.live') : it.kind === 'series' ? tr('nav.series') : tr('nav.movies');
     this.heroTitle.textContent = it.name;
     this.heroMeta.textContent = it.meta;
+    if (it.rating != null && it.rating > 0) {
+      if (it.meta) this.heroMeta.appendChild(document.createTextNode('  ·  '));
+      this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', text: '★' }), ` ${it.rating}`));
+    }
     this.heroPlot.textContent = it.plot;
     if (it.art && !this.ctx.isLight()) this.heroBg.appendChild(lazyImg(it.art, 360, 300, 'hero-photo'));
   }
@@ -309,6 +478,12 @@ export class HomeScreen extends MainScreen {
       case 'ok':
         this.activate();
         return true;
+      case 'info':
+      case 'menu': {
+        const it = this.current();
+        if (it?.item) activateItem(this.ctx, it.item);
+        return true;
+      }
       case 'yellow': {
         const it = this.current();
         if (it && it.item && it.item.kind !== 'live') {

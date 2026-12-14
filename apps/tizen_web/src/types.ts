@@ -19,6 +19,7 @@ export interface Item {
   dur?: number | null;
   pos?: number | null;
   fav?: boolean;
+  because?: string | null;
   season?: number;
   number?: number;
   series?: string;
@@ -150,6 +151,8 @@ export interface ImdbJobApi {
   push(chunk: Uint8Array): void;
   end(): void;
   needed(): number;
+  /** Itens da fila já casados com algum título do IMDb até agora (ausente em builds antigos). */
+  matched?(): number;
   finish(now: number): string;
   free?(): void;
 }
@@ -179,11 +182,36 @@ export interface TmdbSessionApi {
 
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
+  xtream_preferred_format?(account?: string | null, channel?: string | null): string;
+  xtream_live_format?(url: string, format: string): string | undefined;
+  diagnostic_key?(evidence_json: string): string;
+  playback_retry_delay?(attempt: number): number | undefined;
+  buffer_timeout_seconds?(buffer_ms: number): number;
   load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
   /** Carga em fluxo: `begin`, vários `push` (pedaços do texto) e `end` (pico de memória = 1 pedaço). */
+  parsed_cache_version?(): number;
+  parsed_cache_epoch?(): number;
+  parsed_cache_page?(source: string, kind: string, offset: number, limit: number): string;
+  parsed_cache_begin?(source: string): void;
+  parsed_cache_push?(kind: string, data: string): number;
+  parsed_cache_commit?(): string;
   load_m3u_begin(source_id: string, base_url?: string | null): void;
   load_m3u_push(chunk: Uint8Array): void;
   load_m3u_end(): string;
+  refresh_retry_due?(hours: number | null | undefined, last_ms: number | null | undefined, failures: number, now_ms: number): boolean;
+  refresh_due?(hours: number | null | undefined, last_ms: number | null | undefined, now_ms: number, playing: boolean): boolean;
+  source_diff_begin?(): void;
+  source_diff_step?(budget: number): boolean;
+  source_diff_counts?(): string;
+  source_diff_added_page?(kind: number, offset: number, limit: number): string;
+  source_diff_clear?(): void;
+  source_diff_clear_step?(budget: number): boolean;
+  abort_source_staging?(): void;
+  trust_current_m3u?(): void;
+  accept_m3u_shrink?(): void;
+  load_m3u_packed_cache?(id: string, bytes: Uint8Array, base?: string | null): string;
+  load_m3u_prepare?(): void;
+  load_m3u_commit?(): string;
   /** Playlist do blob gravado (`TNZ`+gzip, gzip ou texto antigo), descomprimida em fluxo no núcleo. */
   load_m3u_packed(source_id: string, packed: Uint8Array, base_url?: string | null): string;
   load_xtream(
@@ -195,6 +223,13 @@ export interface EngineApi {
     categories_json: string,
     items_json: string,
   ): string;
+  xtream_stage_begin?(source_id: string): void;
+  xtream_stage_chunk?(base: string, username: string, password: string, kind: string, categories: string, items: string, last: boolean): string;
+  xtream_stage_part?(base: string, username: string, password: string, kind: string, categories: string, items: string): string;
+  xtream_trust_cache?(): void;
+  xtream_accept_shrink?(): void;
+  xtream_stage_validate?(): void;
+  xtream_stage_commit?(): void;
   load_series_info(series_id: string, info_json: string): number;
   remove_source_items(source_id: string): void;
   counts(): string;
@@ -226,13 +261,25 @@ export interface EngineApi {
   vod_info(id: string): string | undefined;
   series_info(id: string): string | undefined;
   set_live_context(category: string): void;
+  epg_import_begin?(bytes: Uint8Array, keep_from: number, keep_to: number): void;
+  epg_import_step?(budget: number): boolean;
+  epg_import_finish?(): string;
   import_xmltv(bytes: Uint8Array, keep_from: number, keep_to: number): string;
   clear_epg(): void;
   now_next(ids_json: string, now: number): string;
   epg_window(ids_json: string, from: number, to: number): string;
   playback_request(id: string): string;
   catchup_url(channel_id: string, start: number, stop: number, now: number): string;
+  vote?(id: string): number;
+  toggle_vote?(id: string, vote: number): number;
+  clear_recommendation_history?(now: number): void;
+  recommendation_revision?(): string;
+  recommendations_begin?(now: number, watched: string): boolean;
+  recommendations_total?(): number;
+  recommendations_step?(offset: number, limit: number): number;
+  recommendations_finish?(): string;
   toggle_favorite(id: string): boolean;
+  set_recommendation_watched?(id: string, on: boolean, now: number): void;
   set_progress(id: string, pos: number, dur: number, now: number): void;
   continue_watching(limit: number): string;
   favorites(limit: number): string;

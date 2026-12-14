@@ -404,3 +404,272 @@ fn epg_aceita_o_blob_comprimido() {
     let packed_gz = iptv_wasm::blob::pack(&gzip(XMLTV.as_bytes()), 1);
     assert_eq!(e.import_xmltv(&packed_gz, 0, 0).unwrap()["kept"], 2);
 }
+
+#[test]
+fn m3u_staging_rejeita_vazio_truncado_e_reducao_sem_apagar_catalogo() {
+    let mut e = loaded();
+    let original = e.items_page("live", "", 0, 20).unwrap();
+    let id = original["items"][0]["id"].as_str().unwrap().to_owned();
+    e.toggle_favorite(&id);
+    e.set_progress(&id, 100, 1000, 100);
+    let user = e.user_json();
+    let original = e.items_page("live", "", 0, 20).unwrap();
+    for bytes in [
+        b"<html>erro</html>".as_slice(),
+        b"#EXTM3U\n".as_slice(),
+        b"#EXTM3U\n#EXTINF:-1,quebrado\n".as_slice(),
+        b"#EXTM3U\n#EXTINF:-1,um\nhttp://srv.example/um\n".as_slice(),
+    ] {
+        assert!(e.load_m3u("s1", bytes, None).is_err());
+        assert_eq!(e.items_page("live", "", 0, 20).unwrap(), original);
+        assert_eq!(e.user_json(), user);
+    }
+    e.load_m3u_begin("s1", None, 64).unwrap();
+    e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,incompleto\n")
+        .unwrap();
+    assert_eq!(e.items_page("live", "", 0, 20).unwrap(), original);
+    assert!(e.load_m3u_end().is_err());
+    assert_eq!(e.user_json(), user);
+}
+
+#[test]
+fn xtream_staging_erro_nao_toca_catalogo() {
+    let mut e = loaded();
+    let original = e.items_page("live", "", 0, 20).unwrap();
+    e.xtream_stage_begin("s1");
+    assert!(e
+        .xtream_stage_part("http://srv.example", "u", "p", "live", "[]", "lixo")
+        .is_err());
+    assert!(e.xtream_stage_validate().is_err());
+    assert!(e.xtream_stage_commit().is_err());
+    assert_eq!(e.items_page("live", "", 0, 20).unwrap(), original);
+}
+
+#[test]
+fn xtream_staging_so_troca_quando_todas_partes_sao_validas() {
+    let mut e = Engine::new();
+    let live1 = r#"[{"name":"A","stream_id":1}]"#;
+    let live2 = r#"[{"name":"B","stream_id":2}]"#;
+    e.load_xtream("x", "http://srv", "u", "p", "live", "[]", live1)
+        .unwrap();
+    e.toggle_favorite("x:1");
+    e.set_progress("x:1", 30, 100, 1);
+    let user = e.user_json();
+    e.xtream_stage_begin("x");
+    e.xtream_stage_part("http://srv", "u", "p", "live", "[]", live2)
+        .unwrap();
+    assert!(e.xtream_stage_validate().is_err());
+    assert!(e.item("x:1").is_some());
+    e.xtream_stage_part("http://srv", "u", "p", "vod", "[]", "[]")
+        .unwrap();
+    e.xtream_stage_part("http://srv", "u", "p", "series", "[]", "[]")
+        .unwrap();
+    e.xtream_stage_commit().unwrap();
+    assert!(e.item("x:1").is_none());
+    assert!(e.item("x:2").is_some());
+    assert_eq!(e.user_json(), user);
+}
+
+#[test]
+fn diff_em_fatias_compara_ids_da_fonte_antes_da_troca() {
+    let mut e = Engine::new();
+    let a = b"#EXTM3U\n#EXTINF:-1,Um\nhttp://host/1.ts\n#EXTINF:-1,Dois\nhttp://host/2.ts\n";
+    let b = b"#EXTM3U\n#EXTINF:-1,Dois\nhttp://host/2.ts\n#EXTINF:-1,Tres\nhttp://host/3.ts\n";
+    e.load_m3u("s", a, None).unwrap();
+    e.load_m3u_begin("s", None, 64).unwrap();
+    e.load_m3u_push(b).unwrap();
+    e.load_m3u_prepare().unwrap();
+    e.source_diff_begin().unwrap();
+    while !e.source_diff_step(1).unwrap() {}
+    let diff = e.source_diff_result().unwrap();
+    assert_eq!(diff["added"][0].as_array().unwrap().len(), 1);
+    assert_eq!(diff["removed"][0], 1);
+    assert_eq!(e.items_page("live", "", 0, 10).unwrap()["total"], 2);
+    e.load_m3u_commit().unwrap();
+    assert!(e.search("Tres", 10).as_array().unwrap().len() == 1);
+}
+
+#[test]
+#[ignore = "benchmark em release"]
+fn diff_300_mil_mede_fatias() {
+    use std::time::Instant;
+    let mut text = String::from("#EXTM3U\n");
+    for i in 0..300_000 {
+        text.push_str(&format!("#EXTINF:-1,Canal {i}\nhttp://srv/{i}.ts\n"));
+    }
+    let mut e = Engine::new();
+    e.load_m3u("s", text.as_bytes(), None).unwrap();
+    e.load_m3u_begin("s", None, 512 * 1024).unwrap();
+    e.load_m3u_push(text.as_bytes()).unwrap();
+    e.load_m3u_prepare().unwrap();
+    e.source_diff_begin().unwrap();
+    let start = Instant::now();
+    let mut max = std::time::Duration::ZERO;
+    loop {
+        let t = Instant::now();
+        let done = e.source_diff_step(500).unwrap();
+        max = max.max(t.elapsed());
+        if done {
+            break;
+        }
+    }
+    eprintln!(
+        "diff 300k: total {:?}, maior fatia {:?}",
+        start.elapsed(),
+        max
+    );
+    assert_eq!(e.source_diff_counts().unwrap()["added"], json!([0, 0, 0]));
+    e.source_diff_clear();
+    let commit_started = Instant::now();
+    e.load_m3u_commit().unwrap();
+    eprintln!(
+        "commit e indexação ainda síncronos: {:?}",
+        commit_started.elapsed()
+    );
+}
+
+#[test]
+fn orfao_intermediario_e_aviso_mas_orfao_final_e_truncado() {
+    let mut input = String::from("#EXTM3U\n");
+    for i in 0..1000 {
+        input.push_str(&format!("#EXTINF:-1,Canal {i}\n"));
+        if i != 500 {
+            input.push_str(&format!("http://srv/{i}.ts\n"));
+        }
+    }
+    let mut e = Engine::new();
+    let result = e.load_m3u("s", input.as_bytes(), None).unwrap();
+    assert_eq!(result["live"], 999);
+    assert_eq!(result["warnings"], 1);
+    input.push_str("#EXTINF:-1,final sem URL\n");
+    assert!(e.load_m3u("s", input.as_bytes(), None).is_err());
+    assert_eq!(e.items_page("live", "", 0, 1).unwrap()["total"], 999);
+    let mut cached = Engine::new();
+    cached.load_m3u_begin("s", None, 128).unwrap();
+    cached.trust_current_m3u().unwrap();
+    cached.load_m3u_push(input.as_bytes()).unwrap();
+    assert_eq!(cached.load_m3u_end().unwrap()["live"], 999);
+}
+
+#[test]
+fn excesso_de_orfaos_rejeitado_mas_cache_e_confiado() {
+    let mut e = Engine::new();
+    let valid = b"#EXTM3U\n#EXTINF:-1,Um\nhttp://srv/1.ts\n";
+    e.load_m3u("s", valid, None).unwrap();
+    let bad = b"#EXTM3U\n#EXTINF:-1,Sem URL\n#EXTINF:-1,Um\nhttp://srv/1.ts\n";
+    assert!(e.load_m3u("s", bad, None).is_err());
+    e.load_m3u_begin("s", None, 64).unwrap();
+    e.trust_current_m3u().unwrap();
+    e.load_m3u_push(bad).unwrap();
+    assert_eq!(e.load_m3u_end().unwrap()["live"], 1);
+}
+
+#[test]
+fn cache_analisado_restaura_catalogo_e_episodios_sem_parser() {
+    let playlist = format!("{}#EXTINF:-1 group-title=\"Séries\",Exemplo S01 E01\nhttp://srv.example/series/u/p/50.mp4\n", M3U);
+    let mut original = Engine::new();
+    original.load_m3u("s1", playlist.as_bytes(), None).unwrap();
+    let mut restored = Engine::new();
+    restored.parsed_cache_begin("s1").unwrap();
+    for kind in ["live", "vod", "series", "episodes"] {
+        let mut offset = 0;
+        loop {
+            let part = original.parsed_cache_page("s1", kind, offset, 2).unwrap();
+            restored.parsed_cache_push(kind, &part.to_string()).unwrap();
+            offset = part["next"].as_u64().unwrap() as usize;
+            if part["done"] == true {
+                break;
+            }
+        }
+    }
+    let metadata = original.parsed_cache_page("s1", "metadata", 0, 1).unwrap();
+    restored
+        .parsed_cache_push("metadata", &metadata.to_string())
+        .unwrap();
+    restored.parsed_cache_commit().unwrap();
+    for kind in ["live", "vod", "series"] {
+        assert_eq!(
+            page(&original, kind, "", 0, 100),
+            page(&restored, kind, "", 0, 100)
+        );
+    }
+    let series = page(&original, "series", "", 0, 10);
+    let id = series["items"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        original.series_info(id).unwrap(),
+        restored.series_info(id).unwrap()
+    );
+    restored.parsed_cache_begin("s1").unwrap();
+    assert!(restored
+        .parsed_cache_push("metadata", r#"{"cats":"inválido"}"#)
+        .is_err());
+}
+
+#[test]
+fn xtream_em_fatias_acumula_sem_publicar_antes_do_commit() {
+    let mut engine = Engine::new();
+    engine.xtream_stage_begin("x");
+    engine
+        .xtream_stage_chunk(
+            "http://srv.example",
+            "u",
+            "p",
+            "live",
+            "[]",
+            r#"[{"stream_id":1,"name":"Um"}]"#,
+            false,
+        )
+        .unwrap();
+    assert!(engine.xtream_stage_validate().is_err());
+    engine
+        .xtream_stage_chunk(
+            "http://srv.example",
+            "u",
+            "p",
+            "live",
+            "[]",
+            r#"[{"stream_id":2,"name":"Dois"}]"#,
+            true,
+        )
+        .unwrap();
+    for kind in ["vod", "series"] {
+        engine
+            .xtream_stage_chunk("http://srv.example", "u", "p", kind, "[]", "[]", true)
+            .unwrap();
+    }
+    assert_eq!(page(&engine, "live", "", 0, 20)["total"], 0);
+    engine.xtream_stage_commit().unwrap();
+    assert_eq!(page(&engine, "live", "", 0, 20)["total"], 2);
+}
+
+#[test]
+fn epg_incremental_preserva_resultado_e_geracao_antiga_ate_final() {
+    let mut a = loaded();
+    let mut b = loaded();
+    a.import_xmltv(XMLTV.as_bytes(), 0, 0).unwrap();
+    let data = gzip(XMLTV.as_bytes());
+    b.epg_import_begin(&data, 0, 0).unwrap();
+    assert!(b.epg_import_finish().is_err());
+    b.epg_import_begin(&data, 0, 0).unwrap();
+    let mut count = 0;
+    while !b.epg_import_step(1).unwrap() {
+        count += 1;
+    }
+    assert!(count >= 3);
+    let stats = b.epg_import_finish().unwrap();
+    assert_eq!(stats["kept"], 2);
+    assert_eq!(a.counts(), b.counts());
+    let ids = vec![id_of_number(&a, 5)];
+    assert_eq!(
+        a.now_next(&ids, 1_735_728_000),
+        b.now_next(&ids, 1_735_728_000)
+    );
+}
+
+#[test]
+fn epg_interrompe_se_catalogo_mudar_durante_importacao() {
+    let mut e = loaded();
+    e.epg_import_begin(XMLTV.as_bytes(), 0, 0).unwrap();
+    e.load_m3u("s2", M3U.as_bytes(), None).unwrap();
+    assert!(e.epg_import_step(1).is_err());
+}

@@ -20,10 +20,43 @@ export function toggleWatched(ctx: Ctx, it: Item): boolean {
   if (it.kind === 'series') {
     const info = ctx.core.seriesInfo(it.id);
     for (const s of info?.seasons ?? []) for (const e of s.episodes) ids.push(e.id);
+    if (!on) for (const eid of ctx.resume.watchedEpisodeIds(it.id)) ids.push(eid);
   }
   ctx.resume.setWatchedMany(ids, on);
+  if (it.kind === 'vod' || it.kind === 'series') {
+    ctx.core.raw.set_recommendation_watched?.(it.id, on, Math.floor(Date.now() / 1000));
+    ctx.persistUser();
+  }
   ctx.toast(on ? tr('watched.marked') : tr('watched.unmarked'));
   return on;
+}
+
+/** Desmarca um item (ou todos os episódios vistos de uma série) na tela "Assistidos". */
+export function unmarkWatched(ctx: Ctx, it: Item): void {
+  const ids = new Set<string>([it.id]);
+  if (it.kind === 'series') {
+    const info = ctx.core.seriesInfo(it.id);
+    for (const s of info?.seasons ?? []) for (const e of s.episodes) ids.add(e.id);
+    for (const eid of ctx.resume.watchedEpisodeIds(it.id)) ids.add(eid);
+  }
+  ctx.resume.setWatchedMany(Array.from(ids), false);
+  if (it.kind === 'vod' || it.kind === 'series') {
+    ctx.core.raw.set_recommendation_watched?.(it.id, false, Math.floor(Date.now() / 1000));
+    ctx.persistUser();
+  }
+  ctx.toast(tr('watched.unmarked'));
+}
+
+/** Lista de filmes assistidos até o fim e séries com episódios vistos, do mais recente ao mais antigo. */
+export function watchedScreenItems(ctx: Ctx): Item[] {
+  const out: Item[] = [];
+  for (const entry of ctx.resume.watchedSummary()) {
+    const it = ctx.core.item(entry.id);
+    if (!it) continue;
+    if (it.kind === 'vod' && ctx.resume.isWatched(it.id)) out.push(it);
+    else if (it.kind === 'series' && (ctx.resume.isWatched(it.id) || ctx.resume.watchedCount(it.id) > 0)) out.push(it);
+  }
+  return out;
 }
 
 /** Captura o clique no ✓ do cartão (antes do clique de "abrir"). */

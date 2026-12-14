@@ -268,6 +268,19 @@ CREATE TABLE tmdb_matches (
 ) WITHOUT ROWID;
 ";
 
+/// Curtidas locais por perfil e título; o valor neutro não ocupa uma linha.
+const V8_PREFERENCIAS: &str = "
+CREATE TABLE preferences (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    vote INTEGER NOT NULL CHECK(vote IN (-1, 1)),
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(profile_id, source_id, kind, item_key)
+) WITHOUT ROWID;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -277,6 +290,7 @@ pub const MIGRATIONS: &[&str] = &[
     V5_SEEN_SO_NEGATIVO,
     V6_LISTAS_RAPIDAS_E_BUSCA,
     V7_CONFIRMACAO_PELA_CAPA,
+    V8_PREFERENCIAS,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.

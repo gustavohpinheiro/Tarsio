@@ -4,8 +4,9 @@ import type { LogicalKey } from '../../input/keys';
 import type { Item } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
 import type { Ctx, Screen } from '../ctx';
-import { clear, h } from '../dom';
+import { clear, h, ICONS } from '../dom';
 import { MIN_RESUME_SEC } from '../../core/resume';
+import { parseQuality } from '../../core/quality';
 import { toggleWatched } from '../watched';
 import { ratingText, votesText } from '../../core/imdb';
 import { fmtDuration, getLang, tr } from '../strings';
@@ -54,8 +55,8 @@ export class DetailScreen implements Screen {
     this.render();
   }
 
-  private buttons(): { label: string; run: () => void; primary?: boolean }[] {
-    const b: { label: string; run: () => void; primary?: boolean }[] = [];
+  private buttons(): { label: string; run: () => void; primary?: boolean; icon?: string }[] {
+    const b: { label: string; run: () => void; primary?: boolean; icon?: string }[] = [];
     if (this.item.kind === 'vod') {
       const e = this.ctx.resume.get(this.item.id);
       const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);
@@ -72,6 +73,16 @@ export class DetailScreen implements Screen {
           this.render();
         },
       });
+    }
+    if ((this.item.kind === 'vod' || this.item.kind === 'series') && this.ctx.core.raw.toggle_vote) {
+      for (const vote of [1, -1]) {
+        const selected = this.ctx.core.raw.vote?.(this.item.id) === vote;
+        b.push({ icon: vote === 1 ? 'like' : 'dislike', label: (selected ? '✓ ' : '') + tr(vote === 1 ? 'recommend.like' : 'recommend.dislike'), run: () => {
+          this.ctx.core.raw.toggle_vote?.(this.item.id, vote);
+          this.ctx.persistUser();
+          this.render();
+        } });
+      }
     }
     b.push({
       label: this.item.fav ? tr('detail.unfavorite') : tr('detail.favorite'),
@@ -112,6 +123,7 @@ export class DetailScreen implements Screen {
     this.btnIdx = Math.min(this.btnIdx, btns.length - 1);
     const btnEls = btns.map((b, i) => {
       const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : '') + (this.zone === 'buttons' && i === this.btnIdx ? ' focus' : ''), text: b.label });
+      if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' }, style: { marginRight: '8px' } }), el.firstChild);
       el.addEventListener('mouseenter', () => {
         if (this.zone === 'buttons' && this.btnIdx === i) return;
         this.zone = 'buttons';
@@ -122,10 +134,16 @@ export class DetailScreen implements Screen {
       el.addEventListener('click', () => b.run());
       return el;
     });
+    const q = parseQuality(it.name, it.cat);
+    const titleEl = h('h1', { text: (this.ctx.resume.isWatched(it.id) ? '✓ ' : '') + q.title });
+    const badgesEl =
+      q.badges.length > 0
+        ? h('div', { class: 'detail-badges' }, ...q.badges.map((b) => h('span', { class: 'q-pill q-' + b.kind, text: b.label })))
+        : null;
     const info = h(
       'div',
       { class: 'info' },
-      h('h1', { text: (this.ctx.resume.isWatched(it.id) ? '✓ ' : '') + it.name }),
+      badgesEl ? h('div', { class: 'detail-head' }, titleEl, badgesEl) : titleEl,
       this.ctx.resume.isWatched(it.id) ? h('div', { class: 'watched-tag', text: tr('watched.badge') }) : null,
       h('div', { class: 'meta', text: meta }),
       this.imdbLine(it),
@@ -156,10 +174,13 @@ export class DetailScreen implements Screen {
     this.ctx.resume.setSeriesTotal(this.item.id, total);
     seasons.forEach((s, i) => {
       const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
-      const row = h('div', { class: 'row focusable' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '56px' } },
-        h('span', { class: 'name', text: tr('detail.season', s.season) }),
-        // "0/24" parecia erro: mostra o total e só fala em vistos quando houver algum
-        h('span', { class: 'muted', style: { marginLeft: 'auto', paddingLeft: '12px', fontSize: '18px', whiteSpace: 'nowrap' }, text: done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length) }),
+      // nome numa linha (sem quebrar "Temporada 1" em duas) e o progresso embaixo, menor
+      const row = h('div', { class: 'row focusable season-row' + (i === this.seasonIdx ? ' current' : '') + (this.zone === 'seasons' && i === this.seasonIdx ? ' focus' : ''), style: { height: '76px' } },
+        h('div', { class: 'season-text' },
+          h('div', { class: 'name ell', text: tr('detail.season', s.season) }),
+          // "0/24" parecia erro: mostra o total e só fala em vistos quando houver algum
+          h('div', { class: 'season-sub ell', text: done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length) }),
+        ),
       );
       row.addEventListener('mouseenter', () => {
         if (this.zone === 'seasons' && this.seasonIdx === i) return;
@@ -275,8 +296,11 @@ export class DetailScreen implements Screen {
   }
 
   refresh(): void {
-    if (this.item.kind === 'vod') this.item = this.ctx.core.vodInfo(this.item.id) ?? this.item;
-    else this.info = this.ctx.core.seriesInfo(this.item.id);
+    if (this.item.kind === 'vod') this.item = this.ctx.core.vodInfo(this.item.id) ?? this.ctx.core.item(this.item.id) ?? this.item;
+    else {
+      this.item = this.ctx.core.item(this.item.id) ?? this.item;
+      this.info = this.ctx.core.seriesInfo(this.item.id);
+    }
     this.render();
   }
 }

@@ -1241,6 +1241,31 @@ impl Engine {
 
     // --------------------------------------------------- favoritos e progresso
 
+    /// Voto local do perfil: -1, 0 (neutro) ou 1.
+    pub fn set_preference(
+        &self,
+        kind: MediaKind,
+        source_id: String,
+        item_id: String,
+        vote: i8,
+    ) -> Res<()> {
+        let pid = self.profile_id();
+        Ok(self
+            .rt
+            .write(|st| st.set_preference(pid, &source_id, kind.store_kind(), &item_id, vote))?)
+    }
+
+    pub fn preference(&self, kind: MediaKind, source_id: String, item_id: String) -> Res<i8> {
+        let pid = self.profile_id();
+        Ok(self
+            .rt
+            .read(|st| st.preference(pid, &source_id, kind.store_kind(), &item_id))?)
+    }
+
+    pub fn clear_preferences(&self) -> Res<()> {
+        let pid = self.profile_id();
+        Ok(self.rt.write(|st| st.clear_preferences(pid))?)
+    }
     pub fn set_favorite(
         &self,
         kind: MediaKind,
@@ -1693,4 +1718,45 @@ mod url {
         let host = host.split(':').next()?;
         (!host.is_empty()).then(|| host.to_string())
     }
+}
+
+/// Regra compartilhada de agendamento, com horários Unix em milissegundos.
+#[uniffi::export]
+pub fn source_refresh_due(
+    hours: Option<u32>,
+    last_ms: Option<i64>,
+    now_ms: i64,
+    playing: bool,
+) -> bool {
+    iptv_app::refresh::refresh_due(hours, last_ms, now_ms, playing)
+}
+
+/// Diferença de identificadores de uma fonte, sem duplicatas.
+#[derive(uniffi::Record)]
+pub struct SourceIdDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[uniffi::export]
+pub fn source_id_diff(old: Vec<String>, new: Vec<String>) -> SourceIdDiff {
+    let (added, removed) = iptv_app::refresh::diff_ids(
+        old.iter().map(String::as_str),
+        new.iter().map(String::as_str),
+    );
+    SourceIdDiff {
+        added: added.into_iter().map(str::to_owned).collect(),
+        removed: removed.into_iter().map(str::to_owned).collect(),
+    }
+}
+
+/// Política de nova tentativa compartilhada com as plataformas.
+#[uniffi::export]
+pub fn source_retry_due(
+    hours: Option<u32>,
+    last_attempt_ms: Option<i64>,
+    failures: u32,
+    now_ms: i64,
+) -> bool {
+    iptv_app::refresh::retry_due(hours, last_attempt_ms, failures, now_ms)
 }

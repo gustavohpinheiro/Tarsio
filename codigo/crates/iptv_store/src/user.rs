@@ -192,6 +192,43 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Registra voto local (-1, 0 ou 1); zero remove o voto.
+    pub fn set_preference(
+        &mut self,
+        profile_id: i64,
+        source_id: &str,
+        kind: CategoryKind,
+        item_key: &str,
+        vote: i8,
+    ) -> Result<()> {
+        if kind == CategoryKind::Live || !(-1..=1).contains(&vote) {
+            return Err(StoreError::Invalid("preferência inválida".into()));
+        }
+        if vote == 0 {
+            self.conn.execute("DELETE FROM preferences WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4", params![profile_id, source_id, cat_kind_str(kind), item_key])?;
+        } else {
+            self.conn.execute("INSERT INTO preferences (profile_id, source_id, kind, item_key, vote, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(profile_id, source_id, kind, item_key) DO UPDATE SET vote = excluded.vote, updated_at = excluded.updated_at", params![profile_id, source_id, cat_kind_str(kind), item_key, vote, now_unix()])?;
+        }
+        Ok(())
+    }
+
+    pub fn preference(
+        &self,
+        profile_id: i64,
+        source_id: &str,
+        kind: CategoryKind,
+        item_key: &str,
+    ) -> Result<i8> {
+        Ok(self.conn.query_row("SELECT vote FROM preferences WHERE profile_id = ?1 AND source_id = ?2 AND kind = ?3 AND item_key = ?4", params![profile_id, source_id, cat_kind_str(kind), item_key], |r| r.get(0)).optional()?.unwrap_or(0))
+    }
+
+    pub fn clear_preferences(&mut self, profile_id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM preferences WHERE profile_id = ?1",
+            [profile_id],
+        )?;
+        Ok(())
+    }
     // --------------------------------------------------------------- progresso
 
     pub fn set_progress(

@@ -1,7 +1,9 @@
 /** Cartões de pôster/canal compartilhados (Início, Continuar assistindo, catálogo, busca). */
 
+import type { Core } from '../core/engine';
+import { parseQuality, type QualityBadge } from '../core/quality';
 import type { ResumeStore, ResumeEntry } from '../core/resume';
-import { episodeTag, ratioOf } from '../core/resume';
+import { episodeTag, ratioOf, seriesOfEpisodeId } from '../core/resume';
 import type { Item } from '../types';
 import { h } from './dom';
 import { lazyImg, releaseImages } from './img';
@@ -24,6 +26,8 @@ export interface CardData {
   toggle?: boolean;
   /** Nota do IMDb (selo amarelo, só texto: vale também no Modo leve). */
   imdb?: number | null;
+  /** Selos de qualidade e idioma extraídos pelo núcleo Rust. */
+  badges?: QualityBadge[];
 }
 
 export interface CardOpts {
@@ -47,13 +51,28 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   const box = h('div', { class: 'pc-img' + (d.logo ? ' logo' : ''), style: { height: o.imgH + 'px' } });
   if (d.img && !o.light) box.appendChild(lazyImg(d.img, o.w, o.imgH, 'pc-photo'));
   else box.appendChild(h('span', { class: 'pc-ph', text: initials(d.name) }));
+  if (d.badges && d.badges.length > 0) {
+    const shown = d.badges.slice(0, 3);
+    box.appendChild(
+      h(
+        'div',
+        { class: 'pc-q' },
+        ...shown.map((b) => h('span', { class: 'q-pill q-' + b.kind, text: b.label })),
+      ),
+    );
+  }
   el.appendChild(box);
   el.classList.toggle('watched', !!d.watched);
-  if (d.watched) el.appendChild(h('span', { class: 'pc-badge', text: '✓ ' + tr('watched.badge') }));
+  if (d.watched) el.appendChild(h('span', { class: 'pc-badge', text: '✓', attrs: { title: tr('watched.badge'), 'aria-label': tr('watched.badge') } }));
   if (d.toggle) el.appendChild(h('span', { class: 'card-w', text: d.watched ? '↺' : '✓', attrs: { title: d.watched ? tr('watched.unmark') : tr('watched.mark') } }));
   if (d.ratio && d.ratio > 0) el.appendChild(h('div', { class: 'mini-progress pc-prog' }, h('i', { style: { width: Math.round(Math.min(1, d.ratio) * 100) + '%' } })));
   if (d.imdb) el.appendChild(h('span', { class: 'pc-imdb' }, h('b', { class: 'imdb-star', text: '★' }), ' ' + ratingText(d.imdb)));
-  el.appendChild(h('div', { class: 'pc-cap ell', text: (d.fav ? '★ ' : '') + (d.num ? d.num + '  ' : '') + d.name }));
+  const capText = (d.num ? d.num + '  ' : '') + d.name;
+  el.appendChild(
+    d.fav
+      ? h('div', { class: 'pc-cap ell' }, h('b', { class: 'pc-fav', text: '★ ' }), capText)
+      : h('div', { class: 'pc-cap ell', text: capText }),
+  );
   if (d.sub) el.appendChild(h('div', { class: 'pc-sub ell', text: d.sub }));
 }
 
@@ -72,11 +91,12 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     const t = resume.seriesTotal(it.id);
     if (!watched && n > 0) sub = t ? tr('watched.n_of', n, t) : tr('watched.n', n);
   }
+  const q = parseQuality(it.name, it.cat);
   return {
     watched,
     toggle: !live,
     id: it.id,
-    name: it.name,
+    name: q.title,
     img: live ? it.logo : it.cover || it.logo,
     logo: live,
     ratio,
@@ -84,6 +104,7 @@ export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
     num: live ? it.n : null,
     sub,
     imdb: it.imdb?.r ?? null,
+    badges: q.badges,
   };
 }
 
@@ -96,5 +117,32 @@ export function cardOfResume(e: ResumeEntry): CardData {
     img: e.img,
     ratio: ratioOf(e),
     sub: tag ? `${tag} · ${e.name}` : '',
+  };
+}
+
+/** Resolve o item único do núcleo correspondente a uma entrada de "Continuar assistindo". */
+export function resolveContinueItem(core: Core, e: ResumeEntry): Item | null {
+  if (e.kind === 'vod') return core.item(e.id);
+  const sid = e.seriesId ?? seriesOfEpisodeId(e.id);
+  return sid ? core.item(sid) : null;
+}
+
+/** Dados de cartão de "Continuar assistindo" unificados com `cardOfItem` (mesmos selos e estado do núcleo). */
+export function cardOfContinue(e: ResumeEntry, item: Item | null, resume: ResumeStore): CardData {
+  if (!item) return cardOfResume(e);
+  const base = cardOfItem(item, resume);
+  if (e.kind === 'episode') {
+    const tag = episodeTag(e);
+    return {
+      ...base,
+      img: base.img || e.img,
+      ratio: ratioOf(e),
+      sub: tag ? `${tag} · ${e.name}` : e.name || base.sub,
+    };
+  }
+  return {
+    ...base,
+    img: base.img || e.img,
+    ratio: base.ratio || ratioOf(e),
   };
 }

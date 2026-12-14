@@ -8,7 +8,7 @@ import type { Core } from '../core/engine';
 import type { Net } from '../core/net';
 import type { PlayerPort } from '../core/effects';
 import { altUrlForItem, type AltConfig } from '../core/altserver';
-import { classifyPlayerError, errorTextKey, isRetryable, type ErrorKind } from '../core/errors';
+import { classifyPlayerError, diagnosticKey, errorTextKey, isRetryable, type ErrorKind } from '../core/errors';
 import {
   isFinished,
   MIN_RESUME_SEC,
@@ -29,6 +29,11 @@ export interface PlaybackDeps {
   core: Core;
   net: Net;
   adapter: PlayerAdapter;
+  initialAspect?: AspectMode;
+  onAspectChanged?: (mode: AspectMode) => void;
+  onOpenLive?: (id: string) => void;
+  formatFor?: (id: string) => 'ts' | 'hls' | null;
+  onFormatWorking?: (id: string, format: 'ts' | 'hls') => void;
   /** Converte retângulo da resolução base para a tela (escala do #stage). */
   toScreen: (r: Rect) => Rect;
   nowSec: () => number;
@@ -53,6 +58,7 @@ interface OpenArgs {
   rect: Rect;
   live: boolean;
   startMs: number;
+  preview?: boolean;
 }
 
 export class PlaybackController implements PlayerPort {
@@ -73,6 +79,12 @@ export class PlaybackController implements PlayerPort {
   pending: PendingResume | null = null;
   /** Reconexão automática em curso (tentativa 1..N). */
   reconnecting = 0;
+  reconnectTotal = 0;
+  openingMs: number | null = null;
+  currentFormat: 'ts' | 'hls' | null = null;
+  private openStarted = 0;
+  private trialFormat: 'ts' | 'hls' | null = null;
+  private formatFallbackTried = false;
   private catchup = false;
   private meta: ResumeMeta | null = null;
   private lastPosMs = 0;
@@ -80,12 +92,19 @@ export class PlaybackController implements PlayerPort {
   private hasPlayed = false;
   private attempt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private offlineTimer: ReturnType<typeof setTimeout> | undefined;
+  private offlineHandler: (() => void) | undefined;
+  private openGeneration = 0;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
   private lastOpen: OpenArgs | null = null;
   private finishedFired = false;
   private pendingArgs: (OpenArgs & { entry: ResumeEntry }) | null = null;
 
   constructor(private readonly d: PlaybackDeps) {
+    const a = d.initialAspect;
+    if (a && ['auto', '16:9', '4:3', '21:9', 'zoom', 'fill'].includes(a)) this.aspect = a;
+    if (d.adapter.name === 'avplay' && this.aspect === 'zoom') this.aspect = 'auto';
+    d.adapter.setAspect(this.aspect);
     d.adapter.on('state', (s) => this.onState(s));
     d.adapter.on('error', (m) => this.onError(m));
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
@@ -122,8 +141,9 @@ export class PlaybackController implements PlayerPort {
 
   /** Texto amigável do último erro (português). */
   errorMessage(): string {
-    const kind = this.lastErrorKind ?? classifyPlayerError(this.lastError);
-    return tr(errorTextKey(kind, !!this.d.tizen));
+    const kind = this.lastErrorKind ?? classifyPlayerError(this.lastError, this.hasPlayed);
+    const key = diagnosticKey(this.d.core.raw, this.lastError, { has_played: this.hasPlayed });
+    return key && key !== 'unknown' ? tr('diagnosis.' + key) : tr(errorTextKey(kind, !!this.d.tizen));
   }
 
   // ------------------------------------------------------------------ eventos do player
@@ -133,6 +153,12 @@ export class PlaybackController implements PlayerPort {
     this.state = s;
     this.clearStall();
     if (s === 'playing') {
+      this.clearOfflineWait();
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.openingMs = Math.max(0, this.nowMs() - this.openStarted);
+      if (this.currentId && this.currentFormat && this.trialFormat && !this.lastOpen?.preview) this.d.onFormatWorking?.(this.currentId, this.currentFormat);
+      this.trialFormat = null;
       this.hasPlayed = true;
       this.attempt = 0;
       this.reconnecting = 0;
@@ -155,10 +181,28 @@ export class PlaybackController implements PlayerPort {
 
   private onError(message: string): void {
     this.clearStall();
+    if (this.retryTimer) return;
     this.lastError = message;
-    this.lastErrorKind = classifyPlayerError(message);
+    this.lastErrorKind = classifyPlayerError(message, this.hasPlayed);
     if (!this.live || this.catchup) this.saveProgress(true);
+    if (this.hasPlayed && this.offline()) { this.lastErrorKind = 'network'; this.waitForOnline(); return; }
+    const cause = diagnosticKey(this.d.core.raw, message, { has_played: this.hasPlayed });
+    if (cause && ['offline', 'auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause)) {
+      this.reconnecting = 0; this.state = 'error'; this.notify(); return;
+    }
+    if (this.live && this.currentFormat && !this.formatFallbackTried && this.lastOpen && (!this.hasPlayed || this.lastErrorKind === 'unsupported' || this.lastErrorKind === 'decode') && this.lastErrorKind !== 'dns' && !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      this.formatFallbackTried = true;
+      this.trialFormat = this.currentFormat === 'ts' ? 'hls' : 'ts';
+      this.attempt = 1; this.reconnectTotal++;
+      this.reconnecting = 1; this.state = 'loading'; this.notify();
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        if (this.lastOpen) void this.open({ ...this.lastOpen, startMs: 0 }, true);
+      }, this.d.core.raw?.playback_retry_delay?.(0) ?? 1000);
+      return;
+    }
     if (this.tryReconnect()) return;
+    this.reconnecting = 0;
     this.state = 'error';
     this.notify();
   }
@@ -167,18 +211,63 @@ export class PlaybackController implements PlayerPort {
   private tryReconnect(): boolean {
     const o = this.lastOpen;
     if (!o || !this.hasPlayed || !this.currentId || this.lastErrorKind === null || !isRetryable(this.lastErrorKind)) return false;
-    const delay = retryDelay(this.attempt);
+    const delay = this.d.core.raw?.playback_retry_delay?.(this.attempt) ?? retryDelay(this.attempt);
     if (delay === null) return false;
     this.attempt++;
+    this.reconnectTotal++;
     this.reconnecting = this.attempt;
     this.state = 'loading';
     this.notify();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      if (this.offline()) { this.attempt--; this.reconnectTotal--; this.waitForOnline(); return; }
       const startMs = !o.live ? Math.max(0, this.lastPosMs - 2000) : 0;
       void this.open({ ...o, startMs }, true);
     }, delay);
     return true;
+  }
+
+  private offline(): boolean { return typeof navigator !== 'undefined' && navigator.onLine === false; }
+
+  private clearOfflineWait(): void {
+    if (this.offlineTimer) clearTimeout(this.offlineTimer);
+    this.offlineTimer = undefined;
+    if (this.offlineHandler && typeof window !== 'undefined') window.removeEventListener('online', this.offlineHandler);
+    this.offlineHandler = undefined;
+  }
+
+  /** Aguardar conectividade não consome uma tentativa de reprodução. */
+  private waitForOnline(): void {
+    if (this.offlineHandler) return;
+    this.state = 'loading'; this.reconnecting = Math.min(this.attempt + 1, PlaybackController.MAX_RETRIES); this.notify();
+    const check = () => {
+      if (!this.offline()) {
+        this.clearOfflineWait();
+        if (!this.tryReconnect()) { this.reconnecting = 0; this.state = 'error'; this.notify(); }
+      } else this.offlineTimer = setTimeout(check, 1000);
+    };
+    this.offlineHandler = check;
+    if (typeof window !== 'undefined') window.addEventListener('online', check);
+    this.offlineTimer = setTimeout(check, 1000);
+  }
+
+  /** Nova tentativa explícita conserva a posição mais recente em VOD. */
+  retry(): void {
+    if (!this.lastOpen) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.clearOfflineWait();
+    const args = this.lastOpen;
+    void this.open({ ...args, startMs: args.live ? 0 : this.lastPosMs });
+  }
+
+  /** Reabre depois de mudar a preferência de formato do canal. */
+  reopenFormat(): void {
+    if (!this.lastOpen || !this.lastOpen.live) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined; this.clearOfflineWait();
+    void this.open({ ...this.lastOpen, startMs: 0 });
   }
 
   /** Total de tentativas automáticas. */
@@ -261,9 +350,16 @@ export class PlaybackController implements PlayerPort {
   // ------------------------------------------------------------------ abertura
 
   private async open(a: OpenArgs, reconnect = false): Promise<void> {
+    const generation = ++this.openGeneration;
+    if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
-    const url = this.d.net.playbackUrl(altUrlForItem(a.req.url, a.id, this.d.altServers()), ua);
+    if (!reconnect) { this.trialFormat = null; this.formatFallbackTried = false; }
+    const format = a.live ? (reconnect ? this.trialFormat ?? this.currentFormat : this.d.formatFor?.(a.id)) ?? null : null;
+    const formatted = format ? this.d.core.raw?.xtream_live_format?.(a.req.url, format) : undefined;
+    this.currentFormat = formatted ? format : null;
+    const url = this.d.net.playbackUrl(altUrlForItem(formatted ?? a.req.url, a.id, this.d.altServers()), ua);
+    this.openStarted = this.nowMs();
     this.lastOpen = a;
     this.currentId = a.id;
     this.currentUrl = a.req.url;
@@ -274,24 +370,28 @@ export class PlaybackController implements PlayerPort {
       this.hasPlayed = false;
       this.attempt = 0;
       this.reconnecting = 0;
+      this.reconnectTotal = 0;
+      this.openingMs = null;
       this.finishedFired = false;
       this.lastPosMs = a.startMs;
       this.lastDurMs = 0;
       this.meta = a.live ? null : this.buildMeta(a.id);
     }
     this.lastSaveMs = this.nowMs();
+    if (!reconnect && a.live && !a.preview) this.d.onOpenLive?.(a.id);
     this.d.adapter.setRect(this.d.toScreen(a.rect));
+    this.d.adapter.setAspect(this.aspect);
     try {
       await this.d.adapter.open(url, {
         live: a.live,
         bufferMs: snap.settings.buffer_ms,
+        bufferTimeoutSec: this.d.core.raw?.buffer_timeout_seconds?.(snap.settings.buffer_ms),
         startMs: a.startMs,
         headers: a.req.headers,
         audioPassthrough: snap.settings.audio_passthrough,
       });
-      this.d.adapter.setAspect(this.aspect);
     } catch (e) {
-      this.onError(e instanceof Error ? e.message : String(e));
+      if (generation === this.openGeneration) this.onError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -308,10 +408,12 @@ export class PlaybackController implements PlayerPort {
     this.pending = null;
     this.pendingArgs = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
     if (live && !this.catchup && id) this.d.resume.setLastLive(id, snap.session?.channel.name ?? '');
     if (this.currentUrl === url && (this.state === 'playing' || this.state === 'buffering' || this.state === 'loading')) {
       this.currentId = id;
       this.live = live;
+      if (live && this.lastOpen?.preview) { this.lastOpen.preview = false; this.d.onOpenLive?.(id); }
       this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
       this.notify();
       return;
@@ -374,6 +476,9 @@ export class PlaybackController implements PlayerPort {
 
   stopAll(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.clearOfflineWait();
+    this.openGeneration++;
     this.clearStall();
     this.d.adapter.stop();
     this.currentId = null;
@@ -399,7 +504,7 @@ export class PlaybackController implements PlayerPort {
       return;
     }
     this.catchup = false;
-    void this.open({ id: itemId, req, rect, live: true, startMs: 0 });
+    void this.open({ id: itemId, req, rect, live: true, startMs: 0, preview: true });
   }
 
   stopPreview(): void {
@@ -412,6 +517,7 @@ export class PlaybackController implements PlayerPort {
 
   setAspect(m: AspectMode): void {
     this.aspect = m;
+    this.d.onAspectChanged?.(m);
     this.d.adapter.setAspect(m);
   }
 

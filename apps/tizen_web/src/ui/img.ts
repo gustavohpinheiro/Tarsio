@@ -109,21 +109,24 @@ export class ImageScheduler {
 
 export const images = new ImageScheduler();
 
-/** Cria um <img> com tamanho fixo (sem reflow), decodificação assíncrona e carga agendada. */
+/**
+ * Cria um <img> com tamanho fixo (sem reflow) e carga agendada.
+ *
+ * A imagem não é escondida enquanto carrega: com `alt=""` o navegador não desenha nada até chegarem os
+ * dados nem quando a URL falha. Esconder com `visibility` e revelar no `load` deixava as capas invisíveis
+ * na TV (Tizen 6.5): a fileira fica numa camada de composição (`will-change: transform`) e o Chromium da TV
+ * não repintava a camada só pela troca de visibilidade; a capa só aparecia quando o foco escalava o cartão.
+ * Pelo mesmo motivo a decodificação é a padrão (síncrona): `decoding="async"` deixava a pintura para depois.
+ */
 export function lazyImg(url: string | null | undefined, w: number, h: number, cls = ''): HTMLImageElement {
   const img = document.createElement('img');
   if (cls) img.className = cls;
   img.width = w;
   img.height = h;
   img.alt = '';
-  img.decoding = 'async';
   img.draggable = false;
-  if (url) {
-    img.style.visibility = 'hidden';
-    const show = () => (img.style.visibility = '');
-    img.addEventListener('load', show);
-    images.request(img as unknown as ImgLike, url, () => (img.style.visibility = 'hidden'));
-  } else img.style.visibility = 'hidden';
+  if (url) images.request(img as unknown as ImgLike, url, () => (img.style.visibility = 'hidden'));
+  else img.style.visibility = 'hidden';
   return img;
 }
 

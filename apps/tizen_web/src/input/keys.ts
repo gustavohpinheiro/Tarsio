@@ -48,6 +48,7 @@ const CODE_MAP: Record<number, LogicalKey> = {
   40: 'down',
   13: 'ok',
   [RETURN_CODE]: 'back',
+  461: 'back',
   8: 'back', // Backspace
   27: 'back', // Escape
   [EXIT_CODE]: 'exit',
@@ -89,10 +90,42 @@ export interface KeyLike {
 }
 
 /** Traduz um evento de teclado para tecla lógica (ou `null` se não mapeada). */
-export function mapKey(e: KeyLike): LogicalKey | null {
-  const m = CODE_MAP[e.keyCode];
-  if (m) return m;
-  return null;
+export type KeyProfile = 'tizen' | 'webos' | 'android' | 'pc';
+export function detectKeyProfile(ua: string): KeyProfile {
+  const env = typeof window === 'undefined' ? undefined : window as unknown as { tizen?: unknown; webOS?: unknown };
+  if (/tizen/i.test(ua) || env?.tizen) return 'tizen';
+  if (/web[o0]?s|netcast/i.test(ua) || env?.webOS) return 'webos';
+  if (/android|aft[bstm]/i.test(ua)) return 'android';
+  return 'pc';
+}
+/** Perfis usam códigos de navegador; o firmware pode omitir teclas físicas. */
+const PROFILE_MAP: Record<KeyProfile, Record<number, LogicalKey>> = {
+  tizen: { 10009: 'back', 10182: 'exit', 10252: 'play_pause', 10073: 'guide', 10133: 'menu' },
+  webos: { 461: 'back', 415: 'play', 19: 'pause', 413: 'stop', 417: 'ff', 412: 'rw' },
+  android: { 4: 'back', 85: 'play_pause', 86: 'stop', 87: 'ff', 88: 'rw', 89: 'rw', 90: 'ff' },
+  pc: {},
+};
+export function defaultBindings(profile: KeyProfile = 'pc'): Record<number, LogicalKey> { return { ...CODE_MAP, ...PROFILE_MAP[profile] }; }
+export function keyName(code: number): string {
+  const names: Record<number, string> = { 37: '←', 38: '↑', 39: '→', 40: '↓', 13: 'OK', 8: 'Backspace', 27: 'Esc', 10009: 'Return', 461: 'Back', 4: 'Back', 112: 'F1', 113: 'F2', 114: 'F3', 115: 'F4', 32: 'Space', 33: 'PgUp', 34: 'PgDn', 73: 'I', 77: 'M', 403: '🔴', 404: '🟢', 405: '🟡', 406: '🔵', 10252: '▶❚❚', 415: '▶', 19: '❚❚', 413: '■', 417: '⏩', 412: '⏪', 427: 'CH+', 428: 'CH−', 457: 'Info', 458: 'Guide', 10133: 'Menu', 10182: 'Exit', 10073: 'Channel List', 85: '▶❚❚', 86: '■', 87: '⏩', 88: '⏪', 89: '⏪', 90: '⏩' };
+  if (names[code]) return names[code];
+  if (code >= 48 && code <= 57) return String(code - 48);
+  if (code >= 96 && code <= 105) return `Num ${code - 96}`;
+  if (code >= 65 && code <= 90) return String.fromCharCode(code);
+  return `#${code}`;
+}
+export function isBackCode(code: number): boolean { return [8, 27, 10009, 461, 4].includes(code); }
+/** Recusa conflitos: nunca remove uma tecla existente, especialmente as essenciais. */
+export function remapKey(code: number, action: LogicalKey, overrides: Record<string, LogicalKey>, profile: KeyProfile): Record<string, LogicalKey> | null {
+  if (!Number.isInteger(code) || code <= 0 || isBackCode(code)) return null;
+  const existing = mapKey({ keyCode: code }, overrides, profile);
+  if (existing && existing !== action) return null;
+  return { ...overrides, [String(code)]: action };
+}
+export function mapKey(e: KeyLike, overrides: Record<string, LogicalKey> = {}, profile: KeyProfile = 'pc'): LogicalKey | null {
+  const base = PROFILE_MAP[profile][e.keyCode] || CODE_MAP[e.keyCode];
+  if (base && ['up', 'down', 'left', 'right', 'ok', 'back'].includes(base)) return base;
+  return overrides[String(e.keyCode)] || base || null;
 }
 
 export function isDigit(k: LogicalKey): boolean {
@@ -114,6 +147,8 @@ export const TIZEN_KEYS_TO_REGISTER = [
   'ChannelUp',
   'ChannelDown',
   'Info',
+  'Menu',
+  'Exit',
   'Guide',
   'ChannelList',
   '0',

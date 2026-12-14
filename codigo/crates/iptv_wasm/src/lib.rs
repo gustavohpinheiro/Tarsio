@@ -13,12 +13,33 @@ pub mod store;
 
 use wasm_bindgen::prelude::*;
 
+/// Atualize sempre que parser M3U, qualidade ou classificação de categorias mudarem.
+pub const PARSED_CACHE_VERSION: u32 = 1;
+
 fn js(e: String) -> JsError {
     JsError::new(&e)
 }
 
 fn ids(json: &str) -> Result<Vec<String>, JsError> {
     serde_json::from_str(json).map_err(|e| js(e.to_string()))
+}
+
+/// Descompressor cujo próximo bloco é solicitado pela casca entre quadros.
+#[wasm_bindgen]
+pub struct Unpacker {
+    inner: blob::Unpacker,
+}
+#[wasm_bindgen]
+impl Unpacker {
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: &[u8]) -> Unpacker {
+        Unpacker {
+            inner: blob::Unpacker::new(data),
+        }
+    }
+    pub fn next(&mut self, limit: usize) -> Result<Vec<u8>, JsError> {
+        self.inner.next(limit).map_err(|e| js(e.to_string()))
+    }
 }
 
 /// Motor exposto ao JavaScript.
@@ -42,7 +63,153 @@ impl Engine {
         }
     }
 
+    /// Incrementar ao alterar interpretação M3U, qualidade, categorias ou o formato de cache.
+    pub fn parsed_cache_version(&self) -> u32 {
+        PARSED_CACHE_VERSION
+    }
+
+    /// Classificação pura de evidências, sem acesso à rede.
+    pub fn diagnostic_key(&self, evidence_json: &str) -> Result<String, JsError> {
+        let evidence = serde_json::from_str(evidence_json)
+            .map_err(|e| js(format!("evidências inválidas: {e}")))?;
+        Ok(iptv_core::diagnostics::diagnostic_key(&evidence).to_owned())
+    }
+
+    pub fn buffer_timeout_seconds(&self, buffer_ms: u32) -> u32 {
+        iptv_core::playback::buffer_timeout_seconds(buffer_ms)
+    }
+
+    pub fn xtream_preferred_format(
+        &self,
+        account: Option<String>,
+        channel: Option<String>,
+    ) -> String {
+        iptv_core::xtream::preferred_live_format(account.as_deref(), channel.as_deref()).to_owned()
+    }
+
+    pub fn xtream_live_format(&self, url: &str, format: &str) -> Option<String> {
+        iptv_core::xtream::with_live_format(url, format)
+    }
+
+    pub fn playback_retry_delay(&self, attempt: usize) -> Option<u32> {
+        iptv_core::retry::playback_retry_delay(attempt)
+    }
+
     // ---- fontes e catálogo
+
+    pub fn xtream_stage_begin(&mut self, source_id: &str) {
+        self.inner.xtream_stage_begin(source_id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn xtream_stage_part(
+        &mut self,
+        base: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+        categories: &str,
+        items: &str,
+    ) -> Result<String, JsError> {
+        self.inner
+            .xtream_stage_part(base, username, password, kind, categories, items)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn xtream_stage_chunk(
+        &mut self,
+        base: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+        categories: &str,
+        items: &str,
+        last: bool,
+    ) -> Result<String, JsError> {
+        self.inner
+            .xtream_stage_chunk(base, username, password, kind, categories, items, last)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn xtream_trust_cache(&mut self) {
+        self.inner.xtream_trust_cache();
+    }
+    pub fn xtream_accept_shrink(&mut self) -> Result<(), JsError> {
+        self.inner.xtream_accept_shrink().map_err(js)
+    }
+
+    pub fn xtream_stage_validate(&self) -> Result<(), JsError> {
+        self.inner.xtream_stage_validate().map_err(js)
+    }
+    pub fn xtream_stage_commit(&mut self) -> Result<(), JsError> {
+        self.inner.xtream_stage_commit().map_err(js)
+    }
+
+    pub fn source_diff_begin(&mut self) -> Result<(), JsError> {
+        self.inner.source_diff_begin().map_err(js)
+    }
+    pub fn source_diff_step(&mut self, budget: usize) -> Result<bool, JsError> {
+        self.inner.source_diff_step(budget).map_err(js)
+    }
+    pub fn source_diff_counts(&self) -> Result<String, JsError> {
+        self.inner
+            .source_diff_counts()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+    pub fn source_diff_added_page(
+        &self,
+        kind: usize,
+        offset: usize,
+        limit: usize,
+    ) -> Result<String, JsError> {
+        self.inner
+            .source_diff_added_page(kind, offset, limit)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+    pub fn source_diff_clear_step(&mut self, budget: usize) -> bool {
+        self.inner.source_diff_clear_step(budget)
+    }
+
+    pub fn source_diff_clear(&mut self) {
+        self.inner.source_diff_clear();
+    }
+
+    pub fn source_diff_result(&mut self) -> Result<String, JsError> {
+        self.inner
+            .source_diff_result()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn abort_source_staging(&mut self) {
+        self.inner.abort_source_staging();
+    }
+
+    /// Regra compartilhada de vencimento para a casca Tizen.
+    pub fn refresh_due(
+        &self,
+        hours: Option<u32>,
+        last_ms: Option<f64>,
+        now_ms: f64,
+        playing: bool,
+    ) -> bool {
+        iptv_app::refresh::refresh_due(hours, last_ms.map(|n| n as i64), now_ms as i64, playing)
+    }
+
+    pub fn refresh_retry_due(
+        &self,
+        hours: Option<u32>,
+        last_ms: Option<f64>,
+        failures: u32,
+        now_ms: f64,
+    ) -> bool {
+        iptv_app::refresh::retry_due(hours, last_ms.map(|n| n as i64), failures, now_ms as i64)
+    }
 
     /// Carrega uma playlist M3U direto de bytes (sem passar por JSON).
     pub fn load_m3u(
@@ -71,6 +238,62 @@ impl Engine {
 
     pub fn load_m3u_push(&mut self, chunk: &[u8]) -> Result<(), JsError> {
         self.inner.load_m3u_push(chunk).map_err(js)
+    }
+
+    pub fn trust_current_m3u(&mut self) -> Result<(), JsError> {
+        self.inner.trust_current_m3u().map_err(js)
+    }
+    pub fn accept_m3u_shrink(&mut self) -> Result<(), JsError> {
+        self.inner.accept_m3u_shrink().map_err(js)
+    }
+    pub fn load_m3u_packed_cache(
+        &mut self,
+        id: &str,
+        data: &[u8],
+        base: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner
+            .load_m3u_packed_cache(id, data, base.as_deref())
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn parsed_cache_epoch(&self) -> f64 {
+        self.inner.parsed_cache_epoch() as f64
+    }
+    pub fn parsed_cache_page(
+        &self,
+        source: &str,
+        kind: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<String, JsError> {
+        self.inner
+            .parsed_cache_page(source, kind, offset, limit)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+    pub fn parsed_cache_begin(&mut self, source: &str) -> Result<(), JsError> {
+        self.inner.parsed_cache_begin(source).map_err(js)
+    }
+    pub fn parsed_cache_push(&mut self, kind: &str, data: &str) -> Result<usize, JsError> {
+        self.inner.parsed_cache_push(kind, data).map_err(js)
+    }
+    pub fn parsed_cache_commit(&mut self) -> Result<String, JsError> {
+        self.inner
+            .parsed_cache_commit()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn load_m3u_prepare(&mut self) -> Result<(), JsError> {
+        self.inner.load_m3u_prepare().map_err(js)
+    }
+    pub fn load_m3u_commit(&mut self) -> Result<String, JsError> {
+        self.inner
+            .load_m3u_commit()
+            .map(|v| v.to_string())
+            .map_err(js)
     }
 
     pub fn load_m3u_end(&mut self) -> Result<String, JsError> {
@@ -339,6 +562,21 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn epg_import_begin(&mut self, bytes: &[u8], from: f64, to: f64) -> Result<(), JsError> {
+        self.inner
+            .epg_import_begin(bytes, from as i64, to as i64)
+            .map_err(js)
+    }
+    pub fn epg_import_step(&mut self, limit: usize) -> Result<bool, JsError> {
+        self.inner.epg_import_step(limit).map_err(js)
+    }
+    pub fn epg_import_finish(&mut self) -> Result<String, JsError> {
+        self.inner
+            .epg_import_finish()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
     pub fn clear_epg(&mut self) {
         self.inner.clear_epg();
     }
@@ -377,8 +615,41 @@ impl Engine {
 
     // ---- usuário
 
+    pub fn recommendation_revision(&self) -> String {
+        self.inner.recommendation_revision()
+    }
+
+    pub fn vote(&self, id: &str) -> i8 {
+        self.inner.vote(id)
+    }
+    pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
+        self.inner.toggle_vote(id, vote)
+    }
+    pub fn clear_recommendation_history(&mut self, now: f64) {
+        self.inner.clear_recommendation_history(now as i64);
+    }
+    pub fn recommendations_begin(&mut self, now: f64, watched_json: &str) -> Result<bool, JsError> {
+        let watched: Vec<String> =
+            serde_json::from_str(watched_json).map_err(|e| js(e.to_string()))?;
+        Ok(self.inner.recommendations_begin(now as i64, &watched))
+    }
+    pub fn recommendations_total(&self) -> u32 {
+        self.inner.recommendations_total() as u32
+    }
+
+    pub fn recommendations_step(&mut self, offset: u32, limit: u32) -> u32 {
+        self.inner
+            .recommendations_step(offset as usize, limit as usize) as u32
+    }
+    pub fn recommendations_finish(&mut self) -> String {
+        self.inner.recommendations_finish().to_string()
+    }
     pub fn toggle_favorite(&mut self, id: &str) -> bool {
         self.inner.toggle_favorite(id)
+    }
+
+    pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: f64) {
+        self.inner.set_recommendation_watched(id, on, now as i64);
     }
 
     pub fn set_progress(&mut self, id: &str, pos: f64, dur: f64, now: f64) {
@@ -486,6 +757,12 @@ impl ImdbJob {
     /// Itens do catálogo a casar.
     pub fn needed(&self) -> u32 {
         self.inner.as_ref().map_or(0, |j| j.needed_len() as u32)
+    }
+
+    /// Prévia O(1) de itens da fila que já encontraram título compatível em `title.basics`
+    /// (antes de `title.ratings` e do desempate final).
+    pub fn matched(&self) -> u32 {
+        self.inner.as_ref().map_or(0, |j| j.matched_len() as u32)
     }
 
     /// Termina e devolve o JSON `{records, stats, processed}`. `now` = instante Unix (JS).
@@ -637,4 +914,22 @@ pub fn blob_is_packed(bytes: &[u8]) -> bool {
 #[wasm_bindgen]
 pub fn blob_unpack(bytes: &[u8]) -> Result<Vec<u8>, JsError> {
     blob::unpack(bytes).map_err(js)
+}
+
+/// Reconhece marcas de qualidade e idioma no nome/grupo e devolve JSON `{title, badges}`.
+#[wasm_bindgen]
+pub fn parse_quality(name: &str, group: Option<String>) -> String {
+    let info = iptv_core::quality::parse_quality(name, group.as_deref());
+    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Regra compartilhada de agendamento, com horários Unix em milissegundos.
+#[wasm_bindgen]
+pub fn source_refresh_due(
+    hours: Option<u32>,
+    last_ms: Option<f64>,
+    now_ms: f64,
+    playing: bool,
+) -> bool {
+    iptv_app::refresh::refresh_due(hours, last_ms.map(|n| n as i64), now_ms as i64, playing)
 }

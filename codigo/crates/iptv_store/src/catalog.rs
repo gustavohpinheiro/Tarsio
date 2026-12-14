@@ -996,6 +996,16 @@ impl Store {
         )
     }
 
+    /// Total da geração atual incluindo categorias ocultas ou bloqueadas.
+    pub fn source_catalog_count(&self, source_id: &str) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM channels WHERE source_id = ?1 AND generation = s.generation) +
+                    (SELECT COUNT(*) FROM vod WHERE source_id = ?1 AND generation = s.generation) +
+                    (SELECT COUNT(*) FROM series WHERE source_id = ?1 AND generation = s.generation)
+             FROM sources s WHERE s.id = ?1", [source_id], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
     /// Total de canais visíveis (mesmo filtro de [`Store::channels_page`]).
     pub fn channel_count(&self, source_id: &str, category: Option<&str>) -> Result<usize> {
         self.count_items(CategoryKind::Live, source_id, category, PageOpts::default())

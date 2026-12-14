@@ -15,6 +15,7 @@ export interface OpenOptions {
   live: boolean;
   /** Buffer inicial desejado (ms). */
   bufferMs: number;
+  bufferTimeoutSec?: number;
   /** Posição inicial (ms) para retomar VOD. */
   startMs?: number;
   headers?: Record<string, string>;
@@ -48,6 +49,7 @@ export interface PlayerAdapter {
   position(): number;
   duration(): number;
   tracks(): TrackInfo[];
+  videoQuality?(): VideoQuality | null;
   selectTrack(track: TrackInfo): void;
   /** Define o retângulo de vídeo na tela (coordenadas da resolução base 1920x1080). */
   setRect(r: Rect): void;
@@ -56,7 +58,7 @@ export interface PlayerAdapter {
   destroy(): void;
 }
 
-export type AspectMode = 'auto' | '16:9' | '4:3' | 'fill';
+export type AspectMode = 'auto' | '16:9' | '4:3' | '21:9' | 'zoom' | 'fill';
 
 export const FULLSCREEN: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
 
@@ -110,4 +112,55 @@ export function sniffBytes(b: Uint8Array): 'hls' | 'ts' | 'file' {
   if (hls) return 'hls';
   if (b.length > 0 && b[0] === 0x47 && (b.length <= 188 || b[188] === 0x47)) return 'ts';
   return 'file';
+}
+
+/** Retângulo centralizado para uma proporção forçada, em coordenadas do adaptador. */
+export function aspectRect(r: Rect, mode: AspectMode): Rect {
+  const ratio = mode === '16:9' ? 16 / 9 : mode === '4:3' ? 4 / 3 : mode === '21:9' ? 2.39 : 0;
+  if (!ratio) return { ...r };
+  const w = Math.round(Math.min(r.w, r.h * ratio));
+  const h = Math.round(Math.min(r.h, r.w / ratio));
+  return { x: Math.round(r.x + (r.w - w) / 2), y: Math.round(r.y + (r.h - h) / 2), w, h };
+}
+
+export interface VideoQuality { width: number; height: number; hdr?: boolean; codec?: string; bitrate?: number }
+export function classifyQuality(q: VideoQuality | null): string | null {
+  if (!q || !q.width || !q.height) return null;
+  if (q.width >= 3800 || q.height >= 2000) return '4K';
+  if (q.width >= 1900 || q.height >= 1000) return 'FULL HD';
+  if (q.width >= 1200 || q.height >= 700) return 'HD';
+  return 'SD';
+}
+export function codecName(s: string): string {
+  if (/hevc|hvc1|hev1|h\.?265/i.test(s)) return 'HEVC';
+  if (/avc|h\.?264/i.test(s)) return 'H.264';
+  return '';
+}
+
+/** Letterbox centralizado; SAR converte pixels codificados em pixels de exibição. */
+export function letterboxRect(r: Rect, width: number, height: number, sar = 1): Rect {
+  if (!(width > 0 && height > 0 && sar > 0)) return { ...r };
+  const ratio = width * sar / height;
+  const w = Math.round(Math.min(r.w, r.h * ratio));
+  const h = Math.round(Math.min(r.h, r.w / ratio));
+  return { x: Math.round(r.x + (r.w - w) / 2), y: Math.round(r.y + (r.h - h) / 2), w, h };
+}
+export function parsePixelAspect(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
+  if (typeof value === 'string') {
+    const pair = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/.exec(value);
+    if (pair && Number(pair[1]) > 0 && Number(pair[2]) > 0) return Number(pair[1]) / Number(pair[2]);
+    const n = Number(value); if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+export function pixelAspect(value: unknown): number { return parsePixelAspect(value) ?? 1; }
+
+/** Sem SAR, formatos comumente anamórficos dependem do letterbox do firmware. */
+export function automaticVideoRect(r: Rect, width: number, height: number, sar: number | null): Rect {
+  if (!(width > 0 && height > 0)) return { ...r };
+  const sdAnamorphic = height <= 576 && [720, 704, 544, 528, 480, 352].includes(width);
+  const hdvAnamorphic = height === 1080 && [1440, 960, 1280].includes(width);
+  if (sar === null && (sdAnamorphic || hdvAnamorphic)) return { ...r };
+  return letterboxRect(r, width, height, sar ?? 1);
 }

@@ -34,6 +34,7 @@ pub struct Fetched {
     /// URLs de EPG declaradas na lista (apenas informativo; o usuário decide usá-las).
     pub epg_urls: Vec<String>,
     pub warnings: usize,
+    pub incomplete: bool,
 }
 
 fn percent_encode(seg: &str) -> String {
@@ -104,6 +105,7 @@ pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
         catalog: Catalog::from_m3u(p.catalog),
         epg_urls: p.epg_urls,
         warnings: p.warnings,
+        incomplete: p.incomplete || iptv_core::m3u::invalid_payload_prefix(bytes),
     }
 }
 
@@ -220,6 +222,7 @@ fn fetch_xtream(
         },
         epg_urls: Vec::new(),
         warnings: 0,
+        incomplete: false,
     })
 }
 

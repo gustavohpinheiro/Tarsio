@@ -15,9 +15,12 @@ export function tizenVersion(ua: string | undefined): number | null {
   return m ? parseFloat(m[1]) : null;
 }
 
-/** TVs Tizen até 4.0 (2018 e anteriores), build legado ou até 1 GB de RAM: Modo leve ligado de início. */
+/**
+ * TVs Tizen até 4.0 (2018 e anteriores) ou até 1 GB de RAM: Modo leve ligado de início.
+ * O build wasm legado sozinho não liga: o Chromium 85 da Tizen 6.5 (TVs de 2021, 2 GB) também cai
+ * no build legado e perdia as capas sem precisar.
+ */
 export function shouldAutoLight(env: PerfEnv): boolean {
-  if (env.legacyWasm) return true;
   if (env.deviceMemory !== undefined && env.deviceMemory <= 1) return true;
   const v = tizenVersion(env.userAgent);
   return v !== null && v < 5;

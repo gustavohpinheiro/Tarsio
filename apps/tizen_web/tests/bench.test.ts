@@ -18,6 +18,11 @@ const available = fs.existsSync(glue);
 interface Eng {
   load_m3u(id: string, bytes: Uint8Array, base?: string | null): string;
   prepare_search(): void;
+  toggle_vote(id: string, vote: number): number;
+  recommendations_begin(now: number, watched: string): boolean;
+  recommendations_total(): number;
+  recommendations_step(offset: number, limit: number): number;
+  recommendations_finish(): string;
   counts(): string;
   categories(kind: string): string;
   items_page(kind: string, cat: string, off: number, lim: number): string;
@@ -74,6 +79,33 @@ describe.skipIf(!available)('benchmark: catálogo sintético de 300 mil itens', 
     const cats = JSON.parse(e.categories('vod')) as { id: string; name: string; count: number }[];
     const big = cats.reduce((a, b) => (b.count > a.count ? b : a));
     const small = cats.find((x) => x.count > 100 && x.count < 600) ?? cats[1];
+
+    // O cálculo usa janelas pequenas para ceder a thread entre chamadas.
+    const seeds = page('vod')('', 0, 64).items;
+    for (const seed of seeds) e.toggle_vote(seed.id, 1);
+    const recStart = performance.now();
+    const hasRecommendations = e.recommendations_begin(1_700_000_000, '[]');
+    const beginMs = ms(recStart);
+    expect(hasRecommendations).toBe(true);
+    const candidateCount = e.recommendations_total();
+    expect(candidateCount).toBeLessThanOrEqual(3000);
+    const slices: number[] = [];
+    for (let offset = 0; offset < candidateCount;) {
+      const started = performance.now();
+      do { offset = e.recommendations_step(offset, 100); } while (offset < candidateCount && performance.now() - started < 10);
+      slices.push(ms(started));
+    }
+    const recommendations = JSON.parse(e.recommendations_finish()) as Item[];
+    const totalMs = ms(recStart);
+    const beginRepeats: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const started = performance.now();
+      e.recommendations_begin(1_700_000_000, '[]');
+      beginRepeats.push(ms(started));
+    }
+    console.log('BENCH_RECOMMENDATIONS', JSON.stringify({ total_ms: totalMs, begin_ms: beginMs, begin_repeats_ms: stats(beginRepeats), candidates: candidateCount, slice_ms: stats(slices), count: recommendations.length }));
+    expect(recommendations.length).toBeGreaterThan(0);
+    expect(Math.max(...slices)).toBeLessThan(16);
 
     // 1) tecla: pedir uma página do núcleo (100 itens) — ocorre ao rolar para fora do cache
     const pageT: number[] = [];
