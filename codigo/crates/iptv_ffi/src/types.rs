@@ -282,6 +282,7 @@ pub struct SourceInfo {
     pub busy: bool,
     /// Último erro de atualização (mensagem segura, sem credenciais).
     pub error: Option<String>,
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -913,6 +914,7 @@ pub enum EngineEvent {
     SourceRefreshFailed {
         source_id: String,
         message: String,
+        code: String,
     },
     EpgImported {
         programmes: u64,

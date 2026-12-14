@@ -260,6 +260,7 @@ pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
         Some(401) => "auth",
         Some(403) => "forbidden",
         Some(404 | 410) => "removed",
+        Some(429) => "rate_limited",
         Some(500..=599) => "provider_down",
         _ if message.contains("network")
             || message.contains("failed to fetch")

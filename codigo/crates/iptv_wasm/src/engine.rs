@@ -581,7 +581,7 @@ pub struct Engine {
 }
 
 struct ImdbQueueJob {
-    epoch: u64, revision: u64, pos: usize, series: bool, dataset_at: Option<i64>,
+    epoch: u64, revision: u64, pos: usize, series: bool, dataset_at: Option<i64>, all: bool,
     names: [HashMap<String, String>; 2],
     needed: iptv_ratings::NeededSet,
 }
@@ -3210,7 +3210,13 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.imdb_queue_job = Some(ImdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, dataset_at: None, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+            pos: 0, series: false, dataset_at: None, all: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+    }
+
+    /// Reconta todos os itens sem apagar as notas ainda publicadas.
+    pub fn imdb_queue_begin_all(&mut self) {
+        self.imdb_queue_begin();
+        if let Some(job) = self.imdb_queue_job.as_mut() { job.all = true; }
     }
 
     /// Compatibilidade: mantém o cache negativo enquanto não houver data por título.
@@ -3239,7 +3245,7 @@ impl Engine {
             let names = &job.names[usize::from(job.series)];
             let group = cat.and_then(|id| names.get(id)).map_or("", String::as_str);
             job.needed.add_if(kind, title, year, group, |k, key| {
-                job.dataset_at.map_or_else(|| !self.ratings.is_seen(k.as_char(), key), |at| self.ratings.needs_dataset(k.as_char(), key, at))
+                job.all || job.dataset_at.map_or_else(|| !self.ratings.is_seen(k.as_char(), key), |at| self.ratings.needs_dataset(k.as_char(), key, at))
             });
             job.pos += 1;
             remaining -= 1;
@@ -4307,6 +4313,10 @@ impl Engine {
             .step(limit)
     }
 
+    pub fn epg_import_source_abort(&mut self) {
+        self.guide_source_job = None;
+    }
+
     pub fn epg_import_source_finish(&mut self, now: i64) -> Result<Value, String> {
         if self.guide_job_epoch != self.store.epoch {
             self.guide_source_job = None;
@@ -4321,7 +4331,7 @@ impl Engine {
             src.last_loaded_at = Some(now);
             src.channel_count = stats.epg_channels as u64;
             src.programme_count = stats.kept;
-            src.last_error = None;
+            src.last_error = stats.incomplete.then(|| "epg_incomplete".to_string());
         }
         self.guide.set_source_data(sid, sg);
         Ok(json!({
@@ -4330,6 +4340,7 @@ impl Engine {
             "kept": stats.kept,
             "matched": self.guide.bindings.len(),
             "skipped_invalid": stats.skipped_invalid,
+            "incomplete": stats.incomplete,
         }))
     }
 

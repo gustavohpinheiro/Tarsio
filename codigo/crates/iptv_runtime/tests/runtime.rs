@@ -203,6 +203,9 @@ fn falha_http_gera_aviso_e_mantem_catalogo_anterior() {
     let dir = tempfile::tempdir().unwrap();
     let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
     let src = m3u_source("s1", &format!("{}/l.m3u", srv.base));
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    rt.set_listener(Some(Arc::new(move |event| captured.lock().unwrap().push(event))));
     rt.dispatch(Action::AddSource(src.clone()));
     idle(&rt);
     assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
@@ -211,6 +214,9 @@ fn falha_http_gera_aviso_e_mantem_catalogo_anterior() {
     rt.dispatch(Action::RefreshSource("s1".into()));
     idle(&rt);
     assert!(rt.last_error("s1").is_some());
+    assert_eq!(rt.last_error_details("s1").unwrap().1, "provider_down");
+    assert!(events.lock().unwrap().iter().any(|event| matches!(event,
+        RuntimeEvent::SourceRefreshFailed { code, .. } if code == "provider_down")));
     assert!(matches!(
         rt.snapshot().notice,
         Some(iptv_app::state::Notice::FetchFailed { .. })
@@ -218,6 +224,73 @@ fn falha_http_gera_aviso_e_mantem_catalogo_anterior() {
     // catálogo antigo intacto
     assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
     assert!(rt.busy_sources().is_empty());
+}
+
+#[test]
+fn atualizacao_entrega_codigo_tipado_para_cada_http_sem_expor_segredo() {
+    use std::sync::atomic::AtomicU16;
+    use std::time::Instant;
+    let status = Arc::new(AtomicU16::new(200));
+    let response = Arc::clone(&status);
+    let srv = serve(move |_| {
+        let code = response.load(Ordering::Relaxed);
+        (code, if code == 200 { M3U.into() } else { "erro".into() })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    rt.set_listener(Some(Arc::new(move |event| captured.lock().unwrap().push((event, Instant::now())))));
+    rt.dispatch(Action::AddSource(m3u_source("s1", &format!("{}/l.m3u?password=SEGREDO", srv.base))));
+    idle(&rt);
+    for (http, expected) in [(401, "auth"), (403, "forbidden"), (404, "removed"),
+        (429, "rate_limited"), (500, "provider_down"), (503, "provider_down")] {
+        events.lock().unwrap().clear();
+        status.store(http, Ordering::Relaxed);
+        let start = Instant::now();
+        rt.dispatch(Action::RefreshSource("s1".into()));
+        idle(&rt);
+        let (message, code) = rt.last_error_details("s1").unwrap();
+        assert_eq!(code, expected);
+        assert!(!message.contains("SEGREDO"));
+        let captured = events.lock().unwrap();
+        let (_, when) = captured.iter().find(|(event, _)| matches!(event,
+            RuntimeEvent::SourceRefreshFailed { code, message, .. }
+                if code == expected && !message.contains("SEGREDO"))).unwrap();
+        if std::env::var_os("FALHAS_MEDIR").is_some() {
+            println!("TEMPO android_evento {http} {:.1}", when.duration_since(start).as_secs_f64() * 1000.0);
+        }
+        drop(captured);
+        assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    }
+}
+
+#[test]
+fn atualizacao_por_timeout_emite_codigo_e_preserva_catalogo() {
+    let stalled = Arc::new(AtomicBool::new(false));
+    let response = Arc::clone(&stalled);
+    let srv = serve(move |_| {
+        if response.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(2500)); }
+        (200, M3U.into())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = NetConfig { timeout: Duration::from_millis(1500), connect_timeout: Duration::from_millis(1500), ..NetConfig::default() };
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), cfg).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    rt.set_listener(Some(Arc::new(move |event| captured.lock().unwrap().push(event))));
+    rt.dispatch(Action::AddSource(m3u_source("s1", &format!("{}/l.m3u", srv.base))));
+    idle(&rt);
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    stalled.store(true, Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    idle(&rt);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(rt.last_error_details("s1").unwrap().1, "timeout");
+    assert!(events.lock().unwrap().iter().any(|event| matches!(event,
+        RuntimeEvent::SourceRefreshFailed { code, .. } if code == "timeout")));
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
 }
 
 #[test]
@@ -401,6 +474,25 @@ fn importa_epg_em_lotes_e_consulta_agora_proximo() {
     let (cur, next) = rt.read(|st| st.now_next("a.br", now).unwrap());
     assert_eq!(cur.unwrap().title, "Agora");
     assert_eq!(next.unwrap().title, "Depois");
+}
+
+#[test]
+fn xmltv_sem_fechamento_importa_programa_e_registra_aviso() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let fmt = |t: i64| {
+        let c = iptv_core::timeutil::to_civil(t);
+        format!("{:04}{:02}{:02}{:02}{:02}{:02} +0000", c.year, c.month, c.day, c.hour, c.minute, c.second)
+    };
+    let xml = format!("<tv><channel id=\"a.br\"><display-name>Canal</display-name></channel><programme start=\"{}\" stop=\"{}\" channel=\"a.br\"><title>Agora</title></programme>", fmt(now - 600), fmt(now + 600));
+    let srv = serve(move |_| (200, xml.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = rt.write(|store| store.add_manual_epg_source("Guia", &format!("{}/guia", srv.base))).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    assert_eq!(rt.import_epg_source_blocking(&source.id, &cancel).unwrap(), 1);
+    let source = rt.read(|store| store.epg_source(&source.id).unwrap().unwrap());
+    assert_eq!(source.last_error.as_deref(), Some("epg_incomplete"));
+    assert_eq!(source.programme_count, 1);
 }
 
 #[test]

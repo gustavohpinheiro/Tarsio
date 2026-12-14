@@ -91,6 +91,7 @@ pub enum RuntimeEvent {
     SourceRefreshFailed {
         source_id: String,
         message: String,
+        code: String,
     },
     EpgImported {
         programmes: u64,
@@ -135,7 +136,7 @@ struct Inner {
     /// Fontes com atualização em andamento.
     busy: Mutex<BTreeSet<String>>,
     /// Último erro por fonte (limpo quando uma atualização termina bem).
-    errors: Mutex<HashMap<String, String>>,
+    errors: Mutex<HashMap<String, (String, String)>>,
     /// Trabalho de notas do IMDb.
     imdb: Mutex<ratings::ImdbRuntimeState>,
     /// Conferência pela capa (TMDb) e a chave da sessão (só na memória).
@@ -470,6 +471,10 @@ impl Runtime {
 
     /// Último erro de atualização da fonte, se houver.
     pub fn last_error(&self, source_id: &str) -> Option<String> {
+        lock(&self.inner.errors).get(source_id).map(|(message, _)| message.clone())
+    }
+
+    pub fn last_error_details(&self, source_id: &str) -> Option<(String, String)> {
         lock(&self.inner.errors).get(source_id).cloned()
     }
 
@@ -657,7 +662,7 @@ impl Runtime {
             if cancel.load(Ordering::Relaxed) {
                 return Err(RuntimeError::Cancelled);
             }
-            parsed.map_err(|e| match e {
+            let stats = parsed.map_err(|e| match e {
                 xmltv::XmltvError::Xml(_) => {
                     RuntimeError::Invalid(iptv_core::epg::epg_err::INVALID_XML.into())
                 }
@@ -680,8 +685,11 @@ impl Runtime {
                 iptv_core::epg::normalize_schedule(&mut list);
                 all_progs.extend(list);
             }
-            let (_, prog_count) = lock(&self.inner.writer)
-                .replace_epg_source_data(epg_source_id, channels, all_progs, now)?;
+            let mut writer = lock(&self.inner.writer);
+            let (_, prog_count) = writer.replace_epg_source_data(epg_source_id, channels, all_progs, now)?;
+            if stats.incomplete {
+                writer.record_epg_source_error(epg_source_id, "epg_incomplete")?;
+            }
             Ok(prog_count as u64)
         })();
         if let Err(ref e) = res {
@@ -1150,10 +1158,12 @@ impl Inner {
             Err(RuntimeError::Cancelled) => self.emit(RuntimeEvent::StateChanged),
             Err(e) => {
                 let message = e.user_message();
-                lock(&self.errors).insert(source.id.clone(), message.clone());
+                let code = e.diagnostic_code().to_string();
+                lock(&self.errors).insert(source.id.clone(), (message.clone(), code.clone()));
                 self.emit(RuntimeEvent::SourceRefreshFailed {
                     source_id: source.id.clone(),
                     message,
+                    code,
                 });
                 self.dispatch(Action::SourceFetchFailed {
                     source_id: source.id,

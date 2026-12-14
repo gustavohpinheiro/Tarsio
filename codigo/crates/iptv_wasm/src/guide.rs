@@ -35,6 +35,7 @@ pub struct ImportStats {
     pub kept: u64,
     pub matched: usize,
     pub skipped_invalid: u64,
+    pub incomplete: bool,
 }
 
 #[derive(Clone)]
@@ -273,6 +274,7 @@ impl GuideSourceJob {
     }
 
     pub fn finish(self) -> (String, SourceGuide, ImportStats) {
+        let incomplete = self.reader.stats().incomplete;
         let mut channels = self.channels;
         if self.index.is_none() {
             for ch in &mut channels {
@@ -298,6 +300,7 @@ impl GuideSourceJob {
             kept,
             matched: 0,
             skipped_invalid: self.skipped_invalid,
+            incomplete,
         };
         (self.source_id, sg, stats)
     }

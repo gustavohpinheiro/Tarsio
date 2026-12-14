@@ -34,6 +34,21 @@ impl From<SecretError> for RuntimeError {
 pub type Result<T> = std::result::Result<T, RuntimeError>;
 
 impl RuntimeError {
+    /// Código estável do núcleo para apresentação de falhas de atualização.
+    pub fn diagnostic_code(&self) -> &'static str {
+        use iptv_core::diagnostics::{diagnostic_key, DiagnosticEvidence};
+        let (message, http_status) = match self {
+            RuntimeError::Net(NetError::Http(status)) => (String::new(), Some(*status)),
+            RuntimeError::Net(NetError::Dns) => ("dns".into(), None),
+            RuntimeError::Net(NetError::Timeout) => ("timeout".into(), None),
+            RuntimeError::Net(NetError::Connect | NetError::Io(_)) => ("network".into(), None),
+            RuntimeError::Invalid(_) => ("source_invalid".into(), None),
+            RuntimeError::AuthFailed | RuntimeError::MissingSecret => ("account_auth".into(), None),
+            _ => (String::new(), None),
+        };
+        diagnostic_key(&DiagnosticEvidence { message, http_status, ..Default::default() })
+    }
+
     /// Mensagem curta e segura para o usuário (sem URLs nem credenciais).
     pub fn user_message(&self) -> String {
         match self {
