@@ -730,7 +730,7 @@ export class App implements Ctx {
     this.navigationOverlay?.remove();
     this.navigationOverlay = null;
     this.closeOverlay();
-    if (['movies', 'series', 'search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
+    if (['search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
       const label = route === 'movies' || route === 'series' ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
       const overlay = h('div', { class: 'splash boot-overlay' }, loadingIndicator(label));
       this.navigationOverlay = overlay;
@@ -909,8 +909,13 @@ export class App implements Ctx {
   }
 
   private mount(key: string, snap: Snapshot): void {
-    this.screen?.onHide?.();
-    this.screen?.el.remove();
+    const previous = this.screen;
+    const slide = !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
+    previous?.onHide?.();
+    if (slide && previous) {
+      previous.el.classList.add('navigation-exit');
+      window.setTimeout(() => previous.el.remove(), 220);
+    } else previous?.el.remove();
     if (key !== 'live' && key !== 'player') this.playback.stopPreview();
     let s: Screen;
     switch (key) {
@@ -952,7 +957,9 @@ export class App implements Ctx {
     }
     this.screen = s;
     this.screenKey = key;
+    if (slide) s.el.classList.add('navigation-enter');
     this.ui.insertBefore(s.el, this.ui.firstChild);
+    if (slide) window.setTimeout(() => s.el.classList.remove('navigation-enter'), 220);
     s.onShow?.();
     void snap;
   }

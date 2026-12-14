@@ -2197,3 +2197,11 @@ body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom
 .detail-ep-plot { font-size: 18px; color: var(--muted); line-height: 1.3; margin-top: 4px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .detail-tmdb-attr { margin-top: 24px; font-size: 17px; color: var(--muted); opacity: .9; }
 body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-thumb { display: none; }
+
+/* A navegação do menu conserva a composição enquanto as colunas entram. */
+.navigation-enter > .content { animation: navigation-content .18s ease-out both; }
+.navigation-exit { z-index: 19; pointer-events: none; background: transparent !important; }
+.navigation-exit > .content { visibility: hidden; }
+.navigation-exit > .menu { animation: navigation-menu .18s ease-in both; }
+@keyframes navigation-content { from { transform: translateX(120px); opacity: .5; } to { transform: translateX(0); opacity: 1; } }
+@keyframes navigation-menu { from { transform: translateX(0); opacity: 1; } to { transform: translateX(-176px); opacity: 0; } }
