@@ -44,6 +44,66 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     enc.finish().unwrap()
 }
 
+#[test]
+fn previa_de_filmes_permite_pagina_detalhe_busca_e_reproducao_antes_do_commit() {
+    let original = loaded();
+    let payload = original.parsed_cache_page("s1", "vod", 0, 64).unwrap().to_string();
+    let mut restored = Engine::new();
+    restored.parsed_cache_begin("s1").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series"] {
+        let metadata = original.parsed_cache_page("s1", kind, 0, 64).unwrap().to_string();
+        restored.parsed_cache_push(kind, &metadata).unwrap();
+    }
+    restored.parsed_cache_push("vod", &payload).unwrap();
+    let preview = page(&restored, "vod", "", 0, 10);
+    assert_eq!(preview["total"], 1);
+    assert_eq!(preview["items"][0], page(&original, "vod", "", 0, 10)["items"][0]);
+    assert_eq!(restored.categories("vod").unwrap(), original.categories("vod").unwrap());
+    let id = preview["items"][0]["id"].as_str().unwrap();
+    assert_eq!(restored.vod_info(id), original.vod_info(id));
+    assert_eq!(restored.playback_request(id).unwrap(), original.playback_request(id).unwrap());
+    assert_eq!(restored.search("filme", 10)[0]["id"], id);
+    assert!(restored.toggle_favorite(id));
+    assert_eq!(page(&restored, "vod", "__fav", 0, 10)["total"], 1);
+    restored.abort_source_staging();
+    assert_eq!(restored.counts()["vod"], 0);
+    assert!(restored.item(id).is_none());
+}
+
+#[test]
+fn previa_de_canais_e_series_antes_do_commit() {
+    let playlist = format!("{M3U}#EXTINF:-1 group-title=\"Séries\",Casa Grande S01E01\nhttp://h/series/u/p/1.mkv\n");
+    let mut original = Engine::new();
+    original.load_m3u("s1", playlist.as_bytes(), None).unwrap();
+    let mut restored = Engine::new();
+    restored.parsed_cache_begin("s1").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series"] {
+        let payload = original.parsed_cache_page("s1", kind, 0, 64).unwrap().to_string();
+        restored.parsed_cache_push(kind, &payload).unwrap();
+    }
+    for kind in ["live", "series"] {
+        let payload = original.parsed_cache_page("s1", kind, 0, 64).unwrap().to_string();
+        restored.parsed_cache_push(kind, &payload).unwrap();
+        let p = page(&restored, kind, "", 0, 10);
+        assert!(p["total"].as_u64().unwrap() > 0);
+        let id = p["items"][0]["id"].as_str().unwrap();
+        assert_eq!(restored.item(id).unwrap()["id"], id);
+        assert!(!restored.categories(kind).unwrap().as_array().unwrap().is_empty());
+        if kind == "live" {
+            assert_eq!(restored.playback_request(id).unwrap()["live"], true);
+            assert!(restored.channel_by_number(5).is_some());
+        } else {
+            assert_eq!(restored.series_info(id).unwrap()["loaded"], false);
+        }
+        assert!(restored.toggle_favorite(id));
+        assert_eq!(page(&restored, kind, "__fav", 0, 10)["total"], 1);
+    }
+    assert_eq!(restored.search("Casa", 10)[0]["kind"], "series");
+    restored.abort_source_staging();
+    assert_eq!(restored.counts()["live"], 0);
+    assert_eq!(restored.counts()["series"], 0);
+}
+
 fn act(e: &mut Engine, v: Value) -> Vec<Value> {
     serde_json::from_str(&e.dispatch(&v.to_string()).unwrap()).unwrap()
 }

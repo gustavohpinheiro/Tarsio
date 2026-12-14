@@ -5,6 +5,13 @@ export type Lang = 'pt-BR' | 'en' | 'es';
 type Row = [pt: string, en: string, es: string];
 
 const S: Record<string, Row> = {
+  'boot.catalog': ['Catálogo', 'Catalog', 'Catálogo'],
+  'boot.ratings': ['Notas', 'Ratings', 'Calificaciones'],
+  'boot.epg': ['Programação', 'Programme guide', 'Programación'],
+  'boot.movies': ['Filmes', 'Movies', 'Películas'],
+  'boot.series': ['Séries', 'Series', 'Series'],
+  'boot.live': ['Canais', 'Channels', 'Canales'],
+  'boot.kind_progress': ['Carregando {0}… {1}%', 'Loading {0}… {1}%', 'Cargando {0}… {1}%'],
   'app.name': ['Tarsio', 'Tarsio', 'Tarsio'],
   'nav.home': ['Início', 'Home', 'Inicio'],
   'nav.live': ['Ao vivo', 'Live', 'En vivo'],

@@ -4,7 +4,7 @@ import { Core } from '../core/engine';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { autoRefreshDelay } from '../core/boot-delay';
-import { bootMeasure, bootStart, bootTime } from '../core/boot-metrics';
+import { bootMeasure, bootStart, bootTime, setBootStage } from '../core/boot-metrics';
 import { EffectExecutor } from '../core/effects';
 import { Net } from '../core/net';
 import { dnsParam } from '../core/dns';
@@ -87,6 +87,7 @@ export class App implements Ctx {
   private entryIndicator = h('div', { class: 'channel-entry-indicator' });
   private connectionWarnings = new ConnectionWarnings();
   private bootReady = false;
+  private bootPreviewVisible: Record<'live' | 'vod' | 'series', boolean> = { live: false, vod: false, series: false };
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -127,6 +128,11 @@ export class App implements Ctx {
       store: this.store,
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
+      onCacheProgress: (kind, percent) => {
+        setBootStage({ id: 'catalog.' + kind, label: kind === 'vod' ? 'boot.movies' : kind === 'series' ? 'boot.series' : 'boot.live', status: 'running', percent });
+        if (percent > 0 && !this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = true; this.refresh(); }
+        else if (percent === 0 && this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = false; this.refresh(); }
+      },
       isPlaying: () => this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle'),
       isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
       sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
@@ -305,24 +311,39 @@ export class App implements Ctx {
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
     const loadCatalog = () => {
     const cacheStart = bootTime();
-    void this.loader.loadAllFromCache(sources, true).then(async () => {
+    setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'running', percent: 0 });
+    for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'running', percent: 0 });
+    setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'running', percent: 0 });
+    const imdbStart = bootTime();
+    const ratings = this.imdb.restore().then(n => {
+      bootMeasure('restaurar IMDb', imdbStart);
+      setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'done', percent: 100 });
+      if (n > 0) this.refresh();
+    });
+    void ratings.then(() => this.loader.loadAllFromCache(sources, true, (done, total) => {
+      setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'running', percent: total ? 90 * done / total : 90 });
+      this.refresh();
+    })).then(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'done', percent: 100 });
+      for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'done', percent: 100 });
       bootMeasure('cache e índices', cacheStart);
       this.refresh();
       this.offerLastLive();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
       await this.loader.persistPendingParsed(sources);
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      const imdbStart = bootTime();
-      const n = await this.imdb.restore();
-      bootMeasure('restaurar IMDb', imdbStart);
-      if (n > 0) this.refresh();
+      await ratings;
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       const epgStart = bootTime();
+      setBootStage({ id: 'epg', label: 'boot.epg', status: 'running', percent: 0 });
       await this.loader.loadCachedEpg().catch(() => undefined);
       bootMeasure('restaurar EPG', epgStart);
       this.refresh();
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       await this.loader.autoEpg().catch(() => undefined);
       bootMeasure('EPG automático', epgStart);
+      setBootStage({ id: 'epg', label: 'boot.epg', status: 'done', percent: 100 });
       this.refresh();
       this.bootReady = true;
       this.autoRefresh(sources);
@@ -352,6 +373,8 @@ export class App implements Ctx {
           });
       }
     }).catch((error) => {
+      setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'error', percent: 0 });
+      for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'error', percent: 0 });
       console.error('Falha ao restaurar cache:', error);
       this.bootReady = true;
       this.autoRefresh(sources);

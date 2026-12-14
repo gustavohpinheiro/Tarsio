@@ -96,10 +96,19 @@ impl Engine {
     }
 
     pub fn next_episode_due(&self, pos_ms: f64, duration_ms: f64, credits_ms: Option<f64>) -> bool {
-        iptv_core::convenience::next_episode_due(pos_ms.max(0.0) as u64, duration_ms.max(0.0) as u64, credits_ms.map(|v| v.max(0.0) as u64))
+        iptv_core::convenience::next_episode_due(
+            pos_ms.max(0.0) as u64,
+            duration_ms.max(0.0) as u64,
+            credits_ms.map(|v| v.max(0.0) as u64),
+        )
     }
     pub fn intro_skip_target(&self, pos_ms: f64, start_ms: f64, end_ms: f64) -> Option<f64> {
-        iptv_core::convenience::intro_skip_target(pos_ms.max(0.0) as u64, start_ms.max(0.0) as u64, end_ms.max(0.0) as u64).map(|n| n as f64)
+        iptv_core::convenience::intro_skip_target(
+            pos_ms.max(0.0) as u64,
+            start_ms.max(0.0) as u64,
+            end_ms.max(0.0) as u64,
+        )
+        .map(|n| n as f64)
     }
 
     // ---- fontes e catálogo
@@ -285,6 +294,18 @@ impl Engine {
     }
     pub fn parsed_cache_push(&mut self, kind: &str, data: &str) -> Result<usize, JsError> {
         self.inner.parsed_cache_push(kind, data).map_err(js)
+    }
+    pub fn parsed_cache_index_begin(&mut self) -> Result<bool, JsError> {
+        self.inner.parsed_cache_index_begin().map_err(js)
+    }
+    pub fn parsed_cache_index_step(&mut self, budget: usize) -> Result<bool, JsError> {
+        self.inner.parsed_cache_index_step(budget).map_err(js)
+    }
+    pub fn parsed_cache_commit_indexed(&mut self) -> Result<String, JsError> {
+        self.inner
+            .parsed_cache_commit_indexed()
+            .map(|v| v.to_string())
+            .map_err(js)
     }
     pub fn parsed_cache_commit(&mut self) -> Result<String, JsError> {
         self.inner

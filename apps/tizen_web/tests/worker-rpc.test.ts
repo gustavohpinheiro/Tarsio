@@ -1,0 +1,55 @@
+import { describe, expect, it, vi } from 'vitest';
+import { WorkerRpc, createCoreWorker, EXPERIMENTAL_BACKGROUND_CORE, openWorkerOrFallback, type WorkerPort } from '../src/core/worker-rpc';
+import { serveWorker, type HostPort } from '../src/core/worker-host';
+
+function pair() {
+  const a = new Map<string, Set<EventListener>>(), b = new Map<string, Set<EventListener>>();
+  const add = (map: Map<string, Set<EventListener>>, type: string, listener: EventListener) => { if (!map.has(type)) map.set(type, new Set()); map.get(type)!.add(listener); };
+  const emit = (map: Map<string, Set<EventListener>>, type: string, data?: unknown) => { for (const listener of map.get(type) ?? []) listener({ data } as MessageEvent); };
+  const worker: WorkerPort = {
+    postMessage: message => { queueMicrotask(() => emit(b, 'message', message)); },
+    addEventListener: (type, listener) => add(a, type, listener),
+    removeEventListener: (type, listener) => { a.get(type)?.delete(listener); },
+    terminate: vi.fn(),
+  };
+  const host: HostPort = {
+    postMessage: message => { queueMicrotask(() => emit(a, 'message', message)); },
+    addEventListener: (type, listener) => add(b, type, listener),
+    removeEventListener: (type, listener) => { b.get(type)?.delete(listener); },
+  };
+  return { worker, host, fail: () => emit(a, 'error') };
+}
+
+describe('protocolo do Worker', () => {
+  it('mantém o núcleo experimental desativado por padrão', () => {
+    expect(EXPERIMENTAL_BACKGROUND_CORE).toBe(false);
+    expect(() => createCoreWorker()).toThrow('desativado');
+  });
+  it('correlaciona respostas e eventos e serializa operações', async () => {
+    const { worker, host } = pair(); const order: number[] = [];
+    const stop = serveWorker(host, { work: async (args, _signal, progress) => { const n = args[0] as number; order.push(n); progress('catalog', n); await Promise.resolve(); return n * 2; } });
+    const rpc = new WorkerRpc(worker); const events: number[] = []; rpc.subscribeProgress(e => events.push(e.percent));
+    expect(await Promise.all([rpc.call('work', [1]), rpc.call('work', [2])])).toEqual([2, 4]);
+    expect(order).toEqual([1, 2]); expect(events).toEqual([1, 2]); rpc.close(); stop();
+  });
+  it('cancela, ignora resposta atrasada e rejeita chamadas pendentes em erro', async () => {
+    const { worker, host, fail } = pair(); let release!: () => void;
+    const stop = serveWorker(host, { wait: () => new Promise<void>(resolve => { release = resolve; }) });
+    const rpc = new WorkerRpc(worker); const ctl = new AbortController();
+    const first = rpc.call('wait', [], { signal: ctl.signal }); await Promise.resolve(); await Promise.resolve();
+    ctl.abort(); await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const second = rpc.call('wait'); fail(); await expect(second).rejects.toThrow('Worker indisponível');
+    release(); stop();
+  });
+  it('usa fallback quando a inicialização falha', async () => {
+    const { worker, host } = pair(); const stop = serveWorker(host, { initialize: () => { throw new Error('sem wasm'); } });
+    const fallback = vi.fn(async () => 'local');
+    expect(await openWorkerOrFallback(() => new WorkerRpc(worker), fallback)).toBe('local');
+    expect(fallback).toHaveBeenCalledOnce(); expect(worker.terminate).toHaveBeenCalledOnce(); stop();
+  });
+  it('usa fallback quando o Worker não responde à inicialização', async () => {
+    const { worker } = pair(); const fallback = vi.fn(async () => 'local');
+    expect(await openWorkerOrFallback(() => new WorkerRpc(worker), fallback, 5)).toBe('local');
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+});

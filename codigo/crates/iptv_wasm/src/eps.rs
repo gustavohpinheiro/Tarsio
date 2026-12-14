@@ -27,6 +27,18 @@ struct CEp {
     prefix: u16,
 }
 
+struct EpFinishJob {
+    source: Vec<CEp>,
+    dest: Vec<CEp>,
+    width: usize,
+    left: usize,
+    middle: usize,
+    right: usize,
+    end: usize,
+    ranges: Vec<(u32, u32)>,
+    range_pos: usize,
+}
+
 /// Episódios de uma fonte, agrupados por série (ordenados por temporada e número).
 #[derive(Default)]
 pub struct EpBlock {
@@ -42,6 +54,7 @@ pub struct EpBlock {
     ranges: Vec<(u32, u32)>,
     /// Episódios já recebidos por série (numeração dos que vêm sem número).
     counts: Vec<u32>,
+    finish_job: Option<EpFinishJob>,
 }
 
 /// Prefixo = tudo até a última `/`; sufixo = o resto (ex.: `123.mkv`).
@@ -53,6 +66,73 @@ fn split_url(url: &str) -> (&str, &str) {
 }
 
 impl EpBlock {
+    /// Ordena por intercalação em passos limitados e monta os intervalos em seguida.
+    pub fn finish_step(&mut self, budget: usize) -> bool {
+        if self.finish_job.is_none() {
+            let source = std::mem::take(&mut self.recs);
+            let len = source.len();
+            self.finish_job = Some(EpFinishJob {
+                source,
+                dest: Vec::with_capacity(len),
+                width: 1,
+                left: 0,
+                middle: len.min(1),
+                right: len.min(1),
+                end: len.min(2),
+                ranges: vec![(0, 0); self.series.len()],
+                range_pos: 0,
+            });
+        }
+        let job = self.finish_job.as_mut().expect("trabalho iniciado");
+        let len = job.source.len();
+        let arena = &self.arena;
+        let mut remaining = budget.max(1);
+        while remaining > 0 && job.width < len {
+            if job.left == job.middle && job.right == job.end {
+                if job.end == len {
+                    std::mem::swap(&mut job.source, &mut job.dest);
+                    job.dest.clear();
+                    job.width = job.width.saturating_mul(2);
+                    if job.width >= len { break; }
+                    job.left = 0;
+                } else {
+                    job.left = job.end;
+                }
+                job.middle = job.left.saturating_add(job.width).min(len);
+                job.right = job.middle;
+                job.end = job.middle.saturating_add(job.width).min(len);
+            }
+            let take_left = if job.left == job.middle {
+                false
+            } else if job.right == job.end {
+                true
+            } else {
+                let a = job.source[job.left];
+                let b = job.source[job.right];
+                let title = |r: CEp| &arena[r.title_off as usize..(r.title_off + r.title_len) as usize];
+                (a.series, a.season, a.number).cmp(&(b.series, b.season, b.number))
+                    .then_with(|| title(a).cmp(title(b))).is_le()
+            };
+            if take_left { job.dest.push(job.source[job.left]); job.left += 1; }
+            else { job.dest.push(job.source[job.right]); job.right += 1; }
+            remaining -= 1;
+        }
+        while remaining > 0 && job.width >= len && job.range_pos < len {
+            let i = job.range_pos;
+            let slot = job.source[i].series as usize;
+            if i == 0 || job.source[i - 1].series as usize != slot { job.ranges[slot].0 = i as u32; }
+            job.ranges[slot].1 = (i + 1) as u32;
+            job.range_pos += 1;
+            remaining -= 1;
+        }
+        if job.width >= len && job.range_pos == len {
+            let job = self.finish_job.take().expect("trabalho iniciado");
+            self.recs = job.source;
+            self.ranges = job.ranges;
+            return true;
+        }
+        false
+    }
     pub fn new() -> Self {
         Self {
             prefixes: vec![String::new()],
@@ -170,6 +250,22 @@ impl EpBlock {
         self.ranges = ranges;
     }
 
+    /// As páginas do cache já vêm na ordem produzida por `finish`.
+    pub fn finish_cached(&mut self) {
+        let mut ranges = vec![(0u32, 0u32); self.series.len()];
+        let mut i = 0;
+        while i < self.recs.len() {
+            let slot = self.recs[i].series;
+            let mut end = i + 1;
+            while end < self.recs.len() && self.recs[end].series == slot {
+                end += 1;
+            }
+            ranges[slot as usize] = (i as u32, end as u32);
+            i = end;
+        }
+        self.ranges = ranges;
+    }
+
     fn url_of(&self, r: &CEp) -> String {
         format!(
             "{}{}",
@@ -223,6 +319,30 @@ impl EpBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordenacao_incremental_equivale_a_ordenacao_original() {
+        let mut normal = EpBlock::new();
+        let mut incremental = EpBlock::new();
+        for i in 0..997 {
+            let series = format!("fonte:{}", (i * 23) % 17);
+            let number = (i * 37 % 31) as u32;
+            let title = format!("Título {}", (i * 7) % 11);
+            let url = format!("https://example.invalid/{i}.mkv");
+            let a = normal.series_slot(&series);
+            let b = incremental.series_slot(&series);
+            normal.push(a, (i % 3) as u32, number, &title, &url);
+            incremental.push(b, (i % 3) as u32, number, &title, &url);
+        }
+        normal.finish();
+        let mut steps = 0;
+        while !incremental.finish_step(7) { steps += 1; assert!(steps < 10_000); }
+        assert!(steps > 1);
+        for id in &normal.series {
+            assert_eq!(normal.episodes(id), incremental.episodes(id));
+        }
+        assert_eq!(normal.cache_page(0, 997), incremental.cache_page(0, 997));
+    }
 
     #[test]
     fn t_ida_e_volta_com_prefixo_comum() {

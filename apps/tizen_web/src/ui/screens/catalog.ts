@@ -17,6 +17,7 @@ import { SearchField } from '../searchfield';
 import { tr } from '../strings';
 import { applyWatchFilter, filterLabel, toggleWatched, watchedCandidates, watchToggleClick, WATCH_FILTERS, type WatchFilter } from '../watched';
 import { loadGroup } from '../../core/catsearch';
+import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
 const COLS = 5;
@@ -46,6 +47,7 @@ export class CatalogScreen extends MainScreen {
   private catView: VirtualView<CatRow>;
   private grid: VirtualView<Item>;
   private cache: PageCache<Item> | null = null;
+  private buildTimer: ReturnType<typeof setTimeout> | undefined;
   private sub: Sub = 'grid';
   private catId = '';
   private field: SearchField;
@@ -60,6 +62,7 @@ export class CatalogScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private loading: CatalogLoading;
 
   constructor(
     ctx: Ctx,
@@ -150,10 +153,11 @@ export class CatalogScreen extends MainScreen {
     this.countEl = h('span', { class: 'muted bar-count' });
     this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
     this.empty.style.display = 'none';
+    this.loading = new CatalogLoading(kind, () => this.ctx.snap().counts[kind]);
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.sortChip, this.filterChip, this.countEl);
     watchToggleClick(this.grid.el, (n) => this.grid.indexOf(n), (i) => this.toggleAt(i));
     const left = h('div', { class: 'col', style: { width: '456px' } }, h('div', { class: 'col-title', text: tr(kind === 'vod' ? 'nav.movies' : 'nav.series') }), this.catView.el);
-    const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.empty);
+    const right = h('div', { class: 'col col-grid', style: { flex: '1', padding: '12px 0' } }, bar, this.grid.el, this.loading.el, this.empty);
     this.content.appendChild(h('div', { class: 'cols' }, left, right));
     this.build();
   }
@@ -164,6 +168,8 @@ export class CatalogScreen extends MainScreen {
     if (sig === this.sig) return;
     this.build();
   }
+
+  onHide(): void { clearTimeout(this.buildTimer); this.loading.dispose(); }
 
   private build(): void {
     const c = this.ctx.snap().counts;
@@ -177,12 +183,17 @@ export class CatalogScreen extends MainScreen {
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
-    this.selectCategory(this.catId);
+    if (this.cache) {
+      clearTimeout(this.buildTimer);
+      this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId); }, 0);
+    } else this.selectCategory(this.catId);
     this.updateToggle();
     this.paintFocus();
   }
 
   private selectCategory(id: string): void {
+    clearTimeout(this.buildTimer);
+    this.buildTimer = undefined;
     this.catId = id;
     const [sortKey, min10] = sortParams(this.sort);
     const cache = new PageCache<Item>((o, l) =>

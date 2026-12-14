@@ -197,6 +197,9 @@ export interface EngineApi {
   parsed_cache_begin?(source: string): void;
   parsed_cache_push?(kind: string, data: string): number;
   parsed_cache_commit?(): string;
+  parsed_cache_index_begin?(): boolean;
+  parsed_cache_index_step?(budget: number): boolean;
+  parsed_cache_commit_indexed?(): string;
   load_m3u_begin(source_id: string, base_url?: string | null): void;
   load_m3u_push(chunk: Uint8Array): void;
   load_m3u_end(): string;

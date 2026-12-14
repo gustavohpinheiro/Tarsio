@@ -9,4 +9,29 @@ export function bootMeasure(stage: string, from: number): void {
 }
 export function bootSummary(): { stage: string; ms: number }[] { return entries.slice(); }
 export function bootStart(): number { return start; }
-if (import.meta.env.DEV || __TN_TEST__) (window as unknown as { __bootSummary: typeof bootSummary }).__bootSummary = bootSummary;
+if (typeof window !== 'undefined' && (import.meta.env.DEV || __TN_TEST__)) (window as unknown as { __bootSummary: typeof bootSummary }).__bootSummary = bootSummary;
+
+/** Estado observável das etapas de abertura. O rótulo é uma chave de tradução. */
+export interface BootStage { id: string; label: string; status: 'running' | 'done' | 'error'; percent: number }
+const stages = new Map<string, BootStage>();
+const listeners = new Set<(stages: BootStage[]) => void>();
+export function bootStages(): BootStage[] { return Array.from(stages.values(), stage => ({ ...stage })); }
+export function subscribeBootStages(listener: (stages: BootStage[]) => void): () => void {
+  listeners.add(listener);
+  listener(bootStages());
+  return () => { listeners.delete(listener); };
+}
+export function setBootStage(stage: BootStage): void {
+  const value = { ...stage, percent: Math.max(0, Math.min(100, Math.floor(stage.percent))) };
+  const previous = stages.get(stage.id);
+  if (previous && previous.label === value.label && previous.status === value.status && previous.percent === value.percent) return;
+  stages.set(stage.id, value);
+  for (const listener of listeners) listener(bootStages());
+}
+
+/** Traduz eventos de progresso do Worker para o contrato já consumido pela abertura. */
+export function bindWorkerBootProgress(worker: { subscribeProgress(listener: (event: { stage: string; percent: number }) => void): () => void }): () => void {
+  return worker.subscribeProgress(event => {
+    if (event.stage === 'catalog') setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'running', percent: event.percent });
+  });
+}

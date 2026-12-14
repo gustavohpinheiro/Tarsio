@@ -411,5 +411,30 @@ describe.runIf(has)('wasm real: passagem completa, fila, diferencial e ordem por
     e2.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
     expect(e2.imdb_set_state(saved)).toBe(2);
     expect(e2.imdb_queue_count()).toBe(0);
+
+    // Na abertura, as notas podem chegar antes do catálogo analisado.
+    const restored = new wasm.Engine();
+    expect(restored.imdb_set_state(saved)).toBe(2);
+    restored.parsed_cache_begin!('s1');
+    for (const kind of ['live', 'vod', 'series', 'episodes', 'metadata']) {
+      let offset = 0;
+      for (;;) {
+        const page = e.parsed_cache_page!('s1', kind, offset, 64);
+        restored.parsed_cache_push!(kind, page);
+        if (kind === 'vod') {
+          const early = JSON.parse(restored.items_page('vod', '', 0, 10)) as { items: { name: string; imdb?: { r: number } }[] };
+          expect(early.items.find(item => item.name === 'Filme Bom (2020)')?.imdb?.r).toBe(8.1);
+        }
+        if (kind === 'metadata') break;
+        const info = JSON.parse(page) as { next: number; done: boolean };
+        if (info.done) break;
+        offset = info.next;
+      }
+    }
+    restored.parsed_cache_commit!();
+    const cards = JSON.parse(restored.items_page('vod', '', 0, 10)) as { items: { name: string; imdb?: { r: number; v: number } }[] };
+    expect(cards.items.find(item => item.name === 'Filme Bom (2020)')?.imdb).toMatchObject({ r: 8.1, v: 151000 });
+    const series = JSON.parse(restored.items_page('series', '', 0, 10)) as { items: { imdb?: { r: number } }[] };
+    expect(series.items[0].imdb?.r).toBe(8.4);
   });
 });

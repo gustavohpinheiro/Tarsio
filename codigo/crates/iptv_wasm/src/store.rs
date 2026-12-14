@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::eps::EpBlock;
 use iptv_core::model::{Category, CategoryKind, Channel, Episode, Series, Vod};
-use iptv_core::search::{SearchIndex, SearchItem};
+use iptv_core::search::{SearchIndex, SearchIndexBuilder, SearchItem};
 
 /// Tipo de item do catálogo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,11 +70,102 @@ pub struct Store {
     /// canais cujo número foi atribuído automaticamente (não veio de `tvg-chno`).
     auto_numbered: std::collections::HashSet<String>,
     index: Option<SearchIndex>,
+    index_job: Option<IndexJob>,
     /// Muda a cada recarga do catálogo (invalida caches derivados, como a ordem por nota).
     pub epoch: u64,
 }
 
+struct IndexJob {
+    kind: usize,
+    pos: usize,
+    builder: SearchIndexBuilder,
+}
+
 impl Store {
+    /// Constrói a geração temporária em fatias antes de publicá-la.
+    pub fn begin_incremental_index(&mut self) {
+        self.epoch += 1;
+        self.by_id.clear();
+        // Evita rehash síncrono durante uma fatia de indexação de catálogo grande.
+        self.by_id.reserve(self.live.len() + self.vod.len() + self.series.len());
+        self.by_number.clear();
+        for map in &mut self.by_cat {
+            map.clear();
+        }
+        self.index = None;
+        self.renumber_live();
+        self.index_job = Some(IndexJob {
+            kind: 0,
+            pos: 0,
+            builder: SearchIndexBuilder::new(),
+        });
+    }
+
+    pub fn incremental_index_step(&mut self, budget: usize) -> Result<bool, String> {
+        let mut job = self.index_job.take().ok_or("índice não iniciado")?;
+        let mut remaining = budget.max(1);
+        while job.kind < 3 && remaining > 0 {
+            let item = match job.kind {
+                0 => self.live.get(job.pos).map(|x| {
+                    (
+                        x.id.clone(),
+                        x.name.clone(),
+                        x.number,
+                        x.category_id.clone(),
+                    )
+                }),
+                1 => self
+                    .vod
+                    .get(job.pos)
+                    .map(|x| (x.id.clone(), x.title.clone(), None, x.category_id.clone())),
+                _ => self
+                    .series
+                    .get(job.pos)
+                    .map(|x| (x.id.clone(), x.title.clone(), None, x.category_id.clone())),
+            };
+            if let Some((id, name, number, category)) = item {
+                let kind = [Kind::Live, Kind::Vod, Kind::Series][job.kind];
+                self.by_id.insert(id.clone(), (kind, job.pos as u32));
+                self.by_cat[job.kind]
+                    .entry(category.unwrap_or_default())
+                    .or_default()
+                    .push(job.pos as u32);
+                job.builder.push(SearchItem { id, name, number });
+                job.pos += 1;
+                remaining -= 1;
+            } else {
+                job.kind += 1;
+                job.pos = 0;
+            }
+        }
+        if job.kind < 3 || !job.builder.step(remaining.max(1)) {
+            self.index_job = Some(job);
+            return Ok(false);
+        }
+        self.index = Some(job.builder.finish().ok_or("índice incompleto")?);
+        self.recommendation_categories.clear();
+        for kind in [Kind::Vod, Kind::Series] {
+            let mut keys: Vec<_> = self.by_cat[kind as usize].keys().collect();
+            keys.sort_unstable();
+            for id in keys {
+                let normalized = iptv_core::recommendations::normalize_category(id);
+                if !normalized.is_empty() {
+                    self.recommendation_categories
+                        .entry(normalized)
+                        .or_default()
+                        .push((kind, id.clone()));
+                }
+            }
+        }
+        for k in 0..3 {
+            let map = &self.by_cat[k];
+            self.cats[k].retain(|c| map.contains_key(&c.id));
+            for (i, c) in self.cats[k].iter_mut().enumerate() {
+                c.order = i as u32;
+            }
+        }
+        Ok(true)
+    }
     pub fn is_auto_numbered(&self, id: &str) -> bool {
         self.auto_numbered.contains(id)
     }
@@ -157,6 +248,7 @@ impl Store {
             m.clear();
         }
         self.index = None;
+        self.index_job = None;
 
         self.renumber_live();
         for (i, c) in self.live.iter().enumerate() {

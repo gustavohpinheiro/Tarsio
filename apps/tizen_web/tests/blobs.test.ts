@@ -12,6 +12,7 @@ import { Core } from '../src/core/engine';
 import { Net, type FetchLike } from '../src/core/net';
 import { SourceLoader } from '../src/core/sources';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
+import { ParsedBundleWriter } from '../src/core/parsed-bundle';
 import type { EngineApi, SourceRecord } from '../src/types';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -82,12 +83,20 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await loader.loadFromCache(src)).toBe(true);
     await loader.persistPendingParsed([src]);
     expect(await first.blobs.get('parsed:cache:manifest')).not.toBeNull();
+    expect((await first.inner.listKeys('parsed:cache:part:')).length).toBe(4);
     const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const reads = vi.spyOn(first.inner, 'get');
     const parse = vi.spyOn(next.engine, 'load_m3u_begin');
+    const indexed = vi.spyOn(next.engine, 'parsed_cache_commit_indexed');
     const read = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     expect(await read.loadFromCache(src)).toBe(true);
+    expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:cache:part:'))).toHaveLength(4);
     expect(parse).not.toHaveBeenCalled();
+    expect(indexed).toHaveBeenCalledOnce();
     expect(next.engine.counts()).toBe(first.engine.counts());
+    expect(next.core.search('Canal 39')).toEqual(first.core.search('Canal 39'));
+    expect(next.core.channelByNumber(3)).toEqual(first.core.channelByNumber(3));
+    expect(next.core.categories('vod')).toEqual(first.core.categories('vod'));
     const item = first.core.page('series', '', 0, 1).items[0];
     expect(next.core.seriesInfo(item.id)).toEqual(first.core.seriesInfo(item.id));
     const manifest = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:cache:manifest'))!));
@@ -97,6 +106,32 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const legacy = new SourceLoader({ core: fallback.core, blobs: fallbackBlobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     expect(await legacy.loadFromCache(src)).toBe(true); expect(fallbackParser).toHaveBeenCalledOnce();
     expect(fallback.engine.counts()).toBe(first.engine.counts());
+  });
+
+  it('expõe metadados e primeira página de filmes antes de canais e séries', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'preview', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:preview', enc(playlist()));
+    const initial = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await initial.loadFromCache(src); await initial.persistPendingParsed([src]);
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const observed: { counts: { live: number; vod: number; series: number }; categories: number; title: string | undefined }[] = [];
+    const published: string[] = [];
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined, onCacheProgress: (kind, percent) => {
+      if (kind === 'vod' && percent > 0 && !observed.length) observed.push({ counts: JSON.parse(next.engine.counts()), categories: next.core.categories('vod').length, title: next.core.page('vod', '', 0, 1).items[0]?.name });
+      if (percent > 0 && !published.includes(kind)) {
+        published.push(kind);
+        expect(next.core.page(kind, '', 0, 1).items).toHaveLength(1);
+        expect(next.core.categories(kind).length).toBeGreaterThan(0);
+      }
+    } });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(observed).toHaveLength(1);
+    expect(observed[0].counts).toMatchObject({ live: 0, vod: 1, series: 0 });
+    expect(observed[0].categories).toBeGreaterThan(0);
+    expect(observed[0].title).toBe('Um Filme');
+    expect(published).toEqual(['vod', 'live', 'series']);
+    expect(next.engine.counts()).toBe(first.engine.counts());
   });
 
   it('remove partes órfãs e invalida cache quando muda a versão do analisador ou a fonte', async () => {
@@ -121,6 +156,73 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const changedParse = vi.spyOn(changed.engine, 'load_m3u_begin');
     await new SourceLoader({ core: changed.core, blobs: blobs2, net, store, nowSec: () => 1, onStatus: () => undefined }).loadFromCache({ ...src, url: 'http://outra.invalid/lista' });
     expect(changedParse).toHaveBeenCalledOnce();
+  });
+
+  it('migra um manifesto v2 válido para quatro grupos depois da restauração', async () => {
+    const first = stack(); const text = enc(playlist());
+    const src: SourceRecord = { id: 'migrar', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:migrar', text);
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = JSON.parse(new TextDecoder().decode((await first.blobs.get('parsed:migrar:manifest'))!));
+    const parts: { key: string; kind: string }[] = [];
+    for (const kind of ['live', 'vod', 'series', 'episodes', 'metadata']) {
+      let offset = 0;
+      for (;;) {
+        const page = first.engine.parsed_cache_page!('migrar', kind, offset, 64);
+        const key = `parsed:migrar:part:legacy:${parts.length}`;
+        await first.blobs.put(key, enc(page)); parts.push({ key, kind });
+        if (kind === 'metadata') break;
+        const info = JSON.parse(page) as { next: number; done: boolean };
+        if (info.done) break;
+        offset = info.next;
+      }
+    }
+    await first.blobs.put('parsed:migrar:manifest', enc(JSON.stringify({ ...manifest, version: 2, parts })));
+    const second = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(second.codec);
+    const reader = new SourceLoader({ core: second.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    await reader.persistPendingParsed([src]);
+    const upgraded = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:migrar:manifest'))!));
+    expect(upgraded.version).toBe(4);
+    expect(upgraded.parts).toHaveLength(4);
+    expect(second.engine.counts()).toBe(first.engine.counts());
+  });
+
+  it('restaura e migra os quatro grupos v3 anteriores', async () => {
+    const first = stack(); const text = enc(playlist());
+    const src: SourceRecord = { id: 'v3', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:v3', text);
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = JSON.parse(new TextDecoder().decode((await first.blobs.get('parsed:v3:manifest'))!));
+    const parts: { key: string; kind: string }[] = [];
+    let bundle = new ParsedBundleWriter(first.codec);
+    for (const kind of ['live', 'vod', 'series', 'episodes', 'metadata']) {
+      let offset = 0;
+      for (;;) {
+        const page = first.engine.parsed_cache_page!('v3', kind, offset, 64);
+        await bundle.push(kind, enc(page));
+        if (kind === 'metadata') break;
+        const info = JSON.parse(page) as { next: number; done: boolean };
+        if (info.done) break;
+        offset = info.next;
+      }
+      if (kind !== 'episodes') {
+        const key = `parsed:v3:part:old:${parts.length}`;
+        await first.inner.put(key, await bundle.finish());
+        parts.push({ key, kind }); bundle = new ParsedBundleWriter(first.codec);
+      }
+    }
+    await first.blobs.put('parsed:v3:manifest', enc(JSON.stringify({ ...manifest, version: 3, parts })));
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(next.engine.counts()).toBe(first.engine.counts());
+    await reader.persistPendingParsed([src]);
+    expect(JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v3:manifest'))!)).version).toBe(4);
   });
 
   it('cai para o M3U quando uma parte publicada está corrompida e invalida no upload', async () => {
@@ -368,6 +470,18 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const loader = new SourceLoader({ core, net: new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }), blobs, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
     await loader.loadAllFromCache([src]);
     expect(JSON.parse(engine.counts()).live).toBe(1);
+  });
+
+  it('interrompe a restauração antes de publicar uma fonte cancelada', async () => {
+    const { core, blobs, engine } = stack();
+    const src: SourceRecord = { id: 'cancel', name: 'Teste', kind: 'm3u_file', url: 'arquivo.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    await blobs.put('upload:cancel', enc(playlist()));
+    let cancelled = false;
+    const push = engine.load_m3u_push.bind(engine);
+    vi.spyOn(engine, 'load_m3u_push').mockImplementation((bytes) => { push(bytes); cancelled = true; });
+    const loader = new SourceLoader({ core, blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, isCancelled: () => cancelled });
+    await expect(loader.loadAllFromCache([src], true)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(JSON.parse(engine.counts()).live).toBe(0);
   });
 
   it('recusa redução, não repete automaticamente e permite confirmação manual', async () => {

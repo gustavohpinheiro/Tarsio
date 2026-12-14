@@ -16,6 +16,7 @@ import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
 import { PageCache, VirtualView } from '../virtual';
+import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
 
@@ -47,6 +48,7 @@ export class LiveScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private loading: CatalogLoading;
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
@@ -131,11 +133,12 @@ export class LiveScreen extends MainScreen {
     this.countEl = h('span', { class: 'muted bar-count' });
     this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
     this.empty.style.display = 'none';
+    this.loading = new CatalogLoading('live', () => this.ctx.snap().counts.live);
     this.previewBox = h('div', { class: 'preview' }, h('div', { class: 'ph', text: tr('live.press_ok') }));
     this.epgBox = h('div', { class: 'epg-card' });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
     const left = h('div', { class: 'col', style: { width: '440px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
-    const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.empty);
+    const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.loading.el, this.empty);
     const right = h(
       'div',
       { class: 'col col-preview', style: { flex: '1' } },
@@ -248,6 +251,7 @@ export class LiveScreen extends MainScreen {
   }
 
   onHide(): void {
+    this.loading.dispose();
     if (this.timer) clearTimeout(this.timer);
     this.field.stopEdit();
     this.ctx.playback.stopPreview();

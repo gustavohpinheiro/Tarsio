@@ -154,6 +154,9 @@ struct M3uLoad {
     trailing_orphan: bool,
     invalid_entries: usize,
     prepared: bool,
+    incremental_ready: bool,
+    incremental_index_done: bool,
+    cache_sorted: bool,
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
     chunk: usize,
@@ -294,6 +297,9 @@ impl Engine {
             trailing_orphan: false,
             invalid_entries: 0,
             prepared: false,
+            incremental_ready: false,
+            incremental_index_done: false,
+            cache_sorted: false,
             base: base_url,
             chunk: chunk.max(64),
             carry: Vec::new(),
@@ -400,6 +406,12 @@ impl Engine {
                 Ok(json!({"next": end, "done": end >= len, "rows": rows}))
             }
             "metadata" => Ok(json!({"cats": self.store.cats})),
+            "meta_live" | "meta_vod" | "meta_series" => {
+                let kind = match kind { "meta_live" => 0, "meta_vod" => 1, _ => 2 };
+                let cats = &self.store.cats[kind];
+                let end = offset.saturating_add(limit).min(cats.len());
+                Ok(json!({"next": end, "done": end >= cats.len(), "rows": cats.get(offset..end).unwrap_or(&[])}))
+            }
             _ => Err("tipo de cache inválido".into()),
         }
     }
@@ -407,7 +419,9 @@ impl Engine {
     /// Restaura páginas já analisadas na mesma área temporária usada pelo parser.
     pub fn parsed_cache_begin(&mut self, source: &str) -> Result<(), String> {
         self.load_m3u_begin(source, None, M3U_CHUNK)?;
-        self.trust_current_m3u()
+        self.trust_current_m3u()?;
+        self.loading.as_mut().ok_or("cache não iniciado")?.cache_sorted = true;
+        Ok(())
     }
     pub fn parsed_cache_push(&mut self, kind: &str, json: &str) -> Result<usize, String> {
         #[derive(Deserialize)]
@@ -477,10 +491,80 @@ impl Engine {
                     .cats;
                 0
             }
+            "meta_live" | "meta_vod" | "meta_series" => {
+                let kind = match kind { "meta_live" => 0, "meta_vod" => 1, _ => 2 };
+                let rows = serde_json::from_str::<Rows<Category>>(json).map_err(|e| e.to_string())?.rows;
+                if rows.iter().any(|c| c.kind != [iptv_core::model::CategoryKind::Live, iptv_core::model::CategoryKind::Vod, iptv_core::model::CategoryKind::Series][kind]) {
+                    return Err("categoria inválida".into());
+                }
+                let count = rows.len();
+                st.staging.cats[kind].extend(rows);
+                count
+            }
             _ => return Err("tipo de cache inválido".into()),
         };
         Ok(count)
     }
+    /// Só troca o armazenamento inteiro quando não há outra fonte publicada.
+    pub fn parsed_cache_index_begin(&mut self) -> Result<bool, String> {
+        if !self.store.live.is_empty()
+            || !self.store.vod.is_empty()
+            || !self.store.series.is_empty()
+            || !self.store.accounts.is_empty()
+            || !self.store.episodes.is_empty()
+            || !self.store.m3u_eps.is_empty()
+        {
+            return Ok(false);
+        }
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        st.staging.epoch = self.store.epoch;
+        st.staging.begin_incremental_index();
+        Ok(true)
+    }
+
+    pub fn parsed_cache_index_step(&mut self, budget: usize) -> Result<bool, String> {
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        if !st.incremental_index_done {
+            if !st.staging.incremental_index_step(budget)? {
+                return Ok(false);
+            }
+            st.incremental_index_done = true;
+        }
+        if st.cache_sorted {
+            st.eps.finish_cached();
+        } else if !st.eps.finish_step(budget) {
+            return Ok(false);
+        }
+        let eps = std::mem::take(&mut st.eps);
+        if !eps.is_empty() {
+            st.staging.m3u_eps.insert(st.source_id.clone(), eps);
+        }
+        st.incremental_ready = true;
+        Ok(true)
+    }
+
+    pub fn parsed_cache_commit_indexed(&mut self) -> Result<Value, String> {
+        let st = self.loading.take().ok_or("cache não iniciado")?;
+        if !st.incremental_ready {
+            self.loading = Some(st);
+            return Err("índice incompleto".into());
+        }
+        if !self.store.live.is_empty()
+            || !self.store.vod.is_empty()
+            || !self.store.series.is_empty()
+            || !self.store.accounts.is_empty()
+            || !self.store.episodes.is_empty()
+            || !self.store.m3u_eps.is_empty()
+            || st.staging.epoch != self.store.epoch.saturating_add(1)
+        {
+            self.loading = Some(st);
+            return Err("catálogo alterado durante restauração".into());
+        }
+        let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls});
+        self.store = st.staging;
+        Ok(result)
+    }
+
     pub fn parsed_cache_commit(&mut self) -> Result<Value, String> {
         let st = self.loading.as_mut().ok_or("cache não iniciado")?;
         st.prepared = true;
@@ -1253,12 +1337,40 @@ impl Engine {
         self.user.favorites.iter().any(|f| f == id)
     }
 
+    /// Prévia limitada da primeira página enquanto a fonte ainda é validada.
+    fn preview_store(&self) -> Option<&Store> {
+        if !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty() {
+            return None;
+        }
+        let load = self.loading.as_ref()?;
+        load.cache_sorted.then_some(&load.staging)
+    }
+
+    fn preview_pos(&self, id: &str) -> Option<(Kind, u32)> {
+        let store = self.preview_store()?;
+        if let Some(pos) = store.live.iter().take(64).position(|item| item.id == id) {
+            return Some((Kind::Live, pos as u32));
+        }
+        if let Some(pos) = store.vod.iter().take(64).position(|item| item.id == id) {
+            return Some((Kind::Vod, pos as u32));
+        }
+        store.series.iter().take(64).position(|item| item.id == id).map(|pos| (Kind::Series, pos as u32))
+    }
+
+    fn preview_vod_pos(&self, id: &str) -> Option<u32> {
+        self.preview_store()?.vod.iter().take(64).position(|item| item.id == id).map(|p| p as u32)
+    }
+
     /// Resumo compacto de um item (usado em páginas, busca, favoritos e "continuar").
     fn summary(&self, kind: Kind, pos: u32) -> Value {
+        self.summary_from(&self.store, kind, pos)
+    }
+
+    fn summary_from(&self, store: &Store, kind: Kind, pos: u32) -> Value {
         let p = pos as usize;
         let (id, mut v) = match kind {
             Kind::Live => {
-                let c = &self.store.live[p];
+                let c = &store.live[p];
                 (
                     c.id.clone(),
                     json!({
@@ -1269,7 +1381,7 @@ impl Engine {
                 )
             }
             Kind::Vod => {
-                let c = &self.store.vod[p];
+                let c = &store.vod[p];
                 (
                     c.id.clone(),
                     json!({
@@ -1280,7 +1392,7 @@ impl Engine {
                 )
             }
             Kind::Series => {
-                let c = &self.store.series[p];
+                let c = &store.series[p];
                 (
                     c.id.clone(),
                     json!({
@@ -1292,9 +1404,9 @@ impl Engine {
         };
         v["fav"] = json!(self.is_fav(&id));
         if kind != Kind::Live {
-            if let Some(r) = self.ratings.lookup(kind, &self.store, pos) {
+            if let Some(r) = self.ratings.lookup(kind, store, pos) {
                 v["imdb"] = json!({"r": f64::from(r.rating10) / 10.0, "v": r.votes, "id": r.id});
-            } else if self.ratings.pending(kind, &self.store, pos) {
+            } else if self.ratings.pending(kind, store, pos) {
                 v["imdb_pending"] = json!(true);
             }
         }
@@ -1309,9 +1421,9 @@ impl Engine {
 
     pub fn counts(&self) -> Value {
         json!({
-            "live": self.store.live.len(),
-            "vod": self.store.vod.len(),
-            "series": self.store.series.len(),
+            "live": self.preview_store().map_or(self.store.live.len(), |store| store.live.len().min(64)),
+            "vod": self.preview_store().map_or(self.store.vod.len(), |store| store.vod.len().min(64)),
+            "series": self.preview_store().map_or(self.store.series.len(), |store| store.series.len().min(64)),
             "epg_channels": self.guide.programmes.len(),
             "epg_matched": self.guide.map.len(),
         })
@@ -1319,6 +1431,17 @@ impl Engine {
 
     pub fn categories(&self, kind: &str) -> Result<Value, String> {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        if let Some(store) = self.preview_store() {
+                let mut counts = HashMap::<&str, usize>::new();
+                for pos in 0..store.len(k).min(64) {
+                    if let Some(id) = store.category_of(k, pos as u32) { *counts.entry(id).or_default() += 1; }
+                }
+                let out: Vec<Value> = store.cats[k as usize].iter().filter(|c| !c.hidden).map(|c| {
+                    json!({"id": c.id, "name": c.name, "count": counts.get(c.id.as_str()).copied().unwrap_or(0),
+                        "locked": self.user.locked_categories.iter().any(|id| id == &c.id)})
+                }).collect();
+                return Ok(Value::Array(out));
+        }
         let out: Vec<Value> = self.store.cats[k as usize]
             .iter()
             .filter(|c| !c.hidden)
@@ -1356,6 +1479,25 @@ impl Engine {
         min_rating10: u32,
     ) -> Result<Value, String> {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
+        if let Some(store) = self.preview_store() {
+                if !self.unlocked && !category.is_empty() && self.user.locked_categories.iter().any(|id| id == category) {
+                    return Ok(json!({"total": 0, "items": [], "locked": true}));
+                }
+                let mut positions: Vec<u32> = (0..store.len(k).min(64) as u32)
+                    .filter(|p| {
+                        let id = match k { Kind::Live => &store.live[*p as usize].id, Kind::Vod => &store.vod[*p as usize].id, Kind::Series => &store.series[*p as usize].id };
+                        let cat = store.category_of(k, *p);
+                        let visible = self.unlocked || !cat.is_some_and(|id| self.user.locked_categories.iter().any(|locked| locked == id));
+                        let matches = category.is_empty() || (category == FAVORITES && self.is_fav(id)) || cat == Some(category);
+                        visible && matches && (k == Kind::Live || min_rating10 == 0 || self.ratings.lookup(k, store, *p).is_some_and(|r| u32::from(r.rating10) >= min_rating10.min(100)))
+                    }).collect();
+                if sort == "rating" && k != Kind::Live {
+                    positions.sort_by_key(|p| std::cmp::Reverse(self.ratings.lookup(k, store, *p).map_or((0, 0), |r| (r.rating10, r.votes))));
+                }
+                let total = positions.len();
+                let items: Vec<_> = positions.into_iter().skip(offset).take(limit.min(500)).map(|p| self.summary_from(store, k, p)).collect();
+                return Ok(json!({"total": total, "items": items}));
+        }
         let by_rating = sort == "rating" && k != Kind::Live;
         let min10 = if k == Kind::Live {
             0
@@ -1616,6 +1758,9 @@ impl Engine {
 
     /// Resumo de um item pelo id (qualquer tipo, inclusive episódio).
     pub fn item(&self, id: &str) -> Option<Value> {
+        if let (Some(store), Some((kind, pos))) = (self.preview_store(), self.preview_pos(id)) {
+            return Some(self.summary_from(store, kind, pos));
+        }
         if let Some((k, p)) = self.store.by_id.get(id) {
             return Some(self.summary(*k, *p));
         }
@@ -1635,6 +1780,25 @@ impl Engine {
     }
 
     pub fn search(&mut self, q: &str, limit: usize) -> Value {
+        if let Some(store) = self.preview_store() {
+            use iptv_core::search::{SearchIndex, SearchItem};
+            let live = store.live.iter().take(64).map(|item| SearchItem {
+                id: item.id.clone(), name: item.name.clone(), number: item.number,
+            });
+            let vod = store.vod.iter().take(64).map(|item| SearchItem {
+                id: item.id.clone(), name: item.title.clone(), number: None,
+            });
+            let series = store.series.iter().take(64).map(|item| SearchItem {
+                id: item.id.clone(), name: item.title.clone(), number: None,
+            });
+            let index = SearchIndex::build(live.chain(vod).chain(series));
+            let items: Vec<Value> = index.search(q, limit.min(200) * 2).into_iter().filter_map(|hit| {
+                let (kind, pos) = self.preview_pos(&hit.item.id)?;
+                if !self.unlocked && store.category_of(kind, pos).is_some_and(|id| self.user.locked_categories.iter().any(|locked| locked == id)) { return None; }
+                Some(self.summary_from(store, kind, pos))
+            }).take(limit).collect();
+            return Value::Array(items);
+        }
         let hits: Vec<String> = self
             .store
             .search_index()
@@ -1658,11 +1822,20 @@ impl Engine {
     }
 
     pub fn channel_by_number(&self, n: u32) -> Option<Value> {
+        if let Some(store) = self.preview_store() {
+            let pos = store.live.iter().take(64).position(|item| item.number == Some(n))?;
+            return Some(self.summary_from(store, Kind::Live, pos as u32));
+        }
         let p = *self.store.by_number.get(&n)?;
         Some(self.summary(Kind::Live, p))
     }
 
     pub fn vod_info(&self, id: &str) -> Option<Value> {
+        if let (Some(store), Some(pos)) = (self.preview_store(), self.preview_vod_pos(id)) {
+            let mut result = self.summary_from(store, Kind::Vod, pos);
+            result["container"] = json!(store.vod[pos as usize].container);
+            return Some(result);
+        }
         let (k, p) = *self.store.by_id.get(id)?;
         (k == Kind::Vod).then(|| {
             let v = &self.store.vod[p as usize];
@@ -1673,6 +1846,11 @@ impl Engine {
     }
 
     pub fn series_info(&self, id: &str) -> Option<Value> {
+        if let (Some(store), Some((Kind::Series, pos))) = (self.preview_store(), self.preview_pos(id)) {
+            let mut out = self.summary_from(store, Kind::Series, pos);
+            out["loaded"] = json!(false);
+            return Some(out);
+        }
         let (k, p) = *self.store.by_id.get(id)?;
         if k != Kind::Series {
             return None;
@@ -1831,6 +2009,16 @@ impl Engine {
             catchup: None,
             options: StreamOptions::default(),
         };
+        if let (Some(store), Some((kind, pos))) = (self.preview_store(), self.preview_pos(id)) {
+            match kind {
+                Kind::Live => return Some(store.live[pos as usize].clone()),
+                Kind::Vod => {
+                    let v = &store.vod[pos as usize];
+                    return Some(plain(&v.id, &v.source_id, &v.title, &v.url, v.cover.clone()));
+                }
+                Kind::Series => return None,
+            }
+        }
         match self.store.by_id.get(id) {
             Some((Kind::Live, p)) => Some(self.store.live[*p as usize].clone()),
             Some((Kind::Vod, p)) => {
@@ -1878,7 +2066,7 @@ impl Engine {
         let req = self.request_for(&ch);
         Ok(
             json!({"url": req.url, "headers": req.headers, "name": ch.name,
-                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _)))}),
+                  "live": matches!(self.store.by_id.get(id), Some((Kind::Live, _))) || matches!(self.preview_pos(id), Some((Kind::Live, _)))}),
         )
     }
 
@@ -1915,11 +2103,11 @@ impl Engine {
 
     pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
         if !matches!(vote, -1 | 1)
-            || !self
+            || (self.preview_pos(id).is_none() && !self
                 .store
                 .by_id
                 .get(id)
-                .is_some_and(|(k, _)| *k != Kind::Live)
+                .is_some_and(|(k, _)| *k != Kind::Live))
         {
             return 0;
         }
@@ -2179,7 +2367,7 @@ impl Engine {
     }
 
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
-        if !self
+        if self.preview_pos(id).is_none() && !self
             .store
             .by_id
             .get(id)
