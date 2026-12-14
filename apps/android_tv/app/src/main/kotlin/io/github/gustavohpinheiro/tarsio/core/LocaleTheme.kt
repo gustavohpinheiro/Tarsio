@@ -52,26 +52,17 @@ object LangMode {
     val FIXED_TAGS = listOf("pt-BR", "en", "es")
 }
 
-/** Mapeia qualquer tag BCP-47/POSIX do aparelho para `pt-BR`, `es` ou `en`. */
-fun mapLocaleToLang(tag: String?): String {
-    val norm = tag.orEmpty().trim().lowercase()
-        .replace('_', '-')
-        .substringBefore('.')
-        .substringBefore('@')
-    return when {
-        norm == "pt" || norm.startsWith("pt-") -> "pt-BR"
-        norm == "es" || norm.startsWith("es-") -> "es"
-        else -> "en"
-    }
-}
-
 /**
- * Resolve o modo de idioma inicial: novos usuários começam em `"auto"` (idioma da TV);
- * se já houver preferência salva manualmente, respeita a escolha do usuário.
+ * Resolve o modo de idioma inicial delegando a normalização da tag para `Engine.suggested_language`
+ * via [suggestLanguage] (sem duplicar regras de locale no Kotlin).
  */
-fun resolveLanguage(modePref: String?, deviceTag: String): String {
+fun resolveLanguage(
+    modePref: String?,
+    deviceTag: String,
+    suggestLanguage: (String) -> String,
+): String {
     val mode = modePref?.trim()?.takeIf { it.isNotEmpty() } ?: LangMode.AUTO
-    return if (mode == LangMode.AUTO) mapLocaleToLang(deviceTag) else mapLocaleToLang(mode)
+    return suggestLanguage(if (mode == LangMode.AUTO) deviceTag else mode)
 }
 
 /** Formata um inteiro segundo o idioma ativo (ex.: `2.480` em pt-BR, `2,480` em en). */

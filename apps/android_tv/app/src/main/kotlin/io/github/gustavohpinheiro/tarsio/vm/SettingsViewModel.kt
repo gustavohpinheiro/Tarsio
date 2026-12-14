@@ -364,7 +364,7 @@ class SettingsViewModel(
 
     fun setLangMode(mode: String, deviceTag: String) {
         _ui.update { it.copy(langMode = mode) }
-        val effective = resolveLanguage(mode, deviceTag)
+        val effective = resolveLanguage(mode, deviceTag, core::suggestedLanguage)
         viewModelScope.launch {
             withContext(io) {
                 runCatching {

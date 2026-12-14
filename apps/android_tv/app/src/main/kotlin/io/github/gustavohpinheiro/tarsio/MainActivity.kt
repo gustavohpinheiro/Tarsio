@@ -134,7 +134,7 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
             initialTheme = runCatching { core.readThemePref() }.getOrDefault(ThemePref.DARK)
             val mode = core.prefGet(PrefKeys.LANG_MODE) ?: LangMode.AUTO
             if (mode == LangMode.AUTO) {
-                val resolved = resolveLanguage(mode, Locale.getDefault().toLanguageTag())
+                val resolved = resolveLanguage(mode, Locale.getDefault().toLanguageTag(), core::suggestedLanguage)
                 if (resolved != core.state.value.language) core.setLanguage(resolved)
             }
         }

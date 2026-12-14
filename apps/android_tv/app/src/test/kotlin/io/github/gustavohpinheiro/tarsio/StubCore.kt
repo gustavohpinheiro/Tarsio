@@ -70,7 +70,14 @@ open class StubCore : TvCore {
 
     override fun dispatch(action: UiAction) { calls += "dispatch" }
     override fun text(key: String) = key
-    override fun suggestedLanguage(systemTag: String) = io.github.gustavohpinheiro.tarsio.core.mapLocaleToLang(systemTag)
+    override fun suggestedLanguage(systemTag: String): String {
+        val norm = systemTag.trim().lowercase().replace('_', '-')
+        return when {
+            norm == "pt" || norm.startsWith("pt-") -> "pt-BR"
+            norm == "es" || norm.startsWith("es-") -> "es"
+            else -> "en"
+        }
+    }
     override fun mapKey(code: Int): TvKey? = null
 
     override fun categories(kind: MediaKind) = categories

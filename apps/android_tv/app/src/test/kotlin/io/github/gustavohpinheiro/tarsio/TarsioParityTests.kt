@@ -10,7 +10,6 @@ import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.formatHomeSync
 import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
 import io.github.gustavohpinheiro.tarsio.core.initialsOf
-import io.github.gustavohpinheiro.tarsio.core.mapLocaleToLang
 import io.github.gustavohpinheiro.tarsio.core.readThemePref
 import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.core.tmdbImageUrl
@@ -98,11 +97,13 @@ class ThemeLocaleFormattingTests {
         assertTrue(resolveEffectiveLight(ThemePref.AUTO, systemInDark = false))
         assertFalse(resolveEffectiveLight(ThemePref.AUTO, systemInDark = true))
 
-        assertEquals("pt-BR", mapLocaleToLang("pt_BR.UTF-8"))
-        assertEquals("es", mapLocaleToLang("es-AR"))
-        assertEquals("en", mapLocaleToLang("fr-FR"))
-        assertEquals("en", resolveLanguage(LangMode.AUTO, "de-DE"))
-        assertEquals("es", resolveLanguage("es", "pt-BR"))
+        assertEquals("pt-BR", resolveLanguage(LangMode.AUTO, "pt_BR.UTF-8", StubCore()::suggestedLanguage))
+        assertEquals("es", resolveLanguage(LangMode.AUTO, "es-AR", StubCore()::suggestedLanguage))
+        assertEquals("en", resolveLanguage(LangMode.AUTO, "de-DE", StubCore()::suggestedLanguage))
+        assertEquals("es", resolveLanguage("es", "pt-BR", StubCore()::suggestedLanguage))
+        val called = mutableListOf<String>()
+        assertEquals("pt-BR", resolveLanguage(null, "pt-PT") { tag -> called += tag; "pt-BR" })
+        assertEquals(listOf("pt-PT"), called)
     }
 
     @Test fun formataHelpersDeDetalhesEInicio() {

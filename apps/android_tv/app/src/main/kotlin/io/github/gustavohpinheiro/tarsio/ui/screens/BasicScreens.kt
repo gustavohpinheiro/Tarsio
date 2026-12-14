@@ -66,7 +66,6 @@ import io.github.gustavohpinheiro.tarsio.core.CategoryNames
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
-import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.nav.Route
 import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
@@ -293,8 +292,7 @@ fun OnboardingScreen(core: TvCore, snap: AppSnapshot) {
                         stringResource(R.string.lang_auto),
                         {
                             langMode = LangMode.AUTO
-                            core.prefSet(PrefKeys.LANG_MODE, LangMode.AUTO)
-                            core.setLanguage(resolveLanguage(LangMode.AUTO, deviceTag))
+                            settingsVm.setLangMode(LangMode.AUTO, deviceTag)
                         },
                         selected = langMode == LangMode.AUTO,
                     )
