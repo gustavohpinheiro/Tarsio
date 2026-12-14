@@ -61,6 +61,7 @@ pub struct Engine {
     epg_bindings: SourceBindingsCache,
     access_revision: AtomicU64,
     access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
+    access_gate: Mutex<()>,
 }
 
 struct AccessChange<'a> {
@@ -128,10 +129,11 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
 }
 
 impl Engine {
-    fn begin_access_change(&self) -> Res<AccessChange<'_>> {
+    fn begin_access_change(&self, restricting: bool) -> Res<AccessChange<'_>> {
         let listener = lock(&self.access_listener).clone();
         if listener.as_ref().is_some_and(|l| !l.before_access_change()) {
-            return Err(FfiError::Store { detail: "não foi possível limpar a tela inicial".into() });
+            if restricting { return Ok(AccessChange { revision: &self.access_revision, listener: None, changed: false }); }
+            return Err(FfiError::HomeClearFailed);
         }
         Ok(AccessChange { revision: &self.access_revision, listener, changed: false })
     }
@@ -474,6 +476,7 @@ impl Engine {
             epg_bindings: Arc::new(Mutex::new(HashMap::new())),
             access_revision: AtomicU64::new(0),
             access_listener: Mutex::new(None),
+            access_gate: Mutex::new(()),
         }))
     }
 
@@ -728,8 +731,9 @@ impl Engine {
     }
 
     pub fn remove_source(&self, source_id: String) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
         self.require_adult()?;
-        let mut access_change = self.begin_access_change()?;
+        let mut access_change = self.begin_access_change(true)?;
         self.rt.dispatch(Action::RemoveSource(source_id));
         access_change.changed = true;
         Ok(())
@@ -772,7 +776,8 @@ impl Engine {
     }
 
     pub fn set_source_enabled(&self, source_id: String, enabled: bool) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(!enabled)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -787,7 +792,8 @@ impl Engine {
     }
 
     pub fn use_only_source(&self, source_id: String) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -802,7 +808,8 @@ impl Engine {
     }
 
     pub fn enable_all_sources(&self) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -904,7 +911,8 @@ impl Engine {
     }
 
     pub fn hide_category(&self, kind: MediaKind, category_id: String, hidden: bool) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(hidden)?;
         let src = self.active_source()?;
         let result = self
             .rt
@@ -921,7 +929,8 @@ impl Engine {
     }
 
     pub fn hide_categories(&self, source_id: String, kind: MediaKind, ids: Vec<String>, hidden: bool) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(hidden)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -2309,6 +2318,12 @@ impl Engine {
     }
 
     /// "Continuar assistindo": filmes e episódios com progresso, do mais recente ao mais antigo.
+    /// Instante real do último progresso do perfil ativo, em segundos Unix.
+    pub fn progress_updated_at(&self, kind: MediaKind, source: String, id: String) -> Res<Option<i64>> {
+        let _guard = self.rt.profile_guard();
+        self.rt.read(|st| st.get_progress(self.profile_id(), &source, kind.store_kind(), &id).map(|p| p.map(|v| v.updated_at))).map_err(Into::into)
+    }
+
     pub fn continue_watching(&self, limit: u32) -> Res<Vec<MediaItem>> {
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
@@ -2392,7 +2407,10 @@ impl Engine {
     }
 
     pub fn set_child_policy(&self, id: i64, policy: ChildProfilePolicy, pin: String) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let old = self.rt.read(|st| st.child_policy(id))?;
+        let restricting = policy.child && (!old.child || policy.allowed.iter().all(|g| old.allowed.iter().any(|v| v.source_id == g.source_id && v.kind == g.kind.store_kind() && v.category_id == g.category_id)));
+        let mut access_change = self.begin_access_change(restricting)?;
         if policy.allowed.iter().any(|g| g.kind == MediaKind::Episode) {
             return Err(FfiError::Invalid { detail: "episódios usam a categoria da série".into() });
         }
@@ -2412,7 +2430,8 @@ impl Engine {
     }
 
     pub fn remove_profile(&self, id: i64) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         self.require_adult()?;
         if self.profile_id() == id {
             if self.rt.read(|st| st.child_policy(id))?.child {
@@ -2428,7 +2447,8 @@ impl Engine {
     }
 
     pub fn select_profile(&self, id: i64) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let name = self
             .rt
             .read(|st| st.profiles())?
@@ -2444,7 +2464,8 @@ impl Engine {
     }
 
     pub fn select_profile_with_pin(&self, id: i64, pin: String) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
             .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
         self.rt.select_profile(id, name, Some(&pin))?;
@@ -2473,7 +2494,8 @@ impl Engine {
     }
 
     pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {
-        let mut access_change = self.begin_access_change()?;
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(true)?;
         let src = self.active_source()?;
         self.rt.write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?;
         access_change.changed = true;
@@ -2584,8 +2606,9 @@ impl Engine {
 
     /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
     pub fn import_config(&self, json: String) -> Res<ImportReport> {
+        let _access_gate = lock(&self.access_gate);
         self.require_adult()?;
-        let mut access_change = self.begin_access_change()?;
+        let mut access_change = self.begin_access_change(false)?;
         let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;

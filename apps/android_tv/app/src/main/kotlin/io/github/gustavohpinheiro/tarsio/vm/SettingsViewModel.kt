@@ -149,7 +149,7 @@ class SettingsViewModel(
                     block()
                     null
                 } catch (e: FfiException) {
-                    e.message ?: e.toString()
+                    if (e is FfiException.HomeClearFailed) core.text("notice.home_clear_failed") else e.message ?: e.toString()
                 } catch (e: Exception) {
                     e.message ?: e.toString()
                 }

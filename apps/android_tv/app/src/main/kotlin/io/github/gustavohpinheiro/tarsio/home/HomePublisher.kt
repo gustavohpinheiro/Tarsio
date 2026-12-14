@@ -21,7 +21,6 @@ import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
-
 import uniffi.iptv_ffi.AccessListener
 
 /** As linhas do launcher são dados externos ao núcleo: apague-as antes de trocar de perfil. */
@@ -80,39 +79,61 @@ object HomePublisher {
     fun refresh(context: Context) = locked {
         if (!supported(context)) return@locked
         val e = engine ?: return@locked
-        // Limpa primeiro; se a leitura falhar, não resta conteúdo de outro perfil.
-        clear(context)
+        val profile = e.snapshot().profileId
         val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)
         val recommended = e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }.take(LIMIT)
         val resolver = context.contentResolver
-        for (item in history) {
+        val prefs = context.getSharedPreferences("home_preview", Context.MODE_PRIVATE)
+        val prefix = "p:${profile}:"
+        val existing = ownedRows(context, TvContract.WatchNextPrograms.CONTENT_URI)
+        val trackedKey = prefix + "tracked"
+        val dismissedKey = prefix + "dismissed"
+        val previous = prefs.getStringSet(trackedKey, emptySet())!!.toSet()
+        val presentIds = existing.keys.map { it.toString() }.toSet()
+        val dismissed = dismissedEntries(previous, presentIds, prefs.getStringSet(dismissedKey, emptySet())!!)
+        val desired = history.associateBy(::itemKey)
+        val tracked = mutableSetOf<String>()
+        val current = existing.entries.associate { it.value to it.key }
+        for ((key, item) in desired) {
+            if (key in dismissed) continue
             val values = values(context, item)
+            values.put(TvContract.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, key)
             values.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE, TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE)
-            values.put(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, System.currentTimeMillis())
+            val updated = e.progressUpdatedAt(item.kind, item.sourceId, item.id) ?: continue
+            values.put(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, updated * 1000L)
             values.put(TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS, millis(item.progressSecs))
             item.durationSecs?.let { values.put(TvContract.WatchNextPrograms.COLUMN_DURATION_MILLIS, millis(it)) }
-            resolver.insert(TvContract.WatchNextPrograms.CONTENT_URI, values)
+            val id = current[key] ?: resolver.insert(TvContract.WatchNextPrograms.CONTENT_URI, values)?.let(ContentUris::parseId) ?: continue
+            if (current.containsKey(key)) resolver.update(TvContract.buildWatchNextProgramUri(id), values, null, null)
+            tracked.add("$id|$key")
         }
-        if (recommended.isNotEmpty()) {
+        existing.forEach { (id, key) -> if (key !in desired || key in dismissed) resolver.delete(TvContract.buildWatchNextProgramUri(id), null, null) }
+        prefs.edit().putStringSet(trackedKey, tracked).putStringSet(dismissedKey, dismissed).commit()
+        ownedRows(context, TvContract.PreviewPrograms.CONTENT_URI).keys.forEach { resolver.delete(TvContract.buildPreviewProgramUri(it), null, null) }
+        var channelId = prefs.getLong("channel_id", -1L)
+        if (channelId < 0 && recommended.isNotEmpty()) {
             val channel = ContentValues().apply {
                 put(TvContract.Channels.COLUMN_TYPE, TvContract.Channels.TYPE_PREVIEW)
                 put(TvContract.Channels.COLUMN_DISPLAY_NAME, context.getString(R.string.home_recommendations))
                 put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, Intent(context, MainActivity::class.java).toUri(Intent.URI_INTENT_SCHEME))
             }
             val uri = resolver.insert(TvContract.Channels.CONTENT_URI, channel) ?: return@locked
-            val channelId = ContentUris.parseId(uri)
+            channelId = ContentUris.parseId(uri)
+            prefs.edit().putLong("channel_id", channelId).commit()
             BitmapFactory.decodeResource(context.resources, R.drawable.tarsio_banner)?.let { bitmap ->
                 resolver.openOutputStream(TvContract.buildChannelLogoUri(channelId))?.use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             }
-            for ((index, item) in recommended.withIndex()) {
-                val v = values(context, item)
-                v.put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, channelId)
-                v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, LIMIT - index)
-                resolver.insert(TvContract.PreviewPrograms.CONTENT_URI, v)
-            }
             TvContract.requestChannelBrowsable(context, channelId)
         }
+        if (channelId >= 0) for ((index, item) in recommended.withIndex()) {
+            val v = values(context, item)
+            v.put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, channelId)
+            v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, LIMIT - index)
+            resolver.insert(TvContract.PreviewPrograms.CONTENT_URI, v)
+        }
     }
+
+    private fun itemKey(item: MediaItem): String = Uri.Builder().appendPath(item.kind.name).appendPath(item.sourceId).appendPath(item.id).build().toString()
 
     /** Revalida o link com os dados filtrados do perfil atual; não confia no URI externo. */
     fun resolve(uri: Uri): MediaItem? = locked {
@@ -137,24 +158,35 @@ object HomePublisher {
             .setAction(Intent.ACTION_VIEW).setData(data).toUri(Intent.URI_INTENT_SCHEME))
     }
 
-    /** Não usa seleção SQL nem toca em linhas de outros aplicativos. */
+    private fun ownedRows(context: Context, uri: Uri): Map<Long, String> {
+        val cursor = context.contentResolver.query(uri, arrayOf("_id", "package_name", "internal_provider_id"), null, null, null)
+            ?: throw IllegalStateException("TvProvider indisponível")
+        val rows = mutableMapOf<Long, String>()
+        cursor.use {
+            val id = it.getColumnIndexOrThrow("_id")
+            val owner = it.getColumnIndexOrThrow("package_name")
+            val key = it.getColumnIndexOrThrow("internal_provider_id")
+            while (it.moveToNext()) if (it.getString(owner) == context.packageName) rows[it.getLong(id)] = it.getString(key) ?: ""
+        }
+        return rows
+    }
+
+    /** Remove programas, preservando o canal e as exclusões feitas pelo usuário. */
     private fun clear(context: Context) {
         val resolver = context.contentResolver
-        fun removeOwned(uri: Uri, itemUri: (Long) -> Uri) {
-            val cursor = resolver.query(uri, arrayOf("_id", "package_name"), null, null, null)
-                ?: throw IllegalStateException("TvProvider indisponível")
-            val ids = mutableListOf<Long>()
-            cursor.use {
-                val id = it.getColumnIndexOrThrow("_id")
-                val owner = it.getColumnIndexOrThrow("package_name")
-                while (it.moveToNext()) if (it.getString(owner) == context.packageName) ids.add(it.getLong(id))
-            }
-            ids.forEach { resolver.delete(itemUri(it), null, null) }
+        val present = ownedRows(context, TvContract.WatchNextPrograms.CONTENT_URI).keys.map { it.toString() }.toSet()
+        val prefs = context.getSharedPreferences("home_preview", Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.endsWith(":tracked") }.forEach { trackedKey ->
+            val dismissedKey = trackedKey.removeSuffix("tracked") + "dismissed"
+            val dismissed = dismissedEntries(prefs.getStringSet(trackedKey, emptySet())!!, present, prefs.getStringSet(dismissedKey, emptySet())!!)
+            editor.putStringSet(dismissedKey, dismissed).remove(trackedKey)
         }
-        removeOwned(TvContract.WatchNextPrograms.CONTENT_URI, TvContract::buildWatchNextProgramUri)
-        removeOwned(TvContract.PreviewPrograms.CONTENT_URI, TvContract::buildPreviewProgramUri)
-        removeOwned(TvContract.Channels.CONTENT_URI, TvContract::buildChannelUri)
+        if (!editor.commit()) throw IllegalStateException("Falha ao salvar exclusões")
+        present.forEach { resolver.delete(TvContract.buildWatchNextProgramUri(it.toLong()), null, null) }
+        ownedRows(context, TvContract.PreviewPrograms.CONTENT_URI).keys.forEach { resolver.delete(TvContract.buildPreviewProgramUri(it), null, null) }
     }
+
 }
 
 class HomeUpdateJob : JobService() {
@@ -166,7 +198,8 @@ class HomeUpdateJob : JobService() {
                 .onFailure { android.util.Log.w("TarsioHome", "Atualização da tela inicial indisponível", it) }
             jobFinished(params, false)
             if (Build.VERSION.SDK_INT >= 26) {
-                getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(7315, ComponentName(this, HomeUpdateJob::class.java))
+                val scheduler = getSystemService(JobScheduler::class.java)
+                if (params.jobId == 7316 || scheduler.getPendingJob(7316) == null) scheduler.schedule(JobInfo.Builder(7316, ComponentName(this, HomeUpdateJob::class.java))
                     .setMinimumLatency(30 * 60 * 1000L).build())
             }
         }

@@ -27,6 +27,8 @@ pub enum FfiError {
     MissingSecret,
     #[error("autenticação recusada pelo servidor")]
     AuthFailed,
+    #[error("home_clear_failed")]
+    HomeClearFailed,
     #[error("operação cancelada")]
     Cancelled,
 }

@@ -204,7 +204,7 @@ fn perfil_infantil_nao_altera_fontes_ou_outros_perfis_sem_sair() {
     assert!(e.remove_profile(adult).is_err());
     assert!(e.add_source_m3u("Outra".into(), "http://example.org/list".into(), None, None).is_err());
     assert!(e.add_source_m3u_bytes("Outra".into(), M3U.as_bytes().to_vec()).is_err());
-    e.remove_source(source.clone());
+    let _ = e.remove_source(source.clone());
     assert!(e.snapshot().sources.iter().any(|s| s.id == source));
     e.dispatch(UiAction::RemoveSource { source_id: source.clone() });
     assert!(e.snapshot().sources.iter().any(|s| s.id == source));
@@ -931,6 +931,8 @@ fn revisao_de_acesso_e_limpeza_antecedem_mudancas_e_falham_fechadas() {
     assert_eq!(*probe.events.lock().unwrap(), vec!["before", "after:1:true", "before", "after:2:true", "before", "after:3:true", "before", "after:4:true"]);
     probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(e.enable_all_sources().is_err()); assert_eq!(e.access_revision(), 4);
+    e.set_child_policy(profile, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    assert_eq!(e.access_revision(), 5);
 }
 
 struct ProfileProbe { engine: std::sync::Weak<Engine>, events: Mutex<Vec<i64>> }
@@ -947,4 +949,30 @@ fn remover_perfil_limpa_antes_de_ativar_perfil_infantil() {
     let listener = Arc::new(ProfileProbe { engine: Arc::downgrade(&e), events: Mutex::new(Vec::new()) });
     e.set_access_listener(Some(listener.clone())); e.remove_profile(adult).unwrap();
     assert_eq!(*listener.events.lock().unwrap(), vec![adult]); assert_eq!(e.snapshot().profile_id, child);
+}
+
+#[test]
+fn continuar_exclui_categoria_bloqueada_por_pin() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    let src = e.add_source_m3u_bytes("Teste".into(), b"#EXTM3U\n#EXTINF:-1 group-title=\"A\",Filme\nhttp://h/movie/a.mp4\n".to_vec()).unwrap();
+    e.set_active_source(src.clone()); e.set_pin("1234".into()).unwrap();
+    let item = e.items_page(MediaKind::Movie, None, None, 10).unwrap().items.remove(0);
+    e.save_progress(MediaKind::Movie, src.clone(), item.id.clone(), 60, Some(300)).unwrap();
+    assert!(e.progress_updated_at(MediaKind::Movie, src, item.id.clone()).unwrap().unwrap() > 0);
+    assert_eq!(e.continue_watching(10).unwrap().len(), 1);
+    e.lock_category(MediaKind::Movie, item.category_id.unwrap()).unwrap();
+    assert!(e.continue_watching(10).unwrap().is_empty());
+}
+
+#[test]
+fn importar_bloquear_e_remover_fonte_invalidam_tela_inicial() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    let src = e.add_source_m3u_bytes("Teste".into(), b"#EXTM3U\n#EXTINF:-1 group-title=\"A\",Filme\nhttp://h/movie/a.mp4\n".to_vec()).unwrap();
+    e.set_active_source(src.clone()); e.set_pin("1234".into()).unwrap();
+    let cat = e.items_page(MediaKind::Movie, None, None, 10).unwrap().items[0].category_id.clone().unwrap();
+    let listener = Arc::new(AccessProbe::default()); e.set_access_listener(Some(listener.clone()));
+    e.lock_category(MediaKind::Movie, cat).unwrap();
+    e.import_config(e.export_config()).unwrap(); e.remove_source(src).unwrap();
+    assert_eq!(e.access_revision(), 3);
+    assert_eq!(*listener.events.lock().unwrap(), vec!["before", "after:1:true", "before", "after:2:true", "before", "after:3:true"]);
 }
