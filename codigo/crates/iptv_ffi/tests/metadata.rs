@@ -107,7 +107,7 @@ fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
     assert_eq!(vod.year, Some(2024));
 
     let det = e
-        .media_details(MediaKind::Movie, src.clone(), vod_id, "pt-BR".into())
+        .media_details(MediaKind::Movie, src.clone(), vod_id.clone(), "pt-BR".into())
         .unwrap()
         .expect("metadados persistidos no SQLite pelo Xtream");
     assert_eq!(det.genres, vec!["Drama", "Suspense"]);
@@ -121,7 +121,50 @@ fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
         .unwrap()
         .is_none());
     assert!(e
-        .season_details(src, "9999".into(), 1, "pt-BR".into())
+        .season_details(src.clone(), "9999".into(), 1, "pt-BR".into())
+        .unwrap()
+        .is_none());
+
+    // Perfil infantil: sinaliza child em snapshot/profiles, omite trailerYoutubeKey e bloqueia itens fora da lista branca
+    e.set_pin("1234".into()).unwrap();
+    let kid = e.add_profile("Criança".into()).unwrap();
+    e.set_child_policy(
+        kid,
+        iptv_ffi::ChildProfilePolicy {
+            child: true,
+            allowed: vec![iptv_ffi::ChildCategoryGrant {
+                source_id: src.clone(),
+                kind: MediaKind::Movie,
+                category_id: "1".into(),
+            }],
+        },
+        "1234".into(),
+    )
+    .unwrap();
+    let profiles = e.profiles().unwrap();
+    assert!(!profiles.iter().find(|p| p.id == 1).unwrap().child);
+    assert!(profiles.iter().find(|p| p.id == kid).unwrap().child);
+
+    e.select_profile(kid).unwrap();
+    assert!(e.snapshot().child);
+    let kid_det = e
+        .media_details(MediaKind::Movie, src.clone(), vod_id.clone(), "pt-BR".into())
+        .unwrap()
+        .expect("categoria liberada deve retornar detalhes");
+    assert_eq!(kid_det.trailer_youtube_key, None);
+
+    // Removendo da lista branca: media_details passa a retornar None
+    e.set_child_policy(
+        kid,
+        iptv_ffi::ChildProfilePolicy {
+            child: true,
+            allowed: vec![],
+        },
+        "1234".into(),
+    )
+    .unwrap();
+    assert!(e
+        .media_details(MediaKind::Movie, src, vod_id, "pt-BR".into())
         .unwrap()
         .is_none());
 }

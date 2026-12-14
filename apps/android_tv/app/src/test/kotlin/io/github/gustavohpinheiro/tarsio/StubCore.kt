@@ -52,7 +52,7 @@ fun snapshot() = AppSnapshot(
     screen = ScreenId.HOME, onboardingStep = OnboardingStep.WELCOME, onboardingCompleted = true,
     language = "pt-BR", lightMode = false, showLogos = true, showPreview = true, bufferMs = 2500u,
     audioPassthrough = false, epgShiftHours = 0.0, sources = emptyList(), notice = null,
-    noticeSourceId = null, profileId = 1, activeSourceId = null, pageSize = 50u,
+    noticeSourceId = null, profileId = 1, child = false, activeSourceId = null, pageSize = 50u,
 )
 
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
@@ -354,12 +354,12 @@ open class StubCore : TvCore {
     override fun lockCategory(kind: MediaKind, categoryId: String) {}
     override fun unlockCategory(kind: MediaKind, categoryId: String, pin: String) {}
 
-    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão"))
+    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão", false))
     val childPolicies = mutableMapOf<Long, ChildProfilePolicy>()
-    override fun profiles() = profilesList.toList()
+    override fun profiles() = profilesList.map { p -> p.copy(child = childPolicies[p.id]?.child ?: p.child) }
     override fun addProfile(name: String): Long {
         val id = (profilesList.maxOfOrNull { it.id } ?: 0L) + 1L
-        profilesList += ProfileInfo(id, name)
+        profilesList += ProfileInfo(id, name, false)
         return id
     }
     override fun renameProfile(id: Long, name: String) {
@@ -377,12 +377,12 @@ open class StubCore : TvCore {
         if (childPolicies[state.value.profileId]?.child == true && state.value.profileId != id) {
             throw uniffi.iptv_ffi.FfiException.WrongPin()
         }
-        state.value = state.value.copy(profileId = id)
+        state.value = state.value.copy(profileId = id, child = childPolicies[id]?.child ?: false)
     }
     override fun selectProfileWithPin(id: Long, pin: String) {
         calls += "selectProfilePin:$id"
         if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
-        state.value = state.value.copy(profileId = id)
+        state.value = state.value.copy(profileId = id, child = childPolicies[id]?.child ?: false)
     }
     override fun childPolicy(id: Long, pin: String): ChildProfilePolicy {
         if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
@@ -400,6 +400,9 @@ open class StubCore : TvCore {
         if (pin != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
         calls += "setChildPolicy:$id:${policy.child}:${policy.allowed.size}"
         childPolicies[id] = policy
+        if (state.value.profileId == id) {
+            state.value = state.value.copy(child = policy.child)
+        }
     }
 
     override fun exportConfig() = "{}"

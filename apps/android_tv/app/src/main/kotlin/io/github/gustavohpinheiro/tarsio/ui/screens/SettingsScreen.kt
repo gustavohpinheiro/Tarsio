@@ -141,8 +141,9 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         item { SectionTitle(stringResource(R.string.profiles_section)) }
         items(ui.profiles, key = { "prof-${it.id}" }) { p ->
             val active = p.id == snap.profileId
+            val label = if (p.child) "${p.name.take(1).uppercase()} · ${p.name} (${stringResource(R.string.profile_child_badge)})" else "${p.name.take(1).uppercase()} · ${p.name}"
             ListRow(
-                "${p.name.take(1).uppercase()} · ${p.name}",
+                label,
                 onClick = { form = Form.ProfileMenu(p) },
                 selected = active,
                 trailing = if (active) "●" else null,

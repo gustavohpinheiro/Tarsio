@@ -308,6 +308,7 @@ pub struct AppSnapshot {
     pub notice: Option<String>,
     pub notice_source_id: Option<String>,
     pub profile_id: i64,
+    pub child: bool,
     pub active_source_id: Option<String>,
     pub page_size: u32,
 }
@@ -819,6 +820,7 @@ pub struct PlaybackInfo {
 pub struct ProfileInfo {
     pub id: i64,
     pub name: String,
+    pub child: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

@@ -304,9 +304,12 @@ class Part1To4ViewModelTests : VmTest() {
         val errSave = vm.saveChildPolicy(kidId, true, listOf(ChildCategoryGrant("s1", MediaKind.MOVIE, "kids")), "1234")
         assertNull(errSave)
         assertNull(vm.trySelectProfile(kidId, null))
+        assertTrue(c.state.value.child)
+        assertTrue(c.profiles().first { it.id == kidId }.child)
         assertEquals("PIN_REQUIRED", vm.trySelectProfile(1L, null))
         assertEquals("WRONG_PIN", vm.trySelectProfile(1L, "0000"))
         assertNull(vm.trySelectProfile(1L, "1234"))
+        assertFalse(c.state.value.child)
 
         // Categorias e listas ligáveis
         assertNull(vm.hideCategories("s1", MediaKind.MOVIE, listOf("adult"), true))

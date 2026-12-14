@@ -119,8 +119,9 @@ private fun vmFactory(make: () -> androidx.lifecycle.ViewModel) = object : andro
     override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = make() as T
 }
 
-/** Abre o trailer no app do YouTube (`vnd.youtube:`); sem YouTube, cai para o navegador. */
-fun openTrailer(context: Context, youtubeKey: String) {
+/** Abre o trailer no app do YouTube (`vnd.youtube:`); sem YouTube, cai para o navegador. Bloqueado no perfil infantil. */
+fun openTrailer(context: Context, youtubeKey: String, isChild: Boolean = false) {
+    if (isChild) return
     val cleanKey = youtubeKey.trim()
     if (cleanKey.isEmpty()) return
     val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$cleanKey"))
@@ -285,8 +286,10 @@ fun MovieDetailScreen(
                             } else {
                                 TvButton(stringResource(R.string.detail_play), { onPlay(item, ResumeChoice.Ask) }, primary = true)
                             }
-                            rich?.trailerYoutubeKey?.takeIf { it.isNotBlank() }?.let { key ->
-                                TvButton(stringResource(R.string.detail_trailer), { openTrailer(ctx, key) })
+                            if (!snap.child) {
+                                rich?.trailerYoutubeKey?.takeIf { it.isNotBlank() }?.let { key ->
+                                    TvButton(stringResource(R.string.detail_trailer), { openTrailer(ctx, key, snap.child) })
+                                }
                             }
                             if (st.versions.size > 1) {
                                 TvButton(stringResource(R.string.detail_versions), { showVersions = true })
@@ -464,8 +467,10 @@ fun SeriesDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            rich?.trailerYoutubeKey?.takeIf { it.isNotBlank() }?.let { key ->
-                                TvButton(stringResource(R.string.detail_trailer), { openTrailer(ctx, key) }, primary = true)
+                            if (!snap.child) {
+                                rich?.trailerYoutubeKey?.takeIf { it.isNotBlank() }?.let { key ->
+                                    TvButton(stringResource(R.string.detail_trailer), { openTrailer(ctx, key, snap.child) }, primary = true)
+                                }
                             }
                             if (st.versions.size > 1) {
                                 TvButton(stringResource(R.string.detail_versions), { showVersions = true })

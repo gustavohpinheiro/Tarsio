@@ -92,6 +92,8 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
         ),
         None => (None, None),
     };
+    let profile_id = s.profile.id.parse().unwrap_or(DEFAULT_PROFILE_ID);
+    let child = rt.read(|st| st.child_policy(profile_id).map(|p| p.child).unwrap_or(true));
     AppSnapshot {
         screen: s.screen.into(),
         onboarding_step: s.onboarding.step.into(),
@@ -106,7 +108,8 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
         sources,
         notice,
         notice_source_id,
-        profile_id: s.profile.id.parse().unwrap_or(DEFAULT_PROFILE_ID),
+        profile_id,
+        child,
         active_source_id: active_id,
         page_size: s.settings.effective_page_size() as u32,
     }
@@ -1381,10 +1384,34 @@ impl Engine {
             MediaKind::Series => iptv_core::metadata::MetadataKind::Series,
             _ => return Ok(None),
         };
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        let (visible, is_child) = self.rt.read(|st| -> Result<_, iptv_store::StoreError> {
+            let visible = match kind {
+                MediaKind::Movie => st
+                    .vod(&source_id, &item_id)?
+                    .is_some_and(|v| Self::category_allowed(st, pid, &source_id, CategoryKind::Vod, v.category_id.as_deref())),
+                MediaKind::Series => st
+                    .series(&source_id, &item_id)?
+                    .is_some_and(|s| Self::category_allowed(st, pid, &source_id, CategoryKind::Series, s.category_id.as_deref())),
+                _ => false,
+            };
+            let is_child = st.child_policy(pid).map(|p| p.child).unwrap_or(true);
+            Ok((visible, is_child))
+        })?;
+        if !visible {
+            return Ok(None);
+        }
         Ok(self
             .rt
             .fetch_media_metadata_blocking(mk, &source_id, &item_id, &lang)?
-            .map(MediaDetails::from))
+            .map(MediaDetails::from)
+            .map(|mut d| {
+                if is_child {
+                    d.trailer_youtube_key = None;
+                }
+                d
+            }))
     }
 
     /// Detalhes de uma temporada de série (`/tv/{id}/season/{n}`) sob demanda.
@@ -1395,10 +1422,28 @@ impl Engine {
         season: u32,
         lang: String,
     ) -> Res<Option<MediaDetails>> {
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        let (visible, is_child) = self.rt.read(|st| -> Result<_, iptv_store::StoreError> {
+            let visible = st
+                .series(&source_id, &series_id)?
+                .is_some_and(|s| Self::category_allowed(st, pid, &source_id, CategoryKind::Series, s.category_id.as_deref()));
+            let is_child = st.child_policy(pid).map(|p| p.child).unwrap_or(true);
+            Ok((visible, is_child))
+        })?;
+        if !visible {
+            return Ok(None);
+        }
         Ok(self
             .rt
             .fetch_season_metadata_blocking(&source_id, &series_id, season, &lang)?
-            .map(MediaDetails::from))
+            .map(MediaDetails::from)
+            .map(|mut d| {
+                if is_child {
+                    d.trailer_youtube_key = None;
+                }
+                d
+            }))
     }
 
     // ------------------------------------------------------------------------ EPG
@@ -2356,15 +2401,16 @@ impl Engine {
     // ----------------------------------------------------- perfis, PIN e parental
 
     pub fn profiles(&self) -> Res<Vec<ProfileInfo>> {
-        Ok(self
-            .rt
-            .read(|st| st.profiles())?
-            .into_iter()
-            .map(|p| ProfileInfo {
-                id: p.id,
-                name: p.name,
+        self.rt
+            .read(|st| -> Result<_, iptv_store::StoreError> {
+                let mut out = Vec::new();
+                for p in st.profiles()? {
+                    let child = st.child_policy(p.id).map(|pol| pol.child).unwrap_or(true);
+                    out.push(ProfileInfo { id: p.id, name: p.name, child });
+                }
+                Ok(out)
             })
-            .collect())
+            .map_err(Into::into)
     }
 
     pub fn add_profile(&self, name: String) -> Res<i64> {
