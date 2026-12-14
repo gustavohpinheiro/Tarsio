@@ -908,3 +908,68 @@ fn m3u_classificada_filmes_series_episodios_progresso_e_cursor() {
         .unwrap();
     assert!(pb.url.ends_with("/movie/u/p/11.mp4"));
 }
+
+#[test]
+fn watched_summary_orders_by_real_timestamp_and_filters_by_profile() {
+    const LISTA: &str = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Ação\",Filme Antigo 2020\nhttp://127.0.0.1:9/movie/u/p/1.mp4\n\
+#EXTINF:-1 group-title=\"Infantil\",Desenho Novo S01E01\nhttp://127.0.0.1:9/series/u/p/2.mkv\n\
+#EXTINF:-1 group-title=\"Infantil\",Desenho Novo S01E02\nhttp://127.0.0.1:9/series/u/p/3.mkv\n\
+#EXTINF:-1 group-title=\"Ação\",Filme Recente 2022\nhttp://127.0.0.1:9/movie/u/p/4.mp4\n";
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let src = e
+        .add_source_m3u_bytes("Lista".into(), LISTA.as_bytes().to_vec())
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+
+    let movies = e.items_page(MediaKind::Movie, None, None, 10).unwrap().items;
+    let m_old = movies.iter().find(|m| m.title.contains("Antigo")).unwrap().clone();
+    let m_new = movies.iter().find(|m| m.title.contains("Recente")).unwrap().clone();
+    let ser = e.items_page(MediaKind::Series, None, None, 10).unwrap().items[0].clone();
+    let ser_det = e.series_info(src.clone(), ser.id.clone()).unwrap().unwrap();
+    let ep1 = ser_det.seasons[0].episodes[0].clone();
+
+    e.set_watched(MediaKind::Movie, src.clone(), m_old.id.clone(), true, Some(100))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    e.set_watched(MediaKind::Episode, src.clone(), ep1.id.clone(), true, Some(100))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    e.set_watched(MediaKind::Movie, src.clone(), m_new.id.clone(), true, Some(100))
+        .unwrap();
+
+    let sum = e.watched_summary().unwrap();
+    assert_eq!(
+        sum.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        vec![m_new.id.as_str(), ser.id.as_str(), m_old.id.as_str()]
+    );
+    assert_eq!(sum.episode_ids, vec![ep1.id.clone()]);
+    assert_eq!(sum.series_counts.len(), 1);
+    assert_eq!((sum.series_counts[0].watched, sum.series_counts[0].total), (1, 2));
+
+    // Perfil infantil vê apenas categorias permitidas no resumo de assistidos
+    e.set_pin("1234".into()).unwrap();
+    let kid = e.add_profile("Crianças".into()).unwrap();
+    e.set_child_policy(
+        kid,
+        ChildProfilePolicy {
+            child: true,
+            allowed: vec![ChildCategoryGrant {
+                source_id: src.clone(),
+                kind: MediaKind::Series,
+                category_id: ser.category_id.clone().unwrap(),
+            }],
+        },
+        "1234".into(),
+    )
+    .unwrap();
+    e.select_profile(kid).unwrap();
+    assert!(e.watched_summary().unwrap().items.is_empty());
+
+    // Episódio marcado como assistido no perfil infantil aparece só nele
+    e.set_watched(MediaKind::Episode, src, ep1.id, true, Some(100)).unwrap();
+    let kid_sum = e.watched_summary().unwrap();
+    assert_eq!(kid_sum.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec![ser.id.as_str()]);
+    assert!(kid_sum.movie_ids.is_empty());
+}

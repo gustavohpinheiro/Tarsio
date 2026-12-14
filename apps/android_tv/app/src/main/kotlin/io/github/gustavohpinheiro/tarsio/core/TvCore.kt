@@ -34,6 +34,7 @@ import uniffi.iptv_ffi.SourceStats
 import uniffi.iptv_ffi.StateListener
 import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.UiAction
+import uniffi.iptv_ffi.WatchedSummary
 
 /**
  * Superfície do núcleo Rust usada pela UI. Existe para que ViewModels sejam testáveis na JVM
@@ -107,6 +108,9 @@ interface TvCore {
 
     /** Episódios assistidos por série: id da série -> (assistidos, total). */
     fun seriesWatchCounts(): Map<String, Pair<Int, Int>>
+
+    /** Resumo local ordenado de assistidos do perfil ativo (sem chamadas de rede). */
+    fun watchedSummary(): WatchedSummary
 
     // ---- rede: DNS, servidor alternativo e preferências pequenas
     fun dnsSettings(): DnsChoice
@@ -355,6 +359,8 @@ class EngineCore(
     override fun seriesWatchCounts() =
         engine.seriesWatchCounts().associate { it.seriesId to (it.watched.toInt() to it.total.toInt()) }
 
+    override fun watchedSummary() = engine.watchedSummary()
+
     override fun dnsSettings(): DnsChoice = engine.dnsSettings().let { DnsChoice(it.mode, it.custom) }
 
     override fun setDns(choice: DnsChoice) {
@@ -505,22 +511,6 @@ class EngineCore(
     override fun recommendations(nowSecs: Long, limit: Int): List<RecommendationInfo> =
         engine.recommendations(nowSecs, limit.coerceAtLeast(0).toUInt())
 }
-
-internal fun parseWatchedAt(raw: String?): Map<String, Long> = buildMap {
-    raw.orEmpty().lines().forEach { line ->
-        val eq = line.lastIndexOf('=')
-        if (eq <= 0) return@forEach
-        val key = line.substring(0, eq).trim()
-        val ts = line.substring(eq + 1).trim().toLongOrNull() ?: return@forEach
-        if (key.isNotEmpty()) put(key, ts)
-    }
-}
-
-internal fun serializeWatchedAt(map: Map<String, Long>, max: Int = 200): String =
-    map.entries
-        .sortedByDescending { it.value }
-        .take(max)
-        .joinToString("\n") { "${it.key}=${it.value}" }
 
 /** Helper para ler a preferência de tema sem vazar chaves para a UI. */
 fun TvCore.readThemePref(): ThemePref = ThemePref.parse(prefGet(PrefKeys.THEME_PREF))

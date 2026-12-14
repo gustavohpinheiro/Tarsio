@@ -446,6 +446,15 @@ pub struct SeriesWatch {
     pub total: u32,
 }
 
+/// Resumo local dos assistidos do perfil ativo (ordenado pelo carimbo real de conclusão).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WatchedSummary {
+    pub items: Vec<MediaItem>,
+    pub movie_ids: Vec<String>,
+    pub episode_ids: Vec<String>,
+    pub series_counts: Vec<SeriesWatch>,
+}
+
 /// Ordem das listas de filmes e séries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ItemSort {

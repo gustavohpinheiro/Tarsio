@@ -208,7 +208,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, exitApp: 
     val guideVm: GuideViewModel = viewModel(factory = factory { GuideViewModel(core) })
     val watchedVm: WatchedViewModel = viewModel(factory = factory { WatchedViewModel(core) })
     val watched by watchedVm.state.collectAsState()
-    LaunchedEffect(route, snap.profileId) { watchedVm.refresh() }
+    LaunchedEffect(snap.profileId, snap.sources.size) { watchedVm.refresh() }
+    LaunchedEffect(route) { if (route == Route.Watched) watchedVm.refresh() }
 
     val refreshAllCatalogs = {
         homeVm.refresh()

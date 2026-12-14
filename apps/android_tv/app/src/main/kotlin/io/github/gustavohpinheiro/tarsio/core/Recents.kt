@@ -15,9 +15,6 @@ object PrefKeys {
     /** Perguntar perfil ao abrir o aplicativo (`1` | `0`). */
     const val ASK_PROFILE_ON_OPEN = "ask_profile_on_open"
 
-    /** Carimbos Unix de assistidos por perfil (`watched_at:<profileId>`). SWAP(uniffi): usar `watched_summary` quando exposto. */
-    const val WATCHED_AT_PREFIX = "watched_at:"
-
     /** Nome da chave do TMDb no cofre (Keystore); nunca vai para o SQLite nem para o backup. */
     const val TMDB_KEY = "tmdb_api_key"
 }

@@ -2254,6 +2254,66 @@ impl Engine {
             .collect())
     }
 
+    /// Resumo local de assistidos do perfil (filmes concluídos e séries com episódios vistos,
+    /// ordenados pelo carimbo real de conclusão em `progress`), sem chamadas de rede.
+    pub fn watched_summary(&self) -> Res<WatchedSummary> {
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        self.rt.read(|st| {
+            let mut movie_ids = Vec::new();
+            let mut episode_ids = Vec::new();
+            let mut series_counts = Vec::new();
+            let mut stamped: Vec<(i64, MediaItem)> = Vec::new();
+
+            for (src, id, updated_at) in st.watched_vods_ordered(pid)? {
+                let Some(v) = st.vod(&src, &id)? else { continue };
+                if !Self::category_allowed(st, pid, &src, CategoryKind::Vod, v.category_id.as_deref()) {
+                    continue;
+                }
+                let fav = st.is_favorite(pid, &src, CategoryKind::Vod, &v.id).unwrap_or(false);
+                let prog = st
+                    .get_progress(pid, &src, CategoryKind::Vod, &v.id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.position_secs)
+                    .unwrap_or(0);
+                movie_ids.push(v.id.clone());
+                stamped.push((updated_at, with_imdb(st, MediaItem::from_vod(v, fav, prog))));
+            }
+
+            for (src, id) in st.watched_episode_keys_all(pid)? {
+                let Some(e) = st.episode(&src, &id)? else { continue };
+                let Some(s) = st.series(&src, &e.series_id)? else { continue };
+                if Self::category_allowed(st, pid, &src, CategoryKind::Series, s.category_id.as_deref()) {
+                    episode_ids.push(id);
+                }
+            }
+
+            for (src, series_id, watched, total, updated_at) in st.watched_series_ordered(pid)? {
+                let Some(s) = st.series(&src, &series_id)? else { continue };
+                if !Self::category_allowed(st, pid, &src, CategoryKind::Series, s.category_id.as_deref()) {
+                    continue;
+                }
+                let fav = st.is_favorite(pid, &src, CategoryKind::Series, &s.id).unwrap_or(false);
+                series_counts.push(SeriesWatch {
+                    series_id: s.id.clone(),
+                    watched,
+                    total,
+                });
+                stamped.push((updated_at, with_imdb(st, MediaItem::from_series(s, fav))));
+            }
+
+            stamped.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+            let items = stamped.into_iter().map(|(_, item)| item).collect();
+            Ok(WatchedSummary {
+                items,
+                movie_ids,
+                episode_ids,
+                series_counts,
+            })
+        })
+    }
+
     /// "Continuar assistindo": filmes e episódios com progresso, do mais recente ao mais antigo.
     pub fn continue_watching(&self, limit: u32) -> Res<Vec<MediaItem>> {
         let _profile_guard = self.rt.profile_guard();

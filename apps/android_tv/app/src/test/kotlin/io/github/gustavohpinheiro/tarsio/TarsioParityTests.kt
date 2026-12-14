@@ -153,22 +153,28 @@ class Part1To4ViewModelTests : VmTest() {
         assertEquals(listOf("m3"), st.recommended.map { it.id })
     }
 
-    @Test fun watchedViewModelOrdenaEDesmarcaSerie() = runTest(dispatcher) {
+    @Test fun watchedViewModelUsaResumoNativoSemRedeOuPaginacao() = runTest(dispatcher) {
         val ep1 = item("e1", MediaKind.EPISODE, "Ep 1").copy(parentId = "ser1", season = 1u, episode = 1u)
         val ser = item("ser1", MediaKind.SERIES, "Minha Série")
         val mov = item("m1", MediaKind.MOVIE, "Meu Filme")
         val c = StubCore().apply {
             state.value = snapshot().copy(activeSourceId = "s1")
-            moviesList = listOf(mov)
-            seriesList = listOf(ser)
-            watched += "m1"
-            seriesWatchMap = mapOf("ser1" to (1 to 1))
+            vodInfoImpl = { _, _ -> throw AssertionError("refresh() não deve buscar vodInfo na rede") }
             seriesInfoImpl = { _, _ -> SeriesDetails(ser, listOf(SeasonInfo(1u, listOf(ep1)))) }
+            watchedSummaryImpl = {
+                uniffi.iptv_ffi.WatchedSummary(
+                    items = listOf(ser, mov),
+                    movieIds = listOf("m1"),
+                    episodeIds = listOf("e1"),
+                    seriesCounts = listOf(uniffi.iptv_ffi.SeriesWatch("ser1", 1u, 1u)),
+                )
+            }
         }
-        var clock = 1000L
-        val vm = WatchedViewModel(c, dispatcher) { clock++ }
+        val vm = WatchedViewModel(c, dispatcher)
         vm.refresh(); advanceUntilIdle()
-        assertEquals(2, vm.state.value.items.size)
+        assertEquals(listOf("ser1", "m1"), vm.state.value.items.map { it.id })
+        assertTrue(vm.state.value.isWatched(mov))
+        assertTrue(vm.state.value.isWatched(ser))
 
         vm.setWatched(ser, false); advanceUntilIdle()
         assertTrue(c.calls.contains("watched:e1:false"))

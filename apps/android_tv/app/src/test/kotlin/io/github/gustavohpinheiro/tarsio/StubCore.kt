@@ -258,6 +258,22 @@ open class StubCore : TvCore {
     var seriesWatchMap: Map<String, Pair<Int, Int>> = emptyMap()
     override fun seriesWatchCounts(): Map<String, Pair<Int, Int>> = seriesWatchMap
 
+    var watchedSummaryImpl: (() -> uniffi.iptv_ffi.WatchedSummary)? = null
+    override fun watchedSummary(): uniffi.iptv_ffi.WatchedSummary = watchedSummaryImpl?.invoke() ?: run {
+        val movieIds = watched.filter { id -> moviesList.any { it.id == id } }.ifEmpty { watched.toList() }
+        val seriesCounts = seriesWatchMap.map { (id, p) ->
+            uniffi.iptv_ffi.SeriesWatch(id, p.first.toUInt(), p.second.toUInt())
+        }
+        val items = moviesList.filter { it.id in watched } +
+            seriesList.filter { (seriesWatchMap[it.id]?.first ?: 0) > 0 }
+        uniffi.iptv_ffi.WatchedSummary(
+            items = items,
+            movieIds = movieIds,
+            episodeIds = watched.toList(),
+            seriesCounts = seriesCounts,
+        )
+    }
+
     var dnsChoice = DnsChoice()
     override fun dnsSettings() = dnsChoice
     override fun setDns(choice: DnsChoice) { dnsChoice = choice; calls += "dns:${choice.mode}" }
