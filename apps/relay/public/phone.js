@@ -39,7 +39,7 @@ function connect() {
     if (typeof event.data === 'string') return;
     receiveQueue = receiveQueue.then(async () => { const msg = await channel.decrypt(event.data); if (msg) { pair.last = Date.now(); save(); } }).catch(() => {});
   };
-  ws.onclose = () => { clearInterval(timer); if (!stopped && !document.hidden) { status(t[2]); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
+  ws.onclose = e => { clearInterval(timer); if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t[3]); return; } if (!stopped && !document.hidden) { status(t[2]); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
 }
 function send(message) {
   if (!ws || ws.readyState !== WebSocket.OPEN) { status(t[15]); return; }

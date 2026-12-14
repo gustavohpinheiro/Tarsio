@@ -10,7 +10,7 @@ function socket() {
 function state() {
   const data = new Map();
   return {
-    sockets: [], setWebSocketAutoResponse: vi.fn(),
+    sockets: [], setWebSocketAutoResponse: vi.fn(), getTags: s => [s.role],
     getWebSockets(role) { return this.sockets.filter(s => !role || s.role === role); },
     storage: { get: async k => data.get(k), put: async (k, v) => data.set(k, v), deleteAll: vi.fn(async () => data.clear()), setAlarm: vi.fn() }
   };
@@ -46,6 +46,16 @@ describe('room', () => {
     await s.storage.put('last', Date.now() - ROOM_TTL - 1);
     await new Room(s).alarm();
     expect(a.close).toHaveBeenCalledWith(1008, 'Expired');
+    expect(s.storage.deleteAll).toHaveBeenCalled();
+  });
+  it('lets the TV revoke both sockets and rejects a phone revocation', async () => {
+    const s = state(), tv = socket(), phone = socket(); tv.role = 'tv'; phone.role = 'phone'; s.sockets = [tv, phone];
+    const room = new Room(s);
+    await room.webSocketMessage(phone, 'revoke');
+    expect(tv.close).not.toHaveBeenCalled();
+    await room.webSocketMessage(tv, 'revoke');
+    expect(tv.close).toHaveBeenCalledWith(1008, 'Revoked');
+    expect(phone.close).toHaveBeenCalledWith(1008, 'Revoked');
     expect(s.storage.deleteAll).toHaveBeenCalled();
   });
   it('rejects other browser origins before accessing a room', async () => {

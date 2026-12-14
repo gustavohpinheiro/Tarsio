@@ -5,6 +5,12 @@ export type Lang = 'pt-BR' | 'en' | 'es';
 type Row = [pt: string, en: string, es: string];
 
 const S: Record<string, Row> = {
+  'relay.title': ['Aparelhos pareados', 'Paired devices', 'Dispositivos vinculados'],
+  'relay.pair': ['Parear celular', 'Pair phone', 'Vincular teléfono'],
+  'relay.scan': ['Leia o QR com o celular', 'Scan the QR code with your phone', 'Escanea el QR con el teléfono'],
+  'relay.device': ['Celular pareado', 'Paired phone', 'Teléfono vinculado'],
+  'relay.revoke': ['Revogar pareamento?', 'Revoke pairing?', '¿Revocar vínculo?'],
+  'relay.source': ['Fonte enviada pelo celular', 'Source sent from phone', 'Fuente enviada desde el teléfono'],
   'boot.catalog': ['Catálogo', 'Catalog', 'Catálogo'],
   'boot.ratings': ['Notas', 'Ratings', 'Calificaciones'],
   'boot.epg': ['Programação', 'Programme guide', 'Programación'],

@@ -12,10 +12,12 @@ import type { LogicalKey } from '../input/keys';
 import type { Item, Snapshot } from '../types';
 import type { PlaybackController } from './playback';
 import type { ModalHost } from './modal';
+import type { TvRelay } from '../core/relay';
 
 export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'watched' | 'guide' | 'favorites' | 'search' | 'settings';
 
 export interface Ctx {
+  relay?: TvRelay;
   core: Core;
   store: Store;
   net: Net;

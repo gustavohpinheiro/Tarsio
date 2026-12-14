@@ -24,7 +24,8 @@ export default {
     const match = /^\/room\/([A-Za-z0-9_-]{22,128})$/.exec(url.pathname);
     if (!match) return response('Not found', 404);
     const origin = request.headers.get('Origin');
-    if (origin && origin !== url.origin) return response('Forbidden', 403);
+    // Packaged Tizen apps use the opaque file:// origin; phone browsers must be same-origin.
+    if (origin && origin !== url.origin && !(origin === 'null' && url.searchParams.get('role') === 'tv')) return response('Forbidden', 403);
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return response('Upgrade required', 426);
     if (!['tv', 'phone'].includes(url.searchParams.get('role'))) return response('Invalid role', 400);
     return env.ROOMS.get(env.ROOMS.idFromName(match[1])).fetch(request);
@@ -57,6 +58,11 @@ export class Room {
     await this.state.storage.setAlarm(now + ROOM_TTL);
   }
   async webSocketMessage(socket, message) {
+    if (message === 'revoke' && this.state.getTags(socket).includes('tv')) {
+      for (const peer of this.state.getWebSockets()) peer.close(1008, 'Revoked');
+      await this.state.storage.deleteAll();
+      return;
+    }
     if (!(message instanceof ArrayBuffer) || message.byteLength > MAX_FRAME || !message.byteLength) {
       socket.close(1009, 'Invalid frame');
       return;
