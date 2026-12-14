@@ -333,6 +333,30 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await a.blobs.get('parsed:falha-parte:manifest')).toEqual(manifest);
   });
 
+  it('restaura o manifesto anterior se a geração mudar durante a troca', async () => {
+    const a = stack(); const src: SourceRecord = { id: 'troca', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const text = enc(playlist()); await a.blobs.put('playlist:troca', text);
+    const loader = new SourceLoader({ core: a.core, blobs: a.blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const old = await a.blobs.get('parsed:troca:manifest');
+    let announce!: () => void; let release!: () => void;
+    const started = new Promise<void>(resolve => { announce = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const originalPut = a.blobs.put.bind(a.blobs);
+    let intercepted = false;
+    vi.spyOn(a.blobs, 'put').mockImplementation(async (key, bytes) => {
+      await originalPut(key, bytes);
+      if (key === 'parsed:troca:manifest' && !intercepted) { intercepted = true; announce(); await gate; }
+    });
+    const writer = loader as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> };
+    const write = writer.queueParsedWrite(src);
+    await started;
+    const upload = loader.storeUpload(src.id, text);
+    release();
+    expect(await write).toBe(false); await upload;
+    expect(await a.blobs.get('parsed:troca:manifest')).toEqual(old);
+  });
+
   it('JSON e texto pequeno', async () => {
     const { blobs } = stack();
     const json = enc(JSON.stringify({ cats: '[]', items: '[{"a":1}]' }));
