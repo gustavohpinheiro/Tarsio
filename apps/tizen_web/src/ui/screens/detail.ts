@@ -79,6 +79,7 @@ export class DetailScreen implements Screen {
   private meta: MediaMetadata | null = null;
   private btnIdx = 0;
   private castIdx = 0;
+  private actorPending = false;
   private zone: 'plot' | 'buttons' | 'cast' | 'seasons' | 'episodes' = 'buttons';
   private plotExpanded = false;
   private seasonIdx = 0;
@@ -497,9 +498,10 @@ export class DetailScreen implements Screen {
 
   private async openActor(index: number): Promise<void> {
     const member = this.castList()[index];
-    if (!member) return;
+    if (!member || this.actorPending) return;
     if (!member.tmdb_id) { this.ctx.toast(tr('actor.no_id')); return; }
     if (!this.ctx.tmdb.hasDetailKey()) { this.ctx.toast(tr('actor.no_key')); return; }
+    this.actorPending = true;
     this.ctx.toast(tr('actor.loading'));
     try {
       const credits = await this.ctx.tmdb.fetchPersonCredits(member.tmdb_id, getLang(), this.ctl?.signal);
@@ -512,6 +514,8 @@ export class DetailScreen implements Screen {
       });
     } catch (e) {
       if (this.alive) this.ctx.toast(e instanceof Error ? e.message : tr('actor.network'));
+    } finally {
+      this.actorPending = false;
     }
   }
 
