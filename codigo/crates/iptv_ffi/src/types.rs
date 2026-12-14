@@ -352,6 +352,16 @@ pub struct MediaItem {
     pub imdb_pending: bool,
 }
 
+/// Recomendação de catálogo com pontuação e título que explica a afinidade.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RecommendationInfo {
+    pub item: MediaItem,
+    pub score: f64,
+    /// Título assistido que mais contribuiu; a interface localiza a frase ao redor dele.
+    pub because: Option<String>,
+    pub category: String,
+}
+
 impl MediaItem {
     fn base(id: String, source_id: String, kind: MediaKind, title: String) -> Self {
         Self {

@@ -92,6 +92,73 @@ fn parse_quality_expoe_mesmos_selos_do_nucleo() {
     assert!(e.parse_quality("Leg (2020)".into(), None).badges.is_empty());
 }
 
+#[test]
+fn recomendacoes_usam_sinais_excluem_concluidos_e_limitam_categoria() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let mut list = String::from("#EXTM3U\n");
+    for name in ["Origem", "Negativo", "B", "C", "D", "E", "F", "G"] {
+        list.push_str(&format!("#EXTINF:-1 group-title=\"Ação\",{name}\nhttp://h/movie/{name}.mp4\n"));
+    }
+    list.push_str("#EXTINF:-1 group-title=\"Comédia\",Outro\nhttp://h/movie/outro.mp4\n");
+    let source = e.add_source_m3u_bytes("Recomendações".into(), list.into_bytes()).unwrap();
+    let items = e.items_page(MediaKind::Movie, None, None, 100).unwrap().items;
+    let id = |title: &str| items.iter().find(|i| i.title == title).unwrap().id.clone();
+    let origin = id("Origem");
+    e.save_progress(MediaKind::Movie, source.clone(), origin.clone(), 100, Some(100)).unwrap();
+    e.set_preference(MediaKind::Movie, source.clone(), origin.clone(), 1).unwrap();
+    e.set_favorite(MediaKind::Movie, source.clone(), origin.clone(), true).unwrap();
+    e.set_preference(MediaKind::Movie, source.clone(), id("Negativo"), -1).unwrap();
+    let rows = e.recommendations(0, 20).unwrap();
+    assert_eq!(rows.len(), 4, "diversidade limita cada categoria a quatro");
+    assert!(rows.iter().all(|r| r.item.title != "Origem" && r.item.title != "Negativo" && r.item.title != "Outro"));
+    assert!(rows.iter().all(|r| r.because.as_deref() == Some("Origem")));
+    // Origem: 3 (concluído) + 3 (voto) + 1 (favorito); afinidade 3,5.
+    // O voto negativo subtrai 4 x 3,5 dos candidatos da mesma categoria.
+    assert!(rows.iter().all(|r| (r.score - 10.5).abs() < 1e-9));
+    assert_eq!(e.recommendations(0, 2).unwrap().len(), 2);
+    let other = e.add_profile("Outro".into()).unwrap();
+    e.select_profile(other).unwrap();
+    assert!(e.recommendations(0, 20).unwrap().is_empty(), "sinais não atravessam perfis");
+    e.select_profile(1).unwrap();
+    assert_eq!(e.recommendations(0, 20).unwrap().len(), 4);
+}
+
+#[test]
+fn recomendacoes_respeitam_perfil_infantil_ocultas_bloqueadas_e_fontes_desligadas() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let list = b"#EXTM3U\n#EXTINF:-1 group-title=\"Acao\",Origem\nhttp://h/movie/a.mp4\n#EXTINF:-1 group-title=\"Acao\",Permitido\nhttp://h/movie/b.mp4\n#EXTINF:-1 group-title=\"Especiais | Acao\",Oculto\nhttp://h/movie/c.mp4\n#EXTINF:-1 group-title=\"Bloqueados | Acao\",Bloqueado\nhttp://h/movie/d.mp4\n#EXTINF:-1 group-title=\"Outros | Acao\",Nao autorizado\nhttp://h/movie/e.mp4\n";
+    let source = e.add_source_m3u_bytes("Principal".into(), list.to_vec()).unwrap();
+    let other = e.add_source_m3u_bytes("Desligada".into(), b"#EXTM3U\n#EXTINF:-1 group-title=\"Acao\",Outra fonte\nhttp://h/movie/f.mp4\n".to_vec()).unwrap();
+    e.set_active_source(source.clone());
+    let items = e.items_page(MediaKind::Movie, None, None, 100).unwrap().items;
+    let get = |title: &str| items.iter().find(|i| i.title == title).unwrap().clone();
+    let origin = get("Origem");
+    let hidden = get("Oculto");
+    let locked = get("Bloqueado");
+    let child = e.add_profile("Infantil".into()).unwrap();
+    e.set_pin("1234".into()).unwrap();
+    e.hide_categories(source.clone(), MediaKind::Movie, vec![hidden.category_id.clone().unwrap()], true).unwrap();
+    e.lock_category(MediaKind::Movie, locked.category_id.clone().unwrap()).unwrap();
+    e.set_source_enabled(other.clone(), false).unwrap();
+    let grant = |source_id: String, category_id: String| ChildCategoryGrant { source_id, kind: MediaKind::Movie, category_id };
+    e.set_child_policy(child, ChildProfilePolicy { child: true, allowed: vec![
+        grant(source.clone(), origin.category_id.clone().unwrap()),
+        grant(source.clone(), hidden.category_id.clone().unwrap()),
+        grant(source.clone(), locked.category_id.clone().unwrap()),
+        grant(other.clone(), "Acao".into()),
+    ] }, "1234".into()).unwrap();
+    e.select_profile(child).unwrap();
+    e.save_progress(MediaKind::Movie, source.clone(), hidden.id, 100, Some(100)).unwrap();
+    assert!(e.recommendations(0, 20).unwrap().is_empty(), "sinal oculto não pode influenciar o perfil");
+    e.save_progress(MediaKind::Movie, source.clone(), origin.id, 100, Some(100)).unwrap();
+    let rows = e.recommendations(0, 20).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].item.title, "Permitido");
+    assert_eq!(rows[0].because.as_deref(), Some("Origem"));
+}
+
 fn with_m3u(dir: &std::path::Path) -> (Arc<Engine>, String) {
     let base = serve(|_| M3U.to_string());
     let e = engine(dir);
