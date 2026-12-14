@@ -212,6 +212,22 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("http://x/e2", port.played.last().url)
     }
 
+    @Test fun avancosRepetidosUsamNucleoEUmaUnicaBusca() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val core = object : StubCore() {
+            override fun seekStepMs(repetitions: Int): Int { calls += repetitions; return (repetitions + 1) * 1000 }
+        }
+        val port = FakePlayer().apply { position = 5000; duration = 30000 }
+        val vm = PlayerViewModel(core, port, dispatcher)
+        vm.open(item("movie", kind = MediaKind.MOVIE), resume = io.github.gustavohpinheiro.tarsio.vm.ResumeChoice.Restart)
+        advanceUntilIdle()
+        vm.acceleratedSeek(1); vm.acceleratedSeek(1); vm.acceleratedSeek(1)
+        assertEquals(-1L, port.seekedTo)
+        advanceTimeBy(501); advanceUntilIdle()
+        assertEquals(listOf(0, 1, 2), calls)
+        assertEquals(11000L, port.seekedTo)
+    }
+
     @Test fun seekSoEmConteudoSobDemandaECloseParaOPlayer() = runTest(dispatcher) {
         val (core, port, vm) = setup()
         vm.open(core.live[0], core.live); advanceUntilIdle()

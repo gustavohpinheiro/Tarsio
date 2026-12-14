@@ -34,7 +34,7 @@ class TarsioApp : Application(), ImageLoaderFactory {
         }
     }
 
-    val playback: PlaybackController by lazy { PlaybackController(this, http.okHttp, core::prefGet, core::prefSet) }
+    val playback: PlaybackController by lazy { PlaybackController(this, http.okHttp, core::prefGet, core::prefSet, core) }
 
     /** Aparelho com pouca memória (≈1 GB ou marcado como "low RAM" pelo sistema). */
     val isLowEnd: Boolean by lazy {

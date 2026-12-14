@@ -52,6 +52,7 @@ data class PlayerUiState(
     val info: PlaybackInfo? = null,
     val osdVisible: Boolean = false,
     val optionsOpen: Boolean = false,
+    val jumpSeconds: Int = 10,
     /** Dígitos digitados do número de canal (vazio = sem entrada). */
     val entryText: String = "",
     val message: String? = null,
@@ -87,6 +88,9 @@ class PlayerViewModel(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> get() = _state
 
+    private var seekJob: Job? = null
+    private var seekTarget: Long? = null
+    private var seekRepeats = 0
     private var queue: List<MediaItem> = emptyList()
     private var index = 0
     private var previous: MediaItem? = null
@@ -241,6 +245,8 @@ class PlayerViewModel(
 
     fun hideOsd() = _state.update { it.copy(osdVisible = false, optionsOpen = false) }
 
+    fun setJumpSeconds(seconds: Int) { _state.update { it.copy(jumpSeconds = seconds) } }
+
     fun toggleOptions() = _state.update { it.copy(optionsOpen = !it.optionsOpen, osdVisible = true) }
 
     fun closeOptions() = _state.update { it.copy(optionsOpen = false) }
@@ -256,6 +262,21 @@ class PlayerViewModel(
     /** Avança/retrocede (só em conteúdo sob demanda). */
     fun seek(deltaMs: Long) {
         if (!_state.value.isLive) port.seekBy(deltaMs)
+    }
+
+    /** Acumula repetições e executa uma única busca após o fim da sequência. */
+    fun acceleratedSeek(direction: Int) {
+        if (_state.value.isLive) return
+        val duration = port.durationMs().takeIf { it > 0 } ?: Long.MAX_VALUE
+        val step = core.seekStepMs(seekRepeats++)
+        seekTarget = ((seekTarget ?: port.positionMs()) + direction * step.toLong()).coerceIn(0, duration)
+        seekJob?.cancel()
+        seekJob = viewModelScope.launch {
+            delay(500)
+            seekTarget?.let(port::seekTo)
+            seekTarget = null
+            seekRepeats = 0
+        }
     }
 
     /** Vai para uma posição absoluta (clique na barra de progresso). */
@@ -390,6 +411,9 @@ class PlayerViewModel(
     /** Fecha o player: grava o progresso e para a reprodução. */
     fun close() {
         retryJob?.cancel()
+        seekJob?.cancel()
+        seekTarget = null
+        seekRepeats = 0
         saveProgress(blocking = true)
         port.stop()
         _state.value = PlayerUiState()

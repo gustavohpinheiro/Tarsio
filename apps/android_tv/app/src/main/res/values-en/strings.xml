@@ -220,4 +220,5 @@
     <string name="audio_cinema">Cinema</string>
     <string name="audio_custom">Custom</string>
     <string name="audio_gain">Amplifier</string>
+    <string name="player_jump_step">Jump step</string>
 </resources>

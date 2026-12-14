@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -63,28 +66,42 @@ import uniffi.iptv_ffi.NowNext
 @Composable
 fun VideoSurface(controller: PlaybackController, modifier: Modifier = Modifier) {
     val aspect by controller.aspect.collectAsState()
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
+    val status by controller.status.collectAsState()
+    BoxWithConstraints(modifier) {
+        val modes = listOf("auto", "16:9", "4:3", "21:9", "zoom", "fill")
+        val mode = modes[aspect.coerceIn(0, modes.lastIndex)]
+        val size = controller.player.videoSize
+        val width = maxWidth.value.toDouble()
+        val height = maxHeight.value.toDouble()
+        val json = """{"x":0,"y":0,"w":$width,"h":$height}"""
+        val layout = runCatching { org.json.JSONObject(controller.core.videoLayout(json, mode, size.width.toDouble(), size.height.toDouble(), size.pixelWidthHeightRatio.toDouble())) }.getOrNull()
+        val rect = layout?.optJSONObject("rect")
+        val x = rect?.optDouble("x", 0.0) ?: 0.0
+        val y = rect?.optDouble("y", 0.0) ?: 0.0
+        val w = rect?.optDouble("w", width) ?: width
+        val h = rect?.optDouble("h", height) ?: height
+        @Suppress("UNUSED_VARIABLE") val refresh = status.statistics
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply {
                 useController = false
                 isFocusable = false
                 isFocusableInTouchMode = false
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 setKeepContentOnPlayerReset(true)
                 player = controller.player
-            }
-        },
-        update = {
-            it.player = controller.player
-            it.resizeMode = when (aspect) {
-                1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
-        },
-        onRelease = { it.player = null },
-        modifier = modifier,
-    )
+            } },
+            update = {
+                it.player = controller.player
+                it.resizeMode = when (mode) {
+                    "zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    "fill", "16:9", "4:3", "21:9" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            },
+            onRelease = { it.player = null },
+            modifier = Modifier.offset(x.toFloat().dp, y.toFloat().dp).size(w.toFloat().dp, h.toFloat().dp),
+        )
+    }
 }
 
 private fun tzOffsetSecs(unix: Long) = TimeZone.getDefault().getOffset(unix * 1000) / 1000

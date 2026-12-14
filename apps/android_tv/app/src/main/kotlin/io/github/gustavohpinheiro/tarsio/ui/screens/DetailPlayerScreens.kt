@@ -2,6 +2,8 @@ package io.github.gustavohpinheiro.tarsio.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -278,8 +280,8 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                     TvKey.ChannelUp, TvKey.Up -> if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
                     TvKey.ChannelDown, TvKey.Down -> if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
                     TvKey.LastChannel -> vm.lastChannel()
-                    TvKey.Left, TvKey.Rewind -> vm.seek(-10_000)
-                    TvKey.Right, TvKey.FastForward -> vm.seek(10_000)
+                    TvKey.Left, TvKey.Rewind -> vm.acceleratedSeek(-1)
+                    TvKey.Right, TvKey.FastForward -> vm.acceleratedSeek(1)
                     TvKey.PlayPause -> vm.togglePause()
                     TvKey.Ok -> if (st.entryText.isNotEmpty()) vm.commitEntry() else vm.showOsd()
                     TvKey.Menu -> vm.toggleOptions()
@@ -362,6 +364,8 @@ private fun tz(unix: Long) = TimeZone.getDefault().getOffset(unix * 1000) / 1000
 private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit, position: Long, duration: Long, modifier: Modifier) {
     val st by vm.state.collectAsState()
     val item = st.item ?: return
+    val status by controller.status.collectAsState()
+    val aspect by controller.aspect.collectAsState()
     Column(modifier.fillMaxWidth().background(TN.Graphite.copy(alpha = 0.88f)).padding(horizontal = 40.dp, vertical = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.kind == uniffi.iptv_ffi.MediaKind.LIVE) {
@@ -369,6 +373,7 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             }
             Column(Modifier.weight(1f)) {
                 Text(item.title, fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (status.quality.isNotBlank()) Text(status.quality, color = TN.Turquoise, fontSize = 13.sp)
                 item.subtitle?.let { Text(it, color = TN.Muted, fontSize = 14.sp) }
             }
         }
@@ -383,17 +388,18 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             SeekBar(progressFraction(0, duration, position), { f -> vm.seekTo((f * duration).toLong()) }, Modifier.padding(vertical = 4.dp))
             Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TN.Muted, fontSize = 14.sp)
         }
-        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous)
             if (!st.isLive) {
-                TvButton("−10 s", { vm.seek(-10_000) })
+                TvButton("−${st.jumpSeconds} s", { vm.seek(-st.jumpSeconds * 1000L) })
                 TvButton("⏯", vm::togglePause)
-                TvButton("+10 s", { vm.seek(10_000) })
+                TvButton("+${st.jumpSeconds} s", { vm.seek(st.jumpSeconds * 1000L) })
             }
             if (st.isLive || st.queueSize > 1) TvButton("⏭", vm::next)
+            if (st.isLive) TvButton("↩", vm::lastChannel)
             TvButton(stringResource(R.string.player_options), vm::toggleOptions, primary = true)
             TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
-            TvButton(stringResource(R.string.player_aspect), controller::cycleAspect)
+            TvButton(stringResource(R.string.player_aspect) + ": " + listOf("Auto", "16:9", "4:3", "21:9", "Zoom", "Fill")[aspect], controller::cycleAspect)
             if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
             TvButton(stringResource(R.string.player_close), onExit)
         }
@@ -404,12 +410,18 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
 private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, modifier: Modifier) {
     val status by controller.status.collectAsState()
     var audioRevision by remember { mutableIntStateOf(0) }
+    val playerState by vm.state.collectAsState()
     val effects = controller.audioEffects
     @Suppress("UNUSED_VARIABLE") val revision = audioRevision
     LazyColumn(
         modifier.width(380.dp).fillMaxHeight().background(TN.Graphite.copy(alpha = 0.95f)).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        item { Text(status.statistics, color = TN.Muted) }
+        item { Text(stringResource(R.string.player_jump_step), color = TN.Turquoise) }
+        items(listOf(5, 10, 30, 60)) { seconds ->
+            ListRow("$seconds s", { vm.setJumpSeconds(seconds) }, selected = playerState.jumpSeconds == seconds)
+        }
         item { Text(stringResource(R.string.player_audio), fontSize = 18.sp, color = TN.Turquoise) }
         if (status.audio.isEmpty()) item { Text("—", color = TN.Muted) }
         items(status.audio) { o -> ListRow(o.label, { controller.selectAudio(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }

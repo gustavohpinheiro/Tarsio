@@ -30,6 +30,8 @@ data class PlayerStatus(
     val audio: List<TrackOption> = emptyList(),
     val text: List<TrackOption> = emptyList(),
     val textEnabled: Boolean = false,
+    val quality: String = "",
+    val statistics: String = "",
 )
 
 /**
@@ -42,6 +44,7 @@ class PlaybackController(
     private val calls: Call.Factory,
     readPreference: (String) -> String?,
     writePreference: (String, String) -> Unit,
+    val core: io.github.gustavohpinheiro.tarsio.core.TvCore,
 ) : PlayerPort {
     val audioEffects = AudioEffects(readPreference, writePreference)
     private var exo: ExoPlayer? = null
@@ -78,6 +81,7 @@ class PlaybackController(
             override fun onPlaybackStateChanged(state: Int) = publish()
             override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
             override fun onTracksChanged(tracks: Tracks) = publish()
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) = publish()
             override fun onPlayerError(error: PlaybackException) {
                 _status.value = _status.value.copy(fault = classify(error), playing = false, buffering = false)
             }
@@ -104,7 +108,20 @@ class PlaybackController(
                 TrackOption(label, g.isTrackSelected(ti), gi, ti)
             }
         }
+        val format = p.videoFormat
+        val size = p.videoSize
+        val resolution = core.videoResolution(size.width.toDouble(), size.height.toDouble())
+        val codec = core.videoCodec(format?.codecs ?: format?.sampleMimeType ?: "")
+        val transfer = when (format?.colorInfo?.colorTransfer) {
+            C.COLOR_TRANSFER_ST2084 -> "smpte2084"
+            C.COLOR_TRANSFER_HLG -> "hlg"
+            else -> ""
+        }
+        val hdr = if (core.videoHdr("{\"transfer\":\"$transfer\"}")) "HDR" else ""
+        val quality = listOf(resolution, codec, hdr).filter { it.isNotBlank() }.joinToString(" · ")
         _status.value = PlayerStatus(
+            quality = core.parseQuality(quality).ifBlank { quality },
+            statistics = listOf("${size.width} × ${size.height}", format?.sampleMimeType ?: "", "${format?.bitrate ?: 0} bit/s").joinToString(" · "),
             playing = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
             ended = p.playbackState == Player.STATE_ENDED,
@@ -181,7 +198,7 @@ class PlaybackController(
     }
 
     fun cycleAspect() {
-        _aspect.value = (_aspect.value + 1) % 3
+        _aspect.value = (_aspect.value + 1) % 6
     }
 
     fun release() {
