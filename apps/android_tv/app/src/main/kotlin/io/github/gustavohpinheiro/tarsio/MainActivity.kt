@@ -74,6 +74,7 @@ import io.github.gustavohpinheiro.tarsio.nav.NavState
 import io.github.gustavohpinheiro.tarsio.nav.Route
 import io.github.gustavohpinheiro.tarsio.relay.RelayClient
 import io.github.gustavohpinheiro.tarsio.relay.allowRemoteAction
+import io.github.gustavohpinheiro.tarsio.relay.focusedRemoteText
 import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
 import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
@@ -172,7 +173,7 @@ class MainActivity : ComponentActivity() {
                 }
                 "text" -> {
                     val text = message.optString("text")
-                    if (text.length <= 65536) currentFocus?.onCreateInputConnection(android.view.inputmethod.EditorInfo())?.commitText(text, 1)
+                    if (text.length <= 65536) focusedRemoteText.send(text)
                 }
                 "source" -> lifecycleScope.launch(Dispatchers.IO) {
                     if (core.state.value.child) return@launch
@@ -349,7 +350,6 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     val playerState by playerVm.state.collectAsState()
     val playbackStatus by app.playback.status.collectAsState()
     val host = LocalView.current.context as? MainActivity
-    androidx.compose.runtime.SideEffect { host?.relaySettings = route == Route.Settings }
     val pipSupported = android.os.Build.VERSION.SDK_INT >= 26 &&
         host?.packageManager?.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE) == true
     val pipAllowed = canEnterPip(form, android.os.Build.VERSION.SDK_INT, pipSupported,
@@ -406,6 +406,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
 
     fun go(r: Route) {
         if (r.isRoot) nav.goRoot(r) else nav.push(r)
+        host?.relaySettings = nav.current == Route.Settings
         route = nav.current
     }
 
@@ -425,6 +426,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
             route != Route.Home -> go(Route.Home)
             else -> exitApp()
         }
+        host?.relaySettings = nav.current == Route.Settings
     }
 
     LaunchedEffect(playerState.accessDenied) {

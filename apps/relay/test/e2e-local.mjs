@@ -1,13 +1,18 @@
 // Run with `wrangler dev --local --port 18987` already listening.
-import { SecureChannel, derivePairSecret, randomBytes, base64url } from '../public/protocol.js';
+import { SecureChannel, derivePairSecret, deriveEntryToken, randomBytes, base64url } from '../public/protocol.js';
 const base = 'ws://127.0.0.1:18987/room/' + base64url(randomBytes(24));
 const secret = await derivePairSecret(randomBytes(32));
 const phone = new SecureChannel(secret, 'phone'), tv = new SecureChannel(secret, 'tv');
-const receiver = new WebSocket(base + '?role=tv'), sender = new WebSocket(base + '?role=phone');
+const token = await deriveEntryToken(secret);
+const revokeSecret = 'tv.' + base64url(randomBytes(32));
+const revokeHash = 'tv.' + base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revokeSecret))));
+const receiver = new WebSocket(base + '?role=tv&create=1', [token, revokeHash]);
 receiver.binaryType = 'arraybuffer';
 const ready = socket => new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
 const timer = setTimeout(() => { console.error('Timed out'); process.exit(1); }, 15000);
-await Promise.all([ready(receiver), ready(sender)]);
+await ready(receiver);
+const sender = new WebSocket(base + '?role=phone', token);
+await ready(sender);
 const input = { type: 'source', value: 'private-credential-' + 'a'.repeat(100000) };
 let count = 0;
 const result = new Promise((resolve, reject) => {
@@ -21,4 +26,13 @@ for (const frame of await phone.encrypt(input)) sender.send(frame);
 const output = await result;
 if (JSON.stringify(output) !== JSON.stringify(input) || count < 2) throw Error('Incorrect relay result');
 console.log(`Encrypted multipart relay completed in ${count} frames`);
-receiver.close(); sender.close(); clearTimeout(timer);
+const closed = new Promise(resolve => { receiver.onclose = resolve; });
+const replacement = new WebSocket(base + '?role=tv&create=1', [token, revokeHash]);
+await ready(replacement);
+const firstClose = await closed;
+if (firstClose.reason !== 'Replaced') throw Error('Old TV was not replaced');
+const phoneClosed = new Promise(resolve => { sender.onclose = resolve; });
+replacement.send('revoke:' + revokeSecret);
+const end = await phoneClosed;
+if (end.reason !== 'Revoked') throw Error('Phone was not revoked');
+replacement.close(); sender.close(); clearTimeout(timer);

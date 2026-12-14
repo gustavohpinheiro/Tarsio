@@ -1059,21 +1059,20 @@ export class App implements Ctx {
     if (m.type !== 'source' || child) return;
     const id = 'r' + base64url(randomBytes(12));
     const common = { id, name: tr('relay.source'), username: null, secret_ref: null, user_agent: null, refresh_hours: 12 };
-    if (m.kind === 'm3u' && typeof m.value === 'string' && m.value.length) {
-      if (/^https?:\/\//i.test(m.value)) this.dispatch({ type: 'add_source', source: { ...common, kind: 'm3u_url', url: m.value } });
-      else {
-        if (!m.value.trimStart().startsWith('#EXTM3U')) return;
-        await this.loader.storeUpload(id, new TextEncoder().encode(m.value));
-        // Recheck the profile after the asynchronous write.
-        const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
-        if (!state.profiles.some(p => p.id === state.active && !p.child)) return;
-        this.dispatch({ type: 'add_source', source: { ...common, kind: 'm3u_file', url: 'relay.m3u' } });
-      }
-    } else if (m.kind === 'xtream' && typeof m.url === 'string' && /^https?:\/\//i.test(m.url) && typeof m.username === 'string' && !!m.username && typeof m.password === 'string' && !!m.password) {
-      const ref = 'src:' + id, secrets = this.store.load<Secrets>('secrets', {});
-      secrets[ref] = m.password; this.store.save('secrets', secrets);
-      this.dispatch({ type: 'add_source', source: { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: ref } });
+    let source: SourceRecord, upload: string | null = null, password: string | null = null;
+    if (m.kind === 'm3u' && typeof m.value === 'string' && /^https?:\/\//i.test(m.value)) source = { ...common, kind: 'm3u_url', url: m.value };
+    else if (m.kind === 'm3u' && typeof m.value === 'string' && !isTizen() && m.value.trimStart().startsWith('#EXTM3U')) { source = { ...common, kind: 'm3u_file', url: 'relay.m3u' }; upload = m.value; }
+    else if (m.kind === 'xtream' && typeof m.url === 'string' && /^https?:\/\//i.test(m.url) && typeof m.username === 'string' && !!m.username && typeof m.password === 'string' && !!m.password) {
+      source = { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: 'src:' + id }; password = m.password;
     } else return;
+    try {
+      const fx = this.core.dispatch({ type: 'add_source', source });
+      if (!this.core.snapshot().sources.some(s => s.id === id)) throw new Error(tr('form.required'));
+      if (password !== null) { const secrets = this.store.load<Secrets>('secrets', {}); secrets['src:' + id] = password; this.store.save('secrets', secrets); }
+      if (upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
+      const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+      if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
+    } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); return; }
     this.refresh();
   }
 

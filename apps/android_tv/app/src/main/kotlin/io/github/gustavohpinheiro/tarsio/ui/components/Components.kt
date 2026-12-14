@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -68,6 +70,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.gustavohpinheiro.tarsio.R
+import io.github.gustavohpinheiro.tarsio.relay.focusedRemoteText
 import io.github.gustavohpinheiro.tarsio.core.BadgeKind
 import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.QualityBadge
@@ -575,6 +578,9 @@ fun TvTextField(
     val colors = TarsioTheme.colors
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val owner = remember { Any() }
+    val onRemoteText by rememberUpdatedState(onValueChange)
+    DisposableEffect(owner) { onDispose { focusedRemoteText.blur(owner) } }
     Column(modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(label, fontSize = 13.sp, color = colors.muted)
         BasicTextField(
@@ -596,7 +602,7 @@ fun TvTextField(
                 .clip(RoundedCornerShape(10.dp))
                 .background(colors.surface)
                 .border(if (focused) 3.dp else 1.dp, if (focused) colors.focusRing else colors.surfaceBorder, RoundedCornerShape(10.dp))
-                .onFocusChanged { focused = it.isFocused }
+                .onFocusChanged { focused = it.isFocused; if (focused) focusedRemoteText.focus(owner) { text -> onRemoteText(text) } else focusedRemoteText.blur(owner) }
                 .onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown) {
                         when (ev.key) {

@@ -7,6 +7,7 @@ describe('relay restrictions', () => {
     expect(allowRelayMessage(true, 'home', false, 'source')).toBe(false);
     expect(allowRelayMessage(true, 'settings', false, 'key')).toBe(false);
     expect(allowRelayMessage(true, 'home', true, 'text')).toBe(false);
+    expect(allowRelayMessage(true, 'home', false, 'text')).toBe(false);
     expect(allowRelayMessage(true, 'home', false, 'key')).toBe(true);
     expect(allowRelayMessage(false, 'settings', false, 'source')).toBe(true);
   });
@@ -20,7 +21,7 @@ describe('relay connection', () => {
       static OPEN = 1;
       readyState = 1; binaryType = ''; sent: string[] = [];
       onopen?: () => void; onclose?: () => void;
-      constructor(public url: string) { sockets.push(this); }
+      constructor(public url: string) { sockets.push(this); void Promise.resolve().then(() => this.onopen?.()); }
       send(value: string) { this.sent.push(value); }
       close() { this.readyState = 3; }
     }
@@ -35,11 +36,13 @@ describe('relay connection', () => {
     const key = new URLSearchParams(url.hash.slice(1)).get('key');
     expect(key).toBeTruthy();
     expect(sockets[0].url).not.toContain(key);
-    sockets[0].onopen?.(); sockets[0].onclose?.();
+    vi.advanceTimersByTime(90000);
+    expect(sockets[0].readyState).toBe(3);
+    sockets[0].onclose?.();
     vi.advanceTimersByTime(1000);
-    expect(sockets).toHaveLength(2);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
     relay.revoke();
-    expect(sockets[1].sent).toContain('revoke');
+    expect(sockets[1].sent.some(value => value.startsWith('revoke:tv.'))).toBe(true);
     expect(relay.paired).toBe(false);
     expect(saved.size).toBe(0);
   });

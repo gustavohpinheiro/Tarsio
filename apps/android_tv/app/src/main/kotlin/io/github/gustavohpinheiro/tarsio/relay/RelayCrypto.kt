@@ -24,6 +24,7 @@ internal fun pairSecret(seed: ByteArray): ByteArray {
     require(seed.size == 32)
     return hkdf(seed, ByteArray(32), "tarsio/relay/pair/v1".toByteArray())
 }
+internal fun entryToken(secret: ByteArray): String = "tarsio." + b64(hkdf(secret, ByteArray(32), "tarsio/relay/entry/v1".toByteArray()))
 internal fun decryptPayload(secret: ByteArray, frame: ByteArray): ByteArray {
     val header = frame.copyOfRange(0, 22); val session = header.copyOfRange(2, 18)
     val counter = ByteBuffer.wrap(header, 18, 4).int
@@ -45,14 +46,14 @@ internal class RelayCrypto(private val secret: ByteArray, private val received: 
         val session = header.copyOfRange(2, 18)
         val sid = b64(session)
         val counter = ByteBuffer.wrap(header, 18, 4).int.toLong() and 0xffffffffL
-        require(counter > (received[sid] ?: 0L) && (received.containsKey(sid) || received.size < 16384))
+        require(counter > (received[sid] ?: 0L))
         val part = JSONObject(String(decryptPayload(secret, frame), Charsets.UTF_8))
         val id = part.getString("id"); val index = part.getInt("i"); val total = part.getInt("total")
         require(id.matches(Regex("[A-Za-z0-9_-]{22}")) && total in 1..103 && index in 0 until total)
         val data = part.getString("data").let { if (it.isEmpty()) ByteArray(0) else unb64(it) }
         require(data.size <= 40 * 1024)
+        if (!received.containsKey(sid) && received.size >= 16384) received.remove(received.keys.first())
         received[sid] = counter
-        save(received)
         pending.entries.removeAll { System.currentTimeMillis() - it.value.at > 120000 }
         val partId = "$sid:$id"
         val item = pending[partId] ?: run {
@@ -66,6 +67,8 @@ internal class RelayCrypto(private val secret: ByteArray, private val received: 
         pending.remove(partId)
         val output = ByteArray(item.bytes); var offset = 0
         item.pieces.forEach { val bytes = requireNotNull(it); bytes.copyInto(output, offset); offset += bytes.size }
-        return JSONObject(String(output, Charsets.UTF_8))
+        val result = JSONObject(String(output, Charsets.UTF_8))
+        save(received)
+        return result
     }
 }

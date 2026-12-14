@@ -1,11 +1,12 @@
-import { SecureChannel, base64url, derivePairSecret, randomBytes, unbase64url } from '../../../relay/public/protocol.js';
+import { SecureChannel, base64url, derivePairSecret, deriveEntryToken, randomBytes, unbase64url } from '../../../relay/public/protocol.js';
+import { isTizen } from './platform';
 
 const STORE = 'tarsio.relay.tv.v1';
 const TTL = 90 * 86400000;
-type Pair = { room: string; secret: string; last: number; received?: Record<string, number> };
+type Pair = { room: string; secret: string; revoke: string; created: number; received?: Record<string, number> };
 
 export function allowRelayMessage(child: boolean, screen: string, modalOpen: boolean, type: unknown): boolean {
-  return !child || (type !== 'source' && screen !== 'settings' && !modalOpen);
+  return !child || (type !== 'source' && type !== 'text' && screen !== 'settings' && !modalOpen);
 }
 export function isRelayConfigured(base: string): boolean {
   try {
@@ -23,33 +24,44 @@ export class TvRelay {
   private delay = 1000;
   private generation = 0;
   private queue = Promise.resolve();
+  private token = '';
+  private ready: (() => void) | null = null;
   readonly enabled: boolean;
   constructor(private readonly base: string, private readonly receive: (message: unknown) => void) {
     this.enabled = isRelayConfigured(base);
     if (!this.enabled) return;
     try {
       const p = JSON.parse(localStorage.getItem(STORE) || 'null') as Pair | null;
-      if (p && Date.now() - p.last < TTL && /^[A-Za-z0-9_-]{22,128}$/.test(p.room) && unbase64url(p.secret).length === 32) this.pair = p;
+      if (p && p.created && /^tv\.[A-Za-z0-9_-]{43}$/.test(p.revoke) && Date.now() - p.created < TTL && /^[A-Za-z0-9_-]{22,128}$/.test(p.room) && unbase64url(p.secret).length === 32) this.pair = p;
       else localStorage.removeItem(STORE);
     } catch { localStorage.removeItem(STORE); }
-    if (this.pair) { this.channel = this.makeChannel(this.pair); this.connect(); }
+    if (this.pair) { this.channel = this.makeChannel(this.pair); void this.prepare(this.pair); }
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.disconnect(); else this.connect(); });
   }
   get paired(): boolean { return !!this.pair; }
   async create(): Promise<string> {
     this.revoke();
     const seed = randomBytes(32), room = base64url(randomBytes(24));
-    this.pair = { room, secret: base64url(await derivePairSecret(seed)), last: Date.now() };
+    this.pair = { room, secret: base64url(await derivePairSecret(seed)), revoke: 'tv.' + base64url(randomBytes(32)), created: Date.now() };
     localStorage.setItem(STORE, JSON.stringify(this.pair));
     this.channel = this.makeChannel(this.pair);
-    this.connect();
-    const url = new URL('/', this.base); url.hash = new URLSearchParams({ room, key: base64url(seed) }).toString();
+    const registered = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => { this.ready = null; reject(new Error('Pairing timed out')); }, 15000);
+      this.ready = () => { clearTimeout(timer); this.ready = null; resolve(); };
+    });
+    try { await this.prepare(this.pair); await registered; } catch (e) { this.revoke(); throw e; }
+    const url = new URL('/', this.base); url.hash = new URLSearchParams({ room, key: base64url(seed), file: isTizen() ? '0' : '1' }).toString();
     return url.toString();
   }
   revoke(): void {
     // Closing the old room and rotating its random identifier fences old peers.
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send('revoke');
-    this.disconnect(); this.pair = null; this.channel = null; localStorage.removeItem(STORE);
+    if (this.socket?.readyState === WebSocket.OPEN && this.pair) this.socket.send('revoke:' + this.pair.revoke);
+    this.disconnect(); this.pair = null; this.channel = null; this.token = ''; localStorage.removeItem(STORE);
+  }
+  private async prepare(pair: Pair): Promise<void> {
+    const token = await deriveEntryToken(unbase64url(pair.secret));
+    if (this.pair !== pair) return;
+    this.token = token; this.connect();
   }
   private makeChannel(pair: Pair): SecureChannel {
     return new SecureChannel(unbase64url(pair.secret), 'tv', { received: pair.received, onReceive: received => {
@@ -61,18 +73,28 @@ export class TvRelay {
     this.socket?.close(); this.socket = null;
   }
   private connect(): void {
-    if (!this.enabled || !this.pair || !this.channel || document.hidden || this.socket) return;
-    if (Date.now() - this.pair.last >= TTL) { this.revoke(); return; }
+    if (!this.enabled || !this.pair || !this.channel || !this.token || document.hidden || this.socket) return;
+    if (Date.now() - this.pair.created >= TTL) { this.revoke(); return; }
     const generation = ++this.generation;
-    const url = new URL('/room/' + this.pair.room, this.base); url.protocol = 'wss:'; url.searchParams.set('role', 'tv');
-    const ws = this.socket = new WebSocket(url.toString()); ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { this.delay = 1000; this.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 30000); };
+    const url = new URL('/room/' + this.pair.room, this.base); url.protocol = 'wss:'; url.searchParams.set('role', 'tv'); url.searchParams.set('create', '1');
+    const pair = this.pair;
+    void crypto.subtle.digest('SHA-256', new TextEncoder().encode(pair.revoke)).then(digest => {
+      if (generation !== this.generation || this.pair !== pair) return;
+      this.openSocket(url, generation, pair, 'tv.' + base64url(new Uint8Array(digest)));
+    }).catch(() => {});
+  }
+  private openSocket(url: URL, generation: number, pair: Pair, revokeHash: string): void {
+    if (generation !== this.generation || this.pair !== pair || this.socket) return;
+    const ws = this.socket = new WebSocket(url.toString(), [this.token, revokeHash]); ws.binaryType = 'arraybuffer';
+    let lastPong = Date.now();
+    ws.onopen = () => { this.delay = 1000; this.ready?.(); this.ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) ws.close(); else ws.send('ping'); } }, 30000); };
     ws.onmessage = e => {
+      if (e.data === 'pong') { lastPong = Date.now(); return; }
       if (!(e.data instanceof ArrayBuffer)) return;
       this.queue = this.queue.then(async () => {
         if (generation !== this.generation || !this.channel || !this.pair) return;
         const msg = await this.channel.decrypt(e.data);
-        if (msg !== null && generation === this.generation) { this.pair.last = Date.now(); localStorage.setItem(STORE, JSON.stringify(this.pair)); this.receive(msg); }
+        if (msg !== null && generation === this.generation && Date.now() - this.pair.created < TTL) this.receive(msg);
       }).catch(() => {});
     };
     ws.onclose = () => {

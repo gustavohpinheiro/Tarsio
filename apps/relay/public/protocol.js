@@ -25,6 +25,10 @@ export async function derivePairSecret(seed) {
   if (seed.length !== 32) throw new Error('Invalid seed');
   return hkdf(seed, new Uint8Array(32), INFO);
 }
+export async function deriveEntryToken(secret) {
+  if (secret.length !== 32) throw new Error('Invalid secret');
+  return 'tarsio.' + base64url(await hkdf(secret, new Uint8Array(32), enc.encode('tarsio/relay/entry/v1')));
+}
 async function sessionKey(secret, session, role, usage) {
   const bits = await hkdf(secret, session, enc.encode('tarsio/relay/session/v1/' + role));
   return crypto.subtle.importKey('raw', bits, 'AES-GCM', false, [usage]);
@@ -61,7 +65,6 @@ export class SecureChannel {
     const header = bytes.slice(0, 22), session = header.slice(2, 18), counter = new DataView(header.buffer).getUint32(18);
     const sid = base64url(session), previous = this.received.get(sid) || 0;
     if (!counter || counter <= previous) throw new Error('Replay');
-    if (!this.received.has(sid) && this.received.size >= 16384) throw new Error('Too many sessions');
     const other = this.role === 'tv' ? 'phone' : 'tv';
     const key = await sessionKey(this.secret, session, other, 'decrypt');
     const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv: nonce(counter), additionalData: header}, key, bytes.slice(22));
@@ -69,8 +72,8 @@ export class SecureChannel {
     if (typeof part.id !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(part.id) || !Number.isInteger(part.total) || part.total < 1 || part.total > MAX_PARTS || !Number.isInteger(part.i) || part.i < 0 || part.i >= part.total || typeof part.data !== 'string') throw new Error('Invalid part');
     const data = part.data ? unbase64url(part.data) : new Uint8Array();
     if (data.length > CHUNK) throw new Error('Invalid part size');
+    if (!this.received.has(sid) && this.received.size >= 16384) this.received.delete(this.received.keys().next().value);
     this.received.set(sid, counter);
-    if (this.onReceive) this.onReceive(Object.fromEntries(this.received));
     const id = sid + ':' + part.id;
     for (const [key, value] of this.pending) if (Date.now() - value.at > 120000) this.pending.delete(key);
     let entry = this.pending.get(id);
@@ -84,6 +87,8 @@ export class SecureChannel {
     if (entry.parts.filter(Boolean).length !== entry.total) return null;
     const result = new Uint8Array(entry.size); let offset = 0;
     for (const p of entry.parts) { result.set(p, offset); offset += p.length; }
-    this.pending.delete(id); return JSON.parse(dec.decode(result));
+    const value = JSON.parse(dec.decode(result));
+    if (this.onReceive) this.onReceive(Object.fromEntries(this.received));
+    this.pending.delete(id); return value;
   }
 }

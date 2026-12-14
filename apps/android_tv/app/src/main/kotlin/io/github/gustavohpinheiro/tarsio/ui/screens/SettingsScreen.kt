@@ -115,6 +115,8 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
     val scope = rememberCoroutineScope()
     val deviceTag = remember { Locale.getDefault().toLanguageTag() }
     var relayQr by remember { mutableStateOf<String?>(null) }
+    var relayPairing by remember { mutableStateOf(false) }
+    var confirmRelayRevoke by remember { mutableStateOf(false) }
     LaunchedEffect(snap.child) { if (snap.child) relayQr = null }
 
     LaunchedEffect(snap.sources.size, snap.profileId) { vm.load() }
@@ -172,8 +174,8 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         if (!snap.child) {
         if (relay?.enabled == true) {
             item { SectionTitle(stringResource(R.string.relay_title)) }
-            if (relay.paired) item { TvButton(stringResource(R.string.relay_revoke), { relay.revoke() }) }
-            item { TvButton(stringResource(R.string.relay_pair), { relayQr = runCatching { relay.create() }.getOrNull() }) }
+            if (relay.paired) item { TvButton(stringResource(R.string.relay_revoke), { confirmRelayRevoke = true }) }
+            item { TvButton(stringResource(R.string.relay_pair), { if (!relayPairing) { relayPairing = true; scope.launch { try { val url = runCatching { relay.create() }.getOrNull(); if (core.state.value.child) relay.revoke() else relayQr = url } finally { relayPairing = false } } } }) }
         }
         // ---- fontes (listas ligáveis com saúde)
         item { SectionTitle(stringResource(R.string.settings_sources)) }
@@ -473,6 +475,15 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             Column(Modifier.background(colors.surface).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(stringResource(R.string.relay_scan)); Image(bitmap, contentDescription = stringResource(R.string.relay_scan), modifier = Modifier.size(300.dp))
                 TvButton(stringResource(R.string.back), { relayQr = null })
+            }
+        }
+    }
+    if (confirmRelayRevoke && !snap.child) Dialog(onDismissRequest = { confirmRelayRevoke = false }) {
+        Column(Modifier.background(colors.surface).padding(24.dp)) {
+            Text(stringResource(R.string.relay_revoke) + "?")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton(stringResource(R.string.relay_revoke), { relay?.revoke(); confirmRelayRevoke = false })
+                TvButton(stringResource(R.string.cancel), { confirmRelayRevoke = false })
             }
         }
     }
