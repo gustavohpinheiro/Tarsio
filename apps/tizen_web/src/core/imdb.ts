@@ -11,6 +11,7 @@
  * Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.
  */
 
+import ratingsImportWorkerUrl from './ratings-import-worker.ts?worker&url';
 import type { BlobStore, Store } from './storage';
 import { timeSync, TimingSamples } from './timings';
 import { concatAsync } from './blobs';
@@ -229,12 +230,53 @@ export function signatureOf(res: { headers: { get(n: string): string | null } })
 
 const IMDB_PAGED_PREFIX = 'TNIMDB2 ';
 
+/** Converte o formato legado em páginas num Worker; o buffer original permite fallback. */
+async function restoreLegacyInWorker(raw: EngineApi, bytes: Uint8Array): Promise<number | null> {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined' || !raw.imdb_import_begin || !raw.imdb_import_page) return null;
+  let worker: Worker | undefined;
+  let sequence = 0;
+  try {
+    worker = import.meta.env.DEV ? new Worker(ratingsImportWorkerUrl, { type: 'module' }) : new Worker(ratingsImportWorkerUrl);
+    const active = worker;
+    const call = (method: string, extra: Record<string, unknown>, transfer: Transferable[] = []): Promise<unknown> => new Promise((resolve, reject) => {
+      const id = ++sequence;
+      const timer = setTimeout(() => { cleanup(); reject(new Error('Worker de notas não respondeu')); }, 60_000);
+      const receive = (event: MessageEvent) => {
+        if (event.data?.id !== id) return;
+        cleanup();
+        if (event.data.error) reject(new Error('estado de notas inválido')); else resolve(event.data.value);
+      };
+      const fail = () => { cleanup(); reject(new Error('Worker de notas indisponível')); };
+      const cleanup = () => { clearTimeout(timer); active.removeEventListener('message', receive); active.removeEventListener('error', fail); active.removeEventListener('messageerror', fail); };
+      active.addEventListener('message', receive); active.addEventListener('error', fail); active.addEventListener('messageerror', fail);
+      try { active.postMessage({ id, method, ...extra }, transfer); } catch { fail(); }
+    });
+    const copy = await concatAsync([bytes]);
+    const counts = await call('begin', { bytes: copy.buffer }, [copy.buffer as ArrayBuffer]) as { seen: number; tmdb: number };
+    timeSync('background.imdb.legacy.begin', () => raw.imdb_import_begin!(counts.seen, counts.tmdb));
+    const samples = new TimingSamples();
+    let offset = 0, more = true;
+    try {
+      while (more) {
+        const page = await call('page', { offset, limit: 64 }) as { next: number; more: boolean };
+        samples.sample(() => raw.imdb_import_page!(JSON.stringify(page)));
+        offset = page.next; more = page.more;
+        if (more) await yieldToUi();
+      }
+    } finally { samples.flush('background.imdb.legacy.step'); }
+    return raw.imdb_rating_count();
+  } catch { return null; }
+  finally { worker?.terminate(); }
+}
+
 /** Restaura tanto o estado antigo quanto páginas incrementais gravadas pela versão atual. */
 export async function restoreImdbBytes(raw: EngineApi, bytes: Uint8Array): Promise<number> {
   const decoder = new TextDecoder('utf-8');
   const firstEnd = bytes.indexOf(10);
   const first = firstEnd >= 0 ? decoder.decode(bytes.subarray(0, firstEnd)) : '';
   if (!first.startsWith(IMDB_PAGED_PREFIX) || !raw.imdb_import_begin || !raw.imdb_import_page) {
+    const restored = await restoreLegacyInWorker(raw, bytes);
+    if (restored !== null) return restored;
     return timeSync('background.imdb.restore', () => raw.imdb_set_state(decoder.decode(bytes)));
   }
   const counts = JSON.parse(first.slice(IMDB_PAGED_PREFIX.length)) as { seen: number; tmdb: number };
