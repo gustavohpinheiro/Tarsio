@@ -6,6 +6,14 @@ import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -33,9 +41,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -230,6 +241,15 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     val settingsUi by settingsVm.ui.collectAsState()
     val nav = remember { NavState(Route.Home) }
     var route by remember { mutableStateOf<Route>(Route.Home) }
+    var focusCatalog by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(route, focusCatalog) {
+        if (focusCatalog) {
+            withFrameNanos { }
+            focusManager.moveFocus(FocusDirection.Right)
+            focusCatalog = false
+        }
+    }
     val scope = rememberCoroutineScope()
     val form = currentDeviceForm()
 
@@ -441,13 +461,19 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                 if (route.isRoot && !usesPhoneNavigation(form)) {
                     SideRail(
                         current = route,
-                        onSelect = { go(it) },
+                        compact = route == Route.Movies || route == Route.Series || route == Route.Live,
+                        onSelect = { focusCatalog = it == Route.Movies || it == Route.Series || it == Route.Live; go(it) },
                         activeProfile = activeProfile,
                         onSwitchProfile = if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null,
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
-                    when (val r = route) {
+                    AnimatedContent(targetState = route, transitionSpec = {
+                        if (targetState == Route.Movies || targetState == Route.Series || targetState == Route.Live) {
+                            (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 12 }) togetherWith fadeOut(tween(180))
+                        } else EnterTransition.None togetherWith ExitTransition.None
+                    }, label = "navegacao") { r ->
+                    when (r) {
                         Route.Home -> HomeScreen(
                             core, homeVm,
                             onOpen = openDetail,
@@ -479,6 +505,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },
                             mobile = form != DeviceForm.TV, inPip = host?.pipActive == true,
                             onPip = if (pipAllowed) ({ host?.requestPip?.invoke() }) else null)
+                    }
                     }
                 }
             }
