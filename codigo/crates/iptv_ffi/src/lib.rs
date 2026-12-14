@@ -2588,7 +2588,7 @@ impl Engine {
                 let mut out = Vec::new();
                 for p in st.profiles()? {
                     let child = st.child_policy(p.id).map(|pol| pol.child).unwrap_or(true);
-                    out.push(ProfileInfo { id: p.id, name: p.name, child });
+                    out.push(ProfileInfo { id: p.id, name: p.name, child, has_pin: st.has_profile_pin(p.id)?, ask_pin_on_open: st.profile_pin_on_open(p.id)? });
                 }
                 Ok(out)
             })
@@ -2650,6 +2650,7 @@ impl Engine {
         let _access_gate = lock(&self.access_gate);
         let mut access_change = self.begin_access_change(false)?;
         self.require_adult()?;
+        if self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }
         if self.profile_id() == id {
             if self.rt.read(|st| st.child_policy(id))?.child {
                 return Err(iptv_store::StoreError::WrongPin.into());
@@ -2688,6 +2689,16 @@ impl Engine {
             .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
         self.rt.select_profile(id, name, Some(&pin))?;
         access_change.changed = true;
+        Ok(())
+    }
+
+    pub fn profile_pin_wait_seconds(&self, id: i64) -> Res<u64> { Ok(self.rt.read(|st| st.profile_pin_wait_seconds(id))?) }
+
+    pub fn set_profile_pin(&self, id: i64, auth: String, new_pin: String, ask_on_open: bool) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(true)?;
+        self.rt.write(|st| st.set_profile_pin(id, self.profile_id(), &auth, &new_pin, ask_on_open))?;
+        change.changed = true;
         Ok(())
     }
 

@@ -829,6 +829,8 @@ pub struct ProfileInfo {
     pub id: i64,
     pub name: String,
     pub child: bool,
+    pub has_pin: bool,
+    pub ask_pin_on_open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

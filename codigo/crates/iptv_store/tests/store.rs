@@ -1035,3 +1035,25 @@ fn add_source_atualiza_metadados_sem_perder_catalogo() {
     assert!(st.source("s1").unwrap().is_none());
     assert!(st.channels_page("s1", None, 0, 10).unwrap().is_empty());
 }
+
+#[test]
+fn pin_de_perfil_e_independente_e_parental_recupera() {
+    let mut st = store_with("s1", &big_catalog("s1", 1, "Canal"));
+    let id = st.add_profile("Ana").unwrap();
+    assert!(!st.has_profile_pin(id).unwrap());
+    st.set_pin("123456").unwrap();
+    assert!(st.set_profile_pin(id, 1, "0000", "1234", true).is_err());
+    st.set_profile_pin(id, 1, "123456", "1234", true).unwrap();
+    assert!(st.profile_pin_on_open(id).unwrap());
+    assert!(!st.verify_profile_pin_at(id, "0000", 100).unwrap());
+    assert!(st.verify_profile_pin_at(id, "1234", 100).unwrap());
+    for _ in 0..5 { assert!(!st.verify_profile_pin_at(id, "0000", 100).unwrap()); }
+    assert!(!st.verify_profile_pin_at(id, "1234", 129).unwrap());
+    assert!(st.verify_profile_pin_at(id, "1234", 130).unwrap());
+    st.set_profile_pin(id, id, "1234", "5678", false).unwrap();
+    assert!(!st.profile_pin_on_open(id).unwrap());
+    assert!(st.verify_profile_pin(id, "5678").unwrap());
+    assert!(st.set_profile_pin(id, id, "5678", "", true).is_err());
+    st.set_profile_pin(id, 1, "123456", "", true).unwrap();
+    assert!(!st.has_profile_pin(id).unwrap());
+}

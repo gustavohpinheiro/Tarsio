@@ -165,6 +165,7 @@ impl Store {
 
     /// Remove um perfil (com favoritos e progresso). O último perfil não pode ser removido.
     pub fn remove_profile(&mut self, id: i64) -> Result<()> {
+        if self.has_profile_pin(id)? { return Err(StoreError::WrongPin); }
         let n: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?;
@@ -177,8 +178,82 @@ impl Store {
         tx.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
         tx.commit()?;
         Ok(())
+    }
+
+    fn profile_pin_key(id: i64) -> String { format!("profile.pin.{id}") }
+    fn profile_pin_throttle_key(id: i64) -> String { format!("profile.pin_throttle.{id}") }
+
+    /// PINs de perfil são independentes do PIN parental e de outros perfis.
+    pub fn has_profile_pin(&self, id: i64) -> Result<bool> {
+        if !self.profiles()?.iter().any(|p| p.id == id) { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        Ok(self.get_setting(&Self::profile_pin_key(id))?.is_some())
+    }
+
+    /// O PIN parental administra qualquer perfil; o titular pode trocar o seu próprio PIN.
+    pub fn set_profile_pin(&mut self, id: i64, current_id: i64, auth: &str, new: &str, ask_on_open: bool) -> Result<()> {
+        let exists = self.has_profile_pin(id)?;
+        if !new.is_empty() { Self::validate_pin(new)?; }
+        let own = !new.is_empty() && id == current_id && exists && self.verify_profile_pin(id, auth)?;
+        let parental = !own && self.has_pin()? && self.verify_pin(auth)?;
+        let initial_own = id == current_id && !exists && !self.has_pin()?;
+        if !parental && !own && !initial_own { return Err(StoreError::WrongPin); }
+        let key = Self::profile_pin_key(id);
+        let throttle = Self::profile_pin_throttle_key(id);
+        let tx = self.conn.transaction()?;
+        if new.is_empty() {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+        } else {
+            let mut salt = [0u8; SALT_LEN];
+            rand::rng().fill_bytes(&mut salt);
+            let hash = derive(new, &salt, PIN_ITERATIONS);
+            let value = serde_json::json!({"salt": salt, "hash": hash, "iterations": PIN_ITERATIONS, "ask_on_open": ask_on_open}).to_string();
+            tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
+        }
+        tx.execute("DELETE FROM settings WHERE key = ?1", [&throttle])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn profile_pin_on_open(&self, id: i64) -> Result<bool> {
+        let Some(value) = self.get_setting(&Self::profile_pin_key(id))? else { return Ok(false) };
+        let value: serde_json::Value = serde_json::from_str(&value)?;
+        Ok(value.get("ask_on_open").and_then(|v| v.as_bool()).unwrap_or(true))
+    }
+
+    pub fn profile_pin_wait_seconds(&self, id: i64) -> Result<u64> {
+        let remaining = |key: &str| -> Result<u64> {
+            let state: Option<iptv_core::pin_throttle::PinThrottle> = self.get_setting(key)?.map(|s| serde_json::from_str(&s)).transpose()?;
+            Ok(state.map_or(0, |s| s.blocked_until.saturating_sub(now_unix()).max(0) as u64))
+        };
+        Ok(remaining(&Self::profile_pin_throttle_key(id))?.max(remaining("pin_throttle")?))
+    }
+
+    pub fn verify_profile_pin(&self, id: i64, pin: &str) -> Result<bool> {
+        self.verify_profile_pin_at(id, pin, now_unix())
+    }
+
+    pub fn verify_profile_pin_at(&self, id: i64, pin: &str, now: i64) -> Result<bool> {
+        if !self.has_profile_pin(id)? { return Ok(false); }
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let key = Self::profile_pin_throttle_key(id);
+        let state: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0)).optional()?;
+        let mut throttle: iptv_core::pin_throttle::PinThrottle = state.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        if !throttle.allowed(now) { return Ok(false); }
+        let value: String = tx.query_row("SELECT value FROM settings WHERE key = ?1", [Self::profile_pin_key(id)], |r| r.get(0))?;
+        let value: serde_json::Value = serde_json::from_str(&value)?;
+        let salt: Vec<u8> = serde_json::from_value(value["salt"].clone())?;
+        let hash: Vec<u8> = serde_json::from_value(value["hash"].clone())?;
+        let iterations: u32 = serde_json::from_value(value["iterations"].clone())?;
+        if salt.len() != SALT_LEN || hash.len() != HASH_LEN || !(PIN_ITERATIONS..=1_000_000).contains(&iterations) { return Err(StoreError::Invalid("PIN de perfil inválido".into())); }
+        let ok = ct_eq(&derive(pin, &salt, iterations), &hash);
+        throttle.record(now, ok);
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, serde_json::to_string(&throttle)?])?;
+        tx.commit()?;
+        Ok(ok)
     }
 
     // --------------------------------------------------------------- favoritos

@@ -88,6 +88,7 @@ struct Job {
 
 struct Inner {
     profile_gate: Mutex<()>,
+    locked_previous_profile: Mutex<Option<i64>>,
     reader: Mutex<Store>,
     writer: Mutex<Store>,
     secrets: Arc<dyn SecretStore>,
@@ -144,6 +145,7 @@ impl Runtime {
         let (tx, rx) = channel::<Effect>();
         let inner = Arc::new(Inner {
             profile_gate: Mutex::new(()),
+            locked_previous_profile: Mutex::new(None),
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
             secrets,
@@ -232,16 +234,19 @@ impl Runtime {
                 .and_then(|j| serde_json::from_str::<Settings>(&j).ok());
             (settings, st.sources()?, st.get_setting(SETTING_PROFILE)?)
         };
+        let id = profile.unwrap_or_else(|| "1".into());
+        let requires_pin = id.parse::<i64>().ok().is_some_and(|id| lock(&self.inner.reader).profile_pin_on_open(id).unwrap_or(true));
+        if requires_pin {
+            *lock(&self.inner.locked_previous_profile) = id.parse().ok();
+            // O perfil zero não existe: as consultas sensíveis falham fechadas até a autenticação.
+            lock(&self.inner.core).dispatch(Action::SelectProfile { id: "0".into(), name: String::new() });
+        } else {
+            self.inner.dispatch(Action::SelectProfile { name: id.clone(), id });
+        }
         if let Some(s) = settings {
             self.dispatch(Action::SettingsLoaded(Box::new(s)));
         }
         self.dispatch(Action::SourcesLoaded(sources));
-        if let Some(id) = profile {
-            self.inner.dispatch(Action::SelectProfile {
-                name: id.clone(),
-                id,
-            });
-        }
         Ok(())
     }
 
@@ -290,20 +295,28 @@ impl Runtime {
         let gate = lock(&self.inner.profile_gate);
         let current = self.snapshot().profile.id.parse().unwrap_or(1);
         let st = lock(&self.inner.reader);
-        let policy = st.child_policy(current)?;
-        if current != id && policy.child && st.has_pin()? {
-            let pin = pin.unwrap_or("");
-            if !st.verify_pin(pin)? {
-                return Err(iptv_store::StoreError::WrongPin.into());
-            }
-        }
         if !st.profiles()?.iter().any(|p| p.id == id) {
             return Err(iptv_store::StoreError::NotFound(format!("perfil {id}")).into());
+        }
+        if current != id {
+            let previous = if current == 0 { *lock(&self.inner.locked_previous_profile) } else { Some(current) };
+            let leaving_child = previous.is_some_and(|previous| previous != id && st.child_policy(previous).map_or(true, |policy| policy.child)) && st.has_pin()?;
+            let target_locked = st.has_profile_pin(id)?;
+            if leaving_child || target_locked {
+                let pin = pin.unwrap_or("");
+                if pin.is_empty() { return Err(iptv_store::StoreError::WrongPin.into()); }
+                // O PIN parental autoriza tanto a saída infantil quanto a recuperação.
+                let parental = st.has_pin()? && st.verify_pin(pin)?;
+                if !parental && (leaving_child || !target_locked || !st.verify_profile_pin(id, pin)?) {
+                    return Err(iptv_store::StoreError::WrongPin.into());
+                }
+            }
         }
         let target_child = st.child_policy(id)?.child;
         drop(st);
         // A seleção infantil precisa sobreviver a uma interrupção antes da fila assíncrona.
         lock(&self.inner.writer).set_setting(SETTING_PROFILE, &id.to_string())?;
+        *lock(&self.inner.locked_previous_profile) = None;
         let mut effects = Vec::new();
         if current != id && target_child {
             let sessions: Vec<_> = self.snapshot().sessions.items().iter().map(|s| s.id).collect();

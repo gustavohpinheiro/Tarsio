@@ -509,3 +509,25 @@ fn importa_mil_entradas_com_um_orfao_no_meio() {
     assert!(rt.import_m3u_bytes(&source, list.as_bytes()).is_err());
     assert_eq!(rt.read(|s| s.channel_count("s1", None).unwrap()), 999);
 }
+
+#[test]
+fn pin_de_perfil_bloqueia_troca_e_reabertura() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), secrets.clone());
+    let id = rt.write(|st| {
+        let id = st.add_profile("Ana").unwrap();
+        st.set_pin("123456").unwrap();
+        st.set_profile_pin(id, 1, "123456", "4321", true).unwrap();
+        id
+    });
+    assert!(rt.select_profile(id, "Ana".into(), None).is_err());
+    assert!(rt.select_profile(id, "Ana".into(), Some("9999")).is_err());
+    rt.select_profile(id, "Ana".into(), Some("4321")).unwrap();
+    drop(rt);
+    let rt = open(dir.path(), secrets);
+    assert_eq!(rt.snapshot().profile.id, "0");
+    assert!(rt.select_profile(id, "Ana".into(), None).is_err());
+    rt.select_profile(id, "Ana".into(), Some("123456")).unwrap();
+    assert_eq!(rt.snapshot().profile.id, id.to_string());
+}
