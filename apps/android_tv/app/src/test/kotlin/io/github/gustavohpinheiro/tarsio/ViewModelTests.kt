@@ -5,6 +5,8 @@ import io.github.gustavohpinheiro.tarsio.vm.PlayerPort
 import io.github.gustavohpinheiro.tarsio.vm.PlayerViewModel
 import io.github.gustavohpinheiro.tarsio.vm.SearchViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -210,6 +212,38 @@ class PlayerViewModelTest : VmTest() {
         vm.open(eps[0], eps); advanceUntilIdle()
         vm.onEnded(); advanceUntilIdle()
         assertEquals("http://x/e2", port.played.last().url)
+    }
+
+    @Test fun trocaDeFormatoEmAndamentoNaoReabreAposFecharOuTrocarCanal() = runTest(dispatcher) {
+        for (close in listOf(true, false)) {
+            val entered = java.util.concurrent.CountDownLatch(1)
+            val proceed = java.util.concurrent.CountDownLatch(1)
+            val finished = java.util.concurrent.CountDownLatch(1)
+            val io = java.util.concurrent.Executors.newSingleThreadExecutor().let { it.asCoroutineDispatcher() }
+            try {
+                val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+                val core = object : StubCore() {
+                    override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
+                    override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
+                        if (format == "hls") { entered.countDown(); check(proceed.await(5, java.util.concurrent.TimeUnit.SECONDS)); finished.countDown() }
+                        return playbackRequest(MediaKind.LIVE, sourceId, itemId)
+                    }
+                }
+                val port = FakePlayer()
+                val vm = PlayerViewModel(core, port, io)
+                vm.open(item("c1")); runCurrent()
+                // Aguarda a primeira abertura no executor real antes de iniciar a troca.
+                repeat(100) { if (port.played.isEmpty()) { Thread.sleep(10); runCurrent() } }
+                assertEquals(1, port.played.size)
+                vm.switchLiveFormat(); runCurrent()
+                assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                if (close) vm.close() else vm.open(item("c2"))
+                proceed.countDown(); assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                repeat(100) { Thread.sleep(10); runCurrent() }
+                assertEquals(1, port.played.count { it.url.endsWith("/c1") })
+                if (close) assertTrue(port.stopped) else assertEquals("c2", vm.state.value.item?.id)
+            } finally { proceed.countDown(); io.close() }
+        }
     }
 
     @Test fun falhaConsultaNucleoEAlternaFormatoUmaVez() = runTest(dispatcher) {

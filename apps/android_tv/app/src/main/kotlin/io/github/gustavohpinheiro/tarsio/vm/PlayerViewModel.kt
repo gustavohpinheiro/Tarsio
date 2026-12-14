@@ -112,6 +112,7 @@ class PlayerViewModel(
     private var retryAttempt = 0
     private var retryJob: Job? = null
     private var startJob: Job? = null
+    private var formatJob: Job? = null
     private var playingSince = 0L
     private var watchedEpisodes: Set<String> = emptySet()
 
@@ -146,6 +147,7 @@ class PlayerViewModel(
         seekRepeats = 0
         retryJob?.cancel()
         startJob?.cancel()
+        formatJob?.cancel()
         retryAttempt = 0
         playingSince = 0
         nextDeadline = 0.0
@@ -521,9 +523,10 @@ class PlayerViewModel(
     private fun changeLiveFormat(format: String) {
         val item = _state.value.item ?: return
         retryJob?.cancel()
+        formatJob?.cancel()
         playingSince = 0
         _state.update { it.copy(liveFormat = format, fault = null, reconnecting = 0, loading = true) }
-        viewModelScope.launch {
+        formatJob = viewModelScope.launch {
             val result = withContext(io) { runCatching { core.playbackLiveFormat(item.sourceId, item.id, format) } }
             result.onSuccess { begin(it, _state.value.nowNext) }
                 .onFailure { _state.update { state -> state.copy(loading = false, fault = PlayerFault.Other, diagnosticKind = "unsupported") } }
@@ -545,6 +548,7 @@ class PlayerViewModel(
     fun close() {
         retryJob?.cancel()
         startJob?.cancel()
+        formatJob?.cancel()
         seekJob?.cancel()
         seekTarget = null
         seekRepeats = 0
