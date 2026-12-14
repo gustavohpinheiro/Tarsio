@@ -2407,6 +2407,7 @@ impl Engine {
     }
 
     pub fn remove_profile(&self, id: i64) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         self.require_adult()?;
         if self.profile_id() == id {
             if self.rt.read(|st| st.child_policy(id))?.child {
@@ -2417,10 +2418,12 @@ impl Engine {
             self.rt.select_profile(next.id, next.name, None)?;
         }
         self.rt.write(|st| st.remove_profile(id))?;
+        access_change.changed = true;
         Ok(())
     }
 
     pub fn select_profile(&self, id: i64) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let name = self
             .rt
             .read(|st| st.profiles())?
@@ -2431,13 +2434,16 @@ impl Engine {
                 detail: format!("perfil {id}"),
             })?;
         self.rt.select_profile(id, name, None)?;
+        access_change.changed = true;
         Ok(())
     }
 
     pub fn select_profile_with_pin(&self, id: i64, pin: String) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
             .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
         self.rt.select_profile(id, name, Some(&pin))?;
+        access_change.changed = true;
         Ok(())
     }
 

@@ -77,17 +77,6 @@ object HomePublisher {
             .setMinimumLatency(1000).setOverrideDeadline(30000).build())
     }
 
-    /** A troca e a publicação não podem intercalar: o conteúdo anterior sai antes da troca. */
-    fun selectProfile(change: () -> Unit) = locked {
-        clearBeforeProfileChange({ context?.let { if (supported(it)) clear(it) } }, change)
-        context?.let { c ->
-            if (supported(c)) {
-                c.getSystemService(JobScheduler::class.java).cancel(JOB_ID)
-                schedule(c)
-            }
-        }
-    }
-
     fun refresh(context: Context) = locked {
         if (!supported(context)) return@locked
         val e = engine ?: return@locked
