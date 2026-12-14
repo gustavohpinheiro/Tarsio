@@ -14,6 +14,9 @@ use crate::error::{Result, StoreError};
 use crate::prefix::Prefixes;
 use crate::{cat_kind_str, Store};
 
+/// Fonte, série, episódios vistos, total e carimbo da última conclusão.
+pub type WatchedSeriesRow = (String, String, u32, u32, i64);
+
 /// Registra a função SQL `fold(texto)` (minúsculas, sem acentos nem pontuação), usada na busca.
 pub(crate) fn register_functions(conn: &Connection) -> Result<()> {
     conn.create_scalar_function(
@@ -513,6 +516,67 @@ impl Store {
                 r.get::<_, String>(0)?,
                 r.get::<_, u32>(2)?,
                 r.get::<_, u32>(1)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Filmes concluídos (>= 95%) de todas as fontes para o perfil, do mais recente ao mais antigo.
+    pub fn watched_vods_ordered(&self, profile_id: i64) -> Result<Vec<(String, String, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT source_id, item_key, updated_at FROM progress
+             WHERE profile_id = ?1 AND kind = 'vod'
+               AND duration_secs > 0 AND position_secs * 100 >= duration_secs * 95
+             ORDER BY updated_at DESC, item_key",
+        )?;
+        let rows = st.query_map(params![profile_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Chaves `(source_id, episode_id)` de episódios concluídos (>= 95%) do perfil.
+    pub fn watched_episode_keys_all(&self, profile_id: i64) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT source_id, item_key FROM progress
+             WHERE profile_id = ?1 AND kind = 'series'
+               AND duration_secs > 0 AND position_secs * 100 >= duration_secs * 95",
+        )?;
+        let rows = st.query_map(params![profile_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Séries com ao menos um episódio concluído (>= 95%), ordenadas pelo carimbo mais recente.
+    pub fn watched_series_ordered(
+        &self,
+        profile_id: i64,
+    ) -> Result<Vec<WatchedSeriesRow>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT e.source_id, e.series_id, COUNT(*),
+                    SUM(CASE WHEN p.duration_secs > 0
+                              AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END),
+                    MAX(CASE WHEN p.duration_secs > 0
+                              AND p.position_secs * 100 >= p.duration_secs * 95 THEN p.updated_at ELSE 0 END)
+             FROM episodes e
+             JOIN sources s ON s.id = e.source_id AND e.generation = s.generation
+             LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = e.source_id
+                                 AND p.kind = 'series' AND p.item_key = e.id
+             GROUP BY e.source_id, e.series_id
+             HAVING SUM(CASE WHEN p.duration_secs > 0
+                              AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END) > 0
+             ORDER BY MAX(CASE WHEN p.duration_secs > 0
+                                AND p.position_secs * 100 >= p.duration_secs * 95 THEN p.updated_at ELSE 0 END) DESC,
+                      e.series_id",
+        )?;
+        let rows = st.query_map(params![profile_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, i64>(4)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -3,7 +3,7 @@
 App Android TV (também instala em telefone/tablet) sobre o núcleo Rust do projeto: catálogo no SQLite, rede com rustls+ring, reduzidor de estado e efeitos. Kotlin só desenha telas e toca vídeo (Media3).
 
 - Pacote: `io.github.gustavohpinheiro.tarsio` · minSdk 23 · targetSdk/compileSdk 35 · AGP 8.7.3 · Kotlin 2.0.21 · Gradle 8.9 (wrapper) · JDK 17
-- UI: Jetpack Compose + `androidx.tv:tv-material` (tema); foco por contorno turquesa + escala 1,06; identidade grafite `#121417` / turquesa `#2BB3A3`
+- UI: Jetpack Compose + `androidx.tv:tv-material` (tema); foco por contorno ciano + escala 1,06; identidade Tarsio navy `#0D1B30` / ciano `#00C2FF` / âmbar `#F5A623`, tema claro `#F4F7FB` e fonte **Nunito** embutida no APK (`res/font/nunito.ttf`, licença OFL em `assets/fonts/OFL-Nunito.txt`)
 - Player: Media3 ExoPlayer (HLS, DASH, RTSP, progressivo) com OSD, CH±, dígitos, menu de áudio/legendas, proporção
 - Núcleo: `codigo/crates/iptv_ffi` (UniFFI) → `iptv_runtime` (executor de efeitos) → `iptv_store` + `iptv_net`
 - Segredos (senhas Xtream): Android Keystore (AES-256/GCM) via `KeystoreSecretStore`, passado ao Rust como callback `SecretStore`. A senha nunca vai para o SQLite nem para o JSON exportado; as URLs do catálogo Xtream guardam um marcador e a senha é injetada só ao tocar.

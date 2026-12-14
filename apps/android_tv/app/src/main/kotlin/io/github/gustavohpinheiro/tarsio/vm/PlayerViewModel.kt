@@ -3,8 +3,10 @@ package io.github.gustavohpinheiro.tarsio.vm
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.gustavohpinheiro.tarsio.core.ChannelEntry
+import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
+import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
 import io.github.gustavohpinheiro.tarsio.core.itemKey
 import io.github.gustavohpinheiro.tarsio.core.pushRecent
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
@@ -166,7 +168,7 @@ class PlayerViewModel(
         _state.update {
             it.copy(
                 liveFormat = if (xtream && resumeCatchup == null) channelFormat else "", accountFormat = currentAccountFormat, connectionWarning = false,
-                item = item, catalogQuality = core.parseQuality(item.title, item.group), info = null, loading = true, message = null, catchup = resumeCatchup != null,
+                item = item, catalogQuality = core.parseQuality(item.title, item.group).badges.joinToString(" · ") { it.label }, info = null, loading = true, message = null, catchup = resumeCatchup != null,
                 resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null,
             )
         }
@@ -193,8 +195,9 @@ class PlayerViewModel(
                     else -> begin(info, nn)
                 }
             }.onFailure { e ->
+                val code = coreErrorCode(e)
+                val message = code.takeUnless { it == CoreError.GENERIC } ?: e.message?.takeIf { it.isNotBlank() }
                 val diagnostic = core.playbackDiagnostic(e.message.orEmpty(), true, false, null)
-                val message = e.message?.takeIf { it.isNotBlank() }
                 _state.update { it.copy(loading = false, message = message, fault = if (message == null) PlayerFault.Other else null, diagnosticKind = diagnostic) }
             }
         }

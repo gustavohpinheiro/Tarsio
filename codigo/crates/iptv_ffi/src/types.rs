@@ -27,6 +27,8 @@ pub enum FfiError {
     MissingSecret,
     #[error("autenticação recusada pelo servidor")]
     AuthFailed,
+    #[error("home_clear_failed")]
+    HomeClearFailed,
     #[error("operação cancelada")]
     Cancelled,
 }
@@ -308,6 +310,7 @@ pub struct AppSnapshot {
     pub notice: Option<String>,
     pub notice_source_id: Option<String>,
     pub profile_id: i64,
+    pub child: bool,
     pub active_source_id: Option<String>,
     pub page_size: u32,
 }
@@ -444,6 +447,15 @@ pub struct SeriesWatch {
     pub series_id: String,
     pub watched: u32,
     pub total: u32,
+}
+
+/// Resumo local dos assistidos do perfil ativo (ordenado pelo carimbo real de conclusão).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WatchedSummary {
+    pub items: Vec<MediaItem>,
+    pub movie_ids: Vec<String>,
+    pub episode_ids: Vec<String>,
+    pub series_counts: Vec<SeriesWatch>,
 }
 
 /// Ordem das listas de filmes e séries.
@@ -813,6 +825,7 @@ pub struct PlaybackInfo {
 pub struct ProfileInfo {
     pub id: i64,
     pub name: String,
+    pub child: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -865,6 +878,13 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, key: String, secret: String) -> bool;
     fn get(&self, key: String) -> Option<String>;
     fn delete(&self, key: String) -> bool;
+}
+
+/// Notificação síncrona de mudança nas permissões de conteúdo.
+#[uniffi::export(with_foreign)]
+pub trait AccessListener: Send + Sync {
+    fn before_access_change(&self) -> bool;
+    fn after_access_change(&self, revision: u64, changed: bool);
 }
 
 /// Ouvinte de mudanças. Chamado de threads de trabalho: publique na thread principal.

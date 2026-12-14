@@ -1,10 +1,19 @@
 package io.github.gustavohpinheiro.tarsio.core
 
-/** Chaves das preferências do núcleo usadas para "último canal" e "canais recentes". */
+/** Chaves das preferências do núcleo usadas para estado leve da casca Android. */
 object PrefKeys {
     const val LAST_LIVE = "last_live"
     const val RECENT_LIVE = "recent_live"
     const val LIGHT_AUTO_DONE = "light_auto_done"
+
+    /** Preferência visual: `dark` | `light` | `auto`. SWAP(uniffi): migrar para AppSnapshot quando exposto. */
+    const val THEME_PREF = "theme_pref"
+
+    /** Idioma: `auto` | `pt-BR` | `en` | `es`. SWAP(uniffi): migrar para AppSnapshot quando exposto. */
+    const val LANG_MODE = "lang_mode"
+
+    /** Perguntar perfil ao abrir o aplicativo (`1` | `0`). */
+    const val ASK_PROFILE_ON_OPEN = "ask_profile_on_open"
 
     /** Nome da chave do TMDb no cofre (Keystore); nunca vai para o SQLite nem para o backup. */
     const val TMDB_KEY = "tmdb_api_key"

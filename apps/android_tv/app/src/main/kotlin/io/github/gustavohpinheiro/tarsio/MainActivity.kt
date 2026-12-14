@@ -7,26 +7,60 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.tv.material3.Text
+import io.github.gustavohpinheiro.tarsio.core.CoreError
+import io.github.gustavohpinheiro.tarsio.core.LangMode
+import io.github.gustavohpinheiro.tarsio.core.PrefKeys
+import io.github.gustavohpinheiro.tarsio.core.readThemePref
+import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.nav.NavState
 import io.github.gustavohpinheiro.tarsio.nav.Route
+import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
+import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
+import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
+import io.github.gustavohpinheiro.tarsio.ui.components.TarsioBootOverlay
+import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
+import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
+import io.github.gustavohpinheiro.tarsio.ui.components.resolveCoreText
 import io.github.gustavohpinheiro.tarsio.ui.screens.CatalogScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.ContinueScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.FavoritesScreen
@@ -40,9 +74,17 @@ import io.github.gustavohpinheiro.tarsio.ui.screens.SearchScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.SeriesDetailScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.SettingsScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.SideRail
+import io.github.gustavohpinheiro.tarsio.ui.screens.WatchedScreen
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalBack
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalToggleWatched
+import io.github.gustavohpinheiro.tarsio.ui.theme.LocalWatched
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
+import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioBackground
 import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
+import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
+import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
 import io.github.gustavohpinheiro.tarsio.vm.ContinueViewModel
+import io.github.gustavohpinheiro.tarsio.vm.FavoritesViewModel
 import io.github.gustavohpinheiro.tarsio.vm.GuideViewModel
 import io.github.gustavohpinheiro.tarsio.vm.HomeViewModel
 import io.github.gustavohpinheiro.tarsio.vm.LiveViewModel
@@ -53,23 +95,29 @@ import io.github.gustavohpinheiro.tarsio.vm.SearchViewModel
 import io.github.gustavohpinheiro.tarsio.vm.SeriesViewModel
 import io.github.gustavohpinheiro.tarsio.vm.SettingsViewModel
 import io.github.gustavohpinheiro.tarsio.vm.WatchedViewModel
-import io.github.gustavohpinheiro.tarsio.ui.theme.LocalToggleWatched
-import io.github.gustavohpinheiro.tarsio.ui.theme.LocalWatched
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
-import io.github.gustavohpinheiro.tarsio.ui.theme.LocalBack
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.MediaItem
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.ScreenId
 import uniffi.iptv_ffi.UiAction
 
 class MainActivity : ComponentActivity() {
+    private var homeLink by mutableStateOf<android.net.Uri?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as TarsioApp
-        setContent { Root(app) { finish() } }
+        homeLink = intent?.data
+        setContent { Root(app, homeLink, { homeLink = null }) { finish() } }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        homeLink = intent.data
     }
 }
 
@@ -81,9 +129,27 @@ private inline fun <reified T : ViewModel> factory(crossinline make: () -> T) =
     }
 
 @Composable
-private fun Root(app: TarsioApp, exitApp: () -> Unit) {
+private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
     val snap by core.state.collectAsState()
+    val settingsVm: SettingsViewModel = viewModel(factory = factory { SettingsViewModel(core) })
+    val settingsUi by settingsVm.ui.collectAsState()
+    var initialTheme by remember { mutableStateOf(ThemePref.DARK) }
+
+    // Idioma automático na abertura (padrão "auto" = idioma da TV) + tema salvo
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            initialTheme = runCatching { core.readThemePref() }.getOrDefault(ThemePref.DARK)
+            val mode = core.prefGet(PrefKeys.LANG_MODE) ?: LangMode.AUTO
+            if (mode == LangMode.AUTO) {
+                val resolved = resolveLanguage(mode, Locale.getDefault().toLanguageTag(), core::suggestedLanguage)
+                if (resolved != core.state.value.language) core.setLanguage(resolved)
+            }
+        }
+        settingsVm.load()
+    }
+
+    val activeTheme = settingsUi.themePref.takeIf { settingsUi.profiles.isNotEmpty() || settingsUi.langMode != LangMode.AUTO || settingsUi.themePref != ThemePref.DARK } ?: initialTheme
 
     // Idioma do app (pt-BR/en/es) independente do sistema: contexto localizado para stringResource.
     val base = LocalContext.current
@@ -98,17 +164,15 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
         core.refreshEpgIfStale()
         while (true) {
             core.dispatch(UiAction.Tick(SystemClock.elapsedRealtime()))
-            kotlinx.coroutines.delay(60_000)
+            delay(60_000)
         }
     }
 
-    // Notas do IMDb: atualização automática só em momento ocioso (20 s depois de abrir e fora do player);
-    // a primeira busca é sempre a pedido do usuário (Configurações).
+    // Notas do IMDb: atualização automática só em momento ocioso (20 s depois de abrir e fora do player).
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(20_000)
+        delay(20_000)
         if (core.state.value.screen != ScreenId.PLAYER) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                // a chave do TMDb precisa estar na sessão antes da verificação automática
+            withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
                 runCatching { core.imdbAutoCheck() }
             }
@@ -118,22 +182,30 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
     CompositionLocalProvider(
         LocalContext provides localized,
         LocalConfiguration provides localized.resources.configuration,
+        LocalParseQuality provides core::parseQuality,
     ) {
-        TarsioTheme(animations = !snap.lightMode, showImages = snap.showLogos) {
+        TarsioTheme(
+            animations = !snap.lightMode,
+            showImages = snap.showLogos,
+            themePref = activeTheme,
+        ) {
             if (snap.screen == ScreenId.ONBOARDING) {
                 OnboardingScreen(core, snap)
             } else {
-                MainContent(app, exitApp)
+                MainContent(app, settingsVm, homeLink, clearHomeLink, exitApp)
             }
         }
     }
 }
 
 @Composable
-private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
+private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
+    val snap by core.state.collectAsState()
+    val settingsUi by settingsVm.ui.collectAsState()
     val nav = remember { NavState(Route.Home) }
     var route by remember { mutableStateOf<Route>(Route.Home) }
+    val scope = rememberCoroutineScope()
 
     val playerVm: PlayerViewModel = viewModel(factory = factory { PlayerViewModel(core, app.playback) })
     val liveVm: LiveViewModel = viewModel(factory = factory { LiveViewModel(core) })
@@ -141,12 +213,23 @@ private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
     val seriesVm: SeriesViewModel = viewModel(factory = factory { SeriesViewModel(core) })
     val homeVm: HomeViewModel = viewModel(factory = factory { HomeViewModel(core) })
     val continueVm: ContinueViewModel = viewModel(factory = factory { ContinueViewModel(core) })
+    val favoritesVm: FavoritesViewModel = viewModel(factory = factory { FavoritesViewModel(core) })
     val searchVm: SearchViewModel = viewModel(factory = factory { SearchViewModel(core) })
     val guideVm: GuideViewModel = viewModel(factory = factory { GuideViewModel(core) })
-    val settingsVm: SettingsViewModel = viewModel(factory = factory { SettingsViewModel(core) })
     val watchedVm: WatchedViewModel = viewModel(factory = factory { WatchedViewModel(core) })
     val watched by watchedVm.state.collectAsState()
-    LaunchedEffect(route) { watchedVm.refresh() }
+    LaunchedEffect(snap.profileId, snap.sources.size) { watchedVm.refresh() }
+    LaunchedEffect(route) { if (route == Route.Watched) watchedVm.refresh() }
+
+    val refreshAllCatalogs = {
+        homeVm.refresh()
+        watchedVm.refresh()
+        favoritesVm.refresh()
+        continueVm.refresh()
+        moviesVm.reload()
+        seriesVm.reload()
+        liveVm.reload()
+    }
 
     // Segurança contra queda/encerramento: ao pausar ou parar a tela grava a posição na hora.
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -187,19 +270,52 @@ private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
 
     val openDetail: (MediaItem) -> Unit = { item ->
         when (item.kind) {
-            uniffi.iptv_ffi.MediaKind.MOVIE -> go(Route.MovieDetail(item.sourceId, item.id))
-            uniffi.iptv_ffi.MediaKind.SERIES -> go(Route.SeriesDetail(item.sourceId, item.id))
+            MediaKind.MOVIE -> go(Route.MovieDetail(item.sourceId, item.id))
+            MediaKind.SERIES -> go(Route.SeriesDetail(item.sourceId, item.id))
             else -> play(item, listOf(item))
         }
     }
 
-    // Ao abrir o app, oferece reabrir o último canal ao vivo (uma vez por execução).
+    LaunchedEffect(homeLink) {
+        val link = homeLink ?: return@LaunchedEffect
+        val item = withContext(Dispatchers.IO) {
+            runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.resolve(link) }.getOrNull()
+        }
+        clearHomeLink()
+        if (item != null) {
+            if (item.kind == MediaKind.SERIES) openDetail(item)
+            else play(item, listOf(item), ResumeChoice.Resume)
+        }
+    }
+    // Carregamento inicial + etapas com mascote e anel
     val home by homeVm.state.collectAsState()
-    var offered by remember { mutableStateOf(false) }
+    var bootDismissed by remember { mutableStateOf(false) }
+    var bootStalled by remember { mutableStateOf(false) }
+    var bootStepIdx by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { homeVm.refresh() }
+    LaunchedEffect(home.loaded) {
+        if (!home.loaded) {
+            delay(500); bootStepIdx = 1
+            delay(900); bootStepIdx = 2
+            delay(13_600); bootStalled = true
+        }
+    }
+
+    // Seletor de perfil ao abrir (quando habilitado e há > 1 perfil) + botão no menu lateral
+    var profilePickerOpen by remember { mutableStateOf(false) }
+    var startupProfileAsked by remember { mutableStateOf(false) }
+    LaunchedEffect(home.loaded, settingsUi.askProfileOnOpen, settingsUi.profiles.size) {
+        if (home.loaded && !startupProfileAsked && settingsUi.askProfileOnOpen && settingsUi.profiles.size > 1) {
+            startupProfileAsked = true
+            profilePickerOpen = true
+        }
+    }
+
+    // Ao abrir o app, oferece reabrir o último canal ao vivo (foco inicial em Cancelar).
+    var offered by remember { mutableStateOf(false) }
     LaunchedEffect(route) { if (route != Route.Home) offered = true }
     val last = home.lastLive
-    if (!offered && home.loaded && last != null && route == Route.Home) {
+    if (!offered && home.loaded && !profilePickerOpen && last != null && route == Route.Home) {
         ChoiceDialog(
             title = stringResource(R.string.last_live_title),
             body = stringResource(R.string.last_live_body, last.title),
@@ -207,30 +323,184 @@ private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
             onPrimary = { offered = true; play(last, home.recentLive.ifEmpty { listOf(last) }) },
             secondaryLabel = stringResource(R.string.last_live_no),
             onSecondary = { offered = true },
+            defaultSecondaryFocus = true,
         )
     }
 
-    CompositionLocalProvider(LocalBack provides ::back, LocalWatched provides watched, LocalToggleWatched provides watchedVm::toggle) {
-        Row(Modifier.fillMaxSize().background(TN.Graphite)) {
-            if (route.isRoot) SideRail(current = route, onSelect = { go(it) })
-            when (val r = route) {
-                Route.Home -> HomeScreen(
-                    core, homeVm,
-                    onOpen = openDetail,
-                    onPlay = { i, q, resume -> play(i, q, resume) },
-                    onAddSource = { go(Route.Settings) },
+    val activeProfile = settingsUi.profiles.firstOrNull { it.id == snap.profileId }
+
+    CompositionLocalProvider(
+        LocalBack provides ::back,
+        LocalWatched provides watched,
+        LocalToggleWatched provides watchedVm::toggle,
+    ) {
+        val screenBody: @Composable () -> Unit = {
+            Row(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+                val key = event.nativeKeyEvent
+                if ((key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
+                    if (route == Route.Player) playerVm.close()
+                    go(Route.Search)
+                    true
+                } else key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST
+            }) {
+                if (route.isRoot) {
+                    SideRail(
+                        current = route,
+                        onSelect = { go(it) },
+                        activeProfile = activeProfile,
+                        onSwitchProfile = if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null,
+                    )
+                }
+                Box(Modifier.weight(1f).fillMaxSize()) {
+                    when (val r = route) {
+                        Route.Home -> HomeScreen(
+                            core, homeVm,
+                            onOpen = openDetail,
+                            onPlay = { i, q, resume -> play(i, q, resume) },
+                            onAddSource = { go(Route.Settings) },
+                        )
+                        Route.Continue -> ContinueScreen(
+                            continueVm,
+                            language = snap.language,
+                            showImages = snap.showLogos,
+                            onPlay = { i -> play(i, listOf(i), ResumeChoice.Resume) },
+                            onOpenDetail = openDetail,
+                        )
+                        Route.Watched -> WatchedScreen(
+                            watchedVm,
+                            language = snap.language,
+                            showImages = snap.showLogos,
+                            onOpen = openDetail,
+                        )
+                        Route.Live -> LiveScreen(core, liveVm, app.playback, onPlay = { i, q -> play(i, q) }, onAddSource = { go(Route.Settings) })
+                        Route.Guide -> GuideScreen(guideVm, child = snap.child, onPlay = { i -> play(i, listOf(i)) })
+                        Route.Movies -> CatalogScreen(moviesVm, stringResource(R.string.nav_movies), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
+                        Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
+                        Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
+                        Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
+                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs)
+                        is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back)
+                        is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back)
+                        Route.Player -> PlayerScreen(playerVm, app.playback, onExit = ::back)
+                    }
+                }
+            }
+        }
+
+        if (route == Route.Player) {
+            screenBody()
+        } else {
+            TarsioBackground(Modifier.fillMaxSize()) {
+                screenBody()
+            }
+        }
+
+        if (!home.loaded && !bootDismissed && snap.sources.isNotEmpty()) {
+            val stepLabel = when (bootStepIdx) {
+                0 -> stringResource(R.string.boot_loading_core)
+                1 -> stringResource(R.string.boot_loading_catalog)
+                else -> stringResource(R.string.boot_loading_search)
+            }
+            TarsioBootOverlay(
+                stepLabel = stepLabel,
+                stalled = bootStalled,
+                onContinueAnyway = { bootDismissed = true },
+            )
+        }
+    }
+
+    if (profilePickerOpen && settingsUi.profiles.isNotEmpty()) {
+        ProfilePickerDialog(
+            profiles = settingsUi.profiles,
+            activeId = snap.profileId,
+            onDismiss = { profilePickerOpen = false },
+            onSelect = { profile, pin, onResult ->
+                scope.launch {
+                    val err = settingsVm.trySelectProfile(profile.id, pin)
+                    if (err == null) {
+                        profilePickerOpen = false
+                        settingsVm.load()
+                        refreshAllCatalogs()
+                        onResult(null)
+                    } else {
+                        onResult(err)
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProfilePickerDialog(
+    profiles: List<ProfileInfo>,
+    activeId: Long,
+    onDismiss: () -> Unit,
+    onSelect: (profile: ProfileInfo, pin: String?, onResult: (String?) -> Unit) -> Unit,
+) {
+    val colors = TarsioTheme.colors
+    var pendingPinFor by remember { mutableStateOf<ProfileInfo?>(null) }
+    var pinInput by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val pinWrongMsg = stringResource(R.string.pin_wrong)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(480.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+                .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val pending = pendingPinFor
+            if (pending == null) {
+                Text(stringResource(R.string.profile_pick_title), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                profiles.forEach { p ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(colors.accent.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(p.name.take(1).uppercase(), fontWeight = FontWeight.Bold, color = colors.accent)
+                        }
+                        ListRow(
+                            p.name,
+                            onClick = {
+                                onSelect(p, null) { err ->
+                                    if (err == CoreError.PIN_REQUIRED) {
+                                        pendingPinFor = p
+                                        pinInput = ""
+                                        error = null
+                                    } else if (err != null) {
+                                        error = err
+                                    }
+                                }
+                            },
+                            Modifier.weight(1f),
+                            selected = p.id == activeId,
+                            trailing = if (p.id == activeId) "●" else null,
+                        )
+                    }
+                }
+                error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
+                TvButton(stringResource(R.string.cancel), onDismiss)
+            } else {
+                Text(stringResource(R.string.profile_enter_pin), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(pending.name, fontSize = 15.sp, color = colors.muted)
+                TvTextField(
+                    stringResource(R.string.profile_pin_4),
+                    pinInput,
+                    { pinInput = it.filter(Char::isDigit).take(4) },
+                    password = true,
+                    numeric = true,
                 )
-                Route.Continue -> ContinueScreen(continueVm, onPlay = { i -> play(i, listOf(i), ResumeChoice.Resume) })
-                Route.Live -> LiveScreen(core, liveVm, app.playback, onPlay = { i, q -> play(i, q) }, onAddSource = { go(Route.Settings) })
-                Route.Guide -> GuideScreen(guideVm, onPlay = { i -> play(i, listOf(i)) })
-                Route.Movies -> CatalogScreen(moviesVm, stringResource(R.string.nav_movies), onOpen = openDetail, onAddSource = { go(Route.Settings) })
-                Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), onOpen = openDetail, onAddSource = { go(Route.Settings) })
-                Route.Favorites -> FavoritesScreen(homeVm, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
-                Route.Search -> SearchScreen(searchVm, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
-                Route.Settings -> SettingsScreen(core, settingsVm)
-                is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back)
-                is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back)
-                Route.Player -> PlayerScreen(playerVm, app.playback, onExit = ::back)
+                error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvButton(stringResource(R.string.pin_unlock), {
+                        onSelect(pending, pinInput) { err ->
+                            if (err != null) error = if (err == CoreError.WRONG_PIN) pinWrongMsg else err
+                        }
+                    }, primary = true)
+                    TvButton(stringResource(R.string.back), { pendingPinFor = null; error = null })
+                }
             }
         }
     }

@@ -12,12 +12,15 @@ import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 
-/** Itens assistidos (>= 95% ou marcados à mão) da fonte ativa. */
+/** Itens assistidos (>= 95% ou marcados à mão) do perfil ativo. */
 data class WatchedState(
     val movies: Set<String> = emptySet(),
     val episodes: Set<String> = emptySet(),
     /** Série -> (episódios assistidos, total carregado). */
     val series: Map<String, Pair<Int, Int>> = emptyMap(),
+    /** Lista ordenada (mais recente primeiro pelo carimbo real do núcleo) para a tela "Assistidos". */
+    val items: List<MediaItem> = emptyList(),
+    val loaded: Boolean = false,
 ) {
     fun isWatched(item: MediaItem): Boolean = when (item.kind) {
         MediaKind.MOVIE -> item.id in movies
@@ -39,14 +42,18 @@ class WatchedViewModel(
     private val _state = MutableStateFlow(WatchedState())
     val state: StateFlow<WatchedState> get() = _state
 
+    /** Atualiza badges e lista usando apenas o resumo local em SQLite do núcleo (sem rede). */
     fun refresh() {
         viewModelScope.launch {
             val s = withContext(io) {
                 runCatching {
+                    val sum = core.watchedSummary()
                     WatchedState(
-                        movies = core.watchedIds(MediaKind.MOVIE),
-                        episodes = core.watchedIds(MediaKind.EPISODE),
-                        series = core.seriesWatchCounts(),
+                        movies = sum.movieIds.toSet(),
+                        episodes = sum.episodeIds.toSet(),
+                        series = sum.seriesCounts.associate { it.seriesId to (it.watched.toInt() to it.total.toInt()) },
+                        items = sum.items,
+                        loaded = true,
                     )
                 }.getOrNull()
             }
@@ -54,16 +61,48 @@ class WatchedViewModel(
         }
     }
 
-    /** Alterna o estado (filmes e episódios) e atualiza a lista. */
+    /** Alterna o estado de assistido (filmes, episódios e séries inteiras). */
     fun toggle(item: MediaItem) {
-        if (item.kind != MediaKind.MOVIE && item.kind != MediaKind.EPISODE) return
-        val now = !_state.value.isWatched(item)
-        _state.value = when (item.kind) {
-            MediaKind.MOVIE -> _state.value.copy(movies = if (now) _state.value.movies + item.id else _state.value.movies - item.id)
-            else -> _state.value.copy(episodes = if (now) _state.value.episodes + item.id else _state.value.episodes - item.id)
+        if (item.kind == MediaKind.LIVE) return
+        val nowWatched = !_state.value.isWatched(item)
+        setWatched(item, nowWatched)
+    }
+
+    fun setWatched(item: MediaItem, watched: Boolean) {
+        if (item.kind == MediaKind.LIVE) return
+        when (item.kind) {
+            MediaKind.MOVIE -> _state.value = _state.value.copy(
+                movies = if (watched) _state.value.movies + item.id else _state.value.movies - item.id,
+                items = if (watched) _state.value.items else _state.value.items.filterNot { it.id == item.id && it.kind == MediaKind.MOVIE },
+            )
+            MediaKind.EPISODE -> _state.value = _state.value.copy(
+                episodes = if (watched) _state.value.episodes + item.id else _state.value.episodes - item.id,
+            )
+            MediaKind.SERIES -> if (!watched) {
+                _state.value = _state.value.copy(
+                    series = _state.value.series - item.id,
+                    items = _state.value.items.filterNot { it.id == item.id && it.kind == MediaKind.SERIES },
+                )
+            }
+            else -> {}
         }
         viewModelScope.launch {
-            withContext(io) { runCatching { core.setWatched(item, now) } }
+            withContext(io) {
+                runCatching {
+                    if (item.kind == MediaKind.SERIES) {
+                        val details = core.seriesInfo(item.sourceId, item.id)
+                        details?.seasons?.forEach { s ->
+                            s.episodes.forEach { ep ->
+                                core.setWatched(ep, watched)
+                                if (!watched) core.clearProgress(MediaKind.EPISODE, ep.sourceId, ep.id)
+                            }
+                        }
+                    } else {
+                        core.setWatched(item, watched)
+                        if (!watched) core.clearProgress(item.kind, item.sourceId, item.id)
+                    }
+                }
+            }
             refresh()
         }
     }

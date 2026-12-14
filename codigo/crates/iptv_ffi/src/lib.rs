@@ -10,6 +10,7 @@ mod types;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use iptv_app::i18n::{self, Lang};
 use iptv_app::{Action, Screen};
@@ -58,6 +59,21 @@ pub struct Engine {
     active: Arc<Mutex<Option<String>>>,
     dns: iptv_net::DnsHandle,
     epg_bindings: SourceBindingsCache,
+    access_revision: AtomicU64,
+    access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
+    access_gate: Mutex<()>,
+}
+
+struct AccessChange<'a> {
+    revision: &'a AtomicU64,
+    listener: Option<Arc<dyn AccessListener>>,
+    changed: bool,
+}
+impl Drop for AccessChange<'_> {
+    fn drop(&mut self) {
+        let revision = if self.changed { self.revision.fetch_add(1, Ordering::SeqCst) + 1 } else { self.revision.load(Ordering::SeqCst) };
+        if let Some(listener) = &self.listener { listener.after_access_change(revision, self.changed); }
+    }
 }
 
 fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
@@ -92,6 +108,8 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
         ),
         None => (None, None),
     };
+    let profile_id = s.profile.id.parse().unwrap_or(DEFAULT_PROFILE_ID);
+    let child = rt.read(|st| st.child_policy(profile_id).map(|p| p.child).unwrap_or(true));
     AppSnapshot {
         screen: s.screen.into(),
         onboarding_step: s.onboarding.step.into(),
@@ -106,13 +124,23 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
         sources,
         notice,
         notice_source_id,
-        profile_id: s.profile.id.parse().unwrap_or(DEFAULT_PROFILE_ID),
+        profile_id,
+        child,
         active_source_id: active_id,
         page_size: s.settings.effective_page_size() as u32,
     }
 }
 
 impl Engine {
+    fn begin_access_change(&self, restricting: bool) -> Res<AccessChange<'_>> {
+        let listener = lock(&self.access_listener).clone();
+        if listener.as_ref().is_some_and(|l| !l.before_access_change()) {
+            if restricting { return Ok(AccessChange { revision: &self.access_revision, listener: None, changed: false }); }
+            return Err(FfiError::HomeClearFailed);
+        }
+        Ok(AccessChange { revision: &self.access_revision, listener, changed: false })
+    }
+
     fn require_adult(&self) -> Res<()> {
         if self.rt.read(|st| st.child_policy(self.profile_id()))?.child { return Err(iptv_store::StoreError::Locked.into()); }
         Ok(())
@@ -457,10 +485,20 @@ impl Engine {
             active: Arc::new(Mutex::new(active)),
             dns,
             epg_bindings: Arc::new(Mutex::new(HashMap::new())),
+            access_revision: AtomicU64::new(0),
+            access_listener: Mutex::new(None),
+            access_gate: Mutex::new(()),
         }))
     }
 
     // ------------------------------------------------------------ estado e eventos
+    /// Revisão das regras de acesso alteradas por esta instância do núcleo.
+    pub fn access_revision(&self) -> u64 { self.access_revision.load(Ordering::SeqCst) }
+
+    pub fn set_access_listener(&self, listener: Option<Arc<dyn AccessListener>>) {
+        *lock(&self.access_listener) = listener;
+    }
+
 
     /// Define (ou remove) o ouvinte de estado/eventos. Passe `None` ao encerrar o app para
     /// liberar as referências cruzadas.
@@ -703,9 +741,13 @@ impl Engine {
         Ok(())
     }
 
-    pub fn remove_source(&self, source_id: String) {
-        if self.require_adult().is_err() { return; }
+    pub fn remove_source(&self, source_id: String) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        self.require_adult()?;
+        let mut access_change = self.begin_access_change(true)?;
         self.rt.dispatch(Action::RemoveSource(source_id));
+        access_change.changed = true;
+        Ok(())
     }
 
     pub fn refresh_source(&self, source_id: String) {
@@ -723,11 +765,14 @@ impl Engine {
     }
 
     pub fn source_stats(&self, source_id: String) -> Res<SourceStats> {
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
         self.rt.read(|st| {
+            let opts = PageOpts::default();
             Ok(SourceStats {
-                channels: st.channel_count(&source_id, None)? as u32,
-                movies: st.vod_count(&source_id, None)? as u32,
-                series: st.series_count(&source_id, None)? as u32,
+                channels: st.count_items_for_profile(Some(pid), CategoryKind::Live, &source_id, None, opts)? as u32,
+                movies: st.count_items_for_profile(Some(pid), CategoryKind::Vod, &source_id, None, opts)? as u32,
+                series: st.count_items_for_profile(Some(pid), CategoryKind::Series, &source_id, None, opts)? as u32,
                 last_refresh: st.last_refresh(&source_id)?,
             })
         })
@@ -745,35 +790,50 @@ impl Engine {
     }
 
     pub fn set_source_enabled(&self, source_id: String, enabled: bool) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(!enabled)?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             if !st.sources()?.iter().any(|s| s.id == source_id) { return Err(iptv_store::StoreError::NotFound(source_id.clone())); }
             let mut selection = st.source_selection()?;
             selection.set(&source_id, enabled);
             st.save_source_selection(&selection)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     pub fn use_only_source(&self, source_id: String) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             let ids: Vec<String> = st.sources()?.into_iter().map(|s| s.id).collect();
             let mut selection = st.source_selection()?;
             if !selection.only(&ids, &source_id) { return Err(iptv_store::StoreError::NotFound(source_id.clone())); }
             st.save_source_selection(&selection)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     pub fn enable_all_sources(&self) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             let mut selection = st.source_selection()?;
             selection.all();
             st.save_source_selection(&selection)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     /// Lista versões visíveis com mesmo título, tipo e ano conhecido.
@@ -865,10 +925,14 @@ impl Engine {
     }
 
     pub fn hide_category(&self, kind: MediaKind, category_id: String, hidden: bool) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(hidden)?;
         let src = self.active_source()?;
-        Ok(self
+        let result = self
             .rt
-            .write(|st| st.hide_category(&src, kind.store_kind(), &category_id, hidden))?)
+            .write(|st| st.hide_category(&src, kind.store_kind(), &category_id, hidden));
+        if result.is_ok() { access_change.changed = true; }
+        result.map_err(Into::into)
     }
 
     pub fn categories_for_source(&self, source_id: String, kind: MediaKind, include_hidden: bool) -> Res<Vec<CategoryInfo>> {
@@ -879,11 +943,16 @@ impl Engine {
     }
 
     pub fn hide_categories(&self, source_id: String, kind: MediaKind, ids: Vec<String>, hidden: bool) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(hidden)?;
         let _guard = self.rt.profile_guard();
-        self.rt.write(|st| {
+        let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
             st.hide_categories(&source_id, kind.store_kind(), &ids, hidden)
-        }).map_err(Into::into)
+        }).map_err(FfiError::from);
+        drop(_guard);
+        if result.is_ok() { access_change.changed = true; }
+        result
     }
 
     pub fn reorder_categories(&self, source_id: String, kind: MediaKind, ids: Vec<String>, movement: String) -> Res<()> {
@@ -1389,10 +1458,34 @@ impl Engine {
             MediaKind::Series => iptv_core::metadata::MetadataKind::Series,
             _ => return Ok(None),
         };
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        let (visible, is_child) = self.rt.read(|st| -> Result<_, iptv_store::StoreError> {
+            let visible = match kind {
+                MediaKind::Movie => st
+                    .vod(&source_id, &item_id)?
+                    .is_some_and(|v| Self::category_allowed(st, pid, &source_id, CategoryKind::Vod, v.category_id.as_deref())),
+                MediaKind::Series => st
+                    .series(&source_id, &item_id)?
+                    .is_some_and(|s| Self::category_allowed(st, pid, &source_id, CategoryKind::Series, s.category_id.as_deref())),
+                _ => false,
+            };
+            let is_child = st.child_policy(pid).map(|p| p.child).unwrap_or(true);
+            Ok((visible, is_child))
+        })?;
+        if !visible {
+            return Ok(None);
+        }
         Ok(self
             .rt
             .fetch_media_metadata_blocking(mk, &source_id, &item_id, &lang)?
-            .map(MediaDetails::from))
+            .map(MediaDetails::from)
+            .map(|mut d| {
+                if is_child {
+                    d.trailer_youtube_key = None;
+                }
+                d
+            }))
     }
 
     /// Detalhes de uma temporada de série (`/tv/{id}/season/{n}`) sob demanda.
@@ -1403,10 +1496,28 @@ impl Engine {
         season: u32,
         lang: String,
     ) -> Res<Option<MediaDetails>> {
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        let (visible, is_child) = self.rt.read(|st| -> Result<_, iptv_store::StoreError> {
+            let visible = st
+                .series(&source_id, &series_id)?
+                .is_some_and(|s| Self::category_allowed(st, pid, &source_id, CategoryKind::Series, s.category_id.as_deref()));
+            let is_child = st.child_policy(pid).map(|p| p.child).unwrap_or(true);
+            Ok((visible, is_child))
+        })?;
+        if !visible {
+            return Ok(None);
+        }
         Ok(self
             .rt
             .fetch_season_metadata_blocking(&source_id, &series_id, season, &lang)?
-            .map(MediaDetails::from))
+            .map(MediaDetails::from)
+            .map(|mut d| {
+                if is_child {
+                    d.trailer_youtube_key = None;
+                }
+                d
+            }))
     }
 
     // ------------------------------------------------------------------------ EPG
@@ -2280,7 +2391,73 @@ impl Engine {
             .collect())
     }
 
+    /// Resumo local de assistidos do perfil (filmes concluídos e séries com episódios vistos,
+    /// ordenados pelo carimbo real de conclusão em `progress`), sem chamadas de rede.
+    pub fn watched_summary(&self) -> Res<WatchedSummary> {
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        self.rt.read(|st| {
+            let mut movie_ids = Vec::new();
+            let mut episode_ids = Vec::new();
+            let mut series_counts = Vec::new();
+            let mut stamped: Vec<(i64, MediaItem)> = Vec::new();
+
+            for (src, id, updated_at) in st.watched_vods_ordered(pid)? {
+                let Some(v) = st.vod(&src, &id)? else { continue };
+                if !Self::category_allowed(st, pid, &src, CategoryKind::Vod, v.category_id.as_deref()) {
+                    continue;
+                }
+                let fav = st.is_favorite(pid, &src, CategoryKind::Vod, &v.id).unwrap_or(false);
+                let prog = st
+                    .get_progress(pid, &src, CategoryKind::Vod, &v.id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.position_secs)
+                    .unwrap_or(0);
+                movie_ids.push(v.id.clone());
+                stamped.push((updated_at, with_imdb(st, MediaItem::from_vod(v, fav, prog))));
+            }
+
+            for (src, id) in st.watched_episode_keys_all(pid)? {
+                let Some(e) = st.episode(&src, &id)? else { continue };
+                let Some(s) = st.series(&src, &e.series_id)? else { continue };
+                if Self::category_allowed(st, pid, &src, CategoryKind::Series, s.category_id.as_deref()) {
+                    episode_ids.push(id);
+                }
+            }
+
+            for (src, series_id, watched, total, updated_at) in st.watched_series_ordered(pid)? {
+                let Some(s) = st.series(&src, &series_id)? else { continue };
+                if !Self::category_allowed(st, pid, &src, CategoryKind::Series, s.category_id.as_deref()) {
+                    continue;
+                }
+                let fav = st.is_favorite(pid, &src, CategoryKind::Series, &s.id).unwrap_or(false);
+                series_counts.push(SeriesWatch {
+                    series_id: s.id.clone(),
+                    watched,
+                    total,
+                });
+                stamped.push((updated_at, with_imdb(st, MediaItem::from_series(s, fav))));
+            }
+
+            stamped.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+            let items = stamped.into_iter().map(|(_, item)| item).collect();
+            Ok(WatchedSummary {
+                items,
+                movie_ids,
+                episode_ids,
+                series_counts,
+            })
+        })
+    }
+
     /// "Continuar assistindo": filmes e episódios com progresso, do mais recente ao mais antigo.
+    /// Instante real do último progresso do perfil ativo, em segundos Unix.
+    pub fn progress_updated_at(&self, kind: MediaKind, source: String, id: String) -> Res<Option<i64>> {
+        let _guard = self.rt.profile_guard();
+        self.rt.read(|st| st.get_progress(self.profile_id(), &source, kind.store_kind(), &id).map(|p| p.map(|v| v.updated_at))).map_err(Into::into)
+    }
+
     pub fn continue_watching(&self, limit: u32) -> Res<Vec<MediaItem>> {
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
@@ -2297,6 +2474,7 @@ impl Engine {
                     CategoryKind::Vod => {
                         if let Some(v) = st.vod(&r.source_id, &r.item_key)? {
                             if !Self::category_allowed(st, pid, &r.source_id, CategoryKind::Vod, v.category_id.as_deref()) { continue; }
+                            if let Some(cat) = v.category_id.as_deref() { if st.is_locked(&r.source_id, CategoryKind::Vod, cat)? { continue; } }
                             out.push(MediaItem::from_vod(v, false, r.position_secs));
                         }
                     }
@@ -2304,6 +2482,7 @@ impl Engine {
                         if let Some(e) = st.episode(&r.source_id, &r.item_key)? {
                             let series = st.series(&r.source_id, &e.series_id)?;
                             if !series.as_ref().map_or(!st.child_policy(pid)?.child, |s| Self::category_allowed(st, pid, &r.source_id, CategoryKind::Series, s.category_id.as_deref())) { continue; }
+                            if let Some(cat) = series.as_ref().and_then(|s| s.category_id.as_deref()) { if st.is_locked(&r.source_id, CategoryKind::Series, cat)? { continue; } }
                             let mut m = MediaItem::from_episode(e, &r.source_id, r.position_secs);
                             if let Some(s) = series {
                                 m.subtitle = Some(s.title);
@@ -2322,15 +2501,16 @@ impl Engine {
     // ----------------------------------------------------- perfis, PIN e parental
 
     pub fn profiles(&self) -> Res<Vec<ProfileInfo>> {
-        Ok(self
-            .rt
-            .read(|st| st.profiles())?
-            .into_iter()
-            .map(|p| ProfileInfo {
-                id: p.id,
-                name: p.name,
+        self.rt
+            .read(|st| -> Result<_, iptv_store::StoreError> {
+                let mut out = Vec::new();
+                for p in st.profiles()? {
+                    let child = st.child_policy(p.id).map(|pol| pol.child).unwrap_or(true);
+                    out.push(ProfileInfo { id: p.id, name: p.name, child });
+                }
+                Ok(out)
             })
-            .collect())
+            .map_err(Into::into)
     }
 
     pub fn add_profile(&self, name: String) -> Res<i64> {
@@ -2362,6 +2542,10 @@ impl Engine {
     }
 
     pub fn set_child_policy(&self, id: i64, policy: ChildProfilePolicy, pin: String) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let old = self.rt.read(|st| st.child_policy(id))?;
+        let restricting = policy.child && (!old.child || policy.allowed.iter().all(|g| old.allowed.iter().any(|v| v.source_id == g.source_id && v.kind == g.kind.store_kind() && v.category_id == g.category_id)));
+        let mut access_change = self.begin_access_change(restricting)?;
         if policy.allowed.iter().any(|g| g.kind == MediaKind::Episode) {
             return Err(FfiError::Invalid { detail: "episódios usam a categoria da série".into() });
         }
@@ -2369,6 +2553,7 @@ impl Engine {
             source_id: g.source_id, kind: g.kind.store_kind(), category_id: g.category_id,
         }).collect() };
         self.rt.set_child_policy(id, &core_policy, &pin)?;
+        access_change.changed = true;
         Ok(())
     }
 
@@ -2380,6 +2565,8 @@ impl Engine {
     }
 
     pub fn remove_profile(&self, id: i64) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         self.require_adult()?;
         if self.profile_id() == id {
             if self.rt.read(|st| st.child_policy(id))?.child {
@@ -2388,12 +2575,16 @@ impl Engine {
             let next = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
                 .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?;
             self.rt.select_profile(next.id, next.name, None)?;
+            access_change.changed = true;
         }
         self.rt.write(|st| st.remove_profile(id))?;
+        access_change.changed = true;
         Ok(())
     }
 
     pub fn select_profile(&self, id: i64) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let name = self
             .rt
             .read(|st| st.profiles())?
@@ -2404,13 +2595,17 @@ impl Engine {
                 detail: format!("perfil {id}"),
             })?;
         self.rt.select_profile(id, name, None)?;
+        access_change.changed = true;
         Ok(())
     }
 
     pub fn select_profile_with_pin(&self, id: i64, pin: String) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false)?;
         let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
             .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
         self.rt.select_profile(id, name, Some(&pin))?;
+        access_change.changed = true;
         Ok(())
     }
 
@@ -2435,10 +2630,12 @@ impl Engine {
     }
 
     pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {
+        let _access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(true)?;
         let src = self.active_source()?;
-        Ok(self
-            .rt
-            .write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?)
+        self.rt.write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?;
+        access_change.changed = true;
+        Ok(())
     }
 
     pub fn unlock_category(&self, kind: MediaKind, category_id: String, pin: String) -> Res<()> {
@@ -2545,7 +2742,9 @@ impl Engine {
 
     /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
     pub fn import_config(&self, json: String) -> Res<ImportReport> {
+        let _access_gate = lock(&self.access_gate);
         self.require_adult()?;
+        let mut access_change = self.begin_access_change(false)?;
         let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;
@@ -2565,6 +2764,7 @@ impl Engine {
             }
             self.rt.dispatch(Action::AddSource(src));
         }
+        access_change.changed = true;
         Ok(ImportReport {
             sources: n,
             sources_needing_password: needing,

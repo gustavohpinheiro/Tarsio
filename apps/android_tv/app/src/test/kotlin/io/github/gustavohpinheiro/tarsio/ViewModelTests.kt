@@ -226,7 +226,7 @@ class PlayerViewModelTest : VmTest() {
 
     @Test fun seloDeCatalogoUsaNomeEGrupoNoNucleo() = runTest(dispatcher) {
         val core = object : StubCore() {
-            override fun parseQuality(name: String, group: String?): String = "$name|$group"
+            override fun parseQuality(name: String, group: String?) = io.github.gustavohpinheiro.tarsio.core.QualityInfo(name, listOf(io.github.gustavohpinheiro.tarsio.core.QualityBadge("$name|$group", io.github.gustavohpinheiro.tarsio.core.BadgeKind.RES_HD)))
         }
         val vm = PlayerViewModel(core, FakePlayer(), dispatcher)
         vm.open(item("c1", title = "Canal HD").copy(group = "Esportes")); advanceUntilIdle()

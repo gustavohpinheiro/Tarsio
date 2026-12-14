@@ -5,3 +5,4 @@ app/build/
 app/src/main/jniLibs/
 .idea/
 *.iml
+.kotlin/

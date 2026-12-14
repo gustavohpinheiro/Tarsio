@@ -1,32 +1,40 @@
 package io.github.gustavohpinheiro.tarsio.core
 
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
+import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.iptv_ffi.AppSnapshot
 import uniffi.iptv_ffi.CategoryInfo
+import uniffi.iptv_ffi.ChildCategoryOption
+import uniffi.iptv_ffi.ChildProfilePolicy
 import uniffi.iptv_ffi.EngineEvent
 import uniffi.iptv_ffi.EngineInterface
+import uniffi.iptv_ffi.FavoriteFolderInfo
+import uniffi.iptv_ffi.FavoriteRef
 import uniffi.iptv_ffi.ImdbStatus
 import uniffi.iptv_ffi.ImportReport
 import uniffi.iptv_ffi.ItemSort
 import uniffi.iptv_ffi.ItemsPage
 import uniffi.iptv_ffi.KeyAction
+import uniffi.iptv_ffi.MediaDetails
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.NowNext
 import uniffi.iptv_ffi.PlaybackInfo
-import uniffi.iptv_ffi.SecretStore
-import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.ProgrammeItem
+import uniffi.iptv_ffi.RecommendationInfo
 import uniffi.iptv_ffi.SearchResults
+import uniffi.iptv_ffi.SecretStore
 import uniffi.iptv_ffi.SeriesDetails
 import uniffi.iptv_ffi.SourceStats
 import uniffi.iptv_ffi.StateListener
+import uniffi.iptv_ffi.TmdbStatus
 import uniffi.iptv_ffi.UiAction
+import uniffi.iptv_ffi.WatchedSummary
 
 /**
  * Superfície do núcleo Rust usada pela UI. Existe para que ViewModels sejam testáveis na JVM
@@ -63,11 +71,17 @@ interface TvCore {
     fun seriesInfo(sourceId: String, id: String): SeriesDetails?
     fun sourceStats(sourceId: String): SourceStats
 
+    // ---- detalhes ricos e versões (UniFFI)
+    fun mediaDetails(kind: MediaKind, sourceId: String, itemId: String, lang: String): MediaDetails?
+    fun seasonDetails(sourceId: String, seriesId: String, season: Int, lang: String): MediaDetails?
+    fun versions(item: FavoriteRef): List<MediaItem>
+    fun chooseVersion(item: FavoriteRef)
+    fun preferredVersion(item: FavoriteRef): MediaItem?
+
     // ---- EPG e reprodução
     fun nowNext(channelIds: List<String>): List<NowNext>
     fun epgWindow(channelIds: List<String>, from: Long, to: Long): List<ProgrammeItem>
     fun seekStepMs(repetitions: Int): Int = 10000
-    fun parseQuality(name: String, group: String?): String = ""
     fun videoResolution(width: Double, height: Double): String = ""
     fun videoCodec(codec: String): String = codec
     fun videoHdr(info: String): Boolean = false
@@ -110,12 +124,23 @@ interface TvCore {
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
 
-    // ---- usuário
+    // ---- usuário, favoritos, pastas e votos
     fun setFavorite(item: MediaItem, on: Boolean)
+    fun setFavoritesBatch(items: List<FavoriteRef>, on: Boolean)
     fun favorites(kind: MediaKind): List<MediaItem>
+    fun favoriteFolders(): List<FavoriteFolderInfo>
+    fun favoriteFolderCreate(id: String, name: String)
+    fun favoriteFolderRename(id: String, name: String)
+    fun favoriteFolderDelete(id: String)
+    fun favoriteFolderItems(id: String): List<MediaItem>
+    fun favoriteFolderTransfer(origin: String?, destination: String, items: List<FavoriteRef>, moving: Boolean)
+    fun favoriteFolderRemove(folder: String, items: List<FavoriteRef>)
     fun continueWatching(limit: Int): List<MediaItem>
     fun saveProgress(kind: MediaKind, sourceId: String, itemId: String, positionSecs: Long, durationSecs: Long?)
     fun clearProgress(kind: MediaKind, sourceId: String, itemId: String)
+    fun preference(kind: MediaKind, sourceId: String, itemId: String): Int
+    fun setPreference(kind: MediaKind, sourceId: String, itemId: String, vote: Int)
+    fun clearPreferences()
 
     // ---- assistidos (>= 95% ou marcados à mão)
     fun watchedIds(kind: MediaKind): Set<String>
@@ -123,6 +148,9 @@ interface TvCore {
 
     /** Episódios assistidos por série: id da série -> (assistidos, total). */
     fun seriesWatchCounts(): Map<String, Pair<Int, Int>>
+
+    /** Resumo local ordenado de assistidos do perfil ativo (sem chamadas de rede). */
+    fun watchedSummary(): WatchedSummary
 
     // ---- rede: DNS, servidor alternativo e preferências pequenas
     fun dnsSettings(): DnsChoice
@@ -150,13 +178,15 @@ interface TvCore {
     /** Casa já os itens à vista pelo índice local (se existir); devolve quantas notas novas. */
     fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int
 
-    // ---- TMDb (opcional): confirmação de filme/série pela capa; a chave fica no Keystore
+    // ---- TMDb (opcional): confirmação pela capa + detalhes ricos
     fun tmdbStatus(): TmdbStatus
     fun tmdbStart(force: Boolean)
     fun tmdbCancel()
     fun tmdbSetAuto(on: Boolean)
     fun tmdbSetVerifyAll(on: Boolean)
     fun tmdbAttribution(): String
+    fun tmdbSetEmbeddedKey(key: String)
+    fun tmdbHasEmbeddedKey(): Boolean
 
     /** Grava a chave no cofre (Keystore) e a entrega ao núcleo; chave vazia equivale a remover. */
     fun tmdbSaveKey(key: String): Boolean
@@ -167,10 +197,10 @@ interface TvCore {
     /** Lê a chave do cofre (se houver) e a entrega ao núcleo. Chamar antes de [imdbAutoCheck]. */
     fun tmdbLoadStoredKey(): Boolean
 
-    /** Testa a chave informada (ou a guardada, se `null`); lança [uniffi.iptv_ffi.FfiException] se recusada. Bloqueante. */
+    /** Testa a chave informada (ou a guardada/embutida, se `null`); lança [uniffi.iptv_ffi.FfiException] se recusada. Bloqueante. */
     fun tmdbTestKey(key: String?)
 
-    // ---- fontes
+    // ---- fontes e organização de categorias
     fun addSourceM3u(name: String, url: String, userAgent: String?): String
     fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?): String
     fun updateSource(
@@ -183,8 +213,16 @@ interface TvCore {
     )
     fun removeSource(sourceId: String)
     fun refreshSource(sourceId: String)
+    fun cancelRefresh(sourceId: String)
     fun refreshAllSources()
     fun setActiveSource(sourceId: String)
+    fun sourceEnabled(sourceId: String): Boolean
+    fun setSourceEnabled(sourceId: String, enabled: Boolean)
+    fun useOnlySource(sourceId: String)
+    fun enableAllSources()
+    fun categoriesForSource(sourceId: String, kind: MediaKind, includeHidden: Boolean): List<CategoryInfo>
+    fun hideCategories(sourceId: String, kind: MediaKind, ids: List<String>, hidden: Boolean)
+    fun reorderCategories(sourceId: String, kind: MediaKind, ids: List<String>, movement: String)
 
     // ---- configurações
     fun setLanguage(tag: String)
@@ -208,11 +246,24 @@ interface TvCore {
     fun unlockCategory(kind: MediaKind, categoryId: String, pin: String)
     fun profiles(): List<ProfileInfo>
     fun addProfile(name: String): Long
+    fun renameProfile(id: Long, name: String)
+    fun removeProfile(id: Long)
     fun selectProfile(id: Long)
+    fun selectProfileWithPin(id: Long, pin: String)
+    fun childPolicy(id: Long, pin: String): ChildProfilePolicy
+    fun childCategories(id: Long, sourceId: String, kind: MediaKind, pin: String): List<ChildCategoryOption>
+    fun setChildPolicy(id: Long, policy: ChildProfilePolicy, pin: String)
 
     // ---- backup
     fun exportConfig(): String
     fun importConfig(json: String): ImportReport
+
+    // ---- pontos de troca para funções do núcleo único (UniFFI em paralelo)
+    /** Extrai selos de qualidade/idioma e título limpo diretamente do núcleo único via UniFFI. */
+    fun parseQuality(name: String, group: String?): QualityInfo
+
+    /** Recomendações personalizadas do perfil ativo ("Recomendados" e "Porque você assistiu X") via UniFFI. */
+    fun recommendations(nowSecs: Long, limit: Int): List<RecommendationInfo>
 }
 
 /** Implementação real: delega ao `Engine` gerado pelo UniFFI. */
@@ -225,6 +276,7 @@ class EngineCore(
 ) : TvCore {
     private val _state = MutableStateFlow(engine.snapshot())
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
+    private var embeddedTmdbKey: String = ""
 
     override val state: StateFlow<AppSnapshot> get() = _state
     override val events: SharedFlow<EngineEvent> get() = _events
@@ -278,6 +330,16 @@ class EngineCore(
     override fun seriesInfo(sourceId: String, id: String) = engine.seriesInfo(sourceId, id)
     override fun sourceStats(sourceId: String) = engine.sourceStats(sourceId)
 
+    override fun mediaDetails(kind: MediaKind, sourceId: String, itemId: String, lang: String) =
+        engine.mediaDetails(kind, sourceId, itemId, lang)
+
+    override fun seasonDetails(sourceId: String, seriesId: String, season: Int, lang: String) =
+        engine.seasonDetails(sourceId, seriesId, season.coerceAtLeast(0).toUInt(), lang)
+
+    override fun versions(item: FavoriteRef) = engine.versions(item)
+    override fun chooseVersion(item: FavoriteRef) = engine.chooseVersion(item)
+    override fun preferredVersion(item: FavoriteRef) = engine.preferredVersion(item)
+
     override fun nowNext(channelIds: List<String>) = engine.nowNext(channelIds)
     override fun epgWindow(channelIds: List<String>, from: Long, to: Long) =
         engine.epgWindow(channelIds, from, to)
@@ -291,7 +353,20 @@ class EngineCore(
     override fun setFavorite(item: MediaItem, on: Boolean) =
         engine.setFavorite(item.kind, item.sourceId, item.id, on)
 
+    override fun setFavoritesBatch(items: List<FavoriteRef>, on: Boolean) =
+        engine.setFavoritesBatch(items, on)
+
     override fun favorites(kind: MediaKind) = engine.favorites(kind)
+    override fun favoriteFolders() = engine.favoriteFolders()
+    override fun favoriteFolderCreate(id: String, name: String) = engine.favoriteFolderCreate(id, name)
+    override fun favoriteFolderRename(id: String, name: String) = engine.favoriteFolderRename(id, name)
+    override fun favoriteFolderDelete(id: String) = engine.favoriteFolderDelete(id)
+    override fun favoriteFolderItems(id: String) = engine.favoriteFolderItems(id)
+    override fun favoriteFolderTransfer(origin: String?, destination: String, items: List<FavoriteRef>, moving: Boolean) =
+        engine.favoriteFolderTransfer(origin, destination, items, moving)
+    override fun favoriteFolderRemove(folder: String, items: List<FavoriteRef>) =
+        engine.favoriteFolderRemove(folder, items)
+
     override fun continueWatching(limit: Int) = engine.continueWatching(limit.toUInt())
     override fun saveProgress(
         kind: MediaKind,
@@ -304,12 +379,27 @@ class EngineCore(
     override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) =
         engine.clearProgress(kind, sourceId, itemId)
 
+    override fun preference(kind: MediaKind, sourceId: String, itemId: String): Int =
+        engine.preference(kind, sourceId, itemId).toInt()
+
+    override fun setPreference(kind: MediaKind, sourceId: String, itemId: String, vote: Int) {
+        val clamped = vote.coerceIn(-1, 1)
+        engine.setPreference(kind, sourceId, itemId, clamped.toByte())
+    }
+
+    override fun clearPreferences() {
+        engine.clearPreferences()
+    }
+
     override fun watchedIds(kind: MediaKind) = engine.watchedIds(kind).toSet()
-    override fun setWatched(item: MediaItem, watched: Boolean) =
+    override fun setWatched(item: MediaItem, watched: Boolean) {
         engine.setWatched(item.kind, item.sourceId, item.id, watched, item.durationSecs)
+    }
 
     override fun seriesWatchCounts() =
         engine.seriesWatchCounts().associate { it.seriesId to (it.watched.toInt() to it.total.toInt()) }
+
+    override fun watchedSummary() = engine.watchedSummary()
 
     override fun dnsSettings(): DnsChoice = engine.dnsSettings().let { DnsChoice(it.mode, it.custom) }
 
@@ -321,7 +411,6 @@ class EngineCore(
     override fun altServer(sourceId: String) = engine.altServer(sourceId)
     override fun setAltServer(sourceId: String, value: String?) = engine.setAltServer(sourceId, value)
     override fun seekStepMs(repetitions: Int) = engine.seekStepMs(repetitions.toUInt()).toInt()
-    override fun parseQuality(name: String, group: String?) = engine.parseQuality(name, group).badges.joinToString(" · ") { it.label }
     override fun videoResolution(width: Double, height: Double) = engine.videoResolution(width, height)
     override fun videoCodec(codec: String) = engine.videoCodec(codec)
     override fun videoHdr(info: String) = engine.videoHdr(info)
@@ -371,6 +460,13 @@ class EngineCore(
     override fun tmdbSetVerifyAll(on: Boolean) = engine.tmdbSetVerifyAll(on)
     override fun tmdbAttribution() = engine.tmdbAttribution()
 
+    override fun tmdbSetEmbeddedKey(key: String) {
+        embeddedTmdbKey = key.trim()
+        engine.tmdbSetEmbeddedKey(embeddedTmdbKey)
+    }
+
+    override fun tmdbHasEmbeddedKey(): Boolean = embeddedTmdbKey.isNotEmpty()
+
     override fun tmdbSaveKey(key: String): Boolean {
         val k = key.trim()
         if (k.isEmpty()) { tmdbClearKey(); return true }
@@ -391,7 +487,9 @@ class EngineCore(
     }
 
     override fun tmdbTestKey(key: String?) {
-        val k = key?.trim()?.takeIf { it.isNotEmpty() } ?: secrets?.get(PrefKeys.TMDB_KEY).orEmpty()
+        val k = key?.trim()?.takeIf { it.isNotEmpty() }
+            ?: secrets?.get(PrefKeys.TMDB_KEY)?.takeIf { it.isNotBlank() }
+            ?: embeddedTmdbKey
         engine.tmdbTestKey(k)
     }
 
@@ -426,11 +524,22 @@ class EngineCore(
 
     override fun removeSource(sourceId: String) = engine.removeSource(sourceId)
     override fun refreshSource(sourceId: String) = engine.refreshSource(sourceId)
+    override fun cancelRefresh(sourceId: String) = engine.cancelRefresh(sourceId)
     override fun refreshAllSources() = engine.refreshAllSources()
     override fun setActiveSource(sourceId: String) {
         engine.setActiveSource(sourceId)
         _state.value = engine.snapshot()
     }
+    override fun sourceEnabled(sourceId: String) = engine.sourceEnabled(sourceId)
+    override fun setSourceEnabled(sourceId: String, enabled: Boolean) = engine.setSourceEnabled(sourceId, enabled)
+    override fun useOnlySource(sourceId: String) = engine.useOnlySource(sourceId)
+    override fun enableAllSources() = engine.enableAllSources()
+    override fun categoriesForSource(sourceId: String, kind: MediaKind, includeHidden: Boolean) =
+        engine.categoriesForSource(sourceId, kind, includeHidden)
+    override fun hideCategories(sourceId: String, kind: MediaKind, ids: List<String>, hidden: Boolean) =
+        engine.hideCategories(sourceId, kind, ids, hidden)
+    override fun reorderCategories(sourceId: String, kind: MediaKind, ids: List<String>, movement: String) =
+        engine.reorderCategories(sourceId, kind, ids, movement)
 
     override fun setLanguage(tag: String) = engine.setLanguage(tag)
     override fun setLightMode(on: Boolean) = engine.setLightMode(on)
@@ -456,8 +565,39 @@ class EngineCore(
 
     override fun profiles() = engine.profiles()
     override fun addProfile(name: String) = engine.addProfile(name)
+    override fun renameProfile(id: Long, name: String) = engine.renameProfile(id, name)
+    override fun removeProfile(id: Long) = engine.removeProfile(id)
     override fun selectProfile(id: Long) = engine.selectProfile(id)
+    override fun selectProfileWithPin(id: Long, pin: String) = engine.selectProfileWithPin(id, pin)
+    override fun childPolicy(id: Long, pin: String) = engine.childPolicy(id, pin)
+    override fun childCategories(id: Long, sourceId: String, kind: MediaKind, pin: String) =
+        engine.childCategories(id, sourceId, kind, pin)
+    override fun setChildPolicy(id: Long, policy: ChildProfilePolicy, pin: String) =
+        engine.setChildPolicy(id, policy, pin)
 
     override fun exportConfig() = engine.exportConfig()
     override fun importConfig(json: String) = engine.importConfig(json)
+
+    private val qualityCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<Pair<String, String?>, QualityInfo>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String?>, QualityInfo>?): Boolean =
+                size > 512
+        },
+    )
+
+    override fun parseQuality(name: String, group: String?): QualityInfo {
+        val key = name to group
+        qualityCache[key]?.let { return it }
+        return QualityInfo.fromFfi(engine.parseQuality(name, group)).also { qualityCache[key] = it }
+    }
+
+    override fun recommendations(nowSecs: Long, limit: Int): List<RecommendationInfo> =
+        engine.recommendations(nowSecs, limit.coerceAtLeast(0).toUInt())
+}
+
+/** Helper para ler a preferência de tema sem vazar chaves para a UI. */
+fun TvCore.readThemePref(): ThemePref = ThemePref.parse(prefGet(PrefKeys.THEME_PREF))
+
+fun TvCore.writeThemePref(pref: ThemePref) {
+    prefSet(PrefKeys.THEME_PREF, pref.prefValue)
 }
