@@ -166,9 +166,27 @@ export class App implements Ctx {
         if (!this.userWritable) this.toast(tr('user.corrupt'));
         const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; ask_pin_on_open: boolean }[]; active: string; auth_pending: boolean };
         if (this.prefs().askProfileOnOpen || profiles.auth_pending) {
-          const choose = () => this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: p.id, selected: p.id === profiles.active })), id => {
-            this.selectProfile(id, () => { profileReady = true; offerAfterProfile(); }, profiles.auth_pending ? choose : undefined);
+          const protectedProfiles = profiles.profiles.filter(p => p.has_pin);
+          const choose = () => this.modal.choose(tr('profile.select'), [
+            ...profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: { id: p.id, recovery: false }, selected: p.id === profiles.active })),
+            ...(!core.raw.has_pin() && protectedProfiles.length ? [{ label: tr('profile.set_parental'), value: { id: '', recovery: true }, selected: false }] : []),
+          ], choice => {
+            if (choice.recovery) { recover(0, {}); return; }
+            this.selectProfile(choice.id, () => { profileReady = true; offerAfterProfile(); }, profiles.auth_pending ? choose : undefined);
           }, () => { if (profiles.auth_pending) window.setTimeout(choose, 0); else { profileReady = true; offerAfterProfile(); } });
+          const recover = (index: number, proofs: Record<string, string>) => {
+            if (index === protectedProfiles.length) {
+              this.modal.pin(tr('set.pin_new'), pin => {
+                try { core.raw.set_pin_with_profiles(pin, JSON.stringify(proofs)); this.persistUser(); window.setTimeout(choose, 0); }
+                catch { this.persistUser(); return tr(protectedProfiles.some(p => core.raw.profile_pin_wait_seconds(p.id) > 0) ? 'profile.pin_wait' : 'set.pin_wrong'); }
+              }, 4, 8, choose);
+              return;
+            }
+            const profile = protectedProfiles[index];
+            this.modal.pin(tr('set.pin_unlock') + ': ' + profile.name, pin => {
+              proofs[profile.id] = pin; window.setTimeout(() => recover(index + 1, proofs), 0);
+            }, 4, 8, choose);
+          };
           const prompt = profiles.auth_pending && profiles.profiles.some(p => p.id === profiles.active && p.ask_pin_on_open);
           if (prompt) this.selectProfile(profiles.active, () => { profileReady = true; offerAfterProfile(); }, choose);
           else choose();
@@ -796,9 +814,13 @@ export class App implements Ctx {
     };
     const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
     if (needsPin) {
+      const chooseAgain = () => {
+        const current = JSON.parse(this.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[] };
+        this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
+      };
       this.modal.pin(tr('set.pin_unlock'), pin => {
         try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
-      }, 4, 8, onCancel);
+      }, 4, 8, onCancel ?? (state.auth_pending ? chooseAgain : undefined));
     } else { try { apply(''); } catch { this.toast(tr('profile.pin_wait')); onCancel?.(); } }
   }
 

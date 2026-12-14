@@ -4034,10 +4034,12 @@ impl Engine {
 
     /// Processa uma janela limitada do catálogo; retorna o próximo deslocamento.
     pub fn recommendations_total(&self) -> usize {
+        if self.user.profile_auth_pending { return 0; }
         self.recommendation_candidates.len()
     }
 
     pub fn recommendations_step(&mut self, offset: usize, limit: usize) -> usize {
+        if self.user.profile_auth_pending { return 0; }
         let end = offset
             .saturating_add(limit.min(2000))
             .min(self.recommendation_candidates.len());
@@ -4065,6 +4067,7 @@ impl Engine {
     }
 
     pub fn recommendations_finish(&mut self) -> Value {
+        if self.user.profile_auth_pending { return json!([]); }
         let Some(ranker) = self.recommendation_ranker.take() else {
             return json!([]);
         };
@@ -4258,6 +4261,8 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.recommendation_ranker = None;
+        self.recommendation_candidates.clear();
         self.access_revision += 1;
         self.ensure_profiles();
         let active = self.user.active_profile.clone();
@@ -4281,7 +4286,7 @@ impl Engine {
     pub fn profiles(&mut self) -> Value {
         self.ensure_profiles();
         let profiles: Vec<Value> = self.user.profiles.iter().map(|p| json!({
-            "id": p.id, "name": p.name, "child": p.child, "allowed": p.allowed,
+            "id": p.id, "name": p.name, "child": p.child,
             "has_pin": self.user.profile_pins.contains_key(&p.id),
             "ask_pin_on_open": self.user.profile_pins.get(&p.id).is_some_and(|pin| pin.ask_on_open),
         })).collect();

@@ -100,7 +100,8 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
     const e = new Engine();
     e.profiles();
-    e.set_profile_pin('default', '', '4321', false);
+    e.set_pin('123456', 'salt');
+    e.set_profile_pin('default', '123456', '4321', false);
     const reopened = new Engine();
     reopened.load_user_json(e.user_json());
     const state = JSON.parse(reopened.profiles());

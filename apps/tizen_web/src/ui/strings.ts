@@ -219,7 +219,7 @@ const S: Record<string, Row> = {
   'profile.pin_on_open': ['Pedir PIN ao abrir o app?', 'Require PIN when opening the app?', '¿Pedir PIN al abrir la aplicación?'],
   'profile.child_warning': ['Sem PIN parental, qualquer pessoa poderá sair deste perfil.', 'Without a parental PIN, anyone can leave this profile.', 'Sin PIN parental, cualquiera podrá salir de este perfil.'],
   'profile.continue': ['Continuar', 'Continue', 'Continuar'],
-  'profile.set_parental_first': ['Defina um PIN parental para gerenciar outro perfil ou remover seu PIN.', 'Set a parental PIN to manage another profile or remove its PIN.', 'Defina un PIN parental para gestionar otro perfil o quitar su PIN.'],
+  'profile.set_parental_first': ['Defina um PIN parental antes de criar um PIN de perfil.', 'Set a parental PIN before creating a profile PIN.', 'Defina un PIN parental antes de crear un PIN de perfil.'],
   'profile.set_parental': ['Definir PIN parental', 'Set parental PIN', 'Definir PIN parental'],
   'profile.pin_wait': ['Muitas tentativas. Aguarde antes de tentar novamente.', 'Too many attempts. Wait before trying again.', 'Demasiados intentos. Espere antes de volver a intentar.'],
   'set.language': ['Idioma', 'Language', 'Idioma'],

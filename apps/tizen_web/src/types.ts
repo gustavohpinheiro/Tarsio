@@ -551,6 +551,7 @@ export interface EngineApi {
   remove_profile(id: string): void;
   has_pin(): boolean;
   set_pin(pin: string, salt: string): void;
+  set_pin_with_profiles(pin: string, proofs: string): void;
   change_pin(current: string, pin: string, salt: string): void;
   unlock(pin: string): boolean;
   sensitive_allowed(): boolean;

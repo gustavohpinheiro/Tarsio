@@ -260,7 +260,7 @@ export class SettingsScreen extends MainScreen {
             ], action => {
               if (action === 'select') { this.ctx.selectProfile(profile.id); return; }
               if (action === 'pin' || action === 'pin_remove') {
-                if (!this.ctx.core.raw.has_pin() && (profile.id !== state.active || action === 'pin_remove')) {
+                if (!this.ctx.core.raw.has_pin() && (!profile.has_pin || profile.id !== state.active)) {
                   this.ctx.modal.choose(tr('profile.set_parental_first'), [{ label: tr('profile.set_parental'), value: 'set' }], () => this.setPin());
                   return;
                 }
@@ -279,8 +279,7 @@ export class SettingsScreen extends MainScreen {
                     }), 0);
                   }), 0);
                 };
-                if (!this.ctx.core.raw.has_pin() && !profile.has_pin && profile.id === state.active) proceed('');
-                else this.ctx.modal.pin(tr('set.pin_unlock'), proceed);
+                this.ctx.modal.pin(tr('set.pin_unlock'), proceed);
                 return;
               }
               if (action === 'child' || action === 'categories') {
@@ -1090,17 +1089,24 @@ export class SettingsScreen extends MainScreen {
   }
 
   private setPin(current?: string): void {
-    this.ctx.modal.pin(tr('set.pin_new'), (pin) => {
+    const profiles = (JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[] }).profiles.filter(p => p.has_pin);
+    const proofs: Record<string, string> = {};
+    const enterNew = () => this.ctx.modal.pin(tr('set.pin_new'), (pin) => {
       try {
-        if (current === undefined) this.ctx.core.raw.set_pin(pin, randomSalt());
-        else this.ctx.core.raw.change_pin(current, pin, randomSalt());
-        this.ctx.unlockPin(pin);
-        this.ctx.persistUser();
-        this.ctx.refresh();
-      } catch (e) {
-        return String(e instanceof Error ? e.message : e);
-      }
+        if (current !== undefined) this.ctx.core.raw.change_pin(current, pin, randomSalt());
+        else if (profiles.length) this.ctx.core.raw.set_pin_with_profiles(pin, JSON.stringify(proofs));
+        else this.ctx.core.raw.set_pin(pin, randomSalt());
+        this.ctx.unlockPin(pin); this.ctx.persistUser(); this.ctx.refresh();
+      } catch { this.ctx.persistUser(); return tr(profiles.some(p => this.ctx.core.raw.profile_pin_wait_seconds(p.id) > 0) ? 'profile.pin_wait' : 'set.pin_wrong'); }
     });
+    const ask = (index: number) => {
+      if (index === profiles.length) { enterNew(); return; }
+      this.ctx.modal.pin(tr('set.pin_unlock') + ': ' + profiles[index].name, pin => {
+        proofs[profiles[index].id] = pin;
+        window.setTimeout(() => ask(index + 1), 0);
+      });
+    };
+    if (current === undefined && profiles.length) ask(0); else enterNew();
   }
 
   private removePin(current: string): void {
