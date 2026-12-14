@@ -118,37 +118,13 @@ export function sniffBytes(b: Uint8Array): 'hls' | 'ts' | 'file' {
   return 'file';
 }
 
-/** Retângulo centralizado para uma proporção forçada, em coordenadas do adaptador. */
-export function aspectRect(r: Rect, mode: AspectMode): Rect {
-  const ratio = mode === '16:9' ? 16 / 9 : mode === '4:3' ? 4 / 3 : mode === '21:9' ? 2.39 : 0;
-  if (!ratio) return { ...r };
-  const w = Math.round(Math.min(r.w, r.h * ratio));
-  const h = Math.round(Math.min(r.h, r.w / ratio));
-  return { x: Math.round(r.x + (r.w - w) / 2), y: Math.round(r.y + (r.h - h) / 2), w, h };
-}
-
 export interface VideoQuality { width: number; height: number; hdr?: boolean; codec?: string; bitrate?: number }
-export function classifyQuality(q: VideoQuality | null): string | null {
-  if (!q || !q.width || !q.height) return null;
-  if (q.width >= 3800 || q.height >= 2000) return '4K';
-  if (q.width >= 1900 || q.height >= 1000) return 'FULL HD';
-  if (q.width >= 1200 || q.height >= 700) return 'HD';
-  return 'SD';
-}
-export function codecName(s: string): string {
-  if (/hevc|hvc1|hev1|h\.?265/i.test(s)) return 'HEVC';
-  if (/avc|h\.?264/i.test(s)) return 'H.264';
-  return '';
+
+export type VideoRules = Pick<import('../types').EngineApi, 'video_resolution' | 'video_codec' | 'video_hdr' | 'video_layout'>;
+export function videoLayout(core: VideoRules, r: Rect, mode: AspectMode, width = 0, height = 0, sar: number | null = null, automatic = false): { rect: Rect; avplay_method: string; object_fit: string } {
+  return JSON.parse(core.video_layout(JSON.stringify(r), mode, width, height, sar, automatic));
 }
 
-/** Letterbox centralizado; SAR converte pixels codificados em pixels de exibição. */
-export function letterboxRect(r: Rect, width: number, height: number, sar = 1): Rect {
-  if (!(width > 0 && height > 0 && sar > 0)) return { ...r };
-  const ratio = width * sar / height;
-  const w = Math.round(Math.min(r.w, r.h * ratio));
-  const h = Math.round(Math.min(r.h, r.w / ratio));
-  return { x: Math.round(r.x + (r.w - w) / 2), y: Math.round(r.y + (r.h - h) / 2), w, h };
-}
 export function parsePixelAspect(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
   if (typeof value === 'string') {
@@ -160,11 +136,3 @@ export function parsePixelAspect(value: unknown): number | null {
 }
 export function pixelAspect(value: unknown): number { return parsePixelAspect(value) ?? 1; }
 
-/** Sem SAR, formatos comumente anamórficos dependem do letterbox do firmware. */
-export function automaticVideoRect(r: Rect, width: number, height: number, sar: number | null): Rect {
-  if (!(width > 0 && height > 0)) return { ...r };
-  const sdAnamorphic = height <= 576 && [720, 704, 544, 528, 480, 352].includes(width);
-  const hdvAnamorphic = height === 1080 && [1440, 960, 1280].includes(width);
-  if (sar === null && (sdAnamorphic || hdvAnamorphic)) return { ...r };
-  return letterboxRect(r, width, height, sar ?? 1);
-}

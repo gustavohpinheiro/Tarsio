@@ -9,13 +9,11 @@ import type { SubtitleCue } from '../core/subtitles';
 import type { Net } from '../core/net';
 import type { PlayerPort } from '../core/effects';
 import { altUrlForItem, type AltConfig } from '../core/altserver';
-import { classifyPlayerError, diagnosticKey, errorTextKey, isRetryable, type ErrorKind } from '../core/errors';
+import { classifyPlayerError, diagnosticKey, errorTextKey, type ErrorKind } from '../core/errors';
 import {
   isFinished,
   MIN_RESUME_SEC,
   nextEpisode,
-  retryDelay,
-  RETRY_DELAYS_MS,
   SAVE_EVERY_SEC,
   seriesIdOfEpisode,
   type ResumeEntry,
@@ -149,7 +147,7 @@ export class PlaybackController implements PlayerPort {
 
   /** Texto amigável do último erro (português). */
   errorMessage(): string {
-    const kind = this.lastErrorKind ?? classifyPlayerError(this.lastError, this.hasPlayed);
+    const kind = this.lastErrorKind ?? classifyPlayerError(this.d.core.raw, this.lastError, this.hasPlayed);
     const key = diagnosticKey(this.d.core.raw, this.lastError, { has_played: this.hasPlayed });
     return key && key !== 'unknown' ? tr('diagnosis.' + key) : tr(errorTextKey(kind, !!this.d.tizen));
   }
@@ -191,22 +189,23 @@ export class PlaybackController implements PlayerPort {
     this.clearStall();
     if (this.retryTimer) return;
     this.lastError = message;
-    this.lastErrorKind = classifyPlayerError(message, this.hasPlayed);
+    this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, this.hasPlayed);
     if (!this.live || this.catchup) this.saveProgress(true);
     if (this.hasPlayed && this.offline()) { this.lastErrorKind = 'network'; this.waitForOnline(); return; }
     const cause = diagnosticKey(this.d.core.raw, message, { has_played: this.hasPlayed });
     if (cause && ['offline', 'auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause)) {
       this.reconnecting = 0; this.state = 'error'; this.notify(); return;
     }
-    if (this.live && this.currentFormat && !this.formatFallbackTried && this.lastOpen && (!this.hasPlayed || this.lastErrorKind === 'unsupported' || this.lastErrorKind === 'decode') && this.lastErrorKind !== 'dns' && !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    const alternative = this.d.core.raw.alternate_live_format(this.live, this.currentFormat ?? '', this.formatFallbackTried, !!this.lastOpen, this.hasPlayed, this.lastErrorKind ?? '', !(typeof navigator !== 'undefined' && navigator.onLine === false));
+    if (alternative) {
       this.formatFallbackTried = true;
-      this.trialFormat = this.currentFormat === 'ts' ? 'hls' : 'ts';
+      this.trialFormat = alternative as 'ts' | 'hls';
       this.attempt = 1; this.reconnectTotal++;
       this.reconnecting = 1; this.state = 'loading'; this.notify();
       this.retryTimer = setTimeout(() => {
         this.retryTimer = undefined;
         if (this.lastOpen) void this.open({ ...this.lastOpen, startMs: 0 }, true);
-      }, this.d.core.raw?.playback_retry_delay?.(0) ?? 1000);
+      }, this.d.core.raw.playback_retry_delay(0) ?? 0);
       return;
     }
     if (this.tryReconnect()) return;
@@ -218,8 +217,9 @@ export class PlaybackController implements PlayerPort {
   /** Reabre o stream na última posição, até 3 vezes, com espera crescente. */
   private tryReconnect(): boolean {
     const o = this.lastOpen;
-    if (!o || !this.hasPlayed || !this.currentId || this.lastErrorKind === null || !isRetryable(this.lastErrorKind)) return false;
-    const delay = this.d.core.raw?.playback_retry_delay?.(this.attempt) ?? retryDelay(this.attempt);
+    if (!this.d.core.raw.can_reconnect(!!o, this.hasPlayed, !!this.currentId, this.lastErrorKind ?? '')) return false;
+    if (!o) return false;
+    const delay = this.d.core.raw.playback_retry_delay(this.attempt) ?? null;
     if (delay === null) return false;
     this.attempt++;
     this.reconnectTotal++;
@@ -248,7 +248,7 @@ export class PlaybackController implements PlayerPort {
   /** Aguardar conectividade não consome uma tentativa de reprodução. */
   private waitForOnline(): void {
     if (this.offlineHandler) return;
-    this.state = 'loading'; this.reconnecting = Math.min(this.attempt + 1, PlaybackController.MAX_RETRIES); this.notify();
+    this.state = 'loading'; this.reconnecting = Math.min(this.attempt + 1, this.maxRetries); this.notify();
     const check = () => {
       if (!this.offline()) {
         this.clearOfflineWait();
@@ -279,7 +279,7 @@ export class PlaybackController implements PlayerPort {
   }
 
   /** Total de tentativas automáticas. */
-  static readonly MAX_RETRIES = RETRY_DELAYS_MS.length;
+  get maxRetries(): number { return this.d.core.raw.playback_retry_count(); }
 
   private onTime(posMs: number, durMs: number) {
     this.lastPosMs = posMs;

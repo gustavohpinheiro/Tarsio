@@ -1,22 +1,42 @@
 import { describe, it, expect } from 'vitest';
-import { seekStep } from '../src/player/seek';
-import { aspectRect, classifyQuality, codecName, letterboxRect, pixelAspect, automaticVideoRect, parsePixelAspect } from '../src/player/adapter';
+import { createRequire } from 'node:module';
+import { videoLayout, pixelAspect, parsePixelAspect, type Rect, type AspectMode } from '../src/player/adapter';
+const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const core = new Engine();
+const aspectRect = (r: Rect, mode: AspectMode) => videoLayout(core, r, mode).rect;
+const classifyQuality = (q: {width: number; height: number} | null) => q ? core.video_resolution(q.width, q.height) || null : null;
+const codecName = (s: string) => core.video_codec(s);
+const automaticVideoRect = (r: Rect, w: number, h: number, sar: number | null) => videoLayout(core, r, 'auto', w, h, sar, true).rect;
+const letterboxRect = (r: Rect, w: number, h: number, sar = 1) => automaticVideoRect(r, w, h, sar);
 import { detectKeyProfile, mapKey, isBackCode, remapKey } from '../src/input/keys';
 describe('key profiles', () => {
   it('detects platforms and applies overrides', () => {
-    expect(detectKeyProfile('Mozilla Tizen')).toBe('tizen');
-    expect(detectKeyProfile('webOS')).toBe('webos');
-    expect(detectKeyProfile('Mozilla/5.0 (Web0S; Linux/SmartTV)')).toBe('webos');
-    for (const code of [4, 8, 27, 461, 10009]) { expect(isBackCode(code)).toBe(true); expect(remapKey(code, 'pause', {}, 'pc')).toBeNull(); }
-    expect(mapKey({ keyCode: 461 }, {}, 'pc')).toBe('back');
-    expect(detectKeyProfile('Android TV')).toBe('android');
-    expect(mapKey({ keyCode: 461 }, {}, 'webos')).toBe('back');
-    expect(mapKey({ keyCode: 65 }, { '65': 'pause' }, 'pc')).toBe('pause');
+    expect(detectKeyProfile(core, 'Mozilla Tizen')).toBe('tizen');
+    expect(detectKeyProfile(core, 'webOS')).toBe('webos');
+    expect(detectKeyProfile(core, 'Mozilla/5.0 (Web0S; Linux/SmartTV)')).toBe('webos');
+    for (const code of [4, 8, 27, 461, 10009]) { expect(isBackCode(code)).toBe(true); expect(remapKey(core, code, 'pause', {}, 'pc')).toBeNull(); }
+    expect(mapKey(core, { keyCode: 461 }, {}, 'pc')).toBe('back');
+    expect(detectKeyProfile(core, 'Android TV')).toBe('android');
+    expect(mapKey(core, { keyCode: 461 }, {}, 'webos')).toBe('back');
+    expect(mapKey(core, { keyCode: 65 }, { '65': 'pause' }, 'pc')).toBe('pause');
   });
 });
 describe('player OSD calculations', () => {
+  it('aplica os limites de abertura, próximo episódio e temporizador', () => {
+    expect(core.intro_skip_target(999, 0, 1000)).toBe(1000);
+    expect(core.intro_skip_target(1000, 0, 1000)).toBeUndefined();
+    expect(core.next_episode_due(79999, 100000)).toBe(false);
+    expect(core.next_episode_due(80000, 100000)).toBe(true);
+    expect(core.sleep_due(100, 100, false, false)).toBe(true);
+    expect(core.sleep_warning(120000, 60000, false, 0, 0, false)).toBe(true);
+    expect(core.sleep_extend(100, 200, true)).toBe(900200);
+    expect(core.next_offer(false, true, false, true)).toBe(false);
+    expect(core.next_seconds(core.next_deadline(1000, true), 1001)).toBe(10);
+  });
   it('accelerates in steps of three repeats', () => {
-    expect([0, 3, 6, 9, 12, 30].map(seekStep)).toEqual([10000, 30000, 60000, 120000, 300000, 300000]);
+    const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+    const engine = new Engine();
+    expect([0, 2, 3, 5, 6, 9, 12, 30].map(n => engine.seek_step_ms(n))).toEqual([10000, 10000, 30000, 30000, 60000, 120000, 300000, 300000]);
   });
   it('centers forced ratios', () => {
     const r = { x: 0, y: 0, w: 1920, h: 1080 };
@@ -34,6 +54,8 @@ describe('qualidade real', () => {
     expect(classifyQuality(null)).toBeNull();
     expect(codecName('hvc1')).toBe('HEVC');
     expect(codecName('avc1')).toBe('H.264');
+    expect(core.video_hdr(JSON.stringify({ transfer: 'SMPTE-2084' }))).toBe(true);
+    expect(core.video_hdr(JSON.stringify({ hdr: false }))).toBe(false);
   });
 });
 
@@ -60,3 +82,4 @@ it('preserva formatos potencialmente anamórficos quando SAR não é informado',
   expect(automaticVideoRect(r,1440,1080,4/3)).toEqual(r);
   expect(parsePixelAspect(undefined)).toBeNull(); expect(parsePixelAspect('0:0')).toBeNull(); expect(parsePixelAspect('1:1')).toBe(1);
 });
+

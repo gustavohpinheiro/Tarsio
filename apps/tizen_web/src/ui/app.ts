@@ -107,7 +107,7 @@ export class App implements Ctx {
   private userWritable = false;
   private entryTimer: ReturnType<typeof setTimeout> | undefined;
   private entryIndicator = h('div', { class: 'channel-entry-indicator' });
-  private connectionWarnings = new ConnectionWarnings();
+  private connectionWarnings!: ConnectionWarnings;
   private bootReady = false;
   private bootPreviewVisible: Record<'live' | 'vod' | 'series', boolean> = { live: false, vod: false, series: false };
   private bootCatalogReady = false;
@@ -124,6 +124,7 @@ export class App implements Ctx {
 
   async start(core: Core): Promise<void> {
     this.core = core;
+    this.connectionWarnings = new ConnectionWarnings(core.raw);
     // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
     this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
@@ -275,7 +276,7 @@ export class App implements Ctx {
         show();
       }),
     });
-    const adapter = createPlayer();
+    const adapter = createPlayer(core.raw);
     const host = document.getElementById('video-host') as HTMLElement;
     adapter.init(host);
     document.body.classList.toggle('native-video', adapter.name === 'avplay');
@@ -296,7 +297,7 @@ export class App implements Ctx {
         const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
         if (!source) return;
         const p = this.prefs();
-        const updated = rememberChannelFormat(p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
+        const updated = rememberChannelFormat(this.core.raw, p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
         if (updated) this.savePrefs({ xtreamChannelFormats: updated });
       },
       onOpenLive: (id) => {
@@ -959,7 +960,7 @@ export class App implements Ctx {
     if (this.modal.onRawKey(e)) { e.preventDefault(); return; }
     const active = document.activeElement;
     const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
-    const k = mapKey(e, this.prefs().keyOverrides, detectKeyProfile(navigator.userAgent));
+    const k = mapKey(this.core.raw, e, this.prefs().keyOverrides, detectKeyProfile(this.core.raw, navigator.userAgent));
     if (typing) {
       // dentro de um campo de texto só OK, Voltar (Esc/Return), cima/baixo e Sair são navegação;
       // setas laterais, espaço, dígitos, Backspace e letras pertencem ao campo

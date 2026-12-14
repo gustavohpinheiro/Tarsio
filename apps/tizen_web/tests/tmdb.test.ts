@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,22 +10,24 @@ import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { allKeys, rowOf } from '../src/ui/strings';
 import type { EngineApi, TmdbSessionApi } from '../src/types';
 
+const { Engine: RulesEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const rules = new RulesEngine();
 const NOW = 1_800_000_000;
 const KEY = 'chave-de-teste';
 
 describe('regras puras', () => {
   it('estimativa: ceil(n * 2,6 / 20)', () => {
-    expect(estimateSecs(0)).toBe(0);
-    expect(estimateSecs(100)).toBe(13);
-    expect(estimateSecs(20)).toBe(3);
+    expect(estimateSecs(rules, 0)).toBe(0);
+    expect(estimateSecs(rules, 100)).toBe(13);
+    expect(estimateSecs(rules, 20)).toBe(3);
   });
 
   it('Retry-After: segundos, padrão 2·2^tentativa, teto de 60 s', () => {
-    expect(retryDelaySecs('3', 0)).toBe(3);
-    expect(retryDelaySecs('999', 0)).toBe(60);
-    expect(retryDelaySecs(null, 0)).toBe(2);
-    expect(retryDelaySecs(null, 2)).toBe(8);
-    expect(retryDelaySecs(null, 9)).toBe(60);
+    expect(retryDelaySecs(rules, '3', 0)).toBe(3);
+    expect(retryDelaySecs(rules, '999', 0)).toBe(60);
+    expect(retryDelaySecs(rules, null, 0)).toBe(2);
+    expect(retryDelaySecs(rules, null, 2)).toBe(8);
+    expect(retryDelaySecs(rules, null, 9)).toBe(60);
   });
 
   it('limitador: no máximo `perSec` pedidos por segundo', async () => {
@@ -35,7 +37,7 @@ describe('regras puras', () => {
       slept.push(ms);
       t += ms;
     };
-    const rl = new RateLimiter(20, () => t, sleep);
+    const rl = new RateLimiter(rules, 20, () => t, sleep);
     for (let i = 0; i < 20; i++) await rl.take(); // balde cheio: sem espera
     expect(slept).toEqual([]);
     for (let i = 0; i < 20; i++) await rl.take();
@@ -369,6 +371,24 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.autoCheck()).toBe(false); // já em execução
     while (s.tm.state.running) await new Promise((r) => setTimeout(r, 5));
     expect(s.tm.counts.confirmed).toBe(1);
+  });
+
+  it('autoCheck só lê contagens quando a fila está vazia', () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    const counts = vi.spyOn(s.tm, 'counts', 'get').mockReturnValue({ confirmed: 0, checked: 0, unapplied: 1 });
+    const queue = vi.spyOn(s.tm, 'queueCount').mockReturnValue(2);
+    vi.spyOn(s.tm, 'run').mockResolvedValue(undefined);
+    s.imdb.meta.updatedAt = 0;
+    expect(s.tm.autoCheck()).toBe(false);
+    expect(queue).not.toHaveBeenCalled();
+    expect(counts).not.toHaveBeenCalled();
+    s.imdb.meta.updatedAt = NOW;
+    expect(s.tm.autoCheck()).toBe(true);
+    expect(counts).not.toHaveBeenCalled();
+    queue.mockReturnValue(0);
+    expect(s.tm.autoCheck()).toBe(true);
+    expect(counts).toHaveBeenCalledTimes(1);
   });
 
   it('clearKey remove a chave do cofre', () => {

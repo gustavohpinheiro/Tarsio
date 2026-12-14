@@ -1,8 +1,11 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
 import { EffectExecutor } from '../src/core/effects';
 import { Net, NetError, type FetchLike } from '../src/core/net';
 import { MemoryKV, Store, loadPrefs } from '../src/core/storage';
 import { mapKey, registerTizenKeys, TIZEN_KEYS_TO_REGISTER, RETURN_CODE } from '../src/input/keys';
+const { Engine: KeyEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const keyCore = new KeyEngine();
 import { allKeys, rowOf } from '../src/ui/strings';
 import { computeWindow, itemRange, moveInGrid, PageCache, scrollForRow } from '../src/ui/virtual';
 import { alignWindow, slotLayout } from '../src/ui/screens/guide';
@@ -15,23 +18,23 @@ import type { Effect } from '../src/types';
 
 describe('mapa de teclas', () => {
   it('traduz setas, OK e voltar (Return 10009, Backspace, Escape)', () => {
-    expect(mapKey({ keyCode: 38 })).toBe('up');
-    expect(mapKey({ keyCode: 40 })).toBe('down');
-    expect(mapKey({ keyCode: 37 })).toBe('left');
-    expect(mapKey({ keyCode: 39 })).toBe('right');
-    expect(mapKey({ keyCode: 13 })).toBe('ok');
-    for (const c of [RETURN_CODE, 8, 27]) expect(mapKey({ keyCode: c })).toBe('back');
+    expect(mapKey(keyCore, { keyCode: 38 })).toBe('up');
+    expect(mapKey(keyCore, { keyCode: 40 })).toBe('down');
+    expect(mapKey(keyCore, { keyCode: 37 })).toBe('left');
+    expect(mapKey(keyCore, { keyCode: 39 })).toBe('right');
+    expect(mapKey(keyCore, { keyCode: 13 })).toBe('ok');
+    for (const c of [RETURN_CODE, 8, 27]) expect(mapKey(keyCore, { keyCode: c })).toBe('back');
   });
 
   it('traduz cores, mídia, canal e dígitos', () => {
-    expect([403, 404, 405, 406].map((c) => mapKey({ keyCode: c }))).toEqual(['red', 'green', 'yellow', 'blue']);
-    expect(mapKey({ keyCode: 10252 })).toBe('play_pause');
-    expect(mapKey({ keyCode: 427 })).toBe('ch_up');
-    expect(mapKey({ keyCode: 428 })).toBe('ch_down');
-    expect(mapKey({ keyCode: 48 })).toBe('0');
-    expect(mapKey({ keyCode: 57 })).toBe('9');
-    expect(mapKey({ keyCode: 101 })).toBe('5'); // teclado numérico
-    expect(mapKey({ keyCode: 9999 })).toBeNull();
+    expect([403, 404, 405, 406].map((c) => mapKey(keyCore, { keyCode: c }))).toEqual(['red', 'green', 'yellow', 'blue']);
+    expect(mapKey(keyCore, { keyCode: 10252 })).toBe('play_pause');
+    expect(mapKey(keyCore, { keyCode: 427 })).toBe('ch_up');
+    expect(mapKey(keyCore, { keyCode: 428 })).toBe('ch_down');
+    expect(mapKey(keyCore, { keyCode: 48 })).toBe('0');
+    expect(mapKey(keyCore, { keyCode: 57 })).toBe('9');
+    expect(mapKey(keyCore, { keyCode: 101 })).toBe('5'); // teclado numérico
+    expect(mapKey(keyCore, { keyCode: 9999 })).toBeNull();
   });
 
   it('registra as teclas extras via tizen.tvinputdevice quando disponível', () => {
