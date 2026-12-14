@@ -65,7 +65,7 @@ try {
     const timings = {}; const wrap = (obj, name) => { const fn = obj[name]; if (!fn) return; obj[name] = function(...args) { const start = performance.now(); try { const result = fn.apply(this,args); if (result && typeof result.then === 'function') return result.finally(()=>{ const x=timings[name] ||= {count:0,total:0,max:0}; const d=performance.now()-start; x.count++; x.total+=d; x.max=Math.max(x.max,d); }); return result; } finally { if (!(fn.constructor.name === 'AsyncFunction')) { const x=timings[name] ||= {count:0,total:0,max:0}; const d=performance.now()-start; x.count++; x.total+=d; x.max=Math.max(x.max,d); } } }; };
     for (const n of ['prepareWithConfirmation','diffStaging','prepareNews','invalidateParsed','commitPreparedM3u']) wrap(loader,n);
     for (const n of ['load_m3u_reserve_begin','load_m3u_reserve_step','load_m3u_push','load_m3u_prepare','source_diff_begin','source_diff_step','parsed_cache_push','parsed_cache_index_begin','parsed_cache_index_step','parsed_cache_commit_indexed','retired_cleanup_step']) wrap(core.raw,n);
-    const long = [], longDetails = []; new PerformanceObserver(list=>{for(const e of list.getEntries()) { long.push(e.duration); longDetails.push({ start:e.startTime, duration:e.duration }); }}).observe({entryTypes:['longtask']});
+    const long = [], longDetails = []; new PerformanceObserver(list=>{for(const e of list.getEntries()) { if (e.startTime < (window.bench?.observeFrom ?? 0)) continue; long.push(e.duration); longDetails.push({ start:e.startTime, duration:e.duration }); }}).observe({entryTypes:['longtask']});
     window.bench = { loader, source, events, timings, long, longDetails, state:'ready', restore: async () => {
       WebAssembly.validate = () => false;
       const next = await loadCore(); WebAssembly.validate = validate;
@@ -144,6 +144,7 @@ try {
       window.bench.epgBytes = new TextEncoder().encode(lines.join(''));
       window.bench.ratingBytes = ${JSON.stringify(fakeRatings)}.map(x => Uint8Array.from(atob(x), c => c.charCodeAt(0)));
       await new Promise(resolve => setTimeout(resolve, 50));
+      window.bench.observeFrom = performance.now();
       window.bench.long.length = 0; window.bench.longDetails.length = 0;
     })()`);
     const restored = await evaluate(`window.bench.restore()`);
@@ -163,6 +164,10 @@ try {
       const restoredCore = await loadCore(true);
       const restoredNotes = new ImdbManager({core:restoredCore, blobs, store, net, nowSec:()=>1797206400, localDir:()=>''});
       await restoredNotes.restore();
+      const legacyCore = await loadCore(true);
+      const { restoreImdbBytes } = await import('/src/core/imdb.ts');
+      const legacy = new TextEncoder().encode(JSON.stringify({records:[],seen:[['m','sintetico|0']],tmdb:[]}));
+      await restoreImdbBytes(legacyCore.raw, legacy);
       const tmdb = new TmdbManager({core, blobs, store, net, imdb, nowSec:()=>1797206400});
       await tmdb.queueItemsSliced(true);
       await epg.refreshSource(list[0].id);
@@ -171,7 +176,7 @@ try {
     })()`);
     console.log('background', JSON.stringify({counts:restored, long:result.durations.length, longest:Math.max(0,...result.durations), details:result.details, trace:result.trace}));
     if (result.durations.length) throw Error('Boot e tarefas de fundo bloquearam a interface');
-    for (const name of ['background.imdb.queue.step', 'background.imdb.job.step', 'background.imdb.resolve.step', 'background.imdb.merge.step', 'background.imdb.serialize.step', 'background.imdb.restore.step', 'background.tmdb.queue.step', 'background.epg.import.step', 'background.epg.rematch.step']) {
+    for (const name of ['background.imdb.queue.step', 'background.imdb.job.step', 'background.imdb.resolve.step', 'background.imdb.merge.step', 'background.imdb.serialize.step', 'background.imdb.restore.step', 'background.imdb.legacy.step', 'background.tmdb.queue.step', 'background.epg.import.step', 'background.epg.rematch.step']) {
       const item = result.trace.find(entry => entry.stage === name);
       if (!item || item.maxMs >= 50) throw Error('Etapa ausente ou acima do limite: ' + name);
     }

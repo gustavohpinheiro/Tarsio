@@ -10,7 +10,7 @@ import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
 import { ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
-import { recordTiming, timeAsync, timingsEnabled, TimingSamples } from './timings';
+import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { createCoreWorker, openWorkerOrFallback, WorkerRpc } from './worker-rpc';
 
 export interface SourceDiffCounts { added: number[]; removed: number[]; previous: number }
@@ -257,11 +257,13 @@ export class SourceLoader {
     const data = await this.d.blobs.get(`parsed:${s.id}:manifest`);
     if (!data) return false;
     let begun = false;
+    const pushSamples = new TimingSamples();
+    const indexSamples = new TimingSamples();
     try {
       const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
       if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== 4 || (m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : ['metadata', 'vod', 'live', 'episodes']).some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
-      raw.parsed_cache_begin(s.id); begun = true;
+      timeSync('cache.parsed.begin', () => raw.parsed_cache_begin!(s.id)); begun = true;
       const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
       let metadata = 0;
       const metadataKinds = new Set<string>();
@@ -278,7 +280,7 @@ export class SourceLoader {
           if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
           if (m.version === 3 && (part.kind === 'metadata' ? !['episodes', 'metadata'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
           if (m.version === 4 && (part.kind === 'metadata' ? !['meta_live', 'meta_vod', 'meta_series'].includes(kind) : part.kind === 'episodes' ? !['series', 'episodes'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
-          const count = raw.parsed_cache_push!(kind, json);
+          const count = pushSamples.sample(() => raw.parsed_cache_push!(kind, json));
           if (kind === 'metadata') metadata++;
           else if (kind.startsWith('meta_')) metadataKinds.add(kind);
           else counts[kind] += count;
@@ -286,7 +288,7 @@ export class SourceLoader {
             this.d.onCacheProgress?.(kind, m.counts[kind] ? Math.min(99, 100 * counts[kind] / m.counts[kind]) : 99);
           }
         };
-        if (m.version >= 3) await readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled());
+        if (m.version >= 3) await timeAsync('cache.parsed.read.' + part.kind, () => readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled()));
         else push(part.kind, dec(bytes));
         if (performance.now() - sliceStart >= 8) { await tick(); sliceStart = performance.now(); }
       }
@@ -296,13 +298,13 @@ export class SourceLoader {
         while (!done) {
           this.checkCancelled();
           const start = performance.now();
-          do { done = raw.parsed_cache_index_step(16); } while (!done && performance.now() - start < 4);
+          do { done = indexSamples.sample(() => raw.parsed_cache_index_step!(16)); } while (!done && performance.now() - start < 4);
           if ((this.parsedGeneration.get(s.id) ?? 0) !== gen) throw new Error('geração alterada');
           if (!done) await tick();
         }
         this.checkCancelled();
         if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
-        raw.parsed_cache_commit_indexed();
+        timeSync('cache.parsed.commit', () => raw.parsed_cache_commit_indexed!());
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
       } else raw.parsed_cache_commit();
       if (m.version < 4) this.pendingParsed.add(s.id);
@@ -312,6 +314,9 @@ export class SourceLoader {
       if (this.d.isCancelled?.()) throw error;
       for (const kind of ['vod', 'live', 'series'] as const) this.d.onCacheProgress?.(kind, 0);
       return false;
+    } finally {
+      pushSamples.flush('cache.parsed.push');
+      indexSamples.flush('cache.parsed.index');
     }
   }
 
