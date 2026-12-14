@@ -283,3 +283,52 @@ fn prepara_casamento_incremental_equivale_ao_trabalho_integral() {
     assert_eq!(old["records"].as_array().unwrap().len(), new["records"].as_array().unwrap().len());
     assert_eq!(old["processed"].as_array().unwrap().len(), new["processed"].as_array().unwrap().len());
 }
+
+#[test]
+fn resolve_notas_em_lotes_equivale_ao_resultado_integral() {
+    let mut e = Engine::new();
+    e.load_m3u("s1", M3U.as_bytes(), None).unwrap();
+    let mut old = e.imdb_job(2026);
+    let mut new = e.imdb_job(2026);
+    for (i, text) in [AKAS, BASICS, RATINGS].iter().enumerate() {
+        let file = iptv_ratings::DataFile::from_index(i as u8).unwrap();
+        old.begin(file).unwrap(); new.begin(file).unwrap();
+        old.push(&gz(text)).unwrap(); new.push(&gz(text)).unwrap();
+        old.end().unwrap(); new.end().unwrap();
+    }
+    let original = old.finish(1000).unwrap();
+    let mut partial = iptv_ratings::RatingsFinishJob::new(new, 1000).unwrap();
+    let mut records = Vec::new();
+    let mut processed = Vec::new();
+    loop {
+        let (more, result) = partial.step(1);
+        records.extend(result.records); processed.extend(result.processed);
+        if !more { break; }
+    }
+    records.sort_by(|a, b| (&a.k, &a.key).cmp(&(&b.k, &b.key)));
+    processed.sort();
+    let mut old_records = original.records; old_records.sort_by(|a, b| (&a.k, &a.key).cmp(&(&b.k, &b.key)));
+    let mut old_processed = original.processed; old_processed.sort();
+    assert_eq!(records, old_records);
+    assert_eq!(processed, old_processed);
+}
+
+#[test]
+fn estado_de_notas_em_paginas_restaura_notas_e_cache_negativo() {
+    let e = engine_with_ratings();
+    let counts: Value = serde_json::from_str(&e.imdb_state_counts()).unwrap();
+    let revision = counts["revision"].as_u64().unwrap();
+    let mut target = Engine::new();
+    target.imdb_import_begin(counts["seen"].as_u64().unwrap() as usize, counts["tmdb"].as_u64().unwrap() as usize);
+    let mut offset = 0;
+    loop {
+        let page = e.imdb_state_page(offset, 1, revision).unwrap();
+        let parsed: Value = serde_json::from_str(&page).unwrap();
+        target.imdb_import_page(&page).unwrap();
+        offset = parsed["next"].as_u64().unwrap() as usize;
+        if !parsed["more"].as_bool().unwrap() { break; }
+    }
+    let expected: Value = serde_json::from_str(&e.imdb_state_json()).unwrap();
+    let restored: Value = serde_json::from_str(&target.imdb_state_json()).unwrap();
+    assert_eq!(restored, expected);
+}

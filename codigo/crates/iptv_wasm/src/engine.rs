@@ -2545,6 +2545,26 @@ impl Engine {
         self.ratings.state_json()
     }
 
+    pub fn imdb_state_counts(&self) -> String {
+        let (seen, tmdb) = self.ratings.state_counts();
+        json!({"seen":seen,"tmdb":tmdb,"revision":self.recommendation_revision}).to_string()
+    }
+
+    pub fn imdb_state_page(&self, offset: usize, limit: usize, revision: u64) -> Result<String, String> {
+        if revision != self.recommendation_revision { return Err("notas alteradas durante exportação".into()); }
+        Ok(self.ratings.state_page(offset, limit))
+    }
+
+    pub fn imdb_import_begin(&mut self, seen: usize, tmdb: usize) {
+        self.recommendation_revision += 1; self.ratings.import_begin(seen, tmdb);
+    }
+
+    pub fn imdb_import_page(&mut self, json: &str) -> Result<(), String> {
+        self.recommendation_revision += 1; self.ratings.import_page(json)
+    }
+
+    pub fn imdb_reserve_seen(&mut self, additional: usize) { self.ratings.reserve_seen(additional); }
+
     /// Funde o resultado (JSON de `ImdbJob.finish`) no cache; devolve quantas notas novas.
     pub fn imdb_merge(&mut self, result_json: &str) -> Result<usize, String> {
         let res: iptv_ratings::RatingsResult =

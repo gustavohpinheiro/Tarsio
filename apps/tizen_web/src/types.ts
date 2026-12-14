@@ -289,6 +289,8 @@ export interface ImdbJobApi {
   /** Itens da fila já casados com algum título do IMDb até agora (ausente em builds antigos). */
   matched?(): number;
   finish(now: number): string;
+  finish_begin?(now: number): void;
+  finish_step?(limit: number): string;
   free?(): void;
 }
 
@@ -470,6 +472,11 @@ export interface EngineApi {
   imdb_queue_result?(): number;
   imdb_set_state(json: string): number;
   imdb_state_json(): string;
+  imdb_state_counts?(): string;
+  imdb_state_page?(offset: number, limit: number, revision: number): string;
+  imdb_import_begin?(seen: number, tmdb: number): void;
+  imdb_import_page?(json: string): void;
+  imdb_reserve_seen?(additional: number): void;
   imdb_merge(result_json: string): number;
   imdb_apply_updates(json: string): number;
   imdb_clear(): void;

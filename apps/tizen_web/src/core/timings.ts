@@ -1,5 +1,5 @@
 /** Diagnóstico volátil, disponível apenas no pacote de teste; nunca registra dados da fonte. */
-export interface TimingEntry { stage: string; ms: number; count?: number; maxMs?: number }
+export interface TimingEntry { stage: string; ms: number; at?: number; count?: number; maxMs?: number }
 
 let enabled = typeof __TN_TEST__ !== 'undefined' && !!__TN_TEST__;
 export function timingsEnabled(): boolean { return enabled; }
@@ -13,7 +13,7 @@ export function enableWorkerTimings(): void { if (typeof window === 'undefined')
 export function recordTiming(stage: string, ms: number, count?: number, maxMs?: number): void {
   if (!enabled) return;
   if (entries.length >= 500) entries.shift();
-  const entry = { stage, ms: Math.round(ms * 10) / 10, ...(count === undefined ? {} : { count, maxMs: Math.round((maxMs ?? 0) * 10) / 10 }) };
+  const entry = { stage, at: Math.round(performance.now() * 10) / 10, ms: Math.round(ms * 10) / 10, ...(count === undefined ? {} : { count, maxMs: Math.round((maxMs ?? 0) * 10) / 10 }) };
   entries.push(entry);
   if (typeof window === 'undefined' && typeof self !== 'undefined') self.postMessage({ type: 'timing', entry });
 }

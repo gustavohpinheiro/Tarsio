@@ -16,7 +16,7 @@ pub mod tmdb;
 
 pub use genres::{hints_for, is_skipped_category, Hints};
 pub use job::{
-    item_key, match_index, storage_key, DataFile, IndexStats, JobProgress, NeededItem, NeededSet, RatingsJobBuilder,
+    item_key, match_index, storage_key, DataFile, IndexStats, JobProgress, NeededItem, NeededSet, RatingsJobBuilder, RatingsFinishJob,
     RatingRecord, RatingStats, RatingUpdate, RatingsJob, RatingsOnlyJob, RatingsResult,
     DEFAULT_BASE, INDEX_MAGIC, INDEX_MIN_VOTES,
 };

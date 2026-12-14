@@ -634,7 +634,7 @@ impl Engine {
     /// Cria a passagem completa só para a fila. `year` = ano atual (o relógio do JS).
     pub fn imdb_job(&self, year: i32) -> ImdbJob {
         ImdbJob {
-            inner: Some(self.inner.imdb_job(year)),
+            inner: Some(self.inner.imdb_job(year)), finish_job: None,
         }
     }
 
@@ -655,7 +655,7 @@ impl Engine {
     }
 
     pub fn imdb_job_prepare_finish(&mut self) -> Result<ImdbJob, JsError> {
-        self.inner.imdb_job_prepare_finish().map(|inner| ImdbJob { inner: Some(inner) }).map_err(|e| JsError::new(&e))
+        self.inner.imdb_job_prepare_finish().map(|inner| ImdbJob { inner: Some(inner), finish_job: None }).map_err(|e| JsError::new(&e))
     }
 
     pub fn imdb_queue_begin(&mut self) { self.inner.imdb_queue_begin(); }
@@ -686,6 +686,15 @@ impl Engine {
     }
 
     /// Funde o resultado de `ImdbJob.finish` no cache. Devolve as notas novas.
+    pub fn imdb_state_counts(&self) -> String { self.inner.imdb_state_counts() }
+    pub fn imdb_state_page(&self, offset: u32, limit: u32, revision: f64) -> Result<String, JsError> {
+        self.inner.imdb_state_page(offset as usize, limit as usize, revision as u64).map_err(js)
+    }
+    pub fn imdb_import_begin(&mut self, seen: u32, tmdb: u32) { self.inner.imdb_import_begin(seen as usize, tmdb as usize); }
+    pub fn imdb_import_page(&mut self, json: &str) -> Result<(), JsError> { self.inner.imdb_import_page(json).map_err(js) }
+
+    pub fn imdb_reserve_seen(&mut self, additional: u32) { self.inner.imdb_reserve_seen(additional as usize); }
+
     pub fn imdb_merge(&mut self, result_json: &str) -> Result<u32, JsError> {
         self.inner
             .imdb_merge(result_json)
@@ -1285,6 +1294,7 @@ impl Engine {
 #[wasm_bindgen]
 pub struct ImdbJob {
     inner: Option<iptv_ratings::RatingsJob>,
+    finish_job: Option<iptv_ratings::RatingsFinishJob>,
 }
 
 fn job_mut(j: &mut ImdbJob) -> Result<&mut iptv_ratings::RatingsJob, JsError> {
@@ -1321,6 +1331,18 @@ impl ImdbJob {
     /// (antes de `title.ratings` e do desempate final).
     pub fn matched(&self) -> u32 {
         self.inner.as_ref().map_or(0, |j| j.matched_len() as u32)
+    }
+
+    pub fn finish_begin(&mut self, now: f64) -> Result<(), JsError> {
+        let job = self.inner.take().ok_or_else(|| js("trabalho já concluído".into()))?;
+        self.finish_job = Some(iptv_ratings::RatingsFinishJob::new(job, now as i64).map_err(js)?);
+        Ok(())
+    }
+
+    pub fn finish_step(&mut self, limit: u32) -> Result<String, JsError> {
+        let job = self.finish_job.as_mut().ok_or_else(|| js("finalização não iniciada".into()))?;
+        let (more, result) = job.step(limit as usize);
+        Ok(serde_json::json!({"more":more,"result":result}).to_string())
     }
 
     /// Termina e devolve o JSON `{records, stats, processed}`. `now` = instante Unix (JS).

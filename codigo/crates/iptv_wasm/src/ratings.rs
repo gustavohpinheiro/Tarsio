@@ -19,6 +19,13 @@ struct TmdbState {
     ap: bool,
 }
 
+#[derive(serde::Deserialize)]
+struct PersistState {
+    records: Vec<RatingRecord>,
+    #[serde(default)] seen: Vec<(String, String)>,
+    #[serde(default)] tmdb: Vec<TmdbState>,
+}
+
 /// Nota de um item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rated {
@@ -36,9 +43,11 @@ pub struct Ratings {
     map: HashMap<(char, String), Rated>,
     /// Chaves já processadas (com nota ou no cache negativo).
     seen: HashSet<(char, String)>,
+    seen_order: Vec<(char, String)>,
     version: u64,
     /// Conferências pela capa (TMDb): registro e se já foi aplicado às notas.
     tmdb: HashMap<(char, String), (TmdbRecord, bool)>,
+    tmdb_order: Vec<(char, String)>,
     /// Por tipo (filmes, séries): (época do catálogo, versão das notas, nota por posição).
     cache: [Cache; 2],
 }
@@ -55,55 +64,82 @@ impl Ratings {
     /// Instala o estado guardado pela casca: `{"records":[..],"seen":[["m","chave|ano"],..]}`
     /// (também aceita só a lista de notas). Substitui o anterior.
     pub fn set_json(&mut self, json: &str) -> Result<usize, String> {
-        #[derive(serde::Deserialize)]
-        struct State {
-            records: Vec<RatingRecord>,
-            #[serde(default)]
-            seen: Vec<(String, String)>,
-            #[serde(default)]
-            tmdb: Vec<TmdbState>,
-        }
-        let st: State = match serde_json::from_str::<State>(json) {
+        let st: PersistState = match serde_json::from_str::<PersistState>(json) {
             Ok(w) => w,
-            Err(_) => State {
+            Err(_) => PersistState {
                 records: serde_json::from_str(json).map_err(|e| format!("notas inválidas: {e}"))?,
                 seen: Vec::new(),
                 tmdb: Vec::new(),
             },
         };
-        self.map.clear();
-        self.seen.clear();
-        self.tmdb.clear();
-        for t in st.tmdb {
-            if let Some(c) = t.rec.k.chars().next() {
-                self.tmdb.insert((c, t.rec.key.clone()), (t.rec, t.ap));
-            }
-        }
-        for r in st.records {
-            self.put(r);
-        }
-        for (k, key) in st.seen {
-            if let Some(c) = k.chars().next() {
-                self.seen.insert((c, key));
-            }
-        }
+        self.clear_all();
+        self.append_state(st);
         self.version += 1;
         Ok(self.map.len())
     }
 
+    fn clear_all(&mut self) {
+        self.map.clear(); self.seen.clear(); self.seen_order.clear();
+        self.tmdb.clear(); self.tmdb_order.clear();
+    }
+
+    fn mark_seen(&mut self, key: (char, String)) {
+        if self.seen.insert(key.clone()) { self.seen_order.push(key); }
+    }
+
+    fn put_tmdb(&mut self, c: char, record: TmdbRecord, applied: bool) {
+        let key = (c, record.key.clone());
+        if !self.tmdb.contains_key(&key) { self.tmdb_order.push(key.clone()); }
+        self.tmdb.insert(key, (record, applied));
+    }
+
+    fn append_state(&mut self, st: PersistState) {
+        for t in st.tmdb {
+            if let Some(c) = t.rec.k.chars().next() { self.put_tmdb(c, t.rec, t.ap); }
+        }
+        for r in st.records { self.put(r); }
+        for (k, key) in st.seen {
+            if let Some(c) = k.chars().next() { self.mark_seen((c, key)); }
+        }
+    }
+
     fn put(&mut self, r: RatingRecord) {
         let Some(c) = r.k.chars().next() else { return };
-        self.seen.insert((c, r.key.clone()));
-        self.map.insert(
-            (c, r.key),
-            Rated {
-                rating10: r.rating10,
-                votes: r.votes,
-                id: r.imdb_id,
-                confidence: r.confidence,
-                matched_at: r.matched_at,
-            },
-        );
+        self.mark_seen((c, r.key.clone()));
+        self.map.insert((c, r.key), Rated { rating10: r.rating10, votes: r.votes, id: r.imdb_id,
+            confidence: r.confidence, matched_at: r.matched_at });
+    }
+
+    pub fn state_counts(&self) -> (usize, usize) { (self.seen_order.len(), self.tmdb_order.len()) }
+
+    pub fn state_page(&self, offset: usize, limit: usize) -> String {
+        let total = self.seen_order.len() + self.tmdb_order.len();
+        let end = offset.saturating_add(limit.max(1)).min(total);
+        let mut records = Vec::new(); let mut seen = Vec::new(); let mut tmdb = Vec::new();
+        for pos in offset..end {
+            if pos < self.seen_order.len() {
+                let key = &self.seen_order[pos];
+                if let Some(r) = self.map.get(key) {
+                    records.push(RatingRecord { k: key.0.to_string(), key: key.1.clone(), imdb_id: r.id.clone(),
+                        rating10: r.rating10, votes: r.votes, confidence: r.confidence, matched_at: r.matched_at });
+                } else if self.seen.contains(key) { seen.push((key.0.to_string(), key.1.clone())); }
+            } else {
+                let key = &self.tmdb_order[pos - self.seen_order.len()];
+                if let Some((r, ap)) = self.tmdb.get(key) { tmdb.push(TmdbState { rec: r.clone(), ap: *ap }); }
+            }
+        }
+        serde_json::json!({"records":records,"seen":seen,"tmdb":tmdb,"next":end,"more":end < total}).to_string()
+    }
+
+    pub fn import_begin(&mut self, seen: usize, tmdb: usize) {
+        self.clear_all(); self.seen.reserve(seen); self.seen_order.reserve(seen);
+        self.tmdb.reserve(tmdb); self.tmdb_order.reserve(tmdb);
+        self.version += 1;
+    }
+
+    pub fn import_page(&mut self, json: &str) -> Result<(), String> {
+        let st: PersistState = serde_json::from_str(json).map_err(|e| format!("notas inválidas: {e}"))?;
+        self.append_state(st); self.version += 1; Ok(())
     }
 
     /// Estado para persistir (JSON).
@@ -141,6 +177,8 @@ impl Ratings {
         serde_json::json!({"records": records, "seen": seen, "tmdb": tmdb}).to_string()
     }
 
+    pub fn reserve_seen(&mut self, additional: usize) { self.seen.reserve(additional); self.seen_order.reserve(additional); }
+
     /// Funde o resultado de um casamento (notas novas + chaves processadas).
     pub fn merge(&mut self, res: RatingsResult) -> usize {
         let n = res.records.len();
@@ -155,7 +193,7 @@ impl Ratings {
         }
         for (k, key) in res.processed {
             if let Some(c) = k.chars().next() {
-                self.seen.insert((c, key));
+                self.mark_seen((c, key));
             }
         }
         self.version += 1;
@@ -167,6 +205,7 @@ impl Ratings {
     pub fn clear_matches(&mut self) {
         self.map.clear();
         self.seen.clear();
+        self.seen_order.clear();
         for t in self.tmdb.values_mut() {
             t.1 = false;
         }
@@ -204,7 +243,7 @@ impl Ratings {
         let n = recs.len();
         for r in recs {
             if let Some(c) = r.k.chars().next() {
-                self.tmdb.insert((c, r.key.clone()), (r, false));
+                self.put_tmdb(c, r, false);
             }
         }
         n
@@ -242,6 +281,7 @@ impl Ratings {
     /// Esquece as conferências ("conferir de novo").
     pub fn tmdb_clear(&mut self) {
         self.tmdb.clear();
+        self.tmdb_order.clear();
     }
 
     /// Aplica as confirmações pendentes (a capa vence o casamento por título). `ratings` traz a
@@ -272,7 +312,7 @@ impl Ratings {
             let (op, effect) = decide_apply(current.as_deref(), &imdb, rating);
             match op {
                 ApplyOp::Put(r, v) => {
-                    self.seen.insert((c, key.clone()));
+                    self.mark_seen((c, key.clone()));
                     self.map.insert(
                         (c, key.clone()),
                         Rated {

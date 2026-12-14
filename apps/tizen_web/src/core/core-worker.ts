@@ -8,6 +8,7 @@ import { IdbBlobStore, MemoryKV, Store, type Prefs } from './storage';
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
 import { enableWorkerTimings } from './timings';
+import { restoreImdbBytes } from './imdb';
 
 interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; backgroundRefresh?: boolean }
 let core: Core | null = null;
@@ -63,7 +64,7 @@ serveWorker(self as unknown as HostPort, {
       const blobs = new PackedBlobStore(new IdbBlobStore()); blobs.setCodec(current.codec ?? null);
       const ratings = input.backgroundRefresh ? null : await blobs.get('imdb-state');
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
-      if (ratings) current.raw.imdb_set_state(new TextDecoder().decode(ratings));
+      if (ratings) await restoreImdbBytes(current.raw, ratings);
       progress('catalog', 0);
       const activeLoader = new SourceLoader({
         core: current, net: new Net(), blobs, store, nowSec: () => Math.floor(Date.now() / 1000),

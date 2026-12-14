@@ -445,6 +445,84 @@ impl RatingsJobBuilder {
     }
 }
 
+/// Resolve candidatos e itens em lotes, produzindo resultados independentes para mesclagem.
+pub struct RatingsFinishJob {
+    job: RatingsJob,
+    titles: std::collections::hash_map::IntoIter<u32, TitleInfo>,
+    items: std::collections::hash_map::IntoIter<(Kind, String), NeededItem>,
+    candidates: HashMap<String, Vec<Cand>>,
+    now: i64,
+    phase: u8,
+    candidates_reserved: bool,
+    cleanup_keys: Option<std::collections::hash_set::IntoIter<String>>,
+    cleanup_targets: Option<std::collections::hash_map::IntoIter<String, Vec<usize>>>,
+    cleanup_akas: Option<std::collections::hash_map::IntoIter<u32, Vec<String>>>,
+    cleanup_rated: Option<std::collections::hash_map::IntoIter<u32, (u16, u32)>>,
+    cleanup_candidates: Option<std::collections::hash_map::IntoIter<String, Vec<Cand>>>,
+}
+
+impl RatingsFinishJob {
+    pub fn new(mut job: RatingsJob, now: i64) -> Result<Self, String> {
+        if job.done.len() != 3 { return Err("faltam arquivos do IMDb".into()); }
+        let titles = std::mem::take(&mut job.titles).into_iter();
+        let items = std::mem::take(&mut job.needed.items).into_iter();
+        Ok(Self { job, titles, items, candidates: HashMap::new(), now, phase: 0, candidates_reserved: false, cleanup_keys: None,
+            cleanup_targets: None, cleanup_akas: None, cleanup_rated: None, cleanup_candidates: None })
+    }
+
+    pub fn step(&mut self, limit: usize) -> (bool, RatingsResult) {
+        let mut result = RatingsResult::default();
+        if !self.candidates_reserved {
+            self.candidates.reserve(self.job.keys.len());
+            self.candidates_reserved = true;
+            return (true, result);
+        }
+        for _ in 0..limit.max(1) {
+            match self.phase {
+                0 => {
+                    if let Some((id, t)) = self.titles.next() {
+                        if let Some(&(rating10, votes)) = self.job.rated.get(&id) {
+                            for key in &t.keys {
+                                if self.job.keys.contains(key) {
+                                    self.candidates.entry(key.clone()).or_default().push(Cand { kind: t.kind, c: Candidate {
+                                        id: tstr(id), year: t.year, votes, rating10, genres: t.genres,
+                                        orig_is_key: t.orig_key.as_deref() == Some(key.as_str()),
+                                    }});
+                                }
+                            }
+                        }
+                    } else { self.phase = 1; }
+                }
+                1 => {
+                    if let Some((key, item)) = self.items.next() {
+                        let mut one = NeededSet::new();
+                        one.items.insert(key, item); one.active_count = 1;
+                        let partial = resolve(&one, &self.candidates, self.job.current_year, self.now);
+                        result.records.extend(partial.records);
+                        result.processed.extend(partial.processed);
+                    } else {
+                        self.cleanup_keys = Some(std::mem::take(&mut self.job.keys).into_iter());
+                        self.cleanup_targets = Some(std::mem::take(&mut self.job.key_targets).into_iter());
+                        self.cleanup_akas = Some(std::mem::take(&mut self.job.akas).into_iter());
+                        self.cleanup_rated = Some(std::mem::take(&mut self.job.rated).into_iter());
+                        self.cleanup_candidates = Some(std::mem::take(&mut self.candidates).into_iter());
+                        self.phase = 2;
+                    }
+                }
+                _ => {
+                    if self.cleanup_keys.as_mut().is_some_and(|x| x.next().is_some())
+                        || self.cleanup_targets.as_mut().is_some_and(|x| x.next().is_some())
+                        || self.cleanup_akas.as_mut().is_some_and(|x| x.next().is_some())
+                        || self.cleanup_rated.as_mut().is_some_and(|x| x.next().is_some())
+                        || self.cleanup_candidates.as_mut().is_some_and(|x| x.next().is_some()) { continue; }
+                    return (false, result);
+                }
+            }
+        }
+        (true, result)
+    }
+}
+
 impl RatingsJob {
     /// Passagem enxuta (akas, basics, ratings). `current_year` entra no critério de
     /// "lançamentos" (sem relógio aqui: wasm).

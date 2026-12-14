@@ -24,6 +24,6 @@ describe('tempos de diagnóstico', () => {
     const entries = win.__tnTimings as Record<string, unknown>[];
     expect(entries).toHaveLength(500);
     expect(entries.at(-1)).toMatchObject({ stage: 'update.push_parse', count: 1 });
-    expect(entries.every(entry => Object.keys(entry).every(key => ['stage', 'ms', 'count', 'maxMs'].includes(key)))).toBe(true);
+    expect(entries.every(entry => Object.keys(entry).every(key => ['stage', 'at', 'ms', 'count', 'maxMs'].includes(key)))).toBe(true);
   });
 });

@@ -13,6 +13,7 @@
 
 import type { BlobStore, Store } from './storage';
 import { timeSync, TimingSamples } from './timings';
+import { concatAsync } from './blobs';
 import type { Net, ResponseLike } from './net';
 import type { EngineApi, ImdbJobApi } from '../types';
 
@@ -226,6 +227,63 @@ export function signatureOf(res: { headers: { get(n: string): string | null } })
   return `${res.headers.get('etag') ?? ''}|${res.headers.get('last-modified') ?? ''}`;
 }
 
+const IMDB_PAGED_PREFIX = 'TNIMDB2 ';
+
+/** Restaura tanto o estado antigo quanto páginas incrementais gravadas pela versão atual. */
+export async function restoreImdbBytes(raw: EngineApi, bytes: Uint8Array): Promise<number> {
+  const decoder = new TextDecoder('utf-8');
+  const firstEnd = bytes.indexOf(10);
+  const first = firstEnd >= 0 ? decoder.decode(bytes.subarray(0, firstEnd)) : '';
+  if (!first.startsWith(IMDB_PAGED_PREFIX) || !raw.imdb_import_begin || !raw.imdb_import_page) {
+    return timeSync('background.imdb.restore', () => raw.imdb_set_state(decoder.decode(bytes)));
+  }
+  const counts = JSON.parse(first.slice(IMDB_PAGED_PREFIX.length)) as { seen: number; tmdb: number };
+  timeSync('background.imdb.restore.begin', () => raw.imdb_import_begin!(counts.seen, counts.tmdb));
+  const samples = new TimingSamples();
+  let pos = firstEnd + 1;
+  try {
+    while (pos < bytes.length) {
+      samples.sample(() => {
+        const start = nowMs();
+        do {
+          const end = bytes.indexOf(10, pos);
+          if (end < 0) throw new Error('estado de notas truncado');
+          if (end > pos) raw.imdb_import_page!(decoder.decode(bytes.subarray(pos, end)));
+          pos = end + 1;
+        } while (pos < bytes.length && nowMs() - start < 8);
+      });
+      if (pos < bytes.length) await yieldToUi();
+    }
+  } finally { samples.flush('background.imdb.restore.step'); }
+  return raw.imdb_rating_count();
+}
+
+async function encodeImdbState(raw: EngineApi): Promise<Uint8Array> {
+  if (!raw.imdb_state_counts || !raw.imdb_state_page) {
+    return timeSync('background.imdb.serialize', () => new TextEncoder().encode(raw.imdb_state_json()));
+  }
+  const encoder = new TextEncoder();
+  const counts = JSON.parse(timeSync('background.imdb.serialize.begin', () => raw.imdb_state_counts!())) as { seen: number; tmdb: number; revision: number };
+  const parts = [encoder.encode(IMDB_PAGED_PREFIX + JSON.stringify(counts) + '\n')];
+  const samples = new TimingSamples();
+  let offset = 0; let more = true;
+  try {
+    while (more) {
+      samples.sample(() => {
+        const start = nowMs();
+        do {
+          const json = raw.imdb_state_page!(offset, 64, counts.revision);
+          const page = JSON.parse(json) as { next: number; more: boolean };
+          parts.push(encoder.encode(json + '\n'));
+          offset = page.next; more = page.more;
+        } while (more && nowMs() - start < 8);
+      });
+      if (more) await yieldToUi();
+    }
+  } finally { samples.flush('background.imdb.serialize.step'); }
+  return concatAsync(parts);
+}
+
 export interface ImdbDeps {
   core: { raw: EngineApi };
   net: Net;
@@ -262,7 +320,7 @@ export class ImdbManager {
     try {
       const b = await this.d.blobs.get(BLOB_KEY, onProgress);
       if (!b) return 0;
-      return timeSync('background.imdb.restore', () => this.raw.imdb_set_state(new TextDecoder('utf-8').decode(b)));
+      return await restoreImdbBytes(this.raw, b);
     } catch {
       return 0;
     }
@@ -272,7 +330,7 @@ export class ImdbManager {
   async persist(): Promise<void> {
     this.d.store.save(META_KEY, this.meta);
     try {
-      const bytes = timeSync('background.imdb.serialize', () => new TextEncoder().encode(this.raw.imdb_state_json()));
+      const bytes = await encodeImdbState(this.raw);
       await this.d.blobs.put(BLOB_KEY, bytes);
     } catch {
       /* sem IndexedDB: as notas valem só nesta sessão */
@@ -501,12 +559,44 @@ export class ImdbManager {
           // assinatura do arquivo de notas: o diferencial parte dela
           i === 2 ? (r) => (this.meta.signature = signatureOf(r)) : undefined,
         );
-        job.end();
+        timeSync('background.imdb.end', () => job.end());
         const matched = hasMatched ? job.matched!() : null;
         this.setFraction((before + totals[i]) / sum(), matched, needed);
       }
-      const json = job.finish(now);
-      timeSync('background.imdb.merge', () => this.raw.imdb_merge(json));
+      if (job.finish_begin && job.finish_step && this.raw.imdb_reserve_seen) {
+        timeSync('background.imdb.resolve.begin', () => job.finish_begin!(now));
+        const batches: string[] = [];
+        const samples = new TimingSamples();
+        let more: boolean;
+        do {
+          more = samples.sample(() => {
+            const start = nowMs();
+            let pending: boolean;
+            do {
+              const part = JSON.parse(job.finish_step!(32)) as { more: boolean; result: { records: unknown[]; processed: unknown[] } };
+              if (part.result.records.length || part.result.processed.length) batches.push(JSON.stringify(part.result));
+              pending = part.more;
+            } while (pending && nowMs() - start < 8);
+            return pending;
+          });
+          if (more) await yieldToUi();
+        } while (more);
+        samples.flush('background.imdb.resolve.step');
+        timeSync('background.imdb.merge.reserve', () => this.raw.imdb_reserve_seen!(needed));
+        const merges = new TimingSamples();
+        let offset = 0;
+        while (offset < batches.length) {
+          merges.sample(() => {
+            const start = nowMs();
+            do { this.raw.imdb_merge(batches[offset++]); } while (offset < batches.length && nowMs() - start < 8);
+          });
+          if (offset < batches.length) await yieldToUi();
+        }
+        merges.flush('background.imdb.merge.step');
+      } else {
+        const json = timeSync('background.imdb.resolve', () => job.finish(now));
+        timeSync('background.imdb.merge', () => this.raw.imdb_merge(json));
+      }
     } finally {
       job.free?.();
     }
