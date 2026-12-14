@@ -1521,6 +1521,10 @@ impl Engine {
     }
 
     fn locked(&self, kind: Kind, pos: u32) -> bool {
+        if self.user.source_selection.disabled.is_empty() && self.user.hidden_categories.is_empty()
+            && (self.unlocked || self.user.locked_categories.is_empty()) && !self.active_child() {
+            return false;
+        }
         let source = match kind {
             Kind::Live => self.store.live.get(pos as usize).map(|x| x.source_id.as_str()),
             Kind::Vod => self.store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
