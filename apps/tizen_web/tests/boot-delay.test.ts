@@ -12,6 +12,6 @@ it('acorda no vencimento e no limite de tolerância das fontes com Worker', () =
   const hour = 3_600_000;
   expect(nextMaintenanceCheck(900_000, 24 * hour - 5000, 0, 24, true)).toBe(5000);
   expect(nextMaintenanceCheck(900_000, 48 * hour - 2000, 0, 24, true)).toBe(2000);
-  expect(nextMaintenanceCheck(900_000, 48 * hour - 2000, 0, 24, false)).toBe(900_000);
+  expect(nextMaintenanceCheck(900_000, 48 * hour - 2000, 0, 24, false)).toBe(2000);
   expect(nextMaintenanceCheck(900_000, 24 * hour - 5000, 0, 0, true)).toBe(900_000);
 });

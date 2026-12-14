@@ -41,7 +41,18 @@ describe('protocolo do Worker', () => {
     const second = rpc.call('wait'); fail(); await expect(second).rejects.toThrow('Worker indisponível');
     release(); stop();
   });
-  it('usa fallback quando a inicialização falha', async () => {
+  it('aguarda o Worker observar cancelamento e concluir a limpeza', async () => {
+    const { worker, host } = pair(); let cleaned = false;
+    const stop = serveWorker(host, { work: async (_args, signal) => {
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      await Promise.resolve(); cleaned = true;
+    } });
+    const rpc = new WorkerRpc(worker); const ctl = new AbortController();
+    const job = rpc.call('work', [], { signal: ctl.signal, waitForCancel: true });
+    await Promise.resolve(); await Promise.resolve(); ctl.abort();
+    await expect(job).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cleaned).toBe(true); rpc.close(); stop();
+  });  it('usa fallback quando a inicialização falha', async () => {
     const { worker, host } = pair(); const stop = serveWorker(host, { initialize: () => { throw new Error('sem wasm'); } });
     const fallback = vi.fn(async () => 'local');
     expect(await openWorkerOrFallback(() => new WorkerRpc(worker), fallback)).toBe('local');

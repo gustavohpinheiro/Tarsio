@@ -5,11 +5,11 @@ export function autoRefreshDelay(start: number, now: number, ready: boolean, bus
 }
 
 /** Antecipação do próximo despertar; a regra de executar continua no núcleo. */
-export function nextMaintenanceCheck(current: number, now: number, last: number | undefined, hours: number, worker: boolean): number {
+export function nextMaintenanceCheck(current: number, now: number, last: number | undefined, hours: number, _worker: boolean): number {
   if (last === undefined || hours <= 0) return current;
   const due = last + hours * 3_600_000;
   if (due > now) current = Math.min(current, due - now);
   const deadline = due + 24 * 3_600_000;
-  if (worker && deadline > now) current = Math.min(current, deadline - now);
+  if (deadline > now) current = Math.min(current, deadline - now);
   return current;
 }

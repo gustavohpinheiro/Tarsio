@@ -8,7 +8,7 @@ import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './st
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
 import { enableWorkerTimings } from './timings';
-import { ImdbManager, restoreImdbBytes, type ImdbMeta } from './imdb';
+import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta } from './imdb';
 import type { ResponseLike } from './net';
 
 interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; http?: unknown; backgroundRefresh?: boolean }
@@ -161,6 +161,7 @@ serveWorker(self as unknown as HostPort, {
         onM3uResult: result => { lastM3u = result; },
         confirmShrink: (_source, oldCount, newCount) => confirmShrink(oldCount, newCount),
         isCancelled: () => operationSignal?.aborted ?? false,
+        cancelSignal: () => operationSignal ?? undefined,
       });
       await activeLoader.loadAllFromCache(input.sources, true, (_stage, done, total) => progress('catalog', total ? 100 * done / total : 100));
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
@@ -235,8 +236,7 @@ serveWorker(self as unknown as HostPort, {
       }
       const raw = core.raw;
       if (raw.imdb_queue_begin && raw.imdb_queue_step && raw.imdb_queue_result) {
-        if (!unchanged && raw.imdb_queue_begin_unrated) raw.imdb_queue_begin_unrated();
-        else raw.imdb_queue_begin();
+        raw.imdb_queue_begin();
         let more: boolean;
         do {
           await waitRefreshReady();
@@ -244,7 +244,7 @@ serveWorker(self as unknown as HostPort, {
           if (more) await tick();
         } while (more);
         const queue = raw.imdb_queue_result();
-        if (queue > 0) {
+        if (autoPlan(raw, manager.meta, queue, raw.imdb_rating_count(), Math.floor(Date.now() / 1000)).full) {
           net.useCachedRatings = true;
           await manager.run({ redo: false, full: true, ratings: false }, queue);
           if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');

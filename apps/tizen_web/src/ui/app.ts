@@ -19,7 +19,7 @@ import { ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
-import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
+import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
 import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
@@ -348,9 +348,7 @@ export class App implements Ctx {
     // estado persistido -> núcleo
     const settings = this.store.load<unknown>('settings', null);
     if (settings) this.safeDispatch({ type: 'settings_loaded', settings });
-    const savedSources = this.store.load<SourceRecord[]>('sources', []);
-    const sources = savedSources.map((s) => ({ ...s, refresh_hours: s.refresh_hours ?? 24 }));
-    if (savedSources.some((s) => s.refresh_hours == null)) this.store.save('sources', sources);
+    const sources = migrateSourceRefresh(this.store);
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
@@ -619,7 +617,9 @@ export class App implements Ctx {
     if (meta.auto && meta.updatedAt > 0) {
       nextCheckMs = nextMaintenanceCheck(nextCheckMs, now, (meta.checkedAt || meta.updatedAt) * 1000, 24, worker);
     }
-    const notesDue = (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
+    const notesAttempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
+    const notesRetry = this.core.raw.refresh_retry_due?.(24, notesAttempt.last || undefined, notesAttempt.failures, now) ?? false;
+    const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
     if (activity === 'vod' && buffering && worker && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, now, activity, idleMs, false, true, worker)) nextCheckMs = Math.min(nextCheckMs, 5000);
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
     if (dueSources.length || notesDue) void this.runMaintenance(dueSources, notesDue);
@@ -638,16 +638,22 @@ export class App implements Ctx {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
       if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt > 0) {
+        const attempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
+        this.store.save('imdb_attempt', { last: Date.now(), failures: attempt.failures + 1 });
+        let success = false;
         if (isTizen()) {
           const original = { ...this.imdb.meta };
-          await this.loader.refreshDailyRatings(original, async meta => {
+          const updated = await this.loader.refreshDailyRatings(original, async meta => {
             if (this.imdb.meta.updatedAt !== original.updatedAt || this.imdb.meta.checkedAt !== original.checkedAt) return;
             this.imdb.meta = { ...meta, auto: this.imdb.meta.auto };
             await this.imdb.persist(); this.refresh();
           });
+          success = updated !== null;
         } else if (this.core.snapshot().screen !== 'player') {
           await this.imdb.run({ redo: false, full: false, ratings: true });
+          success = !this.imdb.state.error;
         }
+        if (success) this.store.save('imdb_attempt', { last: Date.now(), failures: 0 });
       }
       if (!this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
     } catch {

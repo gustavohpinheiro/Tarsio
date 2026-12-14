@@ -522,3 +522,21 @@ fn atualizacao_condicional_preserva_catalogo_quando_nao_ha_mudanca() {
     assert_eq!(requests[1].as_deref(), Some("\"v1\""));
     assert_eq!(requests[2].as_deref(), Some("\"v1\""));
 }
+
+#[test]
+fn migracao_de_intervalo_roda_uma_so_vez() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Runtime::db_path_in(dir.path());
+    {
+        let mut store = iptv_store::Store::open(&db).unwrap();
+        let mut antigo = m3u_source("antigo", "http://127.0.0.1:9/a");
+        antigo.refresh_hours = Some(12);
+        store.add_source(&antigo).unwrap();
+    }
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    assert_eq!(rt.read(|s| s.sources().unwrap()[0].refresh_hours), Some(24));
+    rt.write(|s| { let mut source = s.sources().unwrap().remove(0); source.refresh_hours = Some(12); s.add_source(&source).unwrap(); });
+    drop(rt);
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    assert_eq!(rt.read(|s| s.sources().unwrap()[0].refresh_hours), Some(12));
+}

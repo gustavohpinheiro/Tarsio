@@ -97,6 +97,10 @@ export class EffectExecutor {
         success[source.id] = { last: success[source.id]?.last ?? Date.now(), failures: 0 };
         this.d.store.save('source_attempts', success);
       } catch (err) {
+        if (err instanceof Error && err.message === 'maintenance_deferred') {
+          const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
+          delete attempts[source.id]; this.d.store.save('source_attempts', attempts); return;
+        }
         if (err instanceof Error && err.message === 'source_removed') return;
         const attempts = this.d.store.load<Record<string, { last: number; failures: number }>>('source_attempts', {});
         if (attempts[source.id]) {

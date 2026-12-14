@@ -8,7 +8,7 @@ export interface WorkerPort {
   terminate(): void;
 }
 export type WorkerProgress = { id: number; stage: string; percent: number };
-type Response = { type: 'result'; id: number; value: unknown } | { type: 'failure'; id: number; message: string } | ({ type: 'progress' } & WorkerProgress);
+type Response = { type: 'cancelled'; id: number } | { type: 'result'; id: number; value: unknown } | { type: 'failure'; id: number; message: string } | ({ type: 'progress' } & WorkerProgress);
 interface Pending { resolve(value: unknown): void; reject(error: Error): void; cleanup(): void }
 export class WorkerUnavailableError extends Error {
   constructor(message = 'Worker indisponível') { super(message); this.name = 'WorkerUnavailableError'; }
@@ -40,10 +40,11 @@ export class WorkerRpc {
       if (this.pending.has(data.id)) for (const listener of this.progress) listener(data);
       return;
     }
-    if (data.type !== 'result' && data.type !== 'failure') return;
+    if (data.type !== 'result' && data.type !== 'failure' && data.type !== 'cancelled') return;
     const request = this.pending.get(data.id); if (!request) return;
     this.pending.delete(data.id); request.cleanup();
     if (data.type === 'result') request.resolve(data.value);
+    else if (data.type === 'cancelled') request.reject(new DOMException('Cancelado', 'AbortError'));
     else request.reject(new Error(data.message));
   };
   private readonly onError: EventListener = () => { this.close(new WorkerUnavailableError()); };
@@ -56,18 +57,22 @@ export class WorkerRpc {
     this.progress.add(listener); return () => { this.progress.delete(listener); };
   }
   confirmShrink(handler: (oldCount: number, newCount: number) => Promise<boolean>): void { this.shrink = handler; }
-  call<T>(method: string, args: unknown[] = [], options: { signal?: AbortSignal; transfer?: Transferable[] } = {}): Promise<T> {
+  call<T>(method: string, args: unknown[] = [], options: { signal?: AbortSignal; transfer?: Transferable[]; waitForCancel?: boolean } = {}): Promise<T> {
     if (this.closed) return Promise.reject(new WorkerUnavailableError());
     if (options.signal?.aborted) return Promise.reject(new DOMException('Cancelado', 'AbortError'));
     const id = ++this.sequence;
     return new Promise<T>((resolve, reject) => {
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
       const cancel = () => {
         const request = this.pending.get(id); if (!request) return;
-        this.pending.delete(id); request.cleanup();
-        try { this.worker.postMessage({ type: 'cancel', id }); } catch { /* encerrado */ }
-        reject(new DOMException('Cancelado', 'AbortError'));
+        try {
+          this.worker.postMessage({ type: 'cancel', id });
+          if (options.waitForCancel) cancelTimer = setTimeout(() => this.close(new DOMException('Cancelado', 'AbortError')), 5000);
+          else { this.pending.delete(id); request.cleanup(); reject(new DOMException('Cancelado', 'AbortError')); }
+        }
+        catch { this.pending.delete(id); request.cleanup(); reject(new DOMException('Cancelado', 'AbortError')); }
       };
-      const cleanup = () => options.signal?.removeEventListener('abort', cancel);
+      const cleanup = () => { if (cancelTimer !== undefined) clearTimeout(cancelTimer); options.signal?.removeEventListener('abort', cancel); };
       this.pending.set(id, { resolve: value => resolve(value as T), reject, cleanup });
       options.signal?.addEventListener('abort', cancel, { once: true });
       try { this.worker.postMessage({ type: 'call', id, method, args }, options.transfer); }
@@ -114,17 +119,17 @@ export function createCoreWorker(allowBackgroundRefresh = false): WorkerRpc {
 }
 
 /** Fallback apenas antes de publicar estado no Worker; não repete mutações já iniciadas. */
-export async function openWorkerOrFallback<T>(make: () => WorkerRpc, fallback: () => Promise<T>, timeoutMs = 10_000, initializeArgs: unknown[] = []): Promise<WorkerRpc | T> {
+export async function openWorkerOrFallback<T>(make: () => WorkerRpc, fallback: () => Promise<T>, timeoutMs = 10_000, initializeArgs: unknown[] = [], signal?: AbortSignal): Promise<WorkerRpc | T> {
   let worker: WorkerRpc | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     worker = make();
     await Promise.race([
-      worker.call('initialize', initializeArgs),
+      worker.call('initialize', initializeArgs, { signal }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Worker não respondeu')), timeoutMs); }),
     ]);
     return worker;
   }
-  catch { worker?.close(); return fallback(); }
+  catch (error) { worker?.close(); if (signal?.aborted) throw error; return fallback(); }
   finally { if (timer !== undefined) clearTimeout(timer); }
 }

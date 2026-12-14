@@ -308,12 +308,14 @@ fn sem_indice_itens_novos_disparam_passagem_completa() {
     let refs: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     rt.write(|s| s.refresh_source("s", &catalog(&refs)).unwrap());
     rt.write(|s| s.set_setting("imdb.checked_at", "1000").unwrap());
+    assert!(!rt.imdb_auto_plan().full, "passagem recente deve respeitar 30 dias");
+    rt.write(|s| s.set_setting("imdb.full_at", "1000").unwrap());
     let p = rt.imdb_auto_plan();
     assert!(p.full);
     assert!(p.ratings && !p.local);
-    // Mesmo uma fila pequena contém itens novos que precisam de casamento.
+    // Fila pequena espera o mínimo automático.
     rt.write(|s| s.refresh_source("s", &catalog(&refs[..5])).unwrap());
-    assert!(rt.imdb_auto_plan().full);
+    assert!(!rt.imdb_auto_plan().full);
     // mas o usuário pode pedir quando quiser
     assert!(rt.imdb_user_plan(false).full);
 }

@@ -29,6 +29,8 @@ use crate::{lock, unix_now, Runtime, RuntimeEvent};
 const SETTING_SIGNATURE: &str = "imdb.signature";
 const SETTING_CHECKED: &str = "imdb.checked_at";
 const SETTING_AUTO: &str = "imdb.auto";
+const SETTING_ATTEMPT: &str = "imdb.attempt_at";
+const SETTING_FAILURES: &str = "imdb.attempt_failures";
 const SETTING_FULL_AT: &str = "imdb.full_at";
 const SETTING_INDEX_AT: &str = "imdb.index_at";
 const SETTING_INDEX_ON: &str = "imdb.index_on";
@@ -186,10 +188,11 @@ impl Runtime {
         let checked = self.read(|s| age(s.get_setting(SETTING_CHECKED).ok().flatten(), now));
         let has_index = st.index_bytes > 0;
         let queue = st.queue as usize;
+        let full_age = self.read(|s| age(s.get_setting(SETTING_FULL_AT).ok().flatten(), now));
         ImdbPlan {
             redo: false,
             local: has_index && queue > 0,
-            full: !has_index && queue > 0,
+            full: !has_index && queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS),
             ratings: checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
         }
     }
@@ -225,7 +228,19 @@ impl Runtime {
         } else { iptv_app::refresh::RefreshActivity::Menu };
         if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, updated, checked, unix_now().saturating_mul(1000),
             activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true) { return false; }
-        self.imdb_auto_check()
+        let (last, failures) = self.read(|s| (
+            s.get_setting(SETTING_ATTEMPT).ok().flatten().and_then(|v| v.parse::<i64>().ok()),
+            s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
+        ));
+        if !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
+        let plan = self.imdb_auto_plan();
+        if plan.is_empty() { return false; }
+        self.write(|s| {
+            let _ = s.set_setting(SETTING_ATTEMPT, &unix_now().saturating_mul(1000).to_string());
+            let _ = s.set_setting(SETTING_FAILURES, &failures.saturating_add(1).to_string());
+        });
+        self.imdb_run(plan);
+        true
     }
 
     /// Executa um plano em segundo plano (ignorado se já há um trabalho).
@@ -264,6 +279,7 @@ impl Runtime {
             // depois de uma passagem do IMDb (completa, local ou diferencial) vem a conferência
             // pela capa, se houver chave
             if ok {
+                me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); });
                 me.tmdb_after_imdb();
             }
         });
@@ -326,7 +342,7 @@ impl Runtime {
             self.write(|s| s.clear_imdb_matches())?;
             let _ = std::fs::remove_file(self.imdb_index_path());
         }
-        let mut queue = self.read(|s| s.imdb_queue())?;
+        let queue = self.read(|s| s.imdb_queue())?;
         if self.read(|s| s.ratings_needed())?.is_empty() {
             return Err(RuntimeError::Invalid(
                 "não há filmes ou séries no catálogo para buscar notas".into(),
@@ -375,10 +391,10 @@ impl Runtime {
                 self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
             }
         }
-        if ratings_changed { queue = self.read(|s| s.imdb_queue_unrated())?; }
+
         if !queue.is_empty() {
             let index = self.imdb_index_path();
-            if plan.full || (ratings_changed && !index.exists()) {
+            if plan.full {
                 self.run_full(&client, &base, cancel, queue, now)?;
                 did_something = true;
             } else if (plan.local || ratings_changed) && index.exists() {

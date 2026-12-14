@@ -22,6 +22,7 @@ export interface NetOptions {
 
 export interface FetchOpts {
   timeoutMs?: number;
+  signal?: AbortSignal;
   userAgent?: string;
   headers?: Record<string, string>;
   onResponse?: (response: ResponseLike) => void;
@@ -88,6 +89,9 @@ export class Net {
   async fetchBytes(url: string, o: FetchOpts = {}): Promise<Uint8Array> {
     const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const cancel = () => ctl?.abort();
+    if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
+    o.signal?.addEventListener('abort', cancel, { once: true });
     let timedOut = false;
     // o tempo-limite vale para a conexão e é renovado a cada pedaço recebido
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -143,11 +147,13 @@ export class Net {
       }
       return all;
     } catch (e) {
+      if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
       if (e instanceof NetError) throw e;
       if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
       throw new NetError(e instanceof Error ? e.message : String(e), 'network');
     } finally {
       if (timer) clearTimeout(timer);
+      o.signal?.removeEventListener('abort', cancel);
     }
   }
 
@@ -159,6 +165,9 @@ export class Net {
   async fetchStream(url: string, o: FetchOpts, onChunk: (chunk: Uint8Array) => void | Promise<void>): Promise<number> {
     const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const cancel = () => ctl?.abort();
+    if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
+    o.signal?.addEventListener('abort', cancel, { once: true });
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = () => {
@@ -210,11 +219,13 @@ export class Net {
       }
       return received;
     } catch (e) {
+      if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
       if (e instanceof NetError) throw e;
       if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
       throw new NetError(e instanceof Error ? e.message : String(e), 'network');
     } finally {
       if (timer) clearTimeout(timer);
+      o.signal?.removeEventListener('abort', cancel);
     }
   }
 

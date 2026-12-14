@@ -27,7 +27,10 @@ export function serveWorker(port: HostPort, handlers: Record<string, HostHandler
         if (!closed && !controller.signal.aborted) port.postMessage({ type: 'result', id: msg.id, value });
       } catch (error) {
         if (!closed && !controller.signal.aborted) port.postMessage({ type: 'failure', id: msg.id, message: error instanceof Error ? error.message : String(error) });
-      } finally { pending.delete(msg.id); }
+      } finally {
+        pending.delete(msg.id);
+        if (!closed && controller.signal.aborted) port.postMessage({ type: 'cancelled', id: msg.id });
+      }
     });
   };
   port.addEventListener('message', listener);

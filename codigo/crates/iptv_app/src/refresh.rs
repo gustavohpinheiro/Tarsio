@@ -44,7 +44,7 @@ pub fn refresh_in_window(
         let interval = i64::from(migrate_refresh_hours(hours)) * 3_600_000;
         now_ms.saturating_sub(last) >= interval.saturating_add(24 * 3_600_000)
     });
-    idle_ms >= 3 * 60_000 || (overdue && worker)
+    idle_ms >= 3 * 60_000 || overdue
 }
 
 /// Notas já ativadas vencem diariamente e obedecem à mesma janela da lista.
@@ -122,7 +122,7 @@ mod tests {
         assert!(!allow(RefreshActivity::Vod, 0, false, false, true, due));
         assert!(!allow(RefreshActivity::Vod, 0, false, true, false, due));
         assert!(allow(RefreshActivity::Vod, 0, false, true, true, due));
-        assert!(!allow(RefreshActivity::Menu, 0, false, false, false, 2 * due));
+        assert!(allow(RefreshActivity::Menu, 0, false, false, false, 2 * due));
         assert!(allow(RefreshActivity::Menu, 0, false, false, true, 2 * due));
         assert!(!refresh_in_window(Some(0), None, 2 * due, RefreshActivity::Menu, 999_999, false, true, true));
     }

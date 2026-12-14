@@ -190,6 +190,14 @@ export const DEFAULT_PREFS: Prefs = {
   langMode: 'auto',
 };
 
+/** Aplica a transição do antigo padrão uma única vez, antes de editar fontes. */
+export function migrateSourceRefresh(store: Store): import('../types').SourceRecord[] {
+  const saved = store.load<import('../types').SourceRecord[]>('sources', []);
+  const migrated = store.load<boolean>('refresh_24h_migrated', false);
+  const sources = saved.map(s => ({ ...s, refresh_hours: s.refresh_hours == null || (!migrated && s.refresh_hours === 12) ? 24 : s.refresh_hours }));
+  if (!migrated && store.save('sources', sources)) store.save('refresh_24h_migrated', true);
+  return sources;
+}
 export function loadPrefs(store: Store): Prefs {
   store.migrateLegacyAspect();
   return { ...DEFAULT_PREFS, ...store.load<Partial<Prefs>>('prefs', {}) };
@@ -208,7 +216,7 @@ export function randomSalt(): string {
 // ---------------------------------------------------------------- blobs (IndexedDB)
 
 export interface BlobStore {
-  put(key: string, bytes: Uint8Array): Promise<void>;
+  put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
   get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null>;
   delete(key: string): Promise<void>;
   listKeys?(prefix: string): Promise<string[]>;
@@ -216,7 +224,8 @@ export interface BlobStore {
 
 export class MemoryBlobStore implements BlobStore {
   private m = new Map<string, Uint8Array>();
-  async put(key: string, bytes: Uint8Array): Promise<void> {
+  async put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
     this.m.set(key, bytes);
   }
   async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
@@ -332,20 +341,25 @@ onmessage = function(e) {
     return this.dbp;
   }
 
-  private async run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  private async run<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest, signal?: AbortSignal): Promise<T> {
     const db = await this.db();
+    if (signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
     return new Promise<T>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, mode);
+      const abort = () => { try { tx.abort(); } catch { /* transação concluída */ } };
+      signal?.addEventListener('abort', abort, { once: true });
+      const cleanup = () => signal?.removeEventListener('abort', abort);
       const req = fn(tx.objectStore(STORE_NAME));
-      tx.oncomplete = () => resolve(req.result as T);
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
+      tx.oncomplete = () => { cleanup(); resolve(req.result as T); };
+      tx.onerror = () => { cleanup(); reject(tx.error); };
+      tx.onabort = () => { cleanup(); reject(signal?.aborted ? new DOMException('Cancelado', 'AbortError') : tx.error); };
     });
   }
 
-  async put(key: string, bytes: Uint8Array): Promise<void> {
+  async put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
     if (!this.blobWrites) {
-      await this.run('readwrite', s => s.put(bytes.slice().buffer, key));
+      await this.run('readwrite', s => s.put(bytes.slice().buffer, key), signal);
       return;
     }
     // Blobs evitam a clonagem síncrona de um ArrayBuffer inteiro na transação do IndexedDB.
@@ -356,10 +370,10 @@ onmessage = function(e) {
       if (performance.now() - started >= 8) { await storageTick(); started = performance.now(); }
     }
     try {
-      await this.run('readwrite', (s) => s.put(new Blob(parts), key));
+      await this.run('readwrite', (s) => s.put(new Blob(parts), key), signal);
     } catch (error) {
-      if (error instanceof Error && error.name === 'QuotaExceededError') throw error;
-      await this.run('readwrite', s => s.put(bytes.slice().buffer, key));
+      if (signal?.aborted || (error instanceof Error && error.name === 'QuotaExceededError')) throw error;
+      await this.run('readwrite', s => s.put(bytes.slice().buffer, key), signal);
       this.blobWrites = false;
     }
   }

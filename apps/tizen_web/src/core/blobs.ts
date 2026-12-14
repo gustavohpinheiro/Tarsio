@@ -202,8 +202,8 @@ export class PackedBlobStore implements BlobStore {
     return this.inner.get(key);
   }
 
-  putStored(key: string, bytes: Uint8Array): Promise<void> {
-    return this.inner.put(key, bytes);
+  putStored(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+    return this.inner.put(key, bytes, signal);
   }
 
   delete(key: string): Promise<void> {

@@ -3,7 +3,18 @@ import { IdbBlobStore } from '../src/core/storage';
 
 describe('armazenamento IndexedDB de blobs', () => {
   afterEach(() => vi.unstubAllGlobals());
-  it('usa ArrayBuffer após recusa de Blob e não repete a tentativa', async () => {
+  it('aborta a transação de gravação quando recebe cancelamento', async () => {
+    const store = new IdbBlobStore();
+    const tx = { oncomplete: null as (() => void) | null, onerror: null as (() => void) | null,
+      onabort: null as (() => void) | null, error: null,
+      objectStore: () => ({ put: () => ({}) }), abort: vi.fn(() => queueMicrotask(() => tx.onabort?.())) };
+    Object.assign(store, { db: async () => ({ transaction: () => tx }) });
+    const ctl = new AbortController();
+    const pending = store.put('teste', new Uint8Array([1]), ctl.signal);
+    await Promise.resolve(); await Promise.resolve(); ctl.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(tx.abort).toHaveBeenCalledOnce();
+  });  it('usa ArrayBuffer após recusa de Blob e não repete a tentativa', async () => {
     const store = new IdbBlobStore(); const written: unknown[] = [];
     Object.assign(store, { run: async (_mode: string, operation: (s: unknown) => unknown) => operation({
       put: (value: unknown) => {

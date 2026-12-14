@@ -64,9 +64,14 @@ impl SourceHttpCache {
     }
 }
 fn source_http_signature(source: &Source) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    source.url.hash(&mut hash); source.user_agent.hash(&mut hash); hash.finish()
+    // FNV-1a estável: versão do parser e separadores evitam colisões de concatenação.
+    let mut hash = 0xcbf29ce484222325u64;
+    for bytes in [b"m3u-parser-v1".as_slice(), source.url.as_bytes(), source.user_agent.as_deref().unwrap_or("").as_bytes()] {
+        for byte in bytes.iter().copied().chain(std::iter::once(0xff)) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
 }
 
 /// Eventos para a casca (além dos snapshots de estado).
@@ -252,7 +257,20 @@ impl Runtime {
             });
     }
 
+    fn migrate_refresh_hours(&self) -> Result<()> {
+        let mut store = lock(&self.inner.writer);
+        if store.get_setting("refresh_24h_migrated")?.as_deref() == Some("1") { return Ok(()); }
+        for mut source in store.sources()? {
+            if source.refresh_hours == Some(12) || source.refresh_hours.is_none() {
+                source.refresh_hours = Some(24);
+                store.add_source(&source)?;
+            }
+        }
+        store.set_setting("refresh_24h_migrated", "1")?;
+        Ok(())
+    }
     fn load_initial_state(&self) -> Result<()> {
+        self.migrate_refresh_hours()?;
         let (settings, sources, profile) = {
             let st = lock(&self.inner.reader);
             let settings = st
@@ -1258,5 +1276,20 @@ impl Inner {
                 total,
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod source_signature_tests {
+    use super::*;
+    #[test]
+    fn assinatura_de_cache_e_estavel_e_inclui_agente() {
+        let source = Source { id: "s".into(), name: "s".into(), kind: SourceKind::M3uUrl,
+            url: "https://example.invalid/list".into(), username: None, secret_ref: None,
+            user_agent: None, refresh_hours: None };
+        let first = source_http_signature(&source);
+        assert_eq!(first, source_http_signature(&source));
+        let mut other = source.clone(); other.user_agent = Some("agent".into());
+        assert_ne!(first, source_http_signature(&other));
     }
 }

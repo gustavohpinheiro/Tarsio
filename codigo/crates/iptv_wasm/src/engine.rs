@@ -253,7 +253,7 @@ pub struct Engine {
 }
 
 struct ImdbQueueJob {
-    epoch: u64, revision: u64, pos: usize, series: bool, include_unrated: bool,
+    epoch: u64, revision: u64, pos: usize, series: bool,
     names: [HashMap<String, String>; 2],
     needed: iptv_ratings::NeededSet,
 }
@@ -2489,13 +2489,12 @@ impl Engine {
             self.store.cats[kind as usize].iter().map(|c| (c.id.clone(), c.name.clone())).collect()
         });
         self.imdb_queue_job = Some(ImdbQueueJob { epoch: self.store.epoch, revision: self.recommendation_revision,
-            pos: 0, series: false, include_unrated: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
+            pos: 0, series: false, names, needed: iptv_ratings::NeededSet::with_capacity(self.store.vod.len() + self.store.series.len()) });
     }
 
-    /// Inclui também resultados negativos anteriores quando a base de notas mudou.
+    /// Compatibilidade: mantém o cache negativo enquanto não houver data por título.
     pub fn imdb_queue_begin_unrated(&mut self) {
         self.imdb_queue_begin();
-        if let Some(job) = self.imdb_queue_job.as_mut() { job.include_unrated = true; }
     }
 
     /// Devolve verdadeiro enquanto restam itens; erro se o catálogo ou notas mudaram.
@@ -2518,8 +2517,7 @@ impl Engine {
             let names = &job.names[usize::from(job.series)];
             let group = cat.and_then(|id| names.get(id)).map_or("", String::as_str);
             job.needed.add_if(kind, title, year, group, |k, key| {
-                if job.include_unrated { !self.ratings.is_rated(k.as_char(), key) }
-                else { !self.ratings.is_seen(k.as_char(), key) }
+                !self.ratings.is_seen(k.as_char(), key)
             });
             job.pos += 1;
             remaining -= 1;
