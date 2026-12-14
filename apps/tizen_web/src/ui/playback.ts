@@ -166,6 +166,7 @@ export class PlaybackController implements PlayerPort {
       this.openingMs = Math.max(0, this.nowMs() - this.openStarted);
       if (this.currentId && this.currentFormat && this.trialFormat && !this.lastOpen?.preview) this.d.onFormatWorking?.(this.currentId, this.currentFormat);
       this.trialFormat = null;
+      if (!this.hasPlayed && this.currentId && !this.lastOpen?.preview && this.d.core.raw.cache_record_use?.(this.currentId, this.d.nowSec())) this.d.onProgressSaved();
       this.hasPlayed = true;
       this.attempt = 0;
       this.reconnecting = 0;
@@ -427,7 +428,11 @@ export class PlaybackController implements PlayerPort {
     if (this.currentUrl === url && (this.state === 'playing' || this.state === 'buffering' || this.state === 'loading')) {
       this.currentId = id;
       this.live = live;
-      if (live && this.lastOpen?.preview) { this.lastOpen.preview = false; this.d.onOpenLive?.(id); }
+      if (live && this.lastOpen?.preview) {
+        this.lastOpen.preview = false;
+        if (this.hasPlayed && this.d.core.raw.cache_record_use?.(id, this.d.nowSec())) this.d.onProgressSaved();
+        this.d.onOpenLive?.(id);
+      }
       this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
       this.notify();
       return;

@@ -71,7 +71,7 @@ export class ParsedBundleWriter {
 }
 
 /** Valida antes de entregar qualquer página para que corrupção nunca seja publicada. */
-export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => void, check?: () => void): Promise<void> {
+export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => void, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
   const decompress = new TimingSamples();
   const deserialize = new TimingSamples();
   if (bytes.length < 12) throw new Error('cache truncado');
@@ -80,7 +80,7 @@ export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | nul
   let hash = 2166136261, started = performance.now();
   for (let i = 12; i < bytes.length; i++) {
     hash = Math.imul(hash ^ bytes[i], 16777619);
-    if ((i & 16383) === 0 && performance.now() - started >= 4) { await tick(); check?.(); started = performance.now(); }
+    if ((i & 16383) === 0 && performance.now() - started >= 4) { await tick(); check?.(); if (onYield) await onYield(); started = performance.now(); }
   }
   if ((hash >>> 0) !== view.getUint32(8, true)) throw new Error('checksum inválido');
   let pos = 12;
@@ -97,6 +97,7 @@ export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | nul
     // Uma página pode envolver descompressão, cópia para wasm e desserialização.
     await tick();
     check?.();
+    if (onYield) await onYield();
     started = performance.now();
   }
   decompress.flush('cache.bundle.decompress_decode');

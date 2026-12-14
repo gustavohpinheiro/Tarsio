@@ -334,6 +334,18 @@ it('não avisa conexões em prévia e avisa ao promovê-la a tela cheia', () => 
   Object.assign(p, { state: 'playing' }); p.play(1, req.url, {}); expect(openLive).toHaveBeenCalledTimes(1); p.stopAll();
 });
 
+it('registra uso apenas ao reproduzir, sem contar prévia ou retomada', () => {
+  const events: Record<string, (...args: any[]) => void> = {};
+  const record = vi.fn(() => true); const save = vi.fn();
+  const adapter = { name: 'fake', on: (key: string, cb: (...args: any[]) => void) => { events[key] = cb; }, setAspect: vi.fn(), setRect: vi.fn(), stop: vi.fn(), open: vi.fn().mockResolvedValue(undefined) };
+  const req = { url: 'http://example.invalid/live/u/p/1.ts', headers: {} };
+  const deps = { adapter, onProgressSaved: save, core: { raw: { cache_record_use: record }, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 's:1', name: 'A', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 123, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps); p.preview('s:1', { x: 0, y: 0, w: 100, h: 100 });
+  events.state('playing'); expect(record).not.toHaveBeenCalled();
+  p.play(1, req.url, {}); expect(record).toHaveBeenCalledOnce(); expect(record).toHaveBeenCalledWith('s:1', 123); expect(save).toHaveBeenCalledOnce();
+  events.state('buffering'); events.state('playing'); expect(record).toHaveBeenCalledOnce(); p.stopAll();
+});
+
 describe('conveniências com relógio e player falsos', () => {
   it('mostra contagem e abre o próximo episódio após dez segundos; cancelar impede abertura', () => {
     const t = setup(); t.playback.currentId = 'ep:series:1'; t.setNext(true);

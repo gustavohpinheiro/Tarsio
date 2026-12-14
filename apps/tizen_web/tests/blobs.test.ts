@@ -281,6 +281,42 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(next.core.seriesInfo(series.id)).toEqual(first.core.seriesInfo(series.id));
   });
 
+  it('antecipa o tipo solicitado durante a leitura de outro bloco', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'prioridade', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net(); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:prioridade', enc(playlist()));
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    let screen: 'home' | 'series' = 'home'; const snapshot = next.core.snapshot.bind(next.core);
+    vi.spyOn(next.core, 'snapshot').mockImplementation(() => ({ ...snapshot(), screen }));
+    const observed: string[] = [];
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined, onCacheProgress: (kind, percent) => {
+      if (percent <= 0) return;
+      observed.push(kind);
+      if (kind === 'live') screen = 'series';
+    } });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(observed[0]).toBe('live');
+    expect(observed[1]).toBe('series');
+    expect(observed.filter(k => k === 'live').length).toBeGreaterThan(1);
+    expect(next.engine.counts()).toBe(first.engine.counts());
+  });
+
+  it('usa a ordem informada pelo núcleo quando não há tela de tipo aberta', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'ordem', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net(); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:ordem', enc(playlist()));
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    next.engine.cache_kind_order = () => '["series","vod","live"]';
+    const seen: string[] = [];
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined, onCacheProgress: (kind, percent) => { if (percent > 0 && !seen.includes(kind)) seen.push(kind); } });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(seen).toEqual(['series', 'vod', 'live']);
+  });
+
   it('cai para o M3U quando uma parte publicada está corrompida e preserva o manifesto no upload', async () => {
     const first = stack(); const text = enc(playlist());
     const src: SourceRecord = { id: 'corr', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };

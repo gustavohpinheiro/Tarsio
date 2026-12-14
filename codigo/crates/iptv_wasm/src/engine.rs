@@ -54,9 +54,44 @@ pub struct Progress {
     pub at: i64,
 }
 
+/// Uso recente por perfil, limitado para manter o estado pessoal pequeno.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CacheUse {
+    kind: String,
+    at: i64,
+}
+
 #[cfg(test)]
 mod access_cache_tests {
     use super::*;
+
+    #[test]
+    fn ordem_de_cache_pondera_frequencia_recencia_e_isola_perfis() {
+        let mut e = Engine::new();
+        let now = 100 * 86400;
+        e.user.cache_uses = vec![
+            CacheUse { kind: "vod".into(), at: now - 86400 },
+            CacheUse { kind: "vod".into(), at: now - 2 * 86400 },
+            CacheUse { kind: "live".into(), at: now - 3600 },
+            CacheUse { kind: "series".into(), at: now - 100 * 86400 },
+        ];
+        assert_eq!(e.cache_kind_order(now), json!(["vod", "live", "series"]));
+        e.profiles();
+        let original = e.user.active_profile.clone();
+        e.add_profile("outro", "Outro").unwrap();
+        e.select_profile("outro").unwrap();
+        assert_eq!(e.cache_kind_order(now), json!(["live", "vod", "series"]));
+        e.user.cache_uses.push(CacheUse { kind: "series".into(), at: now });
+        assert_eq!(e.cache_kind_order(now), json!(["series", "live", "vod"]));
+        e.select_profile(&original).unwrap();
+        assert_eq!(e.cache_kind_order(now), json!(["vod", "live", "series"]));
+        let saved = e.user_json();
+        let mut restored = Engine::new();
+        restored.load_user_json(&saved).unwrap();
+        assert_eq!(restored.cache_kind_order(now), json!(["vod", "live", "series"]));
+        restored.select_profile("outro").unwrap();
+        assert_eq!(restored.cache_kind_order(now), json!(["series", "live", "vod"]));
+    }
 
     #[test]
     fn consultas_usam_cache_e_revisao_de_permissoes_o_invalida() {
@@ -171,6 +206,7 @@ pub struct UserData {
     pub favorites: Vec<String>,
     pub progress: HashMap<String, Progress>,
     pub recommendation_history: HashMap<String, Progress>,
+    pub cache_uses: Vec<CacheUse>,
     pub votes: HashMap<String, i8>,
     pub recommendation_cleared_at: i64,
     pub pin_salt: String,
@@ -209,6 +245,7 @@ pub struct PersonalData {
     favorites: Vec<String>,
     progress: HashMap<String, Progress>,
     recommendation_history: HashMap<String, Progress>,
+    cache_uses: Vec<CacheUse>,
     votes: HashMap<String, i8>,
     recommendation_cleared_at: i64,
     favorite_folders: iptv_core::favorites::FavoriteFolders,
@@ -721,6 +758,34 @@ impl Engine {
     /// Páginas pequenas do catálogo já analisado; o chamador valida o epoch entre páginas.
     pub fn parsed_cache_epoch(&self) -> u64 {
         self.store.epoch
+    }
+
+    /// Registra reproduções reais, sem incluir prévias nem tentativas de abertura.
+    pub fn cache_record_use(&mut self, id: &str, now: i64) -> bool {
+        let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
+            .or_else(|| self.preview_pos(id).map(|(kind, _)| kind))
+            .or_else(|| self.find_episode(id).map(|_| Kind::Series));
+        let Some(kind) = kind else { return false; };
+        self.user.cache_uses.push(CacheUse { kind: kind.name().into(), at: now });
+        if self.user.cache_uses.len() > 128 {
+            self.user.cache_uses.drain(..self.user.cache_uses.len() - 128);
+        }
+        true
+    }
+
+    /// Frequência recente ponderada, com o último uso como desempate.
+    pub fn cache_kind_order(&self, now: i64) -> Value {
+        let mut scores = [(0u32, i64::MIN, Kind::Live), (0, i64::MIN, Kind::Vod), (0, i64::MIN, Kind::Series)];
+        for usage in self.user.cache_uses.iter().rev().take(128) {
+            let Some(kind) = Kind::parse(&usage.kind) else { continue; };
+            let age = now.saturating_sub(usage.at).max(0);
+            let weight = if age <= 7 * 86400 { 4 } else if age <= 30 * 86400 { 2 } else if age <= 90 * 86400 { 1 } else { 0 };
+            let score = &mut scores[kind as usize];
+            score.0 += weight;
+            if weight != 0 { score.1 = score.1.max(usage.at); }
+        }
+        scores.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| (a.2 as u8).cmp(&(b.2 as u8))));
+        json!(scores.map(|(_, _, kind)| kind.name()))
     }
 
     pub fn parsed_cache_page(
@@ -4361,6 +4426,7 @@ impl Engine {
             favorites: std::mem::take(&mut self.user.favorites),
             progress: std::mem::take(&mut self.user.progress),
             recommendation_history: std::mem::take(&mut self.user.recommendation_history),
+            cache_uses: std::mem::take(&mut self.user.cache_uses),
             votes: std::mem::take(&mut self.user.votes),
             recommendation_cleared_at: self.user.recommendation_cleared_at,
             favorite_folders: std::mem::take(&mut self.user.favorite_folders),
@@ -4372,6 +4438,7 @@ impl Engine {
         self.user.favorites = next.favorites;
         self.user.progress = next.progress;
         self.user.recommendation_history = next.recommendation_history;
+        self.user.cache_uses = next.cache_uses;
         self.user.votes = next.votes;
         self.user.recommendation_cleared_at = next.recommendation_cleared_at;
         self.user.favorite_folders = next.favorite_folders;

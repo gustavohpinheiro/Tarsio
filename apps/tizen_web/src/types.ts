@@ -368,6 +368,8 @@ export interface EngineApi {
   /** Carga em fluxo: `begin`, vários `push` (pedaços do texto) e `end` (pico de memória = 1 pedaço). */
   parsed_cache_version?(): number;
   parsed_cache_epoch?(): number;
+  cache_record_use?(id: string, now: number): boolean;
+  cache_kind_order?(now: number): string;
   parsed_cache_page?(source: string, kind: string, offset: number, limit: number): string;
   parsed_cache_begin?(source: string): void;
   parsed_cache_push?(kind: string, data: string): number;

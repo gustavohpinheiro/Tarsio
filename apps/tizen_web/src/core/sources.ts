@@ -275,7 +275,11 @@ export class SourceLoader {
       let sliceStart = performance.now();
       const order = m.version >= 4 ? ['metadata', 'live', 'vod', 'series', 'episodes'] : ['vod', 'live', 'series', 'metadata'];
       const parts = m.version >= 3 ? m.parts.slice().sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)) : m.parts;
-      for (const part of parts) {
+      const requested = () => {
+        const screen = this.d.core.snapshot().screen;
+        return screen === 'movies' ? 'vod' : screen === 'live' ? 'live' : screen === 'series' ? 'series' : null;
+      };
+      const readPart = async (part: { key: string; kind: string }): Promise<void> => {
         this.checkCancelled();
         const ps = this.packedStore();
         const readStart = performance.now();
@@ -296,9 +300,25 @@ export class SourceLoader {
             this.d.onCacheProgress?.(kind, m.counts[kind] ? Math.min(99, 100 * counts[kind] / m.counts[kind]) : 99);
           }
         };
-        if (m.version >= 3) await readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled());
+        const prioritize = async () => {
+          if (m.version !== 5 || part.kind === 'metadata') return;
+          const kind = requested();
+          const index = parts.findIndex(p => p.kind === kind);
+          if (index >= 0) await readPart(parts.splice(index, 1)[0]);
+        };
+        if (m.version >= 3) await readParsedBundle(bytes, this.d.core.codec ?? null, push, () => this.checkCancelled(), m.version === 5 ? prioritize : undefined);
         else push(part.kind, dec(bytes));
         if (performance.now() - sliceStart >= 8) { await tick(); sliceStart = performance.now(); }
+      };
+      while (parts.length) {
+        if (m.version === 5 && parts[0].kind !== 'metadata') {
+          const selected = requested();
+          let preferred: string[] = [];
+          try { const result: unknown = JSON.parse(raw.cache_kind_order?.(this.d.nowSec()) ?? '[]'); if (Array.isArray(result)) preferred = result.filter((x): x is string => typeof x === 'string'); } catch { /* ordem padrão */ }
+          const priority = [selected, ...preferred, 'live', 'vod', 'series', 'episodes'];
+          parts.sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind));
+        }
+        await readPart(parts.shift()!);
       }
       if ((m.version >= 4 ? metadataKinds.size !== 3 : metadata !== 1) || ['live', 'vod', 'series', 'episodes'].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
       if (raw.parsed_cache_index_begin && raw.parsed_cache_index_step && raw.parsed_cache_commit_indexed && raw.parsed_cache_index_begin()) {

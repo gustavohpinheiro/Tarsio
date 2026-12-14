@@ -427,6 +427,12 @@ impl Engine {
     pub fn parsed_cache_epoch(&self) -> f64 {
         self.inner.parsed_cache_epoch() as f64
     }
+    pub fn cache_record_use(&mut self, id: &str, now: f64) -> bool {
+        self.inner.cache_record_use(id, now as i64)
+    }
+    pub fn cache_kind_order(&self, now: f64) -> String {
+        self.inner.cache_kind_order(now as i64).to_string()
+    }
     pub fn parsed_cache_page(
         &self,
         source: &str,
