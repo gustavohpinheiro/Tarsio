@@ -1,21 +1,32 @@
-//! Armazenamento de EPG em memória (por canal de EPG) e consultas de agora/próximo/janela.
+//! Armazenamento de EPG em memória multi-fonte, casamento indexado/em fatias,
+//! classificação por tema (janela de 6 h) e alertas agrupados da lista de desejos.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Cursor};
 
-use iptv_core::epg::{self, EpgChannel};
+use iptv_core::epg::{
+    self, EpgChannel, EpgChannelCandidate, EpgIndex, EpgSourceConfig, ManualEpgBinding,
+    MatchKind, epg_err,
+};
+use iptv_core::epg_topics::{
+    SportModality, Topic, WishlistMatch, classify_programme, find_wishlist_matches,
+};
 use iptv_core::model::{Channel, Programme};
 use iptv_core::xmltv::{self, XmltvItem, XmltvReader};
+use serde::Serialize;
 
 /// Descrições longas são cortadas para poupar memória em TVs.
 const MAX_DESC_CHARS: usize = 240;
 
-#[derive(Default)]
-pub struct Guide {
-    pub programmes: HashMap<String, Vec<Programme>>,
-    /// id do canal do catálogo → id no XMLTV.
-    pub map: HashMap<String, String>,
+fn truncate_chars(s: &mut String, max_chars: usize) {
+    if let Some((i, _)) = s.char_indices().nth(max_chars) {
+        s.truncate(i);
+        s.push('…');
+    }
 }
+
+/// Temas indexam apenas o programa atual e as próximas 6 horas.
+pub const TOPIC_WINDOW_SECS: i64 = 6 * 3600;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ImportStats {
@@ -26,134 +37,597 @@ pub struct ImportStats {
     pub skipped_invalid: u64,
 }
 
-/// Importação em memória temporária, com XML e gzip processados por passos.
-pub struct GuideJob {
+#[derive(Clone)]
+pub struct ChannelBinding {
+    pub source_id: String,
+    pub source_name: String,
+    pub epg_id: String,
+    pub epg_display_name: String,
+    pub method: MatchKind,
+    pub timeshift_secs: i64,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TopicProgrammeDto {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub channel_number: Option<u32>,
+    pub channel_logo: Option<String>,
+    pub title: String,
+    pub desc: Option<String>,
+    pub category: Option<String>,
+    pub start: i64,
+    pub stop: i64,
+    pub progress: f64,
+    pub sport_modality: Option<SportModality>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TopicGuideResult {
+    pub total: usize,
+    pub ready: bool,
+    pub index_ready: bool,
+    pub topic_counts: HashMap<String, usize>,
+    pub available_modalities: Vec<SportModality>,
+    pub sport_modalities: Vec<SportModality>,
+    pub items: Vec<TopicProgrammeDto>,
+}
+
+#[derive(Clone)]
+struct TopicIndexedItem {
+    topics_mask: u8,
+    sport_modality: Option<SportModality>,
+    dto: TopicProgrammeDto,
+}
+
+pub struct SourceGuide {
+    pub channels: Vec<EpgChannel>,
+    pub by_id: HashMap<String, usize>,
+    pub index: EpgIndex,
+    pub programmes: HashMap<String, Vec<Programme>>,
+    pub kept_programmes: u64,
+    pub pruned: bool,
+}
+
+impl SourceGuide {
+    fn from_raw(
+        channels: Vec<EpgChannel>,
+        programmes: HashMap<String, Vec<Programme>>,
+        index: EpgIndex,
+        kept_programmes: u64,
+    ) -> Self {
+        let mut by_id = HashMap::with_capacity(channels.len());
+        for (i, c) in channels.iter().enumerate() {
+            by_id.insert(c.id.clone(), i);
+        }
+        Self {
+            channels,
+            by_id,
+            index,
+            programmes,
+            kept_programmes,
+            pruned: false,
+        }
+    }
+}
+
+/// Importação em fatias de uma fonte XMLTV (sem inchar a janela do fuso).
+pub struct GuideSourceJob {
+    pub source_id: String,
     reader: XmltvReader<Box<dyn BufRead>>,
-    guide: Guide,
     channels: Vec<EpgChannel>,
-    keep_from: i64,
-    keep_to: i64,
+    programmes_by_epg: HashMap<String, Vec<Programme>>,
+    has_from: bool,
+    has_to: bool,
+    eff_from: i64,
+    eff_to: i64,
+    now: i64,
+    programmes: u64,
     kept: u64,
+    skipped_invalid: u64,
     phase: u8,
     keys: Vec<String>,
     pos: usize,
+    index: Option<EpgIndex>,
 }
 
-impl GuideJob {
-    pub fn new(bytes: &[u8], keep_from: i64, keep_to: i64) -> Result<Self, String> {
+impl GuideSourceJob {
+    pub fn new(
+        source_id: String,
+        bytes: &[u8],
+        keep_from: i64,
+        keep_to: i64,
+        offset_minutes: i32,
+        now: i64,
+    ) -> Result<Self, String> {
         let body = if crate::blob::is_packed(bytes) {
             &bytes[4..]
         } else {
             bytes
         };
-        let input = xmltv::maybe_gzip(Cursor::new(body.to_vec())).map_err(|e| e.to_string())?;
+        let input = xmltv::maybe_gzip(Cursor::new(body.to_vec()))
+            .map_err(|e| format!("{}: {e}", epg_err::INVALID_XML))?;
+        let offset_secs = i64::from(offset_minutes) * 60;
+        let has_from = keep_from != 0;
+        let has_to = keep_to != 0;
+        // Janela exata compensada apenas pelo deslocamento da fonte (sem +33%).
+        let eff_from = if has_from {
+            keep_from.saturating_sub(offset_secs)
+        } else {
+            0
+        };
+        let eff_to = if has_to {
+            keep_to.saturating_sub(offset_secs)
+        } else {
+            0
+        };
         Ok(Self {
+            source_id,
             reader: XmltvReader::new(input),
-            guide: Guide::default(),
             channels: Vec::new(),
-            keep_from,
-            keep_to,
+            programmes_by_epg: HashMap::new(),
+            has_from,
+            has_to,
+            eff_from,
+            eff_to,
+            now,
+            programmes: 0,
             kept: 0,
+            skipped_invalid: 0,
             phase: 0,
             keys: Vec::new(),
             pos: 0,
+            index: None,
         })
     }
-    pub fn step(&mut self, limit: usize, live: &[Channel]) -> Result<bool, String> {
-        if self.phase == 1 {
-            if let Some(key) = self.keys.get(self.pos) {
-                if let Some(list) = self.guide.programmes.get_mut(key) {
-                    epg::normalize_schedule(list);
-                }
-                self.pos += 1;
-                return Ok(false);
-            }
-            self.phase = 2;
-            self.pos = 0;
-        }
-        if self.phase == 2 {
-            let end = self
-                .pos
-                .saturating_add(limit.clamp(1, 64))
-                .min(self.channels.len());
-            for c in &mut self.channels[self.pos..end] {
-                c.future_programs = self.guide.programmes.get(&c.id).map_or(0, Vec::len);
-            }
-            self.pos = end;
-            if end == self.channels.len() {
-                self.phase = 3;
-                self.pos = 0;
-            }
-            return Ok(false);
-        }
-        if self.phase == 3 {
-            let end = self.pos.saturating_add(8).min(live.len());
-            for m in epg::match_channels(&live[self.pos..end], &self.channels) {
-                self.guide.map.insert(m.channel_id, m.epg_id);
-            }
-            self.pos = end;
-            if end == live.len() {
-                self.phase = 4;
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        if self.phase == 4 {
-            return Ok(true);
-        }
-        for _ in 0..limit.clamp(1, 64) {
-            match self.reader.next() {
-                Some(Ok(XmltvItem::Channel(c))) => self.channels.push(EpgChannel::from(&c)),
-                Some(Ok(XmltvItem::Programme(mut p))) => {
-                    if (self.keep_from > 0 && p.stop < self.keep_from)
-                        || (self.keep_to > 0 && p.start > self.keep_to)
-                    {
-                        continue;
-                    }
-                    let key = std::mem::take(&mut p.channel_id);
-                    if let Some(d) = p.desc.as_mut() {
-                        if d.chars().count() > MAX_DESC_CHARS {
-                            *d = d.chars().take(MAX_DESC_CHARS).collect();
+
+    pub fn step(&mut self, limit: usize) -> Result<bool, String> {
+        let limit = limit.max(1);
+        match self.phase {
+            0 => {
+                for _ in 0..limit {
+                    match self.reader.next() {
+                        Some(Ok(XmltvItem::Channel(ch))) => {
+                            self.channels.push(EpgChannel::from(&ch));
                         }
+                        Some(Ok(XmltvItem::Programme(mut p))) => {
+                            self.programmes += 1;
+                            if p.stop <= p.start {
+                                self.skipped_invalid += 1;
+                                continue;
+                            }
+                            if (self.has_from && p.stop <= self.eff_from)
+                                || (self.has_to && p.start >= self.eff_to)
+                            {
+                                continue;
+                            }
+                            if let Some(d) = p.desc.as_mut() {
+                                truncate_chars(d, MAX_DESC_CHARS);
+                            }
+                            self.kept += 1;
+                            self.programmes_by_epg
+                                .entry(p.channel_id.clone())
+                                .or_default()
+                                .push(p);
+                        }
+                        None => {
+                            self.keys = self.programmes_by_epg.keys().cloned().collect();
+                            self.pos = 0;
+                            self.phase = 1;
+                            return Ok(true);
+                        }
+                        Some(Err(e)) => return Err(format!("{}: {e}", epg_err::INVALID_XML)),
                     }
-                    self.kept += 1;
-                    self.guide.programmes.entry(key).or_default().push(p);
                 }
-                Some(Err(e)) => return Err(e.to_string()),
-                None => {
-                    self.keys = self.guide.programmes.keys().cloned().collect();
-                    self.phase = 1;
+                Ok(true)
+            }
+            1 => {
+                let end = (self.pos + limit).min(self.keys.len());
+                for k in &self.keys[self.pos..end] {
+                    if let Some(list) = self.programmes_by_epg.get_mut(k) {
+                        list.sort_by_key(|p| (p.start, p.stop));
+                        list.dedup_by(|a, b| a.start == b.start && a.stop == b.stop);
+                    }
+                }
+                self.pos = end;
+                if self.pos >= self.keys.len() {
+                    self.phase = 2;
                     self.pos = 0;
-                    return Ok(false);
                 }
+                Ok(true)
+            }
+            _ => {
+                let future_thresh = self.now;
+                for ch in &mut self.channels {
+                    let count = self
+                        .programmes_by_epg
+                        .get(&ch.id)
+                        .map(|list| list.iter().filter(|p| p.stop > future_thresh).count())
+                        .unwrap_or(0);
+                    ch.future_programs = count;
+                }
+                self.index = Some(EpgIndex::new(&self.channels));
+                Ok(false)
             }
         }
-        Ok(false)
     }
-    pub fn finish(self) -> Result<(Guide, ImportStats), String> {
-        if self.phase != 4 {
-            return Err("importação EPG incompleta".into());
+
+    pub fn finish(self) -> (String, SourceGuide, ImportStats) {
+        let mut channels = self.channels;
+        if self.index.is_none() {
+            for ch in &mut channels {
+                ch.future_programs = self
+                    .programmes_by_epg
+                    .get(&ch.id)
+                    .map(|list| list.iter().filter(|p| p.stop > self.now).count())
+                    .unwrap_or(0);
+            }
         }
-        let stats = self.reader.stats();
-        let result = ImportStats {
-            epg_channels: self.channels.len(),
-            programmes: stats.programmes,
-            kept: self.kept,
-            matched: self.guide.map.len(),
-            skipped_invalid: stats.skipped_invalid,
+        let index = self.index.unwrap_or_else(|| EpgIndex::new(&channels));
+        let epg_channels = channels.len();
+        let kept = self.kept;
+        let sg = SourceGuide::from_raw(channels, self.programmes_by_epg, index, kept);
+        let stats = ImportStats {
+            epg_channels,
+            programmes: self.programmes,
+            kept,
+            matched: 0,
+            skipped_invalid: self.skipped_invalid,
         };
-        Ok((self.guide, result))
+        (self.source_id, sg, stats)
     }
 }
 
-impl Guide {
-    pub fn clear(&mut self) {
-        self.programmes.clear();
-        self.map.clear();
+/// Trabalho em fatias para casar o catálogo contra os índices já construídos das fontes ativas.
+pub struct RematchJob {
+    pos: usize,
+    source_order: Vec<(String, String)>,
+    overrides_by_source: HashMap<String, HashMap<String, String>>,
+    all_overrides: HashMap<String, ManualEpgBinding>,
+    bindings: HashMap<String, ChannelBinding>,
+    prune_shadowed: bool,
+}
+
+impl RematchJob {
+    pub fn new(
+        guide: &Guide,
+        sources: &[EpgSourceConfig],
+        overrides: &HashMap<String, ManualEpgBinding>,
+        prune_shadowed: bool,
+    ) -> Self {
+        let mut source_order = Vec::new();
+        for s in sources {
+            if s.enabled && guide.sources.contains_key(&s.id) {
+                source_order.push((s.id.clone(), s.name.clone()));
+            }
+        }
+        if source_order.is_empty() {
+            for id in guide.sources.keys() {
+                source_order.push((id.clone(), id.clone()));
+            }
+        }
+        let mut overrides_by_source: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for (ch_id, ov) in overrides {
+            if let Some(sid) = ov.source_id.as_deref() {
+                overrides_by_source
+                    .entry(sid.to_string())
+                    .or_default()
+                    .insert(ch_id.clone(), ov.epg_id.clone());
+            } else {
+                overrides_by_source
+                    .entry(String::new())
+                    .or_default()
+                    .insert(ch_id.clone(), ov.epg_id.clone());
+            }
+        }
+        Self {
+            pos: 0,
+            source_order,
+            overrides_by_source,
+            all_overrides: overrides.clone(),
+            bindings: HashMap::new(),
+            prune_shadowed,
+        }
     }
 
-    /// Importa XMLTV (gzip detectado). Programas fora de `[keep_from, keep_to]` são descartados
-    /// quando os limites são positivos. Substitui o EPG anterior.
+    pub fn step(&mut self, limit: usize, guide: &Guide, live: &[Channel]) -> bool {
+        let limit = limit.max(1);
+        let end = (self.pos + limit).min(live.len());
+        let empty_map = HashMap::new();
+        for ch in &live[self.pos..end] {
+            if let Some(binding) = bind_channel_with_precomputed(
+                ch,
+                guide,
+                &self.source_order,
+                &self.all_overrides,
+                &self.overrides_by_source,
+                &empty_map,
+            ) {
+                self.bindings.insert(ch.id.clone(), binding);
+            }
+        }
+        self.pos = end;
+        self.pos < live.len()
+    }
+
+    pub fn finish(self, guide: &mut Guide, sources: &[EpgSourceConfig]) -> usize {
+        guide.bindings = self.bindings;
+        guide.topic_ready = false;
+        guide.topic_items.clear();
+        if self.prune_shadowed {
+            guide.prune_shadowed(sources);
+        }
+        guide.bindings.len()
+    }
+}
+
+fn bind_channel_with_precomputed(
+    ch: &Channel,
+    guide: &Guide,
+    source_order: &[(String, String)],
+    all_overrides: &HashMap<String, ManualEpgBinding>,
+    overrides_by_source: &HashMap<String, HashMap<String, String>>,
+    empty_map: &HashMap<String, String>,
+) -> Option<ChannelBinding> {
+    if let Some(ov) = all_overrides.get(&ch.id) {
+        if let Some(sid) = ov.source_id.as_deref() {
+            if let Some(sg) = guide.sources.get(sid) {
+                let ov_map = overrides_by_source.get(sid).unwrap_or(empty_map);
+                if let Some(m) = sg.index.match_one(ch, ov_map) {
+                    if m.rule == iptv_core::epg::MatchRule::Manual {
+                        let sname = source_order
+                            .iter()
+                            .find(|(id, _)| id == sid)
+                            .map(|(_, n)| n.as_str())
+                            .unwrap_or(sid);
+                        let disp = sg
+                            .by_id
+                            .get(&m.epg_id)
+                            .and_then(|&i| sg.channels[i].display_names.first())
+                            .cloned()
+                            .unwrap_or_else(|| m.epg_id.clone());
+                        return Some(ChannelBinding {
+                            source_id: sid.to_string(),
+                            source_name: sname.to_string(),
+                            epg_id: m.epg_id,
+                            epg_display_name: disp,
+                            method: m.kind,
+                            timeshift_secs: m.timeshift_secs,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let global_ov = overrides_by_source.get("").unwrap_or(empty_map);
+    let mut fallback: Option<ChannelBinding> = None;
+
+    for (sid, sname) in source_order {
+        let Some(sg) = guide.sources.get(sid) else {
+            continue;
+        };
+        if let Some(m) = sg.index.match_one(ch, global_ov) {
+            let disp = sg
+                .by_id
+                .get(&m.epg_id)
+                .and_then(|&i| sg.channels[i].display_names.first())
+                .cloned()
+                .unwrap_or_else(|| m.epg_id.clone());
+            let has_progs = sg
+                .programmes
+                .get(&m.epg_id)
+                .is_some_and(|v| !v.is_empty());
+            let candidate = ChannelBinding {
+                source_id: sid.clone(),
+                source_name: sname.clone(),
+                epg_id: m.epg_id,
+                epg_display_name: disp,
+                method: m.kind,
+                timeshift_secs: m.timeshift_secs,
+            };
+            if has_progs {
+                return Some(candidate);
+            }
+            if fallback.is_none() {
+                fallback = Some(candidate);
+            }
+        }
+    }
+    fallback
+}
+
+/// Trabalho legado em 1 chamada (`epg_import_begin`/`step`/`finish`) sobre `GuideSourceJob`.
+/// Nota: segue a convenção de `epg_import_step` devolvendo `Ok(true)` ao CONCLUIR.
+pub struct GuideJob {
+    job: GuideSourceJob,
+    live: Vec<Channel>,
+    done: bool,
+}
+
+impl GuideJob {
+    pub fn new(bytes: &[u8], keep_from: i64, keep_to: i64) -> Result<Self, String> {
+        Ok(Self {
+            job: GuideSourceJob::new("__legacy__".into(), bytes, keep_from, keep_to, 0, 0)?,
+            live: Vec::new(),
+            done: false,
+        })
+    }
+
+    pub fn step(&mut self, limit: usize, live: &[Channel]) -> Result<bool, String> {
+        if self.done {
+            return Ok(true);
+        }
+        let more = self.job.step(limit)?;
+        if !more {
+            self.live = live.to_vec();
+            self.done = true;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn finish(self) -> Result<(Guide, ImportStats), String> {
+        if !self.done {
+            return Err(epg_err::IMPORT_INCOMPLETE.into());
+        }
+        let (sid, sg, mut stats) = self.job.finish();
+        let mut guide = Guide::default();
+        guide.sources.insert(sid.clone(), sg);
+        let src_cfg = EpgSourceConfig {
+            id: sid.clone(),
+            name: "EPG".into(),
+            url: String::new(),
+            origin: iptv_core::epg::EpgSourceOrigin::Manual,
+            enabled: true,
+            offset_minutes: 0,
+            last_loaded_at: None,
+            channel_count: stats.epg_channels as u64,
+            programme_count: stats.kept,
+            last_error: None,
+        };
+        let srcs = [src_cfg];
+        let ovs = HashMap::new();
+        let mut rj = RematchJob::new(&guide, &srcs, &ovs, false);
+        while rj.step(512, &guide, &self.live) {}
+        stats.matched = rj.finish(&mut guide, &srcs);
+        Ok((guide, stats))
+    }
+}
+
+#[derive(Default)]
+pub struct Guide {
+    pub sources: HashMap<String, SourceGuide>,
+    pub bindings: HashMap<String, ChannelBinding>,
+    topic_items: Vec<TopicIndexedItem>,
+    topic_channels: Vec<String>,
+    topic_pos: usize,
+    topic_window_now: i64,
+    topic_ready: bool,
+}
+
+impl Guide {
+    pub fn total_epg_channels(&self) -> usize {
+        self.sources.values().map(|s| s.channels.len()).sum()
+    }
+
+    pub fn clear(&mut self) {
+        self.sources.clear();
+        self.bindings.clear();
+        self.topic_items.clear();
+        self.topic_channels.clear();
+        self.topic_pos = 0;
+        self.topic_ready = false;
+    }
+
+    pub fn clear_source(&mut self, source_id: &str) {
+        self.sources.remove(source_id);
+        self.topic_ready = false;
+        self.topic_items.clear();
+    }
+
+    pub fn set_source_data(&mut self, source_id: String, data: SourceGuide) {
+        self.sources.insert(source_id, data);
+        self.topic_ready = false;
+        self.topic_items.clear();
+    }
+
+    pub fn source_needs_rehydrate(&self, source_id: &str) -> bool {
+        self.sources.get(source_id).is_some_and(|s| s.pruned)
+    }
+
+    pub fn pruned_source_ids(&self) -> Vec<String> {
+        self.sources
+            .iter()
+            .filter(|(_, sg)| sg.pruned)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Remove das fontes de menor prioridade as grades de canais que já estão cobertos por uma
+    /// fonte de maior prioridade (economia de memória em TVs com múltiplas listas XMLTV).
+    pub fn prune_shadowed(&mut self, sources: &[EpgSourceConfig]) {
+        let mut active_with_data = 0usize;
+        for s in sources {
+            if !s.enabled {
+                continue;
+            }
+            let has_progs = self
+                .sources
+                .get(&s.id)
+                .is_some_and(|sg| !sg.programmes.is_empty());
+            if !has_progs {
+                continue;
+            }
+            active_with_data += 1;
+            if active_with_data == 1 {
+                // Fonte principal ativa: mantém tudo para busca imediata e ajustes manuais.
+                continue;
+            }
+            let used_ids: HashSet<String> = self
+                .bindings
+                .values()
+                .filter(|b| b.source_id == s.id)
+                .map(|b| b.epg_id.clone())
+                .collect();
+            if let Some(sg) = self.sources.get_mut(&s.id) {
+                let before = sg.programmes.len();
+                sg.programmes.retain(|epg_id, _| used_ids.contains(epg_id));
+                if sg.programmes.len() < before {
+                    sg.pruned = true;
+                }
+            }
+        }
+    }
+
+    /// Reaplica o casamento de apenas 1 canal (ex.: após vínculo manual ou limpeza de vínculo),
+    /// evitando refazer o casamento dos outros 3.000 canais.
+    pub fn rebind_single_channel(
+        &mut self,
+        ch: &Channel,
+        sources: &[EpgSourceConfig],
+        overrides: &HashMap<String, ManualEpgBinding>,
+    ) {
+        let mut source_order = Vec::new();
+        for s in sources {
+            if s.enabled && self.sources.contains_key(&s.id) {
+                source_order.push((s.id.clone(), s.name.clone()));
+            }
+        }
+        if source_order.is_empty() {
+            for id in self.sources.keys() {
+                source_order.push((id.clone(), id.clone()));
+            }
+        }
+        let mut overrides_by_source: HashMap<String, HashMap<String, String>> = HashMap::new();
+        if let Some(ov) = overrides.get(&ch.id) {
+            let key = ov.source_id.clone().unwrap_or_default();
+            overrides_by_source
+                .entry(key)
+                .or_default()
+                .insert(ch.id.clone(), ov.epg_id.clone());
+        }
+        let empty = HashMap::new();
+        match bind_channel_with_precomputed(
+            ch,
+            self,
+            &source_order,
+            overrides,
+            &overrides_by_source,
+            &empty,
+        ) {
+            Some(b) => {
+                self.bindings.insert(ch.id.clone(), b);
+            }
+            None => {
+                self.bindings.remove(&ch.id);
+            }
+        }
+        self.topic_ready = false;
+        self.topic_items.clear();
+    }
+
+    /// Importação síncrona auxiliar (usada nos testes de integração do `iptv_wasm`).
     pub fn import(
         &mut self,
         bytes: &[u8],
@@ -161,58 +635,44 @@ impl Guide {
         keep_from: i64,
         keep_to: i64,
     ) -> Result<ImportStats, String> {
-        self.clear();
-        let mut epg_channels: Vec<EpgChannel> = Vec::new();
-        let mut kept = 0u64;
-        let stats = xmltv::for_each(Cursor::new(bytes), |item| match item {
-            XmltvItem::Channel(c) => epg_channels.push(EpgChannel::from(&c)),
-            XmltvItem::Programme(mut p) => {
-                if (keep_from > 0 && p.stop < keep_from) || (keep_to > 0 && p.start > keep_to) {
-                    return;
-                }
-                let key = std::mem::take(&mut p.channel_id);
-                if let Some(d) = p.desc.as_mut() {
-                    if d.chars().count() > MAX_DESC_CHARS {
-                        *d = d.chars().take(MAX_DESC_CHARS).collect();
-                    }
-                }
-                kept += 1;
-                self.programmes.entry(key).or_default().push(p);
-            }
-        })
-        .map_err(|e| e.to_string())?;
-        for list in self.programmes.values_mut() {
-            epg::normalize_schedule(list);
-            list.shrink_to_fit();
-        }
-        for c in &mut epg_channels {
-            c.future_programs = self.programmes.get(&c.id).map_or(0, Vec::len);
-        }
-        for m in epg::match_channels(live, &epg_channels) {
-            self.map.insert(m.channel_id, m.epg_id);
-        }
-        Ok(ImportStats {
-            epg_channels: epg_channels.len(),
-            programmes: stats.programmes,
-            kept,
-            matched: self.map.len(),
-            skipped_invalid: stats.skipped_invalid,
-        })
+        let mut job = GuideJob::new(bytes, keep_from, keep_to)?;
+        while !job.step(10_000, live)? {}
+        let (guide, stats) = job.finish()?;
+        *self = guide;
+        Ok(stats)
     }
 
-    fn list_for(&self, channel_id: &str) -> Option<&Vec<Programme>> {
-        let key = self.map.get(channel_id)?;
-        self.programmes.get(key)
+    fn source_offset_secs(sources: &[EpgSourceConfig], source_id: &str) -> i64 {
+        sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .map(|s| i64::from(s.offset_minutes) * 60)
+            .unwrap_or(0)
     }
 
-    /// Agora e próximo, com `shift_secs` já aplicado aos instantes devolvidos.
+    fn channel_schedule(
+        &self,
+        channel_id: &str,
+        sources: &[EpgSourceConfig],
+        base_shift_secs: i64,
+    ) -> Option<(&[Programme], i64)> {
+        let binding = self.bindings.get(channel_id)?;
+        let sg = self.sources.get(&binding.source_id)?;
+        let list = sg.programmes.get(&binding.epg_id)?;
+        let src_offset = Self::source_offset_secs(sources, &binding.source_id);
+        let total_shift = base_shift_secs + src_offset + binding.timeshift_secs;
+        Some((list.as_slice(), total_shift))
+    }
+
     pub fn now_next(
         &self,
         channel_id: &str,
         now: i64,
-        shift_secs: i64,
+        base_shift_secs: i64,
+        sources: &[EpgSourceConfig],
     ) -> (Option<Programme>, Option<Programme>) {
-        let Some(list) = self.list_for(channel_id) else {
+        let Some((list, shift_secs)) = self.channel_schedule(channel_id, sources, base_shift_secs)
+        else {
             return (None, None);
         };
         let t = now - shift_secs;
@@ -228,8 +688,16 @@ impl Guide {
         )
     }
 
-    pub fn window(&self, channel_id: &str, from: i64, to: i64, shift_secs: i64) -> Vec<Programme> {
-        let Some(list) = self.list_for(channel_id) else {
+    pub fn window(
+        &self,
+        channel_id: &str,
+        from: i64,
+        to: i64,
+        base_shift_secs: i64,
+        sources: &[EpgSourceConfig],
+    ) -> Vec<Programme> {
+        let Some((list, shift_secs)) = self.channel_schedule(channel_id, sources, base_shift_secs)
+        else {
             return Vec::new();
         };
         epg::window(list, from - shift_secs, to - shift_secs)
@@ -242,4 +710,220 @@ impl Guide {
             })
             .collect()
     }
+
+    pub fn channel_candidates(
+        &self,
+        ch: &Channel,
+        sources: &[EpgSourceConfig],
+        query: &str,
+        limit: usize,
+    ) -> Vec<EpgChannelCandidate> {
+        let mut entries: Vec<(Option<&str>, Option<&str>, &EpgChannel)> = Vec::new();
+        let mut seen = HashSet::new();
+        for s in sources {
+            if let Some(sg) = self.sources.get(&s.id) {
+                seen.insert(s.id.as_str());
+                for c in &sg.channels {
+                    entries.push((Some(s.id.as_str()), Some(s.name.as_str()), c));
+                }
+            }
+        }
+        for (id, sg) in &self.sources {
+            if !seen.contains(id.as_str()) {
+                for c in &sg.channels {
+                    entries.push((Some(id.as_str()), Some(id.as_str()), c));
+                }
+            }
+        }
+        let q = Some(query.trim()).filter(|q| !q.is_empty());
+        epg::search_epg_channels(ch, q, &entries, limit)
+    }
+
+    /// Inicia a indexação por temas apenas da janela atual + próximas 6 horas.
+    pub fn topic_index_begin(&mut self, live: &[Channel], now: i64) -> usize {
+        self.topic_items.clear();
+        self.topic_pos = 0;
+        self.topic_window_now = now;
+        self.topic_ready = false;
+        self.topic_channels = live
+            .iter()
+            .filter(|c| self.bindings.contains_key(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        if self.topic_channels.is_empty() {
+            self.topic_ready = true;
+        }
+        self.topic_channels.len()
+    }
+
+    pub fn topic_index_step(
+        &mut self,
+        budget: usize,
+        live: &[Channel],
+        by_id: &HashMap<String, (crate::store::Kind, u32)>,
+        sources: &[EpgSourceConfig],
+        global_shift_hours: f64,
+    ) -> bool {
+        if self.topic_ready {
+            return false;
+        }
+        let budget = budget.max(1);
+        let end = (self.topic_pos + budget).min(self.topic_channels.len());
+        let win_from = self.topic_window_now;
+        let win_to = self.topic_window_now + TOPIC_WINDOW_SECS;
+        let mut batch: Vec<TopicIndexedItem> = Vec::new();
+
+        for idx in self.topic_pos..end {
+            let cid = &self.topic_channels[idx];
+            let Some((crate::store::Kind::Live, pos)) = by_id.get(cid) else {
+                continue;
+            };
+            let ch = &live[*pos as usize];
+            let base_shift =
+                ((ch.tvg_shift.unwrap_or(0.0) + global_shift_hours) * 3600.0).round() as i64;
+            let Some((list, shift_secs)) = self.channel_schedule(cid, sources, base_shift) else {
+                continue;
+            };
+            for p in epg::window(list, win_from - shift_secs, win_to - shift_secs) {
+                let class = classify_programme(&p.title, p.category.as_deref());
+                if class.topics_mask == 0 {
+                    continue;
+                }
+                batch.push(TopicIndexedItem {
+                    topics_mask: class.topics_mask,
+                    sport_modality: class.sport_modality,
+                    dto: TopicProgrammeDto {
+                        channel_id: ch.id.clone(),
+                        channel_name: ch.name.clone(),
+                        channel_number: ch.number,
+                        channel_logo: ch.logo.clone(),
+                        title: p.title.clone(),
+                        desc: p.desc.clone(),
+                        category: p.category.clone(),
+                        start: p.start + shift_secs,
+                        stop: p.stop + shift_secs,
+                        progress: 0.0,
+                        sport_modality: class.sport_modality,
+                    },
+                });
+            }
+        }
+        self.topic_items.extend(batch);
+        self.topic_pos = end;
+        if self.topic_pos >= self.topic_channels.len() {
+            self.topic_items
+                .sort_by(|a, b| a.dto.start.cmp(&b.dto.start).then_with(|| a.dto.channel_name.cmp(&b.dto.channel_name)));
+            self.topic_ready = true;
+            return false;
+        }
+        true
+    }
+
+    pub fn is_topic_ready(&self) -> bool {
+        self.topic_ready
+    }
+
+    pub fn topic_now(
+        &self,
+        topic: Topic,
+        modality: Option<SportModality>,
+        now: i64,
+        offset: usize,
+        limit: usize,
+    ) -> TopicGuideResult {
+        if !self.topic_ready {
+            return TopicGuideResult {
+                total: 0,
+                ready: false,
+                index_ready: false,
+                topic_counts: HashMap::new(),
+                available_modalities: Vec::new(),
+                sport_modalities: Vec::new(),
+                items: Vec::new(),
+            };
+        }
+        let bit = topic.bit();
+        let mut mod_set: HashSet<SportModality> = HashSet::new();
+        let mut topic_counts: HashMap<String, usize> = HashMap::new();
+        for t in Topic::ALL {
+            topic_counts.insert(t.as_str().to_string(), 0);
+        }
+        let mut matched: Vec<&TopicProgrammeDto> = Vec::new();
+        for item in &self.topic_items {
+            if item.dto.start > now || item.dto.stop <= now {
+                continue;
+            }
+            for t in Topic::ALL {
+                if (item.topics_mask & t.bit()) != 0 {
+                    *topic_counts.entry(t.as_str().to_string()).or_insert(0) += 1;
+                }
+            }
+            if (item.topics_mask & bit) == 0 {
+                continue;
+            }
+            if topic == Topic::Sports {
+                if let Some(m) = item.sport_modality {
+                    mod_set.insert(m);
+                }
+            }
+            if let Some(want_m) = modality {
+                if item.sport_modality != Some(want_m) {
+                    continue;
+                }
+            }
+            matched.push(&item.dto);
+        }
+        let mut available_modalities: Vec<SportModality> = mod_set.into_iter().collect();
+        available_modalities.sort();
+        let total = matched.len();
+        let start = offset.min(total);
+        let end = (start + limit).min(total);
+        let items = matched[start..end]
+            .iter()
+            .map(|d| {
+                let mut cloned = (*d).clone();
+                let dur = (cloned.stop - cloned.start).max(1) as f64;
+                cloned.progress = ((now - cloned.start) as f64 / dur).clamp(0.0, 1.0);
+                cloned
+            })
+            .collect();
+        TopicGuideResult {
+            total,
+            ready: true,
+            index_ready: true,
+            topic_counts,
+            available_modalities: available_modalities.clone(),
+            sport_modalities: available_modalities,
+            items,
+        }
+    }
+
+    pub fn wishlist_matches(
+        &self,
+        live: &[Channel],
+        sources: &[EpgSourceConfig],
+        keywords: &[String],
+        seen_alerts: &HashSet<String>,
+        now: i64,
+        global_shift_hours: f64,
+    ) -> Vec<WishlistMatch> {
+        let mut list = find_wishlist_matches(keywords, live, now, |ch| {
+            let base = ((ch.tvg_shift.unwrap_or(0.0) + global_shift_hours) * 3600.0).round() as i64;
+            self.channel_schedule(&ch.id, sources, base)
+        });
+        list.retain(|m| !seen_alerts.contains(&m.alert_key));
+        list
+    }
+}
+
+pub fn normalize_error_code(err: &str) -> String {
+    let trimmed = err.trim();
+    if trimmed.starts_with("epg_") {
+        return trimmed
+            .split([':', ' '])
+            .next()
+            .unwrap_or(epg_err::IO_ERROR)
+            .to_string();
+    }
+    trimmed.to_string()
 }

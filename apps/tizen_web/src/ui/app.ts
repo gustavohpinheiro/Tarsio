@@ -14,8 +14,10 @@ import { isDevBrowser, isTizen } from '../core/platform';
 import { ResumeStore } from '../core/resume';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
+import { EpgManager } from '../core/epg';
 import { ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
+import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
@@ -65,8 +67,10 @@ export class App implements Ctx {
   resume!: ResumeStore;
   imdb!: ImdbManager;
   tmdb!: TmdbManager;
+  epg!: EpgManager;
   modal!: ModalHost;
   core!: Core;
+  private wishlist!: WishlistBanner;
   private exec!: EffectExecutor;
   private stage = document.getElementById('stage') as HTMLElement;
   private ui = document.getElementById('ui') as HTMLElement;
@@ -165,6 +169,30 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       onChange: () => this.onTmdbChange(),
     });
+    const isPlayingNow = () =>
+      this.core.snapshot().screen === 'player' ||
+      ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    this.epg = new EpgManager({
+      core,
+      net: this.net,
+      store: this.store,
+      blobs: this.blobs,
+      nowSec: () => this.nowSec(),
+      isPlaying: isPlayingNow,
+      onUserDataChanged: () => this.persistUser(),
+      onUpdated: () => {
+        this.wishlist?.poll(true);
+        this.refresh();
+      },
+      status: (e) => this.onStatus(e),
+    });
+    this.wishlist = new WishlistBanner({
+      epg: this.epg,
+      modal: this.modal,
+      isPlaying: isPlayingNow,
+      onPlayChannel: (id) => this.playItem(id),
+    });
+    this.wishlist.mount(this.stage);
     this.loader = new SourceLoader({
       core,
       net: this.net,
@@ -172,7 +200,11 @@ export class App implements Ctx {
       store: this.store,
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
-      isPlaying: () => this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle'),
+      onEpgUrls: (urls) => {
+        this.epg.registerAutoSources(urls);
+        if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
+      },
+      isPlaying: isPlayingNow,
       isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
       sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
       confirmShrink: (source, oldCount, newCount) => new Promise<boolean>((resolve) => {
@@ -373,11 +405,11 @@ export class App implements Ctx {
       if (n > 0) this.refresh();
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       const epgStart = bootTime();
-      await this.loader.loadCachedEpg().catch(() => undefined);
+      await this.epg.loadCachedAll().catch(() => undefined);
       bootMeasure('restaurar EPG', epgStart);
       this.refresh();
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      await this.loader.autoEpg().catch(() => undefined);
+      await this.epg.autoRefreshDue(false).catch(() => undefined);
       bootMeasure('EPG automático', epgStart);
       this.refresh();
       this.bootReady = true;
@@ -505,7 +537,15 @@ export class App implements Ctx {
     if (fx.length) this.exec.execute(fx.filter((e) => e.type !== 'fetch_source'));
     const snap = this.core.snapshot();
     const playing = snap.screen === 'player';
-    if (this.wasPlaying && !playing) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    if (playing) {
+      this.wishlist?.dismiss();
+    } else {
+      if (this.wasPlaying) {
+        this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+        void this.epg?.autoRefreshDue(false);
+      }
+      this.wishlist?.poll(false);
+    }
     this.wasPlaying = playing;
     if (snap.entry !== null || this.lastEntry) {
       this.lastEntry = snap.entry !== null;
@@ -538,6 +578,7 @@ export class App implements Ctx {
           this.store.save('source_results', results);
           this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
         } else this.toast(tr('status.done', src));
+        void this.epg?.rematch();
       }
       this.refresh();
     } else if (e.phase === 'error') {
@@ -865,6 +906,7 @@ export class App implements Ctx {
       return true;
     }
     if (this.overlay && this.lastRust !== 'player') return this.overlay.onKey(k);
+    if (this.lastRust !== 'player' && this.wishlist?.handleKey(k)) return true;
     const handled = this.screen?.onKey(k) ?? false;
     if (!handled && k === 'back' && this.screenKey === 'home') {
       this.modal.confirm(tr('confirm.exit'), () => this.exitApp(), tr('common.ok'));

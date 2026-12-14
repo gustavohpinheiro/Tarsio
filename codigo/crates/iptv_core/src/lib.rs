@@ -9,6 +9,7 @@ pub mod config_export;
 pub mod convenience;
 pub mod diagnostics;
 pub mod epg;
+pub mod epg_topics;
 pub mod episode;
 pub mod m3u;
 pub mod m3u_catalog;

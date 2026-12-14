@@ -14,6 +14,8 @@ use iptv_app::state::{Notice, Screen};
 use iptv_app::Core;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
+use iptv_core::epg::{epg_err, EpgSourceConfig, EpgSourceOrigin, ManualEpgBinding};
+use iptv_core::epg_topics::{self, SportModality, Topic};
 use iptv_core::m3u::{self, stable_id};
 use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, StreamOptions, Vod};
 use iptv_core::playback::PlaybackRequest;
@@ -24,7 +26,7 @@ use url::Url;
 
 use crate::episode::{classify, EntryClass};
 use crate::eps::EpBlock;
-use crate::guide::{Guide, GuideJob};
+use crate::guide::{Guide, GuideJob, GuideSourceJob, RematchJob};
 use crate::ratings::Ratings;
 use crate::store::{Account, Kind, Store};
 
@@ -82,6 +84,11 @@ pub struct UserData {
     pub pin_salt: String,
     pub pin_hash: String,
     pub locked_categories: Vec<String>,
+    pub epg_sources: Vec<EpgSourceConfig>,
+    pub epg_overrides: HashMap<String, ManualEpgBinding>,
+    pub epg_wishlist: Vec<String>,
+    pub epg_dismissed_auto: Vec<String>,
+    pub epg_wishlist_seen: HashMap<String, i64>,
 }
 
 pub struct Engine {
@@ -89,6 +96,8 @@ pub struct Engine {
     store: Store,
     guide: Guide,
     guide_job: Option<GuideJob>,
+    guide_source_job: Option<GuideSourceJob>,
+    guide_rematch_job: Option<RematchJob>,
     guide_job_epoch: u64,
     user: UserData,
     unlocked: bool,
@@ -189,6 +198,8 @@ impl Engine {
             store: Store::default(),
             guide: Guide::default(),
             guide_job: None,
+            guide_source_job: None,
+            guide_rematch_job: None,
             guide_job_epoch: 0,
             user: UserData {
                 version: 1,
@@ -1235,7 +1246,7 @@ impl Engine {
 
     pub fn remove_source_items(&mut self, source_id: &str) {
         self.store.remove_source(source_id);
-        self.guide.map.retain(|k, _| !k.starts_with(source_id));
+        self.guide.bindings.retain(|k, _| !k.starts_with(source_id));
     }
 
     // ---------------------------------------------------------------- catálogo
@@ -1312,8 +1323,8 @@ impl Engine {
             "live": self.store.live.len(),
             "vod": self.store.vod.len(),
             "series": self.store.series.len(),
-            "epg_channels": self.guide.programmes.len(),
-            "epg_matched": self.guide.map.len(),
+            "epg_channels": self.guide.total_epg_channels(),
+            "epg_matched": self.guide.bindings.len(),
         })
     }
 
@@ -1736,19 +1747,22 @@ impl Engine {
     pub fn epg_import_step(&mut self, limit: usize) -> Result<bool, String> {
         if self.guide_job_epoch != self.store.epoch {
             self.guide_job = None;
-            return Err("catálogo alterado durante importação EPG".into());
+            return Err(epg_err::CATALOG_CHANGED.into());
         }
         self.guide_job
             .as_mut()
-            .ok_or("EPG não iniciado")?
+            .ok_or(epg_err::IMPORT_NOT_STARTED)?
             .step(limit, &self.store.live)
     }
     pub fn epg_import_finish(&mut self) -> Result<Value, String> {
         if self.guide_job_epoch != self.store.epoch {
             self.guide_job = None;
-            return Err("catálogo alterado durante importação EPG".into());
+            return Err(epg_err::CATALOG_CHANGED.into());
         }
-        let job = self.guide_job.take().ok_or("EPG não iniciado")?;
+        let job = self
+            .guide_job
+            .take()
+            .ok_or(epg_err::IMPORT_NOT_STARTED)?;
         let (guide, st) = job.finish()?;
         self.guide = guide;
         Ok(
@@ -1756,8 +1770,456 @@ impl Engine {
         )
     }
 
+    pub fn epg_sources_json(&self) -> String {
+        serde_json::to_string(&self.user.epg_sources).unwrap_or_else(|_| "[]".into())
+    }
+
+    pub fn epg_pruned_sources_json(&self) -> String {
+        serde_json::to_string(&self.guide.pruned_source_ids()).unwrap_or_else(|_| "[]".into())
+    }
+
+    pub fn epg_register_auto_sources(&mut self, urls: &[String]) -> String {
+        for raw in urls {
+            let url = raw.trim();
+            if url.is_empty()
+                || self.user.epg_dismissed_auto.iter().any(|u| u == url)
+                || self.user.epg_sources.iter().any(|s| s.url == url)
+            {
+                continue;
+            }
+            let host = Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_else(|| "EPG".to_string());
+            self.user.epg_sources.push(EpgSourceConfig {
+                id: format!("epg:{}", stable_id(url)),
+                name: format!("Auto ({host})"),
+                url: url.to_string(),
+                origin: EpgSourceOrigin::AutoPlaylist,
+                enabled: true,
+                offset_minutes: 0,
+                last_loaded_at: None,
+                channel_count: 0,
+                programme_count: 0,
+                last_error: None,
+            });
+        }
+        self.epg_sources_json()
+    }
+
+    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, String> {
+        let url = url.trim();
+        let parsed = Url::parse(url).map_err(|_| epg_err::INVALID_URL.to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(epg_err::INVALID_URL.into());
+        }
+        self.user.epg_dismissed_auto.retain(|u| u != url);
+        let id = format!("epg:{}", stable_id(url));
+        let display = if name.trim().is_empty() {
+            parsed.host_str().unwrap_or("EPG").to_string()
+        } else {
+            name.trim().to_string()
+        };
+        if let Some(existing) = self
+            .user
+            .epg_sources
+            .iter_mut()
+            .find(|s| s.id == id || s.url == url)
+        {
+            existing.name = display;
+            existing.enabled = true;
+            existing.origin = EpgSourceOrigin::Manual;
+            existing.last_error = None;
+        } else {
+            self.user.epg_sources.push(EpgSourceConfig {
+                id,
+                name: display,
+                url: url.to_string(),
+                origin: EpgSourceOrigin::Manual,
+                enabled: true,
+                offset_minutes: 0,
+                last_loaded_at: None,
+                channel_count: 0,
+                programme_count: 0,
+                last_error: None,
+            });
+        }
+        Ok(self.epg_sources_json())
+    }
+
+    pub fn epg_set_source_enabled(&mut self, id: &str, enabled: bool) -> Result<String, String> {
+        let Some(src) = self.user.epg_sources.iter_mut().find(|s| s.id == id) else {
+            return Err(epg_err::UNKNOWN_SOURCE.into());
+        };
+        src.enabled = enabled;
+        Ok(self.epg_sources_json())
+    }
+
+    pub fn epg_move_source(&mut self, id: &str, delta: i32) -> Result<String, String> {
+        let Some(idx) = self.user.epg_sources.iter().position(|s| s.id == id) else {
+            return Err(epg_err::UNKNOWN_SOURCE.into());
+        };
+        let target = if delta < 0 {
+            idx.saturating_sub((-delta) as usize)
+        } else {
+            (idx + delta as usize).min(self.user.epg_sources.len().saturating_sub(1))
+        };
+        if target != idx {
+            let item = self.user.epg_sources.remove(idx);
+            self.user.epg_sources.insert(target, item);
+        }
+        Ok(self.epg_sources_json())
+    }
+
+    pub fn epg_set_source_offset(
+        &mut self,
+        id: &str,
+        offset_minutes: i32,
+    ) -> Result<String, String> {
+        let clamped = offset_minutes.clamp(-24 * 60, 24 * 60);
+        let Some(src) = self.user.epg_sources.iter_mut().find(|s| s.id == id) else {
+            return Err(epg_err::UNKNOWN_SOURCE.into());
+        };
+        src.offset_minutes = clamped;
+        Ok(self.epg_sources_json())
+    }
+
+    pub fn epg_remove_source(&mut self, id: &str) -> String {
+        if let Some(pos) = self.user.epg_sources.iter().position(|s| s.id == id) {
+            let removed = self.user.epg_sources.remove(pos);
+            if removed.origin == EpgSourceOrigin::AutoPlaylist
+                && !self.user.epg_dismissed_auto.iter().any(|u| u == &removed.url)
+            {
+                self.user.epg_dismissed_auto.push(removed.url);
+            }
+        }
+        self.guide.clear_source(id);
+        self.epg_sources_json()
+    }
+
+    pub fn epg_clear_source_cache(&mut self, id: &str) -> String {
+        if let Some(src) = self.user.epg_sources.iter_mut().find(|s| s.id == id) {
+            src.last_loaded_at = None;
+            src.channel_count = 0;
+            src.programme_count = 0;
+            src.last_error = None;
+        }
+        self.guide.clear_source(id);
+        self.epg_sources_json()
+    }
+
+    pub fn epg_set_source_error(&mut self, id: &str, error: Option<&str>) -> String {
+        if let Some(src) = self.user.epg_sources.iter_mut().find(|s| s.id == id) {
+            src.last_error = error
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        self.epg_sources_json()
+    }
+
+    pub fn epg_import_source_begin(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        keep_from: i64,
+        keep_to: i64,
+        now: i64,
+    ) -> Result<(), String> {
+        let Some(src) = self.user.epg_sources.iter().find(|s| s.id == source_id) else {
+            return Err(epg_err::UNKNOWN_SOURCE.into());
+        };
+        let job = GuideSourceJob::new(
+            source_id.to_string(),
+            bytes,
+            keep_from,
+            keep_to,
+            src.offset_minutes,
+            now,
+        )?;
+        self.guide_source_job = Some(job);
+        self.guide_job_epoch = self.store.epoch;
+        Ok(())
+    }
+
+    pub fn epg_import_source_step(&mut self, limit: usize) -> Result<bool, String> {
+        if self.guide_job_epoch != self.store.epoch {
+            self.guide_source_job = None;
+            return Err(epg_err::CATALOG_CHANGED.into());
+        }
+        self.guide_source_job
+            .as_mut()
+            .ok_or(epg_err::IMPORT_NOT_STARTED)?
+            .step(limit)
+    }
+
+    pub fn epg_import_source_finish(&mut self, now: i64) -> Result<Value, String> {
+        if self.guide_job_epoch != self.store.epoch {
+            self.guide_source_job = None;
+            return Err(epg_err::CATALOG_CHANGED.into());
+        }
+        let job = self
+            .guide_source_job
+            .take()
+            .ok_or(epg_err::IMPORT_NOT_STARTED)?;
+        let (sid, sg, stats) = job.finish();
+        if let Some(src) = self.user.epg_sources.iter_mut().find(|s| s.id == sid) {
+            src.last_loaded_at = Some(now);
+            src.channel_count = stats.epg_channels as u64;
+            src.programme_count = stats.kept;
+            src.last_error = None;
+        }
+        self.guide.set_source_data(sid, sg);
+        Ok(json!({
+            "epg_channels": stats.epg_channels,
+            "programmes": stats.programmes,
+            "kept": stats.kept,
+            "matched": self.guide.bindings.len(),
+            "skipped_invalid": stats.skipped_invalid,
+        }))
+    }
+
+    pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
+        let job = RematchJob::new(
+            &self.guide,
+            &self.user.epg_sources,
+            &self.user.epg_overrides,
+            prune_shadowed,
+        );
+        self.guide_rematch_job = Some(job);
+        self.guide_job_epoch = self.store.epoch;
+        !self.store.live.is_empty()
+    }
+
+    pub fn epg_rematch_step(&mut self, limit: usize) -> Result<bool, String> {
+        if self.guide_job_epoch != self.store.epoch {
+            self.guide_rematch_job = None;
+            return Err(epg_err::CATALOG_CHANGED.into());
+        }
+        let Some(job) = self.guide_rematch_job.as_mut() else {
+            return Ok(false);
+        };
+        Ok(job.step(limit, &self.guide, &self.store.live))
+    }
+
+    pub fn epg_rematch_finish(&mut self) -> Result<Value, String> {
+        if self.guide_job_epoch != self.store.epoch {
+            self.guide_rematch_job = None;
+            return Err(epg_err::CATALOG_CHANGED.into());
+        }
+        let matched = if let Some(job) = self.guide_rematch_job.take() {
+            job.finish(&mut self.guide, &self.user.epg_sources)
+        } else {
+            self.guide.bindings.len()
+        };
+        Ok(json!({
+            "matched": matched,
+            "pruned_sources": self.guide.pruned_source_ids(),
+        }))
+    }
+
+    pub fn epg_rematch(&mut self) -> usize {
+        self.epg_rematch_begin(true);
+        while matches!(self.epg_rematch_step(512), Ok(true)) {}
+        if let Some(job) = self.guide_rematch_job.take() {
+            job.finish(&mut self.guide, &self.user.epg_sources)
+        } else {
+            0
+        }
+    }
+
+    pub fn import_xmltv_source(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        keep_from: i64,
+        keep_to: i64,
+        now: i64,
+    ) -> Result<Value, String> {
+        self.epg_import_source_begin(source_id, bytes, keep_from, keep_to, now)?;
+        while self.epg_import_source_step(10_000)? {}
+        let mut v = self.epg_import_source_finish(now)?;
+        let matched = self.epg_rematch();
+        v["matched"] = json!(matched);
+        Ok(v)
+    }
+
+    pub fn epg_channel_binding(&self, channel_id: &str) -> Value {
+        let manual = self.user.epg_overrides.get(channel_id);
+        match self.guide.bindings.get(channel_id) {
+            Some(b) => json!({
+                "source_id": b.source_id,
+                "source_name": b.source_name,
+                "epg_id": b.epg_id,
+                "epg_display_name": b.epg_display_name,
+                "method": b.method,
+                "rule": b.method,
+                "timeshift_secs": b.timeshift_secs,
+                "is_manual": manual.is_some(),
+                "manual": manual.is_some(),
+            }),
+            None => json!(null),
+        }
+    }
+
+    pub fn epg_channel_candidates(
+        &self,
+        channel_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let Some((Kind::Live, pos)) = self.store.by_id.get(channel_id) else {
+            return Err(epg_err::UNKNOWN_CHANNEL.into());
+        };
+        let ch = &self.store.live[*pos as usize];
+        let cands = self
+            .guide
+            .channel_candidates(ch, &self.user.epg_sources, query, limit.clamp(1, 200));
+        serde_json::to_value(cands).map_err(|e| e.to_string())
+    }
+
+    pub fn set_channel_epg_override(
+        &mut self,
+        channel_id: &str,
+        epg_id: &str,
+        epg_source_id: Option<&str>,
+    ) -> Result<(), String> {
+        let Some((Kind::Live, pos)) = self.store.by_id.get(channel_id).copied() else {
+            return Err(epg_err::UNKNOWN_CHANNEL.into());
+        };
+        let eid = epg_id.trim();
+        if eid.is_empty() {
+            return Err(epg_err::EMPTY_CHANNEL_ID.into());
+        }
+        self.user.epg_overrides.insert(
+            channel_id.to_string(),
+            ManualEpgBinding {
+                epg_id: eid.to_string(),
+                source_id: epg_source_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            },
+        );
+        let ch = &self.store.live[pos as usize];
+        self.guide
+            .rebind_single_channel(ch, &self.user.epg_sources, &self.user.epg_overrides);
+        Ok(())
+    }
+
+    pub fn clear_channel_epg_override(&mut self, channel_id: &str) {
+        self.user.epg_overrides.remove(channel_id);
+        if let Some((Kind::Live, pos)) = self.store.by_id.get(channel_id).copied() {
+            let ch = &self.store.live[pos as usize];
+            self.guide
+                .rebind_single_channel(ch, &self.user.epg_sources, &self.user.epg_overrides);
+        }
+    }
+
+    pub fn epg_topic_index_begin(&mut self, now: i64) -> usize {
+        self.guide.topic_index_begin(&self.store.live, now)
+    }
+
+    pub fn epg_topic_index_step(&mut self, budget: usize) -> bool {
+        let g = self.core.snapshot().settings.epg_shift_hours;
+        self.guide.topic_index_step(
+            budget,
+            &self.store.live,
+            &self.store.by_id,
+            &self.user.epg_sources,
+            g,
+        )
+    }
+
+    pub fn epg_is_topic_index_ready(&self) -> bool {
+        self.guide.is_topic_ready()
+    }
+
+    pub fn epg_topic_now(
+        &self,
+        topic: &str,
+        modality: Option<&str>,
+        now: i64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let top = Topic::parse(topic).ok_or_else(|| epg_err::UNKNOWN_TOPIC.to_string())?;
+        let mod_parsed = match modality.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(m) => Some(
+                SportModality::parse(m).ok_or_else(|| epg_err::UNKNOWN_MODALITY.to_string())?,
+            ),
+            None => None,
+        };
+        let res = self
+            .guide
+            .topic_now(top, mod_parsed, now, offset, limit.clamp(1, 200));
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    }
+
+    pub fn epg_wishlist_json(&self) -> String {
+        serde_json::to_string(&self.user.epg_wishlist).unwrap_or_else(|_| "[]".into())
+    }
+
+    pub fn epg_add_wishlist(&mut self, keyword: &str) -> Result<String, String> {
+        let trimmed = keyword.trim();
+        let kf = epg_topics::normalize_wishlist_keyword(trimmed);
+        if kf.is_empty() {
+            return Err(epg_err::EMPTY_KEYWORD.into());
+        }
+        if !self
+            .user
+            .epg_wishlist
+            .iter()
+            .any(|k| epg_topics::normalize_wishlist_keyword(k) == kf)
+        {
+            self.user.epg_wishlist.push(trimmed.to_string());
+        }
+        Ok(self.epg_wishlist_json())
+    }
+
+    pub fn epg_remove_wishlist(&mut self, keyword: &str) -> String {
+        let kf = epg_topics::normalize_wishlist_keyword(keyword);
+        self.user
+            .epg_wishlist
+            .retain(|k| epg_topics::normalize_wishlist_keyword(k) != kf);
+        self.epg_wishlist_json()
+    }
+
+    pub fn epg_mark_wishlist_seen(&mut self, alert_key: &str, seen_at: i64) {
+        let cutoff = seen_at.saturating_sub(14 * 86_400);
+        self.user.epg_wishlist_seen.retain(|_, ts| *ts >= cutoff);
+        if !alert_key.trim().is_empty() {
+            self.user
+                .epg_wishlist_seen
+                .insert(alert_key.to_string(), seen_at);
+        }
+    }
+
+    pub fn epg_wishlist_matches(&self, now: i64) -> Value {
+        let cutoff = now.saturating_sub(14 * 86_400);
+        let seen: HashSet<String> = self
+            .user
+            .epg_wishlist_seen
+            .iter()
+            .filter(|(_, ts)| **ts >= cutoff)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let g = self.core.snapshot().settings.epg_shift_hours;
+        let matches = self.guide.wishlist_matches(
+            &self.store.live,
+            &self.user.epg_sources,
+            &self.user.epg_wishlist,
+            &seen,
+            now,
+            g,
+        );
+        serde_json::to_value(matches).unwrap_or_else(|_| json!([]))
+    }
+
     pub fn clear_epg(&mut self) {
         self.guide.clear();
+        self.guide_job = None;
+        self.guide_source_job = None;
+        self.guide_rematch_job = None;
     }
 
     fn shift_secs(&self, ch: &Channel) -> i64 {
@@ -1766,7 +2228,7 @@ impl Engine {
     }
 
     fn prog_json(p: &Programme, now: i64) -> Value {
-        json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc,
+        json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc, "cat": p.category,
                "p": iptv_core::epg::progress(p, now)})
     }
 
@@ -1777,7 +2239,9 @@ impl Engine {
                 continue;
             };
             let ch = &self.store.live[*pos as usize];
-            let (cur, next) = self.guide.now_next(id, now, self.shift_secs(ch));
+            let (cur, next) =
+                self.guide
+                    .now_next(id, now, self.shift_secs(ch), &self.user.epg_sources);
             if cur.is_none() && next.is_none() {
                 continue;
             }
@@ -1799,12 +2263,14 @@ impl Engine {
                 continue;
             };
             let ch = &self.store.live[*pos as usize];
-            let list = self.guide.window(id, from, to, self.shift_secs(ch));
+            let list = self
+                .guide
+                .window(id, from, to, self.shift_secs(ch), &self.user.epg_sources);
             out.insert(
                 id.clone(),
                 Value::Array(
                     list.iter()
-                        .map(|p| json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc}))
+                        .map(|p| json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc, "cat": p.category}))
                         .collect(),
                 ),
             );

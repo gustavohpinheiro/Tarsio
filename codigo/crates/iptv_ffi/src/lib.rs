@@ -7,7 +7,7 @@
 
 mod types;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -48,6 +48,8 @@ fn unix_now() -> i64 {
 }
 
 type Res<T> = Result<T, FfiError>;
+type ChannelBindingsMap = Arc<HashMap<String, iptv_store::ChannelBinding>>;
+type SourceBindingsCache = Arc<Mutex<HashMap<String, ChannelBindingsMap>>>;
 
 /// Núcleo do aplicativo exposto ao Android.
 #[derive(uniffi::Object)]
@@ -56,6 +58,7 @@ pub struct Engine {
     data_dir: PathBuf,
     active: Arc<Mutex<Option<String>>>,
     dns: iptv_net::DnsHandle,
+    epg_bindings: SourceBindingsCache,
 }
 
 fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
@@ -204,6 +207,35 @@ impl Engine {
         self.rt.dispatch(Action::AddSource(source));
         id
     }
+
+    fn invalidate_epg_bindings(&self) {
+        lock(&self.epg_bindings).clear();
+    }
+
+    fn cached_bindings_for(
+        &self,
+        st: &Store,
+        source_id: &str,
+        now: i64,
+    ) -> Res<Arc<HashMap<String, iptv_store::ChannelBinding>>> {
+        if let Some(hit) = lock(&self.epg_bindings).get(source_id).cloned() {
+            return Ok(hit);
+        }
+        let resolved = Arc::new(st.resolve_epg_bindings(source_id, now)?);
+        lock(&self.epg_bindings).insert(source_id.to_string(), Arc::clone(&resolved));
+        Ok(resolved)
+    }
+
+    fn ensure_legacy_epg_migrated(&self) -> Option<String> {
+        let url = self
+            .rt
+            .read(|st| st.get_setting(SETTING_EPG_URL).ok().flatten())
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())?;
+        self.rt
+            .write(|st| st.migrate_legacy_epg_url(Some(&url)).ok().flatten())
+            .map(|s| s.id)
+    }
 }
 
 #[uniffi::export]
@@ -241,11 +273,17 @@ impl Engine {
             mode.as_deref().unwrap_or(""),
             custom.as_deref().unwrap_or(""),
         ));
+        // Migra URL legada de EPG (Android) para fonte estruturada sem perder configuração
+        let legacy_epg = rt.read(|st| st.get_setting(SETTING_EPG_URL).ok().flatten());
+        if let Some(u) = legacy_epg.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = rt.write(|st| st.migrate_legacy_epg_url(Some(u)));
+        }
         Ok(Arc::new(Self {
             rt,
             data_dir: dir,
             active: Arc::new(Mutex::new(active)),
             dns,
+            epg_bindings: Arc::new(Mutex::new(HashMap::new())),
         }))
     }
 
@@ -260,6 +298,7 @@ impl Engine {
         };
         let rt = self.rt.clone();
         let active = Arc::clone(&self.active);
+        let epg_bindings = Arc::clone(&self.epg_bindings);
         self.rt.set_listener(Some(Arc::new(move |ev| match ev {
             RuntimeEvent::StateChanged => l.on_state(build_snapshot(&rt, &active)),
             RuntimeEvent::SourceRefreshStarted { source_id } => {
@@ -272,6 +311,7 @@ impl Engine {
                 vod,
                 series,
             } => {
+                lock(&epg_bindings).remove(&source_id);
                 l.on_event(EngineEvent::SourceRefreshed {
                     source_id,
                     channels,
@@ -285,7 +325,8 @@ impl Engine {
                 l.on_state(build_snapshot(&rt, &active));
             }
             RuntimeEvent::EpgImported { programmes } => {
-                l.on_event(EngineEvent::EpgImported { programmes })
+                lock(&epg_bindings).clear();
+                l.on_event(EngineEvent::EpgImported { programmes });
             }
             RuntimeEvent::EpgFailed { message } => l.on_event(EngineEvent::EpgFailed { message }),
             RuntimeEvent::ImdbChanged => l.on_event(EngineEvent::ImdbChanged),
@@ -1005,20 +1046,40 @@ impl Engine {
     // ------------------------------------------------------------------------ EPG
 
     pub fn epg_url(&self) -> Option<String> {
-        self.rt
+        let legacy = self
+            .rt
             .read(|st| st.get_setting(SETTING_EPG_URL).ok().flatten())
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+        if legacy.is_some() {
+            return legacy;
+        }
+        self.rt.read(|st| {
+            st.epg_sources().ok().and_then(|list| {
+                list.into_iter()
+                    .find(|s| s.enabled)
+                    .map(|s| s.url)
+            })
+        })
     }
 
-    /// Define a URL do guia (XMLTV); vazia remove. Importa em segundo plano.
+    /// Define a URL do guia (XMLTV); vazia remove. Migra para `epg_sources` e importa pelo
+    /// caminho estruturado (Android).
     pub fn set_epg_url(&self, url: Option<String>) {
         let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
-        self.rt.write(|st| {
+        let migrated = self.rt.write(|st| {
             st.set_setting(SETTING_EPG_URL, url.as_deref().unwrap_or(""))
                 .ok();
             st.set_setting(SETTING_EPG_LAST, "0").ok();
+            st.migrate_legacy_epg_url(url.as_deref()).ok().flatten()
         });
-        if let Some(u) = url {
-            self.import_epg(u);
+        self.invalidate_epg_bindings();
+        if let Some(src) = migrated {
+            self.rt.import_epg_source_async(src.id);
+            self.rt.write(|st| {
+                st.set_setting(SETTING_EPG_LAST, &unix_now().to_string())
+                    .ok()
+            });
         }
     }
 
@@ -1036,38 +1097,59 @@ impl Engine {
 
     /// Reimporta o guia se a última importação for antiga. Chame ao abrir o app.
     pub fn refresh_epg_if_stale(&self) {
-        let Some(url) = self.epg_url().filter(|u| !u.is_empty()) else {
-            return;
-        };
-        let last: i64 = self
+        let _ = self.ensure_legacy_epg_migrated();
+        let now = unix_now();
+        let sources = self
             .rt
-            .read(|st| st.get_setting(SETTING_EPG_LAST).ok().flatten())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        if unix_now() - last > EPG_STALE_SECS {
-            self.import_epg(url);
+            .read(|st| st.epg_sources().unwrap_or_default());
+        for s in sources {
+            if !s.enabled {
+                continue;
+            }
+            let last = s.last_loaded_at.unwrap_or(0);
+            if now - last > EPG_STALE_SECS {
+                self.rt.import_epg_source_async(s.id);
+            }
         }
+        self.rt
+            .write(|st| st.set_setting(SETTING_EPG_LAST, &now.to_string()).ok());
     }
 
     pub fn refresh_epg(&self) {
-        if let Some(u) = self.epg_url().filter(|u| !u.is_empty()) {
-            self.import_epg(u);
+        let _ = self.ensure_legacy_epg_migrated();
+        let sources = self
+            .rt
+            .read(|st| st.epg_sources().unwrap_or_default());
+        for s in sources {
+            if s.enabled {
+                self.rt.import_epg_source_async(s.id);
+            }
         }
+        self.rt.write(|st| {
+            st.set_setting(SETTING_EPG_LAST, &unix_now().to_string())
+                .ok()
+        });
     }
 
     /// Importa um XMLTV (texto ou gzip) enviado como bytes. Devolve os programas gravados.
     pub fn import_epg_bytes(&self, bytes: Vec<u8>) -> Res<u64> {
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        Ok(self
+        let n = self
             .rt
-            .import_epg_reader(std::io::Cursor::new(bytes), &cancel)?)
+            .import_epg_reader(std::io::Cursor::new(bytes), &cancel)?;
+        self.invalidate_epg_bindings();
+        Ok(n)
     }
 
     /// Programa atual e o seguinte de cada canal (ids de canal da fonte ativa).
+    /// Usa o cache de vínculos canal↔EPG e faz fallback para as tabelas legadas se não houver
+    /// fontes novas carregadas.
     pub fn now_next(&self, channel_ids: Vec<String>) -> Res<Vec<NowNext>> {
         let src = self.active_source()?;
         let now = unix_now();
         self.rt.read(|st| {
+            let bindings = self.cached_bindings_for(st, &src, now)?;
+            let has_new = st.has_any_epg_source_programmes().unwrap_or(false);
             let mut out = Vec::with_capacity(channel_ids.len());
             for id in channel_ids {
                 let mut nn = NowNext {
@@ -1077,14 +1159,27 @@ impl Engine {
                     progress: 0.0,
                 };
                 if let Some(ch) = st.channel(&src, &id)? {
-                    if let Some(tvg) = ch.tvg_id.as_deref() {
-                        let shift = self.shift_secs(ch.tvg_shift);
-                        let (cur, next) = st.now_next(tvg, now - shift)?;
+                    if let Some(b) = bindings.get(&id) {
+                        let shift = self.shift_secs(ch.tvg_shift)
+                            + i64::from(b.offset_minutes) * 60
+                            + b.timeshift_secs;
+                        let (cur, next) =
+                            st.source_now_next(&b.epg_source_id, &b.epg_channel_id, now - shift)?;
                         if let Some(c) = &cur {
                             nn.progress = iptv_core::epg::progress(c, now - shift) as f32;
                         }
                         nn.now = cur.map(|p| ProgrammeItem::from_programme(&id, p, shift));
                         nn.next = next.map(|p| ProgrammeItem::from_programme(&id, p, shift));
+                    } else if !has_new {
+                        if let Some(tvg) = ch.tvg_id.as_deref() {
+                            let shift = self.shift_secs(ch.tvg_shift);
+                            let (cur, next) = st.now_next(tvg, now - shift)?;
+                            if let Some(c) = &cur {
+                                nn.progress = iptv_core::epg::progress(c, now - shift) as f32;
+                            }
+                            nn.now = cur.map(|p| ProgrammeItem::from_programme(&id, p, shift));
+                            nn.next = next.map(|p| ProgrammeItem::from_programme(&id, p, shift));
+                        }
                     }
                 }
                 out.push(nn);
@@ -1101,22 +1196,261 @@ impl Engine {
         to: i64,
     ) -> Res<Vec<ProgrammeItem>> {
         let src = self.active_source()?;
+        let now = unix_now();
         self.rt.read(|st| {
+            let bindings = self.cached_bindings_for(st, &src, now)?;
+            let has_new = st.has_any_epg_source_programmes().unwrap_or(false);
             let mut out = Vec::new();
             for id in channel_ids {
                 let Some(ch) = st.channel(&src, &id)? else {
                     continue;
                 };
-                let Some(tvg) = ch.tvg_id.as_deref() else {
-                    continue;
-                };
-                let shift = self.shift_secs(ch.tvg_shift);
-                for p in st.epg_window(&[tvg], from - shift, to - shift)? {
-                    out.push(ProgrammeItem::from_programme(&id, p, shift));
+                if let Some(b) = bindings.get(&id) {
+                    let shift = self.shift_secs(ch.tvg_shift)
+                        + i64::from(b.offset_minutes) * 60
+                        + b.timeshift_secs;
+                    for p in st.source_epg_window(
+                        &b.epg_source_id,
+                        &b.epg_channel_id,
+                        from - shift,
+                        to - shift,
+                    )? {
+                        out.push(ProgrammeItem::from_programme(&id, p, shift));
+                    }
+                } else if !has_new {
+                    if let Some(tvg) = ch.tvg_id.as_deref() {
+                        let shift = self.shift_secs(ch.tvg_shift);
+                        for p in st.epg_window(&[tvg], from - shift, to - shift)? {
+                            out.push(ProgrammeItem::from_programme(&id, p, shift));
+                        }
+                    }
                 }
             }
             Ok(out)
         })
+    }
+
+    // --------------------------------------------------- EPG robusto (fontes, vínculo, temas, desejos)
+
+    pub fn epg_sources(&self) -> Res<Vec<EpgSourceInfo>> {
+        self.rt.read(|st| {
+            Ok(st
+                .epg_sources()?
+                .into_iter()
+                .map(epg_source_to_ffi)
+                .collect())
+        })
+    }
+
+    pub fn add_epg_source(&self, name: String, url: String) -> Res<EpgSourceInfo> {
+        let created = self.rt.write(|st| st.add_manual_epg_source(&name, &url))?;
+        self.invalidate_epg_bindings();
+        Ok(epg_source_to_ffi(created))
+    }
+
+    pub fn set_epg_source_enabled(&self, id: String, enabled: bool) -> Res<()> {
+        self.rt.write(|st| st.set_epg_source_enabled(&id, enabled))?;
+        self.invalidate_epg_bindings();
+        Ok(())
+    }
+
+    pub fn move_epg_source(&self, id: String, delta: i32) -> Res<()> {
+        self.rt.write(|st| st.move_epg_source(&id, delta))?;
+        self.invalidate_epg_bindings();
+        Ok(())
+    }
+
+    pub fn set_epg_source_offset(&self, id: String, offset_minutes: i32) -> Res<i32> {
+        let v = self
+            .rt
+            .write(|st| st.set_epg_source_offset(&id, offset_minutes))?;
+        self.invalidate_epg_bindings();
+        Ok(v)
+    }
+
+    pub fn remove_epg_source(&self, id: String) -> Res<()> {
+        self.rt.write(|st| st.remove_epg_source(&id))?;
+        self.invalidate_epg_bindings();
+        Ok(())
+    }
+
+    pub fn clear_epg_source_cache(&self, id: String) -> Res<()> {
+        self.rt.write(|st| st.clear_epg_source_cache(&id))?;
+        self.invalidate_epg_bindings();
+        Ok(())
+    }
+
+    pub fn refresh_epg_source(&self, id: String) {
+        self.rt.import_epg_source_async(id);
+    }
+
+    pub fn epg_channel_candidates(
+        &self,
+        channel_id: String,
+        query: String,
+        limit: u32,
+    ) -> Res<Vec<EpgChannelCandidateInfo>> {
+        let src = self.active_source()?;
+        let now = unix_now();
+        let q = query.trim().to_string();
+        let list = self.rt.read(|st| {
+            st.epg_candidates(
+                &src,
+                &channel_id,
+                (!q.is_empty()).then_some(q.as_str()),
+                limit.clamp(1, 200) as usize,
+                now,
+            )
+        })?;
+        Ok(list
+            .into_iter()
+            .map(|c| EpgChannelCandidateInfo {
+                epg_id: c.epg_id,
+                display_name: c.display_name,
+                source_id: c.source_id,
+                source_name: c.source_name,
+                future_programs: c.future_programs as u32,
+                score: c.score,
+            })
+            .collect())
+    }
+
+    pub fn set_channel_epg_override(
+        &self,
+        channel_id: String,
+        epg_source_id: Option<String>,
+        epg_channel_id: String,
+    ) -> Res<()> {
+        let src = self.active_source()?;
+        self.rt.write(|st| {
+            st.set_channel_epg_override(
+                &src,
+                &channel_id,
+                epg_source_id.as_deref(),
+                &epg_channel_id,
+            )
+        })?;
+        self.invalidate_epg_bindings();
+        Ok(())
+    }
+
+    pub fn clear_channel_epg_override(&self, channel_id: String) -> Res<()> {
+        let src = self.active_source()?;
+        self.rt
+            .write(|st| st.clear_channel_epg_override(&src, &channel_id))?;
+        self.invalidate_epg_bindings();
+        Ok(())
+    }
+
+    pub fn epg_topic_now(
+        &self,
+        topic: EpgTopic,
+        modality: Option<EpgSportModality>,
+        offset: u32,
+        limit: u32,
+    ) -> Res<TopicGuideResult> {
+        let src = self.active_source()?;
+        let now = unix_now();
+        let g = self.rt.snapshot().settings.epg_shift_hours;
+        let page = self.rt.read(|st| {
+            st.topic_guide_now(
+                &src,
+                topic_from_ffi(topic),
+                modality.map(modality_from_ffi),
+                now,
+                g,
+                offset as usize,
+                limit.clamp(1, 200) as usize,
+            )
+        })?;
+        Ok(TopicGuideResult {
+            total: page.total as u32,
+            items: page
+                .items
+                .into_iter()
+                .map(|r| TopicProgrammeItem {
+                    channel_id: r.channel_id,
+                    channel_name: r.channel_name,
+                    channel_number: r.channel_number,
+                    channel_logo: r.channel_logo,
+                    title: r.title,
+                    desc: r.desc,
+                    category: r.category,
+                    start: r.start,
+                    stop: r.stop,
+                    progress: r.progress,
+                    sport_modality: r.sport_modality.map(modality_to_ffi),
+                })
+                .collect(),
+            sport_modalities: page
+                .sport_modalities
+                .into_iter()
+                .map(modality_to_ffi)
+                .collect(),
+        })
+    }
+
+    pub fn epg_wishlist(&self) -> Res<Vec<String>> {
+        let pid = self.profile_id();
+        Ok(self.rt.read(|st| st.epg_wishlist(pid))?)
+    }
+
+    pub fn add_epg_wishlist(&self, keyword: String) -> Res<Vec<String>> {
+        let pid = self.profile_id();
+        Ok(self.rt.write(|st| st.add_epg_wishlist(pid, &keyword))?)
+    }
+
+    pub fn remove_epg_wishlist(&self, keyword: String) -> Res<Vec<String>> {
+        let pid = self.profile_id();
+        Ok(self.rt.write(|st| st.remove_epg_wishlist(pid, &keyword))?)
+    }
+
+    pub fn mark_epg_wishlist_seen(&self, alert_key: String) -> Res<()> {
+        let pid = self.profile_id();
+        let now = unix_now();
+        Ok(self
+            .rt
+            .write(|st| st.mark_epg_wishlist_seen(pid, &alert_key, now))?)
+    }
+
+    pub fn epg_wishlist_matches(&self) -> Res<Vec<WishlistMatchInfo>> {
+        let pid = self.profile_id();
+        let src = self.active_source()?;
+        let now = unix_now();
+        let g = self.rt.snapshot().settings.epg_shift_hours;
+        let list = self
+            .rt
+            .read(|st| st.epg_wishlist_matches(pid, &src, now, g))?;
+        Ok(list
+            .into_iter()
+            .map(|m| WishlistMatchInfo {
+                keyword: m.keyword,
+                channel_id: m.channel_id,
+                channel_name: m.channel_name,
+                channel_number: m.channel_number,
+                channels: m
+                    .channels
+                    .into_iter()
+                    .map(|c| WishlistChannelOptionInfo {
+                        channel_id: c.channel_id,
+                        channel_name: c.channel_name,
+                        channel_number: c.channel_number,
+                    })
+                    .collect(),
+                programme_title: m.programme_title,
+                start: m.start,
+                stop: m.stop,
+                is_live: m.is_live,
+                minutes_until: m.minutes_until,
+                alert_key: m.alert_key,
+            })
+            .collect())
+    }
+
+    /// Traduz um código de erro EPG (`epg_*`) para o idioma atual.
+    pub fn epg_error_text(&self, code: String) -> String {
+        let lang = self.rt.snapshot().settings.language;
+        i18n::translate_epg_error(lang, &code)
     }
 
     // ------------------------------------------------------------------ reprodução
@@ -1647,16 +1981,6 @@ impl Engine {
 }
 
 impl Engine {
-    fn import_epg(&self, url: String) {
-        let rt = self.rt.clone();
-        rt.import_epg_url_async(url);
-        // marca como importado já (evita reentradas em sequência); falhas reaparecem no evento
-        self.rt.write(|st| {
-            st.set_setting(SETTING_EPG_LAST, &unix_now().to_string())
-                .ok()
-        });
-    }
-
     fn after_source_added(&self) {
         let s = self.rt.snapshot();
         if s.screen == Screen::Onboarding
@@ -1759,4 +2083,68 @@ pub fn source_retry_due(
     now_ms: i64,
 ) -> bool {
     iptv_app::refresh::retry_due(hours, last_attempt_ms, failures, now_ms)
+}
+
+fn epg_source_to_ffi(s: iptv_core::epg::EpgSourceConfig) -> EpgSourceInfo {
+    EpgSourceInfo {
+        id: s.id,
+        name: s.name,
+        url: s.url,
+        origin: match s.origin {
+            iptv_core::epg::EpgSourceOrigin::Manual => EpgSourceOriginKind::Manual,
+            iptv_core::epg::EpgSourceOrigin::AutoPlaylist => EpgSourceOriginKind::AutoPlaylist,
+        },
+        enabled: s.enabled,
+        offset_minutes: s.offset_minutes,
+        last_loaded_at: s.last_loaded_at,
+        channel_count: s.channel_count,
+        programme_count: s.programme_count,
+        last_error: s.last_error,
+    }
+}
+
+fn topic_from_ffi(t: EpgTopic) -> iptv_core::epg_topics::Topic {
+    use iptv_core::epg_topics::Topic as T;
+    match t {
+        EpgTopic::Sports => T::Sports,
+        EpgTopic::Movies => T::Movies,
+        EpgTopic::Series => T::Series,
+        EpgTopic::News => T::News,
+        EpgTopic::Kids => T::Kids,
+        EpgTopic::Documentaries => T::Documentaries,
+    }
+}
+
+fn modality_from_ffi(m: EpgSportModality) -> iptv_core::epg_topics::SportModality {
+    use iptv_core::epg_topics::SportModality as M;
+    match m {
+        EpgSportModality::Football => M::Football,
+        EpgSportModality::Basketball => M::Basketball,
+        EpgSportModality::Motorsport => M::Motorsport,
+        EpgSportModality::Tennis => M::Tennis,
+        EpgSportModality::Fighting => M::Fighting,
+        EpgSportModality::Volleyball => M::Volleyball,
+        EpgSportModality::AmericanFootball => M::AmericanFootball,
+        EpgSportModality::Baseball => M::Baseball,
+        EpgSportModality::Golf => M::Golf,
+        EpgSportModality::Cycling => M::Cycling,
+        EpgSportModality::Esports => M::Esports,
+    }
+}
+
+fn modality_to_ffi(m: iptv_core::epg_topics::SportModality) -> EpgSportModality {
+    use iptv_core::epg_topics::SportModality as M;
+    match m {
+        M::Football => EpgSportModality::Football,
+        M::Basketball => EpgSportModality::Basketball,
+        M::Motorsport => EpgSportModality::Motorsport,
+        M::Tennis => EpgSportModality::Tennis,
+        M::Fighting => EpgSportModality::Fighting,
+        M::Volleyball => EpgSportModality::Volleyball,
+        M::AmericanFootball => EpgSportModality::AmericanFootball,
+        M::Baseball => EpgSportModality::Baseball,
+        M::Golf => EpgSportModality::Golf,
+        M::Cycling => EpgSportModality::Cycling,
+        M::Esports => EpgSportModality::Esports,
+    }
 }
