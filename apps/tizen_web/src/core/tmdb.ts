@@ -309,9 +309,13 @@ export class TmdbManager {
     const preflight = this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, true, false, 1, 0);
     if (!preflight) return false;
     const im = this.d.imdb;
-    const eligible = (queue: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue, this.counts.unapplied);
-    // Evita calcular a fila quando outra condição já impede a varredura.
-    if (!eligible(1) || !eligible(this.queueCount(this.meta.all))) return false;
+    const eligible = (queue: number, unapplied: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue, unapplied);
+    // Não calcula fila nem contagens enquanto o IMDb impede a varredura.
+    if (!eligible(1, 0)) return false;
+    const queue = this.queueCount(this.meta.all);
+    // A fila não vazia já basta: consultar contagens pode percorrer todo o catálogo.
+    const unapplied = queue > 0 ? 0 : this.counts.unapplied;
+    if (!eligible(queue, unapplied)) return false;
     void this.run(false);
     return true;
   }

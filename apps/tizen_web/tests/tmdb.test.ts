@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -371,6 +371,24 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.autoCheck()).toBe(false); // já em execução
     while (s.tm.state.running) await new Promise((r) => setTimeout(r, 5));
     expect(s.tm.counts.confirmed).toBe(1);
+  });
+
+  it('autoCheck só lê contagens quando a fila está vazia', () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    const counts = vi.spyOn(s.tm, 'counts', 'get').mockReturnValue({ confirmed: 0, checked: 0, unapplied: 1 });
+    const queue = vi.spyOn(s.tm, 'queueCount').mockReturnValue(2);
+    vi.spyOn(s.tm, 'run').mockResolvedValue(undefined);
+    s.imdb.meta.updatedAt = 0;
+    expect(s.tm.autoCheck()).toBe(false);
+    expect(queue).not.toHaveBeenCalled();
+    expect(counts).not.toHaveBeenCalled();
+    s.imdb.meta.updatedAt = NOW;
+    expect(s.tm.autoCheck()).toBe(true);
+    expect(counts).not.toHaveBeenCalled();
+    queue.mockReturnValue(0);
+    expect(s.tm.autoCheck()).toBe(true);
+    expect(counts).toHaveBeenCalledTimes(1);
   });
 
   it('clearKey remove a chave do cofre', () => {
