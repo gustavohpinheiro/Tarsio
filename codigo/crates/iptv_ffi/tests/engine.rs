@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use iptv_ffi::{
-    AppSnapshot, Engine, EngineEvent, FfiError, ItemSort, KeyAction, MediaKind, OnboardingStep,
+    AppSnapshot, ChildCategoryGrant, ChildProfilePolicy, Engine, EngineEvent, FavoriteRef, FfiError, ItemSort, KeyAction, MediaKind, OnboardingStep,
     ScreenId, SecretStore, StateListener, UiAction,
 };
 
@@ -78,6 +78,126 @@ fn with_m3u(dir: &std::path::Path) -> (Arc<Engine>, String) {
         .unwrap();
     assert!(e.wait_idle(20_000));
     (e, id)
+}
+
+#[test]
+fn fontes_e_categorias_sao_configuraveis_na_ponte_nativa() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, source) = with_m3u(dir.path());
+    let cats = e.categories_for_source(source.clone(), MediaKind::Live, true).unwrap();
+    assert_eq!(cats.len(), 2);
+    let items = e.items_page(MediaKind::Live, Some(cats[0].id.clone()), None, 10).unwrap().items;
+    e.hide_categories(source.clone(), MediaKind::Live, vec![cats[0].id.clone()], true).unwrap();
+    assert!(e.channel(source.clone(), items[0].id.clone()).unwrap().is_none());
+    assert_eq!(e.categories(MediaKind::Live).unwrap().len(), 1);
+    assert_eq!(e.categories_for_source(source.clone(), MediaKind::Live, true).unwrap().len(), 2);
+    e.reorder_categories(source.clone(), MediaKind::Live, vec![cats[1].id.clone()], "top".into()).unwrap();
+    assert_eq!(e.categories_for_source(source.clone(), MediaKind::Live, true).unwrap()[0].id, cats[1].id);
+    e.set_source_enabled(source.clone(), false).unwrap();
+    assert!(!e.source_enabled(source.clone()).unwrap());
+    e.enable_all_sources().unwrap();
+    assert!(e.source_enabled(source).unwrap());
+}
+
+#[test]
+fn perfil_infantil_nao_altera_fontes_ou_outros_perfis_sem_sair() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, source) = with_m3u(dir.path());
+    e.set_pin("1234".into()).unwrap();
+    let kid = e.add_profile("Criança".into()).unwrap();
+    let adult = e.profiles().unwrap().into_iter().find(|p| p.id != kid).unwrap().id;
+    e.set_child_policy(kid, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    e.dispatch(UiAction::Navigate { screen: ScreenId::Settings });
+    assert_eq!(e.snapshot().screen, ScreenId::Settings);
+    e.select_profile(kid).unwrap();
+    assert_ne!(e.snapshot().screen, ScreenId::Settings);
+    assert!(e.rename_profile(adult, "Alterado".into()).is_err());
+    assert!(e.remove_profile(adult).is_err());
+    assert!(e.add_source_m3u("Outra".into(), "http://example.org/list".into(), None, None).is_err());
+    assert!(e.add_source_m3u_bytes("Outra".into(), M3U.as_bytes().to_vec()).is_err());
+    e.remove_source(source.clone());
+    assert!(e.snapshot().sources.iter().any(|s| s.id == source));
+    e.dispatch(UiAction::RemoveSource { source_id: source.clone() });
+    assert!(e.snapshot().sources.iter().any(|s| s.id == source));
+    e.dispatch(UiAction::Navigate { screen: ScreenId::Settings });
+    assert_ne!(e.snapshot().screen, ScreenId::Settings);
+    e.select_profile_with_pin(adult, "1234".into()).unwrap();
+    assert!(e.rename_profile(adult, "Alterado".into()).is_ok());
+}
+
+#[test]
+fn versoes_nativas_respeitam_ano_e_lembram_escolha() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let list = "#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Filme (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Filmes\",Filme (2020) DUB\nhttp://x/movie/b.mp4\n#EXTINF:-1 group-title=\"Filmes\",Filme (2021) HD\nhttp://x/movie/c.mp4\n";
+    let source = e.add_source_m3u_bytes("Lista".into(), list.as_bytes().to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let items = e.items_page(MediaKind::Movie, None, None, 10).unwrap().items;
+    let base = FavoriteRef { source_id: source.clone(), kind: MediaKind::Movie, item_id: items[0].id.clone() };
+    let versions = e.versions(base.clone()).unwrap();
+    assert_eq!(versions.len(), 2);
+    let chosen = FavoriteRef { source_id: source, kind: MediaKind::Movie, item_id: versions[1].id.clone() };
+    e.choose_version(chosen.clone()).unwrap();
+    assert_eq!(e.preferred_version(base).unwrap().unwrap().id, chosen.item_id);
+}
+
+#[test]
+fn pastas_favoritos_lote_e_isolamento_por_perfil() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, source) = with_m3u(dir.path());
+    let a = e.channel_by_number(5).unwrap().unwrap();
+    let b = e.channel_by_number(6).unwrap().unwrap();
+    let refs: Vec<_> = [a.id.clone(), b.id.clone()].into_iter().map(|item_id| FavoriteRef { source_id: source.clone(), kind: MediaKind::Live, item_id }).collect();
+    e.set_favorites_batch(refs.clone(), true).unwrap();
+    e.favorite_folder_create("a".into(), "Casa".into()).unwrap();
+    e.favorite_folder_create("b".into(), "Viagem".into()).unwrap();
+    e.favorite_folder_transfer(None, "a".into(), refs.clone(), false).unwrap();
+    e.favorite_folder_transfer(Some("a".into()), "b".into(), vec![refs[0].clone()], true).unwrap();
+    assert_eq!(e.favorite_folder_items("a".into()).unwrap()[0].id, b.id);
+    assert_eq!(e.favorite_folder_items("b".into()).unwrap()[0].id, a.id);
+    e.set_favorites_batch(vec![refs[0].clone()], false).unwrap();
+    assert!(e.favorite_folder_items("b".into()).unwrap().is_empty());
+    let other = e.add_profile("Outro".into()).unwrap();
+    e.select_profile(other).unwrap();
+    assert!(e.favorite_folders().unwrap().is_empty());
+    e.select_profile(1).unwrap();
+    assert_eq!(e.favorite_folders().unwrap().len(), 2);
+}
+
+#[test]
+fn perfil_infantil_nativo_filtra_acessos_diretos_e_exige_pin_para_sair() {
+    let dir = tempfile::tempdir().unwrap();
+    let (e, source) = with_m3u(dir.path());
+    let child = e.add_profile("Criança".into()).unwrap();
+    e.set_pin("1234".into()).unwrap();
+    let allowed = e.channel_by_number(6).unwrap().unwrap();
+    let blocked = e.channel_by_number(5).unwrap().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let fmt = |t: i64| { let c = iptv_core::timeutil::to_civil(t); format!("{:04}{:02}{:02}{:02}{:02}{:02} +0000", c.year, c.month, c.day, c.hour, c.minute, 0) };
+    let epg = format!("<tv><channel id=\"a.br\"><display-name>Um</display-name></channel><programme start=\"{}\" stop=\"{}\" channel=\"a.br\"><title>Bloqueado</title></programme></tv>", fmt(now - 1800), fmt(now + 1800));
+    e.import_epg_bytes(epg.into_bytes()).unwrap();
+    e.set_child_policy(child, ChildProfilePolicy { child: true, allowed: vec![ChildCategoryGrant {
+        source_id: source.clone(), kind: MediaKind::Live, category_id: allowed.category_id.clone().unwrap(),
+    }] }, "1234".into()).unwrap();
+    e.select_profile(child).unwrap();
+    let page = e.items_page(MediaKind::Live, None, None, 1).unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!(page.items[0].id, allowed.id);
+    let next = e.items_page(MediaKind::Live, None, page.next_cursor, 1).unwrap();
+    assert_eq!(next.total, 2);
+    assert_ne!(next.items[0].id, blocked.id);
+    let search = e.search("Canal".into(), 1).unwrap();
+    assert_eq!(search.channels.len(), 1);
+    assert_eq!(search.channels[0].id, allowed.id);
+    assert!(e.channel_by_number(6).unwrap().is_some());
+    assert!(e.channel_by_number(5).unwrap().is_none());
+    assert!(e.channel(source.clone(), blocked.id.clone()).unwrap().is_none());
+    assert!(e.now_next(vec![blocked.id.clone()]).unwrap().is_empty());
+    assert!(e.epg_window(vec![blocked.id.clone()], now - 3600, now + 3600).unwrap().is_empty());
+    assert!(e.playback_request(MediaKind::Live, source, blocked.id).is_err());
+    assert!(e.select_profile(1).is_err());
+    assert!(e.select_profile_with_pin(1, "0000".into()).is_err());
+    e.select_profile_with_pin(1, "1234".into()).unwrap();
 }
 
 #[test]

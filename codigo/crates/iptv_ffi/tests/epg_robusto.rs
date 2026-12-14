@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iptv_ffi::{Engine, EpgSportModality, EpgTopic, MediaKind, SecretStore};
+use iptv_ffi::{ChildCategoryGrant, ChildProfilePolicy, Engine, EpgSportModality, EpgTopic, MediaKind, SecretStore};
 
 struct MemSecrets(Mutex<HashMap<String, String>>);
 
@@ -25,6 +25,10 @@ impl SecretStore for MemSecrets {
 }
 
 fn spawn_xmltv_server(xml: String) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    spawn_xmltv_server_gated(xml, Arc::new(AtomicBool::new(true)))
+}
+
+fn spawn_xmltv_server_gated(xml: String, ready: Arc<AtomicBool>) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap();
@@ -34,8 +38,18 @@ fn spawn_xmltv_server(xml: String) -> (String, Arc<AtomicBool>, std::thread::Joi
         while !stop_srv.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                     let mut buf = [0u8; 1024];
-                    let _ = stream.read(&mut buf);
+                    let mut request = Vec::new();
+                    while request.len() < 16 * 1024 && !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => request.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    while !ready.load(Ordering::Relaxed) && !stop_srv.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         xml.len(),
@@ -43,6 +57,7 @@ fn spawn_xmltv_server(xml: String) -> (String, Arc<AtomicBool>, std::thread::Joi
                     );
                     let _ = stream.write_all(resp.as_bytes());
                     let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -52,6 +67,27 @@ fn spawn_xmltv_server(xml: String) -> (String, Arc<AtomicBool>, std::thread::Joi
         }
     });
     (format!("http://{addr}/epg.xml"), stop, handle)
+}
+
+#[test]
+fn consulta_antes_da_importacao_nao_congela_cache_sem_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemSecrets(Mutex::new(HashMap::new())));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let xml = format!("<tv><channel id=\"c\"><display-name>Canal</display-name></channel><programme channel=\"c\" start=\"{}\" stop=\"{}\"><title>Programa</title></programme></tv>", xmltv_timestamp_utc(now - 60), xmltv_timestamp_utc(now + 3600));
+    let ready = Arc::new(AtomicBool::new(false));
+    let (url, stop, server) = spawn_xmltv_server_gated(xml, Arc::clone(&ready));
+    let eng = Engine::new(dir.path().to_string_lossy().into_owned(), secrets, "Teste".into()).unwrap();
+    eng.add_source_m3u_bytes("Lista".into(), b"#EXTM3U\n#EXTINF:-1 tvg-id=\"c\",Canal\nhttp://srv.invalid/c.ts\n".to_vec()).unwrap();
+    eng.set_allowed_cleartext_hosts(vec!["127.0.0.1".into()]);
+    eng.set_epg_url(Some(url));
+    let ids: Vec<_> = eng.items_page(MediaKind::Live, None, None, 10).unwrap().items.into_iter().map(|c| c.id).collect();
+    assert!(eng.now_next(ids.clone()).unwrap()[0].now.is_none());
+    ready.store(true, Ordering::Relaxed);
+    assert!(eng.wait_idle(20_000));
+    assert_eq!(eng.now_next(ids).unwrap()[0].now.as_ref().map(|p| p.title.as_str()), Some("Programa"));
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
 }
 
 fn xmltv_timestamp_utc(epoch_secs: i64) -> String {
@@ -171,13 +207,19 @@ fn ffi_android_set_epg_url_legacy_popula_guia_e_cache_ao_reabrir() {
     .unwrap();
 
     let m3u = b"#EXTM3U\n\
-#EXTINF:-1 tvg-id=\"Canal Exemplo.rj\",BR | Canal Exemplo RJ HD\nhttp://srv.invalid/1.ts\n\
-#EXTINF:-1,BR | Canal Exemplo HD\nhttp://srv.invalid/2.ts\n";
-    let _src_id = eng
+#EXTINF:-1 tvg-id=\"Canal Exemplo.rj\" group-title=\"Permitido\",BR | Canal Exemplo RJ HD\nhttp://srv.invalid/1.ts\n\
+#EXTINF:-1 group-title=\"Restrito\",BR | Canal Exemplo HD\nhttp://srv.invalid/2.ts\n";
+    let src_id = eng
         .add_source_m3u_bytes("Lista Android".into(), m3u.to_vec())
         .unwrap();
 
     eng.set_allowed_cleartext_hosts(vec!["127.0.0.1".into()]);
+
+    // Uma consulta antes da carga não pode deixar um cache vazio válido para sempre,
+    // mesmo sem listener de eventos registrado pela aplicação Android.
+    let initial = eng.items_page(MediaKind::Live, None, None, 10).unwrap().items;
+    let initial_ids: Vec<_> = initial.iter().map(|item| item.id.clone()).collect();
+    assert!(eng.now_next(initial_ids).unwrap().iter().all(|entry| entry.now.is_none()));
 
     // Caminho legado Android (`set_epg_url` + `refresh_epg`)
     eng.set_epg_url(Some(epg_url.clone()));
@@ -224,6 +266,16 @@ fn ffi_android_set_epg_url_legacy_popula_guia_e_cache_ao_reabrir() {
     let wl = eng.epg_wishlist_matches().unwrap();
     assert_eq!(wl.len(), 1);
     assert_eq!(wl[0].programme_title, "Flamengo x Vasco");
+    eng.set_pin("1234".into()).unwrap();
+    let kid = eng.add_profile("Criança".into()).unwrap();
+    let adult = eng.snapshot().profile_id;
+    let cat = eng.categories_for_source(src_id.clone(), MediaKind::Live, true).unwrap().into_iter().find(|c| c.name == "Permitido").unwrap();
+    eng.set_child_policy(kid, ChildProfilePolicy { child: true, allowed: vec![ChildCategoryGrant { source_id: src_id, kind: MediaKind::Live, category_id: cat.id }] }, "1234".into()).unwrap();
+    eng.select_profile(kid).unwrap();
+    eng.add_epg_wishlist("Flamengo".into()).unwrap();
+    assert_eq!(eng.epg_topic_now(EpgTopic::Sports, None, 0, 20).unwrap().total, 0);
+    assert!(eng.epg_wishlist_matches().unwrap().is_empty());
+    eng.select_profile_with_pin(adult, "1234".into()).unwrap();
     eng.mark_epg_wishlist_seen(wl[0].alert_key.clone()).unwrap();
     assert!(eng.epg_wishlist_matches().unwrap().is_empty());
 

@@ -134,6 +134,21 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(next.engine.counts()).toBe(first.engine.counts());
   });
 
+  it('espera antes de tentar novamente a gravação do cache após falta de cota', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 'quota', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    first.engine.load_m3u(src.id, enc(playlist()));
+    const store = new Store(new MemoryKV());
+    const quota = Object.assign(new Error('sem espaço'), { name: 'QuotaExceededError' });
+    const write = vi.spyOn(first.blobs, 'putStored').mockRejectedValue(quota);
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net: new Net(), store, nowSec: () => 1, onStatus: () => undefined });
+    const writeParsed = (loader as unknown as { writeParsed(source: SourceRecord): Promise<void> }).writeParsed.bind(loader);
+    await writeParsed(src);
+    expect(write).toHaveBeenCalledOnce();
+    await writeParsed(src);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('remove partes órfãs e invalida cache quando muda a versão do analisador ou a fonte', async () => {
     const first = stack(); const text = enc(playlist());
     const src: SourceRecord = { id: 'versao', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };

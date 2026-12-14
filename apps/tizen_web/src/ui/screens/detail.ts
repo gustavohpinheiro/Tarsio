@@ -58,6 +58,14 @@ export class DetailScreen implements Screen {
 
   private buttons(): { label: string; run: () => void; primary?: boolean; icon?: string }[] {
     const b: { label: string; run: () => void; primary?: boolean; icon?: string }[] = [];
+    const versions = JSON.parse(this.ctx.core.raw.versions(this.item.id)) as (Item & { source?: string })[];
+    if (versions.length > 1) b.push({ label: tr('detail.versions'), run: () => {
+      this.ctx.modal.choose(tr('detail.versions'), versions.map(v => ({ label: v.name + ' · ' + (this.ctx.snap().sources.find(s => s.id === v.source)?.name ?? v.source ?? ''), value: v.id })), id => {
+        this.ctx.core.raw.choose_version(id); this.ctx.persistUser();
+        const chosen = versions.find(v => v.id === id);
+        if (chosen) { this.item = chosen; this.info = null; this.load(); }
+      });
+    } });
     if (this.item.kind === 'vod') {
       const e = this.ctx.resume.get(this.item.id);
       const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);

@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 use iptv_app::settings::Settings;
 use iptv_app::state::AppState;
 use iptv_app::{Action, Core, Effect};
-use iptv_core::model::Source;
+use iptv_core::access::ChildPolicy;
+use iptv_core::model::{CategoryKind, Channel, Source};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::secrets::SecretStore;
 use iptv_core::xmltv::{self, XmltvItem};
@@ -85,6 +86,7 @@ struct Job {
 }
 
 struct Inner {
+    profile_gate: Mutex<()>,
     reader: Mutex<Store>,
     writer: Mutex<Store>,
     secrets: Arc<dyn SecretStore>,
@@ -137,6 +139,7 @@ impl Runtime {
         let reader = Store::open_deferred(db_path)?;
         let (tx, rx) = channel::<Effect>();
         let inner = Arc::new(Inner {
+            profile_gate: Mutex::new(()),
             reader: Mutex::new(reader),
             writer: Mutex::new(writer),
             secrets,
@@ -227,7 +230,7 @@ impl Runtime {
         }
         self.dispatch(Action::SourcesLoaded(sources));
         if let Some(id) = profile {
-            self.dispatch(Action::SelectProfile {
+            self.inner.dispatch(Action::SelectProfile {
                 name: id.clone(),
                 id,
             });
@@ -245,9 +248,90 @@ impl Runtime {
         lock(&self.inner.core).snapshot()
     }
 
+    /// Impede troca de perfil enquanto uma consulta de catálogo captura e filtra seus dados.
+    pub fn profile_guard(&self) -> MutexGuard<'_, ()> {
+        lock(&self.inner.profile_gate)
+    }
+
     /// Aplica a ação, publica o estado e executa os efeitos resultantes.
     pub fn dispatch(&self, action: Action) {
+        if let Action::SelectProfile { id, name } = &action {
+            if let Ok(id) = id.parse() { let _ = self.select_profile(id, name.clone(), None); }
+            return;
+        }
+        if matches!(&action, Action::AddSource(_) | Action::RemoveSource(_) | Action::Navigate(iptv_app::Screen::Settings)) {
+            let current = self.snapshot().profile.id.parse().unwrap_or(1);
+            if lock(&self.inner.reader).child_policy(current).map_or(true, |p| p.child) { return; }
+        }
+        if matches!(&action, Action::Key(_) | Action::KeyCode(_)) {
+            let snapshot = self.snapshot();
+            let key = match &action { Action::Key(key) => Some(*key), Action::KeyCode(code) => snapshot.settings.keys.resolve(*code), _ => None };
+            if key == Some(iptv_app::keys::Key::Ok) {
+                let current = snapshot.profile.id.parse().unwrap_or(1);
+                if lock(&self.inner.reader).child_policy(current).map_or(true, |p| p.child) {
+                    let mut preview = (*snapshot).clone();
+                    iptv_app::reduce(&mut preview, action.clone());
+                    if preview.screen == iptv_app::Screen::Settings { return; }
+                }
+            }
+        }
         self.inner.dispatch(action);
+    }
+
+    /// Troca de perfil com autenticação quando o perfil atual é infantil.
+    pub fn select_profile(&self, id: i64, name: String, pin: Option<&str>) -> Result<()> {
+        let gate = lock(&self.inner.profile_gate);
+        let current = self.snapshot().profile.id.parse().unwrap_or(1);
+        let st = lock(&self.inner.reader);
+        let policy = st.child_policy(current)?;
+        if current != id && policy.child {
+            let pin = pin.unwrap_or("");
+            if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) || !st.verify_pin(pin)? {
+                return Err(iptv_store::StoreError::WrongPin.into());
+            }
+        }
+        if !st.profiles()?.iter().any(|p| p.id == id) {
+            return Err(iptv_store::StoreError::NotFound(format!("perfil {id}")).into());
+        }
+        let target_child = st.child_policy(id)?.child;
+        drop(st);
+        // A seleção infantil precisa sobreviver a uma interrupção antes da fila assíncrona.
+        lock(&self.inner.writer).set_setting(SETTING_PROFILE, &id.to_string())?;
+        let mut effects = Vec::new();
+        if current != id && target_child {
+            let sessions: Vec<_> = self.snapshot().sessions.items().iter().map(|s| s.id).collect();
+            for session in sessions { effects.extend(lock(&self.inner.core).dispatch(Action::CloseSession(session))); }
+            effects.extend(lock(&self.inner.core).dispatch(Action::ClearSensitiveView));
+            if self.snapshot().screen == iptv_app::Screen::Settings {
+                effects.extend(lock(&self.inner.core).dispatch(Action::Navigate(iptv_app::Screen::Home)));
+            }
+        }
+        effects.extend(lock(&self.inner.core).dispatch(Action::SelectProfile { id: id.to_string(), name }));
+        drop(gate);
+        for effect in effects { self.inner.execute(effect); }
+        self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
+    }
+
+    pub fn set_child_policy(&self, id: i64, policy: &ChildPolicy, pin: &str) -> Result<()> {
+        let gate = lock(&self.inner.profile_gate);
+        lock(&self.inner.writer).set_child_policy(id, policy, pin)?;
+        let current = self.snapshot().profile.id.parse().unwrap_or(1);
+        let mut effects = Vec::new();
+        if policy.child && current == id {
+            let sessions: Vec<_> = self.snapshot().sessions.items().iter().map(|s| s.id).collect();
+            for session in sessions { effects.extend(lock(&self.inner.core).dispatch(Action::CloseSession(session))); }
+            effects.extend(lock(&self.inner.core).dispatch(Action::ClearSensitiveView));
+            if self.snapshot().screen == iptv_app::Screen::Settings {
+                effects.extend(lock(&self.inner.core).dispatch(Action::Navigate(iptv_app::Screen::Home)));
+            }
+            let query = self.snapshot().catalog.query.clone();
+            effects.extend(lock(&self.inner.core).dispatch(Action::SetSearchQuery(query)));
+        }
+        drop(gate);
+        for effect in effects { self.inner.execute(effect); }
+        self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
     }
 
     /// Leitura no banco (conexão da UI; nunca espera atualizações em segundo plano).
@@ -339,11 +423,19 @@ impl Runtime {
         source: &Source,
         cancel: &Arc<AtomicBool>,
     ) -> Result<RefreshStats> {
+        let profile = self.snapshot().profile.id.parse().unwrap_or(1);
+        if lock(&self.inner.reader).child_policy(profile).map_or(true, |p| p.child) {
+            return Err(iptv_store::StoreError::Locked.into());
+        }
         self.inner.refresh_source(source, cancel)
     }
 
     /// Importa uma lista M3U a partir de bytes (arquivo escolhido pelo usuário).
     pub fn import_m3u_bytes(&self, source: &Source, bytes: &[u8]) -> Result<RefreshStats> {
+        let profile = self.snapshot().profile.id.parse().unwrap_or(1);
+        if lock(&self.inner.reader).child_policy(profile).map_or(true, |p| p.child) {
+            return Err(iptv_store::StoreError::Locked.into());
+        }
         let fetched = sync::from_m3u_bytes(source, bytes);
         self.inner.store_fetched(source, fetched)
     }
@@ -412,9 +504,17 @@ impl Runtime {
             for h in self.allowed_hosts() {
                 http.allow_host(&h);
             }
-            let body = http
-                .fetch_xmltv_with(&src.url, &RequestOpts::default())
-                .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
+            let body = match http.fetch_xmltv_with(&src.url, &RequestOpts::default()) {
+                Err(iptv_net::NetError::Connect) if !cancel.load(Ordering::Relaxed) => {
+                    // Uma conexão interrompida antes dos cabeçalhos pode ser transitória.
+                    // Repete uma única vez, sem repetir autenticação ou erros de formato.
+                    std::thread::sleep(Duration::from_millis(100));
+                    if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
+                    http.fetch_xmltv_with(&src.url, &RequestOpts::default())
+                        .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?
+                }
+                result => result.map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?,
+            };
             let r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
             let now = unix_now();
             let offset_secs = i64::from(src.offset_minutes) * 60;
@@ -608,6 +708,32 @@ impl Runtime {
 }
 
 impl Inner {
+    fn active_policy(&self, st: &Store) -> ChildPolicy {
+        let id = lock(&self.core).snapshot().profile.id.parse().unwrap_or(1);
+        st.child_policy(id).unwrap_or(ChildPolicy { child: true, allowed: Vec::new() })
+    }
+
+    fn channel_allowed(policy: &ChildPolicy, channel: &Channel) -> bool {
+        policy.allows(&channel.source_id, CategoryKind::Live, channel.category_id.as_deref(), false)
+    }
+
+    fn can_play(&self, channel: &Channel) -> bool {
+        let st = lock(&self.reader);
+        let policy = self.active_policy(&st);
+        if !policy.child { return true; }
+        if let Ok(Some(c)) = st.channel(&channel.source_id, &channel.id) {
+            return Self::channel_allowed(&policy, &c);
+        }
+        if let Ok(Some(v)) = st.vod(&channel.source_id, &channel.id) {
+            return policy.allows(&channel.source_id, CategoryKind::Vod, v.category_id.as_deref(), false);
+        }
+        if let Ok(Some(e)) = st.episode(&channel.source_id, &channel.id) {
+            return st.series(&channel.source_id, &e.series_id).ok().flatten().is_some_and(|s| {
+                policy.allows(&channel.source_id, CategoryKind::Series, s.category_id.as_deref(), false)
+            });
+        }
+        false
+    }
     fn alt_server(&self, source_id: &str) -> Option<String> {
         lock(&self.reader)
             .get_setting(&iptv_core::altserver::setting_key(source_id))
@@ -643,6 +769,34 @@ impl Inner {
     }
 
     fn dispatch(self: &Arc<Self>, action: Action) {
+        if let Action::PlayChannel(ch) | Action::AddSession(ch) = &action {
+            if !self.can_play(ch) { return; }
+        }
+        let snap = lock(&self.core).snapshot();
+        let key = match &action {
+            Action::Key(k) => Some(*k),
+            Action::KeyCode(code) => snap.settings.keys.resolve(*code),
+            _ => None,
+        };
+        if let Some(key) = key {
+            use iptv_app::keys::Key;
+            if key == Key::LastChannel && snap.last_channel.as_ref().is_some_and(|ch| !self.can_play(ch)) { return; }
+            if key == Key::Ok && snap.entry.is_empty() && iptv_app::selectors::focused_channel(&snap).is_some_and(|ch| !self.can_play(ch)) { return; }
+        }
+        let action = match action {
+            Action::ChannelResolved { number, channel } => {
+                let st = lock(&self.reader);
+                let policy = self.active_policy(&st);
+                Action::ChannelResolved { number, channel: channel.filter(|ch| Self::channel_allowed(&policy, ch)) }
+            }
+            Action::PageLoaded { seq, page, total, channels } => {
+                let st = lock(&self.reader);
+                let policy = self.active_policy(&st);
+                let channels = channels.into_iter().filter(|ch| Self::channel_allowed(&policy, ch)).collect();
+                Action::PageLoaded { seq, page, total, channels }
+            }
+            other => other,
+        };
         let effects = lock(&self.core).dispatch(action);
         self.emit(RuntimeEvent::StateChanged);
         for fx in effects {
@@ -734,23 +888,33 @@ impl Inner {
                 self.spawn_job("resolve".into(), move |_| {
                     let channel = {
                         let st = lock(&me.reader);
+                        let policy = me.active_policy(&st);
                         st.sources().ok().and_then(|ss| {
                             ss.iter()
-                                .find_map(|s| st.channel_by_number(&s.id, number).ok().flatten())
+                                .find_map(|s| st.channel_by_number(&s.id, number).ok().flatten()
+                                    .filter(|ch| Self::channel_allowed(&policy, ch)))
                         })
                     };
                     me.dispatch(Action::ChannelResolved { number, channel });
                 });
             }
-            fx @ (Effect::PersistSettings(_)
-            | Effect::PersistSources(_)
-            | Effect::PersistActiveProfile { .. }) => {
+            Effect::PersistActiveProfile { .. } => {
+                // `select_profile` já persiste sincronamente sob o mesmo bloqueio da troca.
+            }
+            fx @ (Effect::PersistSettings(_) | Effect::PersistSources(_)) => {
                 *lock(&self.running.0) += 1;
                 if lock(&self.persist_tx).send(fx).is_err() {
                     self.job_done_marker();
                 }
             }
-            Effect::Play { request, .. } => self.emit(RuntimeEvent::PlayRequested(request)),
+            Effect::Play { session, request } => {
+                let snap = lock(&self.core).snapshot();
+                if snap.sessions.items().iter().find(|s| s.id == session).is_some_and(|s| self.can_play(&s.channel)) {
+                    self.emit(RuntimeEvent::PlayRequested(request));
+                } else {
+                    self.dispatch(Action::CloseSession(session));
+                }
+            }
             Effect::Stop { .. } => self.emit(RuntimeEvent::StopRequested),
             Effect::GeneratePairingToken => {
                 let me = Arc::clone(self);
@@ -940,11 +1104,24 @@ impl Inner {
         page_size: usize,
     ) -> (Vec<iptv_core::model::Channel>, usize) {
         let st = lock(&self.reader);
+        let policy = self.active_policy(&st);
         let Some(source) = st.sources().ok().and_then(|s| s.into_iter().next()) else {
             return (Vec::new(), 0);
         };
         let offset = page * page_size;
-        if query.trim().is_empty() {
+        if policy.child {
+            if query.trim().is_empty() {
+                let id = lock(&self.core).snapshot().profile.id.parse().unwrap_or(1);
+                let total = st.count_items_for_profile(Some(id), CategoryKind::Live, &source.id, None, Default::default()).unwrap_or(0);
+                let items = st.channels_page_for_profile(id, &source.id, None, offset, page_size).unwrap_or_default();
+                (items, total)
+            } else {
+                let id = lock(&self.core).snapshot().profile.id.parse().unwrap_or(1);
+                let all = st.search_channels_for_profile(id, &source.id, None, query, 1000).unwrap_or_default();
+                let total = all.len();
+                (all.into_iter().skip(offset).take(page_size).collect(), total)
+            }
+        } else if query.trim().is_empty() {
             let total = st.channel_count(&source.id, None).unwrap_or(0);
             let items = st
                 .channels_page(&source.id, None, offset, page_size)

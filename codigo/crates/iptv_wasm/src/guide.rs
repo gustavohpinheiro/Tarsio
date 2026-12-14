@@ -830,6 +830,7 @@ impl Guide {
         now: i64,
         offset: usize,
         limit: usize,
+        allowed: impl Fn(&str) -> bool,
     ) -> TopicGuideResult {
         if !self.topic_ready {
             return TopicGuideResult {
@@ -850,6 +851,7 @@ impl Guide {
         }
         let mut matched: Vec<&TopicProgrammeDto> = Vec::new();
         for item in &self.topic_items {
+            if !allowed(&item.dto.channel_id) { continue; }
             if item.dto.start > now || item.dto.stop <= now {
                 continue;
             }

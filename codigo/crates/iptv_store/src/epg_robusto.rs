@@ -1068,12 +1068,23 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<TopicGuidePage> {
+        self.topic_guide_now_for_profile(None, source_id, topic, modality, now, global_shift_h, offset, limit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn topic_guide_now_for_profile(
+        &self, profile_id: Option<i64>, source_id: &str, topic: Topic,
+        modality: Option<SportModality>, now: i64, global_shift_h: f64,
+        offset: usize, limit: usize,
+    ) -> Result<TopicGuidePage> {
+        let policy = profile_id.map(|id| self.child_policy(id)).transpose()?;
         let channels = self.all_live_channels(source_id)?;
         let bindings = self.resolve_epg_bindings(source_id, now)?;
         let mut modalities_set: BTreeSet<SportModality> = BTreeSet::new();
         let mut items: Vec<TopicProgrammeRow> = Vec::new();
 
         for ch in channels {
+            if policy.as_ref().is_some_and(|p| !p.allows(source_id, CategoryKind::Live, ch.category_id.as_deref(), false)) { continue; }
             if let Some(cat) = ch.category_id.as_deref() {
                 if self.is_locked(source_id, CategoryKind::Live, cat).unwrap_or(false) {
                     continue;
@@ -1225,10 +1236,12 @@ impl Store {
         }
 
         let channels = self.all_live_channels(source_id)?;
+        let policy = self.child_policy(profile_id)?;
         let bindings = self.resolve_epg_bindings(source_id, now)?;
         let mut grouped: HashMap<(String, i64), WishlistMatch> = HashMap::new();
 
         for ch in channels {
+            if !policy.allows(source_id, CategoryKind::Live, ch.category_id.as_deref(), false) { continue; }
             if let Some(cat) = ch.category_id.as_deref() {
                 if self.is_locked(source_id, CategoryKind::Live, cat).unwrap_or(false) {
                     continue;

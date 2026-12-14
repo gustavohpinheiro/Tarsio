@@ -159,9 +159,9 @@ fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
 fn temas_janela_6h_desejos_agrupados_visto_e_codigos_de_erro() {
     let mut e = Engine::new();
     let m3u = "#EXTM3U\n\
-#EXTINF:-1,Canal Exemplo 1\nhttp://srv.invalid/s1.ts\n\
-#EXTINF:-1,Canal Exemplo 2\nhttp://srv.invalid/s2.ts\n\
-#EXTINF:-1,Canal Exemplo\nhttp://srv.invalid/e1.ts\n";
+#EXTINF:-1 group-title=\"Permitido\",Canal Exemplo 1\nhttp://srv.invalid/s1.ts\n\
+#EXTINF:-1 group-title=\"Restrito\",Canal Exemplo 2\nhttp://srv.invalid/s2.ts\n\
+#EXTINF:-1 group-title=\"Restrito\",Canal Exemplo\nhttp://srv.invalid/e1.ts\n";
     e.load_m3u("src1", m3u.as_bytes(), None).unwrap();
     e.epg_add_source("Guia", "http://g.invalid/epg.xml").unwrap();
     let srcs: Vec<serde_json::Value> = serde_json::from_str(&e.epg_sources_json()).unwrap();
@@ -213,6 +213,17 @@ fn temas_janela_6h_desejos_agrupados_visto_e_codigos_de_erro() {
     let arr = wl.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["channels"].as_array().unwrap().len(), 3);
+    let category = e.items_page("live", "", 0, 3).unwrap()["items"][0]["cat"].as_str().unwrap().to_string();
+    e.set_pin("1234", "salt").unwrap();
+    e.add_profile("kid", "Criança").unwrap();
+    e.configure_child("kid", true, "1234").unwrap();
+    e.select_profile("kid").unwrap();
+    assert_eq!(e.epg_topic_now("sports", None, now, 0, 20).unwrap()["total"], 0);
+    assert!(e.epg_wishlist_matches(now).as_array().unwrap().is_empty());
+    e.set_child_grant("kid", "src1", "live", &category, true, "1234").unwrap();
+    assert_eq!(e.epg_topic_now("sports", None, now, 0, 20).unwrap()["total"], 1);
+    assert_eq!(e.epg_wishlist_matches(now)[0]["channels"].as_array().unwrap().len(), 1);
+    e.select_profile_with_pin("default", "1234").unwrap();
     let alert_key = arr[0]["alert_key"].as_str().unwrap().to_string();
     e.epg_mark_wishlist_seen(&alert_key, now);
     assert!(e.epg_wishlist_matches(now).as_array().unwrap().is_empty());

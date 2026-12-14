@@ -10,6 +10,7 @@ use iptv_core::model::{
 use iptv_core::xmltv::XmltvChannel;
 use iptv_store::migrations::{self, LATEST_VERSION};
 use iptv_store::{Catalog, Store, StoreError, DEFAULT_PROFILE_ID};
+use iptv_core::access::{CategoryGrant, ChildPolicy};
 use rusqlite::Connection;
 
 fn source(id: &str) -> Source {
@@ -79,6 +80,56 @@ fn store_with(src: &str, cat: &Catalog) -> Store {
     st.add_source(&source(src)).unwrap();
     st.refresh_source(src, cat).unwrap();
     st
+}
+
+#[test]
+fn pin_tem_espera_crescente_persistida() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("pin.db");
+    let mut st = Store::open(&db).unwrap();
+    st.set_pin("1234").unwrap();
+    for _ in 0..5 { assert!(!st.verify_pin_at("0000", 100).unwrap()); }
+    drop(st);
+    let st = Store::open(&db).unwrap();
+    assert!(!st.verify_pin_at("1234", 129).unwrap());
+    assert!(!st.verify_pin_at("0000", 130).unwrap());
+    assert!(!st.verify_pin_at("1234", 189).unwrap());
+    assert!(!st.verify_pin_at("0000", 190).unwrap());
+    assert!(!st.verify_pin_at("1234", 489).unwrap());
+    assert!(st.verify_pin_at("1234", 490).unwrap());
+    assert!(st.verify_pin_at("1234", 490).unwrap());
+}
+
+#[test]
+fn categorias_lote_e_ordem_sobrevivem_refresh_e_isolam_fonte() {
+    let cat = big_catalog("s1", 6, "Canal");
+    let mut st = store_with("s1", &cat);
+    st.add_source(&source("s2")).unwrap();
+    st.refresh_source("s2", &big_catalog("s2", 6, "Outro")).unwrap();
+    let ids = vec!["k1".into(), "k2".into()];
+    st.hide_categories("s1", CategoryKind::Live, &ids, true).unwrap();
+    st.reorder_categories("s1", CategoryKind::Live, &ids, iptv_core::categories::CategoryMove::Top).unwrap();
+    st.refresh_source("s1", &cat).unwrap();
+    let all = st.categories("s1", CategoryKind::Live, true).unwrap();
+    assert_eq!(all.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["k1", "k2", "k0"]);
+    assert_eq!(st.categories("s1", CategoryKind::Live, false).unwrap().len(), 1);
+    assert_eq!(st.categories("s2", CategoryKind::Live, false).unwrap().len(), 3);
+    assert!(st.hide_categories("s1", CategoryKind::Live, &["k0".into(), "errada".into()], true).is_err());
+    assert_eq!(st.categories("s1", CategoryKind::Live, false).unwrap().len(), 1);
+}
+
+#[test]
+fn ordem_do_provedor_muda_ate_usuario_reordenar() {
+    let original = big_catalog("s", 3, "Canal");
+    let mut st = store_with("s", &original);
+    let mut changed = original.clone();
+    changed.categories[0].order = 2;
+    changed.categories[2].order = 0;
+    st.refresh_source("s", &changed).unwrap();
+    assert_eq!(st.categories("s", CategoryKind::Live, true).unwrap()[0].id, "k2");
+    st.reorder_categories("s", CategoryKind::Live, &["k0".into()], iptv_core::categories::CategoryMove::Top).unwrap();
+    st.refresh_source("s", &original).unwrap();
+    assert_eq!(st.categories("s", CategoryKind::Live, true).unwrap()[0].id, "k0");
 }
 
 #[test]
@@ -609,7 +660,11 @@ fn favorito_e_revinculado_por_tvg_id_quando_o_id_muda() {
     for (i, c) in cat.channels.iter_mut().enumerate() {
         c.tvg_id = Some(format!("tvg{i}"));
     }
-    let mut st = store_with("s1", &cat);
+    let mut st = Store::open_in_memory().unwrap();
+    let mut src = source("s1");
+    src.kind = SourceKind::M3uUrl;
+    st.add_source(&src).unwrap();
+    st.refresh_source("s1", &cat).unwrap();
     st.add_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "c2")
         .unwrap();
 
@@ -628,6 +683,84 @@ fn favorito_e_revinculado_por_tvg_id_quando_o_id_muda() {
             .unwrap(),
         ["novo-c2"]
     );
+}
+
+#[test]
+fn favorito_nao_e_revinculado_quando_tvg_id_e_ambiguo() {
+    let mut cat = big_catalog("s1", 1, "original");
+    cat.channels[0].tvg_id = Some("compartilhado".into());
+    let mut st = Store::open_in_memory().unwrap();
+    let mut src = source("s1");
+    src.kind = SourceKind::M3uUrl;
+    st.add_source(&src).unwrap();
+    st.refresh_source("s1", &cat).unwrap();
+    st.add_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "c0")
+        .unwrap();
+
+    let mut novo = cat.clone();
+    novo.channels[0].id = "novo1".into();
+    let mut outro = novo.channels[0].clone();
+    outro.id = "novo2".into();
+    novo.channels.push(outro);
+    assert_eq!(st.refresh_source("s1", &novo).unwrap().favorites_rebound, 0);
+    assert_eq!(
+        st.favorite_keys(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live).unwrap(),
+        ["c0"]
+    );
+}
+
+#[test]
+fn favorito_sem_id_do_provedor_e_pastas_sobrevivem_troca_de_url() {
+    let cat = big_catalog("s1", 1, "Canal");
+    let mut st = Store::open_in_memory().unwrap();
+    let mut src = source("s1");
+    src.kind = SourceKind::M3uUrl;
+    st.add_source(&src).unwrap();
+    st.refresh_source("s1", &cat).unwrap();
+    st.set_favorites_batch(DEFAULT_PROFILE_ID, &[("s1".into(), CategoryKind::Live, "c0".into())], true).unwrap();
+    let mut folders = st.favorite_folders(DEFAULT_PROFILE_ID).unwrap();
+    folders.create("f", "Casa").unwrap();
+    let old = Store::favorite_folder_item_key("s1", CategoryKind::Live, "c0").unwrap();
+    folders.transfer(None, "f", &[old], false).unwrap();
+    st.save_favorite_folders(DEFAULT_PROFILE_ID, &folders).unwrap();
+    let mut next = cat.clone();
+    next.channels[0].id = "novo".into();
+    assert_eq!(st.refresh_source("s1", &next).unwrap().favorites_rebound, 1);
+    assert!(st.is_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "novo").unwrap());
+    let expected = Store::favorite_folder_item_key("s1", CategoryKind::Live, "novo").unwrap();
+    assert_eq!(st.favorite_folders(DEFAULT_PROFILE_ID).unwrap().list()[0].items, [expected]);
+}
+
+#[test]
+fn favorito_legado_sem_chave_alternativa_e_migrado_no_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    let cat = big_catalog("s1", 1, "Canal");
+    let mut st = Store::open(&path).unwrap();
+    let mut src = source("s1");
+    src.kind = SourceKind::M3uUrl;
+    st.add_source(&src).unwrap();
+    st.refresh_source("s1", &cat).unwrap();
+    st.add_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "c0").unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute("UPDATE favorites SET alt_key = NULL WHERE item_key = 'c0'", []).unwrap();
+    drop(db);
+    let mut next = cat.clone();
+    next.channels[0].id = "novo".into();
+    assert_eq!(st.refresh_source("s1", &next).unwrap().favorites_rebound, 1);
+    assert!(st.is_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "novo").unwrap());
+}
+
+#[test]
+fn favorito_xtream_nao_troca_id_do_provedor_por_nome_igual() {
+    let mut cat = big_catalog("s1", 1, "Canal");
+    cat.channels[0].tvg_id = Some("x".into());
+    let mut st = store_with("s1", &cat);
+    st.add_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "c0").unwrap();
+    let mut next = cat.clone();
+    next.channels[0].id = "novo".into();
+    assert_eq!(st.refresh_source("s1", &next).unwrap().favorites_rebound, 0);
+    assert!(st.is_favorite(DEFAULT_PROFILE_ID, "s1", CategoryKind::Live, "c0").unwrap());
 }
 
 #[test]
@@ -688,6 +821,62 @@ fn t_favoritos_por_perfil() {
         1
     );
     assert_eq!(st.profiles().unwrap().len(), 2);
+}
+
+#[test]
+fn renomeia_perfil_sem_alterar_favoritos() {
+    let mut st = store_with("s1", &big_catalog("s1", 1, "Canal"));
+    let id = st.add_profile("Ana").unwrap();
+    st.add_favorite(id, "s1", CategoryKind::Live, "c0").unwrap();
+    st.rename_profile(id, "  Bia  ").unwrap();
+    assert_eq!(st.profiles().unwrap().into_iter().find(|p| p.id == id).unwrap().name, "Bia");
+    assert!(st.is_favorite(id, "s1", CategoryKind::Live, "c0").unwrap());
+    assert!(st.rename_profile(id, " ").is_err());
+    assert!(st.rename_profile(999, "Ninguém").is_err());
+}
+
+#[test]
+fn politica_infantil_nativa_persiste_por_perfil_e_exige_pin() {
+    let mut st = store_with("s1", &big_catalog("s1", 1, "Canal"));
+    let ana = st.add_profile("Ana").unwrap();
+    st.set_pin("1234").unwrap();
+    let policy = ChildPolicy { child: true, allowed: vec![CategoryGrant {
+        source_id: "s1".into(), kind: CategoryKind::Live, category_id: "k0".into(),
+    }] };
+    assert!(st.set_child_policy(ana, &policy, "0000").is_err());
+    st.set_child_policy(ana, &policy, "1234").unwrap();
+    assert_eq!(st.child_policy(ana).unwrap(), policy);
+    let page = st.channels_page_after_for_profile(ana, "s1", None, None, 10).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(st.count_items_for_profile(Some(ana), CategoryKind::Live, "s1", None, Default::default()).unwrap(), 1);
+    assert_eq!(st.count_items_for_profile(Some(ana), CategoryKind::Vod, "s1", None, Default::default()).unwrap(), 0);
+    assert!(!st.child_policy(DEFAULT_PROFILE_ID).unwrap().child);
+    assert!(st.clear_pin("1234").is_err());
+    assert!(st.change_pin("1234", "12345").is_err());
+    st.remove_profile(ana).unwrap();
+    assert!(st.child_policy(ana).is_err());
+    st.clear_pin("1234").unwrap();
+}
+
+#[test]
+fn politica_infantil_sobrevive_reabertura_e_dados_invalidos_nao_liberam() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profiles.db");
+    let id;
+    let policy = ChildPolicy { child: true, allowed: vec![] };
+    {
+        let mut st = Store::open(&path).unwrap();
+        id = st.add_profile("Criança").unwrap();
+        st.set_pin("1234").unwrap();
+        st.set_child_policy(id, &policy, "1234").unwrap();
+    }
+    let mut st = Store::open(&path).unwrap();
+    assert_eq!(st.child_policy(id).unwrap(), policy);
+    st.set_setting(&format!("profile.child.{id}"), "inválido").unwrap();
+    assert!(st.child_policy(id).is_err());
+    assert!(st.clear_pin("1234").is_err());
+    st.set_child_policy(id, &policy, "1234").unwrap();
+    assert_eq!(st.child_policy(id).unwrap(), policy);
 }
 
 #[test]

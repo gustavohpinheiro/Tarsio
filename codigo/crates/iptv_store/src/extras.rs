@@ -112,6 +112,7 @@ impl Store {
         kind: CategoryKind,
         cols: &str,
         (source_id, category, query, limit): (&str, Option<&str>, &str, usize),
+        allowed_categories: Option<&[String]>,
         map: RowMap<T>,
     ) -> Result<Vec<T>> {
         let Some(m) = fts_match(query) else {
@@ -123,6 +124,7 @@ impl Store {
         // Mesmas regras de visibilidade das páginas: categorias ocultas/bloqueadas ficam de fora.
         // O FTS5 acha as posições (prefixos de palavra, sem acento); a ordem põe primeiro os
         // nomes que começam pela busca e depois segue a lista do provedor.
+        let allowed_filter = if allowed_categories.is_some() { "AND ch.category_id IN (SELECT value FROM json_each(?6))" } else { "" };
         let inner = format!(
             "SELECT ch.* FROM {fts}
              JOIN {table} ch ON ch.source_id = ?1 AND ch.position = {fts}.pos
@@ -130,6 +132,7 @@ impl Store {
              WHERE {fts} MATCH ?2
                AND {fts}.sx = (SELECT rowid FROM sources WHERE id = ?1)
                AND (?5 IS NULL OR ch.category_id = ?5)
+               {allowed_filter}
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
@@ -140,10 +143,9 @@ impl Store {
         );
         let sql = expanded(cols, &inner);
         let mut st = self.conn.prepare_cached(&sql)?;
-        let rows = st.query_map(
-            params![source_id, m, format!("{q}%"), limit as i64, category],
-            map,
-        )?;
+        let mut args: Vec<rusqlite::types::Value> = vec![source_id.to_owned().into(), m.into(), format!("{q}%").into(), (limit as i64).into(), category.map(str::to_owned).into()];
+        if let Some(categories) = allowed_categories { args.push(serde_json::to_string(categories)?.into()); }
+        let rows = st.query_map(rusqlite::params_from_iter(args), map)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -169,6 +171,7 @@ impl Store {
             CategoryKind::Live,
             CHANNEL_COLS,
             (source_id, category, query, limit),
+            None,
             channel_from_row,
         )
     }
@@ -189,6 +192,7 @@ impl Store {
             CategoryKind::Vod,
             VOD_COLS,
             (source_id, category, query, limit),
+            None,
             vod_from_row,
         )
     }
@@ -209,8 +213,24 @@ impl Store {
             CategoryKind::Series,
             SERIES_COLS,
             (source_id, category, query, limit),
+            None,
             series_from_row,
         )
+    }
+
+    pub fn search_channels_for_profile(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize) -> Result<Vec<Channel>> {
+        let allowed = self.profile_categories(profile_id, source, CategoryKind::Live)?;
+        self.search_items(CategoryKind::Live, CHANNEL_COLS, (source, category, query, limit), allowed.as_deref(), channel_from_row)
+    }
+
+    pub fn search_vod_for_profile(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize) -> Result<Vec<Vod>> {
+        let allowed = self.profile_categories(profile_id, source, CategoryKind::Vod)?;
+        self.search_items(CategoryKind::Vod, VOD_COLS, (source, category, query, limit), allowed.as_deref(), vod_from_row)
+    }
+
+    pub fn search_series_for_profile(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize) -> Result<Vec<Series>> {
+        let allowed = self.profile_categories(profile_id, source, CategoryKind::Series)?;
+        self.search_items(CategoryKind::Series, SERIES_COLS, (source, category, query, limit), allowed.as_deref(), series_from_row)
     }
 
     /// Canal de número `number` (o primeiro, pela ordem da lista). Respeita categorias ocultas.

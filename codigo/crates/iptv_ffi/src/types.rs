@@ -684,6 +684,40 @@ pub struct ProfileInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FavoriteFolderInfo {
+    pub id: String,
+    pub name: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FavoriteRef {
+    pub source_id: String,
+    pub kind: MediaKind,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChildCategoryGrant {
+    pub source_id: String,
+    pub kind: MediaKind,
+    pub category_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChildProfilePolicy {
+    pub child: bool,
+    pub allowed: Vec<ChildCategoryGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChildCategoryOption {
+    pub id: String,
+    pub name: String,
+    pub allowed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ImportReport {
     pub sources: u32,
     /// Fontes que precisam que o usuário informe a senha de novo.

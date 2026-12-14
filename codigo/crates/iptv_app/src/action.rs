@@ -40,6 +40,8 @@ pub enum Action {
         id: String,
         name: String,
     },
+    /// Limpa conteúdo de uma sessão anterior antes de mudar a política de acesso.
+    ClearSensitiveView,
     OnboardingNext,
     OnboardingBack,
     OnboardingSkip,
@@ -95,6 +97,7 @@ impl Action {
         !matches!(
             self,
             Action::Tick { .. }
+                | Action::ClearSensitiveView
                 | Action::SettingsLoaded(_)
                 | Action::SourcesLoaded(_)
                 | Action::SourceFetched { .. }

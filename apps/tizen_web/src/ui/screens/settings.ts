@@ -33,9 +33,10 @@ interface Row {
   loading?: boolean;
 }
 
-type SectionId = 'sources' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'profiles' | 'sources' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
+  { id: 'profiles', key: 'profile.title' },
   { id: 'sources', key: 'set.sources' },
   { id: 'epg', key: 'set.epg' },
   { id: 'imdb', key: 'imdb.title' },
@@ -244,6 +245,67 @@ export class SettingsScreen extends MainScreen {
     const rows: Row[] = [];
     const set = (patch: Record<string, unknown>) => this.ctx.dispatch({ type: 'set_settings', patch });
     switch (id) {
+      case 'profiles': {
+        const state = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; child: boolean }[]; active: string };
+        for (const profile of state.profiles) {
+          rows.push({ label: profile.name.charAt(0).toUpperCase() + ' · ' + profile.name, value: profile.id === state.active ? '●' : '', run: () => {
+            this.ctx.modal.choose(profile.name, [
+              { label: tr('profile.select'), value: 'select' },
+              { label: tr('profile.rename'), value: 'rename' },
+              { label: tr(profile.child ? 'profile.child_off' : 'profile.child_on'), value: 'child' },
+              ...(profile.child ? [{ label: tr('profile.child_categories'), value: 'categories' }] : []),
+              { label: tr('profile.remove'), value: 'remove' },
+            ], action => {
+              if (action === 'select') { this.ctx.selectProfile(profile.id); return; }
+              if (action === 'child' || action === 'categories') {
+                if (!this.ctx.core.raw.has_pin()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
+                this.ctx.modal.pin(tr('set.pin_unlock'), pin => {
+                  try {
+                    if (!this.ctx.unlockPin(pin)) return tr('set.pin_wrong');
+                    if (action === 'child') {
+                      if (!profile.child && state.active === profile.id) {
+                        const session = this.ctx.snap().session;
+                        if (session) this.ctx.dispatch({ type: 'close_session', session: session.id });
+                      }
+                      this.ctx.core.raw.configure_child(profile.id, !profile.child, pin);
+                      this.ctx.persistUser(); this.refresh();
+                    } else {
+                      const options = this.ctx.core.raw.child_categories(profile.id, pin);
+                      window.setTimeout(() => this.childCategories(profile.id, pin, options), 0);
+                    }
+                  } catch { return tr('set.pin_wrong'); }
+                }, 4, 4);
+                return;
+              }
+              if (action === 'rename') {
+                this.ctx.modal.form(tr('profile.rename'), [{ key: 'name', label: tr('profile.name'), value: profile.name, required: true }], tr('common.save'), v => {
+                  try { this.ctx.core.raw.rename_profile(profile.id, v.name); this.ctx.persistUser(); this.refresh(); }
+                  catch { this.ctx.toast(tr('profile.error')); }
+                });
+                return;
+              }
+              this.ctx.modal.confirm(tr('profile.remove') + ': ' + profile.name + '?', () => {
+                try {
+                  this.ctx.core.raw.remove_profile(profile.id);
+                  this.ctx.resume.removeProfile(profile.id);
+                  const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
+                  this.ctx.selectProfile(active);
+                } catch { this.ctx.toast(tr('profile.error')); }
+              });
+            });
+          } });
+        }
+        rows.push({ label: '+ ' + tr('profile.add'), run: () => {
+          this.ctx.modal.form(tr('profile.add'), [{ key: 'name', label: tr('profile.name'), required: true }], tr('common.save'), v => {
+            try { this.ctx.core.raw.add_profile(newId(), v.name); this.ctx.persistUser(); this.refresh(); }
+            catch { this.ctx.toast(tr('profile.error')); }
+          });
+        } });
+        rows.push({ label: tr('profile.ask'), value: this.ctx.prefs().askProfileOnOpen ? '✓' : '—', run: () => {
+          this.ctx.savePrefs({ askProfileOnOpen: !this.ctx.prefs().askProfileOnOpen }); this.refresh();
+        } });
+        break;
+      }
       case 'sources': {
         if (snap.sources.length === 0) rows.push({ label: tr('set.no_sources') });
         const errors = this.ctx.store.load<Record<string, string>>('source_errors', {});
@@ -252,10 +314,11 @@ export class SettingsScreen extends MainScreen {
         for (const s of snap.sources) {
           const diagnosis = errors[s.id] ? diagnosticKey(this.ctx.core.raw, errors[s.id]) : null;
           const last = fetched[s.id] ? new Date(fetched[s.id] * 1000).toLocaleString() : tr('set.refresh_never');
+          const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
           rows.push({
             label: s.name,
-            value: `${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : tr('set.refresh_every', s.refresh_hours ?? 12)}`,
-            hint: errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}. ${tr('set.source_actions', s.name)}`,
+            value: `${this.ctx.core.raw.source_enabled(s.id) ? tr('common.on') : tr('common.off')} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : tr('set.refresh_every', s.refresh_hours ?? 12)}`,
+            hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
@@ -264,6 +327,9 @@ export class SettingsScreen extends MainScreen {
           label: tr('set.refresh_all'),
           run: () => { for (const source of snap.sources) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
         });
+        if (snap.sources.length > 0) rows.push({ label: tr('source.enable_all'), run: () => {
+          try { this.ctx.core.raw.enable_all_sources(); this.ctx.persistUser(); this.ctx.refresh(); this.refresh(); } catch { this.ctx.toast(tr('profile.error')); }
+        } });
         rows.push({ label: '+ ' + tr('set.add_m3u_url'), run: () => this.addM3u() });
         if (!isTizen()) rows.push({ label: '+ ' + tr('set.add_m3u_file'), run: () => this.addM3uFile() });
         rows.push({ label: '+ ' + tr('set.add_xtream'), run: () => this.addXtream() });
@@ -730,11 +796,14 @@ export class SettingsScreen extends MainScreen {
   /** OK na fonte: atualizar, servidor alternativo ou remover. */
   private sourceMenu(id: string, name: string): void {
     const alt = (this.ctx.prefs().altServers ?? {})[id];
-    this.ctx.modal.choose<'refresh' | 'interval' | 'alt' | 'format' | 'remove'>(
+    this.ctx.modal.choose<'refresh' | 'interval' | 'alt' | 'format' | 'remove' | 'categories' | 'toggle' | 'only'>(
       `${tr('set.source_menu')}: ${name}`,
       [
         { label: this.ctx.store.load<Record<string, string>>('source_errors', {})[id] ? tr('player.retry') : tr('set.refresh_now'), value: 'refresh' },
         { label: tr('set.refresh_interval'), value: 'interval' },
+        { label: tr('categories.organize'), value: 'categories' },
+        { label: tr(this.ctx.core.raw.source_enabled(id) ? 'source.disable' : 'source.enable'), value: 'toggle' },
+        { label: tr('source.only'), value: 'only' },
         { label: tr('set.alt_edit') + (alt ? `  (${tr('set.alt_value', alt)})` : ''), value: 'alt' },
         ...(this.ctx.snap().sources.find(s => s.id === id)?.kind === 'xtream' ? [{ label: tr('player.format'), value: 'format' as const }] : []),
         { label: tr('common.remove'), value: 'remove' },
@@ -742,11 +811,43 @@ export class SettingsScreen extends MainScreen {
       (v) => {
         if (v === 'refresh') this.ctx.dispatch({ type: 'refresh_source', id });
         else if (v === 'interval') this.editRefreshInterval(id, name);
+        else if (v === 'categories') this.ctx.modal.choose(tr('categories.organize'), ['live', 'vod', 'series'].map(kind => ({ label: tr(kind === 'live' ? 'nav.live' : kind === 'vod' ? 'nav.movies' : 'nav.series'), value: kind })), kind => this.organizeCategories(id, kind, false, []));
+        else if (v === 'toggle' || v === 'only') {
+          try {
+            if (v === 'only') this.ctx.core.raw.use_only_source(id);
+            else this.ctx.core.raw.set_source_enabled(id, !this.ctx.core.raw.source_enabled(id));
+            this.ctx.persistUser(); this.ctx.refresh(); this.refresh();
+          } catch { this.ctx.toast(tr('profile.error')); }
+        }
         else if (v === 'alt') this.editAlt(id, name);
         else if (v === 'format') this.ctx.modal.choose(tr('player.format'), ['ts', 'hls'].map(format => ({ label: format.toUpperCase(), value: format as 'ts' | 'hls', selected: (this.ctx.prefs().xtreamFormats?.[id] ?? 'ts') === format })), format => { const p = this.ctx.prefs(); this.ctx.savePrefs({ xtreamFormats: { ...p.xtreamFormats, [id]: format } }); });
         else this.removeSource(id, name);
       },
     );
+  }
+
+  private organizeCategories(source: string, kind: string, showHidden: boolean, selected: string[]): void {
+    let items: { id: string; name: string; hidden: boolean }[];
+    try { items = JSON.parse(this.ctx.core.raw.organize_categories(source, kind, showHidden)) as typeof items; }
+    catch { this.ctx.toast(tr('profile.error')); return; }
+    const actions = ['hide', 'show', 'up', 'down', 'top'];
+    this.ctx.modal.choose(tr('categories.organize'), [
+      { label: tr(showHidden ? 'categories.hide_hidden' : 'categories.show_hidden'), value: 'toggle' },
+      ...actions.map(action => ({ label: tr('categories.' + action), value: 'action:' + action })),
+      ...items.map((item, i) => ({ label: (selected.indexOf(item.id) >= 0 ? '✓ ' : '○ ') + item.name + (item.hidden ? ' · ' + tr('common.off') : ''), value: 'item:' + i })),
+    ], value => {
+      if (value === 'toggle') { this.organizeCategories(source, kind, !showHidden, selected); return; }
+      if (value.indexOf('item:') === 0) {
+        const id = items[Number(value.slice(5))].id;
+        const next = selected.indexOf(id) >= 0 ? selected.filter(x => x !== id) : selected.concat([id]);
+        this.organizeCategories(source, kind, showHidden, next); return;
+      }
+      try {
+        this.ctx.core.raw.organize_categories_batch(source, kind, JSON.stringify(selected), value.slice(7));
+        this.ctx.persistUser(); this.ctx.refresh();
+        this.organizeCategories(source, kind, showHidden, []);
+      } catch { this.ctx.toast(tr('profile.error')); }
+    });
   }
 
   private editRefreshInterval(id: string, name: string): void {
@@ -790,7 +891,9 @@ export class SettingsScreen extends MainScreen {
   }
 
   private removeSource(id: string, name: string): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     this.ctx.modal.confirm(tr('confirm.remove', name), () => {
+      if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
       this.setAlt(id, null);
       const prefs = this.ctx.prefs();
       const formats = { ...prefs.xtreamFormats }; delete formats[id];
@@ -923,9 +1026,26 @@ export class SettingsScreen extends MainScreen {
 
   // --------------------------------------------------------------- parental
 
+  private childCategories(profile: string, pin: string, json: string): void {
+    type Grant = { source: string; kind: string; id: string; name: string; allowed: boolean };
+    const items = JSON.parse(json) as Grant[];
+    if (!items.length) { this.ctx.toast(tr('set.no_sources')); return; }
+    this.ctx.modal.choose(tr('profile.child_categories'), items.map((item, i) => ({
+      label: (item.allowed ? '✓ ' : '○ ') + (this.ctx.snap().sources.find(s => s.id === item.source)?.name ?? item.source) + ' · ' + tr(item.kind === 'live' ? 'nav.live' : item.kind === 'vod' ? 'nav.movies' : 'nav.series') + ' · ' + item.name,
+      value: i,
+    })), index => {
+      const item = items[index];
+      try {
+        this.ctx.core.raw.set_child_grant(profile, item.source, item.kind, item.id, !item.allowed, pin);
+        this.ctx.persistUser();
+        this.childCategories(profile, pin, this.ctx.core.raw.child_categories(profile, pin));
+      } catch { this.ctx.toast(tr('profile.error')); }
+    });
+  }
+
   private withPin(then: () => void): void {
     this.ctx.modal.pin(tr('set.pin_unlock'), (pin) => {
-      if (this.ctx.core.raw.unlock(pin)) {
+      if (this.ctx.unlockPin(pin)) {
         then();
         return;
       }
@@ -937,7 +1057,7 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.pin(tr('set.pin_new'), (pin) => {
       try {
         this.ctx.core.raw.set_pin(pin, randomSalt());
-        this.ctx.core.raw.unlock(pin);
+        this.ctx.unlockPin(pin);
         this.ctx.persistUser();
         this.ctx.refresh();
       } catch (e) {
@@ -947,9 +1067,11 @@ export class SettingsScreen extends MainScreen {
   }
 
   private removePin(): void {
-    this.ctx.core.raw.set_pin('', '');
-    this.ctx.persistUser();
-    this.ctx.refresh();
+    try {
+      this.ctx.core.raw.set_pin('', '');
+      this.ctx.persistUser();
+      this.ctx.refresh();
+    } catch { this.ctx.toast(tr('profile.child_pin_required')); }
   }
 
   private toggleLock(): void {
@@ -1025,10 +1147,12 @@ export class SettingsScreen extends MainScreen {
   }
 
   private importConfig(text: string): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     void withLoading(tr('loading.import'), () => this.importConfigNow(text));
   }
 
   private importConfigNow(text: string): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
       this.ctx.toast(tr('set.imported'));
@@ -1038,7 +1162,9 @@ export class SettingsScreen extends MainScreen {
   }
 
   private clearCache(): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     this.ctx.modal.confirm(tr('confirm.clear'), () => {
+      if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
       for (const s of this.ctx.snap().sources) this.ctx.loader.forget(s.id);
       this.ctx.core.raw.clear_epg();
       this.ctx.toast(tr('common.ok'));

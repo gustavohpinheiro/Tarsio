@@ -249,6 +249,11 @@ impl Store {
             .optional()?)
     }
 
+    /// Versão da conexão SQLite, incrementada ao observar commits de outras conexões.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
