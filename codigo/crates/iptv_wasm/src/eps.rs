@@ -55,6 +55,7 @@ pub struct EpBlock {
     /// Episódios já recebidos por série (numeração dos que vêm sem número).
     counts: Vec<u32>,
     finish_job: Option<EpFinishJob>,
+    cached_range_pos: Option<usize>,
 }
 
 pub struct RetiredEpBlock {
@@ -285,19 +286,30 @@ impl EpBlock {
     }
 
     /// As páginas do cache já vêm na ordem produzida por `finish`.
-    pub fn finish_cached(&mut self) {
-        let mut ranges = vec![(0u32, 0u32); self.series.len()];
-        let mut i = 0;
-        while i < self.recs.len() {
-            let slot = self.recs[i].series;
-            let mut end = i + 1;
-            while end < self.recs.len() && self.recs[end].series == slot {
-                end += 1;
+    pub fn finish_cached_step(&mut self, budget: usize) -> bool {
+        let mut pos = match self.cached_range_pos {
+            Some(pos) => pos,
+            None => {
+                self.ranges = vec![(0, 0); self.series.len()];
+                0
             }
-            ranges[slot as usize] = (i as u32, end as u32);
-            i = end;
+        };
+        let end = pos.saturating_add(budget.max(1)).min(self.recs.len());
+        while pos < end {
+            let slot = self.recs[pos].series as usize;
+            if pos == 0 || self.recs[pos - 1].series as usize != slot {
+                self.ranges[slot].0 = pos as u32;
+            }
+            self.ranges[slot].1 = (pos + 1) as u32;
+            pos += 1;
         }
-        self.ranges = ranges;
+        if pos == self.recs.len() {
+            self.cached_range_pos = None;
+            true
+        } else {
+            self.cached_range_pos = Some(pos);
+            false
+        }
     }
 
     fn url_of(&self, r: &CEp) -> String {
@@ -376,6 +388,29 @@ mod tests {
             assert_eq!(normal.episodes(id), incremental.episodes(id));
         }
         assert_eq!(normal.cache_page(0, 997), incremental.cache_page(0, 997));
+    }
+
+    #[test]
+    fn intervalos_do_cache_sao_construidos_em_passos_limitados() {
+        let mut normal = EpBlock::new();
+        let mut cached = EpBlock::new();
+        for serie in 0..11 {
+            let id = format!("fonte:{serie}");
+            let a = normal.series_slot(&id);
+            let b = cached.series_slot(&id);
+            for numero in 0..123 {
+                let url = format!("https://example.invalid/{serie}/{numero}.mkv");
+                normal.push(a, 1, numero, "Título", &url);
+                cached.push(b, 1, numero, "Título", &url);
+            }
+        }
+        normal.finish();
+        let mut steps = 0;
+        while !cached.finish_cached_step(7) { steps += 1; assert!(steps < 1000); }
+        assert!(steps > 1);
+        for id in &normal.series {
+            assert_eq!(normal.episodes(id), cached.episodes(id));
+        }
     }
 
     #[test]

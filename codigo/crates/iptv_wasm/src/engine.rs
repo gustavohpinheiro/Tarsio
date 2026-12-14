@@ -793,7 +793,7 @@ impl Engine {
         }
         if !st.incremental_eps_done {
             if st.cache_sorted {
-                st.eps.finish_cached();
+                if !st.eps.finish_cached_step(budget) { return Ok(false); }
             } else if !st.eps.finish_step(budget) {
                 return Ok(false);
             }
