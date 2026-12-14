@@ -2,8 +2,8 @@
 import parsedReadWorkerUrl from './parsed-read-worker.ts?worker&url';
 import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';
 import { TimingSamples } from './timings';
+import { parsedBundleKinds as kinds } from './parsed-bundle-kinds';
 
-const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series', 'detail_vod', 'detail_series'];
 const MAGIC = 0x31424354; // TCB1
 
 export class ParsedBundleWriter {

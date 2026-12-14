@@ -241,6 +241,9 @@ mod access_cache_tests {
         e.set_category_locked(&cat, false);
         assert_eq!(e.counts()["vod"], 2);
         assert_eq!(e.items_page("vod", "", 0, 20).unwrap()["total"], 2);
+        e.user.profile_auth_pending = true;
+        assert_eq!(e.counts()["vod"], 0);
+        assert_eq!(e.items_page("vod", "", 0, 20).unwrap()["total"], 0);
     }
 
     #[test]
@@ -2650,9 +2653,7 @@ impl Engine {
 
     /// Índice leve da geração em restauração, enquanto a fonte ainda é validada.
     fn preview_store(&self) -> Option<&Store> {
-        if self.user.profile_auth_pending || self.active_child() || (!self.unlocked && !self.user.locked_categories.is_empty())
-            || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty()
-            || !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty() {
+        if self.user.profile_auth_pending || !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty() {
             return None;
         }
         let load = self.loading.as_ref()?;

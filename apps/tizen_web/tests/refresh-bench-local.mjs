@@ -24,7 +24,8 @@ if (synthetic) {
   playlist = lines.join('');
 }
 const sourceUrl = synthetic ? 'http://127.0.0.1:5197/__playlist' : 'http://127.0.0.1:8765/playlist.m3u';
-const server = await createServer({ configFile: false, define: { __TN_TEST__: JSON.stringify({ playlistUrl: '', playlistName: '', tmdbKey: '' }) }, plugins: [{ name: 'bench-blank', configureServer(s) { s.middlewares.use('/__bench', (_req, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>Benchmark</title>'); }); s.middlewares.use('/__playlist', (_req, res) => { res.setHeader('content-type', 'audio/x-mpegurl'); res.end(playlist); }); } }], server: { host: '127.0.0.1', port: 5197, strictPort: true } });
+let playlistRequest = 0;
+const server = await createServer({ configFile: false, define: { __TN_TEST__: JSON.stringify({ playlistUrl: '', playlistName: '', tmdbKey: '' }) }, plugins: [{ name: 'bench-blank', configureServer(s) { s.middlewares.use('/__bench', (_req, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>Benchmark</title>'); }); s.middlewares.use('/__playlist', (_req, res) => { res.setHeader('content-type', 'audio/x-mpegurl'); res.end(playlist + `#EXTINF:-1,Atualização ${++playlistRequest}\nhttp://example.invalid/movie/u/p/atualizacao-${playlistRequest}.mp4\n`); }); } }], server: { host: '127.0.0.1', port: 5197, strictPort: true } });
 await server.listen();
 const profile = process.env.TN_BENCH_PROFILE || mkdtempSync(join(tmpdir(), 'tarsio-refresh-'));
 rmSync(join(profile, 'DevToolsActivePort'), { force: true });

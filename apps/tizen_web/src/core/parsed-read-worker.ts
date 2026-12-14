@@ -2,8 +2,8 @@
 import { loadCore } from './wasm';
 import { isPackedBlob } from './blobs';
 import type { BlobCodec } from './blobs';
+import { parsedBundleKinds as kinds } from './parsed-bundle-kinds';
 
-const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series'];
 let codec: BlobCodec | null = null;
 let bytes: Uint8Array | null = null;
 let view: DataView | null = null;
