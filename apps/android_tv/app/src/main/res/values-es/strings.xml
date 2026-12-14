@@ -383,4 +383,6 @@
     <string name="pip_pause">Pausar</string>
     <string name="player_lock">Bloquear pantalla</string>
     <string name="player_unlock">Desbloquear pantalla</string>
+    <string name="player_brightness_level">Brillo: %1$d%%</string>
+    <string name="player_volume_level">Volumen: %1$d%%</string>
 </resources>

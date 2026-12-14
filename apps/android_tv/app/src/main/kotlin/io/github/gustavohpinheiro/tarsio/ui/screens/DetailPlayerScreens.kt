@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -848,7 +849,18 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
     val audioManager = remember(view) { view.context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager }
     var locked by remember { mutableStateOf(false) }
     var seekPreview by remember { mutableStateOf<Long?>(null) }
+    // true: brilho, false: volume; o indicador existe apenas durante o gesto.
+    var levelPreview by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
 
+    DisposableEffect(activity, mobile) {
+        onDispose {
+            if (mobile) activity?.window?.let { window ->
+                window.attributes = window.attributes.apply {
+                    screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+            }
+        }
+    }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
@@ -889,8 +901,16 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             .background(Color.Black)
             .focusRequester(focus)
             .focusable()
-            .pointerInput(mobile, locked, inPip) { detectTapGestures(onTap = { if (!locked && !inPip) vm.toggleOsd() }, onDoubleTap = { offset -> if (!locked && !inPip) vm.acceleratedSeek(if (offset.x < size.width / 2f) -1 else 1) }) }
-            .pointerInput(mobile, locked, inPip, st.isLive, duration) {
+            .then(if (android.os.Build.VERSION.SDK_INT >= 29 && mobile && !locked && !inPip && !st.isLive) Modifier.systemGestureExclusion() else Modifier)
+            .pointerInput(mobile, locked, inPip) {
+                if (mobile) {
+                    detectTapGestures(onTap = { if (!locked && !inPip) vm.toggleOsd() },
+                        onDoubleTap = { offset -> if (!locked && !inPip) vm.acceleratedSeek(if (offset.x < size.width / 2f) -1 else 1) })
+                } else {
+                    detectTapGestures(onTap = { vm.toggleOsd() })
+                }
+            }
+            .pointerInput(mobile, locked, inPip, st.isLive) {
                 if (mobile && !locked && !inPip) {
                     var start = androidx.compose.ui.geometry.Offset.Zero
                     var total = androidx.compose.ui.geometry.Offset.Zero
@@ -904,20 +924,25 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                         initialVolume = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
                         initialPosition = controller.positionMs()
                     }, onDragEnd = {
-                        seekPreview?.let(vm::seekTo); seekPreview = null
-                    }, onDragCancel = { seekPreview = null }) { change, amount ->
+                        seekPreview?.let(vm::seekTo); seekPreview = null; levelPreview = null
+                    }, onDragCancel = { seekPreview = null; levelPreview = null }) { change, amount ->
                         total += amount
                         if (direction == 0 && (kotlin.math.abs(total.x) > 12 || kotlin.math.abs(total.y) > 12))
                             direction = if (kotlin.math.abs(total.x) > kotlin.math.abs(total.y)) 1 else 2
-                        if (direction == 1 && !st.isLive && duration > 0) {
-                            seekPreview = io.github.gustavohpinheiro.tarsio.player.seekPreviewPosition(initialPosition, duration, total.x, size.width)
+                        val currentDuration = controller.durationMs()
+                        if (direction == 1 && !st.isLive && currentDuration > 0) {
+                            seekPreview = io.github.gustavohpinheiro.tarsio.player.seekPreviewPosition(initialPosition, currentDuration, total.x, size.width)
                         } else if (direction == 2) {
                             val delta = -total.y / size.height
                             if (start.x < size.width / 2f) {
-                                activity?.window?.let { window -> window.attributes = window.attributes.apply { screenBrightness = (initialBrightness + delta).coerceIn(0.01f, 1f) } }
+                                val brightness = (initialBrightness + delta).coerceIn(0.01f, 1f)
+                                activity?.window?.let { window -> window.attributes = window.attributes.apply { screenBrightness = brightness } }
+                                levelPreview = true to (brightness * 100).toInt()
                             } else {
                                 val max = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, (initialVolume + delta * max).toInt().coerceIn(0, max), 0)
+                                val volume = (initialVolume + delta * max).toInt().coerceIn(0, max)
+                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, volume, 0)
+                                levelPreview = false to if (max > 0) volume * 100 / max else 0
                             }
                         }
                         change.consume()
@@ -1026,6 +1051,10 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             )
         }
 
+        levelPreview?.let { (brightness, percent) ->
+            Text(stringResource(if (brightness) R.string.player_brightness_level else R.string.player_volume_level, percent),
+                Modifier.align(Alignment.Center).background(TN.Graphite).padding(16.dp), color = TN.OnSurface, fontSize = 24.sp)
+        }
         seekPreview?.let { Text(formatDuration(it / 1000), Modifier.align(Alignment.Center).background(TN.Graphite).padding(16.dp), color = TN.OnSurface, fontSize = 24.sp) }
         if (mobile && locked && !inPip) {
             TvButton(stringResource(R.string.player_unlock), { locked = false; vm.showOsd() }, Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(16.dp))

@@ -28,4 +28,16 @@ class DeviceFormTest {
         assertEquals(0L, io.github.gustavohpinheiro.tarsio.player.seekPreviewPosition(30_000, 120_000, -100f, 100))
         assertEquals(120_000L, io.github.gustavohpinheiro.tarsio.player.seekPreviewPosition(30_000, 120_000, 100f, 100))
     }
+    @Test fun tvFeaturesOverrideWidthAndKeyboardDoesNotOverrideTouch() {
+        assertEquals(DeviceForm.TV, deviceForm(false, 540, hasLeanback = true, hasTouchscreen = false))
+        assertEquals(DeviceForm.TV, deviceForm(false, 540, hasLeanback = true, hasTouchscreen = true))
+        assertEquals(DeviceForm.TV, deviceForm(false, 960, hasTelevisionFeature = true))
+        assertEquals(DeviceForm.TV, deviceForm(false, 960, hasTouchscreen = false))
+        assertEquals(DeviceForm.TABLET, deviceForm(false, 800, hasTouchscreen = true))
+    }
+    @Test fun dismissingPipWhileStoppedPausesButExpandingDoesNot() {
+        org.junit.Assert.assertTrue(shouldPauseAfterPipExit(inPip = false, activityStopped = true))
+        org.junit.Assert.assertFalse(shouldPauseAfterPipExit(inPip = false, activityStopped = false))
+        org.junit.Assert.assertFalse(shouldPauseAfterPipExit(inPip = true, activityStopped = true))
+    }
 }

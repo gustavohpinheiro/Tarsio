@@ -123,6 +123,9 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(inPip: Boolean, configuration: Configuration) {
         super.onPictureInPictureModeChanged(inPip, configuration)
         pipActive = inPip
+        if (shouldPauseAfterPipExit(inPip, lifecycle.currentState == Lifecycle.State.CREATED)) {
+            (application as TarsioApp).playback.setPlaying(false)
+        }
     }
     override fun onDestroy() {
         if (isFinishing) (application as TarsioApp).playback.stop()
