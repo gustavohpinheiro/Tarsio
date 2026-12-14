@@ -1,0 +1,52 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import worker, { Room, MAX_FRAME, MAX_PER_MINUTE, ROOM_TTL } from '../src/index.js';
+
+function socket() {
+  return { send: vi.fn(), close: vi.fn(), serializeAttachment(v) { this.attachment = v; }, deserializeAttachment() { return this.attachment; } };
+}
+function state() {
+  const data = new Map();
+  return {
+    sockets: [], setWebSocketAutoResponse: vi.fn(),
+    getWebSockets(role) { return this.sockets.filter(s => !role || s.role === role); },
+    storage: { get: async k => data.get(k), put: async (k, v) => data.set(k, v), deleteAll: vi.fn(async () => data.clear()), setAlarm: vi.fn() }
+  };
+}
+beforeEach(() => { globalThis.WebSocketRequestResponsePair = class { constructor(request, response) { this.request = request; this.response = response; } }; });
+
+describe('room', () => {
+  it('configures automatic ping and forwards binary frames without inspecting them', async () => {
+    const s = state(), a = socket(), b = socket(); s.sockets = [a, b];
+    const room = new Room(s), frame = new Uint8Array([42, 11, 3]).buffer;
+    await room.webSocketMessage(a, frame);
+    expect(b.send).toHaveBeenCalledWith(frame);
+    expect(a.send).not.toHaveBeenCalled();
+    expect(s.setWebSocketAutoResponse.mock.calls[0][0]).toMatchObject({ request: 'ping', response: 'pong' });
+  });
+  it('rejects oversized and text frames', async () => {
+    const s = state(), a = socket(), b = socket(); s.sockets = [a, b];
+    const room = new Room(s);
+    await room.webSocketMessage(a, new ArrayBuffer(MAX_FRAME + 1));
+    await room.webSocketMessage(a, 'plaintext');
+    expect(a.close).toHaveBeenCalledTimes(2);
+    expect(b.send).not.toHaveBeenCalled();
+  });
+  it('enforces per-connection limits and permits chunks', async () => {
+    const s = state(), a = socket(), b = socket(); s.sockets = [a, b];
+    const room = new Room(s);
+    for (let i = 0; i <= MAX_PER_MINUTE; i++) await room.webSocketMessage(a, new ArrayBuffer(10));
+    expect(b.send).toHaveBeenCalledTimes(MAX_PER_MINUTE);
+    expect(a.close).toHaveBeenCalledWith(1008, 'Rate limit');
+  });
+  it('expires inactive rooms and closes their sockets', async () => {
+    const s = state(), a = socket(); s.sockets = [a];
+    await s.storage.put('last', Date.now() - ROOM_TTL - 1);
+    await new Room(s).alarm();
+    expect(a.close).toHaveBeenCalledWith(1008, 'Expired');
+    expect(s.storage.deleteAll).toHaveBeenCalled();
+  });
+  it('rejects other browser origins before accessing a room', async () => {
+    const res = await worker.fetch(new Request('https://relay.example/room/abcdefghijklmnopqrstuv?role=phone', { headers: { Origin: 'https://evil.example', Upgrade: 'websocket' } }), {});
+    expect(res.status).toBe(403);
+  });
+});

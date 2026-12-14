@@ -1,0 +1,1 @@
+{"name":"tarsio-relay","version":"0.1.0","private":true,"type":"module","scripts":{"test":"vitest run","build":"wrangler deploy --dry-run --outdir dist"},"devDependencies":{"vitest":"^2.1.8","wrangler":"^3.114.17"}}
