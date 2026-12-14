@@ -21,8 +21,8 @@ const env = {
   ...process.env,
   RUSTC_BOOTSTRAP: '1',
   CARGO_TARGET_DIR: targetDir,
-  // Reduz código para compilar mais rápido no processador limitado da TV.
-  CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
+  // LTO e strip reduzem o módulo; o nível 3 foi o mais rápido até o catálogo navegável.
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: process.env.TN_WASM_OPT_LEVEL || '3',
   CARGO_PROFILE_RELEASE_LTO: 'true',
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1',
   CARGO_PROFILE_RELEASE_STRIP: 'symbols',
