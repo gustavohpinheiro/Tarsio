@@ -11,7 +11,8 @@ const html = readFileSync(join(dist, 'index.html'), 'utf8');
 const entry = html.match(/<script[^>]+src="([^"]*\/index-[^"]+\.js)"/)?.[1];
 assert.ok(entry, 'bundle principal não encontrado');
 const code = readFileSync(resolve(dist, entry), 'utf8');
-const initializer = /\b(?:const|let|var)\s+([\w$]+)=([^;]*new URL\("(core-worker-[^"]+\.js)"[^;]*\)\.href);/.exec(code);
+for (const workerName of ['core-worker', 'ratings-import-worker']) {
+const initializer = new RegExp('\\b(?:const|let|var)\\s+([\\w$]+)=([^;]*?new URL\\("(' + workerName + '-[^"]+\\.js)"[^;]*?\\)\\.href)(?:,|;)').exec(code);
 assert.ok(initializer, 'URL do Worker não foi resolvida ao carregar o bundle');
 const [, binding, expression, filename] = initializer;
 assert.ok(readFileSync(join(dist, 'assets', filename)).length > 0, 'arquivo do Worker ausente');
@@ -24,4 +25,5 @@ const context = { URL, document: { currentScript: { tagName: 'SCRIPT', src: 'fil
 const early = vm.runInNewContext(expression, context);
 context.document.currentScript = null;
 assert.equal(early, `file:///assets/${filename}`);
-console.log('OK: URL do Worker resolvida durante o carregamento do bundle.');
+}
+console.log('OK: URLs dos Workers resolvidas durante o carregamento do bundle.');

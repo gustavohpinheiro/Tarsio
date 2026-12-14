@@ -372,6 +372,7 @@ export interface EngineApi {
   parsed_cache_epoch?(): number;
   parsed_cache_page?(source: string, kind: string, offset: number, limit: number): string;
   parsed_cache_begin?(source: string): void;
+  parsed_cache_reserve?(kind: string, count: number): void;
   parsed_cache_push?(kind: string, data: string): number;
   parsed_cache_commit?(): string;
   parsed_cache_index_begin?(): boolean;

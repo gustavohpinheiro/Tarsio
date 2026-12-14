@@ -245,6 +245,9 @@ fn previa_de_filmes_permite_pagina_detalhe_busca_e_reproducao_antes_do_commit() 
     let payload = original.parsed_cache_page("s1", "vod", 0, 64).unwrap().to_string();
     let mut restored = Engine::new();
     restored.parsed_cache_begin("s1").unwrap();
+    restored.parsed_cache_reserve("vod", 1).unwrap();
+    assert!(restored.parsed_cache_reserve("vod", 5_000_001).is_err());
+    assert!(restored.parsed_cache_reserve("desconhecido", 1).is_err());
     for kind in ["meta_live", "meta_vod", "meta_series"] {
         let metadata = original.parsed_cache_page("s1", kind, 0, 64).unwrap().to_string();
         restored.parsed_cache_push(kind, &metadata).unwrap();

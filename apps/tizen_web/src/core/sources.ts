@@ -264,6 +264,16 @@ export class SourceLoader {
       if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== 4 || (m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : ['metadata', 'vod', 'live', 'episodes']).some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
       timeSync('cache.parsed.begin', () => raw.parsed_cache_begin!(s.id)); begun = true;
+      if (raw.parsed_cache_reserve) {
+        for (const [kind, count] of [
+          ['live', m.counts.live], ['vod', m.counts.vod], ['series', m.counts.series],
+          ['episodes', m.counts.episodes], ['episode_series', m.counts.series], ['episode_arena', m.counts.episodes],
+        ] as [string, number][]) {
+          this.checkCancelled();
+          timeSync('cache.parsed.reserve.' + kind, () => raw.parsed_cache_reserve!(kind, count));
+          await tick();
+        }
+      }
       const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
       let metadata = 0;
       const metadataKinds = new Set<string>();

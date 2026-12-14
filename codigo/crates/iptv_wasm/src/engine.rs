@@ -801,6 +801,22 @@ impl Engine {
         self.loading.as_mut().ok_or("cache não iniciado")?.cache_sorted = true;
         Ok(())
     }
+    /// Reserva uma estrutura por chamada conforme as contagens validadas do manifesto.
+    pub fn parsed_cache_reserve(&mut self, kind: &str, count: usize) -> Result<(), String> {
+        if count > 5_000_000 { return Err("contagem de cache excessiva".into()); }
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        match kind {
+            "live" => st.staging.live.reserve_exact(count),
+            "vod" => st.staging.vod.reserve_exact(count),
+            "series" => st.staging.series.reserve_exact(count),
+            "episodes" => st.eps.reserve_records(count),
+            "episode_series" => st.eps.reserve_series(count),
+            "episode_arena" => st.eps.reserve_arena(count.saturating_mul(128).min(64 * 1024 * 1024)),
+            _ => return Err("tipo de reserva inválido".into()),
+        }
+        Ok(())
+    }
+
     pub fn parsed_cache_push(&mut self, kind: &str, json: &str) -> Result<usize, String> {
         #[derive(Deserialize)]
         struct Rows<T> {

@@ -442,6 +442,10 @@ impl Engine {
     pub fn parsed_cache_begin(&mut self, source: &str) -> Result<(), JsError> {
         self.inner.parsed_cache_begin(source).map_err(js)
     }
+    pub fn parsed_cache_reserve(&mut self, kind: &str, count: u32) -> Result<(), JsError> {
+        self.inner.parsed_cache_reserve(kind, count as usize).map_err(js)
+    }
+
     pub fn parsed_cache_push(&mut self, kind: &str, data: &str) -> Result<usize, JsError> {
         self.inner.parsed_cache_push(kind, data).map_err(js)
     }
