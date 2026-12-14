@@ -9,16 +9,16 @@ export function subtitleCss(style: SubtitleStyle): { fontSize: string; color: st
   return { fontSize: ({ s: '32px', m: '42px', l: '54px', xl: '68px' })[style.size] || '42px', color: ({ white: '#fff', yellow: '#ffeb3b', cyan: '#00ffff' })[style.color] || '#fff', textShadow: style.background === 'shadow' ? '2px 2px 4px #000, -1px -1px 3px #000' : 'none', background: style.background === 'box' ? 'rgba(0,0,0,.7)' : 'transparent', bottom: style.high ? '25%' : '10%' };
 }
 /** Fila limitada; deslocamento positivo atrasa a apresentação. */
-export type SubtitleRules = Pick<import('../types').EngineApi, 'subtitle_add' | 'subtitle_text' | 'subtitle_delay'>;
+export type SubtitleRules = Pick<import('../types').EngineApi, 'subtitle_queue' | 'subtitle_delay'>;
 export class SubtitleQueue {
-  private cues = '[]';
-  constructor(private readonly core: SubtitleRules) {}
-  clear(): void { this.cues = '[]'; }
+  private readonly cues: ReturnType<SubtitleRules['subtitle_queue']>;
+  constructor(core: SubtitleRules) { this.cues = core.subtitle_queue(); }
+  clear(): void { this.cues.clear(); }
   add(cue: SubtitleCue): void {
     if (!Number.isFinite(cue.startMs) || !Number.isFinite(cue.endMs)) return;
-    this.cues = this.core.subtitle_add(this.cues, JSON.stringify(cue));
+    this.cues.add(cue.text, cue.startMs, cue.endMs);
   }
-  textAt(positionMs: number, delayMs: number): string { return this.core.subtitle_text(this.cues, positionMs, delayMs); }
+  textAt(positionMs: number, delayMs: number): string { return this.cues.text_at(positionMs, delayMs); }
 }
 
 /** Escapa toda marcação, liberando apenas ênfase e quebra sem atributos. */

@@ -24,6 +24,28 @@ fn ids(json: &str) -> Result<Vec<String>, JsError> {
     serde_json::from_str(json).map_err(|e| js(e.to_string()))
 }
 
+/// Fila de legendas mantida no wasm para evitar serializar todas as falas a cada quadro.
+#[wasm_bindgen]
+pub struct SubtitleBuffer {
+    cues: Vec<iptv_core::playback::SubtitleCue>,
+}
+
+#[wasm_bindgen]
+impl SubtitleBuffer {
+    /// Adiciona uma fala válida, preservando a deduplicação e o limite do núcleo.
+    pub fn add(&mut self, text: &str, start_ms: f64, end_ms: f64) {
+        iptv_core::playback::subtitle_add(&mut self.cues, iptv_core::playback::SubtitleCue {
+            text: text.to_owned(), start_ms, end_ms,
+        });
+    }
+    /// Retorna as falas visíveis na posição e atraso solicitados.
+    pub fn text_at(&self, position: f64, delay: f64) -> String {
+        iptv_core::playback::subtitle_text(&self.cues, position, delay)
+    }
+    /// Esvazia a fila ao mudar de vídeo, faixa ou posição.
+    pub fn clear(&mut self) { self.cues.clear(); }
+}
+
 /// Descompressor cujo próximo bloco é solicitado pela casca entre quadros.
 #[wasm_bindgen]
 pub struct Unpacker {
@@ -82,6 +104,8 @@ impl Engine {
     pub fn seek_step_ms(&self, repetitions: u32) -> u32 {
         iptv_core::playback::seek_step_ms(repetitions)
     }
+    /// Cria uma fila de legendas independente para o player.
+    pub fn subtitle_queue(&self) -> SubtitleBuffer { SubtitleBuffer { cues: Vec::new() } }
     pub fn resolve_logical_key(&self, base: &str, override_key: &str) -> String { iptv_core::playback::resolve_logical_key(base, override_key).to_owned() }
     pub fn allow_key_remap(&self, valid_code: bool, back_code: bool, existing: &str, action: &str) -> bool { iptv_core::playback::allow_key_remap(valid_code, back_code, existing, action) }
     pub fn key_profile(&self, ua: &str, tizen: bool, webos: bool) -> String { iptv_core::playback::key_profile(ua, tizen, webos).to_owned() }

@@ -322,6 +322,7 @@ export interface EngineApi {
   key_profile(ua: string, tizen: boolean, webos: boolean): string;
   subtitle_add(queue: string, cue: string): string;
   subtitle_text(queue: string, position: number, delay: number): string;
+  subtitle_queue(): { add(text: string, start: number, end: number): void; text_at(position: number, delay: number): string; clear(): void; free(): void };
   subtitle_delay(delay: number, avplay: boolean): number;
   ratings_user_plan(redo: boolean, queue: number, known: number): string;
   ratings_plan_is_empty(redo: boolean, full: boolean, ratings: boolean): boolean;

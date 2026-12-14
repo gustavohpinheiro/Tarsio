@@ -19,6 +19,16 @@ describe('legendas', () => {
     expect(q.textAt(100, 0)).toBe('');
     expect(q.textAt(200100, 0)).toBe('200');
   });
+  it('mantém filas independentes e limpa sem recriar a ponte', () => {
+    const a = new SubtitleQueue(core), b = new SubtitleQueue(core);
+    a.add({ text: 'A', startMs: 0, endMs: 1000 });
+    b.add({ text: 'B', startMs: 0, endMs: 1000 });
+    a.clear();
+    expect(a.textAt(500, 0)).toBe('');
+    expect(b.textAt(500, 0)).toBe('B');
+    a.add({ text: 'C', startMs: 0, endMs: 1000 });
+    expect(a.textAt(500, 0)).toBe('C');
+  });
   it('mapeia tamanho, cor, fundo e posição', () => {
     expect(subtitleCss(DEFAULT_SUBTITLE_STYLE)).toMatchObject({ fontSize: '42px', color: '#fff', bottom: '10%' });
     expect(subtitleCss({ size: 'xl', color: 'cyan', background: 'box', high: true })).toMatchObject({ fontSize: '68px', color: '#00ffff', background: 'rgba(0,0,0,.7)', bottom: '25%' });
