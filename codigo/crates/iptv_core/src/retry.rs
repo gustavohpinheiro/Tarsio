@@ -64,7 +64,7 @@ pub fn playback_retry_count() -> u32 { PLAYBACK_DELAYS.len() as u32 }
 
 /// Escolhe formato alternativo apenas quando a abertura ou o decodificador falham.
 pub fn alternate_live_format(live: bool, current: &str, tried: bool, has_open: bool, played: bool, error: &str, online: bool) -> &'static str {
-    if !live || current.is_empty() || tried || !has_open || ["dns", "http_client", "unknown"].contains(&error) || !online || (played && error != "unsupported" && error != "decode") { return ""; }
+    if !live || current.is_empty() || tried || !has_open || ["dns", "http_client"].contains(&error) || !online || (played && error != "unsupported" && error != "decode") { return ""; }
     if current == "ts" { "hls" } else { "ts" }
 }
 
@@ -108,7 +108,7 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
 }
 
 /// Indica se o código de erro permite reconexão automática.
-pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted"].contains(&kind) }
+pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted", "unknown"].contains(&kind) }
 /// Decide se há contexto e erro adequados para reconectar.
 pub fn can_reconnect(has_open: bool, played: bool, has_id: bool, kind: &str) -> bool {
     has_open && played && has_id && retryable_player_error(kind)
@@ -159,7 +159,7 @@ mod live_format_tests {
         assert_eq!(player_error_kind("http 403", false), "http_client");
         assert_eq!(player_error_kind("http 503", false), "network");
         assert!(!retryable_player_error("http_client"));
-        assert!(!retryable_player_error("unknown"));
+        assert!(retryable_player_error("unknown"));
         assert!(retryable_player_error("timeout"));
         assert!(!retryable_player_error("decode"));
     }
