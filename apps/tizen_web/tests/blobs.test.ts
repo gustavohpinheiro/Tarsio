@@ -12,7 +12,7 @@ import { Core } from '../src/core/engine';
 import { Net, type FetchLike } from '../src/core/net';
 import { SourceLoader } from '../src/core/sources';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
-import { ParsedBundleWriter } from '../src/core/parsed-bundle';
+import { ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
 import type { EngineApi, SourceRecord } from '../src/types';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -83,14 +83,14 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await loader.loadFromCache(src)).toBe(true);
     await loader.persistPendingParsed([src]);
     expect(await first.blobs.get('parsed:cache:manifest')).not.toBeNull();
-    expect((await first.inner.listKeys('parsed:cache:part:')).length).toBe(4);
+    expect((await first.inner.listKeys('parsed:cache:part:')).length).toBe(5);
     const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
     const reads = vi.spyOn(first.inner, 'get');
     const parse = vi.spyOn(next.engine, 'load_m3u_begin');
     const indexed = vi.spyOn(next.engine, 'parsed_cache_commit_indexed');
     const read = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     expect(await read.loadFromCache(src)).toBe(true);
-    expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:cache:part:'))).toHaveLength(4);
+    expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:cache:part:'))).toHaveLength(5);
     expect(parse).not.toHaveBeenCalled();
     expect(indexed).toHaveBeenCalledOnce();
     expect(next.engine.counts()).toBe(first.engine.counts());
@@ -173,7 +173,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(changedParse).toHaveBeenCalledOnce();
   });
 
-  it('migra um manifesto v2 válido para quatro grupos depois da restauração', async () => {
+  it('migra um manifesto v2 válido para cinco grupos depois da restauração', async () => {
     const first = stack(); const text = enc(playlist());
     const src: SourceRecord = { id: 'migrar', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
@@ -200,8 +200,8 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await reader.loadFromCache(src)).toBe(true);
     await reader.persistPendingParsed([src]);
     const upgraded = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:migrar:manifest'))!));
-    expect(upgraded.version).toBe(4);
-    expect(upgraded.parts).toHaveLength(4);
+    expect(upgraded.version).toBe(5);
+    expect(upgraded.parts).toHaveLength(5);
     expect(second.engine.counts()).toBe(first.engine.counts());
   });
 
@@ -237,7 +237,48 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await reader.loadFromCache(src)).toBe(true);
     expect(next.engine.counts()).toBe(first.engine.counts());
     await reader.persistPendingParsed([src]);
-    expect(JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v3:manifest'))!)).version).toBe(4);
+    expect(JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v3:manifest'))!)).version).toBe(5);
+  });
+
+  it('separa séries de episódios e migra o grupo misturado v4 sem perder dados', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'v4', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net(); const store = new Store(new MemoryKV());
+    await first.blobs.put('playlist:v4', enc(playlist()));
+    const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = JSON.parse(new TextDecoder().decode((await first.blobs.get('parsed:v4:manifest'))!)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
+    for (const kind of ['series', 'episodes']) {
+      const part = manifest.parts.find(p => p.kind === kind)!;
+      const found = new Set<string>();
+      await readParsedBundle((await first.inner.get(part.key))!, first.codec, k => found.add(k));
+      expect([...found]).toEqual([kind]);
+    }
+    const mixed = new ParsedBundleWriter(first.codec);
+    for (const kind of ['series', 'episodes']) {
+      let offset = 0;
+      for (;;) {
+        const page = first.engine.parsed_cache_page!('v4', kind, offset, 64);
+        await mixed.push(kind, enc(page));
+        const info = JSON.parse(page) as { next: number; done: boolean };
+        if (info.done) break;
+        offset = info.next;
+      }
+    }
+    const key = 'parsed:v4:part:old-mixed';
+    await first.inner.put(key, await mixed.finish());
+    const parts = manifest.parts.filter(p => p.kind !== 'series' && p.kind !== 'episodes');
+    parts.push({ key, kind: 'episodes' });
+    await first.blobs.put('parsed:v4:manifest', enc(JSON.stringify({ ...manifest, version: 4, parts })));
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(next.engine.counts()).toBe(first.engine.counts());
+    await reader.persistPendingParsed([src]);
+    const migrated = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v4:manifest'))!));
+    expect(migrated.version).toBe(5);
+    expect(migrated.parts.map((p: {kind: string}) => p.kind)).toContain('series');
+    const series = first.core.page('series', '', 0, 1).items[0];
+    expect(next.core.seriesInfo(series.id)).toEqual(first.core.seriesInfo(series.id));
   });
 
   it('cai para o M3U quando uma parte publicada está corrompida e preserva o manifesto no upload', async () => {

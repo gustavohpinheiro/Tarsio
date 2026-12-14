@@ -265,14 +265,15 @@ export class SourceLoader {
     let begun = false;
     try {
       const m = JSON.parse(dec(data)) as { version: number; signature: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
-      if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== 4 || (m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : ['metadata', 'vod', 'live', 'episodes']).some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
+      const expectedKinds = m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : m.version === 4 ? ['metadata', 'vod', 'live', 'episodes'] : ['metadata', 'vod', 'live', 'series', 'episodes'];
+      if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4, 5].includes(m.version) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version === 5 ? 5 : m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== expectedKinds.length || expectedKinds.some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
       raw.parsed_cache_begin(s.id); begun = true;
       const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
       let metadata = 0;
       const metadataKinds = new Set<string>();
       let sliceStart = performance.now();
-      const order = m.version === 4 ? ['metadata', 'live', 'vod', 'episodes'] : ['vod', 'live', 'series', 'metadata'];
+      const order = m.version >= 4 ? ['metadata', 'live', 'vod', 'series', 'episodes'] : ['vod', 'live', 'series', 'metadata'];
       const parts = m.version >= 3 ? m.parts.slice().sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)) : m.parts;
       for (const part of parts) {
         this.checkCancelled();
@@ -286,6 +287,7 @@ export class SourceLoader {
           if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
           if (m.version === 3 && (part.kind === 'metadata' ? !['episodes', 'metadata'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
           if (m.version === 4 && (part.kind === 'metadata' ? !['meta_live', 'meta_vod', 'meta_series'].includes(kind) : part.kind === 'episodes' ? !['series', 'episodes'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
+          if (m.version === 5 && (part.kind === 'metadata' ? !['meta_live', 'meta_vod', 'meta_series'].includes(kind) : kind !== part.kind)) throw new Error('página inválida');
           const count = raw.parsed_cache_push!(kind, json);
           if (kind === 'metadata') metadata++;
           else if (kind.startsWith('meta_')) metadataKinds.add(kind);
@@ -298,7 +300,7 @@ export class SourceLoader {
         else push(part.kind, dec(bytes));
         if (performance.now() - sliceStart >= 8) { await tick(); sliceStart = performance.now(); }
       }
-      if ((m.version === 4 ? metadataKinds.size !== 3 : metadata !== 1) || ['live', 'vod', 'series', 'episodes'].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
+      if ((m.version >= 4 ? metadataKinds.size !== 3 : metadata !== 1) || ['live', 'vod', 'series', 'episodes'].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
       if (raw.parsed_cache_index_begin && raw.parsed_cache_index_step && raw.parsed_cache_commit_indexed && raw.parsed_cache_index_begin()) {
         const indexStart = performance.now();
         let done = false;
@@ -315,7 +317,7 @@ export class SourceLoader {
         recordTiming('cache.index', performance.now() - indexStart);
         try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
       } else raw.parsed_cache_commit();
-      if (m.version < 4) this.pendingParsed.add(s.id);
+      if (m.version < 5) this.pendingParsed.add(s.id);
       return true;
     } catch (error) {
       recordTiming('cache.parsed.failed', 0);
@@ -357,7 +359,7 @@ export class SourceLoader {
           if (!published) this.checkCancelled();
           if (!current()) throw new Error('geração alterada');
           // Também limita a desserialização de cada página quando ela for adotada na interface.
-          const page = raw.parsed_cache_page(s.id, kind, offset, 16);
+          const page = raw.parsed_cache_page(s.id, kind, offset, 64);
           const info = JSON.parse(page) as { next: number; done: boolean; rows: unknown[] };
           if (!kind.startsWith('meta_')) counts[kind] += info.rows.length;
           await bundle.push(kind, enc(page));
@@ -365,7 +367,7 @@ export class SourceLoader {
           done = info.done; offset = info.next;
           await tick();
         }
-        if (kind === 'meta_series' || kind === 'vod' || kind === 'live' || kind === 'episodes') {
+        if (kind === 'meta_series' || kind === 'vod' || kind === 'live' || kind === 'series' || kind === 'episodes') {
           if (!current()) throw new Error('geração alterada');
           const key = `parsed:${s.id}:part:${nonce}:${parts.length}`;
           const bytes = await bundle.finish();
@@ -378,7 +380,7 @@ export class SourceLoader {
       if (!current()) throw new Error('geração alterada');
       const previous = await this.d.blobs.get(`parsed:${s.id}:manifest`);
       if (!current()) throw new Error('geração alterada');
-      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: 4, signature: this.parsedSignature(s), counts, parts })));
+      await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: 5, signature: this.parsedSignature(s), counts, parts })));
       if (!current()) {
         const saved = await this.d.blobs.get(`parsed:${s.id}:manifest`);
         if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) { if (previous) await this.d.blobs.put(`parsed:${s.id}:manifest`, previous); else await this.d.blobs.delete(`parsed:${s.id}:manifest`); } } catch { /* manifesto inválido */ } }
