@@ -787,8 +787,7 @@ impl Guide {
         let win_to = self.topic_window_now + TOPIC_WINDOW_SECS;
         let mut batch: Vec<TopicIndexedItem> = Vec::new();
 
-        for idx in self.topic_pos..end {
-            let ch = &live[idx];
+        for ch in live.iter().take(end).skip(self.topic_pos) {
             let cid = &ch.id;
             if !self.bindings.contains_key(cid) { continue; }
             let base_shift =
