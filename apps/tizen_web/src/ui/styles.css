@@ -2192,3 +2192,9 @@ body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom
 .detail-ep-plot { font-size: 18px; color: var(--muted); line-height: 1.3; margin-top: 4px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .detail-tmdb-attr { margin-top: 24px; font-size: 17px; color: var(--muted); opacity: .9; }
 body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-thumb { display: none; }
+
+/* Destaque da Início: categoria + título em 2 linhas + metadados + botões cabem nos 264 px (achado no teste na TV, 14/12). */
+.home-has-summary .hero-info { top: 22px; }
+.home-has-summary .hero-title { font-size: 44px; max-height: 98px; }
+.home-has-summary .hero-plot { display: none; }
+.home-has-summary .hero-actions { margin-top: 8px; }
