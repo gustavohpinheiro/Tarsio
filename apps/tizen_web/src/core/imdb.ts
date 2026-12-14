@@ -63,20 +63,12 @@ export interface ImdbPlan {
 
 export const EMPTY_PLAN: ImdbPlan = { redo: false, full: false, ratings: false };
 
-/** Plano de um pedido do usuário. Sem índice local, qualquer fila pede a passagem completa. */
-export function userPlan(redo: boolean, queue: number, known: number): ImdbPlan {
-  return { redo, full: redo || queue > 0, ratings: !redo && known > 0 };
+/** O núcleo decide os planos; a casca só converte o resultado. */
+export function userPlan(core: EngineApi, redo: boolean, queue: number, known: number): ImdbPlan {
+  return JSON.parse(core.ratings_user_plan(redo, queue, known));
 }
-
-/** Plano automático (vazio = nada). Só depois de uma primeira execução do usuário. */
-export function autoPlan(meta: ImdbMeta, queue: number, known: number, now: number): ImdbPlan {
-  if (!meta.auto || meta.updatedAt <= 0) return EMPTY_PLAN;
-  const sinceCheck = now - (meta.checkedAt || meta.updatedAt);
-  return {
-    redo: false,
-    full: queue >= AUTO_NEW_ITEMS && now - meta.fullAt >= AUTO_FULL_GAP_SECS,
-    ratings: known > 0 && sinceCheck >= AUTO_INTERVAL_SECS,
-  };
+export function autoPlan(core: EngineApi, meta: ImdbMeta, queue: number, known: number, now: number): ImdbPlan {
+  return JSON.parse(core.ratings_auto_plan(meta.auto, meta.updatedAt, meta.checkedAt, meta.fullAt, queue, known, now));
 }
 
 export function planIsEmpty(p: ImdbPlan): boolean {
@@ -84,8 +76,8 @@ export function planIsEmpty(p: ImdbPlan): boolean {
 }
 
 /** Download estimado (MB) do plano: 770 na passagem completa, 9 só nas notas, 0 nada. */
-export function estimateMb(p: ImdbPlan): number {
-  return p.full ? 770 : p.ratings ? 9 : 0;
+export function estimateMb(core: EngineApi, p: ImdbPlan): number {
+  return core.ratings_estimated_mb(p.full, p.ratings);
 }
 
 /** "7.8" (nota com uma casa, ponto decimal como no IMDb). */
@@ -296,7 +288,7 @@ export class ImdbManager {
   }
 
   userPlan(redo: boolean): ImdbPlan {
-    return userPlan(redo, this.queue(), this.known());
+    return userPlan(this.raw, redo, this.queue(), this.known());
   }
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
@@ -304,7 +296,7 @@ export class ImdbManager {
     // A política não executa nada antes da primeira atualização ou quando está desligada.
     // Evita construir a fila completa, cara, apenas para descartá-la.
     if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return false;
-    const p = autoPlan(this.meta, this.queue(), this.known(), this.d.nowSec());
+    const p = autoPlan(this.raw, this.meta, this.queue(), this.known(), this.d.nowSec());
     if (planIsEmpty(p)) return false;
     void this.run(p);
     return true;

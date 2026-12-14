@@ -123,6 +123,22 @@ pub fn subtitle_text(cues: &[SubtitleCue], position: f64, delay: f64) -> String 
 
 pub fn subtitle_delay(delay: f64, avplay: bool) -> f64 { if avplay { delay.max(0.0) } else { delay } }
 
+#[derive(Debug, Serialize)]
+pub struct RatingsPlan { pub redo: bool, pub full: bool, pub ratings: bool }
+pub fn ratings_estimated_mb(full: bool, ratings: bool) -> u32 { if full { 770 } else if ratings { 9 } else { 0 } }
+pub fn ratings_user_plan(redo: bool, queue: u32, known: u32) -> RatingsPlan {
+    RatingsPlan { redo, full: redo || queue > 0, ratings: !redo && known > 0 }
+}
+pub fn ratings_auto_plan(auto: bool, updated: f64, checked: f64, full_at: f64, queue: u32, known: u32, now: f64) -> RatingsPlan {
+    if !auto || updated <= 0.0 { return RatingsPlan { redo: false, full: false, ratings: false }; }
+    RatingsPlan { redo: false, full: queue >= 25 && now - full_at >= 30.0 * 86400.0,
+        ratings: known > 0 && now - if checked == 0.0 { updated } else { checked } >= 7.0 * 86400.0 }
+}
+#[allow(clippy::too_many_arguments)]
+pub fn tmdb_auto_eligible(supported: bool, running: bool, auth_failed: bool, has_user_key: bool, auto: bool, imdb_updated: bool, imdb_running: bool, queue: u32, unapplied: u32) -> bool {
+    supported && !running && !auth_failed && has_user_key && auto && imdb_updated && !imdb_running && (queue > 0 || unapplied > 0)
+}
+
 /// Resolução efetiva informada pelo decodificador, não pelo título da lista.
 pub fn video_resolution(width: f64, height: f64) -> &'static str {
     if width == 0.0 || height == 0.0 { "" }
@@ -218,6 +234,19 @@ mod seek_tests {
         for i in 0..200 { subtitle_add(&mut q, SubtitleCue { text: format!("{i}"), start_ms: i as f64, end_ms: i as f64 + 1. }); }
         assert_eq!(q.len(), 200);
         assert_eq!(subtitle_text(&q, 11_000., 1_000.), "");
+    }
+
+    #[test]
+    fn agenda_de_notas_respeita_limites_e_chave_do_usuario() {
+        use super::*;
+        let now = 10_000_000.;
+        assert!(ratings_user_plan(true, 0, 10).full);
+        assert!(!ratings_auto_plan(true, 0., 0., 0., 100, 10, now).full);
+        assert!(!ratings_auto_plan(true, 1., now, now - 30. * 86400., 24, 10, now).full);
+        assert!(ratings_auto_plan(true, 1., now, now - 30. * 86400., 25, 10, now).full);
+        assert!(ratings_auto_plan(true, 1., now - 7. * 86400., now, 0, 10, now).ratings);
+        assert!(!tmdb_auto_eligible(true, false, false, false, true, true, false, 5, 0));
+        assert!(tmdb_auto_eligible(true, false, false, true, true, true, false, 5, 0));
     }
 
     #[test]

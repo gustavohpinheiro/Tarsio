@@ -313,11 +313,10 @@ export class TmdbManager {
 
   /** Política automática (momentos ociosos): só com chave do usuário. Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    if (!this.supported || this.state.running || this.authFailed || this.userAuthFailed) return false;
-    if (!this.hasUserKey() || !this.meta.auto) return false;
     const im = this.d.imdb;
-    if (im.meta.updatedAt <= 0 || im.state.running) return false;
-    if (this.queueCount(this.meta.all) <= 0 && this.counts.unapplied <= 0) return false;
+    const eligible = (queue: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue, this.counts.unapplied);
+    // Evita calcular a fila quando outra condição já impede a varredura.
+    if (!eligible(1) || !eligible(this.queueCount(this.meta.all))) return false;
     void this.run(false);
     return true;
   }

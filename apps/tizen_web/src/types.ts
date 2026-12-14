@@ -323,6 +323,10 @@ export interface EngineApi {
   subtitle_add(queue: string, cue: string): string;
   subtitle_text(queue: string, position: number, delay: number): string;
   subtitle_delay(delay: number, avplay: boolean): number;
+  ratings_user_plan(redo: boolean, queue: number, known: number): string;
+  ratings_estimated_mb(full: boolean, ratings: boolean): number;
+  ratings_auto_plan(auto: boolean, updated: number, checked: number, fullAt: number, queue: number, known: number, now: number): string;
+  tmdb_auto_eligible(supported: boolean, running: boolean, authFailed: boolean, hasUserKey: boolean, auto: boolean, imdbUpdated: boolean, imdbRunning: boolean, queue: number, unapplied: number): boolean;
   video_resolution(width: number, height: number): string;
   video_codec(codec: string): string;
   video_hdr(info: string): boolean;

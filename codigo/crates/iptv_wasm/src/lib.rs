@@ -96,6 +96,12 @@ impl Engine {
         Ok(iptv_core::playback::subtitle_text(&q, position, delay))
     }
     pub fn subtitle_delay(&self, delay: f64, avplay: bool) -> f64 { iptv_core::playback::subtitle_delay(delay, avplay) }
+    pub fn ratings_user_plan(&self, redo: bool, queue: u32, known: u32) -> String { serde_json::to_string(&iptv_core::playback::ratings_user_plan(redo, queue, known)).unwrap() }
+    pub fn ratings_estimated_mb(&self, full: bool, ratings: bool) -> u32 { iptv_core::playback::ratings_estimated_mb(full, ratings) }
+    #[allow(clippy::too_many_arguments)]
+    pub fn ratings_auto_plan(&self, auto: bool, updated: f64, checked: f64, full_at: f64, queue: u32, known: u32, now: f64) -> String { serde_json::to_string(&iptv_core::playback::ratings_auto_plan(auto, updated, checked, full_at, queue, known, now)).unwrap() }
+    #[allow(clippy::too_many_arguments)]
+    pub fn tmdb_auto_eligible(&self, supported: bool, running: bool, auth_failed: bool, has_user_key: bool, auto: bool, imdb_updated: bool, imdb_running: bool, queue: u32, unapplied: u32) -> bool { iptv_core::playback::tmdb_auto_eligible(supported, running, auth_failed, has_user_key, auto, imdb_updated, imdb_running, queue, unapplied) }
 
     pub fn video_resolution(&self, width: f64, height: f64) -> String { iptv_core::playback::video_resolution(width, height).to_owned() }
     pub fn video_codec(&self, codec: &str) -> String { iptv_core::playback::video_codec(codec).to_owned() }

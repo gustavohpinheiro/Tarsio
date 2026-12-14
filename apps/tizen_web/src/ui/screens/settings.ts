@@ -159,7 +159,7 @@ export class SettingsScreen extends MainScreen {
 
   /** Texto do download estimado do que o botão faria agora. */
   private imdbEstimate(redo: boolean): string {
-    const mb = estimateMb(this.ctx.imdb.userPlan(redo));
+    const mb = estimateMb(this.ctx.core.raw, this.ctx.imdb.userPlan(redo));
     return mb >= 700 ? tr('imdb.estimate_full') : mb > 0 ? tr('imdb.estimate_ratings') : tr('imdb.estimate_none');
   }
 
@@ -175,7 +175,7 @@ export class SettingsScreen extends MainScreen {
       });
       this.refresh();
     };
-    if (estimateMb(plan) >= 100) this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
+    if (estimateMb(this.ctx.core.raw, plan) >= 100) this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
     else go();
   }
 

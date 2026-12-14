@@ -26,6 +26,8 @@ import { imdbProgressLines } from '../src/ui/screens/settings';
 import { allKeys, rowOf } from '../src/ui/strings';
 import type { EngineApi } from '../src/types';
 
+const { Engine: PlanEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const planCore = new PlanEngine();
 const NOW = 1_800_000_000;
 
 describe('formatação', () => {
@@ -62,24 +64,24 @@ describe('plano de atualização', () => {
   const meta = (o: Partial<ImdbMeta>): ImdbMeta => ({ ...DEFAULT_META, ...o });
 
   it('pedido do usuário: fila pede a passagem completa; sem fila só as notas', () => {
-    expect(userPlan(false, 3, 0)).toEqual({ redo: false, full: true, ratings: false });
-    expect(userPlan(false, 0, 10)).toEqual({ redo: false, full: false, ratings: true });
-    expect(userPlan(true, 0, 10)).toEqual({ redo: true, full: true, ratings: false });
-    expect(estimateMb(userPlan(false, 3, 0))).toBe(770);
-    expect(estimateMb(userPlan(false, 0, 10))).toBe(9);
-    expect(estimateMb(userPlan(false, 0, 0))).toBe(0);
+    expect(userPlan(planCore, false, 3, 0)).toEqual({ redo: false, full: true, ratings: false });
+    expect(userPlan(planCore, false, 0, 10)).toEqual({ redo: false, full: false, ratings: true });
+    expect(userPlan(planCore, true, 0, 10)).toEqual({ redo: true, full: true, ratings: false });
+    expect(estimateMb(planCore, userPlan(planCore, false, 3, 0))).toBe(770);
+    expect(estimateMb(planCore, userPlan(planCore, false, 0, 10))).toBe(9);
+    expect(estimateMb(planCore, userPlan(planCore, false, 0, 0))).toBe(0);
   });
 
   it('automático: nunca na primeira vez, semanal só as notas, passagem completa só 30 dias + 25 itens', () => {
-    expect(planIsEmpty(autoPlan(meta({}), 100, 10, NOW))).toBe(true);
+    expect(planIsEmpty(autoPlan(planCore, meta({}), 100, 10, NOW))).toBe(true);
     const m = meta({ updatedAt: NOW - 100, checkedAt: NOW - 100, fullAt: NOW - 100 });
-    expect(planIsEmpty(autoPlan(m, 100, 10, NOW))).toBe(true);
+    expect(planIsEmpty(autoPlan(planCore, m, 100, 10, NOW))).toBe(true);
     const week = meta({ updatedAt: 1, checkedAt: NOW - AUTO_INTERVAL_SECS - 5, fullAt: NOW - 100 });
-    expect(autoPlan(week, 100, 10, NOW)).toEqual({ redo: false, full: false, ratings: true });
+    expect(autoPlan(planCore, week, 100, 10, NOW)).toEqual({ redo: false, full: false, ratings: true });
     const old = meta({ updatedAt: 1, checkedAt: NOW - 100, fullAt: NOW - AUTO_FULL_GAP_SECS - 5 });
-    expect(autoPlan(old, 24, 10, NOW).full).toBe(false);
-    expect(autoPlan(old, 25, 10, NOW).full).toBe(true);
-    expect(planIsEmpty(autoPlan(meta({ updatedAt: 1, checkedAt: 1, auto: false }), 100, 10, NOW))).toBe(true);
+    expect(autoPlan(planCore, old, 24, 10, NOW).full).toBe(false);
+    expect(autoPlan(planCore, old, 25, 10, NOW).full).toBe(true);
+    expect(planIsEmpty(autoPlan(planCore, meta({ updatedAt: 1, checkedAt: 1, auto: false }), 100, 10, NOW))).toBe(true);
   });
 });
 
@@ -173,6 +175,8 @@ function fakeCore(queue: number, known: number) {
   const jobs: FakeJob[] = [];
   let q = queue;
   const raw = {
+    ratings_user_plan: planCore.ratings_user_plan.bind(planCore),
+    ratings_auto_plan: planCore.ratings_auto_plan.bind(planCore),
     imdb_queue_count: () => q,
     imdb_rating_count: () => known,
     imdb_job: () => {
