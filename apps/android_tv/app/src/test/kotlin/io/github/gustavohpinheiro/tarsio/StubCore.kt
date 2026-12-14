@@ -371,6 +371,7 @@ open class StubCore : TvCore {
     var validPin = "1234"
     override fun hasPin() = pinConfigured
     override fun setPin(pin: String) { pinConfigured = true; validPin = pin }
+    override fun setPinWithProfiles(pin: String, proofsJson: String) { pinConfigured = true; validPin = pin }
     override fun changePin(current: String, new: String) {
         if (current != validPin) throw uniffi.iptv_ffi.FfiException.WrongPin()
         validPin = new

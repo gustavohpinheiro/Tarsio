@@ -88,6 +88,7 @@ object HomePublisher {
         if (!supported(context)) return@locked
         val e = engine ?: return@locked
         val profile = e.snapshot().profileId
+        if (!canPublishProfile(e.profiles().firstOrNull { it.id == profile }?.hasPin)) { clear(context); return@locked }
         val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)
         val recommended = e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }.take(LIMIT)
         val resolver = context.contentResolver
@@ -144,9 +145,12 @@ object HomePublisher {
     private fun itemKey(item: MediaItem): String = Uri.Builder().appendPath(item.kind.name).appendPath(item.sourceId).appendPath(item.id).build().toString()
 
     /** Revalida o link com os dados filtrados do perfil atual; não confia no URI externo. */
-    fun resolve(uri: Uri): MediaItem? = locked {
+    fun resolve(uri: Uri, pin: String? = null): MediaItem? = locked {
         if (uri.scheme != "tarsio" || uri.authority != "home" || uri.pathSegments.size != 3) return@locked null
         val e = engine ?: return@locked null
+        val profile = e.snapshot().profileId
+        val protected = e.profiles().firstOrNull { it.id == profile }?.hasPin != false
+        if (protected && (pin == null || !e.verifyCurrentProfileAccess(profile, pin))) return@locked null
         val candidates = e.continueWatching(LIMIT.toUInt()) + e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }
         candidates.firstOrNull { it.kind.name == uri.pathSegments[0] && it.sourceId == uri.pathSegments[1] && it.id == uri.pathSegments[2] }
     }

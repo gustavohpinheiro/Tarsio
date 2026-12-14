@@ -289,6 +289,7 @@ class SettingsViewModel(
 
     // ---- parental
     fun setPin(pin: String, ok: String) = run(ok, reload = true) { core.setPin(pin) }
+    fun setPinWithProfiles(pin: String, proofsJson: String, ok: String) = run(ok, reload = true) { core.setPinWithProfiles(pin, proofsJson) }
     fun changePin(current: String, new: String, ok: String) = run(ok, reload = true) { core.changePin(current, new) }
     fun clearPin(pin: String, ok: String) = run(ok, reload = true) { core.clearPin(pin) }
     fun lockCategory(id: String, ok: String) = run(ok, reload = true) { core.lockCategory(MediaKind.LIVE, id) }

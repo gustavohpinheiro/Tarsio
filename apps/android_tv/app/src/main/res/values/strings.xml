@@ -401,5 +401,5 @@
     <string name="profile_pin_length">PIN (4 a 8 dígitos)</string>
     <string name="profile_yes">Sim</string>
     <string name="profile_no">Não</string>
-    <string name="profile_set_parental_first">Defina um PIN parental para gerenciar outro perfil ou remover seu PIN.</string>
+    <string name="profile_set_parental_first">Defina o PIN parental antes de criar um PIN de perfil.</string>
 </resources>

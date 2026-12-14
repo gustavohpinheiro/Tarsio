@@ -9,3 +9,6 @@ internal fun dismissedEntries(tracked: Set<String>, present: Set<String>, dismis
     }
     return result
 }
+
+/** Um perfil protegido ou desconhecido não publica conteúdo pessoal. */
+internal fun canPublishProfile(hasPin: Boolean?): Boolean = hasPin == false

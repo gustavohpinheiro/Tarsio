@@ -244,6 +244,7 @@ interface TvCore {
     // ---- parental e perfis
     fun hasPin(): Boolean
     fun setPin(pin: String)
+    fun setPinWithProfiles(pin: String, proofsJson: String)
     fun changePin(current: String, new: String)
     fun clearPin(pin: String)
     fun verifyPin(pin: String): Boolean
@@ -569,6 +570,7 @@ class EngineCore(
 
     override fun hasPin() = engine.hasPin()
     override fun setPin(pin: String) = engine.setPin(pin)
+    override fun setPinWithProfiles(pin: String, proofsJson: String) = engine.setPinWithProfiles(pin, proofsJson)
     override fun changePin(current: String, new: String) = engine.changePin(current, new)
     override fun clearPin(pin: String) = engine.clearPin(pin)
     override fun verifyPin(pin: String) = engine.verifyPin(pin)

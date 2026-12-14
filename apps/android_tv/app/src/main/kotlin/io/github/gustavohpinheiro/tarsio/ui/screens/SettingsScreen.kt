@@ -88,6 +88,8 @@ private sealed interface Form {
     data class ProfilePinNew(val profile: ProfileInfo, val auth: String) : Form
     data class ProfilePinOpen(val profile: ProfileInfo, val auth: String, val pin: String) : Form
     data object ProfileNeedsParental : Form
+    data class ParentRecovery(val profiles: List<ProfileInfo>, val index: Int, val proofs: List<Pair<Long, String>>) : Form
+    data class ParentRecoveryNew(val proofs: List<Pair<Long, String>>) : Form
     data class ChildNoPin(val profile: ProfileInfo, val categories: Boolean) : Form
     data class PinForChildToggle(val profile: ProfileInfo) : Form
     data class PinForChildCategories(val profile: ProfileInfo) : Form
@@ -419,7 +421,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         item { SectionTitle(stringResource(R.string.settings_parental)) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvButton(stringResource(if (ui.hasPin) R.string.settings_pin_change else R.string.settings_pin_set), { form = Form.Pin })
+                TvButton(stringResource(if (ui.hasPin) R.string.settings_pin_change else R.string.settings_pin_set), { form = if (!ui.hasPin && ui.profiles.any { it.hasPin }) Form.ParentRecovery(ui.profiles.filter { it.hasPin }, 0, emptyList()) else Form.Pin })
             }
         }
         if (ui.hasPin) {
@@ -489,11 +491,10 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             },
             onRename = { form = Form.RenameProfile(f.profile) },
             onPin = {
-                form = if (!ui.hasPin && f.profile.id != snap.profileId) Form.ProfileNeedsParental
-                else if (!ui.hasPin && !f.profile.hasPin) Form.ProfilePinNew(f.profile, "")
+                form = if (!ui.hasPin && (!f.profile.hasPin || f.profile.id != snap.profileId)) Form.ProfileNeedsParental
                 else Form.ProfilePinAuth(f.profile, false)
             },
-            onRemovePin = { form = if (ui.hasPin) Form.ProfilePinAuth(f.profile, true) else Form.ProfileNeedsParental },
+            onRemovePin = { form = if (ui.hasPin || f.profile.id == snap.profileId) Form.ProfilePinAuth(f.profile, true) else Form.ProfileNeedsParental },
             onToggleChild = {
                 if (!ui.hasPin) form = Form.ChildNoPin(f.profile, false)
                 else form = Form.PinForChildToggle(f.profile)
@@ -507,10 +508,22 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 form = Form.None
             },
         )
+        is Form.ParentRecovery -> Pin4Dialog(
+            title = stringResource(R.string.profile_enter_pin) + ": " + f.profiles[f.index].name,
+            onDismiss = { form = Form.None },
+            onSubmit = { pin, _ ->
+                val proofs = f.proofs + (f.profiles[f.index].id to pin)
+                form = if (f.index + 1 == f.profiles.size) Form.ParentRecoveryNew(proofs) else f.copy(index = f.index + 1, proofs = proofs)
+            },
+        )
+        is Form.ParentRecoveryNew -> PinDialog(false, { form = Form.None }) { _, new, _ ->
+            val proofsJson = org.json.JSONArray().apply { f.proofs.forEach { (id, pin) -> put(org.json.JSONArray().put(id).put(pin)) } }.toString()
+            vm.setPinWithProfiles(new, proofsJson, ctx.getString(R.string.settings_saved)); form = Form.None
+        }
         Form.ProfileNeedsParental -> Dialog(onDismissRequest = { form = Form.None }) {
             Column(Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.profile_set_parental_first))
-                TvButton(stringResource(R.string.profile_set_parental), { form = Form.Pin }, primary = true)
+                TvButton(stringResource(R.string.profile_set_parental), { form = if (!ui.hasPin && ui.profiles.any { it.hasPin }) Form.ParentRecovery(ui.profiles.filter { it.hasPin }, 0, emptyList()) else Form.Pin }, primary = true)
                 TvButton(stringResource(R.string.cancel), { form = Form.None })
             }
         }
@@ -525,7 +538,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                         form = Form.None; vm.load(); onCatalogChanged()
                     }
                 }, primary = true)
-                TvButton(stringResource(R.string.profile_set_parental), { form = Form.Pin })
+                TvButton(stringResource(R.string.profile_set_parental), { form = if (!ui.hasPin && ui.profiles.any { it.hasPin }) Form.ParentRecovery(ui.profiles.filter { it.hasPin }, 0, emptyList()) else Form.Pin })
                 TvButton(stringResource(R.string.cancel), { form = Form.None })
             }
         }

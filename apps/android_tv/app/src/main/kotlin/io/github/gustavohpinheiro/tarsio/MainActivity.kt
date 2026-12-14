@@ -237,6 +237,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
@@ -394,15 +395,38 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         }
     }
 
-    LaunchedEffect(homeLink) {
+    var homePinLink by remember { mutableStateOf<android.net.Uri?>(null) }
+    var homePin by remember { mutableStateOf("") }
+    var homePinError by remember { mutableStateOf(false) }
+    var homePinWaiting by remember { mutableStateOf(false) }
+    LaunchedEffect(homeLink, snap.profileId) {
         val link = homeLink ?: return@LaunchedEffect
-        val item = withContext(Dispatchers.IO) {
-            runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.resolve(link) }.getOrNull()
-        }
+        if (snap.profileId == 0L) return@LaunchedEffect
+        val protected = withContext(Dispatchers.IO) { runCatching { core.profiles().firstOrNull { it.id == snap.profileId }?.hasPin != false }.getOrDefault(true) }
+        if (protected) { homePinLink = link; homePin = ""; homePinError = false; homePinWaiting = false; return@LaunchedEffect }
+        val item = withContext(Dispatchers.IO) { runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.resolve(link) }.getOrNull() }
         clearHomeLink()
-        if (item != null) {
-            if (item.kind == MediaKind.SERIES) openDetail(item)
-            else play(item, listOf(item), ResumeChoice.Resume)
+        if (item != null) { if (item.kind == MediaKind.SERIES) openDetail(item) else play(item, listOf(item), ResumeChoice.Resume) }
+    }
+    homePinLink?.let { link ->
+        Dialog(onDismissRequest = { homePinLink = null; clearHomeLink() }) {
+            Column(Modifier.width(460.dp).clip(RoundedCornerShape(TN.CardRadius)).background(TarsioTheme.colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.profile_enter_pin), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                TvTextField(stringResource(R.string.profile_pin_length), homePin, { homePin = it.filter(Char::isDigit).take(8) }, password = true, numeric = true)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (0..9).forEach { digit -> TvButton(digit.toString(), { if (homePin.length < 8) homePin += digit.toString() }) }
+                    TvButton("⌫", { homePin = homePin.dropLast(1) })
+                }
+                if (homePinError) Text(stringResource(if (homePinWaiting) R.string.profile_pin_wait else R.string.pin_wrong), color = TarsioTheme.colors.error)
+                TvButton(stringResource(R.string.pin_unlock), {
+                    scope.launch {
+                        val item = withContext(Dispatchers.IO) { runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.resolve(link, homePin) }.getOrNull() }
+                        if (item == null) { homePinWaiting = withContext(Dispatchers.IO) { runCatching { core.profilePinWaitSeconds(snap.profileId) > 0uL }.getOrDefault(false) }; homePin = ""; homePinError = true }
+                        else { homePinLink = null; clearHomeLink(); if (item.kind == MediaKind.SERIES) openDetail(item) else play(item, listOf(item), ResumeChoice.Resume) }
+                    }
+                }, primary = true)
+                TvButton(stringResource(R.string.cancel), { homePinLink = null; clearHomeLink() })
+            }
         }
     }
     // Carregamento inicial + etapas com mascote e anel
@@ -423,7 +447,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     var profilePickerOpen by remember { mutableStateOf(false) }
     var startupProfileAsked by remember { mutableStateOf(false) }
     LaunchedEffect(home.loaded, settingsUi.askProfileOnOpen, settingsUi.profiles.size, snap.profileId) {
-        if (home.loaded && !startupProfileAsked && ((settingsUi.askProfileOnOpen && settingsUi.profiles.size > 1) || snap.profileId == 0L)) {
+        if (home.loaded && (snap.profileId == 0L || (!startupProfileAsked && settingsUi.askProfileOnOpen && settingsUi.profiles.size > 1))) {
             startupProfileAsked = true
             profilePickerOpen = true
         }
@@ -548,6 +572,17 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
             profiles = settingsUi.profiles,
             activeId = snap.profileId,
             initialPinProfile = settingsUi.profiles.firstOrNull { it.id == settingsUi.pendingProfileId && it.askPinOnOpen },
+            canRecoverParental = !settingsUi.hasPin && settingsUi.profiles.any { it.hasPin },
+            onRecoverParental = { pin, proofsJson, onResult ->
+                scope.launch {
+                    val error = withContext(Dispatchers.IO) { runCatching { core.setPinWithProfiles(pin, proofsJson) }.exceptionOrNull() }
+                    if (error == null) { settingsVm.load(); onResult(null) }
+                    else {
+                        val waiting = withContext(Dispatchers.IO) { settingsUi.profiles.any { runCatching { core.profilePinWaitSeconds(it.id) > 0uL }.getOrDefault(false) } }
+                        onResult(if (waiting) CoreError.PROFILE_PIN_WAIT else CoreError.WRONG_PIN)
+                    }
+                }
+            },
             onDismiss = { if (snap.profileId != 0L) profilePickerOpen = false },
             onSelect = { profile, pin, onResult ->
                 scope.launch {
@@ -572,6 +607,8 @@ private fun ProfilePickerDialog(
     profiles: List<ProfileInfo>,
     activeId: Long,
     initialPinProfile: ProfileInfo?,
+    canRecoverParental: Boolean,
+    onRecoverParental: (String, String, (String?) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onSelect: (profile: ProfileInfo, pin: String?, onResult: (String?) -> Unit) -> Unit,
 ) {
@@ -579,6 +616,9 @@ private fun ProfilePickerDialog(
     var pendingPinFor by remember { mutableStateOf(initialPinProfile) }
     var pinInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var recoveryIndex by remember { mutableIntStateOf(-1) }
+    var recoveryProofs by remember { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
+    val protectedProfiles = profiles.filter { it.hasPin }
     val pinWrongMsg = stringResource(R.string.pin_wrong)
 
     Dialog(onDismissRequest = onDismiss) {
@@ -588,7 +628,31 @@ private fun ProfilePickerDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val pending = pendingPinFor
-            if (pending == null) {
+            if (recoveryIndex >= 0) {
+                val title = if (recoveryIndex < protectedProfiles.size) stringResource(R.string.profile_enter_pin) + ": " + protectedProfiles[recoveryIndex].name else stringResource(R.string.settings_pin_new)
+                Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                TvTextField(stringResource(R.string.profile_pin_length), pinInput, { pinInput = it.filter(Char::isDigit).take(8) }, password = true, numeric = true)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (0..9).forEach { digit -> TvButton(digit.toString(), { if (pinInput.length < 8) pinInput += digit.toString() }) }
+                    TvButton("⌫", { pinInput = pinInput.dropLast(1) })
+                }
+                error?.let { Text(resolveCoreText(it), color = colors.error) }
+                TvButton(stringResource(R.string.pin_unlock), {
+                    if (pinInput.length in 4..8) {
+                        if (recoveryIndex < protectedProfiles.size) {
+                            recoveryProofs = recoveryProofs + (protectedProfiles[recoveryIndex].id to pinInput)
+                            recoveryIndex++; pinInput = ""
+                        } else {
+                            val json = org.json.JSONArray().apply { recoveryProofs.forEach { (id, pin) -> put(org.json.JSONArray().put(id).put(pin)) } }.toString()
+                            onRecoverParental(pinInput, json) { err ->
+                                if (err == null) { recoveryIndex = -1; recoveryProofs = emptyList(); pinInput = ""; error = null }
+                                else { error = err; recoveryIndex = 0; recoveryProofs = emptyList(); pinInput = "" }
+                            }
+                        }
+                    }
+                }, primary = true)
+                TvButton(stringResource(R.string.back), { recoveryIndex = -1; recoveryProofs = emptyList(); pinInput = ""; error = null })
+            } else if (pending == null) {
                 Text(stringResource(R.string.profile_pick_title), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 profiles.forEach { p ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -618,6 +682,7 @@ private fun ProfilePickerDialog(
                     }
                 }
                 error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
+                if (canRecoverParental) TvButton(stringResource(R.string.profile_set_parental), { recoveryIndex = 0; recoveryProofs = emptyList(); pinInput = ""; error = null })
                 TvButton(stringResource(R.string.cancel), onDismiss)
             } else {
                 Text(stringResource(R.string.profile_enter_pin), fontSize = 20.sp, fontWeight = FontWeight.Bold)
