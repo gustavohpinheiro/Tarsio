@@ -164,6 +164,14 @@ impl Engine {
         .map(|n| n as f64)
     }
 
+    pub fn sleep_due(&self, deadline: f64, now: f64, at_end: bool, ended: bool) -> bool { iptv_core::convenience::sleep_due(deadline, now, at_end, ended) }
+    pub fn sleep_warning(&self, deadline: f64, now: f64, at_end: bool, duration: f64, position: f64, warned: bool) -> bool { iptv_core::convenience::sleep_warning(deadline, now, at_end, duration, position, warned) }
+    pub fn sleep_deadline(&self, now: f64, minutes: f64) -> f64 { iptv_core::convenience::sleep_deadline(now, minutes) }
+    pub fn sleep_extend(&self, deadline: f64, now: f64, at_end: bool) -> f64 { iptv_core::convenience::sleep_extend(deadline, now, at_end) }
+    pub fn next_offer(&self, automatic: bool, playing: bool, ended: bool, due: bool) -> bool { iptv_core::convenience::next_offer(automatic, playing, ended, due) }
+    pub fn next_deadline(&self, now: f64, automatic: bool) -> f64 { iptv_core::convenience::next_deadline(now, automatic) }
+    pub fn next_seconds(&self, deadline: f64, now: f64) -> f64 { iptv_core::convenience::next_seconds(deadline, now) }
+
     // ---- fontes e catálogo
 
     pub fn xtream_stage_begin(&mut self, source_id: &str) {

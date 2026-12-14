@@ -358,7 +358,7 @@ export class PlayerScreen implements Screen {
     const mark = this.ctx.prefs().introBySeries?.[sid]; if (!mark) return null;
     const pos = this.ctx.playback.adapter.position();
     const raw = this.ctx.core.raw;
-    return raw.intro_skip_target ? raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null : pos >= mark.startMs && pos < mark.endMs ? mark.endMs : null;
+    return raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null;
   }
   private skipIntro(): void { const target = this.introTarget(); if (target !== null) this.ctx.playback.adapter.seekTo(target); }
   private introMenu(): void {
@@ -383,7 +383,8 @@ export class PlayerScreen implements Screen {
 
   private updateConveniences(): void {
     const pb = this.ctx.playback; const id = pb.currentId; const now = Date.now();
-    if (this.sleepDeadline && now >= this.sleepDeadline || this.sleepAtEnd && pb.state === 'ended') {
+    const rules = this.ctx.core.raw;
+    if (rules.sleep_due(this.sleepDeadline, now, this.sleepAtEnd, pb.state === 'ended')) {
       this.sleepDeadline = 0; this.sleepAtEnd = false; this.nextId = null; this.nextCard.style.display = 'none';
       if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
       if (this.active) { pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); }
@@ -391,12 +392,11 @@ export class PlayerScreen implements Screen {
       return;
     }
     const duration = pb.adapter.duration(), position = pb.adapter.position();
-    const endSoon = this.sleepAtEnd && duration > 0 && duration - position <= 60_000;
-    if (!this.sleepWarned && (this.sleepDeadline > 0 && this.sleepDeadline - now <= 60_000 || endSoon)) {
+    if (rules.sleep_warning(this.sleepDeadline, now, this.sleepAtEnd, duration, position, this.sleepWarned)) {
       this.sleepWarned = true; this.sleepWarningOpen = true;
       this.ctx.modal.choose(tr('sleep.warning'), [
         { label: tr('sleep.extend'), value: true }, { label: tr('sleep.keep'), value: false },
-      ], extend => { this.sleepWarningOpen = false; if (extend) { this.sleepDeadline = (this.sleepAtEnd ? Date.now() : this.sleepDeadline) + 15 * 60_000; this.sleepAtEnd = false; this.sleepWarned = false; } }, () => { this.sleepWarningOpen = false; });
+      ], extend => { this.sleepWarningOpen = false; if (extend) { this.sleepDeadline = rules.sleep_extend(this.sleepDeadline, Date.now(), this.sleepAtEnd); this.sleepAtEnd = false; this.sleepWarned = false; } }, () => { this.sleepWarningOpen = false; });
     }
     if (!this.active) return;
     if (id !== this.nextFor) { this.nextFor = id; this.nextId = null; this.nextDeadline = 0; this.nextDismissed = null; this.nextCard.style.display = 'none'; }
@@ -405,13 +405,13 @@ export class PlayerScreen implements Screen {
     const sid = this.seriesId();
     const credits = (sid ? this.ctx.prefs().creditsBySeries?.[sid] : undefined) ?? this.ctx.prefs().creditsByTitle?.[id];
     const automatic = this.ctx.prefs().autoNextEpisode !== false;
-    const due = pb.state === 'ended' || (this.ctx.core.raw.next_episode_due?.(pos, dur, credits) ?? (credits && credits > 0 && (!dur || credits < dur) ? pos >= credits : dur > 0 && pos >= Math.max(0, dur - 20_000)));
-    if (!this.nextId && (automatic ? (pb.state === 'playing' || pb.state === 'ended') && due : pb.state === 'ended')) {
+    const due = pb.state === 'ended' || rules.next_episode_due(pos, dur, credits);
+    if (!this.nextId && rules.next_offer(automatic, pb.state === 'playing', pb.state === 'ended', due)) {
       const next = pb.nextEpisodeOf(id);
-      if (next) { this.nextId = next.id; this.nextDeadline = automatic ? now + 10_000 : 0; this.nextFocus = 0; this.nextCard.style.display = 'block'; }
+      if (next) { this.nextId = next.id; this.nextDeadline = rules.next_deadline(now, automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }
     }
     if (this.nextId) {
-      const seconds = Math.max(0, Math.ceil((this.nextDeadline - now) / 1000));
+      const seconds = rules.next_seconds(this.nextDeadline, now);
       this.nextText.textContent = this.nextDeadline ? tr('series.next_countdown', seconds) : tr('player.next_ep');
       this.nextNow.classList.toggle('focus', this.nextFocus === 0); this.nextCancel.classList.toggle('focus', this.nextFocus === 1);
       if (this.nextDeadline && !seconds) this.playNext();
@@ -424,7 +424,7 @@ export class PlayerScreen implements Screen {
     if (!this.ctx.playback.live) options.push({ label: tr('sleep.end'), value: -1 });
     options.push({ label: tr('sleep.off'), value: 0 });
     this.ctx.modal.choose(tr('sleep.menu'), options, n => {
-      this.sleepAtEnd = n === -1; this.sleepDeadline = n > 0 ? Date.now() + n * 60_000 : 0; this.sleepWarned = false;
+      this.sleepAtEnd = n === -1; this.sleepDeadline = this.ctx.core.raw.sleep_deadline(Date.now(), n); this.sleepWarned = false;
       if (this.sleepAtEnd) this.cancelNext();
     });
   }

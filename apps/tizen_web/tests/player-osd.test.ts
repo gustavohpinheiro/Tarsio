@@ -22,6 +22,17 @@ describe('key profiles', () => {
   });
 });
 describe('player OSD calculations', () => {
+  it('aplica os limites de abertura, próximo episódio e temporizador', () => {
+    expect(core.intro_skip_target(999, 0, 1000)).toBe(1000);
+    expect(core.intro_skip_target(1000, 0, 1000)).toBeUndefined();
+    expect(core.next_episode_due(79999, 100000)).toBe(false);
+    expect(core.next_episode_due(80000, 100000)).toBe(true);
+    expect(core.sleep_due(100, 100, false, false)).toBe(true);
+    expect(core.sleep_warning(120000, 60000, false, 0, 0, false)).toBe(true);
+    expect(core.sleep_extend(100, 200, true)).toBe(900200);
+    expect(core.next_offer(false, true, false, true)).toBe(false);
+    expect(core.next_seconds(core.next_deadline(1000, true), 1001)).toBe(10);
+  });
   it('accelerates in steps of three repeats', () => {
     const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
     const engine = new Engine();

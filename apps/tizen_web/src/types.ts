@@ -339,8 +339,15 @@ export interface EngineApi {
   video_codec(codec: string): string;
   video_hdr(info: string): boolean;
   video_layout(rect: string, mode: string, width: number, height: number, sar: number | null, automatic: boolean): string;
-  next_episode_due?(position: number, duration: number, credits?: number): boolean;
-  intro_skip_target?(position: number, start: number, end: number): number | undefined;
+  next_episode_due(position: number, duration: number, credits?: number): boolean;
+  intro_skip_target(position: number, start: number, end: number): number | undefined;
+  sleep_due(deadline: number, now: number, atEnd: boolean, ended: boolean): boolean;
+  sleep_warning(deadline: number, now: number, atEnd: boolean, duration: number, position: number, warned: boolean): boolean;
+  sleep_deadline(now: number, minutes: number): number;
+  sleep_extend(deadline: number, now: number, atEnd: boolean): number;
+  next_offer(automatic: boolean, playing: boolean, ended: boolean, due: boolean): boolean;
+  next_deadline(now: number, automatic: boolean): number;
+  next_seconds(deadline: number, now: number): number;
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;
   xtream_live_format?(url: string, format: string): string | undefined;
   diagnostic_key?(evidence_json: string): string;
