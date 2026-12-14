@@ -760,6 +760,7 @@ fun runtimeLabel(secs: Long?): String {
 /** Traduz códigos de erro emitidos pelo núcleo/ViewModel para a string no idioma ativo. */
 @Composable
 fun resolveCoreText(raw: String): String = when (raw) {
+    CoreError.PROFILE_PIN_WAIT -> stringResource(R.string.profile_pin_wait)
     CoreError.PIN_REQUIRED, CoreError.NO_PIN -> stringResource(R.string.profile_child_pin_required)
     CoreError.WRONG_PIN -> stringResource(R.string.pin_wrong)
     CoreError.LOCKED -> stringResource(R.string.profile_child_locked)

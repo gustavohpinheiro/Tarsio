@@ -320,10 +320,10 @@
     <string name="profile_child_on">Activar modo infantil</string>
     <string name="profile_child_off">Desactivar modo infantil</string>
     <string name="profile_child_categories">Categorías permitidas</string>
-    <string name="profile_child_pin_required">Primero defina un PIN parental de 4 dígitos.</string>
-    <string name="profile_child_locked">Acción bloqueada en modo infantil. Cambia a un perfil adulto con PIN.</string>
+    <string name="profile_child_pin_required">Se requiere PIN parental.</string>
+    <string name="profile_child_locked">Acción bloqueada en modo infantil. Cambie de perfil.</string>
     <string name="profile_enter_pin">Introduce el PIN de 4 dígitos</string>
-    <string name="profile_pin_4">PIN (4 dígitos)</string>
+    <string name="profile_pin_4">PIN (4 a 8 dígitos)</string>
     <string name="profile_name">Nombre del perfil</string>
     <string name="profile_error">No se pudo cambiar el perfil.</string>
 
@@ -390,4 +390,16 @@
     <string name="actor_network">No se pudieron consultar los créditos. Revisa la red y la clave de TMDb.</string>
     <string name="actor_loading">Consultando créditos…</string>
     <string name="actor_empty">No se encontraron títulos de este actor en el catálogo disponible.</string>
+    <string name="profile_pin_set">Definir PIN del perfil</string>
+    <string name="profile_pin_change">Cambiar PIN del perfil</string>
+    <string name="profile_pin_remove">Eliminar PIN del perfil</string>
+    <string name="profile_pin_on_open">¿Pedir PIN al abrir la aplicación?</string>
+    <string name="profile_child_no_parental">Sin PIN parental, cualquiera podrá salir de este perfil.</string>
+    <string name="profile_continue">Continuar</string>
+    <string name="profile_set_parental">Definir PIN parental</string>
+    <string name="profile_pin_wait">Demasiados intentos. Espere antes de volver a intentar.</string>
+    <string name="profile_pin_length">PIN (4 a 8 dígitos)</string>
+    <string name="profile_yes">Sí</string>
+    <string name="profile_no">No</string>
+    <string name="profile_set_parental_first">Defina un PIN parental para gestionar otro perfil o quitar su PIN.</string>
 </resources>

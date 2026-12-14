@@ -249,12 +249,15 @@ interface TvCore {
     fun verifyPin(pin: String): Boolean
     fun lockCategory(kind: MediaKind, categoryId: String)
     fun unlockCategory(kind: MediaKind, categoryId: String, pin: String)
+    fun pendingProfileId(): Long?
     fun profiles(): List<ProfileInfo>
     fun addProfile(name: String): Long
     fun renameProfile(id: Long, name: String)
     fun removeProfile(id: Long)
     fun selectProfile(id: Long)
     fun selectProfileWithPin(id: Long, pin: String)
+    fun profilePinWaitSeconds(id: Long): ULong
+    fun setProfilePin(id: Long, auth: String, pin: String, askOnOpen: Boolean)
     fun childPolicy(id: Long, pin: String): ChildProfilePolicy
     fun childCategories(id: Long, sourceId: String, kind: MediaKind, pin: String): List<ChildCategoryOption>
     fun setChildPolicy(id: Long, policy: ChildProfilePolicy, pin: String)
@@ -575,12 +578,15 @@ class EngineCore(
     override fun unlockCategory(kind: MediaKind, categoryId: String, pin: String) =
         engine.unlockCategory(kind, categoryId, pin)
 
+    override fun pendingProfileId(): Long? = engine.pendingProfileId()
     override fun profiles() = engine.profiles()
     override fun addProfile(name: String) = engine.addProfile(name)
     override fun renameProfile(id: Long, name: String) = engine.renameProfile(id, name)
     override fun removeProfile(id: Long) = engine.removeProfile(id)
     override fun selectProfile(id: Long) = engine.selectProfile(id)
     override fun selectProfileWithPin(id: Long, pin: String) = engine.selectProfileWithPin(id, pin)
+    override fun profilePinWaitSeconds(id: Long): ULong = engine.profilePinWaitSeconds(id)
+    override fun setProfilePin(id: Long, auth: String, pin: String, askOnOpen: Boolean) = engine.setProfilePin(id, auth, pin, askOnOpen)
     override fun childPolicy(id: Long, pin: String) = engine.childPolicy(id, pin)
     override fun childCategories(id: Long, sourceId: String, kind: MediaKind, pin: String) =
         engine.childCategories(id, sourceId, kind, pin)

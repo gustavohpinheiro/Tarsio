@@ -16,6 +16,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -420,8 +422,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     // Seletor de perfil ao abrir (quando habilitado e há > 1 perfil) + botão no menu lateral
     var profilePickerOpen by remember { mutableStateOf(false) }
     var startupProfileAsked by remember { mutableStateOf(false) }
-    LaunchedEffect(home.loaded, settingsUi.askProfileOnOpen, settingsUi.profiles.size) {
-        if (home.loaded && !startupProfileAsked && settingsUi.askProfileOnOpen && settingsUi.profiles.size > 1) {
+    LaunchedEffect(home.loaded, settingsUi.askProfileOnOpen, settingsUi.profiles.size, snap.profileId) {
+        if (home.loaded && !startupProfileAsked && ((settingsUi.askProfileOnOpen && settingsUi.profiles.size > 1) || snap.profileId == 0L)) {
             startupProfileAsked = true
             profilePickerOpen = true
         }
@@ -545,7 +547,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         ProfilePickerDialog(
             profiles = settingsUi.profiles,
             activeId = snap.profileId,
-            onDismiss = { profilePickerOpen = false },
+            initialPinProfile = settingsUi.profiles.firstOrNull { it.id == settingsUi.pendingProfileId && it.askPinOnOpen },
+            onDismiss = { if (snap.profileId != 0L) profilePickerOpen = false },
             onSelect = { profile, pin, onResult ->
                 scope.launch {
                     val err = settingsVm.trySelectProfile(profile.id, pin)
@@ -563,15 +566,17 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfilePickerDialog(
     profiles: List<ProfileInfo>,
     activeId: Long,
+    initialPinProfile: ProfileInfo?,
     onDismiss: () -> Unit,
     onSelect: (profile: ProfileInfo, pin: String?, onResult: (String?) -> Unit) -> Unit,
 ) {
     val colors = TarsioTheme.colors
-    var pendingPinFor by remember { mutableStateOf<ProfileInfo?>(null) }
+    var pendingPinFor by remember { mutableStateOf(initialPinProfile) }
     var pinInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val pinWrongMsg = stringResource(R.string.pin_wrong)
@@ -594,7 +599,7 @@ private fun ProfilePickerDialog(
                             Text(p.name.take(1).uppercase(), fontWeight = FontWeight.Bold, color = colors.accent)
                         }
                         ListRow(
-                            p.name,
+                            (if (p.hasPin) "🔒 " else "") + p.name,
                             onClick = {
                                 onSelect(p, null) { err ->
                                     if (err == CoreError.PIN_REQUIRED) {
@@ -618,12 +623,16 @@ private fun ProfilePickerDialog(
                 Text(stringResource(R.string.profile_enter_pin), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(pending.name, fontSize = 15.sp, color = colors.muted)
                 TvTextField(
-                    stringResource(R.string.profile_pin_4),
+                    stringResource(R.string.profile_pin_length),
                     pinInput,
-                    { pinInput = it.filter(Char::isDigit).take(4) },
+                    { pinInput = it.filter(Char::isDigit).take(8) },
                     password = true,
                     numeric = true,
                 )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    (0..9).forEach { digit -> TvButton(digit.toString(), { if (pinInput.length < 8) pinInput += digit.toString() }) }
+                    TvButton("⌫", { pinInput = pinInput.dropLast(1) })
+                }
                 error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton(stringResource(R.string.pin_unlock), {
