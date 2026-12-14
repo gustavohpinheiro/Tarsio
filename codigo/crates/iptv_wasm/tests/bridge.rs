@@ -172,7 +172,13 @@ fn favoritos_e_pastas_religam_por_identidade_apos_mudar_url() {
     e.set_favorites_batch(&ids, true).unwrap();
     e.favorite_folder_create("f", "Casa").unwrap();
     e.favorite_folder_transfer(None, "f", &ids, false).unwrap();
-    e.load_m3u("s", old.replace("http://a/", "http://b/").as_bytes(), None).unwrap();
+    e.load_m3u_begin("s", None, 64).unwrap();
+    e.load_m3u_push(old.replace("http://a/", "http://b/").as_bytes()).unwrap();
+    e.load_m3u_prepare().unwrap();
+    assert!(e.parsed_cache_index_begin().unwrap());
+    while !e.parsed_cache_index_step(1).unwrap() {}
+    e.parsed_cache_commit_indexed().unwrap();
+    while !e.retired_cleanup_step(1) {}
     assert_eq!(e.favorites(10).as_array().unwrap().len(), 2);
     assert_eq!(e.favorite_folder_items("f").unwrap().as_array().unwrap().len(), 2);
     assert!(e.favorite_folder_items("f").unwrap().as_array().unwrap().iter().all(|v| !ids.contains(&v["id"].as_str().unwrap().to_string())));
@@ -418,12 +424,22 @@ fn permissoes_em_fatias_equivalem_e_invalidam_ao_mudar_perfil() {
     engine.select_profile_with_pin("default", "1234").unwrap();
     engine.select_profile("kids").unwrap();
     while !engine.prepare_access_step(1) {}
-    assert_eq!(page(&engine, "live", "", 0, 100), before);
+    assert_eq!(page(&engine, "live", "", 0, 100)["total"], before["total"]);
+    let id = before["items"][0]["id"].as_str().unwrap();
+    assert!(engine.toggle_favorite(id));
+    engine.set_progress(id, 10, 100, 1);
+    assert!(engine.prepare_access_step(1), "favorito e progresso devem preservar o cache pronto");
+    engine.set_child_grant("kids", "s1", "live", &cat, false, "1234").unwrap();
+    assert!(!engine.prepare_access_step(1), "alterar permissão deve invalidar o cache");
+    while !engine.prepare_access_step(1) {}
+    assert_eq!(page(&engine, "live", "", 0, 100)["total"], 0);
+    engine.set_child_grant("kids", "s1", "live", &cat, true, "1234").unwrap();
+    while !engine.prepare_access_step(1) {}
     engine.select_profile_with_pin("default", "1234").unwrap();
     assert!(page(&engine, "live", "", 0, 100)["total"].as_u64().unwrap() > before["total"].as_u64().unwrap());
     engine.select_profile("kids").unwrap();
     while !engine.prepare_access_step(1) {}
-    assert_eq!(page(&engine, "live", "", 0, 100), before);
+    assert_eq!(page(&engine, "live", "", 0, 100)["total"], before["total"]);
 }
 
 #[test]
@@ -449,6 +465,62 @@ fn cache_de_segunda_fonte_mantem_a_primeira_ate_publicacao() {
     for kind in ["live", "vod", "series"] {
         assert_eq!(page(&restored, kind, "", 0, 10), page(&original, kind, "", 0, 10));
     }
+}
+
+#[test]
+fn cache_de_acesso_respeita_fonte_desligada_e_categoria_oculta() {
+    let mut e = Engine::new();
+    e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal A\nhttp://x/a.ts\n", None).unwrap();
+    e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal B\nhttp://x/b.ts\n", None).unwrap();
+    e.set_source_enabled("b", false).unwrap();
+    while !e.prepare_access_step(1) {}
+    assert!(e.prepare_access_step(1));
+    assert_eq!(page(&e, "live", "", 0, 10)["total"], 1);
+    let category = e.organize_categories("a", "live", true).unwrap()[0]["id"].as_str().unwrap().to_owned();
+    e.organize_categories_batch("a", "live", &[category], "hide").unwrap();
+    assert!(!e.prepare_access_step(1));
+    while !e.prepare_access_step(1) {}
+    assert_eq!(page(&e, "live", "", 0, 10)["total"], 0);
+}
+
+#[test]
+fn bloqueio_de_categoria_durante_copia_invalida_a_geracao_temporaria() {
+    let mut e = loaded();
+    let cat = e.categories("live").unwrap()[0]["id"].as_str().unwrap().to_owned();
+    e.load_m3u_begin("s2", None, 64).unwrap();
+    e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,Outro\nhttp://x/other.ts\n").unwrap();
+    e.load_m3u_prepare().unwrap();
+    assert!(e.parsed_cache_index_begin().unwrap());
+    assert!(!e.parsed_cache_index_step(1).unwrap());
+    e.set_category_locked(&cat, true);
+    assert!(e.parsed_cache_index_step(1).is_err());
+    assert!(e.parsed_cache_commit_indexed().is_err());
+    e.abort_source_staging();
+    assert_eq!(e.counts()["live"], 3);
+    assert!(e.categories("live").unwrap().as_array().unwrap().iter().any(|c| c["id"] == cat && c["locked"] == true));
+}
+
+#[test]
+fn enriquecimento_durante_copia_invalida_a_geracao_sem_perder_detalhes() {
+    let mut e = Engine::new();
+    e.load_xtream("x", "http://p.example", "u", "p", "vod", "[]", r#"[{"name":"Filme","stream_id":7}]"#).unwrap();
+    e.load_xtream("x", "http://p.example", "u", "p", "series", "[]", r#"[{"series_id":9,"name":"Serie"}]"#).unwrap();
+    for kind in ["vod", "series"] {
+        e.load_m3u_begin("s2", None, 64).unwrap();
+        e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,Outro\nhttp://x/other.ts\n").unwrap();
+        e.load_m3u_prepare().unwrap();
+        assert!(e.parsed_cache_index_begin().unwrap());
+        assert!(!e.parsed_cache_index_step(1).unwrap());
+        if kind == "vod" {
+            e.load_vod_info("x:7", r#"{"info":{"plot":"Detalhe novo"}}"#, 1).unwrap();
+        } else {
+            e.load_series_info("x:9", r#"{"info":{"plot":"Trama nova"},"episodes":{"1":[{"id":"55","episode_num":1,"title":"Piloto","container_extension":"mp4"}]}}"#).unwrap();
+        }
+        assert!(e.parsed_cache_index_step(1).is_err());
+        e.abort_source_staging();
+    }
+    assert_eq!(e.vod_info("x:7").unwrap()["plot"], "Detalhe novo");
+    assert_eq!(e.series_info("x:9").unwrap()["loaded"], true);
 }
 
 

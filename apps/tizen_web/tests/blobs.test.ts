@@ -443,6 +443,100 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(JSON.parse(engine.counts()).live).toBe(401);
   });
 
+  it('não relata falha se o cancelamento chega depois do commit', async () => {
+    const { core, blobs, engine } = stack();
+    const old = enc('#EXTM3U\n#EXTINF:-1,Filme Antigo\nhttp://srv.invalid/movie/a.mp4\n');
+    const next = enc('#EXTM3U\n#EXTINF:-1,Filme Novo\nhttp://srv.invalid/movie/b.mp4\n');
+    engine.load_m3u('s1', old);
+    let cancelled = false;
+    const cleanup = engine.retired_cleanup_step!.bind(engine);
+    vi.spyOn(engine as Required<EngineApi>, 'retired_cleanup_step').mockImplementation((budget: number) => { cancelled = true; return cleanup(budget); });
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => next.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const statuses: string[] = [];
+    const dispatch = vi.spyOn(core, 'dispatch');
+    const loader = new SourceLoader({ core, blobs, net: new Net({ fetchImpl }), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: (s) => statuses.push(s.phase), isCancelled: () => cancelled, sourceExists: () => true });
+    await expect(loader.refresh(src)).resolves.toMatchObject({ vod: 1 });
+    expect(core.page('vod', '', 0, 10).items[0].name).toBe('Filme Novo');
+    expect(statuses).toContain('done');
+    expect(dispatch.mock.calls.some(([action]) => action.type === 'playlist_parsed')).toBe(true);
+    expect((await loader.recentNews()).map(item => item.name)).toContain('Filme Novo');
+    const writes = (loader as unknown as { parsedWrites: Map<string, Promise<void>> }).parsedWrites;
+    await writes.get('s1');
+    expect(await blobs.get('parsed:s1:manifest')).not.toBeNull();
+  });
+
+  it('pausa os passos do índice quando o player abre durante a atualização', async () => {
+    const { core, blobs, engine } = stack();
+    const text = enc(playlist());
+    engine.load_m3u('s1', text);
+    let playing = false;
+    let notify: (() => void) | undefined;
+    const playerOpened = new Promise<void>(resolve => { notify = resolve; });
+    const step = engine.parsed_cache_index_step!.bind(engine);
+    const spy = vi.spyOn(engine as Required<EngineApi>, 'parsed_cache_index_step').mockImplementation((budget: number) => {
+      const done = step(budget);
+      if (!playing) { playing = true; notify?.(); }
+      return done;
+    });
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, blobs, net: new Net({ fetchImpl }), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, isPlaying: () => playing });
+    const refresh = loader.refresh(src);
+    await playerOpened;
+    const calls = spy.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(spy.mock.calls.length).toBe(calls);
+    spy.mockImplementation(step);
+    playing = false;
+    await expect(refresh).resolves.toMatchObject({ live: 400 });
+  });
+
+  it('reconhece cache já publicado se o cancelamento chega durante limpeza', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_file', url: 'arquivo.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    await first.blobs.put('upload:s1', enc(playlist()));
+    const deps = { net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined };
+    const initial = new SourceLoader({ ...deps, core: first.core, blobs: first.blobs });
+    expect(await initial.loadFromCache(src)).toBe(true);
+    await initial.persistPendingParsed([src]);
+    const second = stack();
+    const shared = new PackedBlobStore(first.inner);
+    shared.setCodec(second.codec);
+    let cancelled = false;
+    const cleanup = second.engine.retired_cleanup_step!.bind(second.engine);
+    vi.spyOn(second.engine as Required<EngineApi>, 'retired_cleanup_step').mockImplementation((budget: number) => { cancelled = true; return cleanup(budget); });
+    const loader = new SourceLoader({ ...deps, core: second.core, blobs: shared, isCancelled: () => cancelled, sourceExists: () => !cancelled });
+    const read = loader as unknown as { readParsed(source: SourceRecord): Promise<boolean> };
+    await expect(read.readParsed(src)).resolves.toBe(true);
+    expect(JSON.parse(second.engine.counts()).live).toBe(400);
+  });
+
+  it('pausa a limpeza da geração anterior enquanto o player está aberto', async () => {
+    const { core, blobs, engine } = stack();
+    const text = enc(playlist());
+    engine.load_m3u('s1', text);
+    let playing = false;
+    let notify: (() => void) | undefined;
+    const playerOpened = new Promise<void>(resolve => { notify = resolve; });
+    const cleanup = engine.retired_cleanup_step!.bind(engine);
+    const spy = vi.spyOn(engine as Required<EngineApi>, 'retired_cleanup_step').mockImplementation((budget: number) => {
+      if (!playing) { playing = true; notify?.(); return false; }
+      return cleanup(budget);
+    });
+    const fetchImpl: FetchLike = async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer });
+    const src: SourceRecord = { id: 's1', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const loader = new SourceLoader({ core, blobs, net: new Net({ fetchImpl }), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, isPlaying: () => playing });
+    const refresh = loader.refresh(src);
+    await playerOpened;
+    const calls = spy.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(spy.mock.calls.length).toBe(calls);
+    spy.mockImplementation(cleanup);
+    playing = false;
+    await expect(refresh).resolves.toMatchObject({ live: 400 });
+  });
+
   it('calcula contagens e mostra novidades que permanecem por até 72 horas', async () => {
     const { core, blobs } = stack();
     let now = 1000;
