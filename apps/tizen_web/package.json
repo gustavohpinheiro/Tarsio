@@ -13,6 +13,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:responsividade": "node tests/refresh-bench-local.mjs --synthetic --assert-latency",
+    "test:responsividade:fallback": "node tests/refresh-bench-local.mjs --synthetic --fallback --assert-latency",
     "typecheck": "tsc --noEmit",
     "package:tizen": "node scripts/package-tizen.mjs",
     "teste:tv": "node scripts/teste-tv.mjs",

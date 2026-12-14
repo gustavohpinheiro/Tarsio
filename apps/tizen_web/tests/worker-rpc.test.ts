@@ -52,4 +52,18 @@ describe('protocolo do Worker', () => {
     expect(await openWorkerOrFallback(() => new WorkerRpc(worker), fallback, 5)).toBe('local');
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
+  it('encaminha a confirmação de redução sem interromper a operação', async () => {
+    const { worker, host } = pair();
+    let resolve!: (value: unknown) => void;
+    host.addEventListener('message', event => {
+      const msg = (event as MessageEvent).data as { type: string; id: number; allowed: boolean };
+      if (msg.type === 'shrink_response') resolve(msg);
+    });
+    const rpc = new WorkerRpc(worker);
+    rpc.confirmShrink(async (oldCount, newCount) => oldCount === 100 && newCount === 40);
+    const response = new Promise(done => { resolve = done; });
+    host.postMessage({ type: 'shrink_request', id: 7, oldCount: 100, newCount: 40 });
+    expect(await response).toEqual({ type: 'shrink_response', id: 7, allowed: true });
+    rpc.close();
+  });
 });

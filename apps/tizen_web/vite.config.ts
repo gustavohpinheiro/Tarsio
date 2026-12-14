@@ -237,6 +237,7 @@ function testConfig(mode: string): { playlistUrl: string; playlistName: string; 
 export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [devTools()],
+  worker: { format: 'iife', rollupOptions: { output: { inlineDynamicImports: true } } },
   define: {
     __TN_TEST__: JSON.stringify(testConfig(mode)),
     __TN_TMDB_KEY__: JSON.stringify(readEmbeddedTmdbKey()),

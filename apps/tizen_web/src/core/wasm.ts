@@ -60,8 +60,8 @@ async function loadLegacy(): Promise<WasmGlue> {
 }
 
 /** Carrega o módulo wasm adequado ao motor da TV e cria o núcleo. */
-export async function loadCore(): Promise<Core> {
-  const flavor = detectWasmFlavor();
+export async function loadCore(forceLegacy = false): Promise<Core> {
+  const flavor = forceLegacy ? 'legacy' : detectWasmFlavor();
   if (flavor === 'none') {
     throw new WasmUnsupportedError('Esta TV não tem WebAssembly (Tizen anterior a 5.0). O Tarsio precisa de uma TV de 2019 ou mais nova.');
   }

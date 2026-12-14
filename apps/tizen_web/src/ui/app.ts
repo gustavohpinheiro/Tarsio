@@ -233,6 +233,7 @@ export class App implements Ctx {
     this.wishlist.mount(this.stage);
     this.loader = new SourceLoader({
       core,
+      backgroundCore: isTizen(),
       net: this.net,
       blobs: this.blobs,
       store: this.store,

@@ -411,6 +411,30 @@ fn atualizacao_e_segunda_fonte_incrementais_preservam_geracao_e_resultado() {
 }
 
 #[test]
+fn numeracao_incremental_preserva_prioridade_e_cede_em_faixas_densas() {
+    let mut m3u = String::from("#EXTM3U\n");
+    for i in 1..=2000 {
+        m3u.push_str(&format!("#EXTINF:-1 tvg-chno=\"{i}\",Canal {i}\nhttp://x/live/{i}.ts\n"));
+    }
+    m3u.push_str("#EXTINF:-1,Automatico\nhttp://x/live/auto.ts\n#EXTINF:-1 tvg-chno=\"1\",Duplicado\nhttp://x/live/duplicado.ts\n");
+    let mut sync = Engine::new();
+    sync.load_m3u("s", m3u.as_bytes(), None).unwrap();
+    let mut incremental = Engine::new();
+    incremental.load_m3u_begin("s", None, 1024).unwrap();
+    incremental.load_m3u_push(m3u.as_bytes()).unwrap();
+    incremental.load_m3u_prepare().unwrap();
+    incremental.parsed_cache_index_begin().unwrap();
+    let mut steps = 0;
+    while !incremental.parsed_cache_index_step(7).unwrap() { steps += 1; }
+    assert!(steps > 2000 / 7);
+    incremental.parsed_cache_commit_indexed().unwrap();
+    assert_eq!(page(&incremental, "live", "", 0, 256), page(&sync, "live", "", 0, 256));
+    for number in [1, 2000, 2001] {
+        assert_eq!(incremental.channel_by_number(number), sync.channel_by_number(number));
+    }
+}
+
+#[test]
 fn permissoes_em_fatias_equivalem_e_invalidam_ao_mudar_perfil() {
     let mut engine = loaded();
     let cat = engine.categories("live").unwrap()[0]["id"].as_str().unwrap().to_string();

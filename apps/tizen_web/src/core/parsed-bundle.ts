@@ -40,7 +40,7 @@ export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | nul
   let hash = 2166136261, started = performance.now();
   for (let i = 12; i < bytes.length; i++) {
     hash = Math.imul(hash ^ bytes[i], 16777619);
-    if ((i & 65535) === 0 && performance.now() - started >= 8) { await tick(); check?.(); started = performance.now(); }
+    if ((i & 16383) === 0 && performance.now() - started >= 4) { await tick(); check?.(); started = performance.now(); }
   }
   if ((hash >>> 0) !== view.getUint32(8, true)) throw new Error('checksum inválido');
   let pos = 12;
@@ -53,6 +53,9 @@ export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | nul
     const page = bytes.subarray(pos, pos + size); pos += size;
     if (isPackedBlob(page) && !codec) throw new Error('codec indisponível');
     push(kind, decoder.decode(isPackedBlob(page) ? codec!.unpack(page) : page));
-    if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
+    // Uma página pode envolver descompressão, cópia para wasm e desserialização.
+    await tick();
+    check?.();
+    started = performance.now();
   }
 }

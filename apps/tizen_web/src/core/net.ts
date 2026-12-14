@@ -24,6 +24,8 @@ export interface FetchOpts {
   timeoutMs?: number;
   userAgent?: string;
   onProgress?: (received: number, total: number) => void;
+  /** Tempo aguardando resposta e leitura da rede, sem incluir o processamento do consumidor. */
+  onNetworkWait?: (ms: number) => void;
 }
 
 export class NetError extends Error {
@@ -160,17 +162,22 @@ export class Net {
       }, timeoutMs);
     };
     arm();
+    const network = async <T>(operation: () => Promise<T>): Promise<T> => {
+      if (!o.onNetworkWait) return operation();
+      const start = performance.now();
+      try { return await operation(); } finally { o.onNetworkWait(performance.now() - start); }
+    };
     try {
-      const res = await this.fetchImpl(this.resolve(url, o.userAgent), ctl ? { signal: ctl.signal } : undefined);
+      const res = await network(() => this.fetchImpl(this.resolve(url, o.userAgent), ctl ? { signal: ctl.signal } : undefined));
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
       const reader = res.body?.getReader ? res.body.getReader() : null;
       let received = 0;
       if (!reader) {
-        const buf = await withTimeout(res.arrayBuffer(), timeoutMs, () => {
+        const buf = await network(() => withTimeout(res.arrayBuffer(), timeoutMs, () => {
           timedOut = true;
           ctl?.abort();
-        });
+        }));
         if (timer) clearTimeout(timer);
         const all = new Uint8Array(buf);
         for (let off = 0; off < all.length; off += 1 << 20) await onChunk(all.subarray(off, off + (1 << 20)));
@@ -179,7 +186,7 @@ export class Net {
       }
       for (;;) {
         arm();
-        const { done, value } = await reader.read();
+        const { done, value } = await network(() => reader.read());
         if (done) break;
         if (value) {
           // O consumidor pode aguardar o player; esse tempo não é timeout de rede.

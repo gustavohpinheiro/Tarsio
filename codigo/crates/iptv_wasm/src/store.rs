@@ -81,6 +81,71 @@ struct IndexJob {
     kind: usize,
     pos: usize,
     builder: SearchIndexBuilder,
+    renumber: Option<RenumberJob>,
+}
+
+/// Preserva a prioridade dos números explícitos sem percorrer os canais de uma vez.
+#[derive(Default)]
+struct RenumberJob {
+    phase: u8,
+    pos: usize,
+    next: u32,
+    used: std::collections::HashSet<u32>,
+    auto: std::collections::HashSet<String>,
+    retired: Option<std::collections::hash_set::IntoIter<String>>,
+}
+
+impl RenumberJob {
+    fn step(&mut self, store: &mut Store, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while left > 0 && self.phase < 6 {
+            if self.phase == 3 {
+                if self.retired.as_mut().is_some_and(|old| old.next().is_some()) { left -= 1; continue; }
+                self.retired = None;
+                self.phase = 4;
+                continue;
+            }
+            if self.pos == store.live.len() {
+                self.pos = 0;
+                self.phase += 1;
+                if self.phase == 3 {
+                    let old = std::mem::replace(&mut store.auto_numbered, std::mem::take(&mut self.auto));
+                    self.retired = Some(old.into_iter());
+                    store.by_number.clear();
+                }
+                continue;
+            }
+            let channel = &mut store.live[self.pos];
+            match self.phase {
+                0 => if let Some(number) = channel.number { if !store.auto_numbered.contains(&channel.id) { self.used.insert(number); } },
+                1 => if store.auto_numbered.contains(&channel.id) {
+                    match channel.number {
+                        Some(number) if !self.used.contains(&number) => { self.used.insert(number); self.auto.insert(channel.id.clone()); }
+                        _ => channel.number = None,
+                    }
+                },
+                2 => if channel.number.is_none() {
+                    if self.next == 0 { self.next = 1; }
+                    if self.used.contains(&self.next) {
+                        self.next += 1;
+                        left -= 1;
+                        continue;
+                    }
+                    channel.number = Some(self.next);
+                    self.used.insert(self.next);
+                    self.auto.insert(channel.id.clone());
+                },
+                phase => if let Some(number) = channel.number {
+                    if store.auto_numbered.contains(&channel.id) == (phase == 5) {
+                        store.by_number.entry(number).or_insert(self.pos as u32);
+                    }
+                },
+            }
+            self.pos += 1;
+            left -= 1;
+        }
+        self.phase >= 6
+    }
 }
 
 /// Uma geração retirada pode ser destruída em lotes após a troca atômica.
@@ -194,16 +259,22 @@ impl Store {
             for category in &self.cats[k] { self.category_names[k].insert(category.id.clone(), category.name.clone()); }
         }
         self.index = None;
-        self.renumber_live();
         self.index_job = Some(IndexJob {
             kind: 0,
             pos: 0,
             builder: SearchIndexBuilder::new(),
+            renumber: Some(RenumberJob::default()),
         });
     }
 
     pub fn incremental_index_step(&mut self, budget: usize) -> Result<bool, String> {
         let mut job = self.index_job.take().ok_or("índice não iniciado")?;
+        if let Some(renumber) = job.renumber.as_mut() {
+            if !renumber.step(self, budget) { self.index_job = Some(job); return Ok(false); }
+            job.renumber = None;
+            self.index_job = Some(job);
+            return Ok(false);
+        }
         let mut remaining = budget.max(1);
         while job.kind < 3 && remaining > 0 {
             let item = match job.kind {

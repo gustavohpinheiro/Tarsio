@@ -382,6 +382,18 @@ impl Engine {
             .map_err(js)
     }
 
+    /// Inicia o fallback da interface com blocos menores que o padrão do Worker.
+    pub fn load_m3u_begin_bounded(
+        &mut self,
+        source_id: &str,
+        base_url: Option<String>,
+        chunk: u32,
+    ) -> Result<(), JsError> {
+        self.inner
+            .load_m3u_begin(source_id, base_url.as_deref(), (chunk as usize).clamp(4096, crate::engine::M3U_CHUNK))
+            .map_err(js)
+    }
+
     pub fn load_m3u_push(&mut self, chunk: &[u8]) -> Result<(), JsError> {
         self.inner.load_m3u_push(chunk).map_err(js)
     }

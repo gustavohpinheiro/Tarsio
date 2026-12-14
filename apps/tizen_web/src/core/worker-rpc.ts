@@ -1,4 +1,5 @@
 /** Transporte de mensagens para chamadas ao núcleo fora da interface. */
+import { recordTiming, type TimingEntry } from './timings';
 export interface WorkerPort {
   postMessage(message: unknown, transfer?: Transferable[]): void;
   addEventListener(type: 'message' | 'error' | 'messageerror', listener: EventListener): void;
@@ -17,8 +18,22 @@ export class WorkerRpc {
   private pending = new Map<number, Pending>();
   private closed = false;
   private progress = new Set<(event: WorkerProgress) => void>();
+  private shrink: ((oldCount: number, newCount: number) => Promise<boolean>) | null = null;
   private readonly onMessage: EventListener = (event) => {
-    const data = (event as MessageEvent).data as Response;
+    const raw = (event as MessageEvent).data as Record<string, unknown>;
+    if (raw?.type === 'timing' && raw.entry && typeof raw.entry === 'object') {
+      const entry = raw.entry as TimingEntry;
+      if (typeof entry.stage === 'string' && typeof entry.ms === 'number') recordTiming('worker.' + entry.stage, entry.ms, entry.count, entry.maxMs);
+      return;
+    }
+    if (raw?.type === 'shrink_request' && typeof raw.id === 'number' && typeof raw.oldCount === 'number' && typeof raw.newCount === 'number') {
+      const id = raw.id;
+      void (this.shrink?.(raw.oldCount, raw.newCount) ?? Promise.resolve(false)).then(allowed => {
+        if (!this.closed) this.worker.postMessage({ type: 'shrink_response', id, allowed });
+      }, () => { if (!this.closed) this.worker.postMessage({ type: 'shrink_response', id, allowed: false }); });
+      return;
+    }
+    const data = raw as unknown as Response;
     if (!data || typeof data.id !== 'number') return;
     if (data.type === 'progress') {
       if (this.pending.has(data.id)) for (const listener of this.progress) listener(data);
@@ -39,6 +54,7 @@ export class WorkerRpc {
   subscribeProgress(listener: (event: WorkerProgress) => void): () => void {
     this.progress.add(listener); return () => { this.progress.delete(listener); };
   }
+  confirmShrink(handler: (oldCount: number, newCount: number) => Promise<boolean>): void { this.shrink = handler; }
   call<T>(method: string, args: unknown[] = [], options: { signal?: AbortSignal; transfer?: Transferable[] } = {}): Promise<T> {
     if (this.closed) return Promise.reject(new WorkerUnavailableError());
     if (options.signal?.aborted) return Promise.reject(new DOMException('Cancelado', 'AbortError'));
@@ -76,19 +92,22 @@ export class WorkerRpc {
 export const EXPERIMENTAL_BACKGROUND_CORE = import.meta.env.VITE_TN_EXPERIMENTAL_BACKGROUND_CORE === '1';
 
 /** Cria o transporte experimental; a ligação com a interface ainda não está implementada. */
-export function createCoreWorker(): WorkerRpc {
-  if (!EXPERIMENTAL_BACKGROUND_CORE) throw new Error('Núcleo em segundo plano experimental desativado');
-  return new WorkerRpc(new Worker(new URL('./core-worker.ts', import.meta.url), { type: 'module' }));
+export function createCoreWorker(allowBackgroundRefresh = false): WorkerRpc {
+  if (!allowBackgroundRefresh && !EXPERIMENTAL_BACKGROUND_CORE) throw new Error('Núcleo em segundo plano experimental desativado');
+  const worker = import.meta.env.DEV
+    ? new Worker(new URL('./core-worker.ts', import.meta.url), { type: 'module' })
+    : new Worker(new URL('./core-worker.ts', import.meta.url));
+  return new WorkerRpc(worker);
 }
 
 /** Fallback apenas antes de publicar estado no Worker; não repete mutações já iniciadas. */
-export async function openWorkerOrFallback<T>(make: () => WorkerRpc, fallback: () => Promise<T>, timeoutMs = 10_000): Promise<WorkerRpc | T> {
+export async function openWorkerOrFallback<T>(make: () => WorkerRpc, fallback: () => Promise<T>, timeoutMs = 10_000, initializeArgs: unknown[] = []): Promise<WorkerRpc | T> {
   let worker: WorkerRpc | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     worker = make();
     await Promise.race([
-      worker.call('initialize'),
+      worker.call('initialize', initializeArgs),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Worker não respondeu')), timeoutMs); }),
     ]);
     return worker;
