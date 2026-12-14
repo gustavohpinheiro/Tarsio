@@ -85,7 +85,7 @@ export class LiveScreen extends MainScreen {
     this.chView = new VirtualView<Item>({
       rowH: 76,
       viewportH: 748,
-      focusRerender: true,
+      focusRerender: () => this.ctx.isLight(),
       showPosition: true,
       render: (el, it, i) => {
         el.className = 'vcell row focusable';

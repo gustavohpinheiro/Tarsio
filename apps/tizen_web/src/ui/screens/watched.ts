@@ -31,7 +31,7 @@ export class WatchedScreen extends MainScreen {
       cols: COLS,
       viewportH: 848,
       cellClass: 'poster focusable',
-      focusRerender: true,
+      focusRerender: () => this.ctx.isLight(),
       showPosition: true,
       render: (el, it, i) => {
         el.style.width = `${CELL_W - 24}px`;
