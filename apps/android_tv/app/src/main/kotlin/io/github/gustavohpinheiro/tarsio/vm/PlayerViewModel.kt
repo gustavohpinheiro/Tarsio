@@ -8,7 +8,6 @@ import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.itemKey
 import io.github.gustavohpinheiro.tarsio.core.pushRecent
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
-import io.github.gustavohpinheiro.tarsio.player.reconnectDelayMs
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -412,14 +411,25 @@ class PlayerViewModel(
         val resumeAt = if (item.kind == MediaKind.LIVE || _state.value.catchup) 0L else port.positionMs() / 1000
         saveProgress()
         if (playingSince != 0L && clockMs() - playingSince >= STABLE_MS) retryAttempt = 0
+        val hadPlayed = playingSince != 0L
         playingSince = 0
-        if (fault.retryable && retryAttempt < MAX_RETRIES) {
+        val evidence = when (fault) {
+            PlayerFault.Dns -> "dns"
+            PlayerFault.Codec -> "codec"
+            PlayerFault.Network -> "network"
+            PlayerFault.Timeout -> "timeout"
+            is PlayerFault.Http -> "http ${fault.code}"
+            PlayerFault.Other -> "unknown"
+        }
+        val kind = core.playerErrorKind(evidence, hadPlayed)
+        val retryDelay = core.playbackRetryDelay(retryAttempt)
+        if (core.retryablePlayerError(kind) && retryDelay != null) {
             retryAttempt += 1
             val attempt = retryAttempt
             _state.update { it.copy(reconnecting = attempt, fault = null) }
             retryJob?.cancel()
             retryJob = viewModelScope.launch {
-                delay(reconnectDelayMs(attempt))
+                delay(retryDelay)
                 reconnect(item, resumeAt)
             }
         } else {

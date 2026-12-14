@@ -302,14 +302,6 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         if ((st.loading || status.buffering) && st.reconnecting == 0 && st.fault == null) {
             Text(stringResource(R.string.loading), Modifier.align(Alignment.Center), fontSize = 18.sp, color = TN.Muted)
         }
-        if (st.reconnecting > 0) {
-            Text(
-                stringResource(R.string.player_reconnecting, st.reconnecting, PlayerViewModel.MAX_RETRIES),
-                Modifier.align(Alignment.TopCenter).padding(top = 28.dp).background(TN.Surface.copy(alpha = 0.92f))
-                    .padding(horizontal = 22.dp, vertical = 10.dp),
-                fontSize = 18.sp, color = TN.Turquoise,
-            )
-        }
         val fault = st.fault
         val faultText = fault?.let { stringResource(it.messageRes(), (it as? PlayerFault.Http)?.code ?: 0) }
         val err = faultText ?: st.message

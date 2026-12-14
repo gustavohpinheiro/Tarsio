@@ -78,6 +78,9 @@ interface TvCore {
     fun sleepDeadline(now: Double, minutes: Double): Double = 0.0
     fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean): Boolean = false
     fun introTarget(position: Double, start: Double, end: Double): Double? = null
+    fun playerErrorKind(message: String, played: Boolean): String = "unknown"
+    fun retryablePlayerError(kind: String): Boolean = false
+    fun playbackRetryDelay(attempt: Int): Long? = null
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
@@ -304,6 +307,9 @@ class EngineCore(
     override fun sleepDeadline(now: Double, minutes: Double) = engine.sleepDeadline(now, minutes)
     override fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean) = engine.sleepDue(deadline, now, atEnd, ended)
     override fun introTarget(position: Double, start: Double, end: Double) = engine.introSkipTarget(position, start, end)
+    override fun playerErrorKind(message: String, played: Boolean) = engine.playerErrorKind(message, played)
+    override fun retryablePlayerError(kind: String) = engine.retryablePlayerError(kind)
+    override fun playbackRetryDelay(attempt: Int) = engine.playbackRetryDelay(attempt.toUInt())?.toLong()
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)

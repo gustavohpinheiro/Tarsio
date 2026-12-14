@@ -51,6 +51,15 @@ fun snapshot() = AppSnapshot(
 
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
 open class StubCore : TvCore {
+    override fun playerErrorKind(message: String, played: Boolean) = when {
+        message.contains("dns") -> "dns"
+        message.contains("codec") -> "decode"
+        message.contains("timeout") -> "timeout"
+        message.contains("network") || message.contains("http 5") -> "network"
+        else -> "unknown"
+    }
+    override fun retryablePlayerError(kind: String) = kind in listOf("network", "timeout", "aborted", "unknown")
+    override fun playbackRetryDelay(attempt: Int) = listOf(1000L, 3000L, 6000L).getOrNull(attempt)
     override fun nextEpisodeDue(position: Double, duration: Double, credits: Double?) = duration > 0 && position >= duration - 20000
     override fun nextDeadline(now: Double, automatic: Boolean) = if (automatic) now + 10000 else 0.0
     override fun nextSeconds(deadline: Double, now: Double) = kotlin.math.ceil((deadline - now) / 1000).coerceAtLeast(0.0)

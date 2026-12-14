@@ -64,9 +64,6 @@ object PlayerFaults {
     }
 }
 
-/** Espera antes da tentativa `attempt` (1, 2, 3…) de reconexão: 2 s, 4 s, 8 s. */
-fun reconnectDelayMs(attempt: Int): Long = 1_000L shl attempt.coerceIn(1, 4)
-
 /** Texto amigável (recurso de string) para a falha; o código HTTP entra como `%1$d` quando existe. */
 fun PlayerFault.messageRes(): Int = when (this) {
     PlayerFault.Dns -> R.string.fault_dns

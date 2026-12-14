@@ -14,7 +14,6 @@ import io.github.gustavohpinheiro.tarsio.net.UdpDns
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import io.github.gustavohpinheiro.tarsio.player.PlayerFaults
 import io.github.gustavohpinheiro.tarsio.player.messageRes
-import io.github.gustavohpinheiro.tarsio.player.reconnectDelayMs
 import io.github.gustavohpinheiro.tarsio.vm.ContinueViewModel
 import io.github.gustavohpinheiro.tarsio.vm.HomeViewModel
 import io.github.gustavohpinheiro.tarsio.vm.LiveViewModel
@@ -172,9 +171,7 @@ class PlayerFaultTest {
         assertEquals(R.string.fault_codec, PlayerFault.Codec.messageRes())
     }
 
-    @Test fun esperaCrescenteDeReconexao() {
-        assertEquals(listOf(2_000L, 4_000L, 8_000L), (1..3).map { reconnectDelayMs(it) })
-    }
+
 }
 
 class RecentsTest {
@@ -337,13 +334,13 @@ class PlayerResumeTest : VmTest() {
         r.vm.open(movie); advanceUntilIdle()
         r.vm.onFault(PlayerFault.Network)
         assertEquals(1, r.vm.state.value.reconnecting)
-        advanceTimeBy(1_900); runCurrent()
+        advanceTimeBy(900); runCurrent()
         assertEquals(1, r.port.played.size)
         advanceTimeBy(200); runCurrent()
         assertEquals(2, r.port.played.size)
         r.vm.onFault(PlayerFault.Network)
-        advanceTimeBy(3_900); runCurrent()
-        assertEquals(2, r.port.played.size) // segunda espera é de 4 s
+        advanceTimeBy(2_900); runCurrent()
+        assertEquals(2, r.port.played.size) // segunda espera é de 3 s
         advanceTimeBy(200); runCurrent()
         assertEquals(3, r.port.played.size)
     }
