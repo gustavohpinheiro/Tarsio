@@ -725,6 +725,10 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn actor_credits_match(&self, credits_json: &str, now: f64) -> Result<String, JsError> {
+        self.inner.actor_credits_match(credits_json, now as i64).map(|v| v.to_string()).map_err(js)
+    }
+
     pub fn metadata_pick_search_hit(
         &self,
         kind: &str,

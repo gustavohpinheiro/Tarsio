@@ -483,6 +483,7 @@ export class DetailScreen implements Screen {
         this.castIdx = idx;
         this.syncFocus();
       });
+      card.addEventListener('click', () => { void this.openActor(idx); });
       this.castEls.push(card);
       list.appendChild(card);
     });
@@ -492,6 +493,26 @@ export class DetailScreen implements Screen {
       h('div', { class: 'col-title', text: tr('detail.cast') }),
       list,
     );
+  }
+
+  private async openActor(index: number): Promise<void> {
+    const member = this.castList()[index];
+    if (!member) return;
+    if (!member.tmdb_id) { this.ctx.toast(tr('actor.no_id')); return; }
+    if (!this.ctx.tmdb.hasDetailKey()) { this.ctx.toast(tr('actor.no_key')); return; }
+    this.ctx.toast(tr('actor.loading'));
+    try {
+      const credits = await this.ctx.tmdb.fetchPersonCredits(member.tmdb_id, getLang(), this.ctl?.signal);
+      if (!this.alive) return;
+      const items = JSON.parse(this.ctx.core.raw.actor_credits_match(credits, this.ctx.nowSec())) as Item[];
+      if (!items.length) { this.ctx.toast(tr('actor.empty')); return; }
+      this.ctx.modal.choose(member.name, items.map(item => ({ label: `${item.name}${item.year ? ' (' + item.year + ')' : ''} · ${tr(item.kind === 'series' ? 'nav.series' : 'nav.movies')}`, value: item.id })), id => {
+        const item = this.ctx.core.item(id);
+        if (item) this.ctx.openDetail(item);
+      });
+    } catch (e) {
+      if (this.alive) this.ctx.toast(e instanceof Error ? e.message : tr('actor.network'));
+    }
   }
 
   private render(): void {
@@ -793,6 +814,7 @@ export class DetailScreen implements Screen {
       if (k === 'left') this.castIdx = Math.max(0, this.castIdx - 1);
       else if (k === 'right') this.castIdx = Math.min(cast.length - 1, this.castIdx + 1);
       else if (k === 'up') this.zone = 'buttons';
+      else if (k === 'ok') { void this.openActor(this.castIdx); return true; }
       else if (k === 'down' && this.item.kind === 'series' && seasons.length > 0) this.zone = 'seasons';
       else return true;
       this.syncFocus();

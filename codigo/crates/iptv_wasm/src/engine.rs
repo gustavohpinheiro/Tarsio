@@ -2533,7 +2533,7 @@ impl Engine {
         };
         let cached_entry = self.metadata_cache.get(id, now);
         if let Some(m) = cached_entry {
-            if m.has_rich_tmdb() && m.is_fresh(now) {
+            if m.has_rich_tmdb() && m.is_fresh(now) && (m.cast.is_empty() || m.cast.iter().any(|c| c.tmdb_id.is_some())) {
                 return Ok(json!({ "needed": false }));
             }
         }
@@ -2578,6 +2578,51 @@ impl Engine {
             "year": year,
             "poster_file": poster_file,
         }))
+    }
+
+    /// Cruza créditos de uma pessoa com o catálogo autorizado, sem consultas de rede.
+    pub fn actor_credits_match(&self, credits_json: &str, now: i64) -> Result<Value, String> {
+        let credits: Value = serde_json::from_str(credits_json).map_err(|e| e.to_string())?;
+        let cast = credits.get("cast").and_then(Value::as_array).ok_or("créditos inválidos")?;
+        let mut ids = HashSet::new();
+        let mut imdb_ids = HashSet::new();
+        let mut titles = HashSet::new();
+        for c in cast {
+            let kind = match c["media_type"].as_str() { Some("movie") => Kind::Vod, Some("tv") => Kind::Series, _ => continue };
+            if let Some(id) = c["id"].as_u64() { ids.insert((kind as u8, id)); }
+            if let Some(id) = c["imdb_id"].as_str().filter(|s| !s.is_empty()) { imdb_ids.insert((kind as u8, id.to_owned())); }
+            let date = c["release_date"].as_str().or_else(|| c["first_air_date"].as_str()).unwrap_or("");
+            let year = date.get(..4).and_then(|v| v.parse::<i32>().ok());
+            if let Some(year) = year {
+                for key in ["title", "name", "original_title", "original_name"] {
+                    if let Some(title) = c[key].as_str() {
+                        let clean = iptv_ratings::clean_title(title);
+                        if !clean.key.is_empty() { titles.insert((kind as u8, clean.key, year)); }
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for kind in [Kind::Vod, Kind::Series] {
+            for pos in 0..self.store.len(kind) as u32 {
+                if self.locked(kind, pos) { continue; }
+                let (id, title, year) = match kind {
+                    Kind::Vod => { let v = &self.store.vod[pos as usize]; (&v.id, &v.title, v.year) },
+                    Kind::Series => { let v = &self.store.series[pos as usize]; (&v.id, &v.title, None) },
+                    Kind::Live => unreachable!(),
+                };
+                let meta = self.metadata_cache.peek(id, Some(now));
+                let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+                let imdb = meta.and_then(|m| m.imdb_id.clone()).or_else(|| self.ratings.lookup(kind, &self.store, pos).map(|r| r.id));
+                let clean = iptv_ratings::clean_title(title);
+                let year = clean.year.or(year).or_else(|| meta.and_then(|m| m.year));
+                let matches = if let Some(tid) = tmdb { ids.contains(&(kind as u8, tid)) }
+                    else if imdb.as_ref().is_some_and(|v| imdb_ids.contains(&(kind as u8, v.clone()))) { true }
+                    else { year.is_some_and(|y| titles.contains(&(kind as u8, clean.key, y))) };
+                if matches { items.push(self.summary(kind, pos)); }
+            }
+        }
+        Ok(Value::Array(items))
     }
 
     pub fn metadata_pick_search_hit(

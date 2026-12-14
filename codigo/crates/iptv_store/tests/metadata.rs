@@ -15,6 +15,7 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
     meta.genre_ids = vec![28, 878];
     meta.directors = vec!["Lana Wachowski".into(), "Lilly Wachowski".into()];
     meta.cast.push(CastMember {
+        tmdb_id: None,
         name: "Keanu Reeves".into(),
         character: Some("Neo".into()),
         photo: Some("/rRdru6REr9i3WIHv2mntpcgxnoY.jpg".into()),

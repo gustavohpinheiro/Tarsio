@@ -33,6 +33,7 @@ export interface Item {
 }
 
 export interface CastMember {
+  tmdb_id?: number | null;
   name: string;
   character?: string | null;
   photo?: string | null;
@@ -416,6 +417,7 @@ export interface EngineApi {
   load_vod_info?(vod_id: string, info_json: string, now: number): string;
   metadata_get?(id: string, now: number): string | undefined;
   metadata_tmdb_plan?(id: string, lang: string, now: number): string;
+  actor_credits_match(credits: string, now: number): string;
   metadata_pick_search_hit?(
     kind: string,
     search_json: string,
