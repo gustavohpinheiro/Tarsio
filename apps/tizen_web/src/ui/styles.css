@@ -2154,6 +2154,11 @@ body.theme-light .wishlist-banner {
 /* Detalhes ricos (fundo, elenco com fotos, direção, sinopse expansível, episódios com cena). */
 .detail-screen { overflow: hidden; }
 .detail-scroll { height: 100%; overflow-y: auto; }
+.detail-episode-title { position: absolute; top: 0; left: 0; right: 0; z-index: 2; padding: 18px 64px; background: var(--bg); font-size: 30px; font-weight: 700; opacity: 0; pointer-events: none; transition: opacity .2s; }
+.detail-episode-title.visible { opacity: 1; }
+.detail.detail-series { height: auto; min-height: 100%; flex-wrap: wrap; align-content: flex-start; }
+.detail-series > .detail-series-wrap { width: 100%; padding-bottom: 80vh; }
+.no-flexgap .detail-series > .detail-series-wrap { margin-left: 0; }
 .detail-backdrop { position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; overflow: hidden; }
 .detail-backdrop-img { width: 100%; height: 100%; object-fit: cover; opacity: .22; }
 .detail-backdrop::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(to bottom, rgba(11,15,24,.55) 0%, var(--bg) 82%); }

@@ -99,6 +99,9 @@ export class DetailScreen implements Screen {
   private epColEl: HTMLElement | null = null;
   private backdropEl = h('div', { class: 'detail-backdrop' });
   private body = h('div', { class: 'detail' });
+  private scrollEl = h('div', { class: 'content detail-scroll', style: { padding: '48px 64px', position: 'relative', zIndex: '1' } }, this.body);
+  private episodeTitle = h('div', { class: 'detail-episode-title' });
+  private episodesVisible = false;
 
   constructor(
     private readonly ctx: Ctx,
@@ -110,7 +113,8 @@ export class DetailScreen implements Screen {
       'div',
       { class: 'screen detail-screen', style: { background: 'var(--app-gradient)', zIndex: '21' } },
       this.backdropEl,
-      h('div', { class: 'content detail-scroll', style: { padding: '48px 64px', position: 'relative', zIndex: '1' } }, this.body),
+      this.scrollEl,
+      this.episodeTitle,
     );
     this.load();
   }
@@ -415,17 +419,29 @@ export class DetailScreen implements Screen {
     if (this.plotEl) {
       this.plotEl.classList.toggle('focus', this.zone === 'plot');
     }
+    const showEpisodes = this.zone === 'seasons' || this.zone === 'episodes';
+    if (showEpisodes !== this.episodesVisible) {
+      this.episodesVisible = showEpisodes;
+      this.episodeTitle.classList.toggle('visible', showEpisodes);
+      const series = this.body.querySelector<HTMLElement>('.detail-series-wrap');
+      if (showEpisodes && series) {
+        const top = series.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top + this.scrollEl.scrollTop - 88;
+        this.scrollEl.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      } else if (!showEpisodes) {
+        this.scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
     this.btnEls.forEach((el, i) => {
       el.classList.toggle('focus', this.zone === 'buttons' && i === this.btnIdx);
     });
     this.castEls.forEach((el, i) => {
       const focused = this.zone === 'cast' && i === this.castIdx;
       el.classList.toggle('focus', focused);
-      if (focused && typeof el.scrollIntoView === 'function') {
-        try {
-          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        } catch {
-          /* ambientes sem options */
+      if (focused && el.parentElement) {
+        const list = el.parentElement;
+        if (el.offsetLeft < list.scrollLeft) list.scrollLeft = el.offsetLeft;
+        else if (el.offsetLeft + el.offsetWidth > list.scrollLeft + list.clientWidth) {
+          list.scrollLeft = el.offsetLeft + el.offsetWidth - list.clientWidth;
         }
       }
     });
@@ -512,6 +528,7 @@ export class DetailScreen implements Screen {
     this.btnEls = btnEls;
 
     const q = parseQuality(it.name, it.cat);
+    this.episodeTitle.textContent = q.title;
     const titleEl = h('h1', { text: (this.ctx.resume.isWatched(it.id) ? '✓ ' : '') + q.title });
     const badgesEl = q.badges.length > 0
       ? h('div', { class: 'detail-badges' }, ...q.badges.map((b) => h('span', { class: 'q-pill q-' + b.kind, text: b.label })))
@@ -556,13 +573,14 @@ export class DetailScreen implements Screen {
 
     const castEl = this.castSection();
     if (castEl) info.appendChild(castEl);
-    if (it.kind === 'series') info.appendChild(this.seriesBlock());
+    this.body.classList.toggle('detail-series', it.kind === 'series');
     if (shouldShowTmdbAttribution(this.meta)) {
       info.appendChild(h('div', { class: 'detail-tmdb-attr', text: tr('tmdb.attribution') }));
     }
 
     this.body.appendChild(cover);
     this.body.appendChild(info);
+    if (it.kind === 'series') this.body.appendChild(this.seriesBlock());
     this.syncFocus();
   }
 
@@ -717,6 +735,31 @@ export class DetailScreen implements Screen {
     return wrap;
   }
 
+  private moveButtonVertically(direction: 'up' | 'down'): boolean {
+    const current = this.btnEls[this.btnIdx];
+    if (!current) return false;
+    const rect = current.getBoundingClientRect();
+    const center = (rect.left + rect.right) / 2;
+    let best = -1;
+    let bestRow = Infinity;
+    let bestDistance = Infinity;
+    this.btnEls.forEach((el, i) => {
+      if (i === this.btnIdx) return;
+      const candidate = el.getBoundingClientRect();
+      const vertical = direction === 'down' ? candidate.top - rect.top : rect.top - candidate.top;
+      if (vertical < 2) return;
+      const distance = Math.abs((candidate.left + candidate.right) / 2 - center);
+      if (vertical < bestRow - 2 || (Math.abs(vertical - bestRow) <= 2 && distance < bestDistance)) {
+        best = i;
+        bestRow = vertical;
+        bestDistance = distance;
+      }
+    });
+    if (best < 0) return false;
+    this.btnIdx = best;
+    return true;
+  }
+
   onKey(k: LogicalKey): boolean {
     if (k === 'back') {
       if (this.zone !== 'buttons') {
@@ -746,7 +789,10 @@ export class DetailScreen implements Screen {
       const btns = this.buttons();
       if (k === 'left') this.btnIdx = Math.max(0, this.btnIdx - 1);
       else if (k === 'right') this.btnIdx = Math.min(btns.length - 1, this.btnIdx + 1);
-      else if (k === 'ok') {
+      else if ((k === 'up' || k === 'down') && this.moveButtonVertically(k)) {
+        this.syncFocus();
+        return true;
+      } else if (k === 'ok') {
         btns[this.btnIdx]?.run();
         return true;
       } else if (k === 'up' && this.isPlotCollapsible()) {
