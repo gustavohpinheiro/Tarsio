@@ -93,14 +93,14 @@ export class SourceLoader {
     return JSON.parse(raw.source_diff_counts()) as SourceDiffCounts;
   }
 
-  private async clearDiff(): Promise<void> {
+  private async clearDiff(published = false): Promise<void> {
     const raw = this.d.core.raw;
     if (!raw.source_diff_clear_step) { raw.source_diff_clear?.(); return; }
     let done = false;
     while (!done) {
-      await this.waitUntilIdle();
+      if (published) await this.waitUntilIdleAfterCommit(); else await this.waitUntilIdle();
       const started = performance.now();
-      do { done = raw.source_diff_clear_step(256); } while (!done && performance.now() - started < 8);
+      do { done = raw.source_diff_clear_step(256); } while (!done && !this.d.isPlaying?.() && performance.now() - started < 8);
       if (!done) await tick();
     }
   }
@@ -290,7 +290,9 @@ export class SourceLoader {
           if (!done) await tick();
         }
         this.checkCancelled();
+        if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
         raw.parsed_cache_commit_indexed();
+        try { await this.cleanupRetired(); } catch { /* catálogo já publicado */ }
       } else raw.parsed_cache_commit();
       if (m.version < 4) this.pendingParsed.add(s.id);
       return true;
@@ -302,15 +304,15 @@ export class SourceLoader {
     }
   }
 
-  private queueParsedWrite(s: SourceRecord): Promise<void> {
+  private queueParsedWrite(s: SourceRecord, published = false): Promise<void> {
     const previous = this.parsedWrites.get(s.id) ?? Promise.resolve();
-    const work = previous.then(() => this.writeParsed(s));
+    const work = previous.then(() => this.writeParsed(s, published));
     this.parsedWrites.set(s.id, work);
     void work.finally(() => { if (this.parsedWrites.get(s.id) === work) this.parsedWrites.delete(s.id); });
     return work;
   }
 
-  private async writeParsed(s: SourceRecord): Promise<void> {
+  private async writeParsed(s: SourceRecord, published = false): Promise<void> {
     const backoffKey = 'parsed_quota_backoff:' + s.id;
     if (this.d.store.load<number>(backoffKey, 0) > this.d.nowSec()) return;
     const raw = this.d.core.raw;
@@ -326,7 +328,7 @@ export class SourceLoader {
       for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', 'episodes']) {
         let offset = 0, done = false;
         while (!done) {
-          await this.waitUntilIdle();
+          if (published) await this.waitUntilIdleAfterCommit(); else await this.waitUntilIdle();
           if (!current()) throw new Error('geração alterada');
           const page = raw.parsed_cache_page(s.id, kind, offset, kind === 'episodes' || kind.startsWith('meta_') ? 16 : 64);
           const info = JSON.parse(page) as { next: number; done: boolean; rows: unknown[] };
@@ -488,7 +490,7 @@ export class SourceLoader {
       }
     } else {
       // blob antigo (sem compressão): carrega em pedaços e regrava comprimido em segundo plano
-      this.rememberHosts(s.id, bytes);
+      await this.rememberHosts(s.id, bytes);
       await this.loadPlain(s.id, bytes, this.baseOf(s));
       if (ps) void this.migrate(key, bytes);
     }
@@ -517,16 +519,43 @@ export class SourceLoader {
     const raw = this.d.core.raw;
     if (!raw.load_m3u_prepare || !raw.load_m3u_commit || !raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_end();
     raw.load_m3u_prepare();
+    return this.commitPreparedM3u();
+  }
+
+  private async commitPreparedM3u(check: () => void = () => this.checkCancelled(), waitIdle = false): Promise<string> {
+    const raw = this.d.core.raw;
+    if (!raw.load_m3u_commit) throw new Error('núcleo sem commit M3U');
+    if (!raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_commit();
     if (!raw.parsed_cache_index_begin()) return raw.load_m3u_commit();
     let done = false;
     while (!done) {
-      this.checkCancelled();
+      if (waitIdle) await this.waitUntilIdle();
+      check();
       const start = performance.now();
-      do { done = raw.parsed_cache_index_step(32); } while (!done && performance.now() - start < 8);
+      do { done = raw.parsed_cache_index_step(32); } while (!done && (!waitIdle || !this.d.isPlaying?.()) && performance.now() - start < 8);
       if (!done) await tick();
     }
-    this.checkCancelled();
-    return raw.parsed_cache_commit_indexed();
+    if (waitIdle) await this.waitUntilIdle();
+    check();
+    const result = raw.parsed_cache_commit_indexed();
+    try { await this.cleanupRetired(waitIdle); await tick(); } catch { /* catálogo já publicado */ }
+    return result;
+  }
+
+  private async waitUntilIdleAfterCommit(): Promise<void> {
+    while (this.d.isPlaying?.()) await new Promise<void>(resolve => setTimeout(resolve, 250));
+  }
+
+  private async cleanupRetired(waitIdle = false): Promise<void> {
+    const raw = this.d.core.raw;
+    if (!raw.retired_cleanup_step) return;
+    let done = false;
+    while (!done) {
+      if (waitIdle) await this.waitUntilIdleAfterCommit();
+      const start = performance.now();
+      do { done = raw.retired_cleanup_step(128); } while (!done && (!waitIdle || !this.d.isPlaying?.()) && performance.now() - start < 8);
+      if (!done) await tick();
+    }
   }
 
   private async loadPlain(id: string, bytes: Uint8Array, base: string | null): Promise<string> {
@@ -569,9 +598,25 @@ export class SourceLoader {
   }
 
   /** Guarda os hosts dos streams da playlist (o servidor alternativo é escolhido pelo host do item). */
-  private rememberHosts(sourceId: string, bytes: Uint8Array): void {
+  private async rememberHosts(sourceId: string, bytes: Uint8Array): Promise<void> {
     if (bytes.length === 0) return;
-    const hosts = playlistHosts(dec(bytes.subarray(0, 262144)));
+    const hosts: string[] = [];
+    const decoder = new TextDecoder('utf-8');
+    const end = Math.min(bytes.length, 262144);
+    let carry = '';
+    for (let offset = 0; offset < end && hosts.length < 8; offset += 16384) {
+      const last = Math.min(offset + 16384, end);
+      carry += decoder.decode(bytes.subarray(offset, last), { stream: last < end });
+      const cut = last === end ? carry.length : carry.lastIndexOf('\n') + 1;
+      if (cut) {
+        for (const host of playlistHosts(carry.slice(0, cut))) {
+          if (!hosts.includes(host)) hosts.push(host);
+          if (hosts.length === 8) break;
+        }
+        carry = carry.slice(cut);
+      }
+      if (last < end && hosts.length < 8) await tick();
+    }
     const p = this.prefs();
     const cur = p.srcHosts?.[sourceId];
     if (cur && cur.join() === hosts.join()) return;
@@ -654,7 +699,7 @@ export class SourceLoader {
           diff = await this.diffStaging(checkCurrent);
           newsKeys = await this.prepareNews(id, diff, checkCurrent);
           pendingNews = newsKeys;
-          const packed = packer.finish();
+          const packed = await packer.finishAsync();
           finished = true;
           checkCurrent();
           await this.invalidateParsed(id);
@@ -662,8 +707,8 @@ export class SourceLoader {
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
           checkCurrent();
-          raw = engine.load_m3u_commit();
-          this.rememberHosts(id, head.subarray(0, hn));
+          raw = await this.commitPreparedM3u(checkCurrent, true);
+          try { await this.rememberHosts(id, head.subarray(0, hn)); } catch { /* catálogo já publicado */ }
         } catch (err) {
           if (!finished) packer.abort();
           throw err;
@@ -702,9 +747,9 @@ export class SourceLoader {
         if (!fromUpload) await this.d.blobs.put(`playlist:${id}`, bytes);
         await this.waitUntilIdle();
         checkCurrent();
-        raw = engine.load_m3u_commit();
+        raw = await this.commitPreparedM3u(checkCurrent, true);
         if (fromUpload) void this.d.blobs.delete(`playlist:${id}`);
-        this.rememberHosts(id, bytes);
+        try { await this.rememberHosts(id, bytes); } catch { /* catálogo já publicado */ }
       }
       const res = JSON.parse(raw) as {
         live: number;
@@ -717,9 +762,9 @@ export class SourceLoader {
       this.rememberEpgUrls(res.epg_urls);
       this.publishNews(id, newsKeys);
       pendingNews = [];
-      await this.clearDiff();
+      try { await this.clearDiff(true); } catch { /* catálogo já publicado */ }
       this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}/${res.series ?? 0}`, diff });
-      void this.queueParsedWrite(source);
+      void this.queueParsedWrite(source, true);
       if (!this.d.onEpgUrls) void this.autoEpg();
       return { live: res.live, vod: res.vod, series: res.series ?? 0 };
     } catch (e) {

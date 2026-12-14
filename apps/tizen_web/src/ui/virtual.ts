@@ -444,6 +444,7 @@ export class VirtualView<T> {
         this.rows.delete(i);
       } else if (rebase) this.place(el, i, w.firstRow);
     });
+    const fragment = document.createDocumentFragment();
     for (let i = from; i < to; i++) {
       if (this.rows.has(i)) continue;
       let el = this.pool.pop();
@@ -462,10 +463,11 @@ export class VirtualView<T> {
       el.setAttribute('data-i', String(i));
       this.o.render(el, this.get(i), i);
       this.place(el, i, w.firstRow);
-      this.inner.appendChild(el);
+      fragment.appendChild(el);
       this.rows.set(i, el);
       if (i === this.focus && this.el.classList.contains('active')) el.classList.add('focus');
     }
+    this.inner.appendChild(fragment);
   }
 
   /** Marca a vista como ativa (foco visível) ou inativa. */

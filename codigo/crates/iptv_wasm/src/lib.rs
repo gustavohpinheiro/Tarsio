@@ -431,6 +431,12 @@ impl Engine {
     pub fn parsed_cache_index_step(&mut self, budget: usize) -> Result<bool, JsError> {
         self.inner.parsed_cache_index_step(budget).map_err(js)
     }
+    pub fn prepare_access_step(&mut self, budget: usize) -> bool {
+        self.inner.prepare_access_step(budget)
+    }
+    pub fn retired_cleanup_step(&mut self, budget: usize) -> bool {
+        self.inner.retired_cleanup_step(budget)
+    }
     pub fn parsed_cache_commit_indexed(&mut self) -> Result<String, JsError> {
         self.inner
             .parsed_cache_commit_indexed()

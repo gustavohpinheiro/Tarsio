@@ -54,6 +54,26 @@ pub struct Progress {
     pub at: i64,
 }
 
+#[cfg(test)]
+mod access_cache_tests {
+    use super::*;
+
+    #[test]
+    fn consultas_usam_cache_e_revisao_de_permissoes_o_invalida() {
+        let mut e = Engine::new();
+        e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1,Canal A\nhttp://x/a.ts\n", None).unwrap();
+        e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1,Canal B\nhttp://x/b.ts\n", None).unwrap();
+        e.set_source_enabled("b", false).unwrap();
+        while !e.prepare_access_step(1) {}
+        assert!(!locked_in_store(&e.store, &e.user, e.unlocked, Kind::Live, 0));
+        e.access_index.borrow_mut().as_mut().unwrap().allowed[0][0] = false;
+        assert!(e.locked(Kind::Live, 0), "a consulta deve ler o conjunto pronto");
+        e.access_index.borrow_mut().as_mut().unwrap().allowed[0][0] = true;
+        e.set_source_enabled("a", false).unwrap();
+        assert!(e.locked(Kind::Live, 0), "a mudança de permissão não pode usar o conjunto antigo");
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum ProgressWire {
@@ -154,12 +174,120 @@ pub struct Engine {
     source_diff: Option<SourceDiffJob>,
     recommendation_ranker: Option<iptv_core::recommendations::Ranker>,
     recommendation_revision: u64,
+    access_revision: u64,
     recommendation_candidates: Vec<(Kind, u32)>,
     child_counts_cache: RefCell<Option<(u64, u64, Value)>>,
     version_indexes: RefCell<[Option<VersionIndex>; 3]>,
+    access_index: RefCell<Option<AccessIndex>>,
+    access_build: Option<AccessJob>,
+    retired: Vec<RetiredGeneration>,
 }
 
 struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
+struct RetiredGeneration { store: crate::store::RetiredStore, versions: [Option<VersionIndex>; 3] }
+struct AccessIndex { epoch: u64, revision: u64, allowed: [Vec<bool>; 3] }
+struct AccessJob { index: AccessIndex, kind: usize, pos: usize }
+
+impl AccessJob {
+    fn new(epoch: u64, revision: u64) -> Self {
+        Self { index: AccessIndex { epoch, revision, allowed: [Vec::new(), Vec::new(), Vec::new()] }, kind: 0, pos: 0 }
+    }
+    fn step(&mut self, store: &Store, user: &UserData, unlocked: bool, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while self.kind < 3 && left > 0 {
+            let kind = [Kind::Live, Kind::Vod, Kind::Series][self.kind];
+            if self.pos >= store.len(kind) { self.kind += 1; self.pos = 0; continue; }
+            self.index.allowed[self.kind].push(!locked_in_store(store, user, unlocked, kind, self.pos as u32));
+            self.pos += 1;
+            left -= 1;
+        }
+        self.kind == 3
+    }
+}
+
+fn locked_in_store(store: &Store, user: &UserData, unlocked: bool, kind: Kind, pos: u32) -> bool {
+    let source = match kind {
+        Kind::Live => store.live.get(pos as usize).map(|x| x.source_id.as_str()),
+        Kind::Vod => store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
+        Kind::Series => store.series.get(pos as usize).map(|x| x.source_id.as_str()),
+    };
+    let category = store.category_of(kind, pos);
+    if source.is_some_and(|s| !user.source_selection.enabled(s)) || source.zip(category).is_some_and(|(s, c)| user.hidden_categories.iter().any(|g| g.source_id == s && g.kind == kind.category_kind() && g.category_id == c)) { return true; }
+    let parental_locked = !unlocked && category.is_some_and(|c| user.locked_categories.iter().any(|l| l == c));
+    let profile = user.profiles.iter().find(|p| p.id == user.active_profile);
+    !iptv_core::access::category_allowed(profile.is_some_and(|p| p.child), profile.map_or(&[][..], |p| p.allowed.as_slice()), source.unwrap_or(""), kind.category_kind(), category, parental_locked)
+}
+
+type VersionKey = (iptv_core::model::CategoryKind, String, i32);
+struct VersionJob {
+    kind: usize,
+    pos: usize,
+    candidates: HashMap<VersionKey, Vec<u32>>,
+    pending: Option<std::collections::hash_map::IntoIter<VersionKey, Vec<u32>>>,
+    index: Option<VersionIndex>,
+    active: Option<(u32, Vec<u32>, usize)>,
+    ready: [Option<VersionIndex>; 3],
+}
+
+impl VersionJob {
+    fn new() -> Self {
+        Self { kind: 0, pos: 0, candidates: HashMap::new(), pending: None, index: None,
+            active: None, ready: [None, None, None] }
+    }
+
+    fn step(&mut self, store: &Store, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while self.kind < 3 && left > 0 {
+            let kind = [Kind::Live, Kind::Vod, Kind::Series][self.kind];
+            if self.pending.is_none() {
+                if self.pos < store.len(kind) {
+                    let (title, year) = match kind {
+                        Kind::Live => (store.live[self.pos].name.as_str(), None),
+                        Kind::Vod => { let item = &store.vod[self.pos]; (item.title.as_str(), item.year) },
+                        Kind::Series => (store.series[self.pos].title.as_str(), None),
+                    };
+                    if let Some(key) = iptv_core::versions::title_key(kind.category_kind(), title, year) {
+                        self.candidates.entry(key).or_default().push(self.pos as u32);
+                    }
+                    self.pos += 1;
+                    left -= 1;
+                    continue;
+                }
+                self.pending = Some(std::mem::take(&mut self.candidates).into_iter());
+                self.index = Some(VersionIndex { epoch: store.epoch, groups: vec![u32::MAX; store.len(kind)], keys: Vec::new(), members: Vec::new() });
+            }
+            if let Some((group, positions, at)) = self.active.as_mut() {
+                let index = self.index.as_mut().expect("índice em construção");
+                index.groups[positions[*at] as usize] = *group;
+                *at += 1;
+                left -= 1;
+                if *at == positions.len() {
+                    let (_, positions, _) = self.active.take().expect("grupo em construção");
+                    index.members.push(positions);
+                }
+                continue;
+            }
+            match self.pending.as_mut().expect("grupos em construção").next() {
+                Some((key, positions)) => {
+                    left -= 1;
+                    if positions.len() < 2 { continue; }
+                    let Ok(key) = serde_json::to_string(&key) else { continue; };
+                    let index = self.index.as_mut().expect("índice em construção");
+                    let group = index.keys.len() as u32;
+                    index.keys.push(key);
+                    self.active = Some((group, positions, 0));
+                }
+                None => {
+                    self.ready[self.kind] = self.index.take();
+                    self.pending = None;
+                    self.kind += 1;
+                    self.pos = 0;
+                }
+            }
+        }
+        self.kind == 3
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -225,6 +353,11 @@ struct M3uLoad {
     prepared: bool,
     incremental_ready: bool,
     incremental_index_done: bool,
+    incremental_eps_done: bool,
+    version_job: Option<VersionJob>,
+    access_job: Option<AccessJob>,
+    merge_job: Option<MergeJob>,
+    base_epoch: u64,
     cache_sorted: bool,
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
@@ -242,6 +375,40 @@ struct M3uLoad {
     header: BTreeMap<String, String>,
     epg_urls: Vec<String>,
     eps: EpBlock,
+}
+
+struct MergeJob {
+    next: Store,
+    source: String,
+    kind: usize,
+    pos: usize,
+    incoming_live: std::vec::IntoIter<iptv_core::model::Channel>,
+    incoming_vod: std::vec::IntoIter<iptv_core::model::Vod>,
+    incoming_series: std::vec::IntoIter<iptv_core::model::Series>,
+}
+
+impl MergeJob {
+    fn step(&mut self, old: &Store, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while self.kind < 3 && left > 0 {
+            let size = old.len([Kind::Live, Kind::Vod, Kind::Series][self.kind]);
+            if self.pos < size {
+                if indexed_source_item(old, self.kind, self.pos).is_some_and(|(source, _)| source != self.source) {
+                    self.next.merge_item(old, self.kind, self.pos);
+                }
+                self.pos += 1;
+                left -= 1;
+                continue;
+            }
+            let added = match self.kind {
+                0 => self.incoming_live.next().map(|item| self.next.live.push(item)),
+                1 => self.incoming_vod.next().map(|item| self.next.vod.push(item)),
+                _ => self.incoming_series.next().map(|item| self.next.series.push(item)),
+            };
+            if added.is_some() { left -= 1; } else { self.kind += 1; self.pos = 0; }
+        }
+        self.kind == 3
+    }
 }
 
 impl Default for Engine {
@@ -280,9 +447,13 @@ impl Engine {
             source_diff: None,
             recommendation_ranker: None,
             recommendation_revision: 0,
+            access_revision: 0,
             recommendation_candidates: Vec::new(),
             child_counts_cache: RefCell::new(None),
             version_indexes: RefCell::new([None, None, None]),
+            access_index: RefCell::new(None),
+            access_build: None,
+            retired: Vec::new(),
         }
     }
 
@@ -374,6 +545,11 @@ impl Engine {
             prepared: false,
             incremental_ready: false,
             incremental_index_done: false,
+            incremental_eps_done: false,
+            version_job: None,
+            access_job: None,
+            merge_job: None,
+            base_epoch: 0,
             cache_sorted: false,
             base: base_url,
             chunk: chunk.max(64),
@@ -475,7 +651,7 @@ impl Engine {
             }
             "episodes" => {
                 let eps = self.store.m3u_eps.get(source);
-                let len = eps.map_or(0, EpBlock::len);
+                let len = eps.map_or(0, |e| e.len());
                 let end = offset.saturating_add(limit).min(len);
                 let rows = eps.map_or_else(Vec::new, |e| e.cache_page(offset, limit));
                 Ok(json!({"next": end, "done": end >= len, "rows": rows}))
@@ -580,40 +756,60 @@ impl Engine {
         };
         Ok(count)
     }
-    /// Só troca o armazenamento inteiro quando não há outra fonte publicada.
+    /// Prepara a geração temporária sem alterar o catálogo publicado.
     pub fn parsed_cache_index_begin(&mut self) -> Result<bool, String> {
-        if !self.store.live.is_empty()
-            || !self.store.vod.is_empty()
-            || !self.store.series.is_empty()
-            || !self.store.accounts.is_empty()
-            || !self.store.episodes.is_empty()
-            || !self.store.m3u_eps.is_empty()
-        {
-            return Ok(false);
-        }
         let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        st.base_epoch = self.store.epoch;
+        if !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty()
+            || !self.store.accounts.is_empty() || !self.store.episodes.is_empty() || !self.store.m3u_eps.is_empty() {
+            let next = self.store.merge_shell(&st.staging, &st.source_id);
+            let incoming = std::mem::take(&mut st.staging);
+            st.merge_job = Some(MergeJob { next, source: st.source_id.clone(), kind: 0, pos: 0,
+                incoming_live: incoming.live.into_iter(), incoming_vod: incoming.vod.into_iter(),
+                incoming_series: incoming.series.into_iter() });
+            return Ok(true);
+        }
         st.staging.epoch = self.store.epoch;
         st.staging.begin_incremental_index();
         Ok(true)
     }
 
     pub fn parsed_cache_index_step(&mut self, budget: usize) -> Result<bool, String> {
+        let restricted = self.active_child() || !self.user.source_selection.disabled.is_empty()
+            || !self.user.hidden_categories.is_empty() || (!self.unlocked && !self.user.locked_categories.is_empty());
         let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        if st.base_epoch != self.store.epoch { return Err("catálogo alterado durante restauração".into()); }
+        if let Some(job) = st.merge_job.as_mut() {
+            if !job.step(&self.store, budget) { return Ok(false); }
+            st.staging = st.merge_job.take().expect("geração em construção").next;
+            st.staging.begin_incremental_index();
+            return Ok(false);
+        }
         if !st.incremental_index_done {
             if !st.staging.incremental_index_step(budget)? {
                 return Ok(false);
             }
             st.incremental_index_done = true;
         }
-        if st.cache_sorted {
-            st.eps.finish_cached();
-        } else if !st.eps.finish_step(budget) {
-            return Ok(false);
+        if !st.incremental_eps_done {
+            if st.cache_sorted {
+                st.eps.finish_cached();
+            } else if !st.eps.finish_step(budget) {
+                return Ok(false);
+            }
+            let eps = std::mem::take(&mut st.eps);
+            if !eps.is_empty() {
+                st.staging.m3u_eps.insert(st.source_id.clone(), eps.into());
+            }
+            st.incremental_eps_done = true;
         }
-        let eps = std::mem::take(&mut st.eps);
-        if !eps.is_empty() {
-            st.staging.m3u_eps.insert(st.source_id.clone(), eps);
-        }
+        let job = st.version_job.get_or_insert_with(VersionJob::new);
+        if !job.step(&st.staging, budget) { return Ok(false); }
+        if restricted {
+            if st.access_job.as_ref().is_some_and(|job| job.index.revision != self.access_revision) { st.access_job = None; }
+            let job = st.access_job.get_or_insert_with(|| AccessJob::new(st.staging.epoch, self.access_revision));
+            if !job.step(&st.staging, &self.user, self.unlocked, budget) { return Ok(false); }
+        } else { st.access_job = None; }
         st.incremental_ready = true;
         Ok(true)
     }
@@ -624,21 +820,36 @@ impl Engine {
             self.loading = Some(st);
             return Err("índice incompleto".into());
         }
-        if !self.store.live.is_empty()
-            || !self.store.vod.is_empty()
-            || !self.store.series.is_empty()
-            || !self.store.accounts.is_empty()
-            || !self.store.episodes.is_empty()
-            || !self.store.m3u_eps.is_empty()
-            || st.staging.epoch != self.store.epoch.saturating_add(1)
+        if st.base_epoch != self.store.epoch || st.staging.epoch != self.store.epoch.saturating_add(1)
         {
             self.loading = Some(st);
             return Err("catálogo alterado durante restauração".into());
         }
         let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls});
+        st.staging.refresh_merge_aux(&self.store, &st.source_id);
         self.rebind_favorites(&st.source_id, &mut st.staging);
-        self.store = st.staging;
+        let versions = st.version_job.take().map_or([None, None, None], |job| job.ready);
+        let old_versions = std::mem::replace(&mut *self.version_indexes.borrow_mut(), versions);
+        *self.access_index.borrow_mut() = st.access_job.take().map(|job| job.index)
+            .filter(|index| index.revision == self.access_revision);
+        let old = std::mem::replace(&mut self.store, st.staging);
+        self.retired.push(RetiredGeneration { store: old.retire(), versions: old_versions });
         Ok(result)
+    }
+
+    /// Libera gradualmente as gerações que já não estão visíveis.
+    pub fn retired_cleanup_step(&mut self, budget: usize) -> bool {
+        let Some(retired) = self.retired.last_mut() else { return true };
+        let mut left = budget.max(1);
+        for index in retired.versions.iter_mut().flatten() {
+            while left > 0 {
+                if index.keys.pop().is_some() || index.members.pop().is_some() { left -= 1; } else { break; }
+            }
+            if left == 0 { return false; }
+        }
+        if !retired.store.step(left) { return false; }
+        self.retired.pop();
+        self.retired.is_empty()
     }
 
     pub fn parsed_cache_commit(&mut self) -> Result<Value, String> {
@@ -756,7 +967,7 @@ impl Engine {
         eps.finish();
         let n_series = st.series_slots.len();
         if !eps.is_empty() {
-            self.store.m3u_eps.insert(st.source_id.clone(), eps);
+            self.store.m3u_eps.insert(st.source_id.clone(), eps.into());
         }
         self.store.reindex();
         self.store.prepare_search();
@@ -1382,7 +1593,8 @@ impl Engine {
                 .put(series_id.to_string(), merged, self.metadata_last_now);
             self.recommendation_revision += 1;
         }
-        self.store.episodes.insert(series_id.to_string(), eps);
+        self.store.episodes.insert(series_id.to_string(), eps.into());
+        self.store.epoch += 1;
         Ok(n)
     }
 
@@ -1431,6 +1643,7 @@ impl Engine {
         let merged = merge_metadata(prev, meta);
         self.metadata_cache
             .put(vod_id.to_string(), merged.clone(), now);
+        self.store.epoch += 1;
         self.recommendation_revision += 1;
         serde_json::to_value(merged).map_err(|e| e.to_string())
     }
@@ -1490,6 +1703,7 @@ impl Engine {
         if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
         if !self.source_ids().iter().any(|id| id == source) { return Err("fonte desconhecida".into()); }
         self.user.source_selection.set(source, enabled);
+        self.access_revision += 1;
         self.recommendation_revision += 1;
         Ok(())
     }
@@ -1498,6 +1712,7 @@ impl Engine {
         if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
         let ids = self.source_ids();
         if !self.user.source_selection.only(&ids, source) { return Err("fonte desconhecida".into()); }
+        self.access_revision += 1;
         self.recommendation_revision += 1;
         Ok(())
     }
@@ -1505,6 +1720,7 @@ impl Engine {
     pub fn enable_all_sources(&mut self) -> Result<(), String> {
         if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
         self.user.source_selection.all();
+        self.access_revision += 1;
         self.recommendation_revision += 1;
         Ok(())
     }
@@ -1521,20 +1737,31 @@ impl Engine {
     }
 
     fn locked(&self, kind: Kind, pos: u32) -> bool {
-        let source = match kind {
-            Kind::Live => self.store.live.get(pos as usize).map(|x| x.source_id.as_str()),
-            Kind::Vod => self.store.vod.get(pos as usize).map(|x| x.source_id.as_str()),
-            Kind::Series => self.store.series.get(pos as usize).map(|x| x.source_id.as_str()),
-        };
-        let category = self.store.category_of(kind, pos);
-        if self.hidden(kind, pos) { return true; }
-        let parental_locked = !self.unlocked && category.is_some_and(|c| self.user.locked_categories.iter().any(|l| l == c));
-        let profile = self.user.profiles.iter().find(|p| p.id == self.user.active_profile);
-        !iptv_core::access::category_allowed(
-            profile.is_some_and(|p| p.child),
-            profile.map_or(&[][..], |p| p.allowed.as_slice()),
-            source.unwrap_or(""), kind.category_kind(), category, parental_locked,
-        )
+        if self.user.source_selection.disabled.is_empty() && self.user.hidden_categories.is_empty()
+            && (self.unlocked || self.user.locked_categories.is_empty()) && !self.active_child() {
+            return false;
+        }
+        if let Some(index) = self.access_index.borrow().as_ref() {
+            if index.epoch == self.store.epoch && index.revision == self.access_revision {
+                if let Some(allowed) = index.allowed[kind as usize].get(pos as usize) { return !allowed; }
+            }
+        }
+        locked_in_store(&self.store, &self.user, self.unlocked, kind, pos)
+    }
+
+    /// Prepara permissões da geração e do perfil atual sem bloquear consultas entre fatias.
+    pub fn prepare_access_step(&mut self, budget: usize) -> bool {
+        let restricted = self.active_child() || !self.user.source_selection.disabled.is_empty()
+            || !self.user.hidden_categories.is_empty() || (!self.unlocked && !self.user.locked_categories.is_empty());
+        if !restricted { self.access_build = None; return true; }
+        if self.access_index.borrow().as_ref().is_some_and(|index| index.epoch == self.store.epoch && index.revision == self.access_revision) { return true; }
+        if self.access_build.as_ref().is_none_or(|job| job.index.epoch != self.store.epoch || job.index.revision != self.access_revision) {
+            self.access_build = Some(AccessJob::new(self.store.epoch, self.access_revision));
+        }
+        let job = self.access_build.as_mut().expect("permissões em construção");
+        if !job.step(&self.store, &self.user, self.unlocked, budget) { return false; }
+        *self.access_index.borrow_mut() = self.access_build.take().map(|job| job.index);
+        true
     }
 
     fn is_fav(&self, id: &str) -> bool {
@@ -1579,15 +1806,23 @@ impl Engine {
 
     fn prepare_version_index(&self, kind: Kind) {
         if self.version_indexes.borrow()[kind as usize].as_ref().is_some_and(|index| index.epoch == self.store.epoch) { return; }
-        let mut candidates: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut candidates: HashMap<(iptv_core::model::CategoryKind, String, i32), Vec<u32>> = HashMap::new();
         for pos in 0..self.store.len(kind) as u32 {
-            if let Some(key) = self.version_key(kind, pos) { candidates.entry(key).or_default().push(pos); }
+            let (title, year) = match kind {
+                Kind::Live => (self.store.live[pos as usize].name.as_str(), None),
+                Kind::Vod => { let x = &self.store.vod[pos as usize]; (x.title.as_str(), x.year) },
+                Kind::Series => (self.store.series[pos as usize].title.as_str(), None),
+            };
+            if let Some(key) = iptv_core::versions::title_key(kind.category_kind(), title, year) {
+                candidates.entry(key).or_default().push(pos);
+            }
         }
         let mut groups = vec![u32::MAX; self.store.len(kind)];
         let mut keys = Vec::new();
         let mut members = Vec::new();
         for (key, positions) in candidates {
             if positions.len() < 2 { continue; }
+            let Ok(key) = serde_json::to_string(&key) else { continue; };
             let group = keys.len() as u32;
             keys.push(key);
             for &pos in &positions { groups[pos as usize] = group; }
@@ -1778,11 +2013,11 @@ impl Engine {
     pub fn counts(&self) -> Value {
         if self.active_child() || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty() {
             if let Some((epoch, rev, value)) = self.child_counts_cache.borrow().as_ref() {
-                if *epoch == self.store.epoch && *rev == self.recommendation_revision { return value.clone(); }
+                if *epoch == self.store.epoch && *rev == self.access_revision { return value.clone(); }
             }
             let count = |kind| (0..self.store.len(kind) as u32).filter(|p| !self.locked(kind, *p)).count();
             let value = json!({"live":count(Kind::Live), "vod":count(Kind::Vod), "series":count(Kind::Series), "epg_channels":0, "epg_matched":0});
-            *self.child_counts_cache.borrow_mut() = Some((self.store.epoch, self.recommendation_revision, value.clone()));
+            *self.child_counts_cache.borrow_mut() = Some((self.store.epoch, self.access_revision, value.clone()));
             return value;
         }
         json!({
@@ -1807,13 +2042,15 @@ impl Engine {
                 }).collect();
                 return Ok(Value::Array(out));
         }
+        let unrestricted = !self.active_child() && self.user.hidden_categories.is_empty()
+            && self.user.source_selection.disabled.is_empty();
         let mut out: Vec<Value> = self.store.cats[k as usize]
             .iter()
             .filter(|c| !c.hidden)
-            .filter(|c| self.store.by_cat[k as usize].get(&c.id).is_some_and(|items| items.iter().any(|p| if self.active_child() { !self.locked(k, *p) } else { !self.hidden(k, *p) })))
+            .filter(|c| self.store.by_cat[k as usize].get(&c.id).is_some_and(|items| unrestricted || items.iter().any(|p| if self.active_child() { !self.locked(k, *p) } else { !self.hidden(k, *p) })))
             .map(|c| {
                 let count = self.store.by_cat[k as usize].get(&c.id).map_or(0, |items| {
-                    items.iter().filter(|p| if self.active_child() { !self.locked(k, **p) } else { !self.hidden(k, **p) }).count()
+                    if unrestricted { items.len() } else { items.iter().filter(|p| if self.active_child() { !self.locked(k, **p) } else { !self.hidden(k, **p) }).count() }
                 });
                 json!({
                     "id": c.id, "name": c.name, "count": count,
@@ -1821,7 +2058,7 @@ impl Engine {
                 })
             })
             .collect();
-        out.sort_by_key(|c| {
+        if !self.user.category_order.is_empty() { out.sort_by_cached_key(|c| {
             let id = c["id"].as_str().unwrap_or("");
             self.store.by_cat[k as usize].get(id).into_iter().flatten().filter_map(|p| {
                 let source = self.source_of(k, *p)?;
@@ -1829,7 +2066,7 @@ impl Engine {
                 let key = serde_json::to_string(&(source, kind)).ok()?;
                 self.user.category_order.get(&key)?.iter().position(|v| v == id)
             }).min().unwrap_or(usize::MAX)
-        });
+        }); }
         Ok(Value::Array(out))
     }
 
@@ -1865,6 +2102,7 @@ impl Engine {
             "hide" | "show" => {
                 self.user.hidden_categories.retain(|g| !(g.source_id == source && g.kind == k.category_kind() && ids.contains(&g.category_id)));
                 if action == "hide" { self.user.hidden_categories.extend(ids.iter().map(|id| iptv_core::access::CategoryGrant { source_id: source.into(), kind: k.category_kind(), category_id: id.clone() })); }
+                self.access_revision += 1;
             }
             "up" | "down" | "top" => {
                 let movement = match action { "up" => iptv_core::categories::CategoryMove::Up, "down" => iptv_core::categories::CategoryMove::Down, _ => iptv_core::categories::CategoryMove::Top };
@@ -3766,6 +4004,7 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.access_revision += 1;
         self.ensure_profiles();
         let active = self.user.active_profile.clone();
         let name = self.user.profiles.iter().find(|p| p.id == active).unwrap().name.clone();
@@ -3842,6 +4081,7 @@ impl Engine {
         self.user.favorite_keys = next.favorite_keys;
         self.user.version_choices = next.version_choices;
         self.user.active_profile = id.into();
+        self.access_revision += 1;
         let name = self.user.profiles.iter().find(|p| p.id == id).unwrap().name.clone();
         self.core.dispatch(Action::SelectProfile { id: id.into(), name });
         self.unlocked = false;
@@ -3876,6 +4116,7 @@ impl Engine {
         if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
         let profile = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
         profile.child = child;
+        self.access_revision += 1;
         self.recommendation_ranker = None;
         self.recommendation_revision += 1;
         Ok(())
@@ -3888,6 +4129,7 @@ impl Engine {
         let p = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
         p.allowed.retain(|g| !(g.source_id == source && g.kind == kind && g.category_id == category));
         if allow { p.allowed.push(iptv_core::access::CategoryGrant { source_id: source.into(), kind, category_id: category.into() }); }
+        self.access_revision += 1;
         self.recommendation_ranker = None;
         self.recommendation_revision += 1;
         Ok(())
@@ -3944,6 +4186,7 @@ impl Engine {
         }
         self.recommendation_revision += 1;
         if pin.is_empty() {
+            self.access_revision += 1;
             self.user.pin_hash.clear();
             self.user.pin_salt.clear();
             self.user.locked_categories.clear();
@@ -3953,6 +4196,7 @@ impl Engine {
         if !(4..=8).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
             return Err("o PIN deve ter de 4 a 8 dígitos".into());
         }
+        self.access_revision += 1;
         self.user.pin_salt = salt.to_string();
         self.user.pin_hash = Self::pin_hash(salt, pin);
         self.user.pin_throttle = Default::default();
@@ -3962,6 +4206,7 @@ impl Engine {
     /// Libera o conteúdo bloqueado até `lock_now`.
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.recommendation_revision += 1;
+        self.access_revision += 1;
         let ok = self.verify_pin(pin);
         self.unlocked = ok;
         ok
@@ -3969,6 +4214,7 @@ impl Engine {
 
     pub fn lock_now(&mut self) {
         self.recommendation_revision += 1;
+        self.access_revision += 1;
         self.unlocked = false;
         if self.active_child() && self.core.snapshot().screen == Screen::Settings {
             self.core.dispatch(Action::Navigate(Screen::Home));
@@ -3981,6 +4227,8 @@ impl Engine {
 
     pub fn set_category_locked(&mut self, id: &str, locked: bool) {
         self.recommendation_revision += 1;
+        self.access_revision += 1;
+        self.store.epoch += 1;
         self.user.locked_categories.retain(|c| c != id);
         if locked {
             self.user.locked_categories.push(id.to_string());

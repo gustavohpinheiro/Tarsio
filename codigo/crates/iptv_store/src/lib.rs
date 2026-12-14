@@ -17,6 +17,7 @@ pub mod migrations;
 mod prefix;
 mod ratings;
 mod reclass;
+mod recommendations;
 mod tmdb;
 mod user;
 
@@ -32,6 +33,7 @@ pub use error::{Result, StoreError};
 pub use extras::RecentItem;
 pub use ratings::ImdbRating;
 pub use reclass::ReclassStats;
+pub use recommendations::{RecommendedCatalogItem, RecommendationMatch};
 pub use tmdb::TmdbApplied;
 pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
 

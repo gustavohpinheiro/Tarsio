@@ -57,6 +57,31 @@ pub struct EpBlock {
     finish_job: Option<EpFinishJob>,
 }
 
+pub struct RetiredEpBlock {
+    _block: EpBlock,
+    prefixes: std::vec::IntoIter<String>,
+    prefix_ids: std::collections::hash_map::IntoIter<String, u16>,
+    series: std::vec::IntoIter<String>,
+    series_ix: std::collections::hash_map::IntoIter<String, u32>,
+    phase: u8,
+}
+
+impl RetiredEpBlock {
+    pub fn step(&mut self, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while left > 0 && self.phase < 4 {
+            let item = match self.phase {
+                0 => self.prefixes.next().is_some(),
+                1 => self.prefix_ids.next().is_some(),
+                2 => self.series.next().is_some(),
+                _ => self.series_ix.next().is_some(),
+            };
+            if item { left -= 1; } else { self.phase += 1; }
+        }
+        self.phase == 4
+    }
+}
+
 /// Prefixo = tudo até a última `/`; sufixo = o resto (ex.: `123.mkv`).
 fn split_url(url: &str) -> (&str, &str) {
     match url.rfind('/') {
@@ -66,6 +91,15 @@ fn split_url(url: &str) -> (&str, &str) {
 }
 
 impl EpBlock {
+    pub fn retire(mut self) -> RetiredEpBlock {
+        RetiredEpBlock {
+            prefixes: std::mem::take(&mut self.prefixes).into_iter(),
+            prefix_ids: std::mem::take(&mut self.prefix_ids).into_iter(),
+            series: std::mem::take(&mut self.series).into_iter(),
+            series_ix: std::mem::take(&mut self.series_ix).into_iter(),
+            _block: self, phase: 0,
+        }
+    }
     /// Ordena por intercalação em passos limitados e monta os intervalos em seguida.
     pub fn finish_step(&mut self, budget: usize) -> bool {
         if self.finish_job.is_none() {

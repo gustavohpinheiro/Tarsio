@@ -32,7 +32,7 @@ if (r.status !== 0) {
 
 // Verificação: nenhuma instrução pós-MVP no binário (usa o binaryen das devDependencies).
 const wasm = path.join(outDir, 'iptv_wasm_bg.wasm');
-const bin = path.join(root, 'node_modules', '.bin', 'wasm-dis');
+const bin = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'wasm-dis.cmd' : 'wasm-dis');
 const wat = path.join(targetDir, 'legacy.wat');
 const d = spawnSync(`"${bin}"`, [`"${wasm}"`, '-o', `"${wat}"`], { stdio: 'inherit', shell: true });
 if (d.status === 0) {

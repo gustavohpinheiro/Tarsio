@@ -13,7 +13,7 @@ function scheduleLightDots(): void {
     if (!document.hidden && document.body.classList.contains('light')) {
       dotsFrame = (dotsFrame + 1) % 3;
       for (let i = 0; i < dots.length; i++) {
-        if (dots[i].getClientRects().length) dots[i].textContent = lightDots(dotsFrame);
+        dots[i].textContent = lightDots(dotsFrame);
       }
     }
     scheduleLightDots();
@@ -35,13 +35,18 @@ export function loadingIndicator(label: string, compact = false): HTMLElement {
 }
 
 function measureLabel(el: HTMLElement): void {
+  // A medição acontece depois da pintura, para não forçar o layout da tela recém-montada.
   requestAnimationFrame(() => {
+    window.setTimeout(() => {
     const text = el.querySelector('.loading-label') as HTMLElement | null;
     const windowEl = el.querySelector('.loading-label-window') as HTMLElement | null;
     if (text && windowEl) {
-      text.classList.toggle('scrolling', text.scrollWidth > windowEl.clientWidth);
-      text.style.setProperty('--scroll-distance', Math.min(0, windowEl.clientWidth - text.scrollWidth) + 'px');
+      const available = windowEl.clientWidth;
+      const width = text.scrollWidth;
+      text.classList.toggle('scrolling', width > available);
+      text.style.setProperty('--scroll-distance', Math.min(0, available - width) + 'px');
     }
+    }, 0);
   });
 }
 
@@ -52,8 +57,7 @@ export function setLoadingLabel(el: HTMLElement, label: string): void {
     const windowEl = target.parentElement;
     if (windowEl) {
       windowEl.classList.remove('label-change');
-      void windowEl.offsetWidth;
-      windowEl.classList.add('label-change');
+      requestAnimationFrame(() => windowEl.classList.add('label-change'));
     }
   }
   measureLabel(el);

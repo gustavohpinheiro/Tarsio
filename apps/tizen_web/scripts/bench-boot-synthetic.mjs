@@ -29,8 +29,10 @@ if (realPath) {
   await new Promise(resolve => playlistServer.listen(0, '127.0.0.1', resolve));
 }
 await evaljs(`(async () => {
-  const src = { id:'bench', name:'Synthetic', kind:'m3u_file', url:'synthetic.m3u', username:null, secret_ref:null, user_agent:null, refresh_hours:12 };
+  const src = { id:'bench', name:'Synthetic', kind:${realPath && process.env.BENCH_REFRESH === '1' ? "'m3u_url'" : "'m3u_file'"}, url:${realPath && process.env.BENCH_REFRESH === '1' ? `'http://127.0.0.1:${playlistServer.address().port}/playlist.m3u'` : "'synthetic.m3u'"}, username:null, secret_ref:null, user_agent:null, refresh_hours:12 };
   localStorage.setItem('tn:sources', JSON.stringify({v:1,data:[src]}));
+  localStorage.setItem('tn:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
+  localStorage.setItem('tn:source_attempts', JSON.stringify({v:1,data:{}}));
   const rows=['#EXTM3U'];
   for(let i=0;i<3032;i++) rows.push('#EXTINF:-1 group-title="LIVE",Channel '+i+'\\nhttp://example.invalid/live/u/p/'+i+'.ts');
   for(let i=0;i<31449;i++) rows.push('#EXTINF:-1 group-title="FILMES | CAT '+(i%20)+'",Movie '+i+' (2020)\\nhttp://example.invalid/movie/u/p/'+i+'.mp4');
@@ -45,6 +47,9 @@ await send('Emulation.setCPUThrottlingRate', { rate: 6 });
 await send('Profiler.enable');
 await send('Performance.enable');
 for (let run=1;run<=2;run++) {
+  if (process.env.BENCH_TRACE === '1') {
+    await send('Tracing.start', { categories: 'devtools.timeline,v8.execute,disabled-by-default-devtools.timeline.stack', transferMode: 'ReturnAsStream' });
+  }
   await send('Profiler.start');
   await send('Page.navigate', {url});
   let summary=[]; let manifest=false; let movieOpen=null; let movieDataAt=null;
@@ -66,9 +71,62 @@ for (let run=1;run<=2;run++) {
   const metrics=await send('Performance.getMetrics');
   const timestamp=metrics.result.metrics.find(metric => metric.name === 'Timestamp').value;
   const profile = await send('Profiler.stop');
+  if (process.env.BENCH_TRACE === '1') {
+    // O fluxo é gravado em partes para não montar o trace inteiro na interface medida.
+    const complete = new Promise(resolve => {
+      const previous = ws.onmessage;
+      ws.onmessage = e => {
+        const message = JSON.parse(e.data);
+        if (message.method === 'Tracing.tracingComplete') { ws.onmessage = previous; resolve(message.params.stream); }
+        else previous(e);
+      };
+    });
+    await send('Tracing.end');
+    const stream = await complete;
+    const { open } = await import('node:fs/promises');
+    const file = await open(join(tmpdir(), `tarsio-boot-${run}.trace.json`), 'w');
+    try {
+      for (;;) {
+        const response = await send('IO.read', { handle: stream, size: 1048576 });
+        const part = response.result;
+        await file.write(part.base64Encoded ? Buffer.from(part.data, 'base64') : part.data);
+        if (part.eof) break;
+      }
+    } finally { await file.close(); await send('IO.close', { handle: stream }); }
+  }
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.cpuprofile`), JSON.stringify(profile.result.profile));
   await writeFile(join(tmpdir(), `tarsio-boot-${run}.tasks.json`), JSON.stringify({tasks, offset: timestamp - now / 1000}));
   console.log(JSON.stringify({run,summary,counts,manifest,partCount,movieOpen,movieDataAt,longTasks:tasks.length,maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
+}
+if (process.env.BENCH_REFRESH === '1') {
+  await evaljs('window.__longTasks = []');
+  await send('Profiler.start');
+  const refresh = await evaljs(`(async () => {
+    const app = window.__tarsio;
+    const source = app.store.load('sources', []).find(s => s.id === 'bench');
+    app.store.save('fetched', { bench: 1 });
+    app.store.save('source_attempts', {});
+    const start = performance.now();
+    app.autoRefresh([source]);
+    let started = false;
+    while (performance.now() - start < 180000) {
+      const attempts = app.store.load('source_attempts', {});
+      if (attempts.bench) started = true;
+      if (started && !app.exec.isLoading()) return { elapsed: performance.now() - start, failures: attempts.bench.failures, counts: app.core.snapshot().counts };
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw new Error('atualização automática não terminou');
+  })()`);
+  // Permite a entrega das notificações de longtask, inclusive a última do refresh.
+  await evaljs('new Promise(resolve => setTimeout(resolve, 0))');
+  const tasks = await evaljs('window.__longTasks || []');
+  const now = await evaljs('performance.now()');
+  const metrics = await send('Performance.getMetrics');
+  const timestamp = metrics.result.metrics.find(metric => metric.name === 'Timestamp').value;
+  const profile = await send('Profiler.stop');
+  await writeFile(join(tmpdir(), 'tarsio-boot-3.cpuprofile'), JSON.stringify(profile.result.profile));
+  await writeFile(join(tmpdir(), 'tarsio-boot-3.tasks.json'), JSON.stringify({tasks, offset: timestamp - now / 1000}));
+  console.log(JSON.stringify({run:'refresh-automatic-path', refresh, longTasks:tasks.length, maxLongTask:Math.max(0,...tasks.map(task => task.duration))}));
 }
 ws.close();
 await fetch(cdp + '/json/close/' + tab.id);

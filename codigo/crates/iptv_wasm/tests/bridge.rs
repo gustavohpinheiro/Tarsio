@@ -67,6 +67,11 @@ fn versoes_exigem_ano_e_escolha_e_por_perfil() {
     let other = versions[1]["id"].as_str().unwrap();
     e.choose_version(other).unwrap();
     assert_eq!(page(&e, "vod", "", 0, 10)["items"][0]["id"], other);
+    let saved = e.user_json();
+    let mut restored = Engine::new();
+    restored.load_user_json(&saved).unwrap();
+    restored.load_m3u("s", playlist, None).unwrap();
+    assert_eq!(page(&restored, "vod", "", 0, 10)["items"][0]["id"], other);
     e.add_profile("p", "Pessoa").unwrap();
     e.select_profile("p").unwrap();
     assert_eq!(page(&e, "vod", "", 0, 10)["items"][0]["id"], first);
@@ -167,7 +172,13 @@ fn favoritos_e_pastas_religam_por_identidade_apos_mudar_url() {
     e.set_favorites_batch(&ids, true).unwrap();
     e.favorite_folder_create("f", "Casa").unwrap();
     e.favorite_folder_transfer(None, "f", &ids, false).unwrap();
-    e.load_m3u("s", old.replace("http://a/", "http://b/").as_bytes(), None).unwrap();
+    e.load_m3u_begin("s", None, 64).unwrap();
+    e.load_m3u_push(old.replace("http://a/", "http://b/").as_bytes()).unwrap();
+    e.load_m3u_prepare().unwrap();
+    assert!(e.parsed_cache_index_begin().unwrap());
+    while !e.parsed_cache_index_step(1).unwrap() {}
+    e.parsed_cache_commit_indexed().unwrap();
+    while !e.retired_cleanup_step(1) {}
     assert_eq!(e.favorites(10).as_array().unwrap().len(), 2);
     assert_eq!(e.favorite_folder_items("f").unwrap().as_array().unwrap().len(), 2);
     assert!(e.favorite_folder_items("f").unwrap().as_array().unwrap().iter().all(|v| !ids.contains(&v["id"].as_str().unwrap().to_string())));
@@ -324,6 +335,194 @@ fn favoritos_sobrevivem_restauracao_de_cache_indexado() {
     restored.parsed_cache_commit_indexed().unwrap();
     assert_eq!(page(&restored, "vod", "__fav", 0, 10)["items"][0]["id"], id);
 }
+
+#[test]
+fn versoes_incrementais_equivalem_ao_indice_sincrono() {
+    let playlist = b"#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) DUB\nhttp://x/movie/b.mp4\n#EXTINF:-1 group-title=\"Filmes\",Outro (2021)\nhttp://x/movie/c.mp4\n";
+    let mut original = Engine::new();
+    original.load_m3u("s", playlist, None).unwrap();
+    let first = page(&original, "vod", "", 0, 10);
+    let id = first["items"][0]["id"].as_str().unwrap();
+    let versions = original.versions(id).unwrap();
+    let chosen = versions[1]["id"].as_str().unwrap();
+    original.choose_version(chosen).unwrap();
+    let mut restored = Engine::new();
+    restored.load_user_json(&original.user_json()).unwrap();
+    restored.parsed_cache_begin("s").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series", "episodes"] {
+        let data = original.parsed_cache_page("s", kind, 0, 64).unwrap();
+        restored.parsed_cache_push(kind, &data.to_string()).unwrap();
+    }
+    assert!(restored.parsed_cache_index_begin().unwrap());
+    while !restored.parsed_cache_index_step(1).unwrap() {}
+    restored.parsed_cache_commit_indexed().unwrap();
+    assert_eq!(page(&restored, "vod", "", 0, 10), page(&original, "vod", "", 0, 10));
+    assert_eq!(restored.versions(id).unwrap(), original.versions(id).unwrap());
+}
+
+#[test]
+fn atualizacao_e_segunda_fonte_incrementais_preservam_geracao_e_resultado() {
+    let a = b"#EXTM3U\n#EXTINF:-1 group-title=\"Canais\",Canal\nhttp://x/live/a.ts\n#EXTINF:-1 group-title=\"Series\",Serie S01 E01\nhttp://x/series/a.mp4\n";
+    let b = b"#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) DUB\nhttp://x/movie/b.mp4\n";
+    let b2 = b"#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Outro (2021) HD\nhttp://x/movie/c.mp4\n#EXTINF:-1 group-title=\"Filmes\",Outro (2021) DUB\nhttp://x/movie/d.mp4\n";
+    let mut sync = Engine::new();
+    let mut incremental = Engine::new();
+    sync.load_m3u("a", a, None).unwrap();
+    incremental.load_m3u("a", a, None).unwrap();
+    incremental.load_m3u_begin("b", None, 64).unwrap();
+    incremental.load_m3u_push(b).unwrap();
+    incremental.load_m3u_prepare().unwrap();
+    assert!(incremental.parsed_cache_index_begin().unwrap());
+    assert!(!incremental.parsed_cache_index_step(1).unwrap());
+    incremental.abort_source_staging();
+    assert_eq!(page(&incremental, "live", "", 0, 10), page(&sync, "live", "", 0, 10));
+    assert_eq!(incremental.counts()["vod"], 0);
+    for bytes in [b.as_slice(), b2.as_slice()] {
+        let old = page(&incremental, "vod", "", 0, 10);
+        incremental.load_m3u_begin("b", None, 64).unwrap();
+        incremental.load_m3u_push(bytes).unwrap();
+        incremental.load_m3u_prepare().unwrap();
+        assert!(incremental.parsed_cache_index_begin().unwrap());
+        while !incremental.parsed_cache_index_step(1).unwrap() {
+            assert_eq!(page(&incremental, "vod", "", 0, 10), old);
+        }
+        incremental.parsed_cache_commit_indexed().unwrap();
+        while !incremental.retired_cleanup_step(1) {}
+        sync.load_m3u("b", bytes, None).unwrap();
+        for kind in ["live", "vod", "series"] {
+            assert_eq!(page(&incremental, kind, "", 0, 10), page(&sync, kind, "", 0, 10));
+            assert_eq!(incremental.categories(kind).unwrap(), sync.categories(kind).unwrap());
+        }
+        let series = page(&sync, "series", "", 0, 10);
+        let id = series["items"][0]["id"].as_str().unwrap();
+        assert_eq!(incremental.series_info(id).unwrap(), sync.series_info(id).unwrap());
+    }
+    incremental.load_m3u_begin("a", None, 64).unwrap();
+    incremental.load_m3u_push(a).unwrap();
+    incremental.load_m3u_prepare().unwrap();
+    assert!(incremental.parsed_cache_index_begin().unwrap());
+    while !incremental.parsed_cache_index_step(1).unwrap() {}
+    incremental.parsed_cache_commit_indexed().unwrap();
+    while !incremental.retired_cleanup_step(1) {}
+    sync.load_m3u("a", a, None).unwrap();
+    let series = page(&sync, "series", "", 0, 10);
+    let id = series["items"][0]["id"].as_str().unwrap();
+    assert_eq!(incremental.series_info(id).unwrap(), sync.series_info(id).unwrap());
+}
+
+#[test]
+fn permissoes_em_fatias_equivalem_e_invalidam_ao_mudar_perfil() {
+    let mut engine = loaded();
+    let cat = engine.categories("live").unwrap()[0]["id"].as_str().unwrap().to_string();
+    engine.set_pin("1234", "sal").unwrap();
+    engine.add_profile("kids", "Crianças").unwrap();
+    engine.configure_child("kids", true, "1234").unwrap();
+    engine.set_child_grant("kids", "s1", "live", &cat, true, "1234").unwrap();
+    engine.select_profile("kids").unwrap();
+    let before = page(&engine, "live", "", 0, 100);
+    assert!(!engine.prepare_access_step(1));
+    engine.select_profile_with_pin("default", "1234").unwrap();
+    engine.select_profile("kids").unwrap();
+    while !engine.prepare_access_step(1) {}
+    assert_eq!(page(&engine, "live", "", 0, 100)["total"], before["total"]);
+    let id = before["items"][0]["id"].as_str().unwrap();
+    assert!(engine.toggle_favorite(id));
+    engine.set_progress(id, 10, 100, 1);
+    assert!(engine.prepare_access_step(1), "favorito e progresso devem preservar o cache pronto");
+    engine.set_child_grant("kids", "s1", "live", &cat, false, "1234").unwrap();
+    assert!(!engine.prepare_access_step(1), "alterar permissão deve invalidar o cache");
+    while !engine.prepare_access_step(1) {}
+    assert_eq!(page(&engine, "live", "", 0, 100)["total"], 0);
+    engine.set_child_grant("kids", "s1", "live", &cat, true, "1234").unwrap();
+    while !engine.prepare_access_step(1) {}
+    engine.select_profile_with_pin("default", "1234").unwrap();
+    assert!(page(&engine, "live", "", 0, 100)["total"].as_u64().unwrap() > before["total"].as_u64().unwrap());
+    engine.select_profile("kids").unwrap();
+    while !engine.prepare_access_step(1) {}
+    assert_eq!(page(&engine, "live", "", 0, 100)["total"], before["total"]);
+}
+
+#[test]
+fn cache_de_segunda_fonte_mantem_a_primeira_ate_publicacao() {
+    let a = b"#EXTM3U\n#EXTINF:-1,Canal\nhttp://x/live/a.ts\n";
+    let b = b"#EXTM3U\n#EXTINF:-1,Filme (2020)\nhttp://x/movie/b.mp4\n";
+    let mut original = Engine::new();
+    original.load_m3u("a", a, None).unwrap();
+    original.load_m3u("b", b, None).unwrap();
+    let mut restored = Engine::new();
+    restored.load_m3u("a", a, None).unwrap();
+    restored.parsed_cache_begin("b").unwrap();
+    for kind in ["meta_live", "meta_vod", "meta_series", "live", "vod", "series", "episodes"] {
+        let data = original.parsed_cache_page("b", kind, 0, 64).unwrap();
+        restored.parsed_cache_push(kind, &data.to_string()).unwrap();
+    }
+    assert!(restored.parsed_cache_index_begin().unwrap());
+    while !restored.parsed_cache_index_step(1).unwrap() {
+        assert_eq!(restored.counts()["live"], 1);
+        assert_eq!(restored.counts()["vod"], 0);
+    }
+    restored.parsed_cache_commit_indexed().unwrap();
+    for kind in ["live", "vod", "series"] {
+        assert_eq!(page(&restored, kind, "", 0, 10), page(&original, kind, "", 0, 10));
+    }
+}
+
+#[test]
+fn cache_de_acesso_respeita_fonte_desligada_e_categoria_oculta() {
+    let mut e = Engine::new();
+    e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal A\nhttp://x/a.ts\n", None).unwrap();
+    e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal B\nhttp://x/b.ts\n", None).unwrap();
+    e.set_source_enabled("b", false).unwrap();
+    while !e.prepare_access_step(1) {}
+    assert!(e.prepare_access_step(1));
+    assert_eq!(page(&e, "live", "", 0, 10)["total"], 1);
+    let category = e.organize_categories("a", "live", true).unwrap()[0]["id"].as_str().unwrap().to_owned();
+    e.organize_categories_batch("a", "live", &[category], "hide").unwrap();
+    assert!(!e.prepare_access_step(1));
+    while !e.prepare_access_step(1) {}
+    assert_eq!(page(&e, "live", "", 0, 10)["total"], 0);
+}
+
+#[test]
+fn bloqueio_de_categoria_durante_copia_invalida_a_geracao_temporaria() {
+    let mut e = loaded();
+    let cat = e.categories("live").unwrap()[0]["id"].as_str().unwrap().to_owned();
+    e.load_m3u_begin("s2", None, 64).unwrap();
+    e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,Outro\nhttp://x/other.ts\n").unwrap();
+    e.load_m3u_prepare().unwrap();
+    assert!(e.parsed_cache_index_begin().unwrap());
+    assert!(!e.parsed_cache_index_step(1).unwrap());
+    e.set_category_locked(&cat, true);
+    assert!(e.parsed_cache_index_step(1).is_err());
+    assert!(e.parsed_cache_commit_indexed().is_err());
+    e.abort_source_staging();
+    assert_eq!(e.counts()["live"], 3);
+    assert!(e.categories("live").unwrap().as_array().unwrap().iter().any(|c| c["id"] == cat && c["locked"] == true));
+}
+
+#[test]
+fn enriquecimento_durante_copia_invalida_a_geracao_sem_perder_detalhes() {
+    let mut e = Engine::new();
+    e.load_xtream("x", "http://p.example", "u", "p", "vod", "[]", r#"[{"name":"Filme","stream_id":7}]"#).unwrap();
+    e.load_xtream("x", "http://p.example", "u", "p", "series", "[]", r#"[{"series_id":9,"name":"Serie"}]"#).unwrap();
+    for kind in ["vod", "series"] {
+        e.load_m3u_begin("s2", None, 64).unwrap();
+        e.load_m3u_push(b"#EXTM3U\n#EXTINF:-1,Outro\nhttp://x/other.ts\n").unwrap();
+        e.load_m3u_prepare().unwrap();
+        assert!(e.parsed_cache_index_begin().unwrap());
+        assert!(!e.parsed_cache_index_step(1).unwrap());
+        if kind == "vod" {
+            e.load_vod_info("x:7", r#"{"info":{"plot":"Detalhe novo"}}"#, 1).unwrap();
+        } else {
+            e.load_series_info("x:9", r#"{"info":{"plot":"Trama nova"},"episodes":{"1":[{"id":"55","episode_num":1,"title":"Piloto","container_extension":"mp4"}]}}"#).unwrap();
+        }
+        assert!(e.parsed_cache_index_step(1).is_err());
+        e.abort_source_staging();
+    }
+    assert_eq!(e.vod_info("x:7").unwrap()["plot"], "Detalhe novo");
+    assert_eq!(e.series_info("x:9").unwrap()["loaded"], true);
+}
+
 
 fn act(e: &mut Engine, v: Value) -> Vec<Value> {
     serde_json::from_str(&e.dispatch(&v.to_string()).unwrap()).unwrap()

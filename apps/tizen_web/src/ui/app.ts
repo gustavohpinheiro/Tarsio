@@ -18,7 +18,7 @@ import { EpgManager } from '../core/epg';
 import { ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
-import { PackedBlobStore } from '../core/blobs';
+import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
@@ -100,6 +100,7 @@ export class App implements Ctx {
   private t0 = Date.now();
   private readonly bootClock = performance.now();
   private autoRefreshTimer: number | undefined;
+  private accessPreparing = false;
   private lightApplied: boolean | null = null;
   private pointerOn = false;
   private userRev = 0;
@@ -842,6 +843,7 @@ export class App implements Ctx {
   isBootLoading(): boolean { return !this.bootCatalogReady; }
 
   refresh(): void {
+    this.prepareAccess();
     const snap = this.core.snapshot();
     this.entryIndicator.textContent = snap.screen === 'live' ? snap.entry ?? '' : '';
     this.entryIndicator.style.display = this.entryIndicator.textContent ? 'block' : 'none';
@@ -867,6 +869,23 @@ export class App implements Ctx {
       if (!this.overlay.el.parentElement) this.ui.appendChild(this.overlay.el);
       this.overlay.refresh?.();
     }
+  }
+
+  private prepareAccess(): void {
+    const step = this.core.raw.prepare_access_step;
+    if (!step || this.accessPreparing) return;
+    this.accessPreparing = true;
+    const run = async () => {
+      try {
+        let done = false;
+        while (!done) {
+          await tick();
+          const start = performance.now();
+          do { done = step.call(this.core.raw, 32); } while (!done && performance.now() - start < 8);
+        }
+      } finally { this.accessPreparing = false; }
+    };
+    void run().catch(() => { /* consultas preservam a verificação direta */ });
   }
 
   private mount(key: string, snap: Snapshot): void {
