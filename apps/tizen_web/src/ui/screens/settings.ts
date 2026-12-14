@@ -424,7 +424,7 @@ export class SettingsScreen extends MainScreen {
                 if (!/^https?:\/\//i.test(v.url.trim())) return tr('epg.bad_url');
                 void this.ctx.epg.addSource(v.name.trim(), v.url.trim(), true).then(
                   () => this.ctx.refresh(),
-                  (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e))),
+                  (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw)),
                 );
               },
             ),
@@ -437,7 +437,7 @@ export class SettingsScreen extends MainScreen {
             run: () => {
               void this.ctx.epg.refreshAllEnabled().then(
                 () => this.ctx.refresh(),
-                (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e))),
+                (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw)),
               );
             },
           });
@@ -452,7 +452,7 @@ export class SettingsScreen extends MainScreen {
             });
             if (src.last_error) {
               rows.push({
-                label: tr('set.source_error', epgErrorText(src.last_error)),
+                label: tr('set.source_error', epgErrorText(src.last_error, this.ctx.core.raw)),
                 note: true,
               });
             }
@@ -475,7 +475,7 @@ export class SettingsScreen extends MainScreen {
                   this.ctx.epg.addWishlist(v.kw);
                   this.refresh();
                 } catch (e) {
-                  return epgErrorText(e instanceof Error ? e.message : String(e));
+                  return epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw);
                 }
               },
             ),
@@ -1338,7 +1338,7 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.choose(`${src.name}`, opts, (run) => {
       void Promise.resolve(run()).then(
         () => this.ctx.refresh(),
-        (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e))),
+        (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw)),
       );
     });
   }

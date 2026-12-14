@@ -8,7 +8,7 @@ import type {
 } from '../types';
 import { loadPrefs, type BlobStore, type Prefs, type Store } from './storage';
 import type { Core } from './engine';
-import type { Net } from './net';
+import { cancellation, type Net } from './net';
 import { timeSync, TimingSamples } from './timings';
 
 const EPG_RETENTION_PAST_SECS = 6 * 3600;
@@ -37,6 +37,7 @@ export interface EpgManagerDeps {
 export class EpgManager {
   private serial: Promise<void> = Promise.resolve();
   private refreshing = new Set<string>();
+  private readonly cancels = new Map<string, { signal: AbortSignal; abort(): void }>();
   private topicReady = false;
   private topicTimer: ReturnType<typeof setTimeout> | null = null;
   private topicEpoch = 0;
@@ -262,22 +263,28 @@ export class EpgManager {
     });
   }
 
+  cancelRefresh(id: string): void { this.cancels.get(id)?.abort(); }
+
   /** Baixa e importa uma fonte específica em fatias, sem travar a UI/vídeo. */
   async refreshSource(id: string): Promise<void> {
     const src = this.sources().find((s) => s.id === id);
     if (!src || !src.enabled) return;
+    if (this.refreshing.has(id)) return;
+    const ctl = cancellation();
+    this.cancels.set(id, ctl);
     this.refreshing.add(id);
     this.d.status?.({ phase: 'epg', sourceId: id, message: `EPG: ${src.name}` });
     try {
       const bytes = await this.d.net.fetchBytes(src.url, {
         timeoutMs: 120_000,
+        signal: ctl.signal,
         userAgent: this.prefs().userAgent || undefined,
       });
-      await this.d.blobs.put(`epg:${id}`, bytes);
       await this.enqueue(async () => {
-        await this.importSourceBytesSliced(id, bytes);
+        await this.importSourceBytesSliced(id, bytes, ctl.signal);
         await this.rematchSliced();
       });
+      await this.d.blobs.put(`epg:${id}`, bytes);
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
       const updated = this.sources().find((s) => s.id === id);
@@ -287,6 +294,7 @@ export class EpgManager {
         message: `EPG ${updated?.programme_count ?? 0}`,
       });
     } catch (err) {
+      if (ctl.signal.aborted) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.raw().epg_set_source_error?.(id, msg);
       this.d.onUserDataChanged();
@@ -294,6 +302,7 @@ export class EpgManager {
       this.d.status?.({ phase: 'error', sourceId: id, message: msg });
       throw err;
     } finally {
+      if (this.cancels.get(id) === ctl) this.cancels.delete(id);
       this.refreshing.delete(id);
     }
   }
@@ -344,7 +353,7 @@ export class EpgManager {
     await this.importSourceBytesSliced(id, bytes);
   }
 
-  private async importSourceBytesSliced(id: string, bytes: Uint8Array): Promise<void> {
+  private async importSourceBytesSliced(id: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
     const raw = this.raw();
     const now = this.d.nowSec();
     const from = now - EPG_RETENTION_PAST_SECS;
@@ -354,15 +363,19 @@ export class EpgManager {
       timeSync('background.epg.import.begin', () => raw.epg_import_source_begin!(id, bytes, from, to, now));
       let more = true;
       const samples = new TimingSamples();
+      try {
       while (more) {
+        if (signal?.aborted) throw new Error('cancelado');
         const t0 = perfNow();
         do {
           more = samples.sample(() => raw.epg_import_source_step!(XMLTV_STEP_LIMIT));
+          if (signal?.aborted) throw new Error('cancelado');
         } while (more && perfNow() - t0 < SLICE_BUDGET_MS);
         if (more) await nextFrame();
       }
       samples.flush('background.epg.import.step');
       timeSync('background.epg.import.finish', () => raw.epg_import_source_finish!(now));
+      } catch (err) { raw.epg_import_source_abort?.(); throw err; }
       return;
     }
 

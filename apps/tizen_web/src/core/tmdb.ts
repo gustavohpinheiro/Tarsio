@@ -12,10 +12,11 @@
 
 import type { BlobStore, Secrets, Store } from './storage';
 import type { ImdbManager } from './imdb';
-import type { Net } from './net';
+import { abortable, cancellation, type Net } from './net';
 import type { Core } from './engine';
 import type { EngineApi, MediaMetadata } from '../types';
 import { tr } from '../ui/strings';
+import { diagnosticKey } from './errors';
 import { timeSync, TimingSamples } from './timings';
 import { yieldToUi } from './imdb';
 
@@ -119,11 +120,11 @@ export class RateLimiter {
 }
 
 /** A chave foi recusada (401): aborta a execução inteira. */
-class TmdbAuthError extends Error {}
+class TmdbAuthError extends Error { constructor(message: string, readonly code = 'unknown') { super(message); } }
 /** Esgotou as tentativas deste item: ele é pulado (não é gravado, tenta de novo na próxima vez). */
-class TmdbSkip extends Error {}
+class TmdbSkip extends Error { constructor(message: string, readonly code = 'unknown') { super(message); } }
 
-type Reply = { status: 'ok'; body: string } | { status: 'missing' };
+type Reply = { status: 'ok'; body: string } | { status: 'missing'; code: string };
 
 export interface TmdbDeps {
   core: Core;
@@ -153,8 +154,9 @@ export function scrub(msg: string, key: string): string {
 export class TmdbManager {
   state: TmdbState = { running: false, phase: 'idle', done: 0, total: 0, confirmed: 0, error: null };
   meta: TmdbMeta;
-  private ctl: AbortController | null = null;
+  private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
+  private flushInFlight: Promise<void> = Promise.resolve();
   /** `rec` já em JSON (texto): o `ph` é um i64 de 64 bits e perderia precisão num JSON.parse/stringify. */
   private pending: string[] = [];
   /** A chave foi recusada nesta sessão: a conferência automática não insiste. */
@@ -254,11 +256,14 @@ export class TmdbManager {
     const k = (key ?? (this.userKey() || this.embeddedKey)).trim();
     if (!k) return { ok: false, error: tr('tmdb.key_empty') };
     try {
-      await this.request('/configuration', k, undefined, 1);
+      const result = await this.request('/configuration', k, undefined, 1);
+      if (result.status !== 'ok') return { ok: false, error: `${tr('tmdb.net_error')} [${result.code}]` };
+      const data: unknown = JSON.parse(result.body);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid');
       return { ok: true };
     } catch (e) {
-      if (e instanceof TmdbAuthError) return { ok: false, error: tr('tmdb.key_rejected') };
-      return { ok: false, error: tr('tmdb.net_error') };
+      if (e instanceof TmdbAuthError) return { ok: false, error: `${tr('tmdb.key_rejected')} [${e.code}]` };
+      return { ok: false, error: `${tr('tmdb.net_error')} [${e instanceof TmdbSkip ? e.code : 'unknown'}]` };
     }
   }
 
@@ -377,6 +382,7 @@ export class TmdbManager {
     const bearer = key.startsWith('eyJ');
     const url = TMDB_API + path + (bearer ? '' : (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
     const headers: Record<string, string> = bearer ? { Authorization: 'Bearer ' + key, Accept: 'application/json' } : { Accept: 'application/json' };
+    let code = 'unknown';
     for (let attempt = 0; attempt < tries; attempt++) {
       if (signal?.aborted) throw new Error('cancelado');
       if (limiter) await limiter.take(signal);
@@ -384,23 +390,61 @@ export class TmdbManager {
       let retryAfter: string | null = null;
       let body = '';
       try {
-        const res = await this.d.net.open(url, { signal, headers });
-        status = res.status;
-        retryAfter = res.headers.get('retry-after');
-        if (status === 200 || res.ok) body = new TextDecoder('utf-8').decode(await res.arrayBuffer());
-      } catch {
+        const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const abort = () => ctl?.abort();
+        signal?.addEventListener('abort', abort);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const work = async () => {
+            const res = await this.d.net.open(url, { signal: ctl?.signal ?? signal, headers });
+            status = res.status;
+            retryAfter = res.headers.get('retry-after');
+            if (status === 200 || res.ok) {
+              const limit = 8 * 1024 * 1024;
+              if (Number(res.headers.get('content-length')) > limit) throw new Error('resposta grande demais');
+              const reader = res.body?.getReader?.();
+              if (reader) {
+                const parts: Uint8Array[] = [];
+                let size = 0;
+                for (;;) {
+                  const part = await reader.read();
+                  if (part.done) break;
+                  if (part.value) { size += part.value.length; if (size > limit) throw new Error('resposta grande demais'); parts.push(part.value); }
+                }
+                const bytes = new Uint8Array(size);
+                let offset = 0;
+                for (const part of parts) { bytes.set(part, offset); offset += part.length; }
+                body = new TextDecoder('utf-8').decode(bytes);
+              } else {
+                const bytes = await res.arrayBuffer();
+                if (bytes.byteLength > limit) throw new Error('resposta grande demais');
+                body = new TextDecoder('utf-8').decode(bytes);
+              }
+            }
+          };
+          await Promise.race([abortable(work(), signal), new Promise<never>((_, reject) => {
+            timer = setTimeout(() => { reject(new Error('tempo esgotado')); abort(); }, 30_000);
+          })]);
+        } catch (error) { abort(); throw error;
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+          signal?.removeEventListener('abort', abort);
+        }
+      } catch (error) {
         if (signal?.aborted) throw new Error('cancelado');
+        code = diagnosticKey(this.raw, error instanceof Error ? error.message : String(error)) ?? 'unknown';
         status = 0; // falha de rede: tenta de novo com recuo
       }
+      if (status) code = diagnosticKey(this.raw, `HTTP ${status}`) ?? (status === 401 ? 'auth' : 'unknown');
       const decision = this.raw.tmdb_response(status, false, attempt, tries);
       if (decision === 'ok') return { status: 'ok', body };
-      if (decision === 'missing') return { status: 'missing' };
-      if (decision === 'auth') throw new TmdbAuthError(tr('tmdb.key_rejected'));
+      if (decision === 'missing') return { status: 'missing', code };
+      if (decision === 'auth') throw new TmdbAuthError(tr('tmdb.key_rejected'), code);
       if (decision === 'skip') break;
       const secs = decision === 'throttle' ? retryDelaySecs(this.raw, retryAfter, attempt) : this.raw.tmdb_retry_secs(null, attempt, false);
       await this.sleep(secs * 1000, signal);
     }
-    throw new TmdbSkip('falha');
+    throw new TmdbSkip('falha', code);
   }
 
   // ------------------------------------------------------------------- run
@@ -410,7 +454,7 @@ export class TmdbManager {
     if (this.state.running) return;
     const key = this.userKey();
     if (!this.supported || !key) return;
-    this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.ctl = cancellation();
     this.state = { running: true, phase: 'checking', done: 0, total: 0, confirmed: 0, error: null };
     this.pending = [];
     this.emit();
@@ -442,7 +486,7 @@ export class TmdbManager {
     if (err) {
       if (err instanceof TmdbAuthError) {
         this.authFailed = true;
-        this.state.error = tr('tmdb.key_rejected');
+        this.state.error = `${tr('tmdb.key_rejected')} [${err.code}]`;
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         this.state.error = msg === 'cancelado' ? null : this.scrubSafe(msg, key);
@@ -481,7 +525,7 @@ export class TmdbManager {
           if (e instanceof TmdbSkip) {
             // sem acesso nenhum depois de vários itens seguidos: não adianta insistir
             if (this.raw.tmdb_stop_failures(++fails, oks)) {
-              stop = new Error(tr('tmdb.net_error'));
+              stop = new Error(`${tr('tmdb.net_error')} [${e.code}]`);
               return;
             }
           } else {
@@ -527,10 +571,16 @@ export class TmdbManager {
   /** Entrega as conferências pendentes ao núcleo e grava o estado. */
   private async flush(): Promise<void> {
     if (this.pending.length === 0) return;
-    const recs = this.pending;
-    this.pending = [];
-    timeSync('background.tmdb.merge', () => this.raw.tmdb_merge('[' + recs.join(',') + ']'));
-    await this.d.imdb.persist();
+    const previous = this.flushInFlight;
+    const task = previous.then(async () => {
+      if (this.pending.length === 0) return;
+      const recs = this.pending;
+      this.pending = [];
+      timeSync('background.tmdb.merge', () => this.raw.tmdb_merge('[' + recs.join(',') + ']'));
+      await this.d.imdb.persist();
+    });
+    this.flushInFlight = task.catch(() => {});
+    await task;
   }
 
   /** Baixa `title.ratings` só dos ids confirmados que ainda não têm nota, aplica e grava. */
@@ -577,7 +627,7 @@ export class TmdbManager {
         if (e instanceof TmdbAuthError) {
           this.userAuthFailed = true;
           this.authFailed = true;
-          this.state.error = tr('tmdb.key_rejected');
+          this.state.error = `${tr('tmdb.key_rejected')} [${e.code}]`;
           this.emit();
           if (this.embeddedKey && !this.embeddedAuthFailed) {
             try {

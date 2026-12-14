@@ -1,13 +1,14 @@
 /** Rede: `fetch` com tempo-limite, progresso e (somente em DEV no navegador) proxy anti-CORS. */
 
 export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<ResponseLike>;
+const MAX_BODY_BYTES = 512 * 1024 * 1024;
 
 export interface ResponseLike {
   ok: boolean;
   status: number;
   headers: { get(name: string): string | null };
   arrayBuffer(): Promise<ArrayBuffer>;
-  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }> } } | null;
+  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel?(): Promise<void> } } | null;
 }
 
 export interface NetOptions {
@@ -43,6 +44,40 @@ export class NetError extends Error {
     super(message);
     this.name = 'NetError';
   }
+}
+
+/** Sinal cancelável mesmo em plataformas sem AbortController. */
+export function cancellation(): { signal: AbortSignal; abort(): void } {
+  if (typeof AbortController !== 'undefined') return new AbortController();
+  let aborted = false;
+  const listeners = new Set<() => void>();
+  const signal = { get aborted() { return aborted; },
+    addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+  } as unknown as AbortSignal;
+  return { signal, abort: () => { if (!aborted) { aborted = true; for (const listener of listeners) listener(); } } };
+}
+
+function transport<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return Promise.resolve().then(() => {
+    if (signal?.aborted) throw new Error('cancelado');
+    return work();
+  }).catch(error => {
+    const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+    throw new Error(/dns|enotfound|eai_again|unknownhost/.test(message) ? 'falha de DNS' : 'erro de rede');
+  });
+}
+
+export function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => { signal.removeEventListener('abort', cancel); reject(new Error('cancelado')); };
+    if (signal.aborted) { cancel(); void work.catch(() => {}); return; }
+    signal.addEventListener('abort', cancel);
+    work.then(value => { signal.removeEventListener('abort', cancel); resolve(value); }, error => {
+      signal.removeEventListener('abort', cancel); reject(error);
+    });
+  });
 }
 
 export class Net {
@@ -83,38 +118,29 @@ export class Net {
 
   /** Abre uma resposta em fluxo (sem ler o corpo), com cabeçalhos extras (ex.: `If-None-Match`). */
   open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<ResponseLike> {
-    return this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers });
+    return abortable(transport(() => this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers }), o.signal), o.signal);
   }
 
   async fetchBytes(url: string, o: FetchOpts = {}): Promise<Uint8Array> {
     const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const cancel = () => ctl?.abort();
-    if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
+    if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
     o.signal?.addEventListener('abort', cancel, { once: true });
     let timedOut = false;
-    // o tempo-limite vale para a conexão e é renovado a cada pedaço recebido
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timedOut = true;
-        ctl?.abort();
-      }, timeoutMs);
-    };
-    arm();
+    const wait = <T>(work: () => Promise<T>): Promise<T> => withTimeout(
+      abortable(transport(work, o.signal), o.signal), timeoutMs, () => { timedOut = true; ctl?.abort(); });
     try {
-      const res = await this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers });
+      const res = await wait(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers }));
       o.onResponse?.(res);
       if (res.status === 304 && o.allowNotModified) return new Uint8Array();
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
+      if (total > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
       const reader = res.body?.getReader ? res.body.getReader() : null;
       if (!reader) {
-        const buf = await withTimeout(res.arrayBuffer(), timeoutMs, () => {
-          timedOut = true;
-          ctl?.abort();
-        });
+        const buf = await wait(() => res.arrayBuffer());
+        if (buf.byteLength > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
         o.onProgress?.(buf.byteLength, total || buf.byteLength);
         return new Uint8Array(buf);
       }
@@ -122,10 +148,10 @@ export class Net {
       const chunks: Uint8Array[] = [];
       let received = 0;
       for (;;) {
-        arm();
-        const { done, value } = await reader.read();
+        const { done, value } = await wait(() => reader.read());
         if (done) break;
         if (value) {
+          if (received + value.length > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
           if (out && received + value.length <= out.length) out.set(value, received);
           else {
             if (out) {
@@ -147,12 +173,11 @@ export class Net {
       }
       return all;
     } catch (e) {
-      if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
-      if (e instanceof NetError) throw e;
+      if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+      if (e instanceof NetError) { ctl?.abort(); throw e; }
       if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
-      throw new NetError(e instanceof Error ? e.message : String(e), 'network');
+      throw new NetError(e instanceof Error && e.message === 'falha de DNS' ? 'falha de DNS' : 'erro de rede', 'network');
     } finally {
-      if (timer) clearTimeout(timer);
       o.signal?.removeEventListener('abort', cancel);
     }
   }
@@ -166,39 +191,30 @@ export class Net {
     const timeoutMs = o.timeoutMs ?? this.defaultTimeoutMs;
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const cancel = () => ctl?.abort();
-    if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
+    if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
     o.signal?.addEventListener('abort', cancel, { once: true });
     let timedOut = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const arm = () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timedOut = true;
-        ctl?.abort();
-      }, timeoutMs);
-    };
-    arm();
+    const wait = <T>(work: () => Promise<T>): Promise<T> => withTimeout(
+      abortable(transport(work, o.signal), o.signal), timeoutMs, () => { timedOut = true; ctl?.abort(); });
     const network = async <T>(operation: () => Promise<T>): Promise<T> => {
       if (!o.onNetworkWait) return operation();
       const start = performance.now();
       try { return await operation(); } finally { o.onNetworkWait(performance.now() - start); }
     };
     try {
-      const res = await network(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers }));
+      const res = await network(() => wait(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl?.signal, headers: o.headers })));
       o.onResponse?.(res);
       if (res.status === 304 && o.allowNotModified) return 0;
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
+      if (total > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
       const reader = res.body?.getReader ? res.body.getReader() : null;
       let received = 0;
       if (!reader) {
         if (o.requireStream?.()) throw new NetError('fluxo necessário para limitar a rede', 'network');
         await o.beforeRead?.();
-        const buf = await network(() => withTimeout(res.arrayBuffer(), timeoutMs, () => {
-          timedOut = true;
-          ctl?.abort();
-        }));
-        if (timer) clearTimeout(timer);
+        const buf = await network(() => wait(() => res.arrayBuffer()));
+        if (buf.byteLength > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
         const all = new Uint8Array(buf);
         for (let off = 0; off < all.length; off += 1 << 20) await onChunk(all.subarray(off, off + (1 << 20)));
         o.onProgress?.(all.length, total || all.length);
@@ -206,12 +222,11 @@ export class Net {
       }
       for (;;) {
         await o.beforeRead?.();
-        arm();
-        const { done, value } = await network(() => reader.read());
+        const { done, value } = await network(() => wait(() => reader.read()));
         if (done) break;
         if (value) {
           // O consumidor pode aguardar o player; esse tempo não é timeout de rede.
-          if (timer) clearTimeout(timer);
+          if (received + value.length > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
           await onChunk(value);
           received += value.length;
           o.onProgress?.(received, total);
@@ -219,12 +234,11 @@ export class Net {
       }
       return received;
     } catch (e) {
-      if (o.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');
-      if (e instanceof NetError) throw e;
+      if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+      if (e instanceof NetError) { ctl?.abort(); throw e; }
       if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
-      throw new NetError(e instanceof Error ? e.message : String(e), 'network');
+      throw new NetError(e instanceof Error && e.message === 'falha de DNS' ? 'falha de DNS' : 'erro de rede', 'network');
     } finally {
-      if (timer) clearTimeout(timer);
       o.signal?.removeEventListener('abort', cancel);
     }
   }

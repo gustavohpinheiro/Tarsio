@@ -399,7 +399,7 @@ export class LiveScreen extends MainScreen {
         this.chView.refreshVisible();
         this.updateSide();
       } catch (e) {
-        this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e)));
+        this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw));
       }
     };
 
@@ -410,7 +410,7 @@ export class LiveScreen extends MainScreen {
       try {
         cands = epg.channelCandidates(it.id, input.value.trim(), 30);
       } catch (e) {
-        this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e)));
+        this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw));
       }
       items = [];
       if (binding?.manual || binding?.is_manual) {

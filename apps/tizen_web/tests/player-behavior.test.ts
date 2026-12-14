@@ -258,6 +258,25 @@ describe('reconexão com adaptador falso', () => {
     await vi.advanceTimersByTimeAsync(1000); expect(t.p.reconnecting).toBe(2);
     await vi.advanceTimersByTimeAsync(3000); expect(t.p.state).toBe('playing'); expect(t.p.reconnecting).toBe(0); t.p.stopAll();
   });
+  it.each(['HTTP 401', 'HTTP 403', 'HTTP 404'])('não repete erro permanente %s após reprodução', async message => {
+    const t = player(0); t.events.error(message);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(t.adapter.open).toHaveBeenCalledTimes(1);
+    expect(t.p.reconnectTotal).toBe(0);
+    expect(t.p.state).toBe('error'); t.p.stopAll();
+  });
+  it('parada durante a espera cancela todas as tentativas', async () => {
+    const t = player(3); t.events.error('network'); t.p.stopAll();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(t.adapter.open).toHaveBeenCalledTimes(1);
+  });
+  it('tempo esgotado de segmento após iniciar tenta sem trocar formato', async () => {
+    const t = player(0, true); t.events.error('timeout');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.adapter.open).toHaveBeenCalledTimes(2);
+    expect(t.adapter.open).toHaveBeenLastCalledWith(expect.stringMatching(/\.ts$/), expect.anything());
+    t.p.stopAll();
+  });
   it('queda após iniciar conserva o formato e tenta o mesmo fluxo', async () => {
     const t = player(0, true); expect(t.saved).not.toHaveBeenCalled(); t.events.error('erro de mídia 4');
     await vi.advanceTimersByTimeAsync(1000);

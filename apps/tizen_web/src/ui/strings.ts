@@ -1,5 +1,7 @@
 /** Textos da interface (pt-BR, en, es). Avisos e assistente vêm do núcleo Rust (`engine.t`). */
 
+import { diagnosticKey } from '../core/errors';
+
 export type Lang = 'pt-BR' | 'en' | 'es';
 
 type Row = [pt: string, en: string, es: string];
@@ -477,6 +479,7 @@ const S: Record<string, Row> = {
   'diagnosis.forbidden': ['Acesso negado pelo servidor: pode ser bloqueio da conta, da região ou do IP. Fale com o provedor. O Tarsio é apenas o reprodutor.', 'Access denied by the server: the account, region or IP may be blocked. Contact the provider. Tarsio is only the player.', 'Acceso denegado por el servidor: la cuenta, región o IP pueden estar bloqueadas. Habla con el proveedor. Tarsio es solo el reproductor.'],
   'diagnosis.auth': ['O provedor recusou o acesso. Confira usuário, senha e situação da conta com ele. O Tarsio é apenas o reprodutor.', 'The provider refused access. Check your username, password and account with them. Tarsio is only the player.', 'El proveedor rechazó el acceso. Comprueba usuario, contraseña y cuenta con él. Tarsio es solo el reproductor.'],
   'diagnosis.removed': ['O conteúdo não foi encontrado no provedor. Atualize a lista ou consulte-o. O Tarsio é apenas o reprodutor.', 'The content was not found at the provider. Refresh the playlist or contact them. Tarsio is only the player.', 'No se encontró el contenido en el proveedor. Actualiza la lista o consúltale. Tarsio es solo el reproductor.'],
+  'diagnosis.rate_limited': ['O servidor limitou os pedidos. Aguarde e tente novamente.', 'The server limited requests. Wait and try again.', 'El servidor limitó las solicitudes. Espera e inténtalo de nuevo.'],
   'diagnosis.provider_down': ['O servidor do provedor está indisponível. Tente novamente ou consulte-o. O Tarsio é apenas o reprodutor.', 'The provider server is unavailable. Retry or contact them. Tarsio is only the player.', 'El servidor del proveedor no está disponible. Inténtalo de nuevo o consúltale. Tarsio es solo el reproductor.'],
   'diagnosis.network': ['Não foi possível conectar. Confira a internet; se ela funcionar, consulte o provedor. O Tarsio é apenas o reprodutor.', 'Could not connect. Check your internet; if it works, contact the provider. Tarsio is only the player.', 'No se pudo conectar. Comprueba internet; si funciona, consulta al proveedor. Tarsio es solo el reproductor.'],
   'diagnosis.unsupported': ['Este aparelho não reconheceu o formato. Tente outro formato ou consulte seu provedor.', 'This device did not recognize the format. Try another format or contact your provider.', 'Este dispositivo no reconoce el formato. Prueba otro formato o consulta a tu proveedor.'],
@@ -622,6 +625,7 @@ const S: Record<string, Row> = {
   'epg.err_empty_keyword': ['Informe uma palavra-chave para o alerta.', 'Enter a keyword for the alert.', 'Introduce una palabra clave para la alerta.'],
   'epg.err_import_not_started': ['Importação do guia não iniciada.', 'Guide import has not started.', 'La importación de la guía no ha comenzado.'],
   'epg.err_import_incomplete': ['Importação do guia ainda está incompleta.', 'Guide import is still incomplete.', 'La importación de la guía aún está incompleta.'],
+  'epg.warn_incomplete': ['Guia incompleto: foram importados os dados disponíveis.', 'Incomplete guide: available data was imported.', 'Guía incompleta: se importaron los datos disponibles.'],
   'epg.err_catalog_changed': ['O catálogo mudou durante a importação do guia.', 'The catalogue changed while importing the guide.', 'El catálogo cambió durante la importación de la guía.'],
   'epg.err_invalid_xml': ['O arquivo XMLTV está inválido ou corrompido.', 'The XMLTV guide file is invalid or corrupted.', 'El archivo XMLTV no es válido o está dañado.'],
   'epg.err_io': ['Falha ao ler os dados da guia de programação.', 'Failed to read programme guide data.', 'Error al leer los datos de la guía.'],
@@ -817,7 +821,14 @@ export function sourceErrorText(error: string): string {
   return keys[error] ? tr(keys[error]) : tr('diagnosis.unknown');
 }
 
-export function epgErrorText(error: string): string {
+export function sourceFailureText(name: string, error: string, diagnostic: string | null): string {
+  const key = diagnostic && /^[a-z_]+$/.test(diagnostic) ? diagnostic : 'unknown';
+  const code = /^(source_invalid|source_truncated|source_invalid_ratio|source_empty|source_shrink_rejected|account_expired|account_disabled|account_auth)$/.test(error) ? error : key;
+  const message = error === 'source_shrink_rejected' ? sourceErrorText(error) : tr('status.error', name, key !== 'unknown' ? tr('diagnosis.' + key) : sourceErrorText(error));
+  return `${message} [${code}]`;
+}
+
+export function epgErrorText(error: string, raw?: { diagnostic_key?(json: string): string }): string {
   const code = error.trim().split(/[:\s]/)[0];
   const map: Record<string, string> = {
     epg_invalid_url: 'epg.err_invalid_url',
@@ -829,12 +840,14 @@ export function epgErrorText(error: string): string {
     epg_empty_keyword: 'epg.err_empty_keyword',
     epg_import_not_started: 'epg.err_import_not_started',
     epg_import_incomplete: 'epg.err_import_incomplete',
+    epg_incomplete: 'epg.warn_incomplete',
     epg_catalog_changed: 'epg.err_catalog_changed',
     epg_invalid_xml: 'epg.err_invalid_xml',
     epg_io_error: 'epg.err_io',
   };
-  if (map[code]) return tr(map[code]);
-  return error;
+  if (map[code]) return `${tr(map[code])} [${code}]`;
+  const key = diagnosticKey(raw, error) ?? 'unknown';
+  return `${tr('diagnosis.' + key)} [${key}]`;
 }
 
 

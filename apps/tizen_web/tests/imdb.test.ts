@@ -136,6 +136,21 @@ describe('entrega em fluxo e por faixas', () => {
     expect(seen).toEqual([2, 3]);
   });
 
+  it('encerra leitura e faixa que param de responder e aceita cancelamento', async () => {
+    vi.useFakeTimers();
+    try {
+      const abort = vi.fn();
+      const res = { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0),
+        body: { getReader: () => ({ read: () => new Promise<{ done: boolean; value?: Uint8Array }>(() => {}) }) } };
+      const stream = expect(pumpStream(res, () => {}, { abort })).rejects.toThrow('tempo esgotado');
+      await vi.advanceTimersByTimeAsync(30_000); await stream;
+      expect(abort).toHaveBeenCalledOnce();
+      const ctl = new AbortController();
+      const range = expect(pumpRanges('u', () => {}, { signal: ctl.signal, range: () => new Promise(() => {}) })).rejects.toThrow('cancelado');
+      ctl.abort(); await range;
+    } finally { vi.useRealTimers(); }
+  });
+
   it('assinatura = etag|last-modified', () => {
     const h = (m: Record<string, string>) => ({ headers: { get: (n: string) => m[n] ?? null } });
     expect(signatureOf(h({ etag: '"a"', 'last-modified': 'ontem' }))).toBe('"a"|ontem');
@@ -261,6 +276,36 @@ describe('ImdbManager', () => {
     expect(m.state.matched).toBe(2);
   });
 
+  it('não grava assinatura de notas quando o corpo falha', async () => {
+    const c = fakeCore(5, 0);
+    const n = fakeNet({ headers: { etag: 'nova' } });
+    const net = n.net as unknown as { open: (url: string, options?: unknown) => Promise<unknown> };
+    const original = net.open;
+    net.open = async (url, options) => url.includes('title.ratings') ? {
+      ok: true, status: 200, headers: { get: (name: string) => name === 'etag' ? 'nova' : null },
+      body: { getReader: () => ({ read: async () => { throw new Error('queda'); } }) },
+    } : original(url, options);
+    const m = manager(c, n); m.meta.signature = 'anterior';
+    await m.run(m.userPlan(false));
+    expect(m.state.error).not.toBeNull();
+    expect(m.meta.signature).toBe('anterior');
+    expect(c.log).not.toContain('merge');
+  });
+
+  it('refazer não apaga notas anteriores se o download falhar', async () => {
+    const c = fakeCore(5, 1); let state = 'anterior'; let duringJob = '';
+    const job = c.core.raw.imdb_job;
+    c.core.raw.imdb_state_json = () => state;
+    c.core.raw.imdb_clear = () => { state = 'vazio'; };
+    c.core.raw.imdb_set_state = json => { state = json; return 1; };
+    c.core.raw.imdb_job = year => { duringJob = state; return job(year); };
+    const m = manager(c, fakeNet({ status: 503 })); m.meta.fullAt = 123;
+    await m.run({ redo: true, full: true, ratings: false });
+    expect(duringJob).toBe('anterior'); expect(state).toBe('anterior');
+    expect(m.meta.fullAt).toBe(123); expect(m.state.error).toBeTruthy();
+    expect(c.log).not.toContain('merge');
+  });
+
   it('fallback quando o job não expõe matched() e oculta linha na UI', async () => {
     const c = fakeCore(4, 0);
     const origJob = c.core.raw.imdb_job;
@@ -320,9 +365,9 @@ describe('ImdbManager', () => {
   });
 
   it('refazer: limpa o cache e baixa tudo', async () => {
-    const c = fakeCore(0, 7);
+    const c = fakeCore(7, 7);
     const m = manager(c, fakeNet());
-    // com `redo` a fila vem do núcleo depois do clear; simulamos a fila cheia
+    // A fila completa é preparada antes de substituir o estado publicado.
     await m.run({ redo: true, full: true, ratings: false });
     expect(c.log[0]).toBe('clear');
   });

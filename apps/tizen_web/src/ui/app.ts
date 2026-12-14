@@ -42,7 +42,7 @@ import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
 import { SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
-import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, tr, type Lang } from './strings';
+import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
 import { TvRelay, allowRelayMessage } from '../core/relay';
@@ -371,7 +371,7 @@ export class App implements Ctx {
       player: this.playback,
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
-      failText: (name, err) => { const key = diagnosticKey(core.raw, err); return err === 'source_shrink_rejected' ? sourceErrorText(err) : tr('status.error', name, key && key !== 'unknown' ? tr('diagnosis.' + key) : sourceErrorText(err)); },
+      failText: (name, err) => sourceFailureText(name, err, diagnosticKey(core.raw, err)),
       onSourceTask: (source, state) => {
         const id = 'source:' + source.id;
         if (state !== 'done') this.backgroundStages.begin(id, tr(state === 'queued' ? 'loading.source_queued' : 'loading.source', source.name));
