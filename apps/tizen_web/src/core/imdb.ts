@@ -71,8 +71,8 @@ export function autoPlan(core: EngineApi, meta: ImdbMeta, queue: number, known: 
   return JSON.parse(core.ratings_auto_plan(meta.auto, meta.updatedAt, meta.checkedAt, meta.fullAt, queue, known, now));
 }
 
-export function planIsEmpty(p: ImdbPlan): boolean {
-  return !(p.full || p.ratings || p.redo);
+export function planIsEmpty(core: EngineApi, p: ImdbPlan): boolean {
+  return core.ratings_plan_is_empty(p.redo, p.full, p.ratings);
 }
 
 /** Download estimado (MB) do plano: 770 na passagem completa, 9 só nas notas, 0 nada. */
@@ -297,7 +297,7 @@ export class ImdbManager {
     // Evita construir a fila completa, cara, apenas para descartá-la.
     if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return false;
     const p = autoPlan(this.raw, this.meta, this.queue(), this.known(), this.d.nowSec());
-    if (planIsEmpty(p)) return false;
+    if (planIsEmpty(this.raw, p)) return false;
     void this.run(p);
     return true;
   }

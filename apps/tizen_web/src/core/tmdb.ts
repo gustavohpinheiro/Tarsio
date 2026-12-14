@@ -23,12 +23,7 @@ export const TMDB_ATTRIBUTION = 'Este produto usa a API do TMDB, mas não é end
 /** Chave no armazenamento de segredos (o mesmo das senhas Xtream; nunca nas preferências). */
 export const SECRET_REF = 'tmdb:key';
 const METADATA_BLOB_KEY = 'metadata-cache';
-export const WORKERS = 6;
-export const RATE_PER_SEC = 20;
-export const FLUSH_EVERY = 200;
-export const MAX_TRIES = 6;
 /** Segundos por item na primeira conferência (≈ pedidos por item ÷ limite de taxa). */
-const SECS_PER_ITEM = 2.6;
 
 export interface TmdbMeta {
   /** Conferir sozinho depois de atualizar as notas. */
@@ -64,20 +59,17 @@ export interface TmdbQueueItem {
   poster: string;
 }
 
-/** Estimativa em segundos de `n` itens: `ceil(n * 2,6 / 20)`. */
-export function estimateSecs(n: number): number {
-  return Math.ceil((n * SECS_PER_ITEM) / RATE_PER_SEC);
-}
-
-/** Espera `Retry-After` (segundos ou data); senão 2·2^tentativa; limitada a 60 s. */
-export function retryDelaySecs(header: string | null, attempt: number): number {
+type TmdbRules = Pick<EngineApi, 'tmdb_estimate_secs' | 'tmdb_retry_secs' | 'tmdb_rate_step'>;
+export function estimateSecs(core: TmdbRules, n: number): number { return core.tmdb_estimate_secs(n); }
+/** A casca interpreta a data HTTP; o núcleo calcula o atraso limitado. */
+export function retryDelaySecs(core: TmdbRules, header: string | null, attempt: number): number {
   const n = header == null ? NaN : Number(header);
-  if (Number.isFinite(n) && n >= 0) return Math.min(60, Math.ceil(n));
-  if (header) {
+  let after: number | null = Number.isFinite(n) && n >= 0 ? n : null;
+  if (after === null && header) {
     const t = Date.parse(header);
-    if (Number.isFinite(t)) return Math.min(60, Math.max(0, Math.ceil((t - Date.now()) / 1000)));
+    if (Number.isFinite(t)) after = (t - Date.now()) / 1000;
   }
-  return Math.min(60, 2 * Math.pow(2, attempt));
+  return core.tmdb_retry_secs(after, attempt, true);
 }
 
 export type SleepFn = (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -102,6 +94,7 @@ export class RateLimiter {
   private last: number;
 
   constructor(
+    private readonly core: TmdbRules,
     private readonly perSec: number,
     private readonly now: () => number = () => Date.now(),
     private readonly sleep: SleepFn = realSleep,
@@ -114,13 +107,11 @@ export class RateLimiter {
     for (;;) {
       if (signal?.aborted) throw new Error('cancelado');
       const t = this.now();
-      this.tokens = Math.min(this.perSec, this.tokens + ((t - this.last) / 1000) * this.perSec);
+      const step = JSON.parse(this.core.tmdb_rate_step(this.perSec, this.tokens, this.last, t)) as { tokens: number; wait_ms: number };
+      this.tokens = step.tokens;
       this.last = t;
-      if (this.tokens >= 1) {
-        this.tokens -= 1;
-        return;
-      }
-      await this.sleep(Math.ceil(((1 - this.tokens) / this.perSec) * 1000), signal);
+      if (step.wait_ms === 0) return;
+      await this.sleep(step.wait_ms, signal);
     }
   }
 }
@@ -170,13 +161,15 @@ export class TmdbManager {
   private readonly sleep: SleepFn;
   private readonly embeddedKey: string;
   private readonly detailLimiter: RateLimiter;
+  private readonly limits: { workers: number; rate: number; detail_rate: number; flush: number; tries: number; steps: number };
 
   constructor(private readonly d: TmdbDeps) {
+    this.limits = JSON.parse(d.core.raw.tmdb_default_limits());
     this.meta = { ...DEFAULT_TMDB_META, ...d.store.load<Partial<TmdbMeta>>(META_KEY, {}) };
     this.sleep = d.sleep ?? realSleep;
     const rawEmbedded = d.embeddedKey ?? (typeof __TN_TMDB_KEY__ !== 'undefined' && typeof __TN_TMDB_KEY__ === 'string' ? __TN_TMDB_KEY__ : '');
     this.embeddedKey = rawEmbedded.trim();
-    this.detailLimiter = new RateLimiter(d.ratePerSec ?? 10, undefined, this.sleep);
+    this.detailLimiter = new RateLimiter(d.core.raw, d.ratePerSec ?? this.limits.detail_rate, undefined, this.sleep);
   }
 
   private get raw(): EngineApi {
@@ -291,7 +284,7 @@ export class TmdbManager {
   }
 
   estimateSecs(n: number): number {
-    return estimateSecs(n);
+    return estimateSecs(this.raw, n);
   }
 
   get counts(): TmdbCounts {
@@ -330,7 +323,7 @@ export class TmdbManager {
    * token v4 `eyJ…`). 200 devolve o texto; 404 `missing`; 401 aborta tudo; 429 espera `Retry-After`;
    * o resto tem recuo exponencial e, esgotado, `TmdbSkip`. Nenhuma mensagem leva URL ou chave.
    */
-  private async request(path: string, key: string, signal: AbortSignal | undefined, tries: number = MAX_TRIES, limiter?: RateLimiter): Promise<Reply> {
+  private async request(path: string, key: string, signal: AbortSignal | undefined, tries: number = this.limits.tries, limiter?: RateLimiter): Promise<Reply> {
     const bearer = key.startsWith('eyJ');
     const url = TMDB_API + path + (bearer ? '' : (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
     const headers: Record<string, string> = bearer ? { Authorization: 'Bearer ' + key, Accept: 'application/json' } : { Accept: 'application/json' };
@@ -349,11 +342,12 @@ export class TmdbManager {
         if (signal?.aborted) throw new Error('cancelado');
         status = 0; // falha de rede: tenta de novo com recuo
       }
-      if (status === 200 || (status >= 200 && status < 300)) return { status: 'ok', body };
-      if (status === 404) return { status: 'missing' };
-      if (status === 401) throw new TmdbAuthError(tr('tmdb.key_rejected'));
-      if (attempt + 1 >= tries) break;
-      const secs = status === 429 ? retryDelaySecs(retryAfter, attempt) : Math.min(8, 0.5 * Math.pow(2, attempt));
+      const decision = this.raw.tmdb_response(status, false, attempt, tries);
+      if (decision === 'ok') return { status: 'ok', body };
+      if (decision === 'missing') return { status: 'missing' };
+      if (decision === 'auth') throw new TmdbAuthError(tr('tmdb.key_rejected'));
+      if (decision === 'skip') break;
+      const secs = decision === 'throttle' ? retryDelaySecs(this.raw, retryAfter, attempt) : this.raw.tmdb_retry_secs(null, attempt, false);
       await this.sleep(secs * 1000, signal);
     }
     throw new TmdbSkip('falha');
@@ -413,7 +407,7 @@ export class TmdbManager {
 
   private async checkAll(queue: TmdbQueueItem[], key: string): Promise<void> {
     const signal = this.ctl?.signal;
-    const limiter = new RateLimiter(this.d.ratePerSec ?? RATE_PER_SEC, undefined, this.sleep);
+    const limiter = new RateLimiter(this.raw, this.d.ratePerSec ?? this.limits.rate, undefined, this.sleep);
     let next = 0;
     let stop: unknown = null;
     let fails = 0;
@@ -432,11 +426,11 @@ export class TmdbManager {
           oks++;
           this.pending.push(rec);
           if (/"tmdb_id":[1-9]/.test(rec) && /"imdb_id":"tt/.test(rec)) this.state.confirmed++;
-          if (this.pending.length >= FLUSH_EVERY) await this.flush();
+          if (this.pending.length >= this.limits.flush) await this.flush();
         } catch (e) {
           if (e instanceof TmdbSkip) {
             // sem acesso nenhum depois de vários itens seguidos: não adianta insistir
-            if (++fails >= 20 && oks === 0) {
+            if (this.raw.tmdb_stop_failures(++fails, oks)) {
               stop = new Error(tr('tmdb.net_error'));
               return;
             }
@@ -449,7 +443,7 @@ export class TmdbManager {
         this.emit();
       }
     };
-    const n = Math.max(1, Math.min(this.d.workers ?? WORKERS, queue.length));
+    const n = this.raw.tmdb_worker_count(this.d.workers ?? this.limits.workers, queue.length);
     const all: Promise<void>[] = [];
     for (let i = 0; i < n; i++) all.push(worker());
     await Promise.all(all);
@@ -462,7 +456,7 @@ export class TmdbManager {
     if (!make) throw new TmdbSkip('sem suporte');
     const session = make(JSON.stringify(item));
     try {
-      for (let guard = 0; guard < 40; guard++) {
+      for (let guard = 0; guard < this.limits.steps; guard++) {
         const path = session.step();
         if (path === '') {
           // `{"rec":{...},"title":...}`: extrai o `rec` como texto, sem passar por número JS
@@ -470,7 +464,7 @@ export class TmdbManager {
           if (!m) throw new TmdbSkip('resposta inesperada');
           return m[1];
         }
-        const r = await this.request(path, key, signal, MAX_TRIES, limiter);
+        const r = await this.request(path, key, signal, this.limits.tries, limiter);
         if (r.status === 'missing') session.feed_missing();
         else session.feed(r.body);
       }

@@ -125,6 +125,7 @@ pub fn subtitle_delay(delay: f64, avplay: bool) -> f64 { if avplay { delay.max(0
 
 #[derive(Debug, Serialize)]
 pub struct RatingsPlan { pub redo: bool, pub full: bool, pub ratings: bool }
+pub fn ratings_plan_is_empty(redo: bool, full: bool, ratings: bool) -> bool { !(redo || full || ratings) }
 pub fn ratings_estimated_mb(full: bool, ratings: bool) -> u32 { if full { 770 } else if ratings { 9 } else { 0 } }
 pub fn ratings_user_plan(redo: bool, queue: u32, known: u32) -> RatingsPlan {
     RatingsPlan { redo, full: redo || queue > 0, ratings: !redo && known > 0 }
@@ -137,6 +138,28 @@ pub fn ratings_auto_plan(auto: bool, updated: f64, checked: f64, full_at: f64, q
 #[allow(clippy::too_many_arguments)]
 pub fn tmdb_auto_eligible(supported: bool, running: bool, auth_failed: bool, has_user_key: bool, auto: bool, imdb_updated: bool, imdb_running: bool, queue: u32, unapplied: u32) -> bool {
     supported && !running && !auth_failed && has_user_key && auto && imdb_updated && !imdb_running && (queue > 0 || unapplied > 0)
+}
+pub fn tmdb_estimate_secs(n: f64) -> f64 { (n * 2.6 / 20.0).ceil() }
+pub fn tmdb_default_limits() -> &'static str { r#"{"workers":6,"rate":20,"detail_rate":10,"flush":200,"tries":6,"steps":40}"# }
+pub fn tmdb_response(status: u32, ok: bool, attempt: u32, tries: u32) -> &'static str {
+    if status == 200 || (200..300).contains(&status) || ok { "ok" }
+    else if status == 404 { "missing" }
+    else if status == 401 { "auth" }
+    else if attempt.saturating_add(1) >= tries { "skip" }
+    else if status == 429 { "throttle" } else { "retry" }
+}
+pub fn tmdb_worker_count(configured: u32, queue: u32) -> u32 { configured.min(queue).max(1) }
+pub fn tmdb_stop_failures(failures: u32, successes: u32) -> bool { failures >= 20 && successes == 0 }
+pub fn tmdb_retry_secs(retry_after: Option<f64>, attempt: u32, throttled: bool) -> f64 {
+    if throttled { retry_after.map_or_else(|| (2.0 * 2f64.powf(attempt as f64)).min(60.0), |v| v.ceil().clamp(0.0, 60.0)) }
+    else { (0.5 * 2f64.powf(attempt as f64)).min(8.0) }
+}
+#[derive(Serialize)]
+pub struct RateStep { pub tokens: f64, pub wait_ms: f64 }
+pub fn tmdb_rate_step(rate: f64, tokens: f64, last: f64, now: f64) -> RateStep {
+    let available = rate.min(tokens + ((now - last) / 1000.0) * rate);
+    if available >= 1.0 { RateStep { tokens: available - 1.0, wait_ms: 0.0 } }
+    else { RateStep { tokens: available, wait_ms: (((1.0 - available) / rate) * 1000.0).ceil() } }
 }
 
 /// Resolução efetiva informada pelo decodificador, não pelo título da lista.
@@ -241,12 +264,27 @@ mod seek_tests {
         use super::*;
         let now = 10_000_000.;
         assert!(ratings_user_plan(true, 0, 10).full);
+        assert!(ratings_plan_is_empty(false, false, false));
+        assert!(!ratings_plan_is_empty(false, false, true));
         assert!(!ratings_auto_plan(true, 0., 0., 0., 100, 10, now).full);
         assert!(!ratings_auto_plan(true, 1., now, now - 30. * 86400., 24, 10, now).full);
         assert!(ratings_auto_plan(true, 1., now, now - 30. * 86400., 25, 10, now).full);
         assert!(ratings_auto_plan(true, 1., now - 7. * 86400., now, 0, 10, now).ratings);
         assert!(!tmdb_auto_eligible(true, false, false, false, true, true, false, 5, 0));
         assert!(tmdb_auto_eligible(true, false, false, true, true, true, false, 5, 0));
+        assert_eq!(tmdb_estimate_secs(100.), 13.);
+        assert_eq!(tmdb_retry_secs(None, 2, true), 8.);
+        assert_eq!(tmdb_retry_secs(Some(999.), 0, true), 60.);
+        assert_eq!(tmdb_response(401, false, 0, 6), "auth");
+        assert_eq!(tmdb_response(429, false, 5, 6), "skip");
+        assert_eq!(tmdb_response(429, false, 0, 6), "throttle");
+        assert_eq!(tmdb_worker_count(6, 3), 3);
+        assert!(!tmdb_stop_failures(19, 0));
+        assert!(tmdb_stop_failures(20, 0));
+        assert!(!tmdb_stop_failures(20, 1));
+        let step = tmdb_rate_step(20., 0., 0., 0.);
+        assert_eq!(step.wait_ms, 50.);
+        assert_eq!(tmdb_rate_step(20., step.tokens, 0., 50.).tokens, 0.);
     }
 
     #[test]

@@ -73,15 +73,15 @@ describe('plano de atualização', () => {
   });
 
   it('automático: nunca na primeira vez, semanal só as notas, passagem completa só 30 dias + 25 itens', () => {
-    expect(planIsEmpty(autoPlan(planCore, meta({}), 100, 10, NOW))).toBe(true);
+    expect(planIsEmpty(planCore, autoPlan(planCore, meta({}), 100, 10, NOW))).toBe(true);
     const m = meta({ updatedAt: NOW - 100, checkedAt: NOW - 100, fullAt: NOW - 100 });
-    expect(planIsEmpty(autoPlan(planCore, m, 100, 10, NOW))).toBe(true);
+    expect(planIsEmpty(planCore, autoPlan(planCore, m, 100, 10, NOW))).toBe(true);
     const week = meta({ updatedAt: 1, checkedAt: NOW - AUTO_INTERVAL_SECS - 5, fullAt: NOW - 100 });
     expect(autoPlan(planCore, week, 100, 10, NOW)).toEqual({ redo: false, full: false, ratings: true });
     const old = meta({ updatedAt: 1, checkedAt: NOW - 100, fullAt: NOW - AUTO_FULL_GAP_SECS - 5 });
     expect(autoPlan(planCore, old, 24, 10, NOW).full).toBe(false);
     expect(autoPlan(planCore, old, 25, 10, NOW).full).toBe(true);
-    expect(planIsEmpty(autoPlan(planCore, meta({ updatedAt: 1, checkedAt: 1, auto: false }), 100, 10, NOW))).toBe(true);
+    expect(planIsEmpty(planCore, autoPlan(planCore, meta({ updatedAt: 1, checkedAt: 1, auto: false }), 100, 10, NOW))).toBe(true);
   });
 });
 
@@ -175,6 +175,7 @@ function fakeCore(queue: number, known: number) {
   const jobs: FakeJob[] = [];
   let q = queue;
   const raw = {
+    ratings_plan_is_empty: planCore.ratings_plan_is_empty.bind(planCore),
     ratings_user_plan: planCore.ratings_user_plan.bind(planCore),
     ratings_auto_plan: planCore.ratings_auto_plan.bind(planCore),
     imdb_queue_count: () => q,

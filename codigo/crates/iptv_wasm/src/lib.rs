@@ -97,11 +97,19 @@ impl Engine {
     }
     pub fn subtitle_delay(&self, delay: f64, avplay: bool) -> f64 { iptv_core::playback::subtitle_delay(delay, avplay) }
     pub fn ratings_user_plan(&self, redo: bool, queue: u32, known: u32) -> String { serde_json::to_string(&iptv_core::playback::ratings_user_plan(redo, queue, known)).unwrap() }
+    pub fn ratings_plan_is_empty(&self, redo: bool, full: bool, ratings: bool) -> bool { iptv_core::playback::ratings_plan_is_empty(redo, full, ratings) }
     pub fn ratings_estimated_mb(&self, full: bool, ratings: bool) -> u32 { iptv_core::playback::ratings_estimated_mb(full, ratings) }
     #[allow(clippy::too_many_arguments)]
     pub fn ratings_auto_plan(&self, auto: bool, updated: f64, checked: f64, full_at: f64, queue: u32, known: u32, now: f64) -> String { serde_json::to_string(&iptv_core::playback::ratings_auto_plan(auto, updated, checked, full_at, queue, known, now)).unwrap() }
     #[allow(clippy::too_many_arguments)]
     pub fn tmdb_auto_eligible(&self, supported: bool, running: bool, auth_failed: bool, has_user_key: bool, auto: bool, imdb_updated: bool, imdb_running: bool, queue: u32, unapplied: u32) -> bool { iptv_core::playback::tmdb_auto_eligible(supported, running, auth_failed, has_user_key, auto, imdb_updated, imdb_running, queue, unapplied) }
+    pub fn tmdb_estimate_secs(&self, n: f64) -> f64 { iptv_core::playback::tmdb_estimate_secs(n) }
+    pub fn tmdb_default_limits(&self) -> String { iptv_core::playback::tmdb_default_limits().to_owned() }
+    pub fn tmdb_response(&self, status: u32, ok: bool, attempt: u32, tries: u32) -> String { iptv_core::playback::tmdb_response(status, ok, attempt, tries).to_owned() }
+    pub fn tmdb_worker_count(&self, configured: u32, queue: u32) -> u32 { iptv_core::playback::tmdb_worker_count(configured, queue) }
+    pub fn tmdb_stop_failures(&self, failures: u32, successes: u32) -> bool { iptv_core::playback::tmdb_stop_failures(failures, successes) }
+    pub fn tmdb_retry_secs(&self, after: Option<f64>, attempt: u32, throttled: bool) -> f64 { iptv_core::playback::tmdb_retry_secs(after, attempt, throttled) }
+    pub fn tmdb_rate_step(&self, rate: f64, tokens: f64, last: f64, now: f64) -> String { serde_json::to_string(&iptv_core::playback::tmdb_rate_step(rate, tokens, last, now)).unwrap_or_default() }
 
     pub fn video_resolution(&self, width: f64, height: f64) -> String { iptv_core::playback::video_resolution(width, height).to_owned() }
     pub fn video_codec(&self, codec: &str) -> String { iptv_core::playback::video_codec(codec).to_owned() }

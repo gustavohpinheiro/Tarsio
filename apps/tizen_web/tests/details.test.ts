@@ -17,6 +17,13 @@ function makeMockCore() {
   const store = new Map<string, MediaMetadata>();
   const raw: Record<string, unknown> = {
     tmdb_auto_eligible: real.tmdb_auto_eligible.bind(real),
+    tmdb_response: real.tmdb_response.bind(real),
+    tmdb_worker_count: real.tmdb_worker_count.bind(real),
+    tmdb_stop_failures: real.tmdb_stop_failures.bind(real),
+    tmdb_default_limits: real.tmdb_default_limits.bind(real),
+    tmdb_rate_step: real.tmdb_rate_step.bind(real),
+    tmdb_retry_secs: real.tmdb_retry_secs.bind(real),
+    tmdb_estimate_secs: real.tmdb_estimate_secs.bind(real),
     load_m3u: () => '{}',
     load_m3u_begin: () => {},
     load_m3u_push: () => {},
