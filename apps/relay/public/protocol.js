@@ -88,7 +88,11 @@ export class SecureChannel {
     const result = new Uint8Array(entry.size); let offset = 0;
     for (const p of entry.parts) { result.set(p, offset); offset += p.length; }
     const value = JSON.parse(dec.decode(result));
-    if (this.onReceive) this.onReceive(Object.fromEntries(this.received));
+    if (this.onReceive) {
+      const received = {};
+      for (const [key, counter] of this.received) received[key] = counter;
+      this.onReceive(received);
+    }
     this.pending.delete(id); return value;
   }
 }

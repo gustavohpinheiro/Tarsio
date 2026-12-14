@@ -239,6 +239,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [devTools()],
   worker: { format: 'iife', rollupOptions: { output: { inlineDynamicImports: true } } },
   define: {
+    // wasm-bindgen usa globalThis, ausente no Chromium 69; self existe também nos Workers.
+    ...(mode === 'test' ? {} : { globalThis: 'self' }),
     __TN_TEST__: JSON.stringify(testConfig(mode)),
     __TN_TMDB_KEY__: JSON.stringify(readEmbeddedTmdbKey()),
   },

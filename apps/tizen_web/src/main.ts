@@ -7,20 +7,6 @@ import { App } from './ui/app';
 import { browserDeviceLang, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
 import { applyTheme } from './ui/theme';
 
-/** `gap` em flexbox só existe no Chromium 84+; sem ele, o CSS usa margens (classe `no-flexgap`). */
-function supportsFlexGap(): boolean {
-  const d = document.createElement('div');
-  d.style.display = 'flex';
-  d.style.flexDirection = 'column';
-  d.style.rowGap = '1px';
-  d.appendChild(document.createElement('div'));
-  d.appendChild(document.createElement('div'));
-  document.body.appendChild(d);
-  const ok = d.scrollHeight === 1;
-  d.remove();
-  return ok;
-}
-
 function buildStage(): void {
   const app = document.getElementById('app') as HTMLElement;
   app.innerHTML = '<div id="stage"><div id="video-host"></div><div id="ui"></div></div>';
@@ -34,7 +20,6 @@ async function boot(): Promise<void> {
   try {
   buildStage();
   document.addEventListener('visibilitychange', () => document.body.classList.toggle('page-hidden', document.hidden));
-  if (!supportsFlexGap()) document.body.classList.add('no-flexgap');
   const kvStore = new Store(createKV());
   const rawPrefs = kvStore.load<Partial<Prefs>>('prefs', {});
   const savedSettings = kvStore.load<{ language?: Lang } | null>('settings', null);
