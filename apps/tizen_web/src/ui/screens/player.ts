@@ -8,10 +8,8 @@ import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
-import { classifyQuality, streamType, type AspectMode } from '../../player/adapter';
-import { seekStep } from '../../player/seek';
+import { streamType, type AspectMode } from '../../player/adapter';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
-import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS } from '../dom';
 import { loadingIndicator, setLoadingLabel } from '../loading';
@@ -64,7 +62,7 @@ export class PlayerScreen implements Screen {
   private seekMenuIndex = 0;
   private seekSeconds = 10;
   private subtitle = h('div', { class: 'subtitle-layer' });
-  private subtitleQueue = new SubtitleQueue();
+  private subtitleQueue: SubtitleQueue;
   private subtitleTick: ReturnType<typeof setInterval> | undefined;
   private subtitleLastId: string | null = null;
   private subtitleLastPos = 0;
@@ -89,6 +87,7 @@ export class PlayerScreen implements Screen {
   private btnCredits: HTMLElement;
 
   constructor(private readonly ctx: Ctx) {
+    this.subtitleQueue = new SubtitleQueue(ctx.core.raw);
     const savedSeek = ctx.prefs?.().seekStepSeconds;
     if (savedSeek && SEEK_STEPS.includes(savedSeek)) this.seekSeconds = savedSeek;
     this.clock = h('div', { class: 'player-clock' });
@@ -117,10 +116,10 @@ export class PlayerScreen implements Screen {
       });
       return b;
     };
-    this.btnRew = mk(tr('player.rew'), 'rewind', () => ctx.playback.seekBy(-this.seekSeconds * 1000), '', 'vod');
+    this.btnRew = mk(tr('player.rew'), 'rewind', () => { this.subtitleQueue.clear(); ctx.playback.seekBy(-this.seekSeconds * 1000); }, '', 'vod');
     this.btnPlay = mk(tr('player.pause'), 'pause', () => ctx.playback.togglePause(), 'main', 'vod');
     this.focusedButton = this.btnPlay;
-    this.btnFwd = mk(tr('player.fwd'), 'forward', () => ctx.playback.seekBy(this.seekSeconds * 1000), '', 'vod');
+    this.btnFwd = mk(tr('player.fwd'), 'forward', () => { this.subtitleQueue.clear(); ctx.playback.seekBy(this.seekSeconds * 1000); }, '', 'vod');
     this.btnDown = mk(tr('player.channel_down'), 'channelDown', () => this.channelStep('ch_down'), '', 'live');
     this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => this.channelStep('ch_up'), '', 'live');
     const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
@@ -173,7 +172,7 @@ export class PlayerScreen implements Screen {
     this.showOsd();
     if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
-    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || pos + 2000 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
+    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
     this.subtitleTick = setInterval(() => this.drawSubtitle(), 100);
 
     this.checkPrompt();
@@ -231,7 +230,7 @@ export class PlayerScreen implements Screen {
     if (st === 'error' && this.last.errorState !== st) this.showOsd();
     this.last.errorState = st;
     let msg = '';
-    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, PlaybackController.MAX_RETRIES);
+    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, pb.maxRetries);
     else if (st === 'error') msg = pb.errorMessage();
     else if (st === 'loading') msg = tr('player.connecting');
     else if (st === 'buffering') {
@@ -277,7 +276,7 @@ export class PlayerScreen implements Screen {
     const tag = entry ? episodeTag(entry) : '';
     this.set('name', this.chName, tag ? `${ch.name}  ·  ${tag}` : ch.name);
     const quality = pb.adapter.videoQuality?.() || null;
-    const grade = classifyQuality(quality);
+    const grade = quality ? this.ctx.core.raw.video_resolution(quality.width, quality.height) || null : null;
     const signature = [grade, quality?.hdr, quality?.codec].join('|');
     if (this.last.quality !== signature) {
       this.last.quality = signature;
@@ -359,9 +358,9 @@ export class PlayerScreen implements Screen {
     const mark = this.ctx.prefs().introBySeries?.[sid]; if (!mark) return null;
     const pos = this.ctx.playback.adapter.position();
     const raw = this.ctx.core.raw;
-    return raw.intro_skip_target ? raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null : pos >= mark.startMs && pos < mark.endMs ? mark.endMs : null;
+    return raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null;
   }
-  private skipIntro(): void { const target = this.introTarget(); if (target !== null) this.ctx.playback.adapter.seekTo(target); }
+  private skipIntro(): void { const target = this.introTarget(); if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(target); } }
   private introMenu(): void {
     const sid = this.seriesId(); if (!sid) return;
     const current = this.ctx.prefs().introBySeries ?? {};
@@ -384,7 +383,8 @@ export class PlayerScreen implements Screen {
 
   private updateConveniences(): void {
     const pb = this.ctx.playback; const id = pb.currentId; const now = Date.now();
-    if (this.sleepDeadline && now >= this.sleepDeadline || this.sleepAtEnd && pb.state === 'ended') {
+    const rules = this.ctx.core.raw;
+    if (rules.sleep_due(this.sleepDeadline, now, this.sleepAtEnd, pb.state === 'ended')) {
       this.sleepDeadline = 0; this.sleepAtEnd = false; this.nextId = null; this.nextCard.style.display = 'none';
       if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
       if (this.active) { pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); }
@@ -392,12 +392,11 @@ export class PlayerScreen implements Screen {
       return;
     }
     const duration = pb.adapter.duration(), position = pb.adapter.position();
-    const endSoon = this.sleepAtEnd && duration > 0 && duration - position <= 60_000;
-    if (!this.sleepWarned && (this.sleepDeadline > 0 && this.sleepDeadline - now <= 60_000 || endSoon)) {
+    if (rules.sleep_warning(this.sleepDeadline, now, this.sleepAtEnd, duration, position, this.sleepWarned)) {
       this.sleepWarned = true; this.sleepWarningOpen = true;
       this.ctx.modal.choose(tr('sleep.warning'), [
         { label: tr('sleep.extend'), value: true }, { label: tr('sleep.keep'), value: false },
-      ], extend => { this.sleepWarningOpen = false; if (extend) { this.sleepDeadline = (this.sleepAtEnd ? Date.now() : this.sleepDeadline) + 15 * 60_000; this.sleepAtEnd = false; this.sleepWarned = false; } }, () => { this.sleepWarningOpen = false; });
+      ], extend => { this.sleepWarningOpen = false; if (extend) { this.sleepDeadline = rules.sleep_extend(this.sleepDeadline, Date.now(), this.sleepAtEnd); this.sleepAtEnd = false; this.sleepWarned = false; } }, () => { this.sleepWarningOpen = false; });
     }
     if (!this.active) return;
     if (id !== this.nextFor) { this.nextFor = id; this.nextId = null; this.nextDeadline = 0; this.nextDismissed = null; this.nextCard.style.display = 'none'; }
@@ -406,13 +405,13 @@ export class PlayerScreen implements Screen {
     const sid = this.seriesId();
     const credits = (sid ? this.ctx.prefs().creditsBySeries?.[sid] : undefined) ?? this.ctx.prefs().creditsByTitle?.[id];
     const automatic = this.ctx.prefs().autoNextEpisode !== false;
-    const due = pb.state === 'ended' || (this.ctx.core.raw.next_episode_due?.(pos, dur, credits) ?? (credits && credits > 0 && (!dur || credits < dur) ? pos >= credits : dur > 0 && pos >= Math.max(0, dur - 20_000)));
-    if (!this.nextId && (automatic ? (pb.state === 'playing' || pb.state === 'ended') && due : pb.state === 'ended')) {
+    const due = pb.state === 'ended' || rules.next_episode_due(pos, dur, credits);
+    if (!this.nextId && rules.next_offer(automatic, pb.state === 'playing', pb.state === 'ended', due)) {
       const next = pb.nextEpisodeOf(id);
-      if (next) { this.nextId = next.id; this.nextDeadline = automatic ? now + 10_000 : 0; this.nextFocus = 0; this.nextCard.style.display = 'block'; }
+      if (next) { this.nextId = next.id; this.nextDeadline = rules.next_deadline(now, automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }
     }
     if (this.nextId) {
-      const seconds = Math.max(0, Math.ceil((this.nextDeadline - now) / 1000));
+      const seconds = rules.next_seconds(this.nextDeadline, now);
       this.nextText.textContent = this.nextDeadline ? tr('series.next_countdown', seconds) : tr('player.next_ep');
       this.nextNow.classList.toggle('focus', this.nextFocus === 0); this.nextCancel.classList.toggle('focus', this.nextFocus === 1);
       if (this.nextDeadline && !seconds) this.playNext();
@@ -425,7 +424,7 @@ export class PlayerScreen implements Screen {
     if (!this.ctx.playback.live) options.push({ label: tr('sleep.end'), value: -1 });
     options.push({ label: tr('sleep.off'), value: 0 });
     this.ctx.modal.choose(tr('sleep.menu'), options, n => {
-      this.sleepAtEnd = n === -1; this.sleepDeadline = n > 0 ? Date.now() + n * 60_000 : 0; this.sleepWarned = false;
+      this.sleepAtEnd = n === -1; this.sleepDeadline = this.ctx.core.raw.sleep_deadline(Date.now(), n); this.sleepWarned = false;
       if (this.sleepAtEnd) this.cancelNext();
     });
   }
@@ -560,7 +559,7 @@ export class PlayerScreen implements Screen {
     if (dur <= 0) return;
     if (this.seekDirection !== direction || this.seekTarget === null) this.seekCount = 0;
     this.seekDirection = direction;
-    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) + direction * seekStep(this.seekCount++)));
+    this.seekTarget = Math.max(0, Math.min(dur - 1000, (this.seekTarget === null ? pb.adapter.position() : this.seekTarget) + direction * this.ctx.core.raw.seek_step_ms(this.seekCount++)));
     this.timeline = true;
     if (this.seekTimer) clearTimeout(this.seekTimer);
     this.seekTimer = setTimeout(() => this.finishSeek(true), 700);
@@ -569,7 +568,7 @@ export class PlayerScreen implements Screen {
 
   private finishSeek(commit: boolean): void {
     if (this.seekTimer) clearTimeout(this.seekTimer);
-    if (commit && this.seekTarget !== null) this.ctx.playback.adapter.seekTo(this.seekTarget);
+    if (commit && this.seekTarget !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(this.seekTarget); }
     this.seekTarget = null; this.seekCount = 0; this.seekDirection = 0; this.draw();
   }
 
@@ -577,7 +576,7 @@ export class PlayerScreen implements Screen {
     const pb = this.ctx.playback;
     const id = pb.currentId;
     const pos = pb.adapter.position();
-    if (id !== this.subtitleLastId || pos + 2000 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
+    if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
     this.subtitleLastPos = pos;
     const prefs = this.ctx.prefs();
     const style = { ...DEFAULT_SUBTITLE_STYLE, ...prefs.subtitleStyle };
@@ -585,7 +584,7 @@ export class PlayerScreen implements Screen {
     if (styleKey !== this.subtitleStyleKey) { Object.assign(this.subtitle.style, subtitleCss(style)); this.subtitle.classList.toggle('subtitle-shadow', style.background === 'shadow'); this.subtitleStyleKey = styleKey; }
     const delay = (id ? prefs.subtitleDelayByTitle?.[id] : undefined) ?? prefs.subtitleDelayMs ?? 0;
     if (this.subtitleEnabled) for (const cue of pb.adapter.subtitleCues?.(pos) ?? []) this.subtitleQueue.add(cue);
-    const text = this.subtitleQueue.textAt(pos, effectiveSubtitleDelay(delay, pb.adapter.name));
+    const text = this.subtitleQueue.textAt(pos, effectiveSubtitleDelay(this.ctx.core.raw, delay, pb.adapter.name));
     if (this.last.subtitle !== text) { this.last.subtitle = text; this.subtitle.innerHTML = safeSubtitleMarkup(text); }
   }
 
@@ -632,7 +631,7 @@ export class PlayerScreen implements Screen {
       const prefs = this.ctx.prefs();
       const source = this.ctx.snap().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
       if (!source) return;
-      const updated = rememberChannelFormat(prefs.xtreamChannelFormats, id, format, prefs.xtreamFormats?.[source.id] ?? 'ts');
+      const updated = rememberChannelFormat(this.ctx.core.raw, prefs.xtreamChannelFormats, id, format, prefs.xtreamFormats?.[source.id] ?? 'ts');
       if (updated) this.ctx.savePrefs({ xtreamChannelFormats: updated });
       pb.reopenFormat(); this.showOsd();
     }, () => this.showOsd());

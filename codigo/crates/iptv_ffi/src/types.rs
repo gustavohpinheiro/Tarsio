@@ -69,6 +69,18 @@ impl From<RuntimeError> for FfiError {
 
 // -------------------------------------------------------------------- enums
 
+/// Categoria visual de um selo reconhecido em nome ou grupo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum QualityBadgeKind { Res4k, ResFhd, ResHd, ResSd, Hdr, Codec, Lang }
+
+/// Selo de qualidade, codec ou idioma apresentado pela interface.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QualityBadgeInfo { pub label: String, pub kind: QualityBadgeKind }
+
+/// Título limpo e selos extraídos sem modificar o item original.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QualityInfo { pub title: String, pub badges: Vec<QualityBadgeInfo> }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MediaKind {
     Live,

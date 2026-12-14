@@ -316,12 +316,52 @@ export interface TmdbSessionApi {
 
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
-  next_episode_due?(position: number, duration: number, credits?: number): boolean;
-  intro_skip_target?(position: number, start: number, end: number): number | undefined;
+  seek_step_ms(repetitions: number): number;
+  resolve_logical_key(base: string, overrideKey: string): string;
+  allow_key_remap(validCode: boolean, backCode: boolean, existing: string, action: string): boolean;
+  key_profile(ua: string, tizen: boolean, webos: boolean): string;
+  subtitle_add(queue: string, cue: string): string;
+  subtitle_text(queue: string, position: number, delay: number): string;
+  subtitle_queue(): { add(text: string, start: number, end: number): void; text_at(position: number, delay: number): string; clear(): void; free(): void };
+  subtitle_delay(delay: number, avplay: boolean): number;
+  ratings_user_plan(redo: boolean, queue: number, known: number): string;
+  ratings_plan_is_empty(redo: boolean, full: boolean, ratings: boolean): boolean;
+  ratings_estimated_mb(full: boolean, ratings: boolean): number;
+  ratings_auto_plan(auto: boolean, updated: number, checked: number, fullAt: number, queue: number, known: number, now: number): string;
+  tmdb_auto_eligible(supported: boolean, running: boolean, authFailed: boolean, hasUserKey: boolean, auto: boolean, imdbUpdated: boolean, imdbRunning: boolean, queue: number, unapplied: number): boolean;
+  tmdb_estimate_secs(n: number): number;
+  tmdb_default_limits(): string;
+  tmdb_response(status: number, ok: boolean, attempt: number, tries: number): string;
+  tmdb_worker_count(configured: number, queue: number): number;
+  tmdb_stop_failures(failures: number, successes: number): boolean;
+  tmdb_retry_secs(after: number | null, attempt: number, throttled: boolean): number;
+  tmdb_rate_step(rate: number, tokens: number, last: number, now: number): string;
+  video_resolution(width: number, height: number): string;
+  video_codec(codec: string): string;
+  video_hdr(info: string): boolean;
+  video_layout(rect: string, mode: string, width: number, height: number, sar: number | null, automatic: boolean): string;
+  next_episode_due(position: number, duration: number, credits?: number): boolean;
+  intro_skip_target(position: number, start: number, end: number): number | undefined;
+  sleep_due(deadline: number, now: number, atEnd: boolean, ended: boolean): boolean;
+  sleep_warning(deadline: number, now: number, atEnd: boolean, duration: number, position: number, warned: boolean): boolean;
+  sleep_deadline(now: number, minutes: number): number;
+  sleep_extend(deadline: number, now: number, atEnd: boolean): number;
+  next_offer(automatic: boolean, playing: boolean, ended: boolean, due: boolean): boolean;
+  next_deadline(now: number, automatic: boolean): number;
+  next_seconds(deadline: number, now: number): number;
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;
   xtream_live_format?(url: string, format: string): string | undefined;
   diagnostic_key?(evidence_json: string): string;
-  playback_retry_delay?(attempt: number): number | undefined;
+  playback_retry_delay(attempt: number): number | undefined;
+  playback_retry_count(): number;
+  alternate_live_format(live: boolean, current: string, tried: boolean, hasOpen: boolean, played: boolean, error: string, online: boolean): string;
+  remember_live_format(formats: string, id: string, format: string, account: string): string;
+  player_error_kind(message: string, played: boolean): string;
+  retryable_player_error(kind: string): boolean;
+  can_reconnect(hasOpen: boolean, played: boolean, hasId: boolean, kind: string): boolean;
+  other_connections(active: number, includesSelf: boolean): number;
+  fresh_connection_info(checkedAt: number, now: number): boolean;
+  connection_warning(shown: boolean, max: number, active: number, checkedAt: number, now: number): boolean;
   buffer_timeout_seconds?(buffer_ms: number): number;
   load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
   /** Carga em fluxo: `begin`, vários `push` (pedaços do texto) e `end` (pico de memória = 1 pedaço). */

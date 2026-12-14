@@ -24,6 +24,28 @@ fn ids(json: &str) -> Result<Vec<String>, JsError> {
     serde_json::from_str(json).map_err(|e| js(e.to_string()))
 }
 
+/// Fila de legendas mantida no wasm para evitar serializar todas as falas a cada quadro.
+#[wasm_bindgen]
+pub struct SubtitleBuffer {
+    cues: Vec<iptv_core::playback::SubtitleCue>,
+}
+
+#[wasm_bindgen]
+impl SubtitleBuffer {
+    /// Adiciona uma fala válida, preservando a deduplicação e o limite do núcleo.
+    pub fn add(&mut self, text: &str, start_ms: f64, end_ms: f64) {
+        iptv_core::playback::subtitle_add(&mut self.cues, iptv_core::playback::SubtitleCue {
+            text: text.to_owned(), start_ms, end_ms,
+        });
+    }
+    /// Retorna as falas visíveis na posição e atraso solicitados.
+    pub fn text_at(&self, position: f64, delay: f64) -> String {
+        iptv_core::playback::subtitle_text(&self.cues, position, delay)
+    }
+    /// Esvazia a fila ao mudar de vídeo, faixa ou posição.
+    pub fn clear(&mut self) { self.cues.clear(); }
+}
+
 /// Descompressor cujo próximo bloco é solicitado pela casca entre quadros.
 #[wasm_bindgen]
 pub struct Unpacker {
@@ -79,6 +101,74 @@ impl Engine {
         iptv_core::playback::buffer_timeout_seconds(buffer_ms)
     }
 
+    /// Retorna o incremento de avanço acelerado para a repetição informada.
+    pub fn seek_step_ms(&self, repetitions: u32) -> u32 {
+        iptv_core::playback::seek_step_ms(repetitions)
+    }
+    /// Cria uma fila de legendas independente para o player.
+    pub fn subtitle_queue(&self) -> SubtitleBuffer { SubtitleBuffer { cues: Vec::new() } }
+    /// Resolve a prioridade entre a ação padrão e a remapeada.
+    pub fn resolve_logical_key(&self, base: &str, override_key: &str) -> String { iptv_core::playback::resolve_logical_key(base, override_key).to_owned() }
+    /// Valida uma associação sem substituir ações conflitantes ou Voltar.
+    pub fn allow_key_remap(&self, valid_code: bool, back_code: bool, existing: &str, action: &str) -> bool { iptv_core::playback::allow_key_remap(valid_code, back_code, existing, action) }
+    /// Identifica o perfil lógico a partir do ambiente e do agente do navegador.
+    pub fn key_profile(&self, ua: &str, tizen: bool, webos: bool) -> String { iptv_core::playback::key_profile(ua, tizen, webos).to_owned() }
+    /// Adiciona uma fala a uma fila JSON limitada e deduplicada.
+    pub fn subtitle_add(&self, queue: &str, cue: &str) -> Result<String, JsError> {
+        let mut q = serde_json::from_str(queue).map_err(|e| js(format!("{e}")))?;
+        let c = serde_json::from_str(cue).map_err(|e| js(format!("{e}")))?;
+        iptv_core::playback::subtitle_add(&mut q, c);
+        serde_json::to_string(&q).map_err(|e| js(format!("{e}")))
+    }
+    /// Consulta as falas visíveis de uma fila JSON com atraso.
+    pub fn subtitle_text(&self, queue: &str, position: f64, delay: f64) -> Result<String, JsError> {
+        let q: Vec<iptv_core::playback::SubtitleCue> = serde_json::from_str(queue).map_err(|e| js(format!("{e}")))?;
+        Ok(iptv_core::playback::subtitle_text(&q, position, delay))
+    }
+    /// Calcula o atraso efetivo conforme a capacidade do player.
+    pub fn subtitle_delay(&self, delay: f64, avplay: bool) -> f64 { iptv_core::playback::subtitle_delay(delay, avplay) }
+    /// Calcula o plano de atualização manual de notas em JSON. Política web; o runtime Android não a usa automaticamente.
+    pub fn ratings_user_plan(&self, redo: bool, queue: u32, known: u32) -> Result<String, JsError> { serde_json::to_string(&iptv_core::playback::ratings_user_plan(redo, queue, known)).map_err(|e| js(e.to_string())) }
+    /// Indica se o plano de notas não tem ações. Política web; o runtime Android não a usa automaticamente.
+    pub fn ratings_plan_is_empty(&self, redo: bool, full: bool, ratings: bool) -> bool { iptv_core::playback::ratings_plan_is_empty(redo, full, ratings) }
+    /// Estima em megabytes o download de um plano de notas. Política web; o runtime Android não a usa automaticamente.
+    pub fn ratings_estimated_mb(&self, full: bool, ratings: bool) -> u32 { iptv_core::playback::ratings_estimated_mb(full, ratings) }
+    #[allow(clippy::too_many_arguments)]
+    /// Calcula o plano automático de notas em JSON. Política web; o runtime Android não a usa automaticamente.
+    pub fn ratings_auto_plan(&self, auto: bool, updated: f64, checked: f64, full_at: f64, queue: u32, known: u32, now: f64) -> Result<String, JsError> { serde_json::to_string(&iptv_core::playback::ratings_auto_plan(auto, updated, checked, full_at, queue, known, now)).map_err(|e| js(e.to_string())) }
+    #[allow(clippy::too_many_arguments)]
+    /// Decide se a varredura automática TMDb pode começar. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_auto_eligible(&self, supported: bool, running: bool, auth_failed: bool, has_user_key: bool, auto: bool, imdb_updated: bool, imdb_running: bool, queue: u32, unapplied: u32) -> bool { iptv_core::playback::tmdb_auto_eligible(supported, running, auth_failed, has_user_key, auto, imdb_updated, imdb_running, queue, unapplied) }
+    /// Estima a duração da conferência de itens TMDb em segundos. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_estimate_secs(&self, n: f64) -> f64 { iptv_core::playback::tmdb_estimate_secs(n) }
+    /// Retorna em JSON os limites padrão da conferência TMDb. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_default_limits(&self) -> String { iptv_core::playback::tmdb_default_limits().to_owned() }
+    /// Classifica a resposta HTTP TMDb em uma ação lógica. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_response(&self, status: u32, ok: bool, attempt: u32, tries: u32) -> String { iptv_core::playback::tmdb_response(status, ok, attempt, tries).to_owned() }
+    /// Limita o número de trabalhadores TMDb ao tamanho da fila. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_worker_count(&self, configured: u32, queue: u32) -> u32 { iptv_core::playback::tmdb_worker_count(configured, queue) }
+    /// Indica se falhas consecutivas sem sucesso devem encerrar a conferência. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_stop_failures(&self, failures: u32, successes: u32) -> bool { iptv_core::playback::tmdb_stop_failures(failures, successes) }
+    /// Calcula o recuo limitado para uma tentativa HTTP TMDb. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_retry_secs(&self, after: Option<f64>, attempt: u32, throttled: bool) -> f64 { iptv_core::playback::tmdb_retry_secs(after, attempt, throttled) }
+    /// Avança o balde de taxa TMDb e retorna fichas e espera em JSON. Política web; o runtime Android não a usa automaticamente.
+    pub fn tmdb_rate_step(&self, rate: f64, tokens: f64, last: f64, now: f64) -> Result<String, JsError> {
+        let step = iptv_core::playback::tmdb_rate_step(rate, tokens, last, now).map_err(|e| js(e.to_owned()))?;
+        serde_json::to_string(&step).map_err(|e| js(e.to_string()))
+    }
+
+    /// Classifica as dimensões reais do vídeo em um selo de resolução.
+    pub fn video_resolution(&self, width: f64, height: f64) -> String { iptv_core::playback::video_resolution(width, height).to_owned() }
+    /// Normaliza o nome do codec informado pelo player.
+    pub fn video_codec(&self, codec: &str) -> String { iptv_core::playback::video_codec(codec).to_owned() }
+    /// Identifica HDR nos campos de metadados do decodificador.
+    pub fn video_hdr(&self, info: &str) -> bool { serde_json::from_str(info).is_ok_and(|v| iptv_core::playback::video_hdr(&v)) }
+    /// Calcula retângulo e métodos lógicos para o aspecto do vídeo.
+    pub fn video_layout(&self, rect: &str, mode: &str, width: f64, height: f64, sar: Option<f64>, automatic: bool) -> Result<String, JsError> {
+        let rect = serde_json::from_str(rect).map_err(|e| js(format!("{e}")))?;
+        serde_json::to_string(&iptv_core::playback::video_layout(rect, mode, width, height, sar, automatic)).map_err(|e| js(format!("{e}")))
+    }
+
     pub fn xtream_preferred_format(
         &self,
         account: Option<String>,
@@ -91,10 +181,34 @@ impl Engine {
         iptv_core::xtream::with_live_format(url, format)
     }
 
+    /// Retorna o atraso da tentativa de reprodução, ou nenhum se esgotada.
     pub fn playback_retry_delay(&self, attempt: usize) -> Option<u32> {
         iptv_core::retry::playback_retry_delay(attempt)
     }
+    /// Retorna o número máximo de tentativas automáticas de reprodução.
+    pub fn playback_retry_count(&self) -> u32 { iptv_core::retry::playback_retry_count() }
+    #[allow(clippy::too_many_arguments)]
+    /// Escolhe o formato alternativo ao falhar um canal ao vivo.
+    pub fn alternate_live_format(&self, live: bool, current: &str, tried: bool, has_open: bool, played: bool, error: &str, online: bool) -> String { iptv_core::retry::alternate_live_format(live, current, tried, has_open, played, error, online).to_owned() }
+    /// Atualiza exceções de formato por canal mantendo as 500 mais recentes.
+    pub fn remember_live_format(&self, formats: &str, id: &str, format: &str, account: &str) -> Result<String, JsError> {
+        let list = serde_json::from_str(formats).map_err(|e| js(format!("{e}")))?;
+        serde_json::to_string(&iptv_core::retry::remember_live_format(list, id, format, account)).map_err(|e| js(format!("{e}")))
+    }
+    /// Classifica evidências de erro em um código lógico de reprodução.
+    pub fn player_error_kind(&self, message: &str, played: bool) -> String { iptv_core::retry::player_error_kind(message, played).to_owned() }
+    /// Indica se o código de erro permite reconexão automática.
+    pub fn retryable_player_error(&self, kind: &str) -> bool { iptv_core::retry::retryable_player_error(kind) }
+    /// Decide se há contexto e erro adequados para reconectar.
+    pub fn can_reconnect(&self, has_open: bool, played: bool, has_id: bool, kind: &str) -> bool { iptv_core::retry::can_reconnect(has_open, played, has_id, kind) }
+    /// Conta as conexões além da sessão atual quando ela está incluída.
+    pub fn other_connections(&self, active: f64, includes_self: bool) -> f64 { iptv_core::retry::other_connections(active, includes_self) }
+    /// Indica se a medição de conexões tem até cinco minutos.
+    pub fn fresh_connection_info(&self, checked_at: f64, now: f64) -> bool { iptv_core::retry::fresh_connection_info(checked_at, now) }
+    /// Decide se uma medição justifica aviso de limite de conexões.
+    pub fn connection_warning(&self, shown: bool, max: f64, active: f64, checked_at: f64, now: f64) -> bool { iptv_core::retry::connection_warning(shown, max, active, checked_at, now) }
 
+    /// Indica se a posição atingiu os créditos ou o fim do episódio.
     pub fn next_episode_due(&self, pos_ms: f64, duration_ms: f64, credits_ms: Option<f64>) -> bool {
         iptv_core::convenience::next_episode_due(
             pos_ms.max(0.0) as u64,
@@ -102,6 +216,7 @@ impl Engine {
             credits_ms.map(|v| v.max(0.0) as u64),
         )
     }
+    /// Retorna o fim da abertura quando a posição está dentro dela.
     pub fn intro_skip_target(&self, pos_ms: f64, start_ms: f64, end_ms: f64) -> Option<f64> {
         iptv_core::convenience::intro_skip_target(
             pos_ms.max(0.0) as u64,
@@ -110,6 +225,21 @@ impl Engine {
         )
         .map(|n| n as f64)
     }
+
+    /// Indica se o temporizador de desligamento terminou.
+    pub fn sleep_due(&self, deadline: f64, now: f64, at_end: bool, ended: bool) -> bool { iptv_core::convenience::sleep_due(deadline, now, at_end, ended) }
+    /// Indica se o aviso de desligamento deve ser mostrado.
+    pub fn sleep_warning(&self, deadline: f64, now: f64, at_end: bool, duration: f64, position: f64, warned: bool) -> bool { iptv_core::convenience::sleep_warning(deadline, now, at_end, duration, position, warned) }
+    /// Calcula o prazo de desligamento a partir dos minutos escolhidos.
+    pub fn sleep_deadline(&self, now: f64, minutes: f64) -> f64 { iptv_core::convenience::sleep_deadline(now, minutes) }
+    /// Prorroga o desligamento por quinze minutos.
+    pub fn sleep_extend(&self, deadline: f64, now: f64, at_end: bool) -> f64 { iptv_core::convenience::sleep_extend(deadline, now, at_end) }
+    /// Decide se o próximo episódio deve ser oferecido.
+    pub fn next_offer(&self, automatic: bool, playing: bool, ended: bool, due: bool) -> bool { iptv_core::convenience::next_offer(automatic, playing, ended, due) }
+    /// Calcula o prazo da contagem automática do próximo episódio.
+    pub fn next_deadline(&self, now: f64, automatic: bool) -> f64 { iptv_core::convenience::next_deadline(now, automatic) }
+    /// Calcula os segundos restantes da oferta do próximo episódio.
+    pub fn next_seconds(&self, deadline: f64, now: f64) -> f64 { iptv_core::convenience::next_seconds(deadline, now) }
 
     // ---- fontes e catálogo
 

@@ -54,9 +54,102 @@ impl RetryPolicy {
     }
 }
 
+const PLAYBACK_DELAYS: [u32; 3] = [1000, 3000, 6000];
 /// Recuo determinístico para reconexão de reprodução, em milissegundos.
 pub fn playback_retry_delay(attempt: usize) -> Option<u32> {
-    [1000, 3000, 6000].get(attempt).copied()
+    PLAYBACK_DELAYS.get(attempt).copied()
+}
+/// Retorna o número máximo de tentativas automáticas de reprodução.
+pub fn playback_retry_count() -> u32 { PLAYBACK_DELAYS.len() as u32 }
+
+/// Escolhe formato alternativo apenas quando a abertura ou o decodificador falham.
+pub fn alternate_live_format(live: bool, current: &str, tried: bool, has_open: bool, played: bool, error: &str, online: bool) -> &'static str {
+    if !live || current.is_empty() || tried || !has_open || error == "dns" || !online || (played && error != "unsupported" && error != "decode") { return ""; }
+    if current == "ts" { "hls" } else { "ts" }
+}
+
+/// Classifica evidências de erro em um código lógico de reprodução.
+pub fn player_error_kind(message: &str, played: bool) -> &'static str {
+    let m = message.to_lowercase();
+    if m.is_empty() { return "unknown"; }
+    let contains = |values: &[&str]| values.iter().any(|v| m.contains(v));
+    let dns_word = m.match_indices("dns").any(|(i, _)| {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !m[..i].chars().next_back().is_some_and(word) && !m[i + 3..].chars().next().is_some_and(word)
+    });
+    if contains(&["tn-error:dns", "enotfound", "getaddrinfo", "eai_again"]) || dns_word { return "dns"; }
+    let code = m.match_indices("erro de m").find_map(|(i, _)| {
+            let rest = &m[i + "erro de m".len()..];
+            rest.strip_prefix("ídia").or_else(|| rest.strip_prefix("idia"))
+                .and_then(|tail| tail.trim_start().chars().next().filter(|c| c.is_ascii_digit()))
+        })
+        .or_else(|| m.match_indices("media_err").find_map(|(i, _)| {
+            let rest = &m[i + 9..];
+            let word_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            let word = &rest[..word_end];
+            rest[word_end..].trim_start().chars().next().filter(|c| c.is_ascii_digit())
+                .or_else(|| word.chars().rev().find(|c| c.is_ascii_digit()))
+        }));
+    match code { Some('1') => return "aborted", Some('2') => return "network", Some('3') => return "decode", Some('4') => return if played { "network" } else { "unsupported" }, _ => {} }
+    if contains(&["not_supported", "invalid_uri", "nosupport"]) { return "unsupported"; }
+    if contains(&["timeout", "tempo esgotado"]) || m.match_indices("time").any(|(i, _)| m[i + 4..].chars().skip(1).collect::<String>().starts_with("out")) { return "timeout"; }
+    let http5 = m.match_indices("http 5").any(|(i, _)| m[i + 6..].chars().take(2).filter(|c| c.is_ascii_digit()).count() == 2);
+    if contains(&["network", "connection_failed", "manifestload", "levelload", "fragload", "erro de rede", "failed to fetch"]) || http5 { return "network"; }
+    if contains(&["decode", "bufferappend", "media_error", "mediaerror", "codec"]) { return "decode"; }
+    "unknown"
+}
+
+/// Indica se o código de erro permite reconexão automática.
+pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted", "unknown"].contains(&kind) }
+/// Decide se há contexto e erro adequados para reconectar.
+pub fn can_reconnect(has_open: bool, played: bool, has_id: bool, kind: &str) -> bool {
+    has_open && played && has_id && retryable_player_error(kind)
+}
+/// Conta as conexões além da sessão atual quando ela está incluída.
+pub fn other_connections(active: f64, includes_self: bool) -> f64 { (active - if includes_self { 1.0 } else { 0.0 }).max(0.0) }
+/// Indica se a medição de conexões tem até cinco minutos.
+pub fn fresh_connection_info(checked_at: f64, now: f64) -> bool { let age = now - checked_at; (0.0..=300.0).contains(&age) }
+/// Decide se uma medição justifica aviso de limite de conexões.
+pub fn connection_warning(shown: bool, max: f64, active: f64, checked_at: f64, now: f64) -> bool {
+    !shown && fresh_connection_info(checked_at, now) && max > 0.0 && active >= max
+}
+
+/// Atualiza exceções de formato por canal mantendo as 500 mais recentes.
+pub fn remember_live_format(mut formats: Vec<(String, String)>, id: &str, format: &str, account: &str) -> Option<Vec<(String, String)>> {
+    let old = formats.iter().find(|(key, _)| key == id).map(|(_, value)| value.as_str());
+    if (format == account && old.is_none()) || (format != account && old == Some(format)) { return None; }
+    formats.retain(|(key, _)| key != id);
+    if format != account { formats.push((id.to_owned(), format.to_owned())); }
+    if formats.len() > 500 { formats.drain(..formats.len() - 500); }
+    Some(formats)
+}
+
+#[cfg(test)]
+mod live_format_tests {
+    use super::*;
+    #[test]
+    fn alterna_e_limita_excecoes() {
+        assert_eq!(alternate_live_format(true, "ts", false, true, false, "network", true), "hls");
+        assert_eq!(alternate_live_format(true, "ts", false, true, true, "network", true), "");
+        assert_eq!(alternate_live_format(true, "hls", false, true, true, "decode", true), "ts");
+        assert_eq!(alternate_live_format(true, "ts", false, true, false, "dns", true), "");
+        assert_eq!(remember_live_format(vec![], "x", "ts", "ts"), None);
+        assert_eq!(remember_live_format(vec![("x".into(), "hls".into())], "x", "ts", "ts"), Some(vec![]));
+        let list = (0..500).map(|n| (format!("c{n}"), "hls".into())).collect();
+        let updated = remember_live_format(list, "new", "hls", "ts").unwrap();
+        assert_eq!(updated.len(), 500);
+        assert_eq!(updated[0].0, "c1");
+        assert_eq!(player_error_kind("erro de mídia 4", false), "unsupported");
+        assert_eq!(player_error_kind("erro de mídia 4", true), "network");
+        assert_eq!(player_error_kind("getaddrinfo ENOTFOUND", false), "dns");
+        assert_eq!(player_error_kind("manifestLoadError", false), "network");
+        assert_eq!(player_error_kind("MEDIA_ERR 3", false), "decode");
+        assert_eq!(player_error_kind("erro de mídia x; erro de mídia 3", false), "decode");
+        assert_eq!(player_error_kind("erro de midia 2; erro de mídia 4", false), "network");
+        assert_eq!(player_error_kind("media_errfoo3bar", false), "decode");
+        assert!(retryable_player_error("timeout"));
+        assert!(!retryable_player_error("decode"));
+    }
 }
 
 #[cfg(test)]

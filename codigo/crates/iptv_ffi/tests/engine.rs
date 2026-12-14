@@ -70,6 +70,28 @@ fn engine(dir: &std::path::Path) -> Arc<Engine> {
     .unwrap()
 }
 
+#[test]
+fn plano_e_limitador_reportam_erros_explicitamente() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let plan: serde_json::Value = serde_json::from_str(&e.ratings_user_plan(false, 1, 0).unwrap()).unwrap();
+    assert_eq!(plan["full"], true);
+    assert!(e.tmdb_rate_step(0.0, 0.0, 0.0, 0.0).is_err());
+    assert!(e.tmdb_rate_step(20.0, f64::NAN, 0.0, 0.0).is_err());
+    let step: serde_json::Value = serde_json::from_str(&e.tmdb_rate_step(20.0, 0.0, 0.0, 0.0).unwrap()).unwrap();
+    assert_eq!(step["wait_ms"], 50.0);
+}
+
+#[test]
+fn parse_quality_expoe_mesmos_selos_do_nucleo() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let info = e.parse_quality("Viagem (2023) [4K] [HDR10]".into(), Some("Filmes [LEG]".into()));
+    assert_eq!(info.title, "Viagem (2023)");
+    assert_eq!(info.badges.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["4K", "HDR", "LEG"]);
+    assert!(e.parse_quality("Leg (2020)".into(), None).badges.is_empty());
+}
+
 fn with_m3u(dir: &std::path::Path) -> (Arc<Engine>, String) {
     let base = serve(|_| M3U.to_string());
     let e = engine(dir);

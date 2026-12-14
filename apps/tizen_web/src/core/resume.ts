@@ -398,10 +398,3 @@ export class ResumeStore {
     return Array.isArray(r) ? r.slice(0, limit) : [];
   }
 }
-
-/** Política de reconexão: tentativas com espera crescente (ms). */
-export const RETRY_DELAYS_MS = [1000, 3000, 6000];
-
-export function retryDelay(attempt: number): number | null {
-  return attempt >= 0 && attempt < RETRY_DELAYS_MS.length ? RETRY_DELAYS_MS[attempt] : null;
-}

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
 import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
 import { PlayerScreen } from '../src/ui/screens/player';
 import { ModalHost } from '../src/ui/modal';
@@ -7,6 +8,9 @@ import type { TrackInfo } from '../src/player/adapter';
 import { AvPlayAdapter, type AvPlayApi } from '../src/player/avplay';
 import { Html5Adapter } from '../src/player/html5';
 import { defaultBindings, mapKey, remapKey } from '../src/input/keys';
+
+const { Engine: VideoEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const videoCore = new VideoEngine();
 
 class FakeElement {
   children: FakeElement[] = [];
@@ -34,6 +38,8 @@ class FakeElement {
 }
 const fakeDocument = { createElement: () => new FakeElement(), createTextNode: (s: string) => { const n = new FakeElement(); n.textContent = s; return n; } };
 function setup() {
+  const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+  const seekEngine = new Engine();
   const root = new FakeElement();
   const modal = new ModalHost(root as unknown as HTMLElement);
   const tracks: TrackInfo[] = [
@@ -46,7 +52,7 @@ function setup() {
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
   const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeOf: () => hasNext ? { id: 'next' } : null, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
-  const ctx = { playback, modal, dispatch, core: { raw: {}, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
+  const ctx = { playback, modal, dispatch, core: { raw: seekEngine, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
   return { screen, root, modal, key, seekTo, seekBy, prefs, savePrefs, ctx, selectTrack, dispatch, playback, setNext: (v: boolean) => { hasNext = v; } };
@@ -113,34 +119,44 @@ describe('OSD com player falso', () => {
     expect(t.seekTo).not.toHaveBeenCalled(); vi.advanceTimersByTime(700); expect(t.seekTo).toHaveBeenCalledTimes(1); expect(t.seekTo).toHaveBeenCalledWith(160000);
     t.key('left'); t.key('back'); vi.advanceTimersByTime(700); expect(t.seekTo).toHaveBeenCalledTimes(1); expect(t.dispatch).not.toHaveBeenCalled(); t.screen.onHide();
   });
+  it('limpa a fila de legendas ao confirmar um salto', () => {
+    const t = setup();
+    const queue = (t.screen as unknown as { subtitleQueue: import('../src/core/subtitles').SubtitleQueue }).subtitleQueue;
+    t.key('up'); t.key('right');
+    queue.add({ text: 'antiga', startMs: 100000, endMs: 101000 });
+    expect(queue.textAt(100500, 0)).toBe('antiga');
+    vi.advanceTimersByTime(700);
+    expect(queue.textAt(100500, 0)).toBe('');
+    t.screen.onHide();
+  });
 });
 describe('retângulos dos adaptadores', () => {
   it('usa coordenadas de tela no AVPlay', async () => {
     const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
     const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
-    const a = new AvPlayAdapter(api); a.setRect({ x: 100, y: 50, w: 1280, h: 720 }); await a.open('video.mp4', { live: false, bufferMs: 1000 }); a.setAspect('4:3');
+    const a = new AvPlayAdapter(api, videoCore); a.setRect({ x: 100, y: 50, w: 1280, h: 720 }); await a.open('video.mp4', { live: false, bufferMs: 1000 }); a.setAspect('4:3');
     expect(setDisplayRect).toHaveBeenLastCalledWith(260, 50, 960, 720); expect(setDisplayMethod).toHaveBeenLastCalledWith('PLAYER_DISPLAY_MODE_FULL_SCREEN');
   });
   it('reaplica letterbox depois de preparar e após troca de resolução', async () => {
     const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
     let width = 1920; let height = 800; let hdr = 'HDR10'; let onTime = (_n: number) => {};
     const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: {oncurrentplaytime: (ms: number) => void}) => { onTime = l.oncurrentplaytime; }, setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [], getCurrentStreamInfo: () => [{index:0,type:'VIDEO',extra_info: JSON.stringify({Width:width,Height:height,fourCC:'hvc1',HDR:hdr,Bitrate:4500000})}] } as unknown as AvPlayApi;
-    const a = new AvPlayAdapter(api); a.setRect({x:0,y:0,w:1920,h:1080}); await a.open('video.mp4', {live:false,bufferMs:1000});
+    const a = new AvPlayAdapter(api, videoCore); a.setRect({x:0,y:0,w:1920,h:1080}); await a.open('video.mp4', {live:false,bufferMs:1000});
     expect(setDisplayRect).toHaveBeenLastCalledWith(0,140,1920,800); expect(setDisplayMethod).toHaveBeenLastCalledWith('PLAYER_DISPLAY_MODE_FULL_SCREEN');
     expect(a.videoQuality()).toMatchObject({width:1920,height:800,codec:'HEVC',hdr:true,bitrate:4500000});
     width=1440; height=1080; hdr='SDR'; vi.advanceTimersByTime(5000); onTime(1000); expect(a.videoQuality()?.hdr).toBe(false); expect(setDisplayRect).toHaveBeenLastCalledWith(0,0,1920,1080);
   });
   it('usa coordenadas do palco no HTML5', () => {
-    const host = new FakeElement(); const a = new Html5Adapter(); a.init(host as unknown as HTMLElement); a.setRect({ x: 0, y: 0, w: 1920, h: 1080 }); a.setAspect('21:9');
+    const host = new FakeElement(); const a = new Html5Adapter(videoCore); a.init(host as unknown as HTMLElement); a.setRect({ x: 0, y: 0, w: 1920, h: 1080 }); a.setAspect('21:9');
     const video = host.children[0]; expect(video.style.left).toBe('0px'); expect(video.style.top).toBe('139px'); expect(video.style.width).toBe('1920px'); expect(video.style.height).toBe('803px'); expect(video.style.objectFit).toBe('contain');
   });
 });
 describe('remapeamento', () => {
   it('recusa conflito e mantém as funções essenciais', () => {
-    const map = remapKey(65, 'play_pause', {}, 'pc')!; expect(mapKey({ keyCode: 65 }, map, 'pc')).toBe('play_pause');
-    expect(remapKey(37, 'play_pause', map, 'pc')).toBeNull();
-    for (const c of [37, 38, 39, 40, 13, 27]) expect(mapKey({ keyCode: c }, map, 'pc')).toBe(defaultBindings('pc')[c]);
-    expect(mapKey({ keyCode: 461 }, {}, 'webos')).toBe('back'); expect(mapKey({ keyCode: 85 }, {}, 'android')).toBe('play_pause');
+    const map = remapKey(videoCore, 65, 'play_pause', {}, 'pc')!; expect(mapKey(videoCore, { keyCode: 65 }, map, 'pc')).toBe('play_pause');
+    expect(remapKey(videoCore, 37, 'play_pause', map, 'pc')).toBeNull();
+    for (const c of [37, 38, 39, 40, 13, 27]) expect(mapKey(videoCore, { keyCode: c }, map, 'pc')).toBe(defaultBindings('pc')[c]);
+    expect(mapKey(videoCore, { keyCode: 461 }, {}, 'webos')).toBe('back'); expect(mapKey(videoCore, { keyCode: 85 }, {}, 'android')).toBe('play_pause');
   });
 });
 
@@ -166,7 +182,7 @@ describe('AVPlay aspecto automático e consultas nativas', () => {
     const getCurrentStreamInfo = vi.fn(() => [{ index: 0, type: 'VIDEO', extra_info: JSON.stringify({ Width: width, Height: height }) }]);
     const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
     const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: typeof listener) => { listener = l; }, setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [], getCurrentStreamInfo, getDuration: () => 0 } as unknown as AvPlayApi;
-    const a = new AvPlayAdapter(api); a.setRect({ x: 0, y: 0, w, h });
+    const a = new AvPlayAdapter(api, videoCore); a.setRect({ x: 0, y: 0, w, h });
     await a.open('video', { live: false, bufferMs: 1000 });
     expect(setDisplayRect).toHaveBeenLastCalledWith(x, y, rw, rh);
     expect(setDisplayMethod).toHaveBeenLastCalledWith(method);
@@ -186,7 +202,7 @@ describe('reconexão com adaptador falso', () => {
     let calls = 0; const saved = vi.fn();
     const adapter = { name: 'fake', on: (key: string, cb: (...args: any[]) => void) => { events[key] = cb; }, setAspect: vi.fn(), setRect: vi.fn(), position: () => 0, duration: () => 0, stop: vi.fn(),
       open: vi.fn(async () => { calls++; if (calls > 1 && calls <= fails + 1) { events.error('network'); throw new Error('network'); } events.state('playing'); }) };
-    const core = { raw: { xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
+    const core = { raw: { playback_retry_delay: videoCore.playback_retry_delay.bind(videoCore), playback_retry_count: videoCore.playback_retry_count.bind(videoCore), can_reconnect: videoCore.can_reconnect.bind(videoCore), player_error_kind: videoCore.player_error_kind.bind(videoCore), retryable_player_error: videoCore.retryable_player_error.bind(videoCore), alternate_live_format: videoCore.alternate_live_format.bind(videoCore), xtream_live_format: (url: string, format: string) => xtream ? url.replace(/\.(ts|m3u8)$/, format === 'hls' ? '.m3u8' : '.ts') : undefined }, snapshot: () => ({ session: { channel: { id: 's:1', name: 'Canal', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) };
     const deps = { adapter, core, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }), formatFor: () => xtream ? 'ts' : null, onFormatWorking: saved } as unknown as PlaybackDeps;
     const p = new PlaybackController(deps); p.play(1, 'http://example.invalid/live/u/p/1.ts', {});
     return { p, adapter, events, saved };
@@ -248,7 +264,7 @@ describe('reconexão com adaptador falso', () => {
 it.each([[1000, 12], [2500, 20], [10000, 40]])('aplica buffer %i e timeout %i no AVPlay', async (bufferMs, timeout) => {
   const setBufferingParam = vi.fn(); const setTimeoutForBuffer = vi.fn();
   const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam, setTimeoutForBuffer, setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
-  const adapter = new AvPlayAdapter(api); await adapter.open('video', { live: true, bufferMs, bufferTimeoutSec: timeout });
+  const adapter = new AvPlayAdapter(api, videoCore); await adapter.open('video', { live: true, bufferMs, bufferTimeoutSec: timeout });
   expect(setBufferingParam).toHaveBeenCalledWith('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', Math.max(1, Math.round(bufferMs / 1000)));
   expect(setTimeoutForBuffer).toHaveBeenCalledWith(timeout); adapter.stop();
 });
@@ -256,7 +272,7 @@ it.each([[1000, 12], [2500, 20], [10000, 40]])('aplica buffer %i e timeout %i no
 it('expõe o percentual de buffer atual e o limpa ao terminar', async () => {
   let listener!: { onbufferingstart(): void; onbufferingprogress(n: number): void; onbufferingcomplete(): void };
   const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: typeof listener) => { listener = l; }, setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
-  const adapter = new AvPlayAdapter(api);
+  const adapter = new AvPlayAdapter(api, videoCore);
   await adapter.open('video', { live: true, bufferMs: 1000 });
   listener.onbufferingstart(); listener.onbufferingprogress(35);
   expect(adapter.bufferPercent()).toBe(35);
@@ -277,7 +293,7 @@ it('ignora rejeição tardia de uma abertura substituída', async () => {
 it('AVPlay ignora callbacks de uma abertura anterior', async () => {
   const listeners: { onerror?: (message: string) => void }[] = [];
   const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: { onerror?: (message: string) => void }) => listeners.push(l), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
-  const a = new AvPlayAdapter(api); const error = vi.fn(); a.on('error', error);
+  const a = new AvPlayAdapter(api, videoCore); const error = vi.fn(); a.on('error', error);
   await a.open('one', { live: true, bufferMs: 1000 }); await a.open('two', { live: true, bufferMs: 1000 });
   listeners[0].onerror?.('old'); expect(error).not.toHaveBeenCalled(); listeners[1].onerror?.('new'); expect(error).toHaveBeenCalledWith('new'); a.stop();
 });
@@ -339,13 +355,14 @@ describe('auditoria das conveniências', () => {
   });
   it('liga e desliga o silêncio do AVPlay conforme a faixa selecionada', () => {
     const silent = vi.fn(); const api = { setSilentSubtitle: silent, setSelectTrack: vi.fn() } as unknown as AvPlayApi;
-    const adapter = new AvPlayAdapter(api); adapter.selectTrack({ index: 1, kind: 'subtitle', lang: 'pt', label: 'PT' });
+    const adapter = new AvPlayAdapter(api, videoCore); adapter.selectTrack({ index: 1, kind: 'subtitle', lang: 'pt', label: 'PT' });
     expect(silent).toHaveBeenLastCalledWith(false); adapter.selectTrack({ index: -1, kind: 'subtitle', lang: '', label: '' }); expect(silent).toHaveBeenLastCalledWith(true);
   });
   it('extrai cues futuras e mantém a faixa HTML em hidden', () => {
-    const host = new FakeElement(); const adapter = new Html5Adapter(); adapter.init(host as unknown as HTMLElement);
+    const host = new FakeElement(); const adapter = new Html5Adapter(videoCore); adapter.init(host as unknown as HTMLElement);
     const track = { kind: 'subtitles', mode: 'showing', cues: [{ text: 'Fala', startTime: 10, endTime: 12.5 }] };
     Object.assign(host.children[0], { textTracks: [track] });
     expect(adapter.subtitleCues(7000)).toEqual([{ text: 'Fala', startMs: 10000, endMs: 12500 }]); expect(track.mode).toBe('hidden');
   });
 });
+
