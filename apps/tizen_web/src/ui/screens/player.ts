@@ -14,6 +14,7 @@ import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDe
 import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS } from '../dom';
+import { loadingIndicator, setLoadingLabel } from '../loading';
 import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 
 const OSD_MS = 5000;
@@ -25,6 +26,7 @@ export class PlayerScreen implements Screen {
   private clock: HTMLElement;
   private entry: HTMLElement;
   private status: HTMLElement;
+  private statusIndicator: HTMLElement | null = null;
   private chNum: HTMLElement;
   private chName: HTMLElement;
   private quality: HTMLElement;
@@ -231,9 +233,26 @@ export class PlayerScreen implements Screen {
     let msg = '';
     if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, PlaybackController.MAX_RETRIES);
     else if (st === 'error') msg = pb.errorMessage();
-    else if (st === 'buffering' || st === 'loading') msg = tr('player.buffering');
+    else if (st === 'loading') msg = tr('player.connecting');
+    else if (st === 'buffering') {
+      const pct = pb.adapter.bufferPercent?.();
+      msg = tr('player.buffering') + (pct == null ? '' : ' ' + Math.round(pct) + '%');
+    }
     this.status.style.display = msg ? 'block' : 'none';
-    this.set('status', this.status, msg);
+    const statusKey = msg + ':' + st + ':' + pb.reconnecting;
+    if (this.last.status !== statusKey) {
+      this.last.status = statusKey;
+      if (msg && (st !== 'error' || pb.reconnecting > 0)) {
+        if (!this.statusIndicator) {
+          this.status.textContent = '';
+          this.statusIndicator = loadingIndicator(msg, true);
+          this.status.appendChild(this.statusIndicator);
+        } else setLoadingLabel(this.statusIndicator, msg);
+      } else {
+        this.statusIndicator = null;
+        this.status.textContent = msg;
+      }
+    }
     this.status.classList.toggle('err', st === 'error' && pb.reconnecting === 0);
     if (!ch) return;
     const live = pb.live && ch.live;

@@ -48,7 +48,10 @@ fn migra_v7_para_v8_preservando_dados() {
         .unwrap();
     }
     let mut st = Store::open(&path).unwrap();
-    assert!(st.schema_version().unwrap() >= 8);
+    assert_eq!(
+        st.schema_version().unwrap(),
+        iptv_store::migrations::LATEST_VERSION
+    );
     assert_eq!(
         st.get_setting("teste").unwrap().as_deref(),
         Some("preservado")

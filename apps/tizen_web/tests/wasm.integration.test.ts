@@ -13,9 +13,31 @@ const glue = path.join(here, 'wasm-node', 'iptv_wasm.js');
 const available = fs.existsSync(glue);
 
 interface Eng {
+  profiles(): string;
+  add_profile(id: string, name: string): void;
+  select_profile(id: string): void;
+  toggle_favorite(id: string): boolean;
+  user_json(): string;
+  load_user_json(json: string): void;
+  unlock(pin: string): boolean;
+  set_pin(pin: string, salt: string): void;
+  configure_child(id: string, child: boolean, pin: string): void;
+  set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
+  select_profile_with_pin(id: string, pin: string): void;
+  item(id: string): string | undefined;
+  favorite_folder_create(id: string, name: string): void;
+  favorite_folder_transfer(origin: string, destination: string, ids: string, moving: boolean): void;
+  favorite_folder_items(id: string): string;
+  set_favorites_batch(ids: string, on: boolean): void;
   load_m3u(id: string, bytes: Uint8Array, base?: string | null): string;
   counts(): string;
   categories(kind: string): string;
+  organize_categories(source: string, kind: string, hidden: boolean): string;
+  organize_categories_batch(source: string, kind: string, ids: string, action: string): void;
+  use_only_source(source: string): void;
+  enable_all_sources(): void;
+  versions(id: string): string;
+  choose_version(id: string): void;
   items_page(kind: string, cat: string, off: number, lim: number): string;
   search(q: string, limit: number): string;
   channel_by_number(n: number): string | undefined;
@@ -33,6 +55,84 @@ function synthetic(n: number): Uint8Array {
 }
 
 describe.skipIf(!available)('ponte wasm (Node)', () => {
+  it('mantém espera de PIN entre reinicializações', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const first = new Engine();
+    first.set_pin('1234', 'salt');
+    for (let n = 0; n < 5; n++) expect(first.unlock('0000')).toBe(false);
+    const second = new Engine();
+    second.load_user_json(first.user_json());
+    expect(second.unlock('1234')).toBe(false);
+  });
+  it('comuta listas sem apagar conteúdo e escolhe versão', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.load_m3u('a', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) HD\nhttp://x/movie/a.mp4\n'), null);
+    e.load_m3u('b', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) DUB\nhttp://x/movie/b.mp4\n'), null);
+    const first = JSON.parse(e.items_page('vod', '', 0, 10));
+    expect(first.total).toBe(1);
+    const versions = JSON.parse(e.versions(first.items[0].id)) as { id: string }[];
+    expect(versions).toHaveLength(2);
+    e.choose_version(versions[1].id);
+    expect(JSON.parse(e.items_page('vod', '', 0, 10)).items[0].id).toBe(versions[1].id);
+    e.use_only_source('a');
+    expect(JSON.parse(e.versions(first.items[0].id))).toHaveLength(1);
+    e.enable_all_sources();
+    expect(JSON.parse(e.versions(first.items[0].id))).toHaveLength(2);
+  });
+  it('oculta e reordena categorias em lote e volta a mostrá-las', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="A",A\nhttp://x/a.ts\n#EXTINF:-1 group-title="B",B\nhttp://x/b.ts\n'), null);
+    const categories = JSON.parse(e.organize_categories('s1', 'live', true)) as {id: string}[];
+    e.organize_categories_batch('s1', 'live', JSON.stringify([categories[1].id]), 'top');
+    expect(JSON.parse(e.organize_categories('s1', 'live', true))[0].id).toBe(categories[1].id);
+    e.organize_categories_batch('s1', 'live', JSON.stringify([categories[0].id]), 'hide');
+    expect(JSON.parse(e.items_page('live', '', 0, 10)).total).toBe(1);
+    e.organize_categories_batch('s1', 'live', JSON.stringify([categories[0].id]), 'show');
+    expect(JSON.parse(e.items_page('live', '', 0, 10)).total).toBe(2);
+  });
+  it('favorita e move um lote entre pastas', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="G",A\nhttp://x/a.ts\n#EXTINF:-1 group-title="G",B\nhttp://x/b.ts\n'), null);
+    const ids = (JSON.parse(e.items_page('live', '', 0, 10)).items as { id: string }[]).map(i => i.id);
+    e.set_favorites_batch(JSON.stringify(ids), true);
+    e.favorite_folder_create('a', 'Casa');
+    e.favorite_folder_create('b', 'Viagem');
+    e.favorite_folder_transfer('', 'a', JSON.stringify(ids), false);
+    e.favorite_folder_transfer('a', 'b', JSON.stringify([ids[0]]), true);
+    expect(JSON.parse(e.favorite_folder_items('a')).map((i: {id: string}) => i.id)).toEqual([ids[1]]);
+    expect(JSON.parse(e.favorite_folder_items('b')).map((i: {id: string}) => i.id)).toEqual([ids[0]]);
+  });
+  it('restringe perfil infantil e exige PIN para sair', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="Kids",Permitido\nhttp://x/1.ts\n#EXTINF:-1 group-title="Outro",Negado\nhttp://x/2.ts\n'), null);
+    const items = JSON.parse(e.items_page('live', '', 0, 10)).items as { id: string; cat: string }[];
+    e.set_pin('1234', 'salt');
+    e.add_profile('kids', 'Kids');
+    e.configure_child('kids', true, '1234');
+    e.set_child_grant('kids', 's1', 'live', items[0].cat, true, '1234');
+    e.select_profile('kids');
+    expect(e.item(items[0].id)).toBeTruthy();
+    expect(e.item(items[1].id)).toBeFalsy();
+    expect(() => e.select_profile('default')).toThrow();
+    e.select_profile_with_pin('default', '1234');
+    expect(e.item(items[1].id)).toBeTruthy();
+  });
+  it('troca perfis preservando favoritos independentes', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.toggle_favorite('original');
+    e.add_profile('ana', 'Ana');
+    e.select_profile('ana');
+    expect(JSON.parse(e.user_json()).favorites).toEqual([]);
+    e.toggle_favorite('outro');
+    e.select_profile('default');
+    expect(JSON.parse(e.user_json()).favorites).toEqual(['original']);
+    expect(JSON.parse(e.profiles()).active).toBe('default');
+  });
   it('carrega 100k canais, pagina, busca e resolve por número', () => {
     const req = createRequire(import.meta.url);
     const { Engine } = req(glue) as { Engine: new () => Eng };

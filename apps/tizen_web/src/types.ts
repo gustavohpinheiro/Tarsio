@@ -102,6 +102,7 @@ export interface ProgramInfo {
   /** fim (Unix s) */
   e: number;
   d?: string | null;
+  cat?: string | null;
   /** progresso 0..1 (só em agora/próximo) */
   p?: number;
 }
@@ -109,6 +110,88 @@ export interface ProgramInfo {
 export interface NowNext {
   now?: ProgramInfo | null;
   next?: ProgramInfo | null;
+}
+
+export type EpgSourceOrigin = 'manual' | 'auto_playlist';
+
+export interface EpgSourceConfig {
+  id: string;
+  name: string;
+  url: string;
+  origin: EpgSourceOrigin;
+  enabled: boolean;
+  offset_minutes: number;
+  last_loaded_at: number | null;
+  channel_count: number;
+  programme_count: number;
+  last_error: string | null;
+}
+
+export interface EpgChannelCandidate {
+  epg_id: string;
+  display_name: string;
+  source_id?: string | null;
+  source_name?: string | null;
+  future_programs: number;
+  score: number;
+}
+
+export interface ChannelEpgBinding {
+  epg_id: string;
+  epg_display_name?: string;
+  source_id: string;
+  source_name?: string | null;
+  method?: string;
+  rule: string;
+  timeshift_secs?: number;
+  is_manual?: boolean;
+  manual: boolean;
+}
+
+export type EpgTopicId = 'sports' | 'movies' | 'series' | 'news' | 'kids' | 'documentaries';
+
+export interface TopicProgrammeItem {
+  channel_id: string;
+  channel_name: string;
+  channel_number?: number | null;
+  channel_logo?: string | null;
+  title: string;
+  desc?: string | null;
+  category?: string | null;
+  start: number;
+  stop: number;
+  progress: number;
+  sport_modality?: string | null;
+}
+
+export interface TopicGuideResult {
+  total: number;
+  ready?: boolean;
+  index_ready: boolean;
+  topic_counts: Record<string, number>;
+  available_modalities?: string[];
+  sport_modalities: string[];
+  items: TopicProgrammeItem[];
+}
+
+export interface WishlistChannelOption {
+  channel_id: string;
+  channel_name: string;
+  channel_number?: number | null;
+}
+
+export interface WishlistMatch {
+  keyword: string;
+  channel_id: string;
+  channel_name: string;
+  channel_number?: number | null;
+  channels: WishlistChannelOption[];
+  programme_title: string;
+  start: number;
+  stop: number;
+  is_live: boolean;
+  minutes_until: number;
+  alert_key: string;
 }
 
 export type ScreenName =
@@ -248,6 +331,9 @@ export interface EngineApi {
   parsed_cache_begin?(source: string): void;
   parsed_cache_push?(kind: string, data: string): number;
   parsed_cache_commit?(): string;
+  parsed_cache_index_begin?(): boolean;
+  parsed_cache_index_step?(budget: number): boolean;
+  parsed_cache_commit_indexed?(): string;
   load_m3u_begin(source_id: string, base_url?: string | null): void;
   load_m3u_push(chunk: Uint8Array): void;
   load_m3u_end(): string;
@@ -305,6 +391,15 @@ export interface EngineApi {
   remove_source_items(source_id: string): void;
   counts(): string;
   categories(kind: string): string;
+  organize_categories(source: string, kind: string, includeHidden: boolean): string;
+  organize_categories_batch(source: string, kind: string, ids: string, action: string): void;
+  source_enabled(source: string): boolean;
+  versions(id: string): string;
+  choose_version(id: string): void;
+  source_counts(source: string): string;
+  set_source_enabled(source: string, enabled: boolean): void;
+  use_only_source(source: string): void;
+  enable_all_sources(): void;
   items_page(kind: string, category: string, offset: number, limit: number): string;
   items_page_sorted(kind: string, category: string, offset: number, limit: number, sort: string, min_rating10: number): string;
   imdb_job(year: number): ImdbJobApi;
@@ -339,6 +434,37 @@ export interface EngineApi {
   clear_epg(): void;
   now_next(ids_json: string, now: number): string;
   epg_window(ids_json: string, from: number, to: number): string;
+  epg_sources_json?(): string;
+  epg_pruned_sources_json?(): string;
+  epg_register_auto_sources?(urls_json: string): string;
+  epg_add_source?(name: string, url: string): string;
+  epg_set_source_enabled?(id: string, enabled: boolean): string;
+  epg_move_source?(id: string, delta: number): string;
+  epg_set_source_offset?(id: string, offset_minutes: number): string;
+  epg_remove_source?(id: string): string;
+  epg_clear_source_cache?(id: string): string;
+  epg_set_source_error?(id: string, error: string | null | undefined): string;
+  epg_import_source_begin?(source_id: string, bytes: Uint8Array, keep_from: number, keep_to: number, now: number): void;
+  epg_import_source_step?(limit: number): boolean;
+  epg_import_source_finish?(now: number): string;
+  epg_rematch_begin?(prune_shadowed: boolean): boolean;
+  epg_rematch_step?(limit: number): boolean;
+  epg_rematch_finish?(): string;
+  import_xmltv_source?(source_id: string, bytes: Uint8Array, keep_from: number, keep_to: number, now: number): string;
+  epg_rematch?(): number;
+  epg_channel_binding?(channel_id: string): string;
+  epg_channel_candidates?(channel_id: string, query: string, limit: number): string;
+  set_channel_epg_override?(channel_id: string, epg_id: string, epg_source_id?: string | null): void;
+  clear_channel_epg_override?(channel_id: string): void;
+  epg_topic_index_begin?(now: number): number;
+  epg_topic_index_step?(budget: number): boolean;
+  epg_is_topic_index_ready?(): boolean;
+  epg_topic_now?(topic: string, modality: string | null | undefined, now: number, offset: number, limit: number): string;
+  epg_wishlist_json?(): string;
+  epg_add_wishlist?(keyword: string): string;
+  epg_remove_wishlist?(keyword: string): string;
+  epg_mark_wishlist_seen?(alert_key: string, seen_at: number): void;
+  epg_wishlist_matches?(now: number): string;
   playback_request(id: string): string;
   catchup_url(channel_id: string, start: number, stop: number, now: number): string;
   vote?(id: string): number;
@@ -356,9 +482,28 @@ export interface EngineApi {
   favorites(limit: number): string;
   user_json(): string;
   load_user_json(json: string): void;
+  favorite_folders(): string;
+  favorite_folder_items(id: string): string;
+  favorite_folder_create(id: string, name: string): void;
+  favorite_folder_rename(id: string, name: string): void;
+  favorite_folder_delete(id: string): void;
+  favorite_folder_transfer(origin: string, destination: string, ids: string, moving: boolean): void;
+  favorite_folder_remove(id: string, ids: string): void;
+  set_favorites_batch(ids: string, on: boolean): void;
+  profiles(): string;
+  can_access_resume(id: string, seriesId: string): boolean;
+  select_profile_with_pin(id: string, pin: string): void;
+  configure_child(id: string, child: boolean, pin: string): void;
+  set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
+  child_categories(id: string, pin: string): string;
+  add_profile(id: string, name: string): void;
+  rename_profile(id: string, name: string): void;
+  select_profile(id: string): void;
+  remove_profile(id: string): void;
   has_pin(): boolean;
   set_pin(pin: string, salt: string): void;
   unlock(pin: string): boolean;
+  sensitive_allowed(): boolean;
   lock_now(): void;
   set_category_locked(id: string, locked: boolean): void;
   dispatch(action_json: string): string;

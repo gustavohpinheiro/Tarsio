@@ -96,10 +96,19 @@ impl Engine {
     }
 
     pub fn next_episode_due(&self, pos_ms: f64, duration_ms: f64, credits_ms: Option<f64>) -> bool {
-        iptv_core::convenience::next_episode_due(pos_ms.max(0.0) as u64, duration_ms.max(0.0) as u64, credits_ms.map(|v| v.max(0.0) as u64))
+        iptv_core::convenience::next_episode_due(
+            pos_ms.max(0.0) as u64,
+            duration_ms.max(0.0) as u64,
+            credits_ms.map(|v| v.max(0.0) as u64),
+        )
     }
     pub fn intro_skip_target(&self, pos_ms: f64, start_ms: f64, end_ms: f64) -> Option<f64> {
-        iptv_core::convenience::intro_skip_target(pos_ms.max(0.0) as u64, start_ms.max(0.0) as u64, end_ms.max(0.0) as u64).map(|n| n as f64)
+        iptv_core::convenience::intro_skip_target(
+            pos_ms.max(0.0) as u64,
+            start_ms.max(0.0) as u64,
+            end_ms.max(0.0) as u64,
+        )
+        .map(|n| n as f64)
     }
 
     // ---- fontes e catálogo
@@ -286,6 +295,18 @@ impl Engine {
     pub fn parsed_cache_push(&mut self, kind: &str, data: &str) -> Result<usize, JsError> {
         self.inner.parsed_cache_push(kind, data).map_err(js)
     }
+    pub fn parsed_cache_index_begin(&mut self) -> Result<bool, JsError> {
+        self.inner.parsed_cache_index_begin().map_err(js)
+    }
+    pub fn parsed_cache_index_step(&mut self, budget: usize) -> Result<bool, JsError> {
+        self.inner.parsed_cache_index_step(budget).map_err(js)
+    }
+    pub fn parsed_cache_commit_indexed(&mut self) -> Result<String, JsError> {
+        self.inner
+            .parsed_cache_commit_indexed()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
     pub fn parsed_cache_commit(&mut self) -> Result<String, JsError> {
         self.inner
             .parsed_cache_commit()
@@ -397,6 +418,23 @@ impl Engine {
             .categories(kind)
             .map(|v| v.to_string())
             .map_err(js)
+    }
+
+    pub fn organize_categories(&self, source: &str, kind: &str, include_hidden: bool) -> Result<String, JsError> {
+        self.inner.organize_categories(source, kind, include_hidden).map(|v| v.to_string()).map_err(js)
+    }
+
+    pub fn source_enabled(&self, source: &str) -> bool { self.inner.source_enabled(source) }
+    pub fn versions(&self, id: &str) -> Result<String, JsError> { self.inner.versions(id).map(|v| v.to_string()).map_err(js) }
+    pub fn choose_version(&mut self, id: &str) -> Result<(), JsError> { self.inner.choose_version(id).map_err(js) }
+    pub fn source_counts(&self, source: &str) -> String { self.inner.source_counts(source).to_string() }
+    pub fn set_source_enabled(&mut self, source: &str, enabled: bool) -> Result<(), JsError> { self.inner.set_source_enabled(source, enabled).map_err(js) }
+    pub fn use_only_source(&mut self, source: &str) -> Result<(), JsError> { self.inner.use_only_source(source).map_err(js) }
+    pub fn enable_all_sources(&mut self) -> Result<(), JsError> { self.inner.enable_all_sources().map_err(js) }
+
+    pub fn organize_categories_batch(&mut self, source: &str, kind: &str, ids: &str, action: &str) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids).map_err(|e| js(e.to_string()))?;
+        self.inner.organize_categories_batch(source, kind, &ids, action).map_err(js)
     }
 
     pub fn items_page(
@@ -687,6 +725,195 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn epg_sources_json(&self) -> String {
+        self.inner.epg_sources_json()
+    }
+
+    pub fn epg_pruned_sources_json(&self) -> String {
+        self.inner.epg_pruned_sources_json()
+    }
+
+    pub fn epg_register_auto_sources(&mut self, urls_json: &str) -> Result<String, JsError> {
+        let urls: Vec<String> = serde_json::from_str(urls_json).map_err(|e| js(e.to_string()))?;
+        Ok(self.inner.epg_register_auto_sources(&urls))
+    }
+
+    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {
+        self.inner.epg_add_source(name, url).map_err(js)
+    }
+
+    pub fn epg_set_source_enabled(&mut self, id: &str, enabled: bool) -> Result<String, JsError> {
+        self.inner
+            .epg_set_source_enabled(id, enabled)
+            .map_err(js)
+    }
+
+    pub fn epg_move_source(&mut self, id: &str, delta: i32) -> Result<String, JsError> {
+        self.inner.epg_move_source(id, delta).map_err(js)
+    }
+
+    pub fn epg_set_source_offset(
+        &mut self,
+        id: &str,
+        offset_minutes: i32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .epg_set_source_offset(id, offset_minutes)
+            .map_err(js)
+    }
+
+    pub fn epg_remove_source(&mut self, id: &str) -> String {
+        self.inner.epg_remove_source(id)
+    }
+
+    pub fn epg_clear_source_cache(&mut self, id: &str) -> String {
+        self.inner.epg_clear_source_cache(id)
+    }
+
+    pub fn epg_set_source_error(&mut self, id: &str, error: Option<String>) -> String {
+        self.inner.epg_set_source_error(id, error.as_deref())
+    }
+
+    pub fn epg_import_source_begin(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        keep_from: f64,
+        keep_to: f64,
+        now: f64,
+    ) -> Result<(), JsError> {
+        self.inner
+            .epg_import_source_begin(source_id, bytes, keep_from as i64, keep_to as i64, now as i64)
+            .map_err(js)
+    }
+
+    pub fn epg_import_source_step(&mut self, limit: usize) -> Result<bool, JsError> {
+        self.inner.epg_import_source_step(limit).map_err(js)
+    }
+
+    pub fn epg_import_source_finish(&mut self, now: f64) -> Result<String, JsError> {
+        self.inner
+            .epg_import_source_finish(now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.inner.epg_rematch_begin(prune_shadowed)
+    }
+
+    pub fn epg_rematch_step(&mut self, limit: usize) -> Result<bool, JsError> {
+        self.inner.epg_rematch_step(limit).map_err(js)
+    }
+
+    pub fn epg_rematch_finish(&mut self) -> Result<String, JsError> {
+        self.inner
+            .epg_rematch_finish()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn import_xmltv_source(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        keep_from: f64,
+        keep_to: f64,
+        now: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .import_xmltv_source(source_id, bytes, keep_from as i64, keep_to as i64, now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn epg_rematch(&mut self) -> u32 {
+        self.inner.epg_rematch() as u32
+    }
+
+    pub fn epg_channel_binding(&self, channel_id: &str) -> String {
+        self.inner.epg_channel_binding(channel_id).to_string()
+    }
+
+    pub fn epg_channel_candidates(
+        &self,
+        channel_id: &str,
+        query: &str,
+        limit: u32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .epg_channel_candidates(channel_id, query, limit as usize)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn set_channel_epg_override(
+        &mut self,
+        channel_id: &str,
+        epg_id: &str,
+        epg_source_id: Option<String>,
+    ) -> Result<(), JsError> {
+        self.inner
+            .set_channel_epg_override(channel_id, epg_id, epg_source_id.as_deref())
+            .map_err(js)
+    }
+
+    pub fn clear_channel_epg_override(&mut self, channel_id: &str) {
+        self.inner.clear_channel_epg_override(channel_id);
+    }
+
+    pub fn epg_topic_index_begin(&mut self, now: f64) -> u32 {
+        self.inner.epg_topic_index_begin(now as i64) as u32
+    }
+
+    pub fn epg_topic_index_step(&mut self, budget: u32) -> bool {
+        self.inner.epg_topic_index_step(budget as usize)
+    }
+
+    pub fn epg_is_topic_index_ready(&self) -> bool {
+        self.inner.epg_is_topic_index_ready()
+    }
+
+    pub fn epg_topic_now(
+        &self,
+        topic: &str,
+        modality: Option<String>,
+        now: f64,
+        offset: u32,
+        limit: u32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .epg_topic_now(
+                topic,
+                modality.as_deref(),
+                now as i64,
+                offset as usize,
+                limit as usize,
+            )
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn epg_wishlist_json(&self) -> String {
+        self.inner.epg_wishlist_json()
+    }
+
+    pub fn epg_add_wishlist(&mut self, keyword: &str) -> Result<String, JsError> {
+        self.inner.epg_add_wishlist(keyword).map_err(js)
+    }
+
+    pub fn epg_remove_wishlist(&mut self, keyword: &str) -> String {
+        self.inner.epg_remove_wishlist(keyword)
+    }
+
+    pub fn epg_mark_wishlist_seen(&mut self, alert_key: &str, seen_at: f64) {
+        self.inner.epg_mark_wishlist_seen(alert_key, seen_at as i64);
+    }
+
+    pub fn epg_wishlist_matches(&self, now: f64) -> String {
+        self.inner.epg_wishlist_matches(now as i64).to_string()
+    }
+
     pub fn clear_epg(&mut self) {
         self.inner.clear_epg();
     }
@@ -775,6 +1002,24 @@ impl Engine {
         self.inner.favorites(limit as usize).to_string()
     }
 
+    pub fn favorite_folders(&self) -> String { self.inner.favorite_folders().to_string() }
+    pub fn favorite_folder_items(&self, id: &str) -> Result<String, JsError> { self.inner.favorite_folder_items(id).map(|v| v.to_string()).map_err(js) }
+    pub fn favorite_folder_create(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.favorite_folder_create(id, name).map_err(js) }
+    pub fn favorite_folder_rename(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.favorite_folder_rename(id, name).map_err(js) }
+    pub fn favorite_folder_delete(&mut self, id: &str) -> Result<(), JsError> { self.inner.favorite_folder_delete(id).map_err(js) }
+    pub fn favorite_folder_transfer(&mut self, origin: &str, destination: &str, ids_json: &str, moving: bool) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        self.inner.favorite_folder_transfer((!origin.is_empty()).then_some(origin), destination, &ids, moving).map_err(js)
+    }
+    pub fn favorite_folder_remove(&mut self, id: &str, ids_json: &str) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        self.inner.favorite_folder_remove(id, &ids).map_err(js)
+    }
+    pub fn set_favorites_batch(&mut self, ids_json: &str, on: bool) -> Result<(), JsError> {
+        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|e| js(e.to_string()))?;
+        self.inner.set_favorites_batch(&ids, on).map_err(js)
+    }
+
     pub fn user_json(&self) -> String {
         self.inner.user_json()
     }
@@ -783,9 +1028,22 @@ impl Engine {
         self.inner.load_user_json(json).map_err(js)
     }
 
+    pub fn profiles(&mut self) -> String { self.inner.profiles().to_string() }
+    pub fn can_access_resume(&self, id: &str, series_id: &str) -> bool { self.inner.can_access_resume(id, series_id) }
+    pub fn select_profile_with_pin(&mut self, id: &str, pin: &str) -> Result<(), JsError> { self.inner.select_profile_with_pin(id, pin).map_err(js) }
+    pub fn configure_child(&mut self, id: &str, child: bool, pin: &str) -> Result<(), JsError> { self.inner.configure_child(id, child, pin).map_err(js) }
+    pub fn set_child_grant(&mut self, id: &str, source: &str, kind: &str, category: &str, allow: bool, pin: &str) -> Result<(), JsError> { self.inner.set_child_grant(id, source, kind, category, allow, pin).map_err(js) }
+    pub fn child_categories(&mut self, id: &str, pin: &str) -> Result<String, JsError> { self.inner.child_categories(id, pin).map(|v| v.to_string()).map_err(js) }
+    pub fn add_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.add_profile(id, name).map_err(js) }
+    pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.rename_profile(id, name).map_err(js) }
+    pub fn select_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.select_profile(id).map_err(js) }
+    pub fn remove_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.remove_profile(id).map_err(js) }
+
     pub fn has_pin(&self) -> bool {
         self.inner.has_pin()
     }
+
+    pub fn sensitive_allowed(&self) -> bool { self.inner.sensitive_allowed() }
 
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), JsError> {
         self.inner.set_pin(pin, salt).map_err(js)

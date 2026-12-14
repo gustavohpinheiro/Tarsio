@@ -16,6 +16,7 @@ export class SearchField {
     private readonly onChange: (q: string) => void,
     private readonly debounceMs = 180,
     onActivate?: () => void,
+    private readonly onPending?: () => void,
   ) {
     this.input = document.createElement('input');
     this.input.type = 'text';
@@ -40,6 +41,7 @@ export class SearchField {
 
   private schedule(): void {
     if (this.timer) clearTimeout(this.timer);
+    this.onPending?.();
     this.timer = setTimeout(() => this.flush(), this.debounceMs);
   }
 
@@ -48,7 +50,7 @@ export class SearchField {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     const v = this.input.value;
-    if (v === this.last) return;
+    if (v === this.last) { if (this.onPending) this.onChange(v); return; }
     this.last = v;
     this.onChange(v);
   }

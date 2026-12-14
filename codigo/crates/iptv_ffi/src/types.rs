@@ -664,6 +664,105 @@ pub struct NowNext {
     pub progress: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EpgSourceOriginKind {
+    Manual,
+    AutoPlaylist,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpgSourceInfo {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub origin: EpgSourceOriginKind,
+    pub enabled: bool,
+    pub offset_minutes: i32,
+    pub last_loaded_at: Option<i64>,
+    pub channel_count: u64,
+    pub programme_count: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EpgChannelCandidateInfo {
+    pub epg_id: String,
+    pub display_name: String,
+    pub source_id: Option<String>,
+    pub source_name: Option<String>,
+    pub future_programs: u32,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EpgTopic {
+    Sports,
+    Movies,
+    Series,
+    News,
+    Kids,
+    Documentaries,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EpgSportModality {
+    Football,
+    Basketball,
+    Motorsport,
+    Tennis,
+    Fighting,
+    Volleyball,
+    AmericanFootball,
+    Baseball,
+    Golf,
+    Cycling,
+    Esports,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TopicProgrammeItem {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub channel_number: Option<u32>,
+    pub channel_logo: Option<String>,
+    pub title: String,
+    pub desc: Option<String>,
+    pub category: Option<String>,
+    pub start: i64,
+    pub stop: i64,
+    pub progress: f32,
+    pub sport_modality: Option<EpgSportModality>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TopicGuideResult {
+    pub total: u32,
+    pub items: Vec<TopicProgrammeItem>,
+    pub sport_modalities: Vec<EpgSportModality>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WishlistChannelOptionInfo {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub channel_number: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WishlistMatchInfo {
+    pub keyword: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub channel_number: Option<u32>,
+    pub channels: Vec<WishlistChannelOptionInfo>,
+    pub programme_title: String,
+    pub start: i64,
+    pub stop: i64,
+    pub is_live: bool,
+    pub minutes_until: i32,
+    pub alert_key: String,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HeaderPair {
     pub name: String,
@@ -689,6 +788,40 @@ pub struct PlaybackInfo {
 pub struct ProfileInfo {
     pub id: i64,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FavoriteFolderInfo {
+    pub id: String,
+    pub name: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FavoriteRef {
+    pub source_id: String,
+    pub kind: MediaKind,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChildCategoryGrant {
+    pub source_id: String,
+    pub kind: MediaKind,
+    pub category_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChildProfilePolicy {
+    pub child: bool,
+    pub allowed: Vec<ChildCategoryGrant>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ChildCategoryOption {
+    pub id: String,
+    pub name: String,
+    pub allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

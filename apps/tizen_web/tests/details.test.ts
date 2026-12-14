@@ -479,8 +479,8 @@ describe('formatação de detalhes e linha da Início', () => {
       genres: ['Drama', 'Suspense', 'Policial', 'Extra'],
     })).toBe('Drama  ·  Suspense  ·  Policial  ·  1h 48m  ·  2024');
 
-    // Sem gêneros mantém o comportamento anterior com tipo
-    expect(metaOf({ id: '2', kind: 'vod', name: 'Teste', dur: 60, year: 2024 })).toBe('Filmes  ·  1m  ·  2024');
+    // Sem gêneros mantém o comportamento anterior (duração · ano)
+    expect(metaOf({ id: '2', kind: 'vod', name: 'Teste', dur: 60, year: 2024 })).toBe('1m  ·  2024');
   });
 
   it('formata metadados, iniciais do elenco, imagens e atribuição TMDb corretamente', () => {

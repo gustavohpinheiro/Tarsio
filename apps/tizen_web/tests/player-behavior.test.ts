@@ -54,6 +54,19 @@ function setup() {
 beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('document', fakeDocument); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('OSD com player falso', () => {
+  it('reutiliza o indicador ao mudar o percentual de buffer', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const t = setup(); let percent = 10;
+    Object.assign(t.playback.adapter, { bufferPercent: () => percent });
+    t.playback.state = 'buffering'; t.screen.refresh();
+    const status = (t.screen.el as unknown as FakeElement).querySelector('.player-status')!;
+    const indicator = status.querySelector('.loading-indicator');
+    expect(indicator).not.toBeNull();
+    percent = 35; t.screen.refresh();
+    expect(status.querySelector('.loading-indicator')).toBe(indicator);
+    expect(indicator?.querySelector('.loading-label')?.textContent).toContain('35%');
+    t.screen.onHide();
+  });
   it('navega, marca faixa selecionada, escolhe e fecha com Voltar', () => {
     const t = setup();
     t.key('right'); t.key('right'); t.key('ok');
@@ -238,6 +251,17 @@ it.each([[1000, 12], [2500, 20], [10000, 40]])('aplica buffer %i e timeout %i no
   const adapter = new AvPlayAdapter(api); await adapter.open('video', { live: true, bufferMs, bufferTimeoutSec: timeout });
   expect(setBufferingParam).toHaveBeenCalledWith('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', Math.max(1, Math.round(bufferMs / 1000)));
   expect(setTimeoutForBuffer).toHaveBeenCalledWith(timeout); adapter.stop();
+});
+
+it('expõe o percentual de buffer atual e o limpa ao terminar', async () => {
+  let listener!: { onbufferingstart(): void; onbufferingprogress(n: number): void; onbufferingcomplete(): void };
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setBufferingParam: vi.fn(), setListener: (l: typeof listener) => { listener = l; }, setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  const adapter = new AvPlayAdapter(api);
+  await adapter.open('video', { live: true, bufferMs: 1000 });
+  listener.onbufferingstart(); listener.onbufferingprogress(35);
+  expect(adapter.bufferPercent()).toBe(35);
+  listener.onbufferingcomplete(); expect(adapter.bufferPercent()).toBeNull();
+  adapter.stop();
 });
 
 

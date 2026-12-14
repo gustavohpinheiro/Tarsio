@@ -1,21 +1,23 @@
 /**
  * Ao vivo: categorias | busca + canais (número, logo, nome, programa atual) | prévia + agora/a seguir.
- * A busca filtra a categoria atual (ou todas, pelo botão) com campo <input> real.
+ * Inclui seletor manual de programação com busca com espera (debounce de 300 ms).
  */
 
 import type { LogicalKey } from '../../input/keys';
 import { isTizen } from '../../core/platform';
 import { ScopedSearch } from '../../core/catsearch';
-import type { CategoryInfo, Item, NowNext } from '../../types';
-import { fmtClock, tr } from '../strings';
+import type { CategoryInfo, EpgChannelCandidate, Item, NowNext } from '../../types';
+import { epgErrorText, fmtClock, tr } from '../strings';
 import type { Ctx } from '../ctx';
 import { clear, h } from '../dom';
+import type { ModalBase } from '../modal';
 import { displayCategoryNames } from '../catnames';
 import { lazyImg } from '../img';
 import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
 import { PageCache, VirtualView } from '../virtual';
+import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
 
@@ -26,7 +28,7 @@ interface CatRow {
   locked?: boolean;
 }
 
-type Sub = 'cats' | 'search' | 'toggle' | 'channels';
+type Sub = 'cats' | 'search' | 'toggle' | 'channels' | 'epg_pick';
 
 export class LiveScreen extends MainScreen {
   private cats: CatRow[] = [];
@@ -37,6 +39,7 @@ export class LiveScreen extends MainScreen {
   private catId = '';
   private previewBox: HTMLElement;
   private epgBox: HTMLElement;
+  private epgPickBtn: HTMLElement;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private epgCache = new Map<string, { at: number; v: NowNext | undefined }>();
   private field: SearchField;
@@ -47,18 +50,23 @@ export class LiveScreen extends MainScreen {
   private results: Item[] | null = null;
   private scoped: ScopedSearch;
   private sig = '';
+  private loading: CatalogLoading;
+  private selecting = false;
+  private selected = new Set<string>();
 
   constructor(ctx: Ctx) {
     super(ctx, 'live', false, true);
-    this.scoped = new ScopedSearch({ page: (k, c, o, l) => ctx.core.page(k, c, o, l), search: (q, l) => ctx.core.search(q, l) }, 'live');
+    this.scoped = new ScopedSearch(
+      { page: (k, c, o, l) => ctx.core.page(k, c, o, l), search: (q, l) => ctx.core.search(q, l) },
+      'live',
+    );
     this.catView = new VirtualView<CatRow>({
       rowH: 76,
       viewportH: 820,
       render: (el, c) => {
-        el.className = 'vcell row focusable';
+        el.className = 'vcell row cat-row focusable';
         el.textContent = '';
         if (!c) return;
-        el.className = 'vcell row cat-row focusable';
         el.title = c.name;
         el.appendChild(h('span', { class: 'name cat-name', text: c.name }));
         if (c.locked) el.appendChild(h('span', { class: 'badge tag-locked', text: '🔒' }));
@@ -84,16 +92,16 @@ export class LiveScreen extends MainScreen {
         el.textContent = '';
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
-        // logo: sempre no normal; no Modo leve só no canal focado
         const light = this.ctx.isLight();
-        const showLogo = this.ctx.snap().settings.logos || (light && i === this.chView?.focusIndex && this.sub === 'channels');
+        const showLogo =
+          this.ctx.snap().settings.logos || (light && i === this.chView?.focusIndex && this.sub === 'channels');
         if (showLogo || !light) el.appendChild(lazyImg(showLogo ? it.logo : null, 56, 56, 'logo'));
         const nn = this.nowNextOf(it);
         el.appendChild(
           h(
             'span',
             { class: 'name' },
-            h('div', { class: 'ell', text: (it.fav ? '★ ' : '') + it.name }),
+            h('div', { class: 'ell', text: (this.selecting ? (this.selected.has(it.id) ? '✓ ' : '○ ') : '') + (it.fav ? '★ ' : '') + it.name }),
             h('div', { class: 'sub ell', text: nn?.now ? nn.now.t : '' }),
           ),
         );
@@ -110,7 +118,7 @@ export class LiveScreen extends MainScreen {
       onPick: (i) => {
         this.setSub('channels');
         this.chView.setFocus(i, false);
-        this.playFocused();
+        if (this.selecting) this.markFocused(); else this.playFocused();
       },
     });
     this.field = new SearchField(
@@ -131,11 +139,25 @@ export class LiveScreen extends MainScreen {
     this.countEl = h('span', { class: 'muted bar-count' });
     this.empty = h('div', { class: 'empty-inline muted', text: tr('search.empty') });
     this.empty.style.display = 'none';
+    this.loading = new CatalogLoading('live', () => this.ctx.snap().counts.live);
     this.previewBox = h('div', { class: 'preview' }, h('div', { class: 'ph', text: tr('live.press_ok') }));
     this.epgBox = h('div', { class: 'epg-card' });
+    this.epgPickBtn = h('button', {
+      attrs: { type: 'button' },
+      class: 'btn epg-pick-btn focusable',
+      text: tr('epg.bind_btn'),
+    });
+    this.epgPickBtn.addEventListener('mouseenter', () => {
+      this.enterContent();
+      this.setSub('epg_pick');
+    });
+    this.epgPickBtn.addEventListener('click', () => {
+      const it = this.focused();
+      if (it) this.openEpgPicker(it);
+    });
     const bar = h('div', { class: 'search-bar' }, this.field.el, this.toggle, this.countEl);
     const left = h('div', { class: 'col', style: { width: '440px' } }, h('div', { class: 'col-title', text: tr('nav.live') }), this.catView.el);
-    const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.empty);
+    const mid = h('div', { class: 'col', style: { width: '660px' } }, bar, this.chView.el, this.loading.el, this.empty);
     const right = h(
       'div',
       { class: 'col col-preview', style: { flex: '1' } },
@@ -169,7 +191,9 @@ export class LiveScreen extends MainScreen {
     this.cats = [
       { id: '', name: tr('common.all') },
       { id: FAV, name: tr('live.favorites_cat') },
-      ...((names) => infos.map((c, i) => ({ id: c.id, name: names[i], count: c.count, locked: c.locked })))(displayCategoryNames(infos.map((c) => c.name))),
+      ...((names) => infos.map((c, i) => ({ id: c.id, name: names[i], count: c.count, locked: c.locked })))(
+        displayCategoryNames(infos.map((c) => c.name)),
+      ),
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
   }
@@ -209,7 +233,11 @@ export class LiveScreen extends MainScreen {
     const r = this.results;
     if (r) {
       this.chView.setData(r.length, (i) => r[i]);
-      this.countEl.textContent = tr('search.filter_count', r.length, this.allCats || this.catId === '' ? this.ctx.snap().counts.live : cache.total);
+      this.countEl.textContent = tr(
+        'search.filter_count',
+        r.length,
+        this.allCats || this.catId === '' ? this.ctx.snap().counts.live : cache.total,
+      );
     } else {
       this.chView.setData(cache.total, (i) => cache.get(i));
       this.countEl.textContent = '';
@@ -232,7 +260,7 @@ export class LiveScreen extends MainScreen {
 
   private askPin(id: string): void {
     this.ctx.modal.pin(tr('live.locked'), (pin) => {
-      if (this.ctx.core.raw.unlock(pin)) {
+      if (this.ctx.unlockPin(pin)) {
         this.ctx.refresh();
         this.selectCategory(id);
         return;
@@ -248,6 +276,7 @@ export class LiveScreen extends MainScreen {
   }
 
   onHide(): void {
+    this.loading.dispose();
     if (this.timer) clearTimeout(this.timer);
     this.field.stopEdit();
     this.ctx.playback.stopPreview();
@@ -272,69 +301,266 @@ export class LiveScreen extends MainScreen {
     const on = this.zone === 'content';
     this.catView.setActive(on && this.sub === 'cats');
     this.chView.setActive(on && this.sub === 'channels');
-    this.field.setFocused(on && this.sub === 'search');
+    this.field.el.classList.toggle('focus', on && this.sub === 'search');
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
-    if (this.ctx.isLight()) this.chView.rerender(this.chView.focusIndex);
-  }
-
-  private item(i: number): Item | undefined {
-    return this.results ? this.results[i] : this.cache?.get(i);
+    this.epgPickBtn.classList.toggle('focus', on && this.sub === 'epg_pick');
   }
 
   private focused(): Item | undefined {
-    return this.item(this.chView.focusIndex);
+    const i = this.chView.focusIndex;
+    return this.results ? this.results[i] : this.cache?.get(i);
   }
 
   private updateSide(): void {
     const it = this.focused();
     clear(this.epgBox);
-    if (!it) return;
-    const nn = this.nowNextOf(it);
-    this.epgBox.appendChild(h('div', { class: 'muted', text: `${it.n ?? ''}  ${it.name}` }));
-    if (nn?.now) {
-      this.epgBox.appendChild(h('div', { class: 'accent', text: `${tr('live.now')} · ${fmtClock(nn.now.s)}–${fmtClock(nn.now.e)}` }));
-      this.epgBox.appendChild(h('div', { class: 't ell', text: nn.now.t }));
-      this.epgBox.appendChild(h('div', { class: 'mini-progress' }, h('i', { style: { width: `${Math.round((nn.now.p ?? 0) * 100)}%` } })));
-      if (nn.next) this.epgBox.appendChild(h('div', { class: 'muted', style: { marginTop: '12px' }, text: `${tr('live.next')} · ${fmtClock(nn.next.s)} ${nn.next.t}` }));
-    } else {
-      this.epgBox.appendChild(h('div', { class: 'muted', text: tr('live.noepg') }));
+    if (!it) {
+      this.epgBox.appendChild(h('div', { class: 'muted', text: tr('live.select_channel') }));
+      return;
     }
+    const nn = this.nowNextOf(it);
+    if (nn?.now) {
+      this.epgBox.appendChild(h('div', { class: 'label', text: tr('live.now') }));
+      this.epgBox.appendChild(h('div', { class: 'title', text: nn.now.t }));
+      this.epgBox.appendChild(
+        h('div', { class: 'ts', text: `${fmtClock(nn.now.s)} – ${fmtClock(nn.now.e)}` }),
+      );
+      if (nn.now.p !== undefined) {
+        this.epgBox.appendChild(
+          h('div', { class: 'prog' }, h('i', { style: { width: `${Math.round(nn.now.p * 100)}%` } })),
+        );
+      }
+      if (nn.next) {
+        this.epgBox.appendChild(h('div', { class: 'label', style: { marginTop: '12px' }, text: tr('live.next') }));
+        this.epgBox.appendChild(
+          h('div', { class: 'next', text: `${fmtClock(nn.next.s)} ${nn.next.t}` }),
+        );
+      }
+    } else {
+      this.epgBox.appendChild(h('div', { class: 'muted', text: tr('live.no_epg') }));
+    }
+
+    const binding = this.ctx.epg.channelBinding(it.id);
+    if (binding) {
+      const rule = binding.rule || binding.method || 'normalized';
+      const ruleLabel = tr('epg.rule_' + rule);
+      const srcLabel = binding.source_name ? ` · ${binding.source_name}` : '';
+      this.epgBox.appendChild(
+        h('div', { class: 'muted epg-bind-meta', text: `${tr('epg.bind_current', binding.epg_display_name || binding.epg_id, ruleLabel)}${srcLabel}` }),
+      );
+    } else {
+      this.epgBox.appendChild(h('div', { class: 'muted epg-bind-meta', text: tr('epg.bind_none') }));
+    }
+    this.epgBox.appendChild(this.epgPickBtn);
+  }
+
+  private openEpgPicker(it: Item): void {
+    const epg = this.ctx.epg;
+    const binding = epg.channelBinding(it.id);
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = tr('epg.bind_search');
+    input.autocomplete = 'off';
+    input.className = 'epg-pick-input';
+
+    const listEl = h('div', { class: 'choose-list epg-pick-list' });
+    let items: { label: string; epgId: string | null; sourceId?: string | null; active?: boolean }[] = [];
+    let rows: HTMLElement[] = [];
+    let focusZone: 'input' | 'list' = 'list';
+    let idx = 0;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearDebounce = () => {
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+    };
+
+    const paint = () => {
+      input.classList.toggle('focus', focusZone === 'input');
+      rows.forEach((r, i) => r.classList.toggle('focus', focusZone === 'list' && i === idx));
+      const cur = rows[idx];
+      if (cur) listEl.scrollTop = Math.max(0, cur.offsetTop - 140);
+    };
+
+    const pickAt = async (pos: number) => {
+      const item = items[pos];
+      if (!item) return;
+      clearDebounce();
+      this.ctx.modal.closeTop();
+      try {
+        if (item.epgId === null) {
+          epg.clearChannelOverride(it.id);
+        } else {
+          await epg.setChannelOverride(it.id, item.epgId, item.sourceId ?? null);
+        }
+        this.epgCache.delete(it.id);
+        this.chView.refreshVisible();
+        this.updateSide();
+      } catch (e) {
+        this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e)));
+      }
+    };
+
+    const refreshList = () => {
+      clearDebounce();
+      clear(listEl);
+      let cands: EpgChannelCandidate[] = [];
+      try {
+        cands = epg.channelCandidates(it.id, input.value.trim(), 30);
+      } catch (e) {
+        this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e)));
+      }
+      items = [];
+      if (binding?.manual || binding?.is_manual) {
+        items.push({ label: tr('epg.bind_reset'), epgId: null, active: false });
+      }
+      for (const c of cands) {
+        const src = c.source_name ? ` [${c.source_name}]` : '';
+        const cnt = c.future_programs > 0 ? ` (${c.future_programs})` : '';
+        const selected = binding?.epg_id === c.epg_id && (!c.source_id || c.source_id === binding.source_id);
+        items.push({
+          label: `${selected ? '● ' : ''}${c.display_name}${src}${cnt}`,
+          epgId: c.epg_id,
+          sourceId: c.source_id ?? null,
+          active: selected,
+        });
+      }
+      if (items.length === 0) {
+        listEl.appendChild(h('div', { class: 'muted', style: { padding: '14px' }, text: tr('epg.bind_empty') }));
+        rows = [];
+        idx = 0;
+        paint();
+        return;
+      }
+      idx = Math.max(0, items.findIndex((x) => x.active));
+      rows = items.map((opt, i) => {
+        const row = h('div', { class: 'setting epg-cand-row focusable', text: opt.label });
+        row.addEventListener('mouseenter', () => {
+          focusZone = 'list';
+          idx = i;
+          paint();
+        });
+        row.addEventListener('click', () => {
+          idx = i;
+          void pickAt(i);
+        });
+        listEl.appendChild(row);
+        return row;
+      });
+      paint();
+    };
+
+    // Debounce de 300 ms para não disparar busca a cada tecla na TV.
+    input.addEventListener('input', () => {
+      clearDebounce();
+      debounceTimer = setTimeout(() => {
+        refreshList();
+      }, 300);
+    });
+    input.addEventListener('focus', () => {
+      focusZone = 'input';
+      paint();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        input.blur();
+        refreshList();
+        if (rows.length > 0) focusZone = 'list';
+        paint();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        input.blur();
+        clearDebounce();
+        this.ctx.modal.closeTop();
+      }
+    });
+
+    refreshList();
+    const box = h('div', { class: 'modal epg-pick-modal' }, h('h2', { text: `${tr('epg.bind_title')} — ${it.name}` }), input, listEl);
+
+    const m: ModalBase = {
+      el: box,
+      close: () => clearDebounce(),
+      onKey: (k) => {
+        if (k === 'back') {
+          clearDebounce();
+          this.ctx.modal.closeTop();
+          return true;
+        }
+        if (focusZone === 'input') {
+          if (k === 'down') {
+            input.blur();
+            refreshList();
+            if (rows.length > 0) focusZone = 'list';
+            paint();
+            return true;
+          }
+          if (k === 'ok') {
+            refreshList();
+            return true;
+          }
+          return true;
+        }
+        switch (k) {
+          case 'up':
+            if (idx <= 0) {
+              focusZone = 'input';
+              paint();
+              setTimeout(() => input.focus(), 0);
+            } else {
+              idx--;
+              paint();
+            }
+            return true;
+          case 'down':
+            if (rows.length > 0) {
+              idx = Math.min(rows.length - 1, idx + 1);
+              paint();
+            }
+            return true;
+          case 'ok':
+            void pickAt(idx);
+            return true;
+          default:
+            return true;
+        }
+      },
+    };
+    this.ctx.modal.show(m);
   }
 
   private schedulePreview(): void {
     if (this.timer) clearTimeout(this.timer);
-    const snap = this.ctx.snap();
-    if (!snap.settings.preview) return;
+    if (!this.ctx.snap().settings.preview) return;
+    if (this.zone !== 'content' || this.sub !== 'channels') return;
+    const it = this.focused();
+    if (!it) return;
     this.timer = setTimeout(() => {
-      const it = this.focused();
-      if (!it || this.zone !== 'content' || this.sub !== 'channels') return;
-      this.previewBox.querySelector('.ph')?.remove();
-      this.ctx.playback.preview(it.id, baseRectOf(this.previewBox));
-    }, 700);
-  }
-
-  /** Letras do teclado físico fora do campo: vão para a busca. */
-  typeChar(ch: string): boolean {
-    if (this.zone !== 'content') this.setZone('content');
-    this.setSub('search', false);
-    this.field.setValue(this.field.value() + ch, true);
-    this.field.edit();
-    this.field.flush();
-    return true;
-  }
-
-  private pickCategory(): void {
-    const c = this.cats[this.catView.focusIndex];
-    if (c) this.selectCategory(c.id);
-    if (this.chView.itemCount > 0) this.setSub('channels');
+      const nowIt = this.focused();
+      if (!nowIt || nowIt.id !== it.id) return;
+      if (this.zone !== 'content' || this.sub !== 'channels') return;
+      const r = baseRectOf(this.previewBox);
+      if (r.w === 0) return;
+      this.ctx.playback.preview(it.id, r);
+    }, 350);
   }
 
   private playFocused(): void {
     const it = this.focused();
-    if (it) {
-      this.ctx.playback.stopPreview();
-      this.ctx.playItem(it.id);
-    }
+    if (!it) return;
+    this.ctx.playItem(it.id);
+  }
+
+  private pickCategory(): void {
+    const c = this.cats[this.catView.focusIndex];
+    if (!c) return;
+    this.selectCategory(c.id);
+    if (this.chView.itemCount > 0) this.setSub('channels');
   }
 
   protected contentKey(k: LogicalKey): boolean {
@@ -369,6 +595,20 @@ export class LiveScreen extends MainScreen {
           case 'down':
             if (this.chView.itemCount > 0) this.setSub('channels');
             return true;
+          default:
+            return true;
+        }
+      case 'epg_pick':
+        switch (k) {
+          case 'left':
+          case 'back':
+            this.setSub('channels');
+            return true;
+          case 'ok': {
+            const it = this.focused();
+            if (it) this.openEpgPicker(it);
+            return true;
+          }
           default:
             return true;
         }
@@ -439,9 +679,43 @@ export class LiveScreen extends MainScreen {
       case 'left':
         this.setSub('cats');
         return true;
-      case 'ok':
-        this.playFocused();
+      case 'right':
+        if (this.focused()) {
+          this.setSub('epg_pick');
+          return true;
+        }
+        return false;
+      case 'blue': {
+        if (this.selecting) {
+          if (!this.selected.size) return true;
+          this.ctx.modal.choose(tr('favorites.organize'), [
+            { label: tr('favorites.add_selection'), value: true },
+            { label: tr('favorites.remove_selection'), value: false },
+          ], on => {
+            try {
+              this.ctx.core.raw.set_favorites_batch(JSON.stringify(Array.from(this.selected)), on);
+              this.ctx.persistUser(); this.selected.clear(); this.selecting = false;
+              this.selectCategory(this.catId, true);
+            } catch { this.ctx.toast(tr('favorites.error')); }
+          });
+          return true;
+        }
+        const it = this.focused();
+        if (it) this.openEpgPicker(it);
         return true;
+      }
+      case 'ok':
+        if (this.selecting) this.markFocused(); else this.playFocused();
+        return true;
+      case 'green': {
+        this.selecting = !this.selecting;
+        this.selected.clear();
+        const keep = v.focusIndex;
+        this.selectCategory(this.catId, true);
+        v.setFocus(keep);
+        this.ctx.toast(tr('favorites.select_mode', 0));
+        return true;
+      }
       case 'red': {
         const it = this.focused();
         if (!it) return true;
@@ -456,5 +730,13 @@ export class LiveScreen extends MainScreen {
       default:
         return false;
     }
+  }
+
+  private markFocused(): void {
+    const item = this.focused();
+    if (!item) return;
+    if (this.selected.has(item.id)) this.selected.delete(item.id); else this.selected.add(item.id);
+    this.chView.rerender(this.chView.focusIndex);
+    this.ctx.toast(tr('favorites.select_mode', this.selected.size));
   }
 }

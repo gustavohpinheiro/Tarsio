@@ -6,6 +6,7 @@ import type { SourceLoader } from '../core/sources';
 import type { Prefs, Store } from '../core/storage';
 import type { ResumeStore } from '../core/resume';
 import type { ImdbManager } from '../core/imdb';
+import type { EpgManager } from '../core/epg';
 import type { TmdbManager } from '../core/tmdb';
 import type { LogicalKey } from '../input/keys';
 import type { Item, Snapshot } from '../types';
@@ -24,6 +25,7 @@ export interface Ctx {
   resume: ResumeStore;
   imdb: ImdbManager;
   tmdb: TmdbManager;
+  epg: EpgManager;
   snap(): Snapshot;
   dispatch(action: Record<string, unknown>): void;
   go(route: Route): void;
@@ -32,6 +34,8 @@ export interface Ctx {
   savePrefs(p: Partial<Prefs>): void;
   nowSec(): number;
   persistUser(): void;
+  unlockPin(pin: string): boolean;
+  selectProfile(id: string): void;
   /** Abre os detalhes de um filme/série. */
   openDetail(item: Item): void;
   /** Reproduz um programa passado (catch-up) de um canal. */
@@ -48,6 +52,8 @@ export interface Ctx {
   stateRevision(): number;
   /** Rect do #stage em coordenadas base -> tela (para o vídeo nativo). */
   isLoading(): boolean;
+  /** Cache inicial ainda está sendo restaurado. */
+  isBootLoading?(): boolean;
 }
 
 export interface Screen {

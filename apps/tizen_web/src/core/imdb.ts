@@ -262,9 +262,9 @@ export class ImdbManager {
   }
 
   /** Instala as notas guardadas no núcleo (chamar depois de criar o núcleo). */
-  async restore(): Promise<number> {
+  async restore(onProgress?: (done: number, total: number) => void): Promise<number> {
     try {
-      const b = await this.d.blobs.get(BLOB_KEY);
+      const b = await this.d.blobs.get(BLOB_KEY, onProgress);
       if (!b) return 0;
       return this.raw.imdb_set_state(new TextDecoder('utf-8').decode(b));
     } catch {
@@ -301,7 +301,9 @@ export class ImdbManager {
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    if (this.state.running) return false;
+    // A política não executa nada antes da primeira atualização ou quando está desligada.
+    // Evita construir a fila completa, cara, apenas para descartá-la.
+    if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return false;
     const p = autoPlan(this.meta, this.queue(), this.known(), this.d.nowSec());
     if (planIsEmpty(p)) return false;
     void this.run(p);

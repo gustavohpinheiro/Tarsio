@@ -83,7 +83,7 @@ body:not(.native-video) #av-player {
 .focusable {
   outline: 3px solid transparent;
   outline-offset: 2px;
-  transition: transform 0.12s ease, outline-color 0.12s ease, background-color 0.12s ease;
+  transition: transform 0.12s ease;
 }
 .focus,
 .focusable.focus {
@@ -1913,6 +1913,244 @@ body.theme-light .hero-category { color: #0d1b30; }
 .player .osd { z-index: 10; }
 body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px -1px 3px #000 !important; }
 
+/* Visual Tarsio: superfícies estáticas para a GPU das TVs. */
+:root {
+  --surface-gradient: linear-gradient(155deg, #223b5e, #162a46);
+  --menu-gradient: linear-gradient(to bottom, #192f4e, #101f35);
+  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,194,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
+  --surface-border: rgba(255,255,255,.08);
+  --surface-shadow: 0 10px 26px rgba(0,0,0,.22);
+  --focus-shadow: 0 0 0 4px rgba(0,194,255,.16), 0 8px 24px rgba(0,0,0,.32);
+  --radius: 15px;
+}
+body.theme-light {
+  --surface-gradient: linear-gradient(155deg, #fff, #eaf2f9);
+  --menu-gradient: linear-gradient(to bottom, #fff, #e7f0f8);
+  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,125,165,.09), transparent 42%), linear-gradient(135deg, #f9fbfe, #f4f7fb 52%, #e6f0fa);
+  --surface-border: rgba(13,27,48,.10);
+  --surface-shadow: 0 10px 26px rgba(25,53,82,.10);
+  --focus-shadow: 0 0 0 4px rgba(0,103,128,.15), 0 8px 24px rgba(25,53,82,.16);
+}
+body:not(.native-video) #stage, body:not(.has-player) .screen:not(.screen-live), .splash { background: var(--app-gradient); }
+.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); box-shadow: 1px 0 0 rgba(0,194,255,.10); }
+.col, .modal, .setting, .pcard, .poster, .rcard, .search-box { background: var(--surface-gradient); border: 1px solid var(--surface-border); box-shadow: var(--surface-shadow); }
+.detail .info { padding: 30px; background: var(--surface-gradient); border: 1px solid var(--surface-border); border-radius: var(--radius); box-shadow: var(--surface-shadow); }
+.detail .cover { box-shadow: var(--surface-shadow); }
+.focusable.focus { box-shadow: var(--focus-shadow); }
+.pcard.focus .pc-cap, .poster.focus .pc-cap { color: var(--accent); font-weight: 800; }
+h1, h2, .hero-title, .rail-title { font-weight: 800; }
+body { font-weight: 600; }
+.home-counts, .home-sync, .hero-meta { font-variant-numeric: tabular-nums; }
+.hero { background: var(--surface-gradient); border-color: var(--surface-border); box-shadow: var(--surface-shadow); }
+.hero-bg { width: 100%; }
+.hero-bg::after { background: linear-gradient(to top, rgba(10,21,38,.28), transparent 18%), linear-gradient(to right, #10223d 0%, #10223d 43%, rgba(16,34,61,0) 55%); }
+body.theme-light .hero-bg::after { background: linear-gradient(to top, rgba(231,238,245,.2), transparent 18%), linear-gradient(to right, #edf4fa 0%, #edf4fa 43%, rgba(237,244,250,0) 55%); }
+.hero-photo { opacity: 1; }
+.hero-title { font-weight: 800; }
+.hero-actions { display: flex; margin-top: 12px; }
+.hero-action { display: inline-flex; align-items: center; padding: 7px 17px; margin-right: 10px; border-radius: 8px; background: rgba(255,255,255,.16); color: var(--text); font-size: 18px; cursor: pointer; }
+.hero-action.primary { background: var(--accent); color: #0d1b30; }
+body.theme-light .hero-action.primary { color: #fff; }
+.hero-action svg { margin-right: 8px; }
+.skel-row { position: relative; }
+.skel-row::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 35%; pointer-events: none; background: linear-gradient(to right, transparent, rgba(255,255,255,.10), transparent); animation: skeleton-sweep 1.8s linear infinite; }
+@keyframes skeleton-sweep { from { transform: translateX(-100%); } to { transform: translateX(400%); } }
+.image-arrived { animation: image-arrival .2s ease-out; }
+@keyframes image-arrival { from { opacity: .4; } to { opacity: 1; } }
+.hero-rating { color: var(--warn); }
+.hero-meta-icon { display: inline-block; margin-right: 8px; vertical-align: -2px; }
+.rail-title::before { content: '◆'; color: var(--accent); font-size: 14px; vertical-align: 4px; margin-right: 12px; }
+.hrail::after { content: ''; position: absolute; top: 0; right: 0; bottom: 8px; width: 30px; pointer-events: none; background: linear-gradient(to right, transparent, var(--bg)); }
+.loading-indicator { display: flex; flex-direction: column; align-items: center; text-align: center; max-width: 900px; }
+.loading-mark .brand-mascot { width: 150px; height: 150px; }
+.loading-ring { width: 52px; height: 52px; margin: 22px 0; border: 4px solid rgba(0,194,255,.2); border-top-color: var(--accent); border-radius: 50%; animation: loading-spin 1s linear infinite; }
+.loading-label-window { max-width: 650px; overflow: hidden; }
+.loading-label-window.label-change { animation: label-change .2s ease-out; }
+@keyframes label-change { from { opacity: .4; } to { opacity: 1; } }
+.loading-label { color: var(--text); font-size: 27px; font-weight: 700; white-space: nowrap; }
+.loading-dots { display: none; min-width: 2.5em; color: var(--accent); font-size: 18px; letter-spacing: 3px; }
+body.light .loading-dots { display: inline-block; }
+.loading-label.scrolling { animation: loading-text 8s ease-in-out infinite alternate; }
+@keyframes loading-text { from { transform: translateX(0); } to { transform: translateX(var(--scroll-distance)); } }
+.loading-indicator.compact .loading-mark .brand-mascot { width: 58px; height: 58px; }
+.loading-indicator.compact .loading-ring { width: 28px; height: 28px; border-width: 3px; margin: 8px 0; }
+.loading-indicator.compact .loading-label { font-size: 19px; }
+.bar-count .loading-indicator { flex-direction: row; }
+.bar-count .loading-indicator.compact .loading-mark .brand-mascot { width: 28px; height: 28px; }
+.bar-count .loading-indicator.compact .loading-ring { width: 20px; height: 20px; margin: 0 8px; }
+.hero-plot .loading-indicator { flex-direction: row; }
+.hero-plot .loading-indicator.compact .loading-mark .brand-mascot { width: 32px; height: 32px; }
+.hero-plot .loading-indicator.compact .loading-ring { width: 22px; height: 22px; margin: 0 8px; }
+@keyframes loading-spin { to { transform: rotate(360deg); } }
+.boot-overlay { z-index: 100; opacity: 1; transition: opacity .2s ease; pointer-events: none; }
+.boot-overlay.finished { opacity: 0; }
+.boot-overlay.stalled { pointer-events: auto; }
+.boot-continue { margin: 24px 0 0; font-family: inherit; cursor: pointer; }
+.boot-overlay.finished .loading-ring, .boot-overlay.finished .loading-label { animation-play-state: paused; }
+body.light .loading-ring { border-color: var(--accent); border-right-color: transparent; }
+body.page-hidden .loading-ring, body.page-hidden .loading-label.scrolling, body.page-hidden .loading-label-window, body.page-hidden .skel-row::after, body.page-hidden .image-arrived { animation-play-state: paused; }
+.status-bar.active { top: 8px; bottom: auto; left: 328px; right: 48px; padding: 7px 8px 10px; background: var(--panel); border-radius: 8px; font-size: 18px; overflow: hidden; }
+.status-bar.active::after { content: ''; position: absolute; left: 0; bottom: 0; width: var(--task-progress); height: 3px; background: var(--accent); }
+body.has-player .status-bar { display: none; }
+.status-bar .loading-indicator { flex-direction: row; max-width: none; }
+.status-bar .loading-indicator.compact .loading-mark .brand-mascot { width: 28px; height: 28px; }
+.status-bar .loading-indicator.compact .loading-ring { width: 20px; height: 20px; margin: 0 8px; }
+.setting-loading .loading-indicator { flex-direction: row; justify-content: flex-start; }
+.setting-loading .loading-indicator.compact .loading-mark .brand-mascot { width: 32px; height: 32px; }
+.setting-loading .loading-indicator.compact .loading-ring { width: 22px; height: 22px; margin: 0 8px; }
+@media (prefers-reduced-motion: reduce) { .loading-ring { animation: none; } }
+/* ===================== EPG robusto v2: temas, vínculo manual e lista de desejos ===================== */
+.guide-tabs,
+.guide-mods {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px 0;
+}
+.no-flexgap .guide-tabs > *,
+.no-flexgap .guide-mods > * {
+  margin-right: 10px;
+  margin-bottom: 8px;
+}
+.guide-mods .mod-chip {
+  height: 40px;
+  font-size: 19px;
+  padding: 0 16px;
+}
+.guide-topics {
+  position: relative;
+}
+.topic-row {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px;
+  gap: 14px;
+}
+.no-flexgap .topic-row > * + * {
+  margin-left: 14px;
+}
+.topic-main {
+  flex: 1;
+  min-width: 0;
+}
+.topic-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 20px;
+}
+.no-flexgap .topic-top > * + * {
+  margin-left: 12px;
+}
+.topic-ch {
+  font-weight: 600;
+  color: var(--accent);
+  max-width: 360px;
+}
+.topic-badge {
+  font-size: 16px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--text);
+  white-space: nowrap;
+}
+.topic-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.topic-prog {
+  font-size: 25px;
+  font-weight: 600;
+  margin: 4px 0 6px;
+}
+.topic-progbar {
+  margin-top: 0;
+}
+.epg-bind-meta {
+  font-size: 18px;
+  margin-top: 10px;
+}
+.epg-pick-btn {
+  margin-top: 10px;
+  font-size: 20px;
+  padding: 8px 16px;
+  height: auto;
+}
+.epg-pick-input {
+  width: 100%;
+  height: 58px;
+  margin: 12px 0;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 2px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 24px;
+  outline: none;
+  box-sizing: border-box;
+}
+.epg-pick-input.focus {
+  border-color: var(--accent);
+}
+.epg-pick-list {
+  max-height: 540px;
+  overflow-y: auto;
+}
+.epg-cand-row {
+  height: auto;
+  min-height: 60px;
+  padding: 10px 18px;
+}
+.wishlist-banner {
+  position: absolute;
+  top: 28px;
+  right: 36px;
+  max-width: 780px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: rgba(17, 22, 28, 0.95);
+  border: 2px solid var(--accent);
+  z-index: 25;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+}
+.no-flexgap .wishlist-banner > * + * {
+  margin-left: 14px;
+}
+body.theme-light .wishlist-banner {
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--text);
+}
+.wishlist-dot {
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.wishlist-title {
+  font-size: 22px;
+  font-weight: 700;
+}
+.wishlist-ch {
+  font-size: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.wishlist-btn {
+  font-size: 18px;
+  padding: 6px 14px;
+  height: auto;
+  background: #2e8b57;
+  color: #fff;
+}
+
 /* Detalhes ricos (fundo, elenco com fotos, direção, sinopse expansível, episódios com cena). */
 .detail-screen { overflow: hidden; }
 .detail-scroll { height: 100%; overflow-y: auto; }
@@ -1921,9 +2159,6 @@ body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px
 .detail-backdrop::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: linear-gradient(to bottom, rgba(11,15,24,.55) 0%, var(--bg) 82%); }
 body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom, rgba(244,246,249,.65) 0%, var(--bg) 82%); }
 .detail-cover-img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: var(--radius); }
-.detail-loading { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 20px; margin: 8px 0 12px; }
-.no-flexgap .detail-loading > * + * { margin-left: 10px; }
-.detail-loading-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); display: inline-block; }
 .detail-ratings { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-bottom: 10px; }
 .no-flexgap .detail-ratings > * + * { margin-left: 14px; }
 .detail-tmdb-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); font-size: 18px; color: var(--ink); font-weight: 700; }

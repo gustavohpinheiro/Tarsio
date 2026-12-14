@@ -7,6 +7,7 @@ import { openTrailer } from '../../core/trailer';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, ICONS } from '../dom';
 import { lazyImg, releaseImages } from '../img';
+import { loadingIndicator } from '../loading';
 import { MIN_RESUME_SEC } from '../../core/resume';
 import { parseQuality } from '../../core/quality';
 import { toggleWatched } from '../watched';
@@ -63,14 +64,9 @@ export function shouldShowTmdbAttribution(meta: MediaMetadata | null): boolean {
   return meta?.origin === 'tmdb' || meta?.origin === 'merged';
 }
 
-/** Ponto único de carregamento (substituível pelo componente compartilhado `src/ui/loading.ts`). */
+/** Indicador de carregamento compartilhado do aplicativo (`src/ui/loading.ts`). */
 export function renderDetailLoadingIndicator(label: string): HTMLElement {
-  return h(
-    'div',
-    { class: 'detail-loading' },
-    h('span', { class: 'detail-loading-dot' }),
-    h('span', { text: label }),
-  );
+  return loadingIndicator(label, true);
 }
 
 type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string };
@@ -112,9 +108,9 @@ export class DetailScreen implements Screen {
     this.item = item;
     this.el = h(
       'div',
-      { class: 'screen detail-screen', style: { background: 'var(--bg)', zIndex: '8' } },
+      { class: 'screen detail-screen', style: { background: 'var(--app-gradient)', zIndex: '21' } },
       this.backdropEl,
-      h('div', { class: 'content detail-scroll', style: { padding: '40px 64px', position: 'relative', zIndex: '1' } }, this.body),
+      h('div', { class: 'content detail-scroll', style: { padding: '48px 64px', position: 'relative', zIndex: '1' } }, this.body),
     );
     this.load();
   }
@@ -271,6 +267,36 @@ export class DetailScreen implements Screen {
 
   private buttons(): DetailButton[] {
     const b: DetailButton[] = [];
+    if (this.ctx.core.raw.versions) {
+      const versions = JSON.parse(this.ctx.core.raw.versions(this.item.id)) as (Item & { source?: string })[];
+      if (versions.length > 1) {
+        b.push({
+          label: tr('detail.versions'),
+          run: () => {
+            this.ctx.modal.choose(
+              tr('detail.versions'),
+              versions.map((v) => ({
+                label: v.name + ' · ' + (this.ctx.snap().sources.find((s) => s.id === v.source)?.name ?? v.source ?? ''),
+                value: v.id,
+              })),
+              (id) => {
+                this.ctx.core.raw.choose_version?.(id);
+                this.ctx.persistUser();
+                const chosen = versions.find((v) => v.id === id);
+                if (chosen) {
+                  this.item = chosen;
+                  this.info = null;
+                  this.meta = null;
+                  this.requestedSeasons.clear();
+                  this.clearSeasonTimer();
+                  this.load();
+                }
+              },
+            );
+          },
+        });
+      }
+    }
     if (this.item.kind === 'vod') {
       const e = this.ctx.resume.get(this.item.id);
       const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);
@@ -545,6 +571,10 @@ export class DetailScreen implements Screen {
     if (!col) return;
     releaseImages(col);
     clear(col);
+    if (this.loadingEps) {
+      col.appendChild(loadingIndicator(tr('detail.loading_eps'), true));
+      return;
+    }
     const seasons = this.seasonList();
     const activeSeason = seasons[this.seasonIdx];
     if (!activeSeason) return;

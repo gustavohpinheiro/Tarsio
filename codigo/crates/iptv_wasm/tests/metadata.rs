@@ -220,10 +220,46 @@ fn series_temporada_episodios_e_sinopse_tmdb_wasm() {
         .find(|s| s["season"] == 1)
         .unwrap();
     assert_eq!(s1["overview"], "Tudo começa aqui.");
-    assert!((s1["episodes"][0]["rating"].as_f64().unwrap() - 8.9).abs() < 1e-6);
+    assert_eq!(s1["episodes"][0]["rating"].as_f64().unwrap(), 8.9);
     assert_eq!(
         s1["episodes"][0]["still"],
         "https://image.tmdb.org/t/p/w300/st1.jpg"
     );
     assert!(eng.metadata_season_plan(&sid, 1, "pt-BR", 503).is_none());
+}
+
+#[test]
+fn metadados_respeitam_modo_infantil_do_perfil() {
+    let mut eng = Engine::new();
+    let vods = serde_json::json!([
+        { "stream_id": 10, "name": "Desenho Livre", "category_id": "1" },
+        { "stream_id": 20, "name": "Filme Adulto", "category_id": "2" }
+    ])
+    .to_string();
+    let cats = serde_json::json!([
+        { "category_id": "1", "category_name": "Desenhos" },
+        { "category_id": "2", "category_name": "Terror" }
+    ])
+    .to_string();
+    eng.load_xtream("s", "http://tv.test", "u", "p", "vod", &cats, &vods)
+        .unwrap();
+
+    let kid_cat = eng.categories("vod").unwrap().as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    eng.set_pin("1234", "sal").unwrap();
+    eng.add_profile("kids", "Kids").unwrap();
+    eng.configure_child("kids", true, "1234").unwrap();
+    eng.set_child_grant("kids", "s", "vod", &kid_cat, true, "1234")
+        .unwrap();
+    eng.select_profile("kids").unwrap();
+
+    assert!(eng.metadata_get("s:10", 1_000).is_some());
+    assert!(eng.metadata_tmdb_plan("s:10", "pt-BR", 1_001).is_ok());
+
+    assert!(eng.metadata_get("s:20", 1_000).is_none());
+    assert!(eng.metadata_tmdb_plan("s:20", "pt-BR", 1_001).is_err());
+    assert!(eng.metadata_apply_tmdb("s:20", r#"{"id":99}"#, 1_002).is_err());
+    assert!(eng.load_vod_info("s:20", r#"{"info":{"plot":"x"}}"#, 1_003).is_err());
 }

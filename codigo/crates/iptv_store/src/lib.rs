@@ -8,6 +8,7 @@
 
 mod catalog;
 mod epg;
+mod epg_robusto;
 pub mod error;
 mod extras;
 mod maintenance;
@@ -26,6 +27,7 @@ use iptv_core::model::{CategoryKind, Source, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub use catalog::{Catalog, Cursor, CursorPage, PageOpts, RefreshStats};
+pub use epg_robusto::{ChannelBinding, TopicGuidePage, TopicProgrammeRow};
 pub use error::{Result, StoreError};
 pub use extras::RecentItem;
 pub use ratings::ImdbRating;
@@ -246,6 +248,11 @@ impl Store {
                 r.get(0)
             })
             .optional()?)
+    }
+
+    /// Versão da conexão SQLite, incrementada ao observar commits de outras conexões.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {

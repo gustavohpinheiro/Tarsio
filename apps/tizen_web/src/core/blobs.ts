@@ -28,17 +28,35 @@ export interface BlobCodec {
 /** Nível 1: ~6,5 MB para 82 MB, 0,2 s no PC; o nível 6 só ganha ~10% e custa 5x em ARM lento. */
 export const PACK_LEVEL = 1;
 /** Pedaço entregue ao compressor/parser de cada vez (limita o pico no wasm). */
-export const STEP = 1 << 20;
-/** Acima disto o empacotamento cede a vez ao navegador entre pedaços. */
-const YIELD_AFTER = 4 << 20;
+export const STEP = 1 << 16;
+/** Orçamento de CPU por fatia antes de ceder a vez ao navegador. */
+const YIELD_MS = 8;
 
 /** O blob tem o cabeçalho `TNZ` + codec 0/1? */
 export function isPackedBlob(b: Uint8Array): boolean {
   return b.length >= 4 && b[0] === 0x54 && b[1] === 0x4e && b[2] === 0x5a && b[3] <= 1;
 }
 
+let yieldChannel: MessageChannel | null = null;
+const yieldQueue: (() => void)[] = [];
 export function tick(): Promise<void> {
-  return new Promise((r) => setTimeout(r, 0));
+  return new Promise((resolve) => {
+    if (typeof MessageChannel === 'undefined') { setTimeout(resolve, 0); return; }
+    if (!yieldChannel) {
+      yieldChannel = new MessageChannel();
+      yieldChannel.port1.onmessage = () => {
+        yieldQueue.shift()?.();
+        if (!yieldQueue.length && yieldChannel) {
+          (yieldChannel.port1 as MessagePort & { unref?: () => void }).unref?.();
+          (yieldChannel.port2 as MessagePort & { unref?: () => void }).unref?.();
+        }
+      };
+    }
+    yieldQueue.push(resolve);
+    (yieldChannel.port1 as MessagePort & { ref?: () => void }).ref?.();
+    (yieldChannel.port2 as MessagePort & { ref?: () => void }).ref?.();
+    yieldChannel.port2.postMessage(0);
+  });
 }
 
 export function concat(parts: Uint8Array[]): Uint8Array {
@@ -49,6 +67,22 @@ export function concat(parts: Uint8Array[]): Uint8Array {
   for (const p of parts) {
     out.set(p, off);
     off += p.length;
+  }
+  return out;
+}
+
+/** Copia buffers grandes em blocos pequenos, liberando a interface entre fatias. */
+export async function concatAsync(parts: Uint8Array[]): Promise<Uint8Array> {
+  let n = 0;
+  for (const part of parts) n += part.length;
+  const out = new Uint8Array(n);
+  let off = 0, started = performance.now();
+  for (const part of parts) {
+    for (let p = 0; p < part.length; p += STEP) {
+      const slice = part.subarray(p, p + STEP);
+      out.set(slice, off); off += slice.length;
+      if (performance.now() - started >= YIELD_MS) { await tick(); started = performance.now(); }
+    }
   }
   return out;
 }
@@ -83,6 +117,15 @@ export class StreamPacker {
     return all;
   }
 
+  async finishAsync(): Promise<Uint8Array> {
+    const out = this.pk.finish();
+    if (out.length) this.parts.push(out);
+    this.pk.free?.();
+    const parts = this.parts;
+    this.parts = [];
+    return concatAsync(parts);
+  }
+
   /** Descarta o que foi acumulado (erro no meio do download). */
   abort(): void {
     this.parts = [];
@@ -93,22 +136,21 @@ export class StreamPacker {
 /** Empacota um buffer inteiro em pedaços, cedendo a vez ao navegador de tempos em tempos. */
 export async function packBytes(codec: BlobCodec, bytes: Uint8Array): Promise<Uint8Array> {
   const sp = new StreamPacker(codec);
-  let since = 0;
+  let started = performance.now();
   try {
     for (let o = 0; o < bytes.length; o += STEP) {
       const n = Math.min(STEP, bytes.length - o);
       sp.push(bytes.subarray(o, o + n));
-      since += n;
-      if (since >= YIELD_AFTER) {
-        since = 0;
+      if (o + n < bytes.length && performance.now() - started >= YIELD_MS) {
         await tick();
+        started = performance.now();
       }
     }
   } catch (e) {
     sp.abort();
     throw e;
   }
-  return sp.finish();
+  return sp.finishAsync();
 }
 
 /**
@@ -135,12 +177,24 @@ export class PackedBlobStore implements BlobStore {
     await this.inner.put(key, await packBytes(this.codec, bytes));
   }
 
-  async get(key: string): Promise<Uint8Array | null> {
-    const b = await this.inner.get(key);
+  async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
+    const b = await this.inner.get(key, onProgress);
     if (!b) return null;
     if (!isPackedBlob(b)) return b; // blob antigo, sem compressão
     if (!this.codec) return null;
-    return this.codec.unpack(b);
+    if (!this.codec.unpacker) return this.codec.unpack(b);
+    const unpacker = this.codec.unpacker(b);
+    const parts: Uint8Array[] = [];
+    let started = performance.now();
+    try {
+      for (;;) {
+        const part = unpacker.next(STEP);
+        if (!part.length) break;
+        parts.push(part);
+        if (performance.now() - started >= YIELD_MS) { await tick(); started = performance.now(); }
+      }
+      return await concatAsync(parts);
+    } finally { unpacker.free?.(); }
   }
 
   /** Bytes como gravados (comprimidos ou, em blobs antigos, puros). */

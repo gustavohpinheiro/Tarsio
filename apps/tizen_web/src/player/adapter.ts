@@ -49,6 +49,8 @@ export interface PlayerAdapter {
   /** Posição e duração atuais (ms). */
   position(): number;
   duration(): number;
+  /** Percentual informado pelo AVPlay durante buffer, quando disponível. */
+  bufferPercent?(): number | null;
   tracks(): TrackInfo[];
   subtitleCues?(positionMs: number): import('../core/subtitles').SubtitleCue[];
   videoQuality?(): VideoQuality | null;

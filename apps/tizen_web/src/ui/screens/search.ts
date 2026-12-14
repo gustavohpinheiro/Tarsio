@@ -5,10 +5,12 @@
 
 import type { LogicalKey } from '../../input/keys';
 import { isTizen } from '../../core/platform';
+import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
 import { h } from '../dom';
+import { loadingIndicator } from '../loading';
 import type { ModalBase } from '../modal';
 import { SearchField } from '../searchfield';
 import { MainScreen } from '../shell';
@@ -42,6 +44,8 @@ export class SearchScreen extends MainScreen {
   private info: HTMLElement;
   private view: VirtualView<Item>;
   private results: Item[] = [];
+  private unsubscribeLoading: (() => void) | undefined;
+  private loadingNotice: HTMLElement;
 
   constructor(ctx: Ctx) {
     super(ctx, 'search');
@@ -53,6 +57,7 @@ export class SearchScreen extends MainScreen {
         this.enterContent();
         this.setZone2('field', false);
       },
+      () => { this.info.textContent = ''; this.info.appendChild(loadingIndicator(tr('search.searching'), true)); },
     );
     this.kbdBtn = h('span', { class: 'chip focusable', text: '⌨ ' + tr('search.kbd') });
     this.kbdBtn.addEventListener('mouseenter', () => {
@@ -61,6 +66,10 @@ export class SearchScreen extends MainScreen {
     });
     this.kbdBtn.addEventListener('click', () => this.openKeyboard());
     this.info = h('div', { class: 'muted bar-count', text: tr('search.type_hint') });
+    this.loadingNotice = h('div', { class: 'muted', text: tr('search.loading_catalog') });
+    this.unsubscribeLoading = subscribeBootStages(stages => {
+      this.loadingNotice.style.display = stages.some(s => s.id === 'catalog' && s.status === 'running') ? '' : 'none';
+    });
     this.view = new VirtualView<Item>({
       rowH: CELL_H,
       cellW: CELL_W,
@@ -93,6 +102,7 @@ export class SearchScreen extends MainScreen {
     const bar = h('div', { class: 'search-bar big' }, this.field.el, this.kbdBtn, this.info);
     watchToggleClick(this.view.el, (n) => this.view.indexOf(n), (i) => this.toggleAt(i));
     this.content.appendChild(bar);
+    this.content.appendChild(this.loadingNotice);
     this.content.appendChild(this.view.el);
     this.paint();
   }
@@ -105,6 +115,7 @@ export class SearchScreen extends MainScreen {
 
   onHide(): void {
     this.field.stopEdit();
+    this.unsubscribeLoading?.();
   }
 
   private paint(): void {
@@ -135,7 +146,10 @@ export class SearchScreen extends MainScreen {
     const q = this.field.value();
     const queryKey = searchKey(q, this.ctx.snap().counts);
     const renderKey = `${queryKey}|${this.ctx.stateRevision()}|${this.ctx.isLight() ? 1 : 0}`;
-    if (renderKey === this.lastRenderKey) return; // consulta, estado e modo iguais: nada a refazer
+    if (renderKey === this.lastRenderKey) {
+      this.info.textContent = q.trim() ? (this.results.length ? tr('search.results', this.results.length) : tr('search.empty')) : tr('search.type_hint');
+      return;
+    }
     const sameQuery = queryKey === this.lastQueryKey;
     this.lastQueryKey = queryKey;
     this.lastRenderKey = renderKey;

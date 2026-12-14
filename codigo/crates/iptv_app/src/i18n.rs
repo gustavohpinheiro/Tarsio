@@ -47,6 +47,7 @@ impl Lang {
 /// Todas as chaves de texto; cada idioma precisa ter exatamente este conjunto.
 pub const KEYS: &[&str] = &[
     "app.name",
+    "profile.default",
     "nav.home",
     "nav.live",
     "nav.guide",
@@ -86,10 +87,23 @@ pub const KEYS: &[&str] = &[
     "notice.playback_failed",
     "action.add_source",
     "action.refresh",
+    "epg.err.epg_invalid_url",
+    "epg.err.epg_unknown_source",
+    "epg.err.epg_unknown_channel",
+    "epg.err.epg_empty_channel_id",
+    "epg.err.epg_unknown_topic",
+    "epg.err.epg_unknown_modality",
+    "epg.err.epg_empty_keyword",
+    "epg.err.epg_import_not_started",
+    "epg.err.epg_import_incomplete",
+    "epg.err.epg_catalog_changed",
+    "epg.err.epg_invalid_xml",
+    "epg.err.epg_io_error",
 ];
 
 pub const PT_BR: &[(&str, &str)] = &[
     ("app.name", "Player IPTV"),
+    ("profile.default", "Padrão"),
     ("nav.home", "Início"),
     ("nav.live", "Ao vivo"),
     ("nav.guide", "Guia"),
@@ -153,10 +167,23 @@ pub const PT_BR: &[(&str, &str)] = &[
     ("notice.playback_failed", "Falha na reprodução."),
     ("action.add_source", "Adicionar fonte"),
     ("action.refresh", "Atualizar"),
+    ("epg.err.epg_invalid_url", "Informe uma URL de EPG http(s) válida."),
+    ("epg.err.epg_unknown_source", "Fonte de EPG não encontrada."),
+    ("epg.err.epg_unknown_channel", "Canal não encontrado."),
+    ("epg.err.epg_empty_channel_id", "Identificador do canal EPG vazio."),
+    ("epg.err.epg_unknown_topic", "Tema do guia desconhecido."),
+    ("epg.err.epg_unknown_modality", "Modalidade esportiva desconhecida."),
+    ("epg.err.epg_empty_keyword", "Informe uma palavra-chave."),
+    ("epg.err.epg_import_not_started", "Importação de EPG não iniciada."),
+    ("epg.err.epg_import_incomplete", "Importação de EPG incompleta."),
+    ("epg.err.epg_catalog_changed", "Catálogo alterado durante a importação do EPG."),
+    ("epg.err.epg_invalid_xml", "Arquivo XMLTV inválido ou corrompido."),
+    ("epg.err.epg_io_error", "Falha ao ler os dados do EPG."),
 ];
 
 pub const EN: &[(&str, &str)] = &[
     ("app.name", "IPTV Player"),
+    ("profile.default", "Default"),
     ("nav.home", "Home"),
     ("nav.live", "Live"),
     ("nav.guide", "Guide"),
@@ -220,10 +247,23 @@ pub const EN: &[(&str, &str)] = &[
     ("notice.playback_failed", "Playback failed."),
     ("action.add_source", "Add source"),
     ("action.refresh", "Refresh"),
+    ("epg.err.epg_invalid_url", "Enter a valid http(s) EPG URL."),
+    ("epg.err.epg_unknown_source", "EPG source not found."),
+    ("epg.err.epg_unknown_channel", "Channel not found."),
+    ("epg.err.epg_empty_channel_id", "Empty EPG channel identifier."),
+    ("epg.err.epg_unknown_topic", "Unknown guide topic."),
+    ("epg.err.epg_unknown_modality", "Unknown sport modality."),
+    ("epg.err.epg_empty_keyword", "Enter a keyword."),
+    ("epg.err.epg_import_not_started", "EPG import has not started."),
+    ("epg.err.epg_import_incomplete", "Incomplete EPG import."),
+    ("epg.err.epg_catalog_changed", "Catalog changed during EPG import."),
+    ("epg.err.epg_invalid_xml", "Invalid or corrupted XMLTV file."),
+    ("epg.err.epg_io_error", "Failed to read EPG data."),
 ];
 
 pub const ES: &[(&str, &str)] = &[
     ("app.name", "Reproductor IPTV"),
+    ("profile.default", "Predeterminado"),
     ("nav.home", "Inicio"),
     ("nav.live", "En vivo"),
     ("nav.guide", "Guía"),
@@ -287,6 +327,18 @@ pub const ES: &[(&str, &str)] = &[
     ("notice.playback_failed", "Error de reproducción."),
     ("action.add_source", "Añadir fuente"),
     ("action.refresh", "Actualizar"),
+    ("epg.err.epg_invalid_url", "Introduce una URL de EPG http(s) válida."),
+    ("epg.err.epg_unknown_source", "Fuente de EPG no encontrada."),
+    ("epg.err.epg_unknown_channel", "Canal no encontrado."),
+    ("epg.err.epg_empty_channel_id", "Identificador de canal EPG vacío."),
+    ("epg.err.epg_unknown_topic", "Tema de la guía desconocido."),
+    ("epg.err.epg_unknown_modality", "Modalidad deportiva desconocida."),
+    ("epg.err.epg_empty_keyword", "Introduce una palabra clave."),
+    ("epg.err.epg_import_not_started", "La importación de EPG no se ha iniciado."),
+    ("epg.err.epg_import_incomplete", "Importación de EPG incompleta."),
+    ("epg.err.epg_catalog_changed", "El catálogo cambió durante la importación de la EPG."),
+    ("epg.err.epg_invalid_xml", "Archivo XMLTV no válido o dañado."),
+    ("epg.err.epg_io_error", "Error al leer los datos de la EPG."),
 ];
 
 fn table(lang: Lang) -> &'static [(&'static str, &'static str)] {
@@ -301,6 +353,21 @@ fn table(lang: Lang) -> &'static [(&'static str, &'static str)] {
 pub fn t(lang: Lang, key: &str) -> &str {
     let find = |l: Lang| table(l).iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     find(lang).or_else(|| find(Lang::En)).unwrap_or(key)
+}
+
+/// Traduz um código de erro EPG (`epg_*` ou `epg_invalid_xml: ...`). Se não for um código conhecido,
+/// devolve o texto original.
+pub fn translate_epg_error(lang: Lang, err: &str) -> String {
+    let trimmed = err.trim();
+    let code = trimmed.split(':').next().unwrap_or(trimmed).trim();
+    if code.starts_with("epg_") {
+        let key = format!("epg.err.{code}");
+        let translated = t(lang, &key);
+        if translated != key {
+            return translated.to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 #[cfg(test)]

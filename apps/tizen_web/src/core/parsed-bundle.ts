@@ -1,0 +1,58 @@
+/** Agrupa páginas compactadas pelo núcleo em um blob, sem perder limites de fatia. */
+import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';
+
+const kinds = ['live', 'vod', 'series', 'episodes', 'metadata', 'meta_live', 'meta_vod', 'meta_series'];
+const MAGIC = 0x31424354; // TCB1
+
+export class ParsedBundleWriter {
+  private pages: Uint8Array[] = [];
+  private size = 12;
+  private hash = 2166136261;
+  constructor(private readonly codec: BlobCodec | null) {}
+  async push(kind: string, page: Uint8Array): Promise<void> {
+    const code = kinds.indexOf(kind);
+    if (code < 0) throw new Error('tipo de cache inválido');
+    const payload = this.codec ? await packBytes(this.codec, page) : page;
+    const frame = new Uint8Array(5);
+    frame[0] = code;
+    new DataView(frame.buffer).setUint32(1, payload.length, true);
+    for (const bytes of [frame, payload]) {
+      for (const b of bytes) this.hash = Math.imul(this.hash ^ b, 16777619);
+      this.pages.push(bytes);
+      this.size += bytes.length;
+    }
+  }
+  async finish(): Promise<Uint8Array> {
+    const header = new Uint8Array(12);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, MAGIC, true);
+    view.setUint32(4, this.size, true);
+    view.setUint32(8, this.hash >>> 0, true);
+    return concatAsync([header, ...this.pages]);
+  }
+}
+
+/** Valida antes de entregar qualquer página para que corrupção nunca seja publicada. */
+export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => void, check?: () => void): Promise<void> {
+  if (bytes.length < 12) throw new Error('cache truncado');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== bytes.length) throw new Error('versão ou tamanho inválido');
+  let hash = 2166136261, started = performance.now();
+  for (let i = 12; i < bytes.length; i++) {
+    hash = Math.imul(hash ^ bytes[i], 16777619);
+    if ((i & 65535) === 0 && performance.now() - started >= 8) { await tick(); check?.(); started = performance.now(); }
+  }
+  if ((hash >>> 0) !== view.getUint32(8, true)) throw new Error('checksum inválido');
+  let pos = 12;
+  const decoder = new TextDecoder('utf-8');
+  while (pos < bytes.length) {
+    if (pos + 5 > bytes.length) throw new Error('cache truncado');
+    const kind = kinds[bytes[pos]];
+    const size = view.getUint32(pos + 1, true); pos += 5;
+    if (!kind || size > bytes.length - pos) throw new Error('página inválida');
+    const page = bytes.subarray(pos, pos + size); pos += size;
+    if (isPackedBlob(page) && !codec) throw new Error('codec indisponível');
+    push(kind, decoder.decode(isPackedBlob(page) ? codec!.unpack(page) : page));
+    if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
+  }
+}

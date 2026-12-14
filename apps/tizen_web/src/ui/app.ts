@@ -4,7 +4,8 @@ import { Core } from '../core/engine';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { autoRefreshDelay } from '../core/boot-delay';
-import { bootMeasure, bootStart, bootTime } from '../core/boot-metrics';
+import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
+import { BootStageWatchdog } from '../core/boot-watchdog';
 import { EffectExecutor } from '../core/effects';
 import { Net } from '../core/net';
 import { dnsParam } from '../core/dns';
@@ -13,15 +14,18 @@ import { isDevBrowser, isTizen } from '../core/platform';
 import { ResumeStore } from '../core/resume';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
+import { EpgManager } from '../core/epg';
 import { ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
+import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import type { Ctx, Route, Screen } from './ctx';
-import { clear, h, LOGO_SVG } from './dom';
+import { clear, h } from './dom';
+import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
 import { applyStage, keepForKeyboard, rectMapperFor, viewportSize } from './layout';
 import { ModalHost } from './modal';
 import { PlaybackController } from './playback';
@@ -63,8 +67,10 @@ export class App implements Ctx {
   resume!: ResumeStore;
   imdb!: ImdbManager;
   tmdb!: TmdbManager;
+  epg!: EpgManager;
   modal!: ModalHost;
   core!: Core;
+  private wishlist!: WishlistBanner;
   private exec!: EffectExecutor;
   private stage = document.getElementById('stage') as HTMLElement;
   private ui = document.getElementById('ui') as HTMLElement;
@@ -77,16 +83,37 @@ export class App implements Ctx {
   private lastNotice = '';
   private toastEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
+  private statusIndicator: HTMLElement | null = null;
+  private backgroundStages = new LoadingStages((stage) => {
+    if (stage) {
+      if (!this.statusIndicator) {
+        this.statusIndicator = loadingIndicator(stage.label, true);
+        this.statusEl.appendChild(this.statusIndicator);
+      } else setLoadingLabel(this.statusIndicator, stage.label);
+    } else {
+      this.statusEl.textContent = '';
+      this.statusIndicator = null;
+    }
+    this.statusEl.classList.toggle('active', !!stage);
+    this.statusEl.style.setProperty('--task-progress', stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%');
+  });
   private t0 = Date.now();
   private readonly bootClock = performance.now();
   private autoRefreshTimer: number | undefined;
   private lightApplied: boolean | null = null;
   private pointerOn = false;
   private userRev = 0;
+  private userWritable = false;
   private entryTimer: ReturnType<typeof setTimeout> | undefined;
   private entryIndicator = h('div', { class: 'channel-entry-indicator' });
   private connectionWarnings = new ConnectionWarnings();
   private bootReady = false;
+  private bootPreviewVisible: Record<'live' | 'vod' | 'series', boolean> = { live: false, vod: false, series: false };
+  private bootCatalogReady = false;
+  private navigationGeneration = 0;
+  private navigationOverlay: HTMLElement | null = null;
+  private detailPending = false;
+  private bootContinue: (() => void) | null = null;
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -99,6 +126,62 @@ export class App implements Ctx {
     // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
     this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
+    const bootIndicator = loadingIndicator(tr('boot.catalog_stage'));
+    const bootOverlay = h('div', { class: 'splash boot-overlay' }, bootIndicator);
+    this.stage.appendChild(bootOverlay);
+    let overlayFinished = false;
+    let continueButton: HTMLElement | null = null;
+    let unsubscribeBoot = () => {};
+    let profileReady = false;
+    let lastLiveOffered = false;
+    const offerAfterProfile = () => {
+      if (!profileReady || !this.bootCatalogReady || lastLiveOffered) return;
+      lastLiveOffered = true;
+      this.offerLastLive();
+    };
+    const watchdog = new BootStageWatchdog((stage) => {
+      if (overlayFinished) return;
+      setLoadingLabel(bootIndicator, tr('boot.stalled', stage));
+      if (!continueButton) {
+        continueButton = h('button', { class: 'btn primary focusable focus boot-continue', text: tr('boot.continue_anyway'), attrs: { type: 'button' } });
+        continueButton.addEventListener('click', finishBootOverlay);
+        bootOverlay.appendChild(continueButton);
+      }
+      bootOverlay.classList.add('stalled');
+      this.bootContinue = finishBootOverlay;
+    });
+    const finishBootOverlay = () => {
+      if (overlayFinished) return;
+      overlayFinished = true;
+      unsubscribeBoot();
+      watchdog.finish();
+      this.bootContinue = null;
+      bootOverlay.classList.add('finished');
+      window.setTimeout(() => {
+        bootOverlay.remove();
+        if (!this.userWritable) this.toast(tr('user.corrupt'));
+        if (this.prefs().askProfileOnOpen) {
+          const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string }[]; active: string };
+          this.modal.choose(tr('profile.select'), profiles.profiles.map(p => ({ label: p.name.charAt(0).toUpperCase() + ' · ' + p.name, value: p.id, selected: p.id === profiles.active })), id => {
+            this.selectProfile(id); profileReady = true; offerAfterProfile();
+          }, () => { profileReady = true; offerAfterProfile(); });
+        } else { profileReady = true; offerAfterProfile(); }
+      }, 200);
+    };
+    unsubscribeBoot = subscribeBootStages(stages => {
+      if (overlayFinished) return;
+      const ratingsStage = stages.find(s => s.id === 'ratings' && s.status === 'running');
+      const stage = ratingsStage ?? stages.filter(s => s.id.startsWith('catalog.') && s.status === 'running' && s.percent > 0).pop() ?? stages.find(s => s.id === 'catalog' && s.status === 'running');
+      if (!stage) return;
+      if (continueButton) { continueButton.remove(); continueButton = null; this.bootContinue = null; bootOverlay.classList.remove('stalled'); }
+      const label = stage.id.startsWith('catalog.') ? tr('boot.kind_progress', tr(stage.label), stage.percent)
+        : stage.label === 'boot.reading_mb' ? tr(stage.label, ((stage.activity ?? 0) / 1048576).toFixed(1))
+        : stage.label === 'boot.reading_bytes' ? tr(stage.label, stage.percent)
+        : stage.id === 'ratings' ? tr('boot.kind_progress', tr(stage.label), stage.percent)
+        : tr(stage.label);
+      setLoadingLabel(bootIndicator, label);
+      watchdog.stage(label, stage.activity);
+    });
     const dev = isDevBrowser();
     this.resume = new ResumeStore(this.store, () => this.nowSec());
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
@@ -121,6 +204,30 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       onChange: () => this.onTmdbChange(),
     });
+    const isPlayingNow = () =>
+      this.core.snapshot().screen === 'player' ||
+      ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle');
+    this.epg = new EpgManager({
+      core,
+      net: this.net,
+      store: this.store,
+      blobs: this.blobs,
+      nowSec: () => this.nowSec(),
+      isPlaying: isPlayingNow,
+      onUserDataChanged: () => this.persistUser(),
+      onUpdated: () => {
+        this.wishlist?.poll(true);
+        this.refresh();
+      },
+      status: (e) => this.onStatus(e),
+    });
+    this.wishlist = new WishlistBanner({
+      epg: this.epg,
+      modal: this.modal,
+      isPlaying: isPlayingNow,
+      onPlayChannel: (id) => this.playItem(id),
+    });
+    this.wishlist.mount(this.stage);
     this.loader = new SourceLoader({
       core,
       net: this.net,
@@ -128,7 +235,17 @@ export class App implements Ctx {
       store: this.store,
       nowSec: () => this.nowSec(),
       onStatus: (e) => this.onStatus(e),
-      isPlaying: () => this.core.snapshot().screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle'),
+      onCacheProgress: (kind, percent) => {
+        setBootStage({ id: 'catalog.' + kind, label: kind === 'vod' ? 'boot.movies' : kind === 'series' ? 'boot.series' : 'boot.live', status: 'running', percent });
+        if (percent > 0 && !this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = true; this.refresh(); finishBootOverlay(); }
+        else if (percent === 0 && this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = false; this.refresh(); }
+      },
+      onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
+      onEpgUrls: (urls) => {
+        this.epg.registerAutoSources(urls);
+        if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
+      },
+      isPlaying: isPlayingNow,
       isSourcePlaying: (id) => !!this.playback?.currentId?.startsWith(id + ':') && ['playing', 'paused', 'buffering'].includes(this.playback.state),
       sourceExists: (id) => this.core.snapshot().sources.some((source) => source.id === id),
       confirmShrink: (source, oldCount, newCount) => new Promise<boolean>((resolve) => {
@@ -206,6 +323,11 @@ export class App implements Ctx {
       onChange: () => this.refresh(),
       toast: (t) => this.toast(t === '!secret' ? tr('toast.secret') : t),
       failText: (name, err) => { const key = diagnosticKey(core.raw, err); return err === 'source_shrink_rejected' ? sourceErrorText(err) : tr('status.error', name, key && key !== 'unknown' ? tr('diagnosis.' + key) : sourceErrorText(err)); },
+      onSourceTask: (source, state) => {
+        const id = 'source:' + source.id;
+        if (state !== 'done') this.backgroundStages.begin(id, tr(state === 'queued' ? 'loading.source_queued' : 'loading.source', source.name));
+        else this.backgroundStages.end(id);
+      },
     });
 
     // estado persistido -> núcleo
@@ -216,14 +338,8 @@ export class App implements Ctx {
     if (savedSources.some((s) => s.refresh_hours == null)) this.store.save('sources', sources);
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
-    const user = this.store.load<string | Record<string, unknown>>('user', '');
-    if (user) {
-      try {
-        core.raw.load_user_json(typeof user === 'string' ? user : JSON.stringify(user));
-      } catch {
-        /* dados do usuário corrompidos: segue com os padrões */
-      }
-    }
+    this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
+    this.resume.setProfile((JSON.parse(core.raw.profiles()) as { active: string }).active);
     const rawPrefs = this.store.load<Partial<Prefs>>('prefs', {});
     const prefs = this.prefs();
     const coreLang = core.snapshot().settings.language as Lang;
@@ -298,34 +414,49 @@ export class App implements Ctx {
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
     this.refresh();
-    requestAnimationFrame(() => {
-      bootMeasure('primeiro desenho', bootStart());
-      window.setTimeout(loadCatalog, 0);
-    });
+    watchdog.stage(tr('boot.catalog_stage'));
 
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
     const loadCatalog = () => {
     const cacheStart = bootTime();
-    void this.loader.loadAllFromCache(sources, true).then(async () => {
-      bootMeasure('cache e índices', cacheStart);
-      this.refresh();
-      this.offerLastLive();
-      await this.loader.persistPendingParsed(sources);
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-      const imdbStart = bootTime();
-      const n = await this.imdb.restore();
+    setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'running', percent: 0 });
+    for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'running', percent: 0 });
+    setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'running', percent: 0 });
+    const imdbStart = bootTime();
+    const ratings = this.imdb.restore((done, total) => setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'running', percent: total ? 100 * done / total : 0, activity: done })).then(async n => {
       bootMeasure('restaurar IMDb', imdbStart);
       await this.tmdb.restoreMetadataCache();
+      setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'done', percent: 100 });
       if (n > 0) this.refresh();
+    });
+    void ratings.then(() => this.loader.loadAllFromCache(sources, true, (stage, done, total) => {
+      setBootStage({ id: 'catalog', label: stage === 'search' ? 'boot.search_stage' : 'boot.catalog_stage', status: 'running', percent: total ? 100 * done / total : 0 });
+      if (stage === 'catalog' && done > 0) this.refresh();
+    })).then(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'done', percent: 100 });
+      for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'done', percent: 100 });
+      bootMeasure('cache e índices', cacheStart);
+      this.persistUser();
+      this.bootCatalogReady = true;
+      this.refresh();
+      finishBootOverlay();
+      offerAfterProfile();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await ratings;
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       const epgStart = bootTime();
-      await this.loader.loadCachedEpg().catch(() => undefined);
+      setBootStage({ id: 'epg', label: 'boot.epg', status: 'running', percent: 0 });
+      await this.epg.loadCachedAll().catch(() => undefined);
       bootMeasure('restaurar EPG', epgStart);
       this.refresh();
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      await this.loader.autoEpg().catch(() => undefined);
+      const cacheWrite = this.loader.persistPendingParsed(sources).catch(() => undefined);
+      await this.epg.autoRefreshDue(false).catch(() => undefined);
       bootMeasure('EPG automático', epgStart);
+      setBootStage({ id: 'epg', label: 'boot.epg', status: 'done', percent: 100 });
       this.refresh();
+      await cacheWrite;
       this.bootReady = true;
       this.autoRefresh(sources);
       const autoRatings = () => {
@@ -354,11 +485,21 @@ export class App implements Ctx {
           });
       }
     }).catch((error) => {
+      setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'error', percent: 0 });
+      for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'error', percent: 0 });
       console.error('Falha ao restaurar cache:', error);
+      this.bootCatalogReady = true;
+      this.refresh();
+      finishBootOverlay();
       this.bootReady = true;
       this.autoRefresh(sources);
     });
     };
+    let catalogStarted = false;
+    const beginCatalog = () => { if (!catalogStarted) { catalogStarted = true; loadCatalog(); } };
+    requestAnimationFrame(() => { bootMeasure('primeiro desenho', bootStart()); window.setTimeout(beginCatalog, 0); });
+    // requestAnimationFrame pode parar quando o aplicativo está oculto.
+    window.setTimeout(beginCatalog, 100);
     setInterval(() => this.tick(), 500);
     setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
   }
@@ -371,10 +512,10 @@ export class App implements Ctx {
   /** Ao iniciar: oferece reabrir o último canal assistido. */
   private offerLastLive(): void {
     const snap = this.core.snapshot();
-    if (!this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
+    if (this.modal.open || !this.prefs().reopenLastLive || snap.screen !== 'home' || snap.sources.length === 0) return;
     const l = this.resume.lastLive();
     if (!l || !this.core.item(l.id)) return;
-    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'), true);
+    this.modal.confirm(tr('resume.reopen_live', l.name), () => this.playItem(l.id), tr('resume.open'));
   }
 
   private fitKey = '';
@@ -443,7 +584,15 @@ export class App implements Ctx {
     if (fx.length) this.exec.execute(fx.filter((e) => e.type !== 'fetch_source'));
     const snap = this.core.snapshot();
     const playing = snap.screen === 'player';
-    if (this.wasPlaying && !playing) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    if (playing) {
+      this.wishlist?.dismiss();
+    } else {
+      if (this.wasPlaying) {
+        this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+        void this.epg?.autoRefreshDue(false);
+      }
+      this.wishlist?.poll(false);
+    }
     this.wasPlaying = playing;
     if (snap.entry !== null || this.lastEntry) {
       this.lastEntry = snap.entry !== null;
@@ -463,6 +612,7 @@ export class App implements Ctx {
     else if (e.phase === 'epg') text = tr('status.epg');
     else if (e.phase === 'done') {
       text = '';
+      this.persistUser();
       if (e.sourceId) {
         const f = this.store.load<Record<string, number>>('fetched', {});
         f[e.sourceId] = this.nowSec();
@@ -476,6 +626,7 @@ export class App implements Ctx {
           this.store.save('source_results', results);
           this.toast(tr('source.updated', src, e.diff.added[1], e.diff.added[2], e.diff.added[0]));
         } else this.toast(tr('status.done', src));
+        void this.epg?.rematch();
       }
       this.refresh();
     } else if (e.phase === 'error') {
@@ -487,12 +638,16 @@ export class App implements Ctx {
         this.refresh();
       }
     }
-    this.statusEl.textContent = text;
+    const taskId = 'source:' + (e.sourceId || 'global');
+    if (text) this.backgroundStages.begin(taskId, text, e.total ? Math.round((e.loaded ?? 0) * 100 / e.total) : undefined);
+    else this.backgroundStages.end(taskId);
   }
 
   /** O trabalho de notas do IMDb mudou: redesenha a tela de configurações/listas ao terminar. */
   private onImdbChange(): void {
     const s = this.imdb.state;
+    if (s.running) this.backgroundStages.begin('imdb', tr('loading.imdb', Math.round(s.fraction * 100)), Math.round(s.fraction * 100));
+    else this.backgroundStages.end('imdb');
     const justFinished = this.lastImdbRunning && !s.running;
     if (justFinished) this.refresh();
     this.lastImdbRunning = s.running;
@@ -505,6 +660,10 @@ export class App implements Ctx {
   /** A conferência pelas capas mudou: progresso na tela de configurações; ao terminar, redesenha as listas. */
   private onTmdbChange(): void {
     const s = this.tmdb.state;
+    if (s.running) {
+      const label = s.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', s.done, s.total);
+      this.backgroundStages.begin('tmdb', label, s.phase === 'checking' && s.total ? Math.round(s.done * 100 / s.total) : undefined);
+    } else this.backgroundStages.end('tmdb');
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
     else if (this.lastTmdbRunning) this.refresh();
     this.lastTmdbRunning = s.running;
@@ -538,7 +697,37 @@ export class App implements Ctx {
   }
 
   go(route: Route): void {
+    if (route === 'settings' && !this.core.raw.sensitive_allowed()) {
+      this.modal.pin(tr('set.pin_unlock'), pin => {
+        const ok = this.unlockPin(pin);
+        if (!ok) return tr('set.pin_wrong');
+        this.go(route);
+      }, 4, 4);
+      return;
+    }
+    const generation = ++this.navigationGeneration;
+    this.detailPending = false;
+    this.navigationOverlay?.remove();
+    this.navigationOverlay = null;
     this.closeOverlay();
+    if (['movies', 'series', 'search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
+      const label = route === 'movies' || route === 'series' ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
+      const overlay = h('div', { class: 'splash boot-overlay' }, loadingIndicator(label));
+      this.navigationOverlay = overlay;
+      this.stage.appendChild(overlay);
+      requestAnimationFrame(() => window.setTimeout(() => {
+        if (generation !== this.navigationGeneration) return;
+        this.navigateTo(route);
+        overlay.classList.add('finished');
+        window.setTimeout(() => overlay.remove(), 200);
+        if (this.navigationOverlay === overlay) this.navigationOverlay = null;
+      }, 0));
+      return;
+    }
+    this.navigateTo(route);
+  }
+
+  private navigateTo(route: Route): void {
     this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
     if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
     this.dispatch({ type: 'navigate', screen: RUST_SCREEN[route] });
@@ -567,9 +756,36 @@ export class App implements Ctx {
     this.store.save('prefs', { ...this.prefs(), ...p });
   }
 
+  selectProfile(id: string): void {
+    const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
+    if (id === state.active) { this.resume.setProfile(id); this.persistUser(); this.screenKey = ''; this.refresh(); return; }
+    const apply = (pin: string) => {
+      const session = this.core.snapshot().session;
+      if (session) this.safeDispatch({ type: 'close_session', session: session.id });
+      this.core.raw.select_profile_with_pin(id, pin);
+      this.resume.setProfile(id);
+      this.persistUser();
+      this.screenKey = '';
+      this.refresh();
+    };
+    if (state.profiles.some(p => p.id === state.active && p.child)) {
+      this.modal.pin(tr('set.pin_unlock'), pin => {
+        if (!this.unlockPin(pin)) return tr('set.pin_wrong');
+        try { apply(pin); } catch { return tr('set.pin_wrong'); }
+      }, 4, 4);
+    } else apply('');
+  }
+
   persistUser(): void {
+    if (!this.userWritable) return;
     this.userRev++;
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
+  }
+
+  unlockPin(pin: string): boolean {
+    const result = this.core.raw.unlock(pin);
+    this.persistUser();
+    return result;
   }
 
   stateRevision(): number {
@@ -577,10 +793,18 @@ export class App implements Ctx {
   }
 
   openDetail(item: Item): void {
+    const generation = ++this.navigationGeneration;
+    this.navigationOverlay?.remove();
+    this.navigationOverlay = null;
+    this.detailPending = true;
     this.closeOverlay();
-    const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
-    this.overlay = d;
-    this.refresh();
+    void withLoading(tr('loading.detail'), () => {
+      if (generation !== this.navigationGeneration) return;
+      this.detailPending = false;
+      const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
+      this.overlay = d;
+      this.refresh();
+    }).catch((e) => this.toast(String(e instanceof Error ? e.message : e)));
   }
 
   private closeOverlay(): void {
@@ -591,6 +815,7 @@ export class App implements Ctx {
   }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
+    if (this.detailPending) { this.detailPending = false; this.navigationGeneration++; }
     this.playback.choice = choice ?? null;
     if (this.core.snapshot().screen === 'guide' && this.prefs().closeGuideOnSelect !== false) this.dispatch({ type: 'navigate', screen: 'live' });
     this.dispatch({ type: 'play_item', id });
@@ -612,6 +837,8 @@ export class App implements Ctx {
   isLoading(): boolean {
     return this.exec.isLoading();
   }
+
+  isBootLoading(): boolean { return !this.bootCatalogReady; }
 
   refresh(): void {
     const snap = this.core.snapshot();
@@ -737,6 +964,21 @@ export class App implements Ctx {
   }
 
   private route(k: LogicalKey): boolean {
+    if (this.bootContinue) {
+      if (k === 'ok' || k === 'back') this.bootContinue();
+      return true;
+    }
+    if (this.navigationOverlay && k === 'back') {
+      this.navigationGeneration++;
+      this.navigationOverlay.remove();
+      this.navigationOverlay = null;
+      return true;
+    }
+    if (this.detailPending && k === 'back') {
+      this.detailPending = false;
+      this.navigationGeneration++;
+      return true;
+    }
     if (this.modal.open) {
       if (this.screenKey === 'player') (this.screen as Screen & { modalKey?: () => void })?.modalKey?.();
       return this.modal.onKey(k);
@@ -747,6 +989,7 @@ export class App implements Ctx {
       return true;
     }
     if (this.overlay && this.lastRust !== 'player') return this.overlay.onKey(k);
+    if (this.lastRust !== 'player' && this.wishlist?.handleKey(k)) return true;
     const handled = this.screen?.onKey(k) ?? false;
     if (!handled && k === 'back' && this.screenKey === 'home') {
       this.modal.confirm(tr('confirm.exit'), () => this.exitApp(), tr('common.ok'));
@@ -767,11 +1010,15 @@ export class App implements Ctx {
   }
 
   /** Tela de abertura enquanto o wasm carrega. */
-  static splash(text: string): void {
+  static splash(text: string, busy = true): void {
     const ui = document.getElementById('ui');
     if (!ui) return;
+    const stage = document.getElementById('stage');
+    if (stage) stage.querySelectorAll('.boot-overlay').forEach((el) => el.remove());
     clear(ui);
-    ui.appendChild(h('div', { class: 'splash' }, h('div', { html: LOGO_SVG }), h('div', { text })));
+    const indicator = loadingIndicator(text);
+    if (!busy) indicator.querySelector('.loading-ring')?.remove();
+    ui.appendChild(h('div', { class: 'splash' }, indicator));
   }
 }
 

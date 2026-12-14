@@ -40,6 +40,30 @@ export class Store {
     private readonly migrations: Record<number, Migration> = {},
   ) {}
 
+  /** Não sobrescreve nem perde o envelope original quando a leitura falha. */
+  restoreUser(load: (json: string) => void, now: number): boolean {
+    let raw: string | null;
+    try { raw = this.kv.getItem(PREFIX + 'user'); } catch { return false; }
+    if (raw === null) return true;
+    try {
+      const env = JSON.parse(raw) as Envelope<unknown>;
+      if (!env || typeof env.v !== 'number' || env.v > SCHEMA_VERSION || !('data' in env)) throw new Error('invalid envelope');
+      const invalid = {};
+      const user = this.load<unknown>('user', invalid);
+      if (user === invalid || user === null || user === '') throw new Error('invalid user');
+      load(typeof user === 'string' ? user : JSON.stringify(user));
+      return true;
+    } catch {
+      try {
+        let key = PREFIX + 'user.corrupt.' + now;
+        let suffix = 0;
+        while (this.kv.getItem(key) !== null) key = PREFIX + 'user.corrupt.' + now + '.' + (++suffix);
+        this.kv.setItem(key, raw);
+      } catch { /* o original permanece intacto */ }
+      return false;
+    }
+  }
+
   load<T>(key: string, fallback: T): T {
     let raw: string | null = null;
     try {
@@ -102,6 +126,7 @@ export class Store {
 
 /** Preferências da casca que não pertencem ao núcleo. */
 export interface Prefs {
+  askProfileOnOpen?: boolean;
   aspect?: import('../player/adapter').AspectMode;
   xtreamFormats?: Record<string, 'ts' | 'hls'>;
   xtreamChannelFormats?: Record<string, 'ts' | 'hls'>;
@@ -181,7 +206,7 @@ export function randomSalt(): string {
 
 export interface BlobStore {
   put(key: string, bytes: Uint8Array): Promise<void>;
-  get(key: string): Promise<Uint8Array | null>;
+  get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null>;
   delete(key: string): Promise<void>;
   listKeys?(prefix: string): Promise<string[]>;
 }
@@ -191,8 +216,10 @@ export class MemoryBlobStore implements BlobStore {
   async put(key: string, bytes: Uint8Array): Promise<void> {
     this.m.set(key, bytes);
   }
-  async get(key: string): Promise<Uint8Array | null> {
-    return this.m.get(key) ?? null;
+  async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
+    const value = this.m.get(key) ?? null;
+    if (value) onProgress?.(value.length, value.length);
+    return value;
   }
   async delete(key: string): Promise<void> {
     this.m.delete(key);
@@ -205,8 +232,90 @@ export class MemoryBlobStore implements BlobStore {
 const DB_NAME = 'tarsio';
 const STORE_NAME = 'blobs';
 
+function storageTick(): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof MessageChannel === 'undefined') { setTimeout(resolve, 0); return; }
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
+    channel.port2.postMessage(0);
+  });
+}
+
 export class IdbBlobStore implements BlobStore {
   private dbp: Promise<IDBDatabase> | null = null;
+  private blobWrites = true;
+  private reader: Worker | null = null;
+  private readerDisabled = false;
+  private readerId = 0;
+  private readerPending = new Map<number, { resolve: (value: Blob | undefined) => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+
+  // A migração de ArrayBuffer exige que o IndexedDB clone o valor inteiro.
+  // Fazemos a leitura e conversão a Blob fora da interface; a API pública continua igual.
+  private readerWorker(): Worker | null {
+    if (this.readerDisabled || typeof Worker === 'undefined' || typeof URL.createObjectURL !== 'function') return null;
+    if (this.reader) return this.reader;
+    try {
+      const source = `var dbp;
+function db() {
+  if (!dbp) dbp = new Promise(function(resolve, reject) {
+    var r = indexedDB.open('tarsio', 1);
+    r.onsuccess = function() { resolve(r.result); };
+    r.onerror = function() { reject(r.error); };
+    r.onupgradeneeded = function() { r.result.createObjectStore('blobs'); };
+  });
+  return dbp;
+}
+onmessage = function(e) {
+  var id = e.data.id, key = e.data.key;
+  db().then(function(database) {
+    var tx = database.transaction('blobs', 'readonly'), req = tx.objectStore('blobs').get(key);
+    tx.oncomplete = function() {
+      var value = req.result;
+      postMessage({id: id, value: value == null ? null : value instanceof Blob ? value : new Blob([value])});
+    };
+    tx.onerror = tx.onabort = function() { postMessage({id: id, error: 'IndexedDB'}); };
+  }).catch(function() { postMessage({id: id, error: 'IndexedDB'}); });
+};`;
+      const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+      try { this.reader = new Worker(url); } finally { URL.revokeObjectURL(url); }
+      this.reader.onmessage = e => {
+        const request = this.readerPending.get(e.data.id);
+        if (!request) return;
+        this.readerPending.delete(e.data.id);
+        clearTimeout(request.timer);
+        if (e.data.error) request.reject(new Error('IndexedDB worker'));
+        else request.resolve(e.data.value ?? undefined);
+      };
+      this.reader.onerror = () => this.disableReader();
+      return this.reader;
+    } catch {
+      this.readerDisabled = true;
+      return null;
+    }
+  }
+
+  private disableReader(): void {
+    this.readerDisabled = true;
+    this.reader?.terminate();
+    this.reader = null;
+    for (const request of this.readerPending.values()) {
+      clearTimeout(request.timer);
+      request.reject(new Error('IndexedDB worker indisponível'));
+    }
+    this.readerPending.clear();
+  }
+
+  private async readOffThread(key: string): Promise<Blob | undefined> {
+    const worker = this.readerWorker();
+    if (!worker) throw new Error('IndexedDB worker indisponível');
+    await this.db();
+    return new Promise((resolve, reject) => {
+      const id = ++this.readerId;
+      const timer = setTimeout(() => this.disableReader(), 15000);
+      this.readerPending.set(id, { resolve, reject, timer });
+      try { worker.postMessage({ id, key }); } catch { this.disableReader(); }
+    });
+  }
 
   private db(): Promise<IDBDatabase> {
     if (!this.dbp) {
@@ -232,16 +341,41 @@ export class IdbBlobStore implements BlobStore {
   }
 
   async put(key: string, bytes: Uint8Array): Promise<void> {
-    // guarda um ArrayBuffer exato (sem a janela do Uint8Array original)
-    const buf = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-      ? bytes.buffer
-      : bytes.slice().buffer;
-    await this.run('readwrite', (s) => s.put(buf, key));
+    if (!this.blobWrites) {
+      await this.run('readwrite', s => s.put(bytes.slice().buffer, key));
+      return;
+    }
+    // Blobs evitam a clonagem síncrona de um ArrayBuffer inteiro na transação do IndexedDB.
+    const parts: Blob[] = [];
+    let started = performance.now();
+    for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
+      parts.push(new Blob([bytes.subarray(offset, offset + 64 * 1024) as BlobPart]));
+      if (performance.now() - started >= 8) { await storageTick(); started = performance.now(); }
+    }
+    try {
+      await this.run('readwrite', (s) => s.put(new Blob(parts), key));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'QuotaExceededError') throw error;
+      await this.run('readwrite', s => s.put(bytes.slice().buffer, key));
+      this.blobWrites = false;
+    }
   }
 
-  async get(key: string): Promise<Uint8Array | null> {
-    const v = await this.run<ArrayBuffer | undefined>('readonly', (s) => s.get(key));
-    return v ? new Uint8Array(v) : null;
+  async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
+    let v: ArrayBuffer | Blob | undefined;
+    try { v = await this.readOffThread(key); }
+    catch { v = await this.run<ArrayBuffer | Blob | undefined>('readonly', (s) => s.get(key)); }
+    if (!v) return null;
+    if (!(v instanceof Blob)) { onProgress?.(v.byteLength, v.byteLength); return new Uint8Array(v); }
+    const out = new Uint8Array(v.size);
+    let started = performance.now();
+    for (let offset = 0; offset < v.size; offset += 64 * 1024) {
+      const chunk = await v.slice(offset, offset + 64 * 1024).arrayBuffer();
+      out.set(new Uint8Array(chunk), offset);
+      onProgress?.(Math.min(offset + chunk.byteLength, v.size), v.size);
+      if (performance.now() - started >= 8) { await storageTick(); started = performance.now(); }
+    }
+    return out;
   }
 
   async delete(key: string): Promise<void> {

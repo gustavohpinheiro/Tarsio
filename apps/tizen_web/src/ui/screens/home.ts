@@ -10,8 +10,9 @@ import { episodeTag, type ResumeEntry } from '../../core/resume';
 import type { Item, SourceInfo } from '../../types';
 import { cardOfContinue, cardOfItem, fillCard, resolveContinueItem, type CardData } from '../cards';
 import type { Ctx } from '../ctx';
-import { clear, h } from '../dom';
+import { clear, h, ICONS } from '../dom';
 import { lazyImg, releaseImages } from '../img';
+import { loadingIndicator } from '../loading';
 import { HRail } from '../rail';
 import { MainScreen } from '../shell';
 import { fmtDateTime, fmtNumber, getLang, tr, type Lang } from '../strings';
@@ -35,6 +36,7 @@ interface RailItem {
   kind: Item['kind'];
   name: string;
   meta: string;
+  hasDuration: boolean;
   rating?: number | null;
   plot: string;
   art?: string | null;
@@ -62,19 +64,43 @@ export function activateItem(ctx: Ctx, it: Item): void {
   else ctx.playItem(it.id);
 }
 
+/** Navegação do destaque: `null` representa o foco na fileira. */
+export function heroKey(focus: number | null, key: LogicalKey, firstRail: boolean, hasDetails = true): number | null | 'activate' | 'menu' | 'pass' {
+  if (focus === null) return key === 'up' && firstRail ? 0 : null;
+  if (key === 'ok') return 'activate';
+  if (key === 'back' || key === 'down' || key === 'up') return null;
+  if (key === 'left') return focus === 0 ? 'menu' : 0;
+  if (key === 'right') return hasDetails ? 1 : 0;
+  return 'pass';
+}
+
+export function showHomeSkeleton(loading: boolean, bootLoading: boolean, count: number): boolean {
+  return loading || (bootLoading && count === 0);
+}
+
+export function runHeroAction(ctx: Pick<Ctx, 'playItem' | 'openDetail'>, it: { item?: Item; entry?: Pick<ResumeEntry, 'id'> }, index: number): void {
+  if (index === 1) {
+    if (it.item) {
+      if (it.item.kind === 'live') ctx.playItem(it.item.id);
+      else ctx.openDetail(it.item);
+    }
+  } else if (it.entry) ctx.playItem(it.entry.id, 'resume');
+  else if (it.item?.kind === 'series') ctx.openDetail(it.item);
+  else if (it.item) ctx.playItem(it.item.id);
+}
+
 export function metaOf(it: Item): string {
   const duration = it.dur && it.dur >= 60 ? `${Math.floor(it.dur / 3600) ? Math.floor(it.dur / 3600) + 'h ' : ''}${Math.floor(it.dur % 3600 / 60)}m` : '';
   const year = it.year ? String(it.year) : '';
   if (it.genres && it.genres.length > 0) {
     return [...it.genres.slice(0, 3), duration, year].filter(Boolean).join('  ·  ');
   }
-  const kind = it.kind === 'live' ? tr('nav.live') : it.kind === 'vod' ? tr('nav.movies') : tr('nav.series');
-  return [kind, duration, year].filter(Boolean).join('  ·  ');
+  return [duration, year].filter(Boolean).join('  ·  ');
 }
 
 function railItemOfItem(ctx: Ctx, it: Item): RailItem {
   const card = cardOfItem(it, ctx.resume);
-  return { card, item: it, kind: it.kind, name: card.name, meta: metaOf(it), rating: it.imdb?.r ?? it.rating, plot: it.plot ?? '', art: it.kind === 'live' ? it.logo : it.cover || it.logo };
+  return { card, item: it, kind: it.kind, name: card.name, meta: metaOf(it), hasDuration: !!it.dur && it.dur >= 60, rating: it.imdb?.r ?? it.rating, plot: it.plot ?? '', art: it.kind === 'live' ? it.logo : it.cover || it.logo };
 }
 
 function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
@@ -93,6 +119,7 @@ function railItemOfEntry(c: Ctx, e: ResumeEntry): RailItem {
     kind: item ? item.kind : (e.kind === 'episode' ? 'episode' : 'vod'),
     name: title,
     meta,
+    hasDuration: !!item?.dur && item.dur >= 60,
     rating: item?.imdb?.r ?? item?.rating,
     plot: item?.plot ?? '',
     art: item?.cover || item?.logo || e.img,
@@ -109,6 +136,8 @@ export class HomeScreen extends MainScreen {
   private heroCategory!: HTMLElement;
   private heroMeta!: HTMLElement;
   private heroPlot!: HTMLElement;
+  private heroButtons: HTMLElement[] = [];
+  private heroFocus: number | null = null;
   private stack!: HTMLElement;
   private heroTimer: ReturnType<typeof setTimeout> | undefined;
   private heroKey = '';
@@ -144,7 +173,7 @@ export class HomeScreen extends MainScreen {
     const cont = this.ctx.resume.continueList(12).map((e) => `${e.id}@${e.pos}`).join(',');
     const fav = this.ctx.core.favorites(12).map((i) => i.id).join(',');
     const rec = this.ctx.resume.recentLive(12).map((i) => i.id).join(',');
-    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.stateRevision(), this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
+    return [this.ctx.store.load<number>('source_news_revision', 0), Math.floor(this.ctx.nowSec() / 3600), snap.sources.length, c.live, c.vod, c.series, fetchSig, getLang(), this.ctx.isLoading() ? 1 : 0, this.ctx.isBootLoading?.() ? 1 : 0, this.ctx.isLight() ? 1 : 0, cont, fav, rec, this.ctx.stateRevision(), this.ctx.core.raw.recommendation_revision?.() ?? 0].join('|');
   }
 
   private build(): void {
@@ -170,6 +199,7 @@ export class HomeScreen extends MainScreen {
     clear(this.content);
     this.rails = [];
     this.cta = null;
+    this.heroFocus = null;
     this.heroKey = '';
     if (snap.sources.length === 0) {
       this.content.classList.remove('home-has-summary');
@@ -199,7 +229,7 @@ export class HomeScreen extends MainScreen {
     const summaryBar = h(
       'div',
       { class: 'home-summary' },
-      h('span', { class: 'home-counts', text: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }) }),
+      h('span', { class: 'home-counts', text: this.ctx.isBootLoading?.() ? '' : tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }) }),
       h('span', { class: 'home-sync muted ell', text: '⟳  ' + formatHomeSync(snap.sources, fetched, getLang()) }),
     );
     this.content.classList.add('home-has-summary');
@@ -208,7 +238,14 @@ export class HomeScreen extends MainScreen {
     this.heroTitle = h('div', { class: 'hero-title' });
     this.heroMeta = h('div', { class: 'hero-meta ell' });
     this.heroPlot = h('div', { class: 'hero-plot' });
-    this.hero = h('div', { class: 'hero' }, this.heroBg, h('div', { class: 'hero-info' }, this.heroCategory, this.heroTitle, this.heroMeta, this.heroPlot));
+    const watch = h('span', { class: 'hero-action primary focusable' }, h('span', { html: ICONS.play }), tr('detail.watch'));
+    const details = h('span', { class: 'hero-action focusable' }, tr('detail.more'));
+    this.heroButtons = [watch, details];
+    this.heroButtons.forEach((button, i) => {
+      button.addEventListener('mouseenter', () => { this.enterContent(); this.heroFocus = i; this.paint(); });
+      button.addEventListener('click', () => { this.heroFocus = i; this.activateHero(i); });
+    });
+    this.hero = h('div', { class: 'hero' }, this.heroBg, h('div', { class: 'hero-info' }, this.heroCategory, this.heroTitle, this.heroMeta, this.heroPlot, h('div', { class: 'hero-actions' }, watch, details)));
     this.stack = h('div', { class: 'rails-stack' });
     const viewport = h('div', { class: 'rails-view' }, this.stack);
     viewport.addEventListener(
@@ -277,15 +314,21 @@ export class HomeScreen extends MainScreen {
       this.stack.appendChild(h('div', { class: 'rail-block' }, h('div', { class: 'rail-head' }, h('h2', { class: 'rail-title', text: d.title }), countEl), view.el));
     }
 
+    for (const button of this.heroButtons) {
+      button.style.display = this.rails.length ? '' : 'none';
+      button.classList.toggle('focusable', this.rails.length > 0);
+    }
+
     if (this.rails.length === 0) {
       // sem nada ainda: esqueletos enquanto carrega, ou dica
-      if (this.ctx.isLoading() || snap.counts.live + snap.counts.vod + snap.counts.series === 0) {
+      if (showHomeSkeleton(this.ctx.isLoading(), !!this.ctx.isBootLoading?.(), snap.counts.live + snap.counts.vod + snap.counts.series)) {
         for (let i = 0; i < 2; i++) {
           const row = h('div', { class: 'skel-row' });
           for (let k = 0; k < 8; k++) row.appendChild(h('div', { class: 'skel-card' }));
           this.stack.appendChild(h('div', { class: 'rail-block' }, h('div', { class: 'skel-title' }), row));
         }
         this.heroTitle.textContent = tr('common.loading');
+        this.heroPlot.appendChild(loadingIndicator(tr('common.loading'), true));
       } else {
         this.heroTitle.textContent = tr('nav.home');
         this.heroPlot.textContent = tr('home.hint');
@@ -361,7 +404,7 @@ export class HomeScreen extends MainScreen {
       { id: 'news', title: tr('home.source_news'), items: this.newsItems.map((i) => railItemOfItem(c, i)) },
       { id: 'recommended', title: tr('recommend.title'), items: this.recommendationItems.filter((i) => !explainedIds.has(i.id)).slice(0, 12).map((i) => railItemOfItem(c, i)) },
       { id: 'because', title: tr('recommend.because', because ?? ''), items: explained.map((i) => railItemOfItem(c, i)) },
-      { id: 'continue', title: tr('home.continue'), items: c.resume.continueList(12).map((e) => railItemOfEntry(c, e)) },
+      { id: 'continue', title: tr('home.continue'), items: c.resume.continueList(60).filter(e => c.core.raw.can_access_resume(e.id, e.seriesId ?? '')).slice(0, 12).map((e) => railItemOfEntry(c, e)) },
       { id: 'favorites', title: tr('home.favorites'), items: c.core.favorites(12).map((i) => railItemOfItem(c, i)) },
       {
         id: 'recent',
@@ -385,6 +428,7 @@ export class HomeScreen extends MainScreen {
 
   private focusRail(ri: number, i: number, scroll: boolean): void {
     if (ri < 0 || ri >= this.rails.length) return;
+    this.heroFocus = null;
     this.r = ri;
     this.rails[ri].view.setFocus(i, scroll);
     this.paint();
@@ -404,7 +448,7 @@ export class HomeScreen extends MainScreen {
   private paint(): void {
     if (this.stack) this.stack.style.transform = `translateY(${-Math.min(this.r, Math.max(0, this.rails.length - 1)) * BLOCK_H}px)`;
     this.rails.forEach((r, i) => {
-      const active = this.zone === 'content' && i === this.r;
+      const active = this.zone === 'content' && this.heroFocus === null && i === this.r;
       if (active && r.view.focusIndex < 0) r.view.setFocus(0);
       r.view.setActive(active);
       if (active && r.items.length > 0 && r.view.focusIndex >= 0) {
@@ -414,7 +458,14 @@ export class HomeScreen extends MainScreen {
         r.countEl.classList.remove('on');
       }
     });
+    this.heroButtons.forEach((el, i) => el.classList.toggle('focus', this.zone === 'content' && this.heroFocus === i));
     this.scheduleHero();
+  }
+
+  private activateHero(index: number): void {
+    const it = this.current();
+    if (!it) return;
+    runHeroAction(this.ctx, it, index);
   }
 
   private current(): RailItem | undefined {
@@ -435,11 +486,17 @@ export class HomeScreen extends MainScreen {
   private drawHero(): void {
     const it = this.current();
     if (!it || !this.heroBg) return;
+    const hasDetails = !!it.item && it.item.kind !== 'live';
+    this.heroButtons[1].style.display = hasDetails ? '' : 'none';
+    this.heroButtons[1].classList.toggle('focusable', hasDetails);
+    if (!hasDetails && this.heroFocus === 1) this.heroFocus = 0;
     releaseImages(this.heroBg);
     this.heroBg.textContent = '';
     this.heroCategory.textContent = it.kind === 'live' ? tr('nav.live') : it.kind === 'series' ? tr('nav.series') : tr('nav.movies');
     this.heroTitle.textContent = it.name;
-    this.heroMeta.textContent = it.meta;
+    this.heroMeta.textContent = '';
+    if (it.hasDuration) this.heroMeta.appendChild(h('span', { class: 'hero-meta-icon', html: ICONS.clock }));
+    this.heroMeta.appendChild(document.createTextNode(it.meta));
     if (it.rating != null && it.rating > 0) {
       if (it.meta) this.heroMeta.appendChild(document.createTextNode('  ·  '));
       this.heroMeta.appendChild(h('span', { class: 'hero-rating' }, h('b', { class: 'imdb-star', text: '★' }), ` ${it.rating}`));
@@ -464,6 +521,18 @@ export class HomeScreen extends MainScreen {
       return false;
     }
     if (this.rails.length === 0) return false;
+    if (this.heroFocus !== null) {
+      const current = this.current();
+      const next = heroKey(this.heroFocus, k, this.r === 0, !!current?.item && current.item.kind !== 'live');
+      if (next === 'activate') { this.activateHero(this.heroFocus); return true; }
+      if (next === 'menu') { this.heroFocus = null; return false; }
+      if (next !== 'pass') {
+        this.heroFocus = next;
+        this.paint();
+        return true;
+      }
+    }
+    if (k === 'up' && this.r === 0) { this.heroFocus = 0; this.paint(); return true; }
     const view = this.rails[this.r].view;
     switch (k) {
       case 'right':
