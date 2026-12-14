@@ -1,5 +1,6 @@
 import initModern, { Engine as EngineModern, Packer as PackerModern, Unpacker as UnpackerModern, blob_unpack as blobUnpackModern, parse_quality as parseQualityModern, tmdb_session as tmdbSessionModern } from '../wasm/iptv_wasm.js';
 import modernUrl from '../wasm/iptv_wasm_bg.wasm?url';
+import compilerWorkerUrl from './wasm-compile-worker.ts?worker&url';
 import { Core } from './engine';
 import type { BlobCodec } from './blobs';
 import { setQualityParser, type RawQualityParser } from './quality';
@@ -26,8 +27,34 @@ function readBinary(url: string): Promise<ArrayBuffer> {
   });
 }
 
+/** Compila fora da UI quando a plataforma permite clonar WebAssembly.Module entre Workers. */
+async function compileLegacy(bytes: ArrayBuffer): Promise<ArrayBuffer | WebAssembly.Module> {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') return bytes;
+  return new Promise(resolve => {
+    let worker: Worker | undefined;
+    let finished = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: ArrayBuffer | WebAssembly.Module) => {
+      if (finished) return;
+      finished = true;
+      if (timer !== undefined) clearTimeout(timer);
+      worker?.terminate();
+      resolve(result);
+    };
+    try {
+      worker = import.meta.env.DEV ? new Worker(compilerWorkerUrl, { type: 'module' }) : new Worker(compilerWorkerUrl);
+      worker.onmessage = (event: MessageEvent<{ module?: WebAssembly.Module }>) => finish(event.data.module instanceof WebAssembly.Module ? event.data.module : bytes);
+      worker.onerror = () => finish(bytes);
+      worker.onmessageerror = () => finish(bytes);
+      timer = setTimeout(() => finish(bytes), 15000);
+      // Mantém bytes para o fallback se o navegador não puder clonar o módulo compilado.
+      worker.postMessage(bytes);
+    } catch { finish(bytes); }
+  });
+}
+
 interface WasmGlue {
-  default: (o: { module_or_path: ArrayBuffer }) => Promise<unknown>;
+  default: (o: { module_or_path: ArrayBuffer | WebAssembly.Module }) => Promise<unknown>;
   Engine: { new (): unknown; xtream_api_url(base: string, u: string, p: string, a: string | undefined, extra: string): string };
   Packer: new (level: number) => { push(c: Uint8Array): Uint8Array; finish(): Uint8Array; free?(): void };
   blob_unpack(b: Uint8Array): Uint8Array;
@@ -55,7 +82,8 @@ async function loadLegacy(): Promise<WasmGlue> {
   }
   const glue = (await legacyGlue[jsKey]()) as WasmGlue;
   const url = (await legacyUrls[urlKey]()) as string;
-  await glue.default({ module_or_path: await readBinary(url) });
+  const bytes = await readBinary(url);
+  await glue.default({ module_or_path: await compileLegacy(bytes) });
   return glue;
 }
 

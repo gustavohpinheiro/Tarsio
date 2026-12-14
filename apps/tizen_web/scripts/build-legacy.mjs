@@ -21,6 +21,11 @@ const env = {
   ...process.env,
   RUSTC_BOOTSTRAP: '1',
   CARGO_TARGET_DIR: targetDir,
+  // Reduz código para compilar mais rápido no processador limitado da TV.
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
+  CARGO_PROFILE_RELEASE_LTO: 'true',
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1',
+  CARGO_PROFILE_RELEASE_STRIP: 'symbols',
   RUSTFLAGS: `${process.env.RUSTFLAGS ?? ''} -C target-cpu=mvp`.trim(),
 };
 const args = ['build', crate, '--target', 'web', '--release', '--out-dir', outDir, '--out-name', 'iptv_wasm', '--', '-Zbuild-std=std,panic_abort'];
