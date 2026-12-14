@@ -2,9 +2,10 @@ package io.github.gustavohpinheiro.tarsio
 
 import io.github.gustavohpinheiro.tarsio.core.BadgeKind
 import io.github.gustavohpinheiro.tarsio.core.LangMode
-import io.github.gustavohpinheiro.tarsio.core.LocalQualityParser
 import io.github.gustavohpinheiro.tarsio.core.LocalRecommendationEngine
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
+import io.github.gustavohpinheiro.tarsio.core.QualityBadge
+import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.formatHomeSync
 import io.github.gustavohpinheiro.tarsio.core.formatRuntimeLabel
 import io.github.gustavohpinheiro.tarsio.core.initialsOf
@@ -39,6 +40,9 @@ import uniffi.iptv_ffi.ChildProfilePolicy
 import uniffi.iptv_ffi.EpisodeDetailInfo
 import uniffi.iptv_ffi.MediaDetails
 import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.QualityBadgeInfo as FfiQualityBadgeInfo
+import uniffi.iptv_ffi.QualityBadgeKind as FfiQualityBadgeKind
+import uniffi.iptv_ffi.QualityInfo as FfiQualityInfo
 import uniffi.iptv_ffi.SeasonDetailInfo
 import uniffi.iptv_ffi.SeasonInfo
 import uniffi.iptv_ffi.SeriesDetails
@@ -47,37 +51,40 @@ import uniffi.iptv_ffi.SourceStats
 import uniffi.iptv_ffi.SourceType
 
 class QualityParserTests {
-    @Test fun reconheceSelosELimpaTitulo() {
-        val q1 = LocalQualityParser.parse("Horizonte Perdido 4K UHD HDR10", null)
-        assertEquals("Horizonte Perdido", q1.title)
-        assertEquals(listOf("4K", "HDR"), q1.badges.map { it.label })
-        assertEquals(listOf(BadgeKind.RES_4K, BadgeKind.HDR), q1.badges.map { it.kind })
-
-        val q2 = LocalQualityParser.parse("Atraídos Pelo Destino [L]", null)
-        assertEquals("Atraídos Pelo Destino", q2.title)
-        assertEquals(listOf("LEG"), q2.badges.map { it.label })
-
-        val q3 = LocalQualityParser.parse("Filme Legal (2022)", "FILMES | DUBLADOS")
-        assertEquals("Filme Legal (2022)", q3.title)
-        assertEquals(listOf("DUB"), q3.badges.map { it.label })
+    @Test fun adaptaQualityInfoDoUniFfi() {
+        val ffi = FfiQualityInfo(
+            title = "Horizonte Perdido",
+            badges = listOf(
+                FfiQualityBadgeInfo("4K", FfiQualityBadgeKind.RES4K),
+                FfiQualityBadgeInfo("FHD", FfiQualityBadgeKind.RES_FHD),
+                FfiQualityBadgeInfo("HD", FfiQualityBadgeKind.RES_HD),
+                FfiQualityBadgeInfo("SD", FfiQualityBadgeKind.RES_SD),
+                FfiQualityBadgeInfo("HDR", FfiQualityBadgeKind.HDR),
+                FfiQualityBadgeInfo("HEVC", FfiQualityBadgeKind.CODEC),
+                FfiQualityBadgeInfo("DUB", FfiQualityBadgeKind.LANG),
+            ),
+        )
+        val ui = QualityInfo.fromFfi(ffi)
+        assertEquals("Horizonte Perdido", ui.title)
+        assertEquals(
+            listOf(
+                QualityBadge("4K", BadgeKind.RES_4K),
+                QualityBadge("FHD", BadgeKind.RES_FHD),
+                QualityBadge("HD", BadgeKind.RES_HD),
+                QualityBadge("SD", BadgeKind.RES_SD),
+                QualityBadge("HDR", BadgeKind.HDR),
+                QualityBadge("HEVC", BadgeKind.CODEC),
+                QualityBadge("DUB", BadgeKind.LANG),
+            ),
+            ui.badges,
+        )
     }
 
-    @Test fun evitaFalsosPositivos() {
-        val legYear = LocalQualityParser.parse("Leg (2020)", null)
-        assertEquals("Leg (2020)", legYear.title)
-        assertTrue(legYear.badges.isEmpty())
-
-        val ano1080 = LocalQualityParser.parse("Ano 1080", null)
-        assertEquals("Ano 1080", ano1080.title)
-        assertTrue(ano1080.badges.isEmpty())
-
-        val dual = LocalQualityParser.parse("Dual Survival", null)
-        assertEquals("Dual Survival", dual.title)
-        assertTrue(dual.badges.isEmpty())
-
-        val kids = LocalQualityParser.parse("4Kids TV", null)
-        assertEquals("4Kids TV", kids.title)
-        assertTrue(kids.badges.isEmpty())
+    @Test fun stubCoreDelegaSemDuplicarRegras() {
+        val core = StubCore()
+        val parsed = core.parseQuality("Filme Exemplo", "Ação")
+        assertEquals("Filme Exemplo", parsed.title)
+        assertTrue(parsed.badges.isEmpty())
     }
 }
 

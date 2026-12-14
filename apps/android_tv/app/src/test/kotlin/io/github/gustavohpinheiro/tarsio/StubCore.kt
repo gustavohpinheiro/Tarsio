@@ -1,6 +1,7 @@
 package io.github.gustavohpinheiro.tarsio
 
 import io.github.gustavohpinheiro.tarsio.core.LocalRecommendationEngine
+import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.TvKey
 import io.github.gustavohpinheiro.tarsio.core.computeRecommendationsFromCore
@@ -393,7 +394,7 @@ open class StubCore : TvCore {
     override fun exportConfig() = "{}"
     override fun importConfig(json: String) = ImportReport(0u, emptyList())
 
-    override fun parseQuality(name: String, group: String?) = super.parseQuality(name, group)
+    override fun parseQuality(name: String, group: String?) = QualityInfo(title = name, badges = emptyList())
     override fun recommendations(nowSecs: Long, limit: Int): List<LocalRecommendationEngine.Recommendation> =
         computeRecommendationsFromCore(this, nowSecs, limit)
 }

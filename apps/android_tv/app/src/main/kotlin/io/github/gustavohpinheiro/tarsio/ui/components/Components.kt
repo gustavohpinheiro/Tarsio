@@ -69,7 +69,6 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.core.BadgeKind
-import io.github.gustavohpinheiro.tarsio.core.LocalQualityParser
 import io.github.gustavohpinheiro.tarsio.core.QualityBadge
 import io.github.gustavohpinheiro.tarsio.core.QualityInfo
 import io.github.gustavohpinheiro.tarsio.core.formatCount
@@ -92,7 +91,7 @@ import uniffi.iptv_ffi.MediaKind
 
 /** Ponto de troca para o parser de qualidade do núcleo (fornecido por [TvCore.parseQuality]). */
 val LocalParseQuality = compositionLocalOf<(String, String?) -> QualityInfo> {
-    { name, group -> LocalQualityParser.parse(name, group) }
+    { name, _ -> QualityInfo(title = name, badges = emptyList()) }
 }
 
 const val MIN_POSITION_INDICATOR_COUNT = 30

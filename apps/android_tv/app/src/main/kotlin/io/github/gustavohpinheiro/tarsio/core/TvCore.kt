@@ -214,11 +214,8 @@ interface TvCore {
     fun importConfig(json: String): ImportReport
 
     // ---- pontos de troca para funções do núcleo único (UniFFI em paralelo)
-    /**
-     * Extrai selos de qualidade/idioma e título limpo.
-     * SWAP(uniffi): delegar para `engine.parseQuality(name, group)` quando exposto no UniFFI.
-     */
-    fun parseQuality(name: String, group: String?): QualityInfo = LocalQualityParser.parse(name, group)
+    /** Extrai selos de qualidade/idioma e título limpo diretamente do núcleo único via UniFFI. */
+    fun parseQuality(name: String, group: String?): QualityInfo
 
     /**
      * Recomendações personalizadas por perfil ("Recomendados" e "Porque você assistiu X").
@@ -495,6 +492,19 @@ class EngineCore(
 
     override fun exportConfig() = engine.exportConfig()
     override fun importConfig(json: String) = engine.importConfig(json)
+
+    private val qualityCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<Pair<String, String?>, QualityInfo>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String?>, QualityInfo>?): Boolean =
+                size > 512
+        },
+    )
+
+    override fun parseQuality(name: String, group: String?): QualityInfo {
+        val key = name to group
+        qualityCache[key]?.let { return it }
+        return QualityInfo.fromFfi(engine.parseQuality(name, group)).also { qualityCache[key] = it }
+    }
 
     /**
      * SWAP(uniffi): quando `iptv_ffi` expuser `recommendations_*`, substituir esta coleta em memória
