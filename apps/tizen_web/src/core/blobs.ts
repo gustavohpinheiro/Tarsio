@@ -177,8 +177,8 @@ export class PackedBlobStore implements BlobStore {
     await this.inner.put(key, await packBytes(this.codec, bytes));
   }
 
-  async get(key: string): Promise<Uint8Array | null> {
-    const b = await this.inner.get(key);
+  async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
+    const b = await this.inner.get(key, onProgress);
     if (!b) return null;
     if (!isPackedBlob(b)) return b; // blob antigo, sem compressão
     if (!this.codec) return null;

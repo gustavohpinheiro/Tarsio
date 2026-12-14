@@ -3,6 +3,22 @@ import { IdbBlobStore } from '../src/core/storage';
 
 describe('armazenamento IndexedDB de blobs', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('usa ArrayBuffer após recusa de Blob e não repete a tentativa', async () => {
+    const store = new IdbBlobStore(); const written: unknown[] = [];
+    Object.assign(store, { run: async (_mode: string, operation: (s: unknown) => unknown) => operation({
+      put: (value: unknown) => {
+        written.push(value);
+        if (value instanceof Blob) throw new Error('Blob indisponível');
+        return {};
+      },
+    }) });
+    await store.put('um', new Uint8Array([1, 2]));
+    await store.put('dois', new Uint8Array([3]));
+    expect(written).toHaveLength(3);
+    expect(written[0]).toBeInstanceOf(Blob);
+    expect(written[1]).toBeInstanceOf(ArrayBuffer);
+    expect(written[2]).toBeInstanceOf(ArrayBuffer);
+  });
   it('grava como Blob e lê em fatias, preservando ArrayBuffer antigo', async () => {
     const store = new IdbBlobStore(); const values = new Map<string, unknown>();
     Object.assign(store, { run: async (_mode: string, operation: (s: unknown) => { result?: unknown }) => {

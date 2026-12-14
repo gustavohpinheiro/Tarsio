@@ -262,9 +262,9 @@ export class ImdbManager {
   }
 
   /** Instala as notas guardadas no núcleo (chamar depois de criar o núcleo). */
-  async restore(): Promise<number> {
+  async restore(onProgress?: (done: number, total: number) => void): Promise<number> {
     try {
-      const b = await this.d.blobs.get(BLOB_KEY);
+      const b = await this.d.blobs.get(BLOB_KEY, onProgress);
       if (!b) return 0;
       return this.raw.imdb_set_state(new TextDecoder('utf-8').decode(b));
     } catch {

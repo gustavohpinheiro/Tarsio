@@ -17,11 +17,13 @@ export function bootTimeout<T>(work: Promise<T>, ms = BOOT_STAGE_TIMEOUT_MS): Pr
 export class BootStageWatchdog {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private current = '';
+  private activity: number | undefined;
   private done = false;
   constructor(private readonly onStall: (stage: string) => void, private readonly ms = BOOT_STAGE_TIMEOUT_MS) {}
-  stage(label: string): void {
-    if (this.done || (this.timer !== undefined && this.current === label)) return;
+  stage(label: string, activity?: number): void {
+    if (this.done || (this.timer !== undefined && this.current === label && this.activity === activity)) return;
     this.current = label;
+    this.activity = activity;
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = undefined; if (!this.done) this.onStall(this.current); }, this.ms);
   }

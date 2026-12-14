@@ -5,6 +5,7 @@
 
 import type { LogicalKey } from '../../input/keys';
 import { isTizen } from '../../core/platform';
+import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
 import type { Ctx } from '../ctx';
@@ -43,6 +44,8 @@ export class SearchScreen extends MainScreen {
   private info: HTMLElement;
   private view: VirtualView<Item>;
   private results: Item[] = [];
+  private unsubscribeLoading: (() => void) | undefined;
+  private loadingNotice: HTMLElement;
 
   constructor(ctx: Ctx) {
     super(ctx, 'search');
@@ -63,6 +66,10 @@ export class SearchScreen extends MainScreen {
     });
     this.kbdBtn.addEventListener('click', () => this.openKeyboard());
     this.info = h('div', { class: 'muted bar-count', text: tr('search.type_hint') });
+    this.loadingNotice = h('div', { class: 'muted', text: tr('search.loading_catalog') });
+    this.unsubscribeLoading = subscribeBootStages(stages => {
+      this.loadingNotice.style.display = stages.some(s => s.id === 'catalog' && s.status === 'running') ? '' : 'none';
+    });
     this.view = new VirtualView<Item>({
       rowH: CELL_H,
       cellW: CELL_W,
@@ -95,6 +102,7 @@ export class SearchScreen extends MainScreen {
     const bar = h('div', { class: 'search-bar big' }, this.field.el, this.kbdBtn, this.info);
     watchToggleClick(this.view.el, (n) => this.view.indexOf(n), (i) => this.toggleAt(i));
     this.content.appendChild(bar);
+    this.content.appendChild(this.loadingNotice);
     this.content.appendChild(this.view.el);
     this.paint();
   }
@@ -107,6 +115,7 @@ export class SearchScreen extends MainScreen {
 
   onHide(): void {
     this.field.stopEdit();
+    this.unsubscribeLoading?.();
   }
 
   private paint(): void {

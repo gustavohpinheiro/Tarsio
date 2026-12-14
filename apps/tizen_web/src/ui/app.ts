@@ -153,11 +153,17 @@ export class App implements Ctx {
     };
     unsubscribeBoot = subscribeBootStages(stages => {
       if (overlayFinished) return;
-      const stage = stages.filter(s => s.id.startsWith('catalog.') && s.status === 'running' && s.percent > 0).pop();
+      const ratingsStage = stages.find(s => s.id === 'ratings' && s.status === 'running');
+      const stage = ratingsStage ?? stages.filter(s => s.id.startsWith('catalog.') && s.status === 'running' && s.percent > 0).pop() ?? stages.find(s => s.id === 'catalog' && s.status === 'running');
       if (!stage) return;
-      const label = tr('boot.kind_progress', tr(stage.label), stage.percent);
+      if (continueButton) { continueButton.remove(); continueButton = null; this.bootContinue = null; bootOverlay.classList.remove('stalled'); }
+      const label = stage.id.startsWith('catalog.') ? tr('boot.kind_progress', tr(stage.label), stage.percent)
+        : stage.label === 'boot.reading_mb' ? tr(stage.label, ((stage.activity ?? 0) / 1048576).toFixed(1))
+        : stage.label === 'boot.reading_bytes' ? tr(stage.label, stage.percent)
+        : stage.id === 'ratings' ? tr('boot.kind_progress', tr(stage.label), stage.percent)
+        : tr(stage.label);
       setLoadingLabel(bootIndicator, label);
-      watchdog.stage(label);
+      watchdog.stage(label, stage.activity);
     });
     const dev = isDevBrowser();
     this.resume = new ResumeStore(this.store, () => this.nowSec());
@@ -216,6 +222,7 @@ export class App implements Ctx {
         if (percent > 0 && !this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = true; this.refresh(); finishBootOverlay(); }
         else if (percent === 0 && this.bootPreviewVisible[kind]) { this.bootPreviewVisible[kind] = false; this.refresh(); }
       },
+      onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
       onEpgUrls: (urls) => {
         this.epg.registerAutoSources(urls);
         if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
@@ -404,18 +411,13 @@ export class App implements Ctx {
     for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'running', percent: 0 });
     setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'running', percent: 0 });
     const imdbStart = bootTime();
-    const ratings = this.imdb.restore().then(n => {
+    const ratings = this.imdb.restore((done, total) => setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'running', percent: total ? 100 * done / total : 0, activity: done })).then(n => {
       bootMeasure('restaurar IMDb', imdbStart);
       setBootStage({ id: 'ratings', label: 'boot.ratings', status: 'done', percent: 100 });
       if (n > 0) this.refresh();
     });
     void ratings.then(() => this.loader.loadAllFromCache(sources, true, (stage, done, total) => {
-      const label = stage === 'search' ? tr('boot.search_stage') : tr('boot.catalog_stage') + (total ? ' ' + Math.round(done * 100 / total) + '%' : '');
-      if (!overlayFinished) {
-        if (continueButton) { continueButton.remove(); continueButton = null; this.bootContinue = null; bootOverlay.classList.remove('stalled'); }
-        setLoadingLabel(bootIndicator, label);
-        watchdog.stage(label);
-      }
+      setBootStage({ id: 'catalog', label: stage === 'search' ? 'boot.search_stage' : 'boot.catalog_stage', status: 'running', percent: total ? 100 * done / total : 0 });
       if (stage === 'catalog' && done > 0) this.refresh();
     })).then(async () => {
       await new Promise<void>(resolve => setTimeout(resolve, 0));

@@ -17,6 +17,8 @@ describe('progresso de catálogo', () => {
     expect((view.el as unknown as { child: { textContent: string } }).child.textContent).toContain('12%'); expect(view.el.style.display).toBe('');
     total = 1;
     setBootStage({ id: 'catalog.vod', label: 'boot.movies', status: 'running', percent: 13 });
+    expect(view.el.style.display).toBe('');
+    setBootStage({ id: 'catalog.vod', label: 'boot.movies', status: 'done', percent: 100 });
     expect(view.el.style.display).toBe('none');
     view.dispose();
     setBootStage({ id: 'catalog.vod', label: 'boot.movies', status: 'running', percent: 14 });

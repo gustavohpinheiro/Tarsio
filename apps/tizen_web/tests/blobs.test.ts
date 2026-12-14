@@ -108,7 +108,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(fallback.engine.counts()).toBe(first.engine.counts());
   });
 
-  it('expõe metadados e primeira página de filmes antes de canais e séries', async () => {
+  it('expõe metadados e prévias de canais, filmes e séries nessa ordem', async () => {
     const first = stack(); const src: SourceRecord = { id: 'preview', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
     await first.blobs.put('playlist:preview', enc(playlist()));
@@ -127,10 +127,10 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     } });
     expect(await reader.loadFromCache(src)).toBe(true);
     expect(observed).toHaveLength(1);
-    expect(observed[0].counts).toMatchObject({ live: 0, vod: 1, series: 0 });
+    expect(observed[0].counts).toMatchObject({ live: 64, vod: 1, series: 0 });
     expect(observed[0].categories).toBeGreaterThan(0);
     expect(observed[0].title).toBe('Um Filme');
-    expect(published).toEqual(['vod', 'live', 'series']);
+    expect(published).toEqual(['live', 'vod', 'series']);
     expect(next.engine.counts()).toBe(first.engine.counts());
   });
 

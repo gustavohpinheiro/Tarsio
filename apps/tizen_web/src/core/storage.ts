@@ -181,7 +181,7 @@ export function randomSalt(): string {
 
 export interface BlobStore {
   put(key: string, bytes: Uint8Array): Promise<void>;
-  get(key: string): Promise<Uint8Array | null>;
+  get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null>;
   delete(key: string): Promise<void>;
   listKeys?(prefix: string): Promise<string[]>;
 }
@@ -191,8 +191,10 @@ export class MemoryBlobStore implements BlobStore {
   async put(key: string, bytes: Uint8Array): Promise<void> {
     this.m.set(key, bytes);
   }
-  async get(key: string): Promise<Uint8Array | null> {
-    return this.m.get(key) ?? null;
+  async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
+    const value = this.m.get(key) ?? null;
+    if (value) onProgress?.(value.length, value.length);
+    return value;
   }
   async delete(key: string): Promise<void> {
     this.m.delete(key);
@@ -216,6 +218,7 @@ function storageTick(): Promise<void> {
 
 export class IdbBlobStore implements BlobStore {
   private dbp: Promise<IDBDatabase> | null = null;
+  private blobWrites = true;
   private reader: Worker | null = null;
   private readerDisabled = false;
   private readerId = 0;
@@ -313,6 +316,10 @@ onmessage = function(e) {
   }
 
   async put(key: string, bytes: Uint8Array): Promise<void> {
+    if (!this.blobWrites) {
+      await this.run('readwrite', s => s.put(bytes.slice().buffer, key));
+      return;
+    }
     // Blobs evitam a clonagem síncrona de um ArrayBuffer inteiro na transação do IndexedDB.
     const parts: Blob[] = [];
     let started = performance.now();
@@ -320,20 +327,27 @@ onmessage = function(e) {
       parts.push(new Blob([bytes.subarray(offset, offset + 64 * 1024) as BlobPart]));
       if (performance.now() - started >= 8) { await storageTick(); started = performance.now(); }
     }
-    await this.run('readwrite', (s) => s.put(new Blob(parts), key));
+    try {
+      await this.run('readwrite', (s) => s.put(new Blob(parts), key));
+    } catch (error) {
+      if (error instanceof Error && error.name === 'QuotaExceededError') throw error;
+      await this.run('readwrite', s => s.put(bytes.slice().buffer, key));
+      this.blobWrites = false;
+    }
   }
 
-  async get(key: string): Promise<Uint8Array | null> {
+  async get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null> {
     let v: ArrayBuffer | Blob | undefined;
     try { v = await this.readOffThread(key); }
     catch { v = await this.run<ArrayBuffer | Blob | undefined>('readonly', (s) => s.get(key)); }
     if (!v) return null;
-    if (!(v instanceof Blob)) return new Uint8Array(v); // dados antigos continuam legíveis
+    if (!(v instanceof Blob)) { onProgress?.(v.byteLength, v.byteLength); return new Uint8Array(v); }
     const out = new Uint8Array(v.size);
     let started = performance.now();
     for (let offset = 0; offset < v.size; offset += 64 * 1024) {
       const chunk = await v.slice(offset, offset + 64 * 1024).arrayBuffer();
       out.set(new Uint8Array(chunk), offset);
+      onProgress?.(Math.min(offset + chunk.byteLength, v.size), v.size);
       if (performance.now() - started >= 8) { await storageTick(); started = performance.now(); }
     }
     return out;

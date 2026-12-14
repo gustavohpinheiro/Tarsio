@@ -44,4 +44,18 @@ describe('limite da inicialização', () => {
     expect(stalled).toHaveBeenCalledWith('Lendo catálogo 50%');
     watch.finish();
   });
+
+  it('renova o prazo com bytes novos mesmo quando a porcentagem não muda', async () => {
+    vi.useFakeTimers();
+    const stalled = vi.fn();
+    const watch = new BootStageWatchdog(stalled, 100);
+    watch.stage('Lendo notas 1%', 1000);
+    await vi.advanceTimersByTimeAsync(80);
+    watch.stage('Lendo notas 1%', 2000);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(stalled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(stalled).toHaveBeenCalledOnce();
+    watch.finish();
+  });
 });

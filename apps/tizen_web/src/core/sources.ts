@@ -40,6 +40,7 @@ export interface LoaderDeps {
   /** Interrompe a restauração em pontos de cessão, antes da publicação. */
   isCancelled?: () => boolean;
   onCacheProgress?: (kind: 'live' | 'vod' | 'series', percent: number) => void;
+  onBootBytes?: (done: number, total: number) => void;
   onEpgUrls?: (urls: string[]) => void;
 }
 
@@ -254,7 +255,7 @@ export class SourceLoader {
       let metadata = 0;
       const metadataKinds = new Set<string>();
       let sliceStart = performance.now();
-      const order = m.version === 4 ? ['metadata', 'vod', 'live', 'episodes'] : ['vod', 'live', 'series', 'metadata'];
+      const order = m.version === 4 ? ['metadata', 'live', 'vod', 'episodes'] : ['vod', 'live', 'series', 'metadata'];
       const parts = m.version >= 3 ? m.parts.slice().sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)) : m.parts;
       for (const part of parts) {
         this.checkCancelled();
@@ -310,6 +311,8 @@ export class SourceLoader {
   }
 
   private async writeParsed(s: SourceRecord): Promise<void> {
+    const backoffKey = 'parsed_quota_backoff:' + s.id;
+    if (this.d.store.load<number>(backoffKey, 0) > this.d.nowSec()) return;
     const raw = this.d.core.raw;
     if (!raw.parsed_cache_version || !raw.parsed_cache_epoch || !raw.parsed_cache_page) return;
     const epoch = raw.parsed_cache_epoch();
@@ -320,7 +323,7 @@ export class SourceLoader {
     const current = () => raw.parsed_cache_epoch?.() === epoch && (this.parsedGeneration.get(s.id) ?? 0) === gen && this.d.sourceExists?.(s.id) !== false;
     try {
       let bundle = new ParsedBundleWriter(this.d.core.codec ?? null);
-      for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'vod', 'live', 'series', 'episodes']) {
+      for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', 'episodes']) {
         let offset = 0, done = false;
         while (!done) {
           await this.waitUntilIdle();
@@ -352,8 +355,12 @@ export class SourceLoader {
         if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) await this.d.blobs.delete(`parsed:${s.id}:manifest`); } catch { /* manifesto inválido */ } }
         throw new Error('geração alterada');
       }
-      if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) void this.d.blobs.delete(p.key); } catch { /* manifesto antigo inválido */ } }
-    } catch { for (const p of parts) void this.d.blobs.delete(p.key); }
+      this.d.store.save(backoffKey, 0);
+      if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) { await this.d.blobs.delete(p.key); await tick(); } } catch { /* manifesto antigo inválido */ } }
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name === 'QuotaExceededError') this.d.store.save(backoffKey, this.d.nowSec() + 24 * 3600);
+      for (const p of parts) { try { await this.d.blobs.delete(p.key); } catch { /* limpeza posterior */ } await tick(); }
+    }
   }
 
   /** Lê o cache offline de todas as fontes (inicialização rápida, sem rede). */
@@ -458,6 +465,8 @@ export class SourceLoader {
       const raw = this.d.core.raw;
       if (this.d.core.codec?.unpacker && raw.trust_current_m3u) {
         const unpacker = this.d.core.codec.unpacker(bytes);
+        let unpacked = 0;
+        let reported = 0;
         try {
           raw.load_m3u_begin(s.id, this.baseOf(s));
           raw.trust_current_m3u();
@@ -466,6 +475,8 @@ export class SourceLoader {
             const chunk = unpacker.next(16 * 1024);
             if (!chunk.length) break;
             raw.load_m3u_push(chunk);
+            unpacked += chunk.length;
+            if (unpacked - reported >= 256 * 1024) { reported = unpacked; this.d.onBootBytes?.(unpacked, 0); }
             await tick();
           }
           await this.finishCachedM3u();
@@ -528,6 +539,7 @@ export class SourceLoader {
       for (let o = 0; o < bytes.length; o += 16 * 1024) {
         this.checkCancelled();
         raw.load_m3u_push(bytes.subarray(o, o + 16 * 1024));
+        if (o % (256 * 1024) === 0 || o + 16 * 1024 >= bytes.length) this.d.onBootBytes?.(Math.min(o + 16 * 1024, bytes.length), bytes.length);
         await tick();
       }
       return await this.finishCachedM3u();
@@ -539,12 +551,15 @@ export class SourceLoader {
     const ps = this.packedStore();
     const codec = this.d.core.codec;
     if (!ps || !codec) return;
+    const backoffKey = 'blob_quota_backoff:' + key;
+    if (this.d.store.load<number>(backoffKey, 0) > this.d.nowSec()) return;
     const gen = this.gen.get(key) ?? 0;
     try {
       await tick();
       const packed = await packBytes(codec, plain);
-      if ((this.gen.get(key) ?? 0) === gen) await ps.putStored(key, packed);
-    } catch {
+      if ((this.gen.get(key) ?? 0) === gen) { await ps.putStored(key, packed); this.d.store.save(backoffKey, 0); }
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name === 'QuotaExceededError') this.d.store.save(backoffKey, this.d.nowSec() + 24 * 3600);
       /* continua com o blob antigo */
     }
   }

@@ -225,7 +225,7 @@ export class HomeScreen extends MainScreen {
     const summaryBar = h(
       'div',
       { class: 'home-summary' },
-      h('span', { class: 'home-counts', text: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }) }),
+      h('span', { class: 'home-counts', text: this.ctx.isBootLoading?.() ? '' : tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }) }),
       h('span', { class: 'home-sync muted ell', text: '⟳  ' + formatHomeSync(snap.sources, fetched, getLang()) }),
     );
     this.content.classList.add('home-has-summary');

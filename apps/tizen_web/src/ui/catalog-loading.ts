@@ -8,13 +8,13 @@ import { tr } from './strings';
 export class CatalogLoading {
   readonly el = h('div', { class: 'empty-inline muted', attrs: { role: 'status', 'aria-live': 'polite' } });
   private readonly unsubscribe: () => void;
-  constructor(kind: Kind, count: () => number) {
+  constructor(kind: Kind, _count: () => number) {
     const indicator = loadingIndicator('', true);
     this.el.appendChild(indicator);
     this.el.style.display = 'none';
     this.unsubscribe = subscribeBootStages(stages => {
       const stage = stages.find(item => item.id === 'catalog.' + kind);
-      const visible = stage?.status === 'running' && count() === 0;
+      const visible = stage?.status === 'running';
       this.el.style.display = visible ? '' : 'none';
       if (visible && stage) setLoadingLabel(indicator, tr('boot.kind_progress', tr(stage.label), stage.percent));
     });
