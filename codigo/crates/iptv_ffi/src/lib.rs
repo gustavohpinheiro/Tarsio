@@ -265,6 +265,9 @@ impl Engine {
     pub fn seek_step_ms(&self, repetitions: u32) -> u32 {
         iptv_core::playback::seek_step_ms(repetitions)
     }
+    pub fn resolve_logical_key(&self, base: String, override_key: String) -> String { iptv_core::playback::resolve_logical_key(&base, &override_key).to_owned() }
+    pub fn allow_key_remap(&self, valid_code: bool, back_code: bool, existing: String, action: String) -> bool { iptv_core::playback::allow_key_remap(valid_code, back_code, &existing, &action) }
+    pub fn key_profile(&self, ua: String, tizen: bool, webos: bool) -> String { iptv_core::playback::key_profile(&ua, tizen, webos).to_owned() }
 
     pub fn video_resolution(&self, width: f64, height: f64) -> String { iptv_core::playback::video_resolution(width, height).to_owned() }
     pub fn video_codec(&self, codec: String) -> String { iptv_core::playback::video_codec(&codec).to_owned() }

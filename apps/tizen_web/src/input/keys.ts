@@ -91,12 +91,10 @@ export interface KeyLike {
 
 /** Traduz um evento de teclado para tecla lógica (ou `null` se não mapeada). */
 export type KeyProfile = 'tizen' | 'webos' | 'android' | 'pc';
-export function detectKeyProfile(ua: string): KeyProfile {
+export type KeyRules = Pick<import('../types').EngineApi, 'resolve_logical_key' | 'allow_key_remap' | 'key_profile'>;
+export function detectKeyProfile(core: KeyRules, ua: string): KeyProfile {
   const env = typeof window === 'undefined' ? undefined : window as unknown as { tizen?: unknown; webOS?: unknown };
-  if (/tizen/i.test(ua) || env?.tizen) return 'tizen';
-  if (/web[o0]?s|netcast/i.test(ua) || env?.webOS) return 'webos';
-  if (/android|aft[bstm]/i.test(ua)) return 'android';
-  return 'pc';
+  return core.key_profile(ua, !!env?.tizen, !!env?.webOS) as KeyProfile;
 }
 /** Perfis usam códigos de navegador; o firmware pode omitir teclas físicas. */
 const PROFILE_MAP: Record<KeyProfile, Record<number, LogicalKey>> = {
@@ -116,16 +114,14 @@ export function keyName(code: number): string {
 }
 export function isBackCode(code: number): boolean { return [8, 27, 10009, 461, 4].includes(code); }
 /** Recusa conflitos: nunca remove uma tecla existente, especialmente as essenciais. */
-export function remapKey(code: number, action: LogicalKey, overrides: Record<string, LogicalKey>, profile: KeyProfile): Record<string, LogicalKey> | null {
-  if (!Number.isInteger(code) || code <= 0 || isBackCode(code)) return null;
-  const existing = mapKey({ keyCode: code }, overrides, profile);
-  if (existing && existing !== action) return null;
+export function remapKey(core: KeyRules, code: number, action: LogicalKey, overrides: Record<string, LogicalKey>, profile: KeyProfile): Record<string, LogicalKey> | null {
+  const existing = mapKey(core, { keyCode: code }, overrides, profile);
+  if (!core.allow_key_remap(Number.isInteger(code) && code > 0, isBackCode(code), existing ?? '', action)) return null;
   return { ...overrides, [String(code)]: action };
 }
-export function mapKey(e: KeyLike, overrides: Record<string, LogicalKey> = {}, profile: KeyProfile = 'pc'): LogicalKey | null {
+export function mapKey(core: KeyRules, e: KeyLike, overrides: Record<string, LogicalKey> = {}, profile: KeyProfile = 'pc'): LogicalKey | null {
   const base = PROFILE_MAP[profile][e.keyCode] || CODE_MAP[e.keyCode];
-  if (base && ['up', 'down', 'left', 'right', 'ok', 'back'].includes(base)) return base;
-  return overrides[String(e.keyCode)] || base || null;
+  return (core.resolve_logical_key(base || '', overrides[String(e.keyCode)] || '') || null) as LogicalKey | null;
 }
 
 export function isDigit(k: LogicalKey): boolean {

@@ -940,7 +940,7 @@ export class App implements Ctx {
     if (this.modal.onRawKey(e)) { e.preventDefault(); return; }
     const active = document.activeElement;
     const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
-    const k = mapKey(e, this.prefs().keyOverrides, detectKeyProfile(navigator.userAgent));
+    const k = mapKey(this.core.raw, e, this.prefs().keyOverrides, detectKeyProfile(this.core.raw, navigator.userAgent));
     if (typing) {
       // dentro de um campo de texto só OK, Voltar (Esc/Return), cima/baixo e Sair são navegação;
       // setas laterais, espaço, dígitos, Backspace e letras pertencem ao campo

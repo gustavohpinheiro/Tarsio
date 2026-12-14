@@ -88,7 +88,7 @@ export function imdbProgressLines(st: ImdbState): string[] {
 
 export class SettingsScreen extends MainScreen {
   private shortcuts(): void {
-    const profile = detectKeyProfile(navigator.userAgent);
+    const profile = detectKeyProfile(this.ctx.core.raw, navigator.userAgent);
     const overrides = this.ctx.prefs().keyOverrides || {};
     const bindings: Record<string, LogicalKey> = { ...defaultBindings(profile), ...overrides };
     const actions: LogicalKey[] = ['up', 'down', 'left', 'right', 'ok', 'back', 'play_pause', 'play', 'pause', 'stop', 'ff', 'rw', 'ch_up', 'ch_down', 'red', 'green', 'yellow', 'blue', 'info', 'guide', 'menu', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -105,7 +105,7 @@ export class SettingsScreen extends MainScreen {
           if (e.repeat) return true;
           const current = this.ctx.prefs().keyOverrides || {};
           if (isBackCode(e.keyCode)) { this.ctx.modal.closeTop(); this.shortcuts(); return true; }
-          const changed = remapKey(e.keyCode, action as LogicalKey, current, profile);
+          const changed = remapKey(this.ctx.core.raw, e.keyCode, action as LogicalKey, current, profile);
           if (!changed) { label.textContent = tr('set.shortcuts_conflict'); return true; }
           this.ctx.savePrefs({ keyOverrides: changed }); this.ctx.modal.closeTop(); this.shortcuts(); return true;
         },
@@ -566,7 +566,7 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('set.auto_next'), value: this.ctx.prefs().autoNextEpisode !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ autoNextEpisode: this.ctx.prefs().autoNextEpisode === false }); this.refresh(); } });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });
-        rows.push({ label: tr('set.shortcuts'), value: tr('set.profile_' + detectKeyProfile(navigator.userAgent)), run: () => this.shortcuts() });
+        rows.push({ label: tr('set.shortcuts'), value: tr('set.profile_' + detectKeyProfile(this.ctx.core.raw, navigator.userAgent)), run: () => this.shortcuts() });
         rows.push({
           label: tr('set.buffer'),
           value: BUFFERS.find(b => b.value === snap.settings.buffer_ms) ? tr(BUFFERS.find(b => b.value === snap.settings.buffer_ms)!.key) : `${snap.settings.buffer_ms / 1000} s`,

@@ -1,6 +1,9 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { mapKey, type LogicalKey } from '../src/input/keys';
+const { Engine: KeyEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const keyCore = new KeyEngine();
 import {
   isClosedDebugOutput,
   loadTvConfig,
@@ -112,7 +115,7 @@ describe('kit de TV: mapa de teclas e script de despacho', () => {
     for (const k of logical) {
       const code = resolveKeyCode(k);
       expect(code, `tecla ${k}`).not.toBeNull();
-      expect(mapKey({ keyCode: code! }), `ida e volta ${k}`).toBe(k);
+      expect(mapKey(keyCore, { keyCode: code! }), `ida e volta ${k}`).toBe(k);
     }
     expect(TV_KEY_CODES.ok).toBe(13);
     expect(TV_KEY_CODES.back).toBe(10009);

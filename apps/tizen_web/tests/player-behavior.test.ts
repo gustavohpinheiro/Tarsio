@@ -143,10 +143,10 @@ describe('retângulos dos adaptadores', () => {
 });
 describe('remapeamento', () => {
   it('recusa conflito e mantém as funções essenciais', () => {
-    const map = remapKey(65, 'play_pause', {}, 'pc')!; expect(mapKey({ keyCode: 65 }, map, 'pc')).toBe('play_pause');
-    expect(remapKey(37, 'play_pause', map, 'pc')).toBeNull();
-    for (const c of [37, 38, 39, 40, 13, 27]) expect(mapKey({ keyCode: c }, map, 'pc')).toBe(defaultBindings('pc')[c]);
-    expect(mapKey({ keyCode: 461 }, {}, 'webos')).toBe('back'); expect(mapKey({ keyCode: 85 }, {}, 'android')).toBe('play_pause');
+    const map = remapKey(videoCore, 65, 'play_pause', {}, 'pc')!; expect(mapKey(videoCore, { keyCode: 65 }, map, 'pc')).toBe('play_pause');
+    expect(remapKey(videoCore, 37, 'play_pause', map, 'pc')).toBeNull();
+    for (const c of [37, 38, 39, 40, 13, 27]) expect(mapKey(videoCore, { keyCode: c }, map, 'pc')).toBe(defaultBindings('pc')[c]);
+    expect(mapKey(videoCore, { keyCode: 461 }, {}, 'webos')).toBe('back'); expect(mapKey(videoCore, { keyCode: 85 }, {}, 'android')).toBe('play_pause');
   });
 });
 
@@ -355,3 +355,4 @@ describe('auditoria das conveniências', () => {
     expect(adapter.subtitleCues(7000)).toEqual([{ text: 'Fala', startMs: 10000, endMs: 12500 }]); expect(track.mode).toBe('hidden');
   });
 });
+

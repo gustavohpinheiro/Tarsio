@@ -89,6 +89,23 @@ pub fn seek_step_ms(repetitions: u32) -> u32 {
     [10_000, 30_000, 60_000, 120_000, 300_000][(repetitions / 3).min(4) as usize]
 }
 
+pub fn resolve_logical_key<'a>(base: &'a str, override_key: &'a str) -> &'a str {
+    if ["up", "down", "left", "right", "ok", "back"].contains(&base) { base }
+    else if !override_key.is_empty() { override_key } else { base }
+}
+
+pub fn allow_key_remap(valid_code: bool, back_code: bool, existing: &str, action: &str) -> bool {
+    valid_code && !back_code && (existing.is_empty() || existing == action)
+}
+
+pub fn key_profile(ua: &str, tizen: bool, webos: bool) -> &'static str {
+    let ua = ua.to_ascii_lowercase();
+    if tizen || ua.contains("tizen") { "tizen" }
+    else if webos || ["webos", "web0s", "webs", "netcast"].iter().any(|s| ua.contains(s)) { "webos" }
+    else if ["android", "aftb", "afts", "aftt", "aftm"].iter().any(|s| ua.contains(s)) { "android" }
+    else { "pc" }
+}
+
 /// Resolução efetiva informada pelo decodificador, não pelo título da lista.
 pub fn video_resolution(width: f64, height: f64) -> &'static str {
     if width == 0.0 || height == 0.0 { "" }
@@ -156,6 +173,18 @@ mod seek_tests {
     fn degraus_do_avanco() {
         assert_eq!([0, 2, 3, 5, 6, 9, 12, 30, u32::MAX].map(super::seek_step_ms),
                    [10_000, 10_000, 30_000, 30_000, 60_000, 120_000, 300_000, 300_000, 300_000]);
+    }
+
+    #[test]
+    fn teclas_logicas_protegem_navegacao_e_rejeitam_conflitos() {
+        use super::*;
+        assert_eq!(resolve_logical_key("left", "pause"), "left");
+        assert_eq!(resolve_logical_key("", "pause"), "pause");
+        assert!(!allow_key_remap(true, true, "back", "pause"));
+        assert!(!allow_key_remap(true, false, "play", "pause"));
+        assert!(allow_key_remap(true, false, "", "pause"));
+        assert_eq!(key_profile("Mozilla Web0S", false, false), "webos");
+        assert_eq!(key_profile("Android TV", false, false), "android");
     }
 
     #[test]

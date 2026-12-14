@@ -11,14 +11,14 @@ const letterboxRect = (r: Rect, w: number, h: number, sar = 1) => automaticVideo
 import { detectKeyProfile, mapKey, isBackCode, remapKey } from '../src/input/keys';
 describe('key profiles', () => {
   it('detects platforms and applies overrides', () => {
-    expect(detectKeyProfile('Mozilla Tizen')).toBe('tizen');
-    expect(detectKeyProfile('webOS')).toBe('webos');
-    expect(detectKeyProfile('Mozilla/5.0 (Web0S; Linux/SmartTV)')).toBe('webos');
-    for (const code of [4, 8, 27, 461, 10009]) { expect(isBackCode(code)).toBe(true); expect(remapKey(code, 'pause', {}, 'pc')).toBeNull(); }
-    expect(mapKey({ keyCode: 461 }, {}, 'pc')).toBe('back');
-    expect(detectKeyProfile('Android TV')).toBe('android');
-    expect(mapKey({ keyCode: 461 }, {}, 'webos')).toBe('back');
-    expect(mapKey({ keyCode: 65 }, { '65': 'pause' }, 'pc')).toBe('pause');
+    expect(detectKeyProfile(core, 'Mozilla Tizen')).toBe('tizen');
+    expect(detectKeyProfile(core, 'webOS')).toBe('webos');
+    expect(detectKeyProfile(core, 'Mozilla/5.0 (Web0S; Linux/SmartTV)')).toBe('webos');
+    for (const code of [4, 8, 27, 461, 10009]) { expect(isBackCode(code)).toBe(true); expect(remapKey(core, code, 'pause', {}, 'pc')).toBeNull(); }
+    expect(mapKey(core, { keyCode: 461 }, {}, 'pc')).toBe('back');
+    expect(detectKeyProfile(core, 'Android TV')).toBe('android');
+    expect(mapKey(core, { keyCode: 461 }, {}, 'webos')).toBe('back');
+    expect(mapKey(core, { keyCode: 65 }, { '65': 'pause' }, 'pc')).toBe('pause');
   });
 });
 describe('player OSD calculations', () => {
@@ -71,3 +71,4 @@ it('preserva formatos potencialmente anamórficos quando SAR não é informado',
   expect(automaticVideoRect(r,1440,1080,4/3)).toEqual(r);
   expect(parsePixelAspect(undefined)).toBeNull(); expect(parsePixelAspect('0:0')).toBeNull(); expect(parsePixelAspect('1:1')).toBe(1);
 });
+
