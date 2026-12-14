@@ -371,7 +371,7 @@ class EngineCore(
 
     override fun profiles() = engine.profiles()
     override fun addProfile(name: String) = engine.addProfile(name)
-    override fun selectProfile(id: Long) = engine.selectProfile(id)
+    override fun selectProfile(id: Long) { io.github.gustavohpinheiro.tarsio.home.HomePublisher.selectProfile { engine.selectProfile(id) } }
 
     override fun exportConfig() = engine.exportConfig()
     override fun importConfig(json: String) = engine.importConfig(json)

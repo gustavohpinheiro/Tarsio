@@ -27,6 +27,7 @@ class TarsioApp : Application(), ImageLoaderFactory {
             secrets,
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
+        io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine)
         EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
             applyAutoLightMode(it)
             // A chave do TMDb (se houver) entra na sessão já na abertura, antes de qualquer imdbAutoCheck().

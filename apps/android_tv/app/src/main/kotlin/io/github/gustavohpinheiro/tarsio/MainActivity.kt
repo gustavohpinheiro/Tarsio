@@ -20,7 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.nativeKeyEvent
+
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -68,10 +68,17 @@ import uniffi.iptv_ffi.ScreenId
 import uniffi.iptv_ffi.UiAction
 
 class MainActivity : ComponentActivity() {
+    private var homeLink by mutableStateOf<android.net.Uri?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as TarsioApp
-        setContent { Root(app) { finish() } }
+        homeLink = intent?.data
+        setContent { Root(app, homeLink, { homeLink = null }) { finish() } }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        homeLink = intent.data
     }
 }
 
@@ -83,7 +90,7 @@ private inline fun <reified T : ViewModel> factory(crossinline make: () -> T) =
     }
 
 @Composable
-private fun Root(app: TarsioApp, exitApp: () -> Unit) {
+private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
     val snap by core.state.collectAsState()
 
@@ -125,14 +132,14 @@ private fun Root(app: TarsioApp, exitApp: () -> Unit) {
             if (snap.screen == ScreenId.ONBOARDING) {
                 OnboardingScreen(core, snap)
             } else {
-                MainContent(app, exitApp)
+                MainContent(app, homeLink, clearHomeLink, exitApp)
             }
         }
     }
 }
 
 @Composable
-private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
+private fun MainContent(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
     val core = app.core
     val nav = remember { NavState(Route.Home) }
     var route by remember { mutableStateOf<Route>(Route.Home) }
@@ -195,6 +202,17 @@ private fun MainContent(app: TarsioApp, exitApp: () -> Unit) {
         }
     }
 
+    LaunchedEffect(homeLink) {
+        val link = homeLink ?: return@LaunchedEffect
+        val item = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.resolve(link) }.getOrNull()
+        }
+        clearHomeLink()
+        if (item != null) {
+            if (item.kind == uniffi.iptv_ffi.MediaKind.SERIES) openDetail(item)
+            else play(item, listOf(item), ResumeChoice.Resume)
+        }
+    }
     // Ao abrir o app, oferece reabrir o último canal ao vivo (uma vez por execução).
     val home by homeVm.state.collectAsState()
     var offered by remember { mutableStateOf(false) }
