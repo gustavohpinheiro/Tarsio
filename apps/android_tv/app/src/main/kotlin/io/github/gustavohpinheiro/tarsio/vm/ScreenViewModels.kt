@@ -229,6 +229,13 @@ data class GuideState(
     val windowEnd: Long = 0,
     val loading: Boolean = true,
     val hasEpg: Boolean = false,
+    val sources: List<uniffi.iptv_ffi.EpgSourceInfo> = emptyList(),
+    val wishlist: List<String> = emptyList(),
+    val alerts: List<uniffi.iptv_ffi.WishlistMatchInfo> = emptyList(),
+    val topicItems: List<uniffi.iptv_ffi.TopicProgrammeItem> = emptyList(),
+    val bindingChannel: MediaItem? = null,
+    val candidates: List<uniffi.iptv_ffi.EpgChannelCandidateInfo> = emptyList(),
+    val guideError: String? = null,
 )
 
 /** Grade tempo × canais: janela de [WINDOW_SECS] a partir de meia hora antes de agora. */
@@ -270,6 +277,53 @@ class GuideViewModel(
                 }
             }
         }
+    }
+
+    fun refreshTools() {
+        viewModelScope.launch {
+            val result = withContext(io) { runCatching { Triple(core.epgSources(), core.epgWishlist(), core.epgWishlistMatches()) } }
+            result.onSuccess { (sources, wishlist, alerts) -> _state.update { it.copy(sources = sources, wishlist = wishlist, alerts = alerts, guideError = null) } }
+                .onFailure { e -> _state.update { it.copy(guideError = e.message) } }
+        }
+    }
+    private fun action(block: () -> Unit) {
+        viewModelScope.launch {
+            val result = withContext(io) { runCatching(block) }
+            result.onSuccess { refreshTools() }.onFailure { e -> _state.update { it.copy(guideError = e.message) } }
+        }
+    }
+    fun addSource(name: String, url: String) = action { core.addEpgSource(name, url) }
+    fun enableSource(id: String, enabled: Boolean) = action { core.setEpgSourceEnabled(id, enabled) }
+    fun moveSource(id: String, delta: Int) = action { core.moveEpgSource(id, delta) }
+    fun offsetSource(id: String, minutes: Int) = action { core.setEpgSourceOffset(id, minutes) }
+    fun refreshSource(id: String) = action { core.refreshEpgSource(id) }
+    fun removeSource(id: String) = action { core.removeEpgSource(id) }
+    fun addWish(keyword: String) = action { core.addEpgWishlist(keyword) }
+    fun removeWish(keyword: String) = action { core.removeEpgWishlist(keyword) }
+    fun dismissAlert(key: String) = action { core.markEpgWishlistSeen(key) }
+    fun selectTopic(topic: uniffi.iptv_ffi.EpgTopic) {
+        viewModelScope.launch {
+            val result = withContext(io) { runCatching { core.epgTopicNow(topic) } }
+            result.onSuccess { items -> _state.update { it.copy(topicItems = items) } }
+                .onFailure { e -> _state.update { it.copy(guideError = e.message) } }
+        }
+    }
+    fun bindChannel(channel: MediaItem) {
+        viewModelScope.launch {
+            val result = withContext(io) { runCatching { core.epgCandidates(channel.id) } }
+            result.onSuccess { candidates -> _state.update { it.copy(bindingChannel = channel, candidates = candidates) } }
+                .onFailure { e -> _state.update { it.copy(guideError = e.message) } }
+        }
+    }
+    fun chooseBinding(candidate: uniffi.iptv_ffi.EpgChannelCandidateInfo) {
+        val channel = _state.value.bindingChannel ?: return
+        action { core.setEpgBinding(channel.id, candidate.sourceId, candidate.epgId) }
+        _state.update { it.copy(bindingChannel = null, candidates = emptyList()) }
+    }
+    fun clearBinding() {
+        val channel = _state.value.bindingChannel ?: return
+        action { core.clearEpgBinding(channel.id) }
+        _state.update { it.copy(bindingChannel = null, candidates = emptyList()) }
     }
 
     companion object {

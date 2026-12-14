@@ -231,4 +231,19 @@
     <string name="mark_intro_start">Marcar inicio de introducción</string>
     <string name="mark_intro_end">Marcar fin de introducción</string>
     <string name="mark_credits">Marcar inicio de créditos</string>
+    <string name="guide_tools">Opciones de guía</string>
+    <string name="guide_sources">Fuentes de EPG</string>
+    <string name="guide_add_source">Añadir fuente</string>
+    <string name="guide_topic">Ahora por tema</string>
+    <string name="topic_sports">Deportes</string>
+    <string name="topic_movies">Películas</string>
+    <string name="topic_series">Series</string>
+    <string name="topic_news">Noticias</string>
+    <string name="topic_kids">Infantil</string>
+    <string name="topic_docs">Documentales</string>
+    <string name="guide_wishlist">Lista de deseos</string>
+    <string name="guide_keyword">Palabra clave</string>
+    <string name="guide_add_wish">Añadir deseo</string>
+    <string name="guide_bind">Vincular canal</string>
+    <string name="guide_clear_binding">Restaurar vínculo automático</string>
 </resources>

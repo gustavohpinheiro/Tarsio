@@ -82,6 +82,22 @@ interface TvCore {
     fun retryablePlayerError(kind: String): Boolean = false
     fun playbackRetryDelay(attempt: Int): Long? = null
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
+    fun epgSources(): List<uniffi.iptv_ffi.EpgSourceInfo> = emptyList()
+    fun addEpgSource(name: String, url: String) {}
+    fun setEpgSourceEnabled(id: String, enabled: Boolean) {}
+    fun moveEpgSource(id: String, delta: Int) {}
+    fun setEpgSourceOffset(id: String, minutes: Int) {}
+    fun refreshEpgSource(id: String) {}
+    fun removeEpgSource(id: String) {}
+    fun epgCandidates(channel: String): List<uniffi.iptv_ffi.EpgChannelCandidateInfo> = emptyList()
+    fun setEpgBinding(channel: String, source: String?, epgChannel: String) {}
+    fun clearEpgBinding(channel: String) {}
+    fun epgTopicNow(topic: uniffi.iptv_ffi.EpgTopic): List<uniffi.iptv_ffi.TopicProgrammeItem> = emptyList()
+    fun epgWishlist(): List<String> = emptyList()
+    fun addEpgWishlist(keyword: String) {}
+    fun removeEpgWishlist(keyword: String) {}
+    fun epgWishlistMatches(): List<uniffi.iptv_ffi.WishlistMatchInfo> = emptyList()
+    fun markEpgWishlistSeen(key: String) {}
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
 
@@ -311,6 +327,22 @@ class EngineCore(
     override fun retryablePlayerError(kind: String) = engine.retryablePlayerError(kind)
     override fun playbackRetryDelay(attempt: Int) = engine.playbackRetryDelay(attempt.toUInt())?.toLong()
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
+    override fun epgSources() = engine.epgSources()
+    override fun addEpgSource(name: String, url: String) { engine.addEpgSource(name, url) }
+    override fun setEpgSourceEnabled(id: String, enabled: Boolean) = engine.setEpgSourceEnabled(id, enabled)
+    override fun moveEpgSource(id: String, delta: Int) = engine.moveEpgSource(id, delta)
+    override fun setEpgSourceOffset(id: String, minutes: Int) { engine.setEpgSourceOffset(id, minutes) }
+    override fun refreshEpgSource(id: String) = engine.refreshEpgSource(id)
+    override fun removeEpgSource(id: String) = engine.removeEpgSource(id)
+    override fun epgCandidates(channel: String) = engine.epgChannelCandidates(channel, "", 50u)
+    override fun setEpgBinding(channel: String, source: String?, epgChannel: String) = engine.setChannelEpgOverride(channel, source, epgChannel)
+    override fun clearEpgBinding(channel: String) = engine.clearChannelEpgOverride(channel)
+    override fun epgTopicNow(topic: uniffi.iptv_ffi.EpgTopic) = engine.epgTopicNow(topic, null, 0u, 100u).items
+    override fun epgWishlist() = engine.epgWishlist()
+    override fun addEpgWishlist(keyword: String) { engine.addEpgWishlist(keyword) }
+    override fun removeEpgWishlist(keyword: String) { engine.removeEpgWishlist(keyword) }
+    override fun epgWishlistMatches() = engine.epgWishlistMatches()
+    override fun markEpgWishlistSeen(key: String) = engine.markEpgWishlistSeen(key)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
 

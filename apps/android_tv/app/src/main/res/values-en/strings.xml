@@ -231,4 +231,19 @@
     <string name="mark_intro_start">Mark intro start</string>
     <string name="mark_intro_end">Mark intro end</string>
     <string name="mark_credits">Mark credits start</string>
+    <string name="guide_tools">Guide options</string>
+    <string name="guide_sources">EPG sources</string>
+    <string name="guide_add_source">Add source</string>
+    <string name="guide_topic">On now by topic</string>
+    <string name="topic_sports">Sports</string>
+    <string name="topic_movies">Movies</string>
+    <string name="topic_series">Series</string>
+    <string name="topic_news">News</string>
+    <string name="topic_kids">Kids</string>
+    <string name="topic_docs">Documentaries</string>
+    <string name="guide_wishlist">Wishlist</string>
+    <string name="guide_keyword">Keyword</string>
+    <string name="guide_add_wish">Add wish</string>
+    <string name="guide_bind">Link channel</string>
+    <string name="guide_clear_binding">Restore automatic link</string>
 </resources>

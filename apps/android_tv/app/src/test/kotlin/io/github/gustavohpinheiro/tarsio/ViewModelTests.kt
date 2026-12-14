@@ -257,3 +257,23 @@ class PlayerViewModelTest : VmTest() {
         assertNotNull(vm.state.value)
     }
 }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GuideToolsTest : VmTest() {
+    @Test fun acoesDoGuiaDelegamAoNucleo() = runTest(dispatcher) {
+        val calls = mutableListOf<String>()
+        val core = object : StubCore() {
+            override fun addEpgSource(name: String, url: String) { calls += "$name:$url" }
+            override fun moveEpgSource(id: String, delta: Int) { calls += "$id:$delta" }
+            override fun setEpgSourceOffset(id: String, minutes: Int) { calls += "$id:$minutes" }
+            override fun addEpgWishlist(keyword: String) { calls += keyword }
+            override fun setEpgBinding(channel: String, source: String?, epgChannel: String) { calls += "$channel:$source:$epgChannel" }
+        }
+        val vm = io.github.gustavohpinheiro.tarsio.vm.GuideViewModel(core, dispatcher)
+        vm.addSource("TV", "https://example.test/guide.xml"); advanceUntilIdle()
+        vm.moveSource("epg", -1); advanceUntilIdle()
+        vm.offsetSource("epg", 60); advanceUntilIdle()
+        vm.addWish("futebol"); advanceUntilIdle()
+        assertEquals(listOf("TV:https://example.test/guide.xml", "epg:-1", "epg:60", "futebol"), calls)
+    }
+}

@@ -53,6 +53,7 @@ import io.github.gustavohpinheiro.tarsio.ui.components.SearchBar
 import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
 import io.github.gustavohpinheiro.tarsio.ui.components.RemoteImage
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
+import io.github.gustavohpinheiro.tarsio.ui.components.TvTextField
 import io.github.gustavohpinheiro.tarsio.ui.theme.FocusBox
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
 import io.github.gustavohpinheiro.tarsio.vm.GuideViewModel
@@ -286,10 +287,56 @@ fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
     LaunchedEffect(Unit) { vm.load(null) }
     val hscroll = rememberScrollState()
     var info by remember { mutableStateOf<String?>(null) }
+    var toolsOpen by remember { mutableStateOf(false) }
+    var sourceName by remember { mutableStateOf("") }
+    var sourceUrl by remember { mutableStateOf("") }
+    var wish by remember { mutableStateOf("") }
     val nowSecs = System.currentTimeMillis() / 1000
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         ScreenHeader(stringResource(R.string.guide_title))
+        TvButton(stringResource(R.string.guide_tools), { toolsOpen = !toolsOpen; if (toolsOpen) vm.refreshTools() })
+        if (toolsOpen) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                item { Text(stringResource(R.string.guide_sources), color = TN.Turquoise, fontSize = 20.sp) }
+                item { TvTextField(stringResource(R.string.field_name), sourceName, { sourceName = it }) }
+                item { TvTextField(stringResource(R.string.field_url), sourceUrl, { sourceUrl = it }) }
+                item { TvButton(stringResource(R.string.guide_add_source), { vm.addSource(sourceName, sourceUrl); sourceName = ""; sourceUrl = "" }) }
+                itemsIndexed(st.sources, key = { _, source -> source.id }) { _, source ->
+                    Column {
+                        Text(source.name + "  " + source.offsetMinutes + " min" + (source.lastError?.let { " · $it" } ?: ""))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TvButton(if (source.enabled) "✓" else "○", { vm.enableSource(source.id, !source.enabled) })
+                            TvButton("↑", { vm.moveSource(source.id, -1) })
+                            TvButton("↓", { vm.moveSource(source.id, 1) })
+                            TvButton("−30 min", { vm.offsetSource(source.id, source.offsetMinutes - 30) })
+                            TvButton("+30 min", { vm.offsetSource(source.id, source.offsetMinutes + 30) })
+                            TvButton("↻", { vm.refreshSource(source.id) })
+                            TvButton("✕", { vm.removeSource(source.id) })
+                        }
+                    }
+                }
+                item { Text(stringResource(R.string.guide_topic), color = TN.Turquoise, fontSize = 20.sp) }
+                item { Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val topics = uniffi.iptv_ffi.EpgTopic.entries
+                    val labels = listOf(R.string.topic_sports, R.string.topic_movies, R.string.topic_series, R.string.topic_news, R.string.topic_kids, R.string.topic_docs)
+                    topics.forEachIndexed { i, topic -> TvButton(stringResource(labels[i]), { vm.selectTopic(topic) }) }
+                } }
+                itemsIndexed(st.topicItems) { _, programme -> Text(programme.channelName + " · " + programme.title) }
+                item { Text(stringResource(R.string.guide_wishlist), color = TN.Turquoise, fontSize = 20.sp) }
+                item { TvTextField(stringResource(R.string.guide_keyword), wish, { wish = it }) }
+                item { TvButton(stringResource(R.string.guide_add_wish), { vm.addWish(wish); wish = "" }) }
+                itemsIndexed(st.wishlist) { _, word -> TvButton("✕  $word", { vm.removeWish(word) }) }
+                itemsIndexed(st.alerts) { _, alert -> TvButton(alert.programmeTitle + " · " + alert.channelName + " · " + alert.minutesUntil + " min", { vm.dismissAlert(alert.alertKey) }) }
+                st.bindingChannel?.let { ch ->
+                    item { Text(stringResource(R.string.guide_bind) + ": " + ch.title, color = TN.Turquoise) }
+                    item { TvButton(stringResource(R.string.guide_clear_binding), vm::clearBinding) }
+                    itemsIndexed(st.candidates) { _, candidate -> TvButton(candidate.displayName + " · " + (candidate.sourceName ?: ""), { vm.chooseBinding(candidate) }) }
+                }
+                st.guideError?.let { error -> item { Text(error, color = TN.Error) } }
+            }
+            return@Column
+        }
         if (st.categories.isNotEmpty()) {
             val catNames = androidx.compose.runtime.remember(st.categories) { io.github.gustavohpinheiro.tarsio.core.CategoryNames.display(st.categories.map { it.name }) }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
@@ -320,6 +367,7 @@ fun GuideScreen(vm: GuideViewModel, onPlay: (MediaItem) -> Unit) {
                     FocusBox({ onPlay(ch) }, Modifier.width(166.dp).padding(end = 4.dp)) {
                         Text((ch.number?.toString()?.plus("  ") ?: "") + ch.title, Modifier.padding(8.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    TvButton("⋮", { vm.bindChannel(ch); toolsOpen = true })
                     Row(Modifier.horizontalScroll(hscroll)) {
                         val progs = st.programmes[ch.id].orEmpty()
                         if (progs.isEmpty()) {
