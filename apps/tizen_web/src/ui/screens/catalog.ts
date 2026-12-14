@@ -183,10 +183,8 @@ export class CatalogScreen extends MainScreen {
     ];
     this.catView.setData(this.cats.length, (i) => this.cats[i]);
     this.catView.setFocus(Math.max(0, this.cats.findIndex((c2) => c2.id === this.catId)));
-    if (this.cache) {
-      clearTimeout(this.buildTimer);
-      this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId); }, 0);
-    } else this.selectCategory(this.catId);
+    clearTimeout(this.buildTimer);
+    this.buildTimer = setTimeout(() => { this.buildTimer = undefined; this.selectCategory(this.catId); }, 0);
     this.updateToggle();
     this.paintFocus();
   }
@@ -220,7 +218,8 @@ export class CatalogScreen extends MainScreen {
 
   /** Aplica o texto da busca (vazio = paginação normal da categoria). */
   private applyQuery(q: string, keepFocus = false): void {
-    const cache = this.cache as PageCache<Item>;
+    const cache = this.cache;
+    if (!cache) return;
     let base = this.scoped.run(q, this.catId, this.allCats);
     if (this.filter !== 'all') {
       if (base === null) base = this.filterBase();

@@ -51,6 +51,7 @@ export interface ProgramInfo {
   /** fim (Unix s) */
   e: number;
   d?: string | null;
+  cat?: string | null;
   /** progresso 0..1 (só em agora/próximo) */
   p?: number;
 }
@@ -58,6 +59,88 @@ export interface ProgramInfo {
 export interface NowNext {
   now?: ProgramInfo | null;
   next?: ProgramInfo | null;
+}
+
+export type EpgSourceOrigin = 'manual' | 'auto_playlist';
+
+export interface EpgSourceConfig {
+  id: string;
+  name: string;
+  url: string;
+  origin: EpgSourceOrigin;
+  enabled: boolean;
+  offset_minutes: number;
+  last_loaded_at: number | null;
+  channel_count: number;
+  programme_count: number;
+  last_error: string | null;
+}
+
+export interface EpgChannelCandidate {
+  epg_id: string;
+  display_name: string;
+  source_id?: string | null;
+  source_name?: string | null;
+  future_programs: number;
+  score: number;
+}
+
+export interface ChannelEpgBinding {
+  epg_id: string;
+  epg_display_name?: string;
+  source_id: string;
+  source_name?: string | null;
+  method?: string;
+  rule: string;
+  timeshift_secs?: number;
+  is_manual?: boolean;
+  manual: boolean;
+}
+
+export type EpgTopicId = 'sports' | 'movies' | 'series' | 'news' | 'kids' | 'documentaries';
+
+export interface TopicProgrammeItem {
+  channel_id: string;
+  channel_name: string;
+  channel_number?: number | null;
+  channel_logo?: string | null;
+  title: string;
+  desc?: string | null;
+  category?: string | null;
+  start: number;
+  stop: number;
+  progress: number;
+  sport_modality?: string | null;
+}
+
+export interface TopicGuideResult {
+  total: number;
+  ready?: boolean;
+  index_ready: boolean;
+  topic_counts: Record<string, number>;
+  available_modalities?: string[];
+  sport_modalities: string[];
+  items: TopicProgrammeItem[];
+}
+
+export interface WishlistChannelOption {
+  channel_id: string;
+  channel_name: string;
+  channel_number?: number | null;
+}
+
+export interface WishlistMatch {
+  keyword: string;
+  channel_id: string;
+  channel_name: string;
+  channel_number?: number | null;
+  channels: WishlistChannelOption[];
+  programme_title: string;
+  start: number;
+  stop: number;
+  is_live: boolean;
+  minutes_until: number;
+  alert_key: string;
 }
 
 export type ScreenName =
@@ -273,6 +356,37 @@ export interface EngineApi {
   clear_epg(): void;
   now_next(ids_json: string, now: number): string;
   epg_window(ids_json: string, from: number, to: number): string;
+  epg_sources_json?(): string;
+  epg_pruned_sources_json?(): string;
+  epg_register_auto_sources?(urls_json: string): string;
+  epg_add_source?(name: string, url: string): string;
+  epg_set_source_enabled?(id: string, enabled: boolean): string;
+  epg_move_source?(id: string, delta: number): string;
+  epg_set_source_offset?(id: string, offset_minutes: number): string;
+  epg_remove_source?(id: string): string;
+  epg_clear_source_cache?(id: string): string;
+  epg_set_source_error?(id: string, error: string | null | undefined): string;
+  epg_import_source_begin?(source_id: string, bytes: Uint8Array, keep_from: number, keep_to: number, now: number): void;
+  epg_import_source_step?(limit: number): boolean;
+  epg_import_source_finish?(now: number): string;
+  epg_rematch_begin?(prune_shadowed: boolean): boolean;
+  epg_rematch_step?(limit: number): boolean;
+  epg_rematch_finish?(): string;
+  import_xmltv_source?(source_id: string, bytes: Uint8Array, keep_from: number, keep_to: number, now: number): string;
+  epg_rematch?(): number;
+  epg_channel_binding?(channel_id: string): string;
+  epg_channel_candidates?(channel_id: string, query: string, limit: number): string;
+  set_channel_epg_override?(channel_id: string, epg_id: string, epg_source_id?: string | null): void;
+  clear_channel_epg_override?(channel_id: string): void;
+  epg_topic_index_begin?(now: number): number;
+  epg_topic_index_step?(budget: number): boolean;
+  epg_is_topic_index_ready?(): boolean;
+  epg_topic_now?(topic: string, modality: string | null | undefined, now: number, offset: number, limit: number): string;
+  epg_wishlist_json?(): string;
+  epg_add_wishlist?(keyword: string): string;
+  epg_remove_wishlist?(keyword: string): string;
+  epg_mark_wishlist_seen?(alert_key: string, seen_at: number): void;
+  epg_wishlist_matches?(now: number): string;
   playback_request(id: string): string;
   catchup_url(channel_id: string, start: number, stop: number, now: number): string;
   vote?(id: string): number;

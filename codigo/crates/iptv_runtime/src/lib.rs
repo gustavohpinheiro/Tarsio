@@ -16,7 +16,7 @@ pub mod ratings;
 pub mod sync;
 pub mod tmdb;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -391,6 +391,132 @@ impl Runtime {
         });
     }
 
+    /// Baixa e importa um XMLTV para uma fonte específica da tabela `epg_sources`.
+    pub fn import_epg_source_blocking(
+        &self,
+        epg_source_id: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<u64> {
+        let src = lock(&self.inner.reader)
+            .epg_source(epg_source_id)?
+            .ok_or_else(|| RuntimeError::Invalid(iptv_core::epg::epg_err::UNKNOWN_SOURCE.into()))?;
+        let res = (|| -> Result<u64> {
+            let sources = lock(&self.inner.reader).sources()?;
+            let mut http = iptv_net::HttpClient::new(&sources, self.inner.net_cfg.clone());
+            if let Some(h) = url::Url::parse(&src.url)
+                .ok()
+                .and_then(|u| u.host_str().map(String::from))
+            {
+                http.allow_host(&h);
+            }
+            for h in self.allowed_hosts() {
+                http.allow_host(&h);
+            }
+            let body = http
+                .fetch_xmltv_with(&src.url, &RequestOpts::default())
+                .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
+            let r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
+            let now = unix_now();
+            let offset_secs = i64::from(src.offset_minutes) * 60;
+            let keep_from = (now - 6 * 3600) - offset_secs;
+            let keep_to = (now + 7 * 86400) - offset_secs;
+            let mut channels = Vec::new();
+            let mut by_ch: HashMap<String, Vec<iptv_core::model::Programme>> = HashMap::new();
+            let mut failure: Option<RuntimeError> = None;
+            let parsed = xmltv::for_each(r, |item| {
+                if failure.is_some() {
+                    return;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    failure = Some(RuntimeError::Cancelled);
+                    return;
+                }
+                match item {
+                    XmltvItem::Channel(c) => channels.push(c),
+                    XmltvItem::Programme(mut p) => {
+                        if p.stop < keep_from || p.start > keep_to {
+                            return;
+                        }
+                        if let Some(d) = p.desc.as_mut() {
+                            if d.chars().count() > 240 {
+                                *d = d.chars().take(240).collect();
+                            }
+                        }
+                        by_ch.entry(p.channel_id.clone()).or_default().push(p);
+                    }
+                }
+            });
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(RuntimeError::Cancelled);
+            }
+            parsed.map_err(|e| match e {
+                xmltv::XmltvError::Xml(_) => {
+                    RuntimeError::Invalid(iptv_core::epg::epg_err::INVALID_XML.into())
+                }
+                xmltv::XmltvError::Io(_) => {
+                    RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into())
+                }
+            })?;
+            let mut declared: HashSet<String> = channels.iter().map(|c| c.id.clone()).collect();
+            for cid in by_ch.keys() {
+                if declared.insert(cid.clone()) {
+                    channels.push(xmltv::XmltvChannel {
+                        id: cid.clone(),
+                        display_names: Vec::new(),
+                        icon: None,
+                    });
+                }
+            }
+            let mut all_progs = Vec::new();
+            for mut list in by_ch.into_values() {
+                iptv_core::epg::normalize_schedule(&mut list);
+                all_progs.extend(list);
+            }
+            let (_, prog_count) = lock(&self.inner.writer)
+                .replace_epg_source_data(epg_source_id, channels, all_progs, now)?;
+            Ok(prog_count as u64)
+        })();
+        if let Err(ref e) = res {
+            if !matches!(e, RuntimeError::Cancelled) {
+                let code = match e {
+                    RuntimeError::Invalid(m) if m.starts_with("epg_") => m.clone(),
+                    RuntimeError::Io(m) if m.starts_with("epg_") => m.clone(),
+                    _ => e.user_message(),
+                };
+                let _ = lock(&self.inner.writer).record_epg_source_error(epg_source_id, &code);
+            }
+        }
+        res
+    }
+
+    /// Dispara a importação de uma fonte específica de EPG em segundo plano.
+    pub fn import_epg_source_async(&self, epg_source_id: String) {
+        let me = self.clone();
+        self.inner.spawn_job(format!("epg-src:{epg_source_id}"), move |cancel| {
+            match me.import_epg_source_blocking(&epg_source_id, cancel) {
+                Ok(n) => {
+                    me.inner.emit(RuntimeEvent::EpgImported { programmes: n });
+                    me.inner.emit(RuntimeEvent::StateChanged);
+                }
+                Err(RuntimeError::Cancelled) => {}
+                Err(e) => {
+                    let lang = lock(&me.inner.core).snapshot().settings.language;
+                    let msg = match &e {
+                        RuntimeError::Invalid(m) | RuntimeError::Io(m) if m.starts_with("epg_") => {
+                            iptv_app::i18n::translate_epg_error(lang, m)
+                        }
+                        _ => e.user_message(),
+                    };
+                    me.inner.emit(RuntimeEvent::EpgFailed { message: msg });
+                    me.inner.emit(RuntimeEvent::StateChanged);
+                }
+            }
+        });
+    }
+
     /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
     pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
         let source = lock(&self.inner.reader)
@@ -748,6 +874,8 @@ impl Inner {
             &format!("epg_urls:{}", source.id),
             &serde_json::to_string(&fetched.epg_urls).unwrap_or_else(|_| "[]".into()),
         );
+        let _ = w.register_auto_epg_sources(&fetched.epg_urls);
+        let _ = w.rebuild_epg_bindings(&source.id, unix_now());
         Ok(stats)
     }
 

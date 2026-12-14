@@ -52,13 +52,13 @@ for (let run=1;run<=2;run++) {
     await new Promise(r=>setTimeout(r,250));
     summary=await evaljs(`window.__bootSummary ? window.__bootSummary() : []`) || [];
     if (!movieOpen && summary.some(x=>x.stage==='primeiro desenho')) {
-      movieOpen=await evaljs(`new Promise(resolve=>{const app=window.__tarsio;if(!app)return resolve(null);const started=performance.now();const home={at:started,screen:app.snap().screen,focusable:!!document.querySelector('.focusable')};app.go('movies');requestAnimationFrame(()=>resolve({home,elapsed:performance.now()-started,screen:app.snap().screen}))})`);
+      movieOpen=await evaljs(`new Promise(resolve=>{const app=window.__tarsio;if(!app || document.querySelector('.boot-overlay:not(.finished)'))return resolve(null);const started=performance.now();const home={at:started,screen:app.snap().screen,focusable:!!document.querySelector('.focusable')};app.go('movies');requestAnimationFrame(()=>resolve({home,elapsed:performance.now()-started,screen:app.snap().screen}))})`);
     }
-    if (movieOpen && movieDataAt === null) movieDataAt=await evaljs(`window.__tarsio?.snap()?.screen === 'movies' && document.querySelector('.poster .pc-cap') ? performance.now() : null`);
+    if (movieOpen && movieDataAt === null) movieDataAt=await evaljs(`window.__tarsio?.snap()?.screen === 'movies' && !document.querySelector('.boot-overlay:not(.finished)') && document.querySelector('.poster .pc-cap') ? performance.now() : null`);
     if (i % 4 === 0) manifest=await evaljs(`new Promise(resolve=>{const r=indexedDB.open('tarsio',1);r.onsuccess=()=>{const d=r.result;const q=d.transaction('blobs').objectStore('blobs').get('parsed:bench:manifest');q.onsuccess=()=>{resolve(!!q.result);d.close()};q.onerror=()=>resolve(false)};r.onerror=()=>resolve(false)})`);
-    if (summary.some(x=>x.stage==='cache e índices') && manifest) break;
+    if (summary.some(x=>x.stage==='cache e índices') && manifest && movieDataAt !== null) break;
   }
-  if (!manifest || !summary.some(x=>x.stage==='cache e índices')) throw Error('O cache não ficou pronto no prazo');
+  if (!manifest || !summary.some(x=>x.stage==='cache e índices') || movieDataAt === null) throw Error('O cache ou o primeiro cartão não ficou pronto no prazo');
   const tasks=await evaljs('window.__longTasks || []');
   const counts=await evaljs('window.__tarsio?.core?.snapshot()?.counts || null');
   const partCount=await evaljs(`new Promise(resolve=>{const r=indexedDB.open('tarsio',1);r.onsuccess=()=>{const d=r.result;const q=d.transaction('blobs').objectStore('blobs').count(IDBKeyRange.bound('parsed:bench:part:', 'parsed:bench:part:\\uffff'));q.onsuccess=()=>{resolve(q.result);d.close()};q.onerror=()=>resolve(null)};r.onerror=()=>resolve(null)})`);

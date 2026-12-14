@@ -45,7 +45,7 @@ serveWorker(self as unknown as HostPort, {
         onStatus: event => statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : 0),
         isCancelled: () => operationSignal?.aborted ?? false,
       });
-      await activeLoader.loadAllFromCache(input.sources, true, (done, total) => progress('catalog', total ? 100 * done / total : 100));
+      await activeLoader.loadAllFromCache(input.sources, true, (_stage, done, total) => progress('catalog', total ? 100 * done / total : 100));
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       loader = activeLoader;
       sources = input.sources;

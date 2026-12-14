@@ -40,6 +40,7 @@ export interface LoaderDeps {
   /** Interrompe a restauração em pontos de cessão, antes da publicação. */
   isCancelled?: () => boolean;
   onCacheProgress?: (kind: 'live' | 'vod' | 'series', percent: number) => void;
+  onEpgUrls?: (urls: string[]) => void;
 }
 
 const XTREAM_PARTS: { kind: 'live' | 'vod' | 'series'; cats: string; items: string }[] = [
@@ -356,7 +357,7 @@ export class SourceLoader {
   }
 
   /** Lê o cache offline de todas as fontes (inicialização rápida, sem rede). */
-  async loadAllFromCache(sources: SourceRecord[], deferExtras = false, onProgress?: (completed: number, total: number) => void): Promise<void> {
+  async loadAllFromCache(sources: SourceRecord[], deferExtras = false, onStage?: (stage: 'catalog' | 'search', done: number, total: number) => void): Promise<void> {
     let release!: () => void;
     this.cacheLoading = new Promise<void>(resolve => { release = resolve; });
     try {
@@ -368,9 +369,10 @@ export class SourceLoader {
         if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
       }
     }
-    let completed = 0;
+    let loaded = 0;
     for (const s of sources) {
       this.checkCancelled();
+      onStage?.('catalog', loaded, sources.length);
       this.records.set(s.id, s);
       try {
         await this.loadFromCache(s);
@@ -378,8 +380,10 @@ export class SourceLoader {
         this.checkCancelled();
         /* sem cache: a primeira atualização cuida disso */
       }
-      onProgress?.(++completed, sources.length);
+      loaded++;
     }
+    onStage?.('search', loaded, sources.length);
+    if (onStage) await tick();
     this.d.core.raw.prepare_search();
     if (!deferExtras) {
       void this.persistPendingParsed(sources);
@@ -405,7 +409,8 @@ export class SourceLoader {
   }
 
   private async loadCachedEpgNow(): Promise<void> {
-    // EPG: o blob comprimido vai direto ao importador (ele detecta o gzip e descomprime em fluxo)
+    if (this.d.onEpgUrls) return;
+    // EPG legado (fallback quando EpgManager multi-fonte não está acoplado)
     const ps = this.packedStore();
     const epg = ps ? await ps.getStored('epg') : await this.d.blobs.get('epg');
     if (epg) await this.importEpg(epg);
@@ -694,13 +699,13 @@ export class SourceLoader {
         epg_urls: string[];
       };
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: id, channels: res.live, warnings: res.warnings });
-      this.rememberEpgUrl(res.epg_urls[0]);
+      this.rememberEpgUrls(res.epg_urls);
       this.publishNews(id, newsKeys);
       pendingNews = [];
       await this.clearDiff();
       this.status({ phase: 'done', sourceId: id, message: `${res.live}/${res.vod}/${res.series ?? 0}`, diff });
       void this.queueParsedWrite(source);
-      void this.autoEpg();
+      if (!this.d.onEpgUrls) void this.autoEpg();
       return { live: res.live, vod: res.vod, series: res.series ?? 0 };
     } catch (e) {
       for (const key of pendingNews) void this.d.blobs.delete(key);
@@ -793,11 +798,11 @@ export class SourceLoader {
       for (const part of XTREAM_PARTS) void this.d.blobs.delete(`xtream:${s.id}:${part.kind}`);
       void this.d.blobs.delete(`xtream:${s.id}:complete`);
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: s.id, channels: totals.live, warnings: 0 });
-      this.rememberEpgUrl(`${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`);
+      this.rememberEpgUrls([`${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`]);
       this.publishNews(s.id, newsKeys);
       await this.clearDiff();
       this.status({ phase: 'done', sourceId: s.id, message: `${totals.live}/${totals.vod}/${totals.series}`, diff });
-      void this.autoEpg();
+      if (!this.d.onEpgUrls) void this.autoEpg();
       return totals;
     } catch (error) {
       if (committed) throw error;
@@ -831,6 +836,15 @@ export class SourceLoader {
 
   // -------------------------------------------------------------------- EPG
 
+  private rememberEpgUrls(urls?: string[]) {
+    if (!urls || urls.length === 0) return;
+    if (this.d.onEpgUrls) {
+      this.d.onEpgUrls(urls);
+      return;
+    }
+    this.rememberEpgUrl(urls[0]);
+  }
+
   private rememberEpgUrl(url?: string) {
     if (!url) return;
     const p = this.prefs();
@@ -839,6 +853,7 @@ export class SourceLoader {
 
   /** Atualiza o EPG se houver URL e o último download estiver vencido. */
   async autoEpg(force = false): Promise<void> {
+    if (this.d.onEpgUrls) return;
     const p = this.prefs();
     const url = p.epgUrl || p.epgAutoUrl;
     if (!url) return;

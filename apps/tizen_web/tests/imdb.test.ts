@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { gzipSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -343,7 +343,14 @@ describe('ImdbManager', () => {
   it('automático respeita o plano e só roda uma vez por vez', async () => {
     const c = fakeCore(0, 7);
     const m = manager(c, fakeNet({ status: 304 }));
+    const countQueue = vi.spyOn(c.core.raw, 'imdb_queue_count');
     expect(m.autoCheck()).toBe(false);
+    expect(countQueue).not.toHaveBeenCalled();
+    m.meta.auto = false;
+    m.meta.updatedAt = 1;
+    expect(m.autoCheck()).toBe(false);
+    expect(countQueue).not.toHaveBeenCalled();
+    m.meta.auto = true;
     m.meta.updatedAt = 1;
     m.meta.checkedAt = NOW - AUTO_INTERVAL_SECS - 1;
     expect(m.autoCheck()).toBe(true);

@@ -301,7 +301,9 @@ export class ImdbManager {
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    if (this.state.running) return false;
+    // A política não executa nada antes da primeira atualização ou quando está desligada.
+    // Evita construir a fila completa, cara, apenas para descartá-la.
+    if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return false;
     const p = autoPlan(this.meta, this.queue(), this.known(), this.d.nowSec());
     if (planIsEmpty(p)) return false;
     void this.run(p);
