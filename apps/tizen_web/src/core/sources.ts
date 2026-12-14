@@ -70,7 +70,8 @@ export class SourceLoader {
   private removed = new Map<string, number>();
   private parsedGeneration = new Map<string, number>();
   private pendingParsed = new Set<string>();
-  private parsedWrites = new Map<string, Promise<void>>();
+  private parsedWrites = new Map<string, Promise<boolean>>();
+  private parsedWriteSucceeded = new Map<string, boolean>();
   private cacheLoading: Promise<void> | null = null;
   private epgSerial: Promise<void> = Promise.resolve();
   private backgroundWorkers = new Map<string, WorkerRpc>();
@@ -220,8 +221,7 @@ export class SourceLoader {
   }
 
   private async invalidateParsed(id: string): Promise<void> {
-    this.parsedGeneration.set(id, (this.parsedGeneration.get(id) ?? 0) + 1);
-    await this.parsedWrites.get(id);
+    await this.cancelParsedWrite(id);
     const prefix = `parsed:${id}:part:`;
     const old = await this.d.blobs.get(`parsed:${id}:manifest`);
     await this.d.blobs.delete(`parsed:${id}:manifest`);
@@ -230,6 +230,12 @@ export class SourceLoader {
     } else if (old) {
       try { const m = JSON.parse(dec(old)) as { parts?: { key: string }[] }; for (const part of m.parts ?? []) if (part.key.startsWith(prefix)) await this.d.blobs.delete(part.key); } catch { /* manifesto inválido */ }
     }
+  }
+
+  /** Interrompe escritores antigos sem apagar a geração publicada. */
+  private async cancelParsedWrite(id: string): Promise<void> {
+    this.parsedGeneration.set(id, (this.parsedGeneration.get(id) ?? 0) + 1);
+    await this.parsedWrites.get(id);
   }
 
   /** Recupera espaço de gravações interrompidas sem tocar nas partes publicadas. */
@@ -320,20 +326,23 @@ export class SourceLoader {
     }
   }
 
-  private queueParsedWrite(s: SourceRecord, published = false): Promise<void> {
-    if (this.backgroundPreparing.has(s.id)) { this.pendingParsed.add(s.id); return Promise.resolve(); }
-    const previous = this.parsedWrites.get(s.id) ?? Promise.resolve();
-    const work = previous.then(() => this.writeParsed(s, published));
+  private queueParsedWrite(s: SourceRecord, published = false): Promise<boolean> {
+    if (this.backgroundPreparing.has(s.id)) { this.pendingParsed.add(s.id); return Promise.resolve(false); }
+    const previous = this.parsedWrites.get(s.id) ?? Promise.resolve(false);
+    const work = previous.then(() => this.writeParsed(s, published)).then(success => {
+      this.parsedWriteSucceeded.set(s.id, success);
+      return success;
+    });
     this.parsedWrites.set(s.id, work);
     void work.finally(() => { if (this.parsedWrites.get(s.id) === work) this.parsedWrites.delete(s.id); });
     return work;
   }
 
-  private async writeParsed(s: SourceRecord, published = false): Promise<void> {
+  private async writeParsed(s: SourceRecord, published = false): Promise<boolean> {
     const backoffKey = 'parsed_quota_backoff:' + s.id;
-    if (this.d.store.load<number>(backoffKey, 0) > this.d.nowSec()) return;
+    if (this.d.store.load<number>(backoffKey, 0) > this.d.nowSec()) return false;
     const raw = this.d.core.raw;
-    if (!raw.parsed_cache_version || !raw.parsed_cache_epoch || !raw.parsed_cache_page) return;
+    if (!raw.parsed_cache_version || !raw.parsed_cache_epoch || !raw.parsed_cache_page) return false;
     const epoch = raw.parsed_cache_epoch();
     const gen = this.parsedGeneration.get(s.id) ?? 0;
     const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -345,7 +354,7 @@ export class SourceLoader {
       for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', 'episodes']) {
         let offset = 0, done = false;
         while (!done) {
-          if (published) await this.waitUntilIdleAfterCommit(); else await this.waitUntilIdle();
+          if (!published) this.checkCancelled();
           if (!current()) throw new Error('geração alterada');
           // Também limita a desserialização de cada página quando ela for adotada na interface.
           const page = raw.parsed_cache_page(s.id, kind, offset, 16);
@@ -372,14 +381,16 @@ export class SourceLoader {
       await this.d.blobs.put(`parsed:${s.id}:manifest`, enc(JSON.stringify({ version: 4, signature: this.parsedSignature(s), counts, parts })));
       if (!current()) {
         const saved = await this.d.blobs.get(`parsed:${s.id}:manifest`);
-        if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) await this.d.blobs.delete(`parsed:${s.id}:manifest`); } catch { /* manifesto inválido */ } }
+        if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) { if (previous) await this.d.blobs.put(`parsed:${s.id}:manifest`, previous); else await this.d.blobs.delete(`parsed:${s.id}:manifest`); } } catch { /* manifesto inválido */ } }
         throw new Error('geração alterada');
       }
       this.d.store.save(backoffKey, 0);
       if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) { await this.d.blobs.delete(p.key); await tick(); } } catch { /* manifesto antigo inválido */ } }
+      return true;
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'QuotaExceededError') this.d.store.save(backoffKey, this.d.nowSec() + 24 * 3600);
       for (const p of parts) { try { await this.d.blobs.delete(p.key); } catch { /* limpeza posterior */ } await tick(); }
+      return false;
     }
   }
 
@@ -414,8 +425,9 @@ export class SourceLoader {
     onStage?.('search', loaded, sources.length);
     if (onStage) await tick();
     this.d.core.raw.prepare_search();
+    // Após um fallback, comece a gravação fatiada sem esperar EPG ou reprodução terminar.
+    void this.persistPendingParsed(sources);
     if (!deferExtras) {
-      void this.persistPendingParsed(sources);
       await this.loadCachedEpg();
     }
     } finally { release(); this.cacheLoading = null; recordTiming('cache.restore', performance.now() - timingStart); }
@@ -664,7 +676,7 @@ export class SourceLoader {
 
   /** Guarda bytes de um arquivo escolhido pelo usuário (M3U local) como se fosse a playlist. */
   async storeUpload(sourceId: string, bytes: Uint8Array): Promise<void> {
-    await this.invalidateParsed(sourceId);
+    await this.cancelParsedWrite(sourceId);
     this.touch(`upload:${sourceId}`);
     await this.d.blobs.put(`upload:${sourceId}`, bytes);
   }
@@ -843,7 +855,7 @@ export class SourceLoader {
           const packed = await timeAsync('update.packer_finish', () => packer.finishAsync());
           finished = true;
           checkCurrent();
-          await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
+          await this.cancelParsedWrite(id);
           await timeAsync('update.put_stored', () => ps.putStored(`playlist:${id}`, packed));
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
@@ -884,7 +896,7 @@ export class SourceLoader {
         newsKeys = await timeAsync('update.news', () => this.prepareNews(id, diff, checkCurrent));
         pendingNews = newsKeys;
         checkCurrent();
-        await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
+        await this.cancelParsedWrite(id);
         if (!fromUpload) await timeAsync('update.put_stored', () => this.d.blobs.put(`playlist:${id}`, bytes));
         await this.waitUntilIdle();
         checkCurrent();
@@ -926,7 +938,8 @@ export class SourceLoader {
 
   /** Aguarda o manifesto completo antes de outra instância adotar a geração. */
   async waitForParsed(sourceId: string): Promise<boolean> {
-    await this.parsedWrites.get(sourceId);
+    const write = this.parsedWrites.get(sourceId);
+    if (write ? !await write : this.parsedWriteSucceeded.get(sourceId) === false) return false;
     return !!(await this.d.blobs.get(`parsed:${sourceId}:manifest`));
   }
 

@@ -240,7 +240,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(JSON.parse(new TextDecoder().decode((await blobs.get('parsed:v3:manifest'))!)).version).toBe(4);
   });
 
-  it('cai para o M3U quando uma parte publicada está corrompida e invalida no upload', async () => {
+  it('cai para o M3U quando uma parte publicada está corrompida e preserva o manifesto no upload', async () => {
     const first = stack(); const text = enc(playlist());
     const src: SourceRecord = { id: 'corr', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net({ fetchImpl: async () => { throw new Error('sem rede'); } }); const store = new Store(new MemoryKV());
@@ -253,7 +253,8 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const parser = vi.spyOn(other.engine, 'load_m3u_begin');
     const reader = new SourceLoader({ core: other.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     expect(await reader.loadFromCache(src)).toBe(true); expect(parser).toHaveBeenCalledOnce();
-    await reader.storeUpload('corr', text); expect(await blobs.get('parsed:corr:manifest')).toBeNull();
+    const before = await blobs.get('parsed:corr:manifest');
+    await reader.storeUpload('corr', text); expect(await blobs.get('parsed:corr:manifest')).toEqual(before);
   });
 
   it('remove manifesto e todas as partes após remoção de fonte', async () => {
@@ -268,17 +269,68 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await first.inner.listKeys('parsed:remover:')).toEqual([]);
   });
 
-  it('invalida o cache analisado antes de substituir a playlist num refresh', async () => {
+  it('preserva o cache analisado se a atualização é interrompida antes do commit', async () => {
     const a = stack(); let text = enc(playlist());
     const src: SourceRecord = { id: 'refreshcache', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net({ fetchImpl: async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer }) });
     const loader = new SourceLoader({ core: a.core, blobs: a.blobs, net, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
     await a.blobs.put('playlist:refreshcache', text); await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
     expect(await a.blobs.get('parsed:refreshcache:manifest')).not.toBeNull();
-    const del = vi.spyOn(a.blobs, 'delete');
+    const oldManifest = await a.blobs.get('parsed:refreshcache:manifest');
+    const oldParts = await a.inner.listKeys('parsed:refreshcache:part:');
     text = enc(playlist() + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
-    await loader.refresh(src); expect(del).toHaveBeenCalledWith('parsed:refreshcache:manifest');
+    const put = vi.spyOn(a.blobs, 'putStored');
+    put.mockImplementation(async (key, bytes) => {
+      if (key === 'playlist:refreshcache') throw new Error('interrompida');
+      return a.inner.put(key, bytes);
+    });
+    await expect(loader.refresh(src)).rejects.toThrow('interrompida');
+    expect(await a.blobs.get('parsed:refreshcache:manifest')).toEqual(oldManifest);
+    expect(await a.inner.listKeys('parsed:refreshcache:part:')).toEqual(oldParts);
+    const reopened = stack(); const blobs = new PackedBlobStore(a.inner); blobs.setCodec(reopened.codec);
+    const parser = vi.spyOn(reopened.engine, 'load_m3u_begin');
+    const reader = new SourceLoader({ core: reopened.core, blobs, net, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(parser).not.toHaveBeenCalled();
+    expect(JSON.parse(reopened.engine.counts()).live).toBe(400);
+    put.mockRestore();
+    await loader.refresh(src);
+    expect(await loader.waitForParsed(src.id)).toBe(true);
+    expect(await a.blobs.get('parsed:refreshcache:manifest')).not.toEqual(oldManifest);
     expect(JSON.parse(a.engine.counts()).live).toBe(401);
+  });
+
+  it('regrava em segundo plano após fallback mesmo durante reprodução', async () => {
+    const first = stack(); const src: SourceRecord = { id: 'fallback', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    await first.blobs.put('playlist:fallback', enc(playlist()));
+    const deps = { core: first.core, blobs: first.blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined, isPlaying: () => true };
+    const loader = new SourceLoader(deps);
+    await loader.loadAllFromCache([src], true);
+    expect(await loader.waitForParsed(src.id)).toBe(true);
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const parser = vi.spyOn(next.engine, 'load_m3u_begin');
+    const reader = new SourceLoader({ ...deps, core: next.core, blobs, isPlaying: () => false });
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(parser).not.toHaveBeenCalled();
+    expect(next.engine.counts()).toBe(first.engine.counts());
+  });
+
+  it('não anuncia geração nova se a gravação das partes falhar', async () => {
+    const a = stack(); const src: SourceRecord = { id: 'falha-parte', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    let text = enc(playlist());
+    const net = new Net({ fetchImpl: async () => ({ ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => text.buffer as ArrayBuffer }) });
+    const loader = new SourceLoader({ core: a.core, blobs: a.blobs, net, store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined });
+    await a.blobs.put('playlist:falha-parte', text); await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    const manifest = await a.blobs.get('parsed:falha-parte:manifest');
+    const put = vi.spyOn(a.blobs, 'putStored');
+    put.mockImplementation(async (key, bytes) => {
+      if (key.startsWith('parsed:falha-parte:part:')) throw new Error('gravação interrompida');
+      return a.inner.put(key, bytes);
+    });
+    text = enc(playlist() + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
+    await loader.refresh(src);
+    expect(await loader.waitForParsed(src.id)).toBe(false);
+    expect(await a.blobs.get('parsed:falha-parte:manifest')).toEqual(manifest);
   });
 
   it('JSON e texto pequeno', async () => {
