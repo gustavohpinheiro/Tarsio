@@ -1,3 +1,4 @@
+import { verticalElement } from '../spatial';
 /** Guia: grade tempo x canais virtualizada e "Agora no ar por tema" (janela de 6 h, sem servidor). */
 
 import type { LogicalKey } from '../../input/keys';
@@ -408,6 +409,10 @@ export class GuideScreen extends MainScreen {
 
   protected contentKey(k: LogicalKey): boolean {
     if (this.focusArea === 'tabs') {
+      if (k === 'up' || k === 'down') {
+        const next = verticalElement(Array.from(this.tabsBar.children) as HTMLElement[], this.tabIdx, k);
+        if (next >= 0) { this.tabIdx = next; this.paintBars(); return true; }
+      }
       switch (k) {
         case 'left':
           if (this.tabIdx === 0) return false;
@@ -440,6 +445,10 @@ export class GuideScreen extends MainScreen {
 
     if (this.focusArea === 'mods') {
       const modCount = this.availModalities.length + 1;
+      if (k === 'up' || k === 'down') {
+        const next = verticalElement(Array.from(this.modBar.children) as HTMLElement[], this.modIdx, k);
+        if (next >= 0) { this.modIdx = next; this.paintBars(); return true; }
+      }
       switch (k) {
         case 'left':
           if (this.modIdx === 0) return false;

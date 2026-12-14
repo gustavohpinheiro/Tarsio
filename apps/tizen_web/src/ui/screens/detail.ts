@@ -14,6 +14,7 @@ import { toggleWatched } from '../watched';
 import { ratingText, votesText } from '../../core/imdb';
 import { fmtDuration, getLang, tr } from '../strings';
 import { VirtualView } from '../virtual';
+import { verticalElement } from '../spatial';
 
 const PLOT_COLLAPSE_THRESHOLD = 210;
 const MAX_CAST = 15;
@@ -736,25 +737,7 @@ export class DetailScreen implements Screen {
   }
 
   private moveButtonVertically(direction: 'up' | 'down'): boolean {
-    const current = this.btnEls[this.btnIdx];
-    if (!current) return false;
-    const rect = current.getBoundingClientRect();
-    const center = (rect.left + rect.right) / 2;
-    let best = -1;
-    let bestRow = Infinity;
-    let bestDistance = Infinity;
-    this.btnEls.forEach((el, i) => {
-      if (i === this.btnIdx) return;
-      const candidate = el.getBoundingClientRect();
-      const vertical = direction === 'down' ? candidate.top - rect.top : rect.top - candidate.top;
-      if (vertical < 2) return;
-      const distance = Math.abs((candidate.left + candidate.right) / 2 - center);
-      if (vertical < bestRow - 2 || (Math.abs(vertical - bestRow) <= 2 && distance < bestDistance)) {
-        best = i;
-        bestRow = vertical;
-        bestDistance = distance;
-      }
-    });
+    const best = verticalElement(this.btnEls, this.btnIdx, direction);
     if (best < 0) return false;
     this.btnIdx = best;
     return true;

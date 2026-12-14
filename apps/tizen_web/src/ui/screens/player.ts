@@ -1,3 +1,4 @@
+import { verticalElement } from '../spatial';
 /**
  * Player em tela cheia: OSD (canal, programa, progresso), controles clicáveis (play/pause, ±10 s,
  * barra de progresso, faixas, voltar), indicador "Reconectando…", pergunta de retomada e oferta do
@@ -471,6 +472,11 @@ export class PlayerScreen implements Screen {
         if (live) this.channelStep(k);
         this.showOsd(); return true;
       case 'up': case 'down':
+        if (this.osdVisible && !this.timeline) {
+          const buttons = this.visibleButtons().map(b => b.el);
+          const next = verticalElement(buttons, this.focusedButton ? buttons.indexOf(this.focusedButton) : -1, k);
+          if (next >= 0) { this.focusedButton = buttons[next]; this.paintFocus(); this.showOsd(); return true; }
+        }
         if (k === 'down' && this.osdVisible && !live && !this.timeline && (this.focusedButton === this.btnRew || this.focusedButton === this.btnFwd)) { this.openSeekMenu(); return true; }
         if (!this.osdVisible && live) this.channelStep(k === 'up' ? 'ch_up' : 'ch_down');
         else if (this.osdVisible && !live) { this.timeline = k === 'up'; this.paintFocus(); }
