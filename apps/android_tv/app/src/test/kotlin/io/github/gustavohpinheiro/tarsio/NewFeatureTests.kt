@@ -334,6 +334,7 @@ class PlayerResumeTest : VmTest() {
         r.vm.open(movie); advanceUntilIdle()
         r.vm.onFault(PlayerFault.Network)
         assertEquals(1, r.vm.state.value.reconnecting)
+        assertEquals(3, r.vm.state.value.reconnectMax)
         advanceTimeBy(900); runCurrent()
         assertEquals(1, r.port.played.size)
         advanceTimeBy(200); runCurrent()

@@ -64,6 +64,7 @@ data class PlayerUiState(
     val resumePrompt: PlaybackInfo? = null,
     /** Tentativa de reconexão em andamento (1..[PlayerViewModel.MAX_RETRIES]); 0 = nenhuma. */
     val reconnecting: Int = 0,
+    val reconnectMax: Int = 0,
     /** Falha definitiva (depois das tentativas) para mostrar ao usuário. */
     val fault: PlayerFault? = null,
     /** Próximo episódio oferecido quando o atual passou de 95%. */
@@ -93,7 +94,7 @@ class PlayerViewModel(
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(PlayerUiState())
+    private val _state = MutableStateFlow(PlayerUiState(reconnectMax = core.playbackRetryCount()))
     val state: StateFlow<PlayerUiState> get() = _state
 
     private var lastOnline = true
@@ -554,7 +555,7 @@ class PlayerViewModel(
         seekRepeats = 0
         saveProgress(blocking = true)
         port.stop()
-        _state.value = PlayerUiState()
+        _state.value = PlayerUiState(reconnectMax = core.playbackRetryCount())
         queue = emptyList()
         retryAttempt = 0
     }

@@ -83,6 +83,7 @@ interface TvCore {
     fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?): String = "unknown"
     fun retryablePlayerError(kind: String): Boolean = false
     fun playbackRetryDelay(attempt: Int): Long? = null
+    fun playbackRetryCount(): Int = 3
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
     fun epgSources(): List<uniffi.iptv_ffi.EpgSourceInfo> = emptyList()
     fun addEpgSource(name: String, url: String) {}
@@ -336,6 +337,7 @@ class EngineCore(
     override fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?) = engine.playbackDiagnostic(message, online, played, http?.toUInt())
     override fun retryablePlayerError(kind: String) = engine.retryablePlayerError(kind)
     override fun playbackRetryDelay(attempt: Int) = engine.playbackRetryDelay(attempt.toUInt())?.toLong()
+    override fun playbackRetryCount() = engine.playbackRetryCount().toInt()
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
     override fun epgSources() = engine.epgSources()
     override fun addEpgSource(name: String, url: String) { engine.addEpgSource(name, url) }
