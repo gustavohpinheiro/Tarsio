@@ -71,12 +71,12 @@ class AudioEffects(private val read: (String) -> String?, private val write: (St
                 eq.enabled = true
             }
         }
-        if (night && Build.VERSION.SDK_INT >= 28) runCatching {
+        if ((night || gain > 600) && Build.VERSION.SDK_INT >= 28) runCatching {
             val limiter = DynamicsProcessing.Limiter(true, true, 0, 5f, 100f, 4f, -12f, 3f)
             val config = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION, 2,
                 false, 0, false, 0, false, 0, true,
-            ).setLimiterAllChannelsTo(limiter).build()
+            ).setInputGainAllChannelsTo(gain / 100f).setLimiterAllChannelsTo(limiter).build()
             val effect = DynamicsProcessing(0, id, config)
             try {
                 effect.enabled = true
@@ -86,12 +86,15 @@ class AudioEffects(private val read: (String) -> String?, private val write: (St
                 throw e
             }
         }
-        if (gain > 0 || (night && dynamics == null)) runCatching {
+        if (dynamics == null && (gain > 0 || night)) runCatching {
             LoudnessEnhancer(id).also { effect ->
                 loudness = effect
-                effect.setTargetGain(if (night && dynamics == null) maxOf(gain, 300) else gain)
+                effect.setTargetGain(safeFallbackGain(if (night) maxOf(gain, 300) else gain))
                 effect.enabled = true
             }
         }
     }
 }
+
+/** Sem limitador disponível, nunca aplica mais de +6 dB ao amplificador da plataforma. */
+internal fun safeFallbackGain(requestedMb: Int): Int = requestedMb.coerceIn(0, 600)

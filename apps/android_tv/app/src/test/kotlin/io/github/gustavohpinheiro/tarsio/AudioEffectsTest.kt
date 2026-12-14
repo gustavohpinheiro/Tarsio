@@ -37,4 +37,9 @@ class AudioEffectsTest {
         lifecycle.playerCreated(47)
         assertEquals(listOf("attach:31", "attach:32", "release", "attach:47"), events)
     }
+    @Test fun fallbackAmplifierNeverExceedsSixDecibels() {
+        assertEquals(0, io.github.gustavohpinheiro.tarsio.player.safeFallbackGain(-100))
+        assertEquals(400, io.github.gustavohpinheiro.tarsio.player.safeFallbackGain(400))
+        assertEquals(600, io.github.gustavohpinheiro.tarsio.player.safeFallbackGain(1000))
+    }
 }
