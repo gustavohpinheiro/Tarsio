@@ -90,6 +90,16 @@ pub struct SearchIndex {
     post: Vec<u32>,
 }
 
+impl SearchIndex {
+    /// Libera os itens em lotes, preservando os buffers contíguos até o último passo.
+    pub fn clear_step(&mut self, budget: usize) -> bool {
+        for _ in 0..budget.max(1) {
+            if self.items.pop().is_none() { return true; }
+        }
+        self.items.is_empty()
+    }
+}
+
 /// Construtor incremental de índice. O chamador intercala `push` e `step` com a UI.
 /// Cada chamada de `step` limita também a cópia das listas de ocorrências.
 pub struct SearchIndexBuilder {

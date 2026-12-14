@@ -291,6 +291,9 @@ export class SourceLoader {
         }
         this.checkCancelled();
         raw.parsed_cache_commit_indexed();
+        await this.cleanupRetired();
+        this.checkCancelled();
+        if ((this.parsedGeneration.get(s.id) ?? 0) !== gen || this.d.sourceExists?.(s.id) === false) throw new Error('geração alterada');
       } else raw.parsed_cache_commit();
       if (m.version < 4) this.pendingParsed.add(s.id);
       return true;
@@ -488,7 +491,7 @@ export class SourceLoader {
       }
     } else {
       // blob antigo (sem compressão): carrega em pedaços e regrava comprimido em segundo plano
-      this.rememberHosts(s.id, bytes);
+      await this.rememberHosts(s.id, bytes);
       await this.loadPlain(s.id, bytes, this.baseOf(s));
       if (ps) void this.migrate(key, bytes);
     }
@@ -517,16 +520,38 @@ export class SourceLoader {
     const raw = this.d.core.raw;
     if (!raw.load_m3u_prepare || !raw.load_m3u_commit || !raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_end();
     raw.load_m3u_prepare();
+    return this.commitPreparedM3u();
+  }
+
+  private async commitPreparedM3u(check: () => void = () => this.checkCancelled()): Promise<string> {
+    const raw = this.d.core.raw;
+    if (!raw.load_m3u_commit) throw new Error('núcleo sem commit M3U');
+    if (!raw.parsed_cache_index_begin || !raw.parsed_cache_index_step || !raw.parsed_cache_commit_indexed) return raw.load_m3u_commit();
     if (!raw.parsed_cache_index_begin()) return raw.load_m3u_commit();
     let done = false;
     while (!done) {
-      this.checkCancelled();
+      check();
       const start = performance.now();
       do { done = raw.parsed_cache_index_step(32); } while (!done && performance.now() - start < 8);
       if (!done) await tick();
     }
-    this.checkCancelled();
-    return raw.parsed_cache_commit_indexed();
+    check();
+    const result = raw.parsed_cache_commit_indexed();
+    await this.cleanupRetired();
+    await tick();
+    check();
+    return result;
+  }
+
+  private async cleanupRetired(): Promise<void> {
+    const raw = this.d.core.raw;
+    if (!raw.retired_cleanup_step) return;
+    let done = false;
+    while (!done) {
+      const start = performance.now();
+      do { done = raw.retired_cleanup_step(128); } while (!done && performance.now() - start < 8);
+      if (!done) await tick();
+    }
   }
 
   private async loadPlain(id: string, bytes: Uint8Array, base: string | null): Promise<string> {
@@ -569,9 +594,25 @@ export class SourceLoader {
   }
 
   /** Guarda os hosts dos streams da playlist (o servidor alternativo é escolhido pelo host do item). */
-  private rememberHosts(sourceId: string, bytes: Uint8Array): void {
+  private async rememberHosts(sourceId: string, bytes: Uint8Array): Promise<void> {
     if (bytes.length === 0) return;
-    const hosts = playlistHosts(dec(bytes.subarray(0, 262144)));
+    const hosts: string[] = [];
+    const decoder = new TextDecoder('utf-8');
+    const end = Math.min(bytes.length, 262144);
+    let carry = '';
+    for (let offset = 0; offset < end && hosts.length < 8; offset += 16384) {
+      const last = Math.min(offset + 16384, end);
+      carry += decoder.decode(bytes.subarray(offset, last), { stream: last < end });
+      const cut = last === end ? carry.length : carry.lastIndexOf('\n') + 1;
+      if (cut) {
+        for (const host of playlistHosts(carry.slice(0, cut))) {
+          if (!hosts.includes(host)) hosts.push(host);
+          if (hosts.length === 8) break;
+        }
+        carry = carry.slice(cut);
+      }
+      if (last < end && hosts.length < 8) await tick();
+    }
     const p = this.prefs();
     const cur = p.srcHosts?.[sourceId];
     if (cur && cur.join() === hosts.join()) return;
@@ -662,8 +703,9 @@ export class SourceLoader {
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
           checkCurrent();
-          raw = engine.load_m3u_commit();
-          this.rememberHosts(id, head.subarray(0, hn));
+          raw = await this.commitPreparedM3u(checkCurrent);
+          await this.rememberHosts(id, head.subarray(0, hn));
+          checkCurrent();
         } catch (err) {
           if (!finished) packer.abort();
           throw err;
@@ -702,9 +744,10 @@ export class SourceLoader {
         if (!fromUpload) await this.d.blobs.put(`playlist:${id}`, bytes);
         await this.waitUntilIdle();
         checkCurrent();
-        raw = engine.load_m3u_commit();
+        raw = await this.commitPreparedM3u(checkCurrent);
         if (fromUpload) void this.d.blobs.delete(`playlist:${id}`);
-        this.rememberHosts(id, bytes);
+        await this.rememberHosts(id, bytes);
+        checkCurrent();
       }
       const res = JSON.parse(raw) as {
         live: number;

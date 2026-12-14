@@ -2,6 +2,7 @@
 //! por inteiro; as páginas são recortadas sob demanda (listas de 80+ MB não cruzam a ponte).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::eps::EpBlock;
 use iptv_core::model::{Category, CategoryKind, Channel, Episode, Series, Vod};
@@ -64,9 +65,9 @@ pub struct Store {
     pub by_id: HashMap<String, (Kind, u32)>,
     pub by_number: HashMap<u32, u32>,
     /// Episódios Xtream (carregados sob demanda por série), em forma completa.
-    pub episodes: HashMap<String, Vec<Episode>>,
+    pub episodes: HashMap<String, Rc<Vec<Episode>>>,
     /// Episódios de fontes M3U, em forma compacta (um bloco por fonte).
-    pub m3u_eps: HashMap<String, EpBlock>,
+    pub m3u_eps: HashMap<String, Rc<EpBlock>>,
     pub accounts: HashMap<String, Account>,
     /// canais cujo número foi atribuído automaticamente (não veio de `tvg-chno`).
     auto_numbered: std::collections::HashSet<String>,
@@ -82,7 +83,102 @@ struct IndexJob {
     builder: SearchIndexBuilder,
 }
 
+/// Uma geração retirada pode ser destruída em lotes após a troca atômica.
+pub struct RetiredStore {
+    store: Store,
+    live: std::vec::IntoIter<Channel>,
+    vod: std::vec::IntoIter<Vod>,
+    series: std::vec::IntoIter<Series>,
+    ids: std::collections::hash_map::IntoIter<String, (Kind, u32)>,
+    auto: std::collections::hash_set::IntoIter<String>,
+    m3u: std::collections::hash_map::IntoIter<String, Rc<EpBlock>>,
+    active_eps: Option<crate::eps::RetiredEpBlock>,
+    phase: u8,
+}
+
+impl RetiredStore {
+    pub fn step(&mut self, budget: usize) -> bool {
+        let mut left = budget.max(1);
+        while left > 0 && self.phase < 7 {
+            let consumed = match self.phase {
+                0 => self.live.next().is_some(),
+                1 => self.vod.next().is_some(),
+                2 => self.series.next().is_some(),
+                3 => self.ids.next().is_some(),
+                4 => self.auto.next().is_some(),
+                5 => {
+                    if let Some(index) = self.store.index.as_mut() {
+                        if !index.clear_step(left) { return false; }
+                        self.store.index = None;
+                    }
+                    self.phase += 1;
+                    return false;
+                }
+                _ => {
+                    if let Some(block) = self.active_eps.as_mut() {
+                        if !block.step(left) { return false; }
+                        self.active_eps = None;
+                        return false;
+                    }
+                    if let Some((_, block)) = self.m3u.next() {
+                        if let Ok(block) = Rc::try_unwrap(block) { self.active_eps = Some(block.retire()); }
+                        true
+                    } else { false }
+                }
+            };
+            if consumed { left -= 1; } else { self.phase += 1; }
+        }
+        self.phase >= 7
+    }
+}
+
 impl Store {
+    pub fn retire(mut self) -> RetiredStore {
+        RetiredStore {
+            live: std::mem::take(&mut self.live).into_iter(),
+            vod: std::mem::take(&mut self.vod).into_iter(),
+            series: std::mem::take(&mut self.series).into_iter(),
+            ids: std::mem::take(&mut self.by_id).into_iter(),
+            auto: std::mem::take(&mut self.auto_numbered).into_iter(),
+            m3u: std::mem::take(&mut self.m3u_eps).into_iter(),
+            active_eps: None,
+            store: self, phase: 0,
+        }
+    }
+    /// Inicia uma cópia da geração, preservando dados grandes compartilhados até a troca.
+    pub fn merge_shell(&self, incoming: &Store, source: &str) -> Store {
+        let prefix = format!("{source}:");
+        let mut out = Store { epoch: self.epoch, accounts: self.accounts.clone(),
+            episodes: self.episodes.iter().filter(|(id, _)| !id.starts_with(&prefix)).map(|(id, eps)| (id.clone(), Rc::clone(eps))).collect(),
+            m3u_eps: self.m3u_eps.iter().filter(|(id, _)| id.as_str() != source).map(|(id, eps)| (id.clone(), Rc::clone(eps))).collect(),
+            ..Store::default() };
+        for k in 0..3 {
+            out.cats[k] = self.cats[k].clone();
+            let known: std::collections::HashSet<_> = self.cats[k].iter().map(|c| &c.id).collect();
+            out.cats[k].extend(incoming.cats[k].iter().filter(|c| !known.contains(&c.id)).cloned());
+        }
+        out
+    }
+
+    /// Copia um único item e mantém a origem automática do número dos canais existentes.
+    pub fn merge_item(&mut self, from: &Store, kind: usize, pos: usize) {
+        match kind {
+            0 => { let item = &from.live[pos]; if from.is_auto_numbered(&item.id) { self.auto_numbered.insert(item.id.clone()); } self.live.push(item.clone()); }
+            1 => self.vod.push(from.vod[pos].clone()),
+            _ => self.series.push(from.series[pos].clone()),
+        }
+    }
+
+    /// Inclui episódios carregados sob demanda enquanto a geração era construída.
+    pub fn refresh_merge_aux(&mut self, old: &Store, source: &str) {
+        let prefix = format!("{source}:");
+        self.accounts = old.accounts.clone();
+        self.episodes = old.episodes.iter().filter(|(id, _)| !id.starts_with(&prefix))
+            .map(|(id, eps)| (id.clone(), Rc::clone(eps))).collect();
+        self.m3u_eps.retain(|id, _| id == source);
+        self.m3u_eps.extend(old.m3u_eps.iter().filter(|(id, _)| id.as_str() != source)
+            .map(|(id, eps)| (id.clone(), Rc::clone(eps))));
+    }
     /// Constrói a geração temporária em fatias antes de publicá-la.
     pub fn begin_incremental_index(&mut self) {
         self.epoch += 1;
@@ -212,7 +308,7 @@ impl Store {
     /// compacto). `None` = ainda não carregados.
     pub fn episodes_of(&self, series_id: &str) -> Option<Vec<Episode>> {
         if let Some(v) = self.episodes.get(series_id) {
-            return Some(v.clone());
+            return Some((**v).clone());
         }
         self.m3u_eps.values().find_map(|b| b.episodes(series_id))
     }

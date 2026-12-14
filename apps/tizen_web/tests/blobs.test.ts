@@ -342,6 +342,16 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     );
   });
 
+  it('identifica hosts em linhas divididas entre fatias de bytes', async () => {
+    const { core, blobs } = stack();
+    const store = new Store(new MemoryKV());
+    const loader = new SourceLoader({ core, net: new Net(), blobs, store, nowSec: () => 1, onStatus: () => undefined });
+    const probe = loader as unknown as { rememberHosts(id: string, bytes: Uint8Array): Promise<void> };
+    const text = '#'.repeat(16370) + '\nhttps://first.invalid/stream\nhttps://second.invalid/stream\n';
+    await probe.rememberHosts('s1', enc(text));
+    expect(store.load<{ srcHosts?: Record<string, string[]> }>('prefs', {}).srcHosts?.s1).toEqual(['first.invalid', 'second.invalid']);
+  });
+
   it('preserva catálogo e cache quando a resposta é truncada ou vazia', async () => {
     const { core, inner, blobs, engine } = stack();
     let text = enc(playlist());
