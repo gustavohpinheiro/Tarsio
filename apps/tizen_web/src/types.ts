@@ -336,7 +336,16 @@ export interface EngineApi {
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;
   xtream_live_format?(url: string, format: string): string | undefined;
   diagnostic_key?(evidence_json: string): string;
-  playback_retry_delay?(attempt: number): number | undefined;
+  playback_retry_delay(attempt: number): number | undefined;
+  playback_retry_count(): number;
+  alternate_live_format(live: boolean, current: string, tried: boolean, hasOpen: boolean, played: boolean, error: string, online: boolean): string;
+  remember_live_format(formats: string, id: string, format: string, account: string): string;
+  player_error_kind(message: string, played: boolean): string;
+  retryable_player_error(kind: string): boolean;
+  can_reconnect(hasOpen: boolean, played: boolean, hasId: boolean, kind: string): boolean;
+  other_connections(active: number, includesSelf: boolean): number;
+  fresh_connection_info(checkedAt: number, now: number): boolean;
+  connection_warning(shown: boolean, max: number, active: number, checkedAt: number, now: number): boolean;
   buffer_timeout_seconds?(buffer_ms: number): number;
   load_m3u(source_id: string, bytes: Uint8Array, base_url?: string | null): string;
   /** Carga em fluxo: `begin`, vários `push` (pedaços do texto) e `end` (pico de memória = 1 pedaço). */

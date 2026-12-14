@@ -279,6 +279,20 @@ impl Engine {
         Ok(iptv_core::playback::subtitle_text(&q, position, delay))
     }
     pub fn subtitle_delay(&self, delay: f64, avplay: bool) -> f64 { iptv_core::playback::subtitle_delay(delay, avplay) }
+    #[allow(clippy::too_many_arguments)]
+    pub fn alternate_live_format(&self, live: bool, current: String, tried: bool, has_open: bool, played: bool, error: String, online: bool) -> String { iptv_core::retry::alternate_live_format(live, &current, tried, has_open, played, &error, online).to_owned() }
+    pub fn remember_live_format(&self, formats: String, id: String, format: String, account: String) -> Res<String> {
+        let list = serde_json::from_str(&formats).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        serde_json::to_string(&iptv_core::retry::remember_live_format(list, &id, &format, &account)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+    pub fn player_error_kind(&self, message: String, played: bool) -> String { iptv_core::retry::player_error_kind(&message, played).to_owned() }
+    pub fn retryable_player_error(&self, kind: String) -> bool { iptv_core::retry::retryable_player_error(&kind) }
+    pub fn can_reconnect(&self, has_open: bool, played: bool, has_id: bool, kind: String) -> bool { iptv_core::retry::can_reconnect(has_open, played, has_id, &kind) }
+    pub fn other_connections(&self, active: f64, includes_self: bool) -> f64 { iptv_core::retry::other_connections(active, includes_self) }
+    pub fn fresh_connection_info(&self, checked_at: f64, now: f64) -> bool { iptv_core::retry::fresh_connection_info(checked_at, now) }
+    pub fn connection_warning(&self, shown: bool, max: f64, active: f64, checked_at: f64, now: f64) -> bool { iptv_core::retry::connection_warning(shown, max, active, checked_at, now) }
+    pub fn playback_retry_delay(&self, attempt: u32) -> Option<u32> { iptv_core::retry::playback_retry_delay(attempt as usize) }
+    pub fn playback_retry_count(&self) -> u32 { iptv_core::retry::playback_retry_count() }
     pub fn ratings_user_plan(&self, redo: bool, queue: u32, known: u32) -> String { serde_json::to_string(&iptv_core::playback::ratings_user_plan(redo, queue, known)).unwrap() }
     pub fn ratings_estimated_mb(&self, full: bool, ratings: bool) -> u32 { iptv_core::playback::ratings_estimated_mb(full, ratings) }
     #[allow(clippy::too_many_arguments)]

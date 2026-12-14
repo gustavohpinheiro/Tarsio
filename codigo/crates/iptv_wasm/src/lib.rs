@@ -126,6 +126,19 @@ impl Engine {
     pub fn playback_retry_delay(&self, attempt: usize) -> Option<u32> {
         iptv_core::retry::playback_retry_delay(attempt)
     }
+    pub fn playback_retry_count(&self) -> u32 { iptv_core::retry::playback_retry_count() }
+    #[allow(clippy::too_many_arguments)]
+    pub fn alternate_live_format(&self, live: bool, current: &str, tried: bool, has_open: bool, played: bool, error: &str, online: bool) -> String { iptv_core::retry::alternate_live_format(live, current, tried, has_open, played, error, online).to_owned() }
+    pub fn remember_live_format(&self, formats: &str, id: &str, format: &str, account: &str) -> Result<String, JsError> {
+        let list = serde_json::from_str(formats).map_err(|e| js(format!("{e}")))?;
+        serde_json::to_string(&iptv_core::retry::remember_live_format(list, id, format, account)).map_err(|e| js(format!("{e}")))
+    }
+    pub fn player_error_kind(&self, message: &str, played: bool) -> String { iptv_core::retry::player_error_kind(message, played).to_owned() }
+    pub fn retryable_player_error(&self, kind: &str) -> bool { iptv_core::retry::retryable_player_error(kind) }
+    pub fn can_reconnect(&self, has_open: bool, played: bool, has_id: bool, kind: &str) -> bool { iptv_core::retry::can_reconnect(has_open, played, has_id, kind) }
+    pub fn other_connections(&self, active: f64, includes_self: bool) -> f64 { iptv_core::retry::other_connections(active, includes_self) }
+    pub fn fresh_connection_info(&self, checked_at: f64, now: f64) -> bool { iptv_core::retry::fresh_connection_info(checked_at, now) }
+    pub fn connection_warning(&self, shown: bool, max: f64, active: f64, checked_at: f64, now: f64) -> bool { iptv_core::retry::connection_warning(shown, max, active, checked_at, now) }
 
     pub fn next_episode_due(&self, pos_ms: f64, duration_ms: f64, credits_ms: Option<f64>) -> bool {
         iptv_core::convenience::next_episode_due(

@@ -10,7 +10,6 @@ import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
 import { streamType, type AspectMode } from '../../player/adapter';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
-import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS } from '../dom';
 import { loadingIndicator, setLoadingLabel } from '../loading';
@@ -231,7 +230,7 @@ export class PlayerScreen implements Screen {
     if (st === 'error' && this.last.errorState !== st) this.showOsd();
     this.last.errorState = st;
     let msg = '';
-    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, PlaybackController.MAX_RETRIES);
+    if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, pb.maxRetries);
     else if (st === 'error') msg = pb.errorMessage();
     else if (st === 'loading') msg = tr('player.connecting');
     else if (st === 'buffering') {
@@ -632,7 +631,7 @@ export class PlayerScreen implements Screen {
       const prefs = this.ctx.prefs();
       const source = this.ctx.snap().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
       if (!source) return;
-      const updated = rememberChannelFormat(prefs.xtreamChannelFormats, id, format, prefs.xtreamFormats?.[source.id] ?? 'ts');
+      const updated = rememberChannelFormat(this.ctx.core.raw, prefs.xtreamChannelFormats, id, format, prefs.xtreamFormats?.[source.id] ?? 'ts');
       if (updated) this.ctx.savePrefs({ xtreamChannelFormats: updated });
       pb.reopenFormat(); this.showOsd();
     }, () => this.showOsd());

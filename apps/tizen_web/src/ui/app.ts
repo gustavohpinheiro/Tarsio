@@ -106,7 +106,7 @@ export class App implements Ctx {
   private userWritable = false;
   private entryTimer: ReturnType<typeof setTimeout> | undefined;
   private entryIndicator = h('div', { class: 'channel-entry-indicator' });
-  private connectionWarnings = new ConnectionWarnings();
+  private connectionWarnings!: ConnectionWarnings;
   private bootReady = false;
   private bootPreviewVisible: Record<'live' | 'vod' | 'series', boolean> = { live: false, vod: false, series: false };
   private bootCatalogReady = false;
@@ -123,6 +123,7 @@ export class App implements Ctx {
 
   async start(core: Core): Promise<void> {
     this.core = core;
+    this.connectionWarnings = new ConnectionWarnings(core.raw);
     // blobs do IndexedDB comprimidos pelo núcleo (formato `TNZ`+gzip; os antigos continuam legíveis)
     this.blobs.setCodec(core.codec ?? null);
     clear(this.ui);
@@ -295,7 +296,7 @@ export class App implements Ctx {
         const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
         if (!source) return;
         const p = this.prefs();
-        const updated = rememberChannelFormat(p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
+        const updated = rememberChannelFormat(this.core.raw, p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
         if (updated) this.savePrefs({ xtreamChannelFormats: updated });
       },
       onOpenLive: (id) => {

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { altUrlForItem, applyAltServer, hostOfUrl, normalizeAltServer, playlistHosts, sourceIdOfItem } from '../src/core/altserver';
 import { GroupFilter, foldText, restrictResults, ScopedSearch } from '../src/core/catsearch';
@@ -12,7 +13,6 @@ import {
   MIN_RESUME_SEC,
   nextEpisode,
   ResumeStore,
-  retryDelay,
   selectContinue,
   seriesIdOfEpisode,
   type ResumeEntry,
@@ -26,6 +26,9 @@ import { CachingResolver, parseDohAnswer, proxyErrorKind, type DohFetch } from '
 import type { Item } from '../src/types';
 
 // ------------------------------------------------------------------ servidor alternativo
+const { Engine: ErrorEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+const errorCore = new ErrorEngine();
+
 describe('servidor alternativo: substituição de host', () => {
   it('normaliza host, host:porta e URL base', () => {
     expect(normalizeAltServer('')).toBeNull();
@@ -198,17 +201,17 @@ describe('proxy de DEV: resolvedor DoH/UDP com cache por TTL', () => {
 // ------------------------------------------------------------------ erros amigáveis
 describe('mensagens de erro do player', () => {
   it('código 4 sem pista de DNS = formato/servidor; marca de DNS = DNS', () => {
-    expect(classifyPlayerError('erro de mídia 4')).toBe('unsupported');
-    expect(classifyPlayerError(DNS_MARK)).toBe('dns');
-    expect(classifyPlayerError('getaddrinfo ENOTFOUND prov.example')).toBe('dns');
-    expect(classifyPlayerError('erro de mídia 2')).toBe('network');
-    expect(classifyPlayerError('erro de mídia 3')).toBe('decode');
-    expect(classifyPlayerError('erro de mídia 1')).toBe('aborted');
-    expect(classifyPlayerError('manifestLoadError')).toBe('network');
-    expect(classifyPlayerError('PLAYER_ERROR_CONNECTION_FAILED')).toBe('network');
-    expect(classifyPlayerError('PLAYER_ERROR_NOT_SUPPORTED_FILE')).toBe('unsupported');
-    expect(classifyPlayerError('tempo esgotado (travado)')).toBe('timeout');
-    expect(classifyPlayerError('')).toBe('unknown');
+    expect(classifyPlayerError(errorCore, 'erro de mídia 4')).toBe('unsupported');
+    expect(classifyPlayerError(errorCore, DNS_MARK)).toBe('dns');
+    expect(classifyPlayerError(errorCore, 'getaddrinfo ENOTFOUND prov.example')).toBe('dns');
+    expect(classifyPlayerError(errorCore, 'erro de mídia 2')).toBe('network');
+    expect(classifyPlayerError(errorCore, 'erro de mídia 3')).toBe('decode');
+    expect(classifyPlayerError(errorCore, 'erro de mídia 1')).toBe('aborted');
+    expect(classifyPlayerError(errorCore, 'manifestLoadError')).toBe('network');
+    expect(classifyPlayerError(errorCore, 'PLAYER_ERROR_CONNECTION_FAILED')).toBe('network');
+    expect(classifyPlayerError(errorCore, 'PLAYER_ERROR_NOT_SUPPORTED_FILE')).toBe('unsupported');
+    expect(classifyPlayerError(errorCore, 'tempo esgotado (travado)')).toBe('timeout');
+    expect(classifyPlayerError(errorCore, '')).toBe('unknown');
   });
 
   it('textos em português: DNS cita Configurações; na TV orienta o DNS manual', () => {
@@ -223,10 +226,10 @@ describe('mensagens de erro do player', () => {
   });
 
   it('só rede/queda vale nova tentativa automática', () => {
-    expect(isRetryable('network')).toBe(true);
-    expect(isRetryable('timeout')).toBe(true);
-    expect(isRetryable('dns')).toBe(false);
-    expect(isRetryable('decode')).toBe(false);
+    expect(isRetryable(errorCore, 'network')).toBe(true);
+    expect(isRetryable(errorCore, 'timeout')).toBe(true);
+    expect(isRetryable(errorCore, 'dns')).toBe(false);
+    expect(isRetryable(errorCore, 'decode')).toBe(false);
   });
 
   it('todos os textos novos têm as 3 línguas preenchidas', () => {
@@ -363,9 +366,8 @@ describe('retomada: gravação, limiares e "Continuar assistindo"', () => {
   });
 
   it('reconexão: 3 tentativas com espera crescente', () => {
-    expect([0, 1, 2].map(retryDelay)).toEqual([1000, 3000, 6000]);
-    expect(retryDelay(3)).toBeNull();
-    expect(retryDelay(-1)).toBeNull();
+    expect([0, 1, 2].map(n => errorCore.playback_retry_delay(n))).toEqual([1000, 3000, 6000]);
+    expect(errorCore.playback_retry_delay(3)).toBeUndefined();
   });
 });
 

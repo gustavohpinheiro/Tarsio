@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createRequire } from 'node:module';
 import { Core } from '../src/core/engine';
 import { TmdbManager } from '../src/core/tmdb';
 import { Net, type ResponseLike } from '../src/core/net';
@@ -11,8 +12,11 @@ import type { EngineApi, MediaMetadata } from '../src/types';
 import type { ImdbManager } from '../src/core/imdb';
 
 function makeMockCore() {
+  const { Engine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
+  const real = new Engine();
   const store = new Map<string, MediaMetadata>();
   const raw: Record<string, unknown> = {
+    tmdb_auto_eligible: real.tmdb_auto_eligible.bind(real),
     load_m3u: () => '{}',
     load_m3u_begin: () => {},
     load_m3u_push: () => {},

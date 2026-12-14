@@ -760,7 +760,7 @@ export class SourceLoader {
     const number = (value: unknown): number | undefined => { const n = Number(value); return value !== null && value !== undefined && value !== '' && Number.isFinite(n) ? n : undefined; };
     const max = number(info?.max_connections), active = number(info?.active_cons);
     const accounts = this.d.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {});
-    if (max !== undefined && active !== undefined && max > 0) accounts[s.id] = { max, active: otherConnections(active, this.d.isSourcePlaying?.(s.id) === true), checkedAt: this.d.nowSec() };
+    if (max !== undefined && active !== undefined && max > 0) accounts[s.id] = { max, active: otherConnections(this.d.core.raw, active, this.d.isSourcePlaying?.(s.id) === true), checkedAt: this.d.nowSec() };
     else delete accounts[s.id];
     this.d.store.save('xtream_account_info', accounts);
     const diagnostic = this.d.core.raw.diagnostic_key?.(JSON.stringify({ account_status: info?.status, expires_at: number(info?.exp_date), now: this.d.nowSec() }));
