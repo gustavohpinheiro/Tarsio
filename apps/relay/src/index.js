@@ -1,10 +1,8 @@
 import page from '../public/index.html';
 import phone from '../public/phone.js';
 import protocol from '../public/protocol.js';
+import { MAX_FRAME, MAX_PER_MINUTE, ROOM_TTL } from './limits.js';
 // The room transports opaque binary frames; clients hold all keys and plaintext.
-export const MAX_FRAME = 64 * 1024;
-export const MAX_PER_MINUTE = 120;
-export const ROOM_TTL = 90 * 24 * 60 * 60 * 1000;
 const security = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',

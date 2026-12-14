@@ -8,8 +8,11 @@ const words = {
 const t = words[lang] || words.pt, $ = id => document.getElementById(id);
 ['back','textLabel','sendText','sourceTitle','m3uLabel','sendM3u','urlLabel','userLabel','passwordLabel','sendXtream','forget'].forEach((id, i) => $(id).textContent = t[i + 4]);
 document.documentElement.lang = words[lang] ? lang : 'pt';
+const directions = lang === 'en' ? ['Up', 'Down', 'Left', 'Right'] : lang === 'es' ? ['Arriba', 'Abajo', 'Izquierda', 'Derecha'] : ['Cima', 'Baixo', 'Esquerda', 'Direita'];
+['up', 'down', 'left', 'right'].forEach((key, i) => document.querySelector('[data-key="' + key + '"]').setAttribute('aria-label', directions[i]));
 const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000;
 let pair, channel, ws, timer, retry, delay = 1000, sendQueue = Promise.resolve(), receiveQueue = Promise.resolve(), stopped = false;
+const sent = [];
 function status(text) { $('status').textContent = text; }
 function save() { localStorage.setItem(STORE, JSON.stringify(pair)); }
 async function initialize() {
@@ -43,7 +46,16 @@ function connect() {
 }
 function send(message) {
   if (!ws || ws.readyState !== WebSocket.OPEN) { status(t[15]); return; }
-  sendQueue = sendQueue.then(async () => { for (const frame of await channel.encrypt(message)) { if (ws.readyState !== WebSocket.OPEN) throw Error('closed'); ws.send(frame); } pair.last = Date.now(); save(); }).catch(() => status(t[2]));
+  sendQueue = sendQueue.then(async () => {
+    for (const frame of await channel.encrypt(message)) {
+      while (sent.length && Date.now() - sent[0] >= 61000) sent.shift();
+      if (sent.length >= 100) await new Promise(resolve => setTimeout(resolve, Math.max(0, 61000 - (Date.now() - sent[0]))));
+      while (sent.length && Date.now() - sent[0] >= 61000) sent.shift();
+      if (!ws || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
+      ws.send(frame); sent.push(Date.now());
+    }
+    pair.last = Date.now(); save();
+  }).catch(() => status(t[2]));
 }
 document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key })));
 $('sendText').onclick = () => send({ type: 'text', text: $('text').value });

@@ -19,6 +19,7 @@ import { epgErrorText, setLang, sourceErrorText, tr, browserDeviceLang, mapLocal
 import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
+import { isRelayConfigured } from '../../core/relay';
 
 export const APP_VERSION = '0.1.0';
 
@@ -39,7 +40,7 @@ type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'p
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'profiles', key: 'profile.title' },
   { id: 'sources', key: 'set.sources' },
-  ...((import.meta.env.VITE_RELAY_URL as string | undefined) ? [{ id: 'relay' as const, key: 'relay.title' }] : []),
+  ...(isRelayConfigured((import.meta.env.VITE_RELAY_URL as string | undefined) || '') ? [{ id: 'relay' as const, key: 'relay.title' }] : []),
   { id: 'epg', key: 'set.epg' },
   { id: 'imdb', key: 'imdb.title' },
   { id: 'tmdb', key: 'tmdb.title' },

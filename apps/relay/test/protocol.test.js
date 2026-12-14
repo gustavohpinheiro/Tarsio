@@ -35,4 +35,13 @@ describe('secure protocol', () => {
     const altered = frame.slice(0); new Uint8Array(altered)[30] ^= 1;
     await expect(other.decrypt(altered)).rejects.toThrow();
   });
+  it('keeps replay protection across receiver restarts', async () => {
+    const secret = await derivePairSecret(randomBytes(32));
+    const phone = new SecureChannel(secret, 'phone');
+    let saved = {};
+    const tv = new SecureChannel(secret, 'tv', { onReceive: state => { saved = state; } });
+    const frame = (await phone.encrypt({ type: 'key', key: 'ok' }))[0];
+    await tv.decrypt(frame);
+    await expect(new SecureChannel(secret, 'tv', { received: saved }).decrypt(frame)).rejects.toThrow('Replay');
+  });
 });

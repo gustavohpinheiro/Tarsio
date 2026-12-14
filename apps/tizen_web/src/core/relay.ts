@@ -2,10 +2,16 @@ import { SecureChannel, base64url, derivePairSecret, randomBytes, unbase64url } 
 
 const STORE = 'tarsio.relay.tv.v1';
 const TTL = 90 * 86400000;
-type Pair = { room: string; secret: string; last: number };
+type Pair = { room: string; secret: string; last: number; received?: Record<string, number> };
 
 export function allowRelayMessage(child: boolean, screen: string, modalOpen: boolean, type: unknown): boolean {
   return !child || (type !== 'source' && screen !== 'settings' && !modalOpen);
+}
+export function isRelayConfigured(base: string): boolean {
+  try {
+    const parsed = new URL(base);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.pathname === '/' && !parsed.search && !parsed.hash;
+  } catch { return false; }
 }
 
 export class TvRelay {
@@ -19,16 +25,14 @@ export class TvRelay {
   private queue = Promise.resolve();
   readonly enabled: boolean;
   constructor(private readonly base: string, private readonly receive: (message: unknown) => void) {
-    let parsed: URL | null = null;
-    try { parsed = new URL(base); } catch { /* disabled */ }
-    this.enabled = !!parsed && parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.pathname === '/' && !parsed.search && !parsed.hash;
+    this.enabled = isRelayConfigured(base);
     if (!this.enabled) return;
     try {
       const p = JSON.parse(localStorage.getItem(STORE) || 'null') as Pair | null;
       if (p && Date.now() - p.last < TTL && /^[A-Za-z0-9_-]{22,128}$/.test(p.room) && unbase64url(p.secret).length === 32) this.pair = p;
       else localStorage.removeItem(STORE);
     } catch { localStorage.removeItem(STORE); }
-    if (this.pair) { this.channel = new SecureChannel(unbase64url(this.pair.secret), 'tv'); this.connect(); }
+    if (this.pair) { this.channel = this.makeChannel(this.pair); this.connect(); }
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.disconnect(); else this.connect(); });
   }
   get paired(): boolean { return !!this.pair; }
@@ -37,7 +41,7 @@ export class TvRelay {
     const seed = randomBytes(32), room = base64url(randomBytes(24));
     this.pair = { room, secret: base64url(await derivePairSecret(seed)), last: Date.now() };
     localStorage.setItem(STORE, JSON.stringify(this.pair));
-    this.channel = new SecureChannel(unbase64url(this.pair.secret), 'tv');
+    this.channel = this.makeChannel(this.pair);
     this.connect();
     const url = new URL('/', this.base); url.hash = new URLSearchParams({ room, key: base64url(seed) }).toString();
     return url.toString();
@@ -46,6 +50,11 @@ export class TvRelay {
     // Closing the old room and rotating its random identifier fences old peers.
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send('revoke');
     this.disconnect(); this.pair = null; this.channel = null; localStorage.removeItem(STORE);
+  }
+  private makeChannel(pair: Pair): SecureChannel {
+    return new SecureChannel(unbase64url(pair.secret), 'tv', { received: pair.received, onReceive: received => {
+      if (this.pair === pair) { pair.received = received; localStorage.setItem(STORE, JSON.stringify(pair)); }
+    } });
   }
   private disconnect(): void {
     ++this.generation; clearTimeout(this.retry); clearInterval(this.ping);

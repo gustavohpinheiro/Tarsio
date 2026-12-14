@@ -32,10 +32,10 @@ async function sessionKey(secret, session, role, usage) {
 function nonce(counter) { const n = new Uint8Array(12); new DataView(n.buffer).setUint32(8, counter); return n; }
 
 export class SecureChannel {
-  constructor(secret, role) {
+  constructor(secret, role, options = {}) {
     if (secret.length !== 32 || !['tv', 'phone'].includes(role)) throw new Error('Invalid channel');
     this.secret = secret; this.role = role; this.session = randomBytes(16); this.counter = 0;
-    this.received = new Map(); this.pending = new Map();
+    this.received = new Map(Object.entries(options.received || {})); this.onReceive = options.onReceive; this.pending = new Map();
   }
   async encrypt(value) {
     const bytes = enc.encode(JSON.stringify(value));
@@ -61,7 +61,7 @@ export class SecureChannel {
     const header = bytes.slice(0, 22), session = header.slice(2, 18), counter = new DataView(header.buffer).getUint32(18);
     const sid = base64url(session), previous = this.received.get(sid) || 0;
     if (!counter || counter <= previous) throw new Error('Replay');
-    if (!this.received.has(sid) && this.received.size >= 32) throw new Error('Too many sessions');
+    if (!this.received.has(sid) && this.received.size >= 16384) throw new Error('Too many sessions');
     const other = this.role === 'tv' ? 'phone' : 'tv';
     const key = await sessionKey(this.secret, session, other, 'decrypt');
     const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv: nonce(counter), additionalData: header}, key, bytes.slice(22));
@@ -70,11 +70,13 @@ export class SecureChannel {
     const data = part.data ? unbase64url(part.data) : new Uint8Array();
     if (data.length > CHUNK) throw new Error('Invalid part size');
     this.received.set(sid, counter);
+    if (this.onReceive) this.onReceive(Object.fromEntries(this.received));
     const id = sid + ':' + part.id;
+    for (const [key, value] of this.pending) if (Date.now() - value.at > 120000) this.pending.delete(key);
     let entry = this.pending.get(id);
     if (!entry) {
       if (this.pending.size >= 4) throw new Error('Too many messages');
-      entry = { total: part.total, parts: [], size: 0 }; this.pending.set(id, entry);
+      entry = { total: part.total, parts: [], size: 0, at: Date.now() }; this.pending.set(id, entry);
     }
     if (entry.total !== part.total || entry.parts[part.i]) throw new Error('Invalid part sequence');
     entry.parts[part.i] = data; entry.size += data.length;

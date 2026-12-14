@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { allowRelayMessage } from '../src/core/relay';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+import { TvRelay, allowRelayMessage } from '../src/core/relay';
 
 describe('relay restrictions', () => {
   it('blocks sources and settings controls for child profiles', () => {
@@ -8,5 +9,38 @@ describe('relay restrictions', () => {
     expect(allowRelayMessage(true, 'home', true, 'text')).toBe(false);
     expect(allowRelayMessage(true, 'home', false, 'key')).toBe(true);
     expect(allowRelayMessage(false, 'settings', false, 'source')).toBe(true);
+  });
+});
+
+describe('relay connection', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  it('keeps the QR key out of WebSocket URLs, reconnects and revokes', async () => {
+    const sockets: FakeSocket[] = [];
+    class FakeSocket {
+      static OPEN = 1;
+      readyState = 1; binaryType = ''; sent: string[] = [];
+      onopen?: () => void; onclose?: () => void;
+      constructor(public url: string) { sockets.push(this); }
+      send(value: string) { this.sent.push(value); }
+      close() { this.readyState = 3; }
+    }
+    const saved = new Map<string, string>();
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.stubGlobal('document', { hidden: false, addEventListener: vi.fn() });
+    vi.stubGlobal('localStorage', { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
+    vi.useFakeTimers();
+    const relay = new TvRelay('https://relay.example', () => {});
+    const url = new URL(await relay.create());
+    const key = new URLSearchParams(url.hash.slice(1)).get('key');
+    expect(key).toBeTruthy();
+    expect(sockets[0].url).not.toContain(key);
+    sockets[0].onopen?.(); sockets[0].onclose?.();
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+    relay.revoke();
+    expect(sockets[1].sent).toContain('revoke');
+    expect(relay.paired).toBe(false);
+    expect(saved.size).toBe(0);
   });
 });
