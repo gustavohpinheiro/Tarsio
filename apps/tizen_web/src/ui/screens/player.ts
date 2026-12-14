@@ -116,10 +116,10 @@ export class PlayerScreen implements Screen {
       });
       return b;
     };
-    this.btnRew = mk(tr('player.rew'), 'rewind', () => ctx.playback.seekBy(-this.seekSeconds * 1000), '', 'vod');
+    this.btnRew = mk(tr('player.rew'), 'rewind', () => { this.subtitleQueue.clear(); ctx.playback.seekBy(-this.seekSeconds * 1000); }, '', 'vod');
     this.btnPlay = mk(tr('player.pause'), 'pause', () => ctx.playback.togglePause(), 'main', 'vod');
     this.focusedButton = this.btnPlay;
-    this.btnFwd = mk(tr('player.fwd'), 'forward', () => ctx.playback.seekBy(this.seekSeconds * 1000), '', 'vod');
+    this.btnFwd = mk(tr('player.fwd'), 'forward', () => { this.subtitleQueue.clear(); ctx.playback.seekBy(this.seekSeconds * 1000); }, '', 'vod');
     this.btnDown = mk(tr('player.channel_down'), 'channelDown', () => this.channelStep('ch_down'), '', 'live');
     this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => this.channelStep('ch_up'), '', 'live');
     const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
@@ -172,7 +172,7 @@ export class PlayerScreen implements Screen {
     this.showOsd();
     if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
-    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || pos + 2000 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
+    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
     this.subtitleTick = setInterval(() => this.drawSubtitle(), 100);
 
     this.checkPrompt();
@@ -360,7 +360,7 @@ export class PlayerScreen implements Screen {
     const raw = this.ctx.core.raw;
     return raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null;
   }
-  private skipIntro(): void { const target = this.introTarget(); if (target !== null) this.ctx.playback.adapter.seekTo(target); }
+  private skipIntro(): void { const target = this.introTarget(); if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(target); } }
   private introMenu(): void {
     const sid = this.seriesId(); if (!sid) return;
     const current = this.ctx.prefs().introBySeries ?? {};
@@ -568,7 +568,7 @@ export class PlayerScreen implements Screen {
 
   private finishSeek(commit: boolean): void {
     if (this.seekTimer) clearTimeout(this.seekTimer);
-    if (commit && this.seekTarget !== null) this.ctx.playback.adapter.seekTo(this.seekTarget);
+    if (commit && this.seekTarget !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(this.seekTarget); }
     this.seekTarget = null; this.seekCount = 0; this.seekDirection = 0; this.draw();
   }
 
@@ -576,7 +576,7 @@ export class PlayerScreen implements Screen {
     const pb = this.ctx.playback;
     const id = pb.currentId;
     const pos = pb.adapter.position();
-    if (id !== this.subtitleLastId || pos + 2000 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
+    if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
     this.subtitleLastPos = pos;
     const prefs = this.ctx.prefs();
     const style = { ...DEFAULT_SUBTITLE_STYLE, ...prefs.subtitleStyle };

@@ -119,6 +119,16 @@ describe('OSD com player falso', () => {
     expect(t.seekTo).not.toHaveBeenCalled(); vi.advanceTimersByTime(700); expect(t.seekTo).toHaveBeenCalledTimes(1); expect(t.seekTo).toHaveBeenCalledWith(160000);
     t.key('left'); t.key('back'); vi.advanceTimersByTime(700); expect(t.seekTo).toHaveBeenCalledTimes(1); expect(t.dispatch).not.toHaveBeenCalled(); t.screen.onHide();
   });
+  it('limpa a fila de legendas ao confirmar um salto', () => {
+    const t = setup();
+    const queue = (t.screen as unknown as { subtitleQueue: import('../src/core/subtitles').SubtitleQueue }).subtitleQueue;
+    t.key('up'); t.key('right');
+    queue.add({ text: 'antiga', startMs: 100000, endMs: 101000 });
+    expect(queue.textAt(100500, 0)).toBe('antiga');
+    vi.advanceTimersByTime(700);
+    expect(queue.textAt(100500, 0)).toBe('');
+    t.screen.onHide();
+  });
 });
 describe('retângulos dos adaptadores', () => {
   it('usa coordenadas de tela no AVPlay', async () => {
