@@ -194,7 +194,8 @@ class PlayerViewModel(
                 }
             }.onFailure { e ->
                 val diagnostic = core.playbackDiagnostic(e.message.orEmpty(), true, false, null)
-                _state.update { it.copy(loading = false, fault = PlayerFault.Other, diagnosticKind = diagnostic) }
+                val message = e.message?.takeIf { it.isNotBlank() }
+                _state.update { it.copy(loading = false, message = message, fault = if (message == null) PlayerFault.Other else null, diagnosticKind = diagnostic) }
             }
         }
     }

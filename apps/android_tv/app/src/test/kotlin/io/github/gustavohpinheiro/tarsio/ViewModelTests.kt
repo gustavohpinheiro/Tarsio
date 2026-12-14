@@ -214,6 +214,16 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("http://x/e2", port.played.last().url)
     }
 
+    @Test fun erroDoNucleoAoAbrirPermaneceVisivel() = runTest(dispatcher) {
+        val core = object : StubCore() {
+            override fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo = throw IllegalStateException("Categoria bloqueada")
+        }
+        val vm = PlayerViewModel(core, FakePlayer(), dispatcher)
+        vm.open(item("c1")); advanceUntilIdle()
+        assertEquals("Categoria bloqueada", vm.state.value.message)
+        assertNull(vm.state.value.fault)
+    }
+
     @Test fun seloDeCatalogoUsaNomeEGrupoNoNucleo() = runTest(dispatcher) {
         val core = object : StubCore() {
             override fun parseQuality(name: String, group: String?): String = "$name|$group"
