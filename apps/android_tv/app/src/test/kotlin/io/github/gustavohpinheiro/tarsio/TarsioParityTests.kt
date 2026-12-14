@@ -213,7 +213,7 @@ class Part1To4ViewModelTests : VmTest() {
             plot = "Sinopse rica", genres = listOf("Ficção", "Ação"), durationSecs = 8160L,
             releaseDate = "1999-03-31", year = 1999, tmdbRating = 8.7, providerRating = null,
             poster = "/p.jpg", backdrop = "/b.jpg",
-            cast = listOf(CastMemberInfo("Keanu Reeves", "Neo", "/k.jpg")),
+            cast = listOf(CastMemberInfo(null, "Keanu Reeves", "Neo", "/k.jpg")),
             directors = listOf("Lana Wachowski"), trailerYoutubeKey = "vKQi3bBA1y8",
             seasons = emptyList(),
         )

@@ -79,6 +79,7 @@ export class App implements Ctx {
   private screenKey = '';
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
+  private detailHistory: Screen[] = [];
   private override: Route | null = null;
   private lastRust = '';
   private lastNotice = '';
@@ -730,9 +731,10 @@ export class App implements Ctx {
     this.navigationOverlay?.remove();
     this.navigationOverlay = null;
     this.closeOverlay();
-    if (['search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
-      const label = route === 'movies' || route === 'series' ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
-      const overlay = h('div', { class: 'splash boot-overlay' }, loadingIndicator(label));
+    if (['movies', 'series', 'search', 'guide', 'watched', 'favorites', 'continue'].includes(route) && this.screenKey !== route) {
+      const catalog = route === 'movies' || route === 'series';
+      const label = catalog ? tr('loading.' + route) : tr('loading.route', tr('nav.' + route));
+      const overlay = h('div', { class: catalog ? 'navigation-loading' : 'splash boot-overlay' }, loadingIndicator(label, catalog));
       this.navigationOverlay = overlay;
       this.stage.appendChild(overlay);
       requestAnimationFrame(() => window.setTimeout(() => {
@@ -818,21 +820,40 @@ export class App implements Ctx {
     this.navigationOverlay?.remove();
     this.navigationOverlay = null;
     this.detailPending = true;
-    this.closeOverlay();
+    if (this.overlay) {
+      this.overlay.onHide?.();
+      this.overlay.el.remove();
+      this.detailHistory.push(this.overlay);
+      this.overlay = null;
+    }
     void withLoading(tr('loading.detail'), () => {
       if (generation !== this.navigationGeneration) return;
       this.detailPending = false;
-      const d = new DetailScreen(this, item, () => { this.closeOverlay(); this.refresh(); });
+      const d = new DetailScreen(this, item, () => { this.closeDetail(); this.refresh(); });
       this.overlay = d;
       this.refresh();
-    }).catch((e) => this.toast(String(e instanceof Error ? e.message : e)));
+    }).catch((e) => {
+      if (generation !== this.navigationGeneration) return;
+      this.detailPending = false;
+      this.closeDetail();
+      this.refresh();
+      this.toast(String(e instanceof Error ? e.message : e));
+    });
+  }
+
+  private closeDetail(): void {
+    this.overlay?.onHide?.();
+    this.overlay?.el.remove();
+    this.overlay = this.detailHistory.pop() ?? null;
+    this.overlay?.onShow?.();
   }
 
   private closeOverlay(): void {
-    if (this.overlay) {
-      this.overlay.el.remove();
-      this.overlay = null;
-    }
+    this.overlay?.onHide?.();
+    this.overlay?.el.remove();
+    this.overlay = null;
+    this.detailHistory.forEach(screen => screen.onHide?.());
+    this.detailHistory = [];
   }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
@@ -1024,6 +1045,8 @@ export class App implements Ctx {
     if (this.detailPending && k === 'back') {
       this.detailPending = false;
       this.navigationGeneration++;
+      this.closeDetail();
+      this.refresh();
       return true;
     }
     if (this.modal.open) {

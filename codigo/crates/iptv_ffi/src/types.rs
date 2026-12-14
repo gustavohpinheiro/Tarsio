@@ -561,6 +561,7 @@ pub struct SeriesDetails {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CastMemberInfo {
+    pub tmdb_id: Option<u64>,
     pub name: String,
     pub character: Option<String>,
     pub photo: Option<String>,
@@ -630,6 +631,7 @@ impl From<iptv_core::metadata::MediaMetadata> for MediaDetails {
                 .cast
                 .into_iter()
                 .map(|c| CastMemberInfo {
+                    tmdb_id: c.tmdb_id,
                     name: c.name,
                     character: c.character,
                     photo: c.photo,

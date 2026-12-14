@@ -28,7 +28,7 @@ impl Runtime {
         let mut current = lock(&self.inner.reader).get_media_metadata(kind, source_id, item_id, Some(now))?;
         if current
             .as_ref()
-            .is_some_and(|m| m.has_rich_tmdb() && m.is_fresh(now))
+            .is_some_and(|m| m.has_rich_tmdb() && m.is_fresh(now) && (m.cast.is_empty() || m.cast.iter().any(|c| c.tmdb_id.is_some())))
         {
             return Ok(current);
         }
@@ -52,7 +52,7 @@ impl Runtime {
 
         if current
             .as_ref()
-            .is_some_and(|m| m.has_rich_tmdb() && m.is_fresh(now))
+            .is_some_and(|m| m.has_rich_tmdb() && m.is_fresh(now) && (m.cast.is_empty() || m.cast.iter().any(|c| c.tmdb_id.is_some())))
         {
             return Ok(current);
         }
@@ -124,6 +124,14 @@ impl Runtime {
         }
 
         Ok(current.or(Some(base)))
+    }
+
+    pub fn fetch_person_credits_blocking(&self, id: u64, lang: &str) -> Result<String> {
+        if id == 0 { return Err(crate::error::RuntimeError::Invalid("ator sem identificação".into())); }
+        if self.effective_tmdb_key().is_none() { return Err(crate::error::RuntimeError::MissingSecret); }
+        let lang = if lang.starts_with("pt") { "pt-BR" } else if lang.starts_with("es") { "es-ES" } else { "en-US" };
+        self.tmdb_fetch_details(&format!("/person/{id}/combined_credits?language={lang}"))
+            .ok_or_else(|| crate::error::RuntimeError::Invalid("não foi possível consultar os créditos".into()))
     }
 
     /// Busca um endpoint TMDb para detalhes sob demanda: usa a chave do usuário e, se recusada (401),

@@ -183,6 +183,7 @@ interface TvCore {
     fun imdbMatchVisible(kind: MediaKind, ids: List<String>): Int
 
     // ---- TMDb (opcional): confirmação pela capa + detalhes ricos
+    fun actorCreditsMatch(personId: ULong, lang: String): List<MediaItem> = emptyList()
     fun tmdbStatus(): TmdbStatus
     fun tmdbStart(force: Boolean)
     fun tmdbCancel()
@@ -463,6 +464,7 @@ class EngineCore(
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
 
+    override fun actorCreditsMatch(personId: ULong, lang: String) = engine.actorCreditsMatch(engine.actorCreditsFetch(personId, lang))
     override fun tmdbStatus() = engine.tmdbStatus()
     override fun tmdbStart(force: Boolean) = engine.tmdbStart(force)
     override fun tmdbCancel() = engine.tmdbCancel()

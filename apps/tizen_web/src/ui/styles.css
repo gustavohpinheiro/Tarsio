@@ -2205,3 +2205,6 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 .navigation-exit > .menu { animation: navigation-menu .18s ease-in both; }
 @keyframes navigation-content { from { transform: translateX(120px); opacity: .5; } to { transform: translateX(0); opacity: 1; } }
 @keyframes navigation-menu { from { transform: translateX(0); opacity: 1; } to { transform: translateX(-176px); opacity: 0; } }
+
+.navigation-loading { position: absolute; right: 40px; bottom: 32px; z-index: 100; padding: 10px 18px; border-radius: 10px; background: var(--panel); pointer-events: none; transition: opacity .2s; }
+.navigation-loading.finished { opacity: 0; }

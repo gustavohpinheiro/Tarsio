@@ -181,6 +181,8 @@ impl Ratings {
     }
 
     /// `tmdb_id` já confirmado pela capa para este item, se houver.
+    pub fn version(&self) -> u64 { self.version }
+
     pub fn tmdb_id_for(&self, kind: Kind, store: &Store, pos: u32) -> Option<u64> {
         let k = Self::key_of(kind, store, pos as usize)?;
         self.tmdb

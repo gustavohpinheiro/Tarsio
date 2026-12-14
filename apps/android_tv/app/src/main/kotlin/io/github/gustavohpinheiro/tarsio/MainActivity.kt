@@ -45,8 +45,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -242,11 +243,12 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     val nav = remember { NavState(Route.Home) }
     var route by remember { mutableStateOf<Route>(Route.Home) }
     var focusCatalog by remember { mutableStateOf(false) }
-    val focusManager = LocalFocusManager.current
+    val contentFocus = remember { FocusRequester() }
     LaunchedEffect(route, focusCatalog) {
         if (focusCatalog) {
+            kotlinx.coroutines.delay(200)
             withFrameNanos { }
-            focusManager.moveFocus(FocusDirection.Right)
+            runCatching { contentFocus.requestFocus() }
             focusCatalog = false
         }
     }
@@ -473,6 +475,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                             (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 12 }) togetherWith fadeOut(tween(180))
                         } else EnterTransition.None togetherWith ExitTransition.None
                     }, label = "navegacao") { r ->
+                    if (r == route) Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusGroup()) {
                     when (r) {
                         Route.Home -> HomeScreen(
                             core, homeVm,
@@ -500,11 +503,12 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
                         Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
                         Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs)
-                        is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back)
-                        is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back)
+                        is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back, onOpen = openDetail)
+                        is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back, onOpen = openDetail)
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },
                             mobile = form != DeviceForm.TV, inPip = host?.pipActive == true,
                             onPip = if (pipAllowed) ({ host?.requestPip?.invoke() }) else null)
+                    }
                     }
                     }
                 }

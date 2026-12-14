@@ -125,6 +125,9 @@ fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
         .unwrap()
         .is_none());
 
+    let actor_credits = serde_json::json!({"cast": [{"media_type":"movie", "id":99, "title":"Filme FFI", "release_date":"2024-08-15"}]}).to_string();
+    assert_eq!(e.actor_credits_match(actor_credits.clone()).unwrap().len(), 1);
+
     // Perfil infantil: sinaliza child em snapshot/profiles, omite trailerYoutubeKey e bloqueia itens fora da lista branca
     e.set_pin("1234".into()).unwrap();
     let kid = e.add_profile("Criança".into()).unwrap();
@@ -147,6 +150,7 @@ fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
 
     e.select_profile(kid).unwrap();
     assert!(e.snapshot().child);
+    assert_eq!(e.actor_credits_match(actor_credits.clone()).unwrap().len(), 1);
     let kid_det = e
         .media_details(MediaKind::Movie, src.clone(), vod_id.clone(), "pt-BR".into())
         .unwrap()
@@ -163,6 +167,7 @@ fn chave_embutida_prioridade_e_metadados_xtream_via_uniffi() {
         "1234".into(),
     )
     .unwrap();
+    assert!(e.actor_credits_match(actor_credits).unwrap().is_empty());
     assert!(e
         .media_details(MediaKind::Movie, src, vod_id, "pt-BR".into())
         .unwrap()

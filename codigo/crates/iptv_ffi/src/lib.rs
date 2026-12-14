@@ -1462,6 +1462,62 @@ impl Engine {
         })
     }
 
+    /// Consulta uma pessoa sob demanda e cruza os créditos com itens autorizados do catálogo local.
+    pub fn actor_credits_fetch(&self, person_id: u64, lang: String) -> Res<String> {
+        Ok(self.rt.fetch_person_credits_blocking(person_id, &lang)?)
+    }
+
+    pub fn actor_credits_match(&self, body: String) -> Res<Vec<MediaItem>> {
+        let credits: serde_json::Value = serde_json::from_str(&body).map_err(|_| FfiError::Invalid { detail: "créditos inválidos".into() })?;
+        let cast = credits.get("cast").and_then(serde_json::Value::as_array).ok_or_else(|| FfiError::Invalid { detail: "créditos inválidos".into() })?;
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        self.rt.read(|st| {
+            let mut result = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let sources = st.sources()?;
+            for credit in cast {
+                let (kind, category_kind) = match credit["media_type"].as_str() {
+                    Some("movie") => (iptv_core::metadata::MetadataKind::Vod, CategoryKind::Vod),
+                    Some("tv") => (iptv_core::metadata::MetadataKind::Series, CategoryKind::Series),
+                    _ => continue,
+                };
+                let tid = credit["id"].as_u64();
+                let date = credit["release_date"].as_str().or_else(|| credit["first_air_date"].as_str()).unwrap_or("");
+                let year = date.get(..4).and_then(|v| v.parse::<i32>().ok());
+                let mut candidates = Vec::new();
+                if let Some(tid) = tid { candidates.extend(st.metadata_items_by_tmdb(kind, tid)?); }
+                for source in &sources {
+                    if !st.source_selection()?.enabled(&source.id) { continue; }
+                    for field in ["title", "name", "original_title", "original_name"] {
+                        let Some(title) = credit[field].as_str() else { continue };
+                        match kind {
+                            iptv_core::metadata::MetadataKind::Vod => candidates.extend(st.search_vod_for_profile(pid, &source.id, None, title, i32::MAX as usize)?.into_iter().map(|v| (source.id.clone(), v.id))),
+                            iptv_core::metadata::MetadataKind::Series => candidates.extend(st.search_series_for_profile(pid, &source.id, None, title, i32::MAX as usize)?.into_iter().map(|v| (source.id.clone(), v.id))),
+                        }
+                    }
+                }
+                for (src, id) in candidates {
+                    if seen.contains(&(category_kind, src.clone(), id.clone())) { continue; }
+                    let meta = st.get_media_metadata(kind, &src, &id, None)?;
+                    let item = match kind {
+                        iptv_core::metadata::MetadataKind::Vod => st.vod(&src, &id)?.map(|v| { let ok = Self::category_allowed(st, pid, &src, category_kind, v.category_id.as_deref()); (ok, with_imdb(st, MediaItem::from_vod(v, false, 0))) }),
+                        iptv_core::metadata::MetadataKind::Series => st.series(&src, &id)?.map(|v| { let ok = Self::category_allowed(st, pid, &src, category_kind, v.category_id.as_deref()); (ok, with_imdb(st, MediaItem::from_series(v, false))) }),
+                    };
+                    let Some((true, item)) = item else { continue };
+                    let clean = iptv_ratings::clean_title(&item.title);
+                    let item_year = clean.year.or(item.year).or_else(|| meta.as_ref().and_then(|m| m.year));
+                    let local_tid = meta.as_ref().and_then(|m| m.tmdb_id).or(st.tmdb_id_for_item(kind, &item.title, item_year)?);
+                    let matched = if local_tid.is_some() { local_tid == tid } else if item.imdb_id.as_deref().is_some_and(|id| credit["imdb_id"].as_str() == Some(id)) { true } else {
+                        year.is_some() && item_year == year && ["title", "name", "original_title", "original_name"].iter().any(|f| credit[*f].as_str().is_some_and(|t| iptv_ratings::clean_title(t).key == clean.key))
+                    };
+                    if matched { seen.insert((category_kind, src, id)); result.push(item); }
+                }
+            }
+            Ok(result)
+        })
+    }
+
     /// Metadados ricos sob demanda (Xtream + TMDb, com cache de 30 dias e tolerância a falhas).
     pub fn media_details(
         &self,

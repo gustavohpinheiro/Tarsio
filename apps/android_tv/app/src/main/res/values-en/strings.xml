@@ -385,4 +385,9 @@
     <string name="player_unlock">Unlock screen</string>
     <string name="player_brightness_level">Brightness: %1$d%%</string>
     <string name="player_volume_level">Volume: %1$d%%</string>
+    <string name="actor_no_id">This actor has no TMDb identifier available.</string>
+    <string name="actor_no_key">Set a TMDb key to look up cast credits.</string>
+    <string name="actor_network">Could not load credits. Check the network and TMDb key.</string>
+    <string name="actor_loading">Loading credits…</string>
+    <string name="actor_empty">No titles for this actor were found in the available catalog.</string>
 </resources>

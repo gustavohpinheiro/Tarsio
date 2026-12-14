@@ -385,4 +385,9 @@
     <string name="player_unlock">Desbloquear pantalla</string>
     <string name="player_brightness_level">Brillo: %1$d%%</string>
     <string name="player_volume_level">Volumen: %1$d%%</string>
+    <string name="actor_no_id">Este actor no tiene identificador de TMDb disponible.</string>
+    <string name="actor_no_key">Configura una clave de TMDb para consultar el reparto.</string>
+    <string name="actor_network">No se pudieron consultar los créditos. Revisa la red y la clave de TMDb.</string>
+    <string name="actor_loading">Consultando créditos…</string>
+    <string name="actor_empty">No se encontraron títulos de este actor en el catálogo disponible.</string>
 </resources>

@@ -123,6 +123,7 @@ export class DetailScreen implements Screen {
 
   onShow(): void {
     this.alive = true;
+    if (!this.ctl || this.ctl.signal.aborted) this.ctl = new AbortController();
   }
 
   onHide(): void {
@@ -512,8 +513,8 @@ export class DetailScreen implements Screen {
         const item = this.ctx.core.item(id);
         if (item) this.ctx.openDetail(item);
       });
-    } catch (e) {
-      if (this.alive) this.ctx.toast(e instanceof Error ? e.message : tr('actor.network'));
+    } catch {
+      if (this.alive) this.ctx.toast(tr('actor.network'));
     } finally {
       this.actorPending = false;
     }

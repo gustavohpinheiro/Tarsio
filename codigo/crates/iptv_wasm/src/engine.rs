@@ -59,6 +59,19 @@ mod access_cache_tests {
     use super::*;
 
     #[test]
+    fn indice_de_creditos_reutiliza_geracao_e_atualiza_apos_recarga() {
+        let mut e = Engine::new();
+        e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1,Filme A (2020)\nhttp://x/movie/a.mp4\n", None).unwrap();
+        let credits = r#"{"cast":[{"media_type":"movie","id":5,"title":"Filme A","release_date":"2020-01-01"}]}"#;
+        e.actor_credits_match(credits, 1).unwrap();
+        e.actor_credits_match(credits, 1).unwrap();
+        assert_eq!(e.actor_index_builds.get(), 1);
+        e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1,Filme B (2020)\nhttp://x/movie/b.mp4\n", None).unwrap();
+        e.actor_credits_match(credits, 1).unwrap();
+        assert_eq!(e.actor_index_builds.get(), 2);
+    }
+
+    #[test]
     fn consultas_usam_cache_e_revisao_de_permissoes_o_invalida() {
         let mut e = Engine::new();
         e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1,Canal A\nhttp://x/a.ts\n", None).unwrap();
@@ -166,6 +179,10 @@ pub struct Engine {
     /// Metadados ricos (elenco, direção, gêneros, trailer, temporadas/episódios) em cache LRU.
     metadata_cache: MetadataCache,
     metadata_last_now: i64,
+    actor_revision: u64,
+    actor_index: RefCell<Option<ActorIndex>>,
+    #[cfg(test)]
+    actor_index_builds: std::cell::Cell<u32>,
     /// Carga M3U em fluxo em andamento (`load_m3u_begin` .. `load_m3u_end`).
     loading: Option<M3uLoad>,
     xtream_staging: Option<(String, Box<Engine>, u8, bool)>,
@@ -183,6 +200,14 @@ pub struct Engine {
     retired: Vec<RetiredGeneration>,
 }
 
+struct ActorIndex {
+    epoch: u64,
+    revision: u64,
+    ratings_version: u64,
+    titles: HashMap<(u8, String, i32), Vec<(Kind, u32)>>,
+    tmdb: HashMap<(u8, u64), Vec<(Kind, u32)>>,
+    imdb: HashMap<(u8, String), Vec<(Kind, u32)>>,
+}
 struct VersionIndex { epoch: u64, groups: Vec<u32>, keys: Vec<String>, members: Vec<Vec<u32>> }
 struct RetiredGeneration { store: crate::store::RetiredStore, versions: [Option<VersionIndex>; 3] }
 struct AccessIndex { epoch: u64, revision: u64, allowed: [Vec<bool>; 3] }
@@ -440,6 +465,10 @@ impl Engine {
             ratings: Ratings::default(),
             metadata_cache: MetadataCache::default(),
             metadata_last_now: 0,
+            actor_revision: 0,
+            actor_index: RefCell::new(None),
+            #[cfg(test)]
+            actor_index_builds: std::cell::Cell::new(0),
             loading: None,
             xtream_staging: None,
             xtream_bypass_shrink: false,
@@ -2580,6 +2609,50 @@ impl Engine {
         }))
     }
 
+    fn ensure_actor_index(&self) {
+        if self.actor_index.borrow().as_ref().is_some_and(|i| i.epoch == self.store.epoch && i.revision == self.actor_revision && i.ratings_version == self.ratings.version()) { return; }
+        let mut index = ActorIndex { epoch: self.store.epoch, revision: self.actor_revision, ratings_version: self.ratings.version(), titles: HashMap::new(), tmdb: HashMap::new(), imdb: HashMap::new() };
+        for kind in [Kind::Vod, Kind::Series] {
+            for pos in 0..self.store.len(kind) as u32 {
+                let (id, title, year) = match kind {
+                    Kind::Vod => { let v = &self.store.vod[pos as usize]; (&v.id, &v.title, v.year) },
+                    Kind::Series => { let v = &self.store.series[pos as usize]; (&v.id, &v.title, None) },
+                    Kind::Live => unreachable!(),
+                };
+                let meta = self.metadata_cache.peek(id, None);
+                let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+                let imdb = meta.and_then(|m| m.imdb_id.clone()).or_else(|| self.ratings.lookup(kind, &self.store, pos).map(|r| r.id));
+                let clean = iptv_ratings::clean_title(title);
+                let year = clean.year.or(year).or_else(|| meta.and_then(|m| m.year));
+                if let Some(y) = year { index.titles.entry((kind as u8, clean.key, y)).or_default().push((kind, pos)); }
+                if let Some(id) = tmdb { index.tmdb.entry((kind as u8, id)).or_default().push((kind, pos)); }
+                if let Some(id) = imdb { index.imdb.entry((kind as u8, id)).or_default().push((kind, pos)); }
+            }
+        }
+        *self.actor_index.borrow_mut() = Some(index);
+        #[cfg(test)]
+        self.actor_index_builds.set(self.actor_index_builds.get() + 1);
+    }
+
+    fn update_actor_index_item(&self, id: &str) {
+        let Some(&(kind, pos)) = self.store.by_id.get(id) else { return };
+        if kind == Kind::Live { return; }
+        let mut borrowed = self.actor_index.borrow_mut();
+        let Some(index) = borrowed.as_mut().filter(|i| i.epoch == self.store.epoch && i.revision == self.actor_revision && i.ratings_version == self.ratings.version()) else { return };
+        let (title, year) = match kind {
+            Kind::Vod => { let v = &self.store.vod[pos as usize]; (&v.title, v.year) },
+            Kind::Series => (&self.store.series[pos as usize].title, None),
+            Kind::Live => unreachable!(),
+        };
+        let meta = self.metadata_cache.peek(id, None);
+        let clean = iptv_ratings::clean_title(title);
+        if let Some(y) = clean.year.or(year).or_else(|| meta.and_then(|m| m.year)) {
+            index.titles.entry((kind as u8, clean.key, y)).or_default().push((kind, pos));
+        }
+        if let Some(tid) = meta.and_then(|m| m.tmdb_id) { index.tmdb.entry((kind as u8, tid)).or_default().push((kind, pos)); }
+        if let Some(imdb) = meta.and_then(|m| m.imdb_id.as_ref()) { index.imdb.entry((kind as u8, imdb.clone())).or_default().push((kind, pos)); }
+    }
+
     /// Cruza créditos de uma pessoa com o catálogo autorizado, sem consultas de rede.
     pub fn actor_credits_match(&self, credits_json: &str, now: i64) -> Result<Value, String> {
         let credits: Value = serde_json::from_str(credits_json).map_err(|e| e.to_string())?;
@@ -2602,25 +2675,32 @@ impl Engine {
                 }
             }
         }
+        self.ensure_actor_index();
+        let index = self.actor_index.borrow();
+        let index = index.as_ref().expect("índice criado");
+        let mut candidates = HashSet::new();
+        for key in &ids { if let Some(v) = index.tmdb.get(key) { candidates.extend(v.iter().copied()); } }
+        for key in &imdb_ids { if let Some(v) = index.imdb.get(key) { candidates.extend(v.iter().copied()); } }
+        for key in &titles { if let Some(v) = index.titles.get(key) { candidates.extend(v.iter().copied()); } }
+        let mut candidates: Vec<_> = candidates.into_iter().collect();
+        candidates.sort_by_key(|(kind, pos)| (*kind as u8, *pos));
         let mut items = Vec::new();
-        for kind in [Kind::Vod, Kind::Series] {
-            for pos in 0..self.store.len(kind) as u32 {
-                if self.locked(kind, pos) { continue; }
-                let (id, title, year) = match kind {
-                    Kind::Vod => { let v = &self.store.vod[pos as usize]; (&v.id, &v.title, v.year) },
-                    Kind::Series => { let v = &self.store.series[pos as usize]; (&v.id, &v.title, None) },
-                    Kind::Live => unreachable!(),
-                };
-                let meta = self.metadata_cache.peek(id, Some(now));
-                let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
-                let imdb = meta.and_then(|m| m.imdb_id.clone()).or_else(|| self.ratings.lookup(kind, &self.store, pos).map(|r| r.id));
-                let clean = iptv_ratings::clean_title(title);
-                let year = clean.year.or(year).or_else(|| meta.and_then(|m| m.year));
-                let matches = if let Some(tid) = tmdb { ids.contains(&(kind as u8, tid)) }
-                    else if imdb.as_ref().is_some_and(|v| imdb_ids.contains(&(kind as u8, v.clone()))) { true }
-                    else { year.is_some_and(|y| titles.contains(&(kind as u8, clean.key, y))) };
-                if matches { items.push(self.summary(kind, pos)); }
-            }
+        for (kind, pos) in candidates {
+            if self.locked(kind, pos) { continue; }
+            let (id, title, year) = match kind {
+                Kind::Vod => { let v = &self.store.vod[pos as usize]; (&v.id, &v.title, v.year) },
+                Kind::Series => { let v = &self.store.series[pos as usize]; (&v.id, &v.title, None) },
+                Kind::Live => unreachable!(),
+            };
+            let meta = self.metadata_cache.peek(id, Some(now));
+            let tmdb = meta.and_then(|m| m.tmdb_id).or_else(|| self.ratings.tmdb_id_for(kind, &self.store, pos));
+            let imdb = meta.and_then(|m| m.imdb_id.clone()).or_else(|| self.ratings.lookup(kind, &self.store, pos).map(|r| r.id));
+            let clean = iptv_ratings::clean_title(title);
+            let year = clean.year.or(year).or_else(|| meta.and_then(|m| m.year));
+            let matches = if let Some(tid) = tmdb { ids.contains(&(kind as u8, tid)) }
+                else if imdb.as_ref().is_some_and(|v| imdb_ids.contains(&(kind as u8, v.clone()))) { true }
+                else { year.is_some_and(|y| titles.contains(&(kind as u8, clean.key, y))) };
+            if matches { items.push(self.summary(kind, pos)); }
         }
         Ok(Value::Array(items))
     }
@@ -2691,6 +2771,7 @@ impl Engine {
         }
         self.metadata_cache
             .put(id.to_string(), merged.clone(), now);
+        self.update_actor_index_item(id);
         self.recommendation_revision += 1;
         serde_json::to_value(merged).map_err(|e| e.to_string())
     }
@@ -2773,12 +2854,14 @@ impl Engine {
     pub fn metadata_load_cache(&mut self, json: &str, now: i64) -> Result<usize, String> {
         self.metadata_last_now = self.metadata_last_now.max(now);
         let n = self.metadata_cache.import_json(json, now)?;
+        self.actor_revision += 1;
         self.recommendation_revision += 1;
         Ok(n)
     }
 
     pub fn metadata_clear(&mut self) {
         self.metadata_cache.clear();
+        self.actor_revision += 1;
         self.recommendation_revision += 1;
     }
 

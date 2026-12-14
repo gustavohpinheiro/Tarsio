@@ -385,4 +385,9 @@
     <string name="player_unlock">Desbloquear tela</string>
     <string name="player_brightness_level">Brilho: %1$d%%</string>
     <string name="player_volume_level">Volume: %1$d%%</string>
+    <string name="actor_no_id">Este ator não tem identificação TMDb disponível.</string>
+    <string name="actor_no_key">Configure uma chave TMDb para consultar o elenco.</string>
+    <string name="actor_network">Não foi possível consultar os créditos. Confira a rede e a chave TMDb.</string>
+    <string name="actor_loading">Consultando créditos…</string>
+    <string name="actor_empty">Nenhum título deste ator encontrado no catálogo disponível.</string>
 </resources>

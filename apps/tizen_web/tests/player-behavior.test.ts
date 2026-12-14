@@ -109,6 +109,15 @@ describe('OSD com player falso', () => {
     t.screen.onHide(); const another = new PlayerScreen(t.ctx); another.onShow();
     another.onKey('left'); another.onKey('ok'); expect(t.seekBy).toHaveBeenLastCalledWith(-60000); another.onHide();
   });
+  it('abre os passos mesmo quando outro botão está na linha abaixo', () => {
+    const t = setup();
+    const screen = t.screen as unknown as { buttons: { el: FakeElement }[] };
+    screen.buttons.forEach((button, i) => Object.assign(button.el, { getBoundingClientRect: () => ({ left: i * 50, right: i * 50 + 40, top: i > 2 ? 50 : 0 }) }));
+    t.key('left');
+    t.key('down');
+    expect((t.screen.el as unknown as FakeElement).querySelector('.seek-options')).not.toBeNull();
+    t.screen.onHide();
+  });
   it('omite Zoom no AVPlay', () => {
     const t = setup(); Object.assign(t.playback.adapter, { name: 'avplay' });
     t.key('right'); t.key('right'); t.key('right'); t.key('right'); t.key('ok');

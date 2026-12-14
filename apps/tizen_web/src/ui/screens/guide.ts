@@ -1,5 +1,6 @@
-import { verticalElement } from '../spatial';
 /** Guia: grade tempo x canais virtualizada e "Agora no ar por tema" (janela de 6 h, sem servidor). */
+
+import { verticalElement } from '../spatial';
 
 import type { LogicalKey } from '../../input/keys';
 import type { EpgTopicId, Item, ProgramInfo, TopicProgrammeItem } from '../../types';

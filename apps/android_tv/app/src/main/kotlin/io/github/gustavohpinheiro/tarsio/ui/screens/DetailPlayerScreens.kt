@@ -117,6 +117,8 @@ import io.github.gustavohpinheiro.tarsio.vm.ResumeChoice
 import io.github.gustavohpinheiro.tarsio.vm.SeriesDetailViewModel
 import java.util.TimeZone
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import uniffi.iptv_ffi.CastMemberInfo
 import uniffi.iptv_ffi.EpisodeDetailInfo
@@ -164,6 +166,7 @@ fun MovieDetailScreen(
     id: String,
     onPlay: (MediaItem, ResumeChoice) -> Unit,
     onBack: () -> Unit,
+    onOpen: (MediaItem) -> Unit,
 ) {
     val vm: MovieDetailViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         key = "movie-$sourceId-$id",
@@ -200,6 +203,7 @@ fun MovieDetailScreen(
     val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
     var showVersions by remember { mutableStateOf(false) }
+    var selectedActor by remember { mutableStateOf<CastMemberInfo?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         DetailBackdrop(
@@ -333,7 +337,7 @@ fun MovieDetailScreen(
 
             val cast = rich?.cast.orEmpty().take(MAX_CAST_SHOWN)
             if (cast.isNotEmpty()) {
-                item(key = "cast") { CastSection(cast, showPhotos = showImages && animated) }
+                item(key = "cast") { CastSection(cast, showPhotos = showImages && animated, onSelect = { selectedActor = it }) }
             }
 
             if (rich?.usesTmdb == true) {
@@ -343,6 +347,8 @@ fun MovieDetailScreen(
             }
         }
     }
+
+    selectedActor?.let { actor -> ActorCatalogDialog(core, snap.language, actor, { selectedActor = null }, onOpen) }
 
     if (showVersions) {
         VersionPickerDialog(
@@ -364,6 +370,7 @@ fun SeriesDetailScreen(
     id: String,
     onPlay: (MediaItem, List<MediaItem>) -> Unit,
     onBack: () -> Unit,
+    onOpen: (MediaItem) -> Unit,
 ) {
     val vm: SeriesDetailViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
         key = "series-$sourceId-$id",
@@ -401,6 +408,7 @@ fun SeriesDetailScreen(
     val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
     var showVersions by remember { mutableStateOf(false) }
+    var selectedActor by remember { mutableStateOf<CastMemberInfo?>(null) }
 
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
@@ -535,7 +543,7 @@ fun SeriesDetailScreen(
 
             val cast = rich?.cast.orEmpty().take(MAX_CAST_SHOWN)
             if (cast.isNotEmpty()) {
-                item(key = "cast") { Box(Modifier.onFocusChanged { if (it.hasFocus) showTop() }) { CastSection(cast, showPhotos = showImages && animated) } }
+                item(key = "cast") { Box(Modifier.onFocusChanged { if (it.hasFocus) showTop() }) { CastSection(cast, showPhotos = showImages && animated, onSelect = { selectedActor = it }) } }
             }
 
             item(key = "seasons-bar") {
@@ -610,6 +618,8 @@ fun SeriesDetailScreen(
             Text(quality.title, modifier = Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 40.dp, vertical = 12.dp), color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
+
+    selectedActor?.let { actor -> ActorCatalogDialog(core, snap.language, actor, { selectedActor = null }, onOpen) }
 
     if (showVersions) {
         VersionPickerDialog(
@@ -714,13 +724,13 @@ private fun ExpandablePlot(plotText: String, expanded: Boolean, onToggle: () -> 
 }
 
 @Composable
-private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean) {
+private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean, onSelect: (CastMemberInfo) -> Unit) {
     val colors = TarsioTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle(stringResource(R.string.detail_cast))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(cast, key = { "${it.name}|${it.character.orEmpty()}" }) { member ->
-                FocusBox(onClick = {}, modifier = Modifier.width(120.dp), shape = RoundedCornerShape(12.dp)) {
+                FocusBox(onClick = { onSelect(member) }, modifier = Modifier.width(120.dp), shape = RoundedCornerShape(12.dp)) {
                     Column(
                         Modifier.fillMaxWidth().padding(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -772,6 +782,36 @@ private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ActorCatalogDialog(core: TvCore, lang: String, actor: CastMemberInfo, onDismiss: () -> Unit, onOpen: (MediaItem) -> Unit) {
+    val colors = TarsioTheme.colors
+    var items by remember(actor) { mutableStateOf<List<MediaItem>?>(null) }
+    var error by remember(actor) { mutableIntStateOf(0) }
+    LaunchedEffect(actor, lang) {
+        val id = actor.tmdbId
+        if (id == null) { error = R.string.actor_no_id; return@LaunchedEffect }
+        if (!core.tmdbStatus().hasKey && !core.tmdbHasEmbeddedKey()) { error = R.string.actor_no_key; return@LaunchedEffect }
+        val result = withContext(Dispatchers.IO) { runCatching { core.actorCreditsMatch(id, lang) } }
+        if (result.isFailure) error = R.string.actor_network else items = result.getOrDefault(emptyList())
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.width(560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(actor.name, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            when {
+                error != 0 -> Text(stringResource(error), color = colors.muted)
+                items == null -> TarsioLoadingIndicator(stringResource(R.string.actor_loading), compact = true)
+                items!!.isEmpty() -> Text(stringResource(R.string.actor_empty), color = colors.muted)
+                else -> LazyColumn(Modifier.height(420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(items!!, key = { "${it.sourceId}|${it.kind}|${it.id}" }) { item ->
+                        ListRow(item.title, { onDismiss(); onOpen(item) }, trailing = item.year?.toString())
+                    }
+                }
+            }
+            TvButton(stringResource(R.string.back), onDismiss)
         }
     }
 }
