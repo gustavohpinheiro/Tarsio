@@ -89,15 +89,18 @@ pub fn seek_step_ms(repetitions: u32) -> u32 {
     [10_000, 30_000, 60_000, 120_000, 300_000][(repetitions / 3).min(4) as usize]
 }
 
+/// Resolve a prioridade entre a ação padrão e a remapeada.
 pub fn resolve_logical_key<'a>(base: &'a str, override_key: &'a str) -> &'a str {
     if ["up", "down", "left", "right", "ok", "back"].contains(&base) { base }
     else if !override_key.is_empty() { override_key } else { base }
 }
 
+/// Valida uma associação sem substituir ações conflitantes ou Voltar.
 pub fn allow_key_remap(valid_code: bool, back_code: bool, existing: &str, action: &str) -> bool {
     valid_code && !back_code && (existing.is_empty() || existing == action)
 }
 
+/// Identifica o perfil lógico a partir do ambiente e do agente do navegador.
 pub fn key_profile(ua: &str, tizen: bool, webos: bool) -> &'static str {
     let ua = ua.to_ascii_lowercase();
     if tizen || ua.contains("tizen") { "tizen" }
@@ -106,41 +109,54 @@ pub fn key_profile(ua: &str, tizen: bool, webos: bool) -> &'static str {
     else { "pc" }
 }
 
+/// Fala de legenda e limites em milissegundos na linha do vídeo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleCue { pub text: String, pub start_ms: f64, pub end_ms: f64 }
 
+/// Adiciona uma fala a uma fila limitada e deduplicada.
 pub fn subtitle_add(cues: &mut Vec<SubtitleCue>, cue: SubtitleCue) {
     if cue.text.is_empty() || !cue.start_ms.is_finite() || !cue.end_ms.is_finite() || cue.end_ms <= cue.start_ms { return; }
     if !cues.contains(&cue) { cues.push(cue); }
     if cues.len() > 200 { cues.drain(..cues.len() - 200); }
 }
 
+/// Consulta as falas visíveis de uma fila com atraso.
 pub fn subtitle_text(cues: &[SubtitleCue], position: f64, delay: f64) -> String {
     let t = position - delay.clamp(-5000.0, 5000.0);
     cues.iter().filter(|c| c.start_ms <= t && t < c.end_ms).map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
+/// Calcula o atraso efetivo conforme a capacidade do player.
 pub fn subtitle_delay(delay: f64, avplay: bool) -> f64 { if avplay { delay.max(0.0) } else { delay } }
 
+/// Plano de atualização de notas conforme a política web.
 #[derive(Debug, Serialize)]
 pub struct RatingsPlan { pub redo: bool, pub full: bool, pub ratings: bool }
+/// Indica se o plano de notas não tem ações. Política web; o runtime Android não a usa automaticamente.
 pub fn ratings_plan_is_empty(redo: bool, full: bool, ratings: bool) -> bool { !(redo || full || ratings) }
+/// Estima em megabytes o download de um plano de notas. Política web; o runtime Android não a usa automaticamente.
 pub fn ratings_estimated_mb(full: bool, ratings: bool) -> u32 { if full { 770 } else if ratings { 9 } else { 0 } }
+/// Calcula o plano de atualização manual de notas. Política web; o runtime Android não a usa automaticamente.
 pub fn ratings_user_plan(redo: bool, queue: u32, known: u32) -> RatingsPlan {
     RatingsPlan { redo, full: redo || queue > 0, ratings: !redo && known > 0 }
 }
+/// Calcula o plano automático de notas. Política web; o runtime Android não a usa automaticamente.
 pub fn ratings_auto_plan(auto: bool, updated: f64, checked: f64, full_at: f64, queue: u32, known: u32, now: f64) -> RatingsPlan {
     if !auto || updated <= 0.0 { return RatingsPlan { redo: false, full: false, ratings: false }; }
     RatingsPlan { redo: false, full: queue >= 25 && now - full_at >= 30.0 * 86400.0,
         ratings: known > 0 && now - if checked == 0.0 { updated } else { checked } >= 7.0 * 86400.0 }
 }
 #[allow(clippy::too_many_arguments)]
+/// Decide se a varredura automática TMDb pode começar. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_auto_eligible(supported: bool, running: bool, auth_failed: bool, has_user_key: bool, auto: bool, imdb_updated: bool, imdb_running: bool, queue: u32, unapplied: u32) -> bool {
     supported && !running && !auth_failed && has_user_key && auto && imdb_updated && !imdb_running && (queue > 0 || unapplied > 0)
 }
+/// Estima a duração da conferência de itens TMDb em segundos. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_estimate_secs(n: f64) -> f64 { (n * 2.6 / 20.0).ceil() }
+/// Retorna em JSON os limites padrão da conferência TMDb. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_default_limits() -> &'static str { r#"{"workers":6,"rate":20,"detail_rate":10,"flush":200,"tries":6,"steps":40}"# }
+/// Classifica a resposta HTTP TMDb em uma ação lógica. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_response(status: u32, ok: bool, attempt: u32, tries: u32) -> &'static str {
     if status == 200 || (200..300).contains(&status) || ok { "ok" }
     else if status == 404 { "missing" }
@@ -148,18 +164,27 @@ pub fn tmdb_response(status: u32, ok: bool, attempt: u32, tries: u32) -> &'stati
     else if attempt.saturating_add(1) >= tries { "skip" }
     else if status == 429 { "throttle" } else { "retry" }
 }
+/// Limita o número de trabalhadores TMDb ao tamanho da fila. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_worker_count(configured: u32, queue: u32) -> u32 { configured.min(queue).max(1) }
+/// Indica se falhas consecutivas sem sucesso devem encerrar a conferência. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_stop_failures(failures: u32, successes: u32) -> bool { failures >= 20 && successes == 0 }
+/// Calcula o recuo limitado para uma tentativa HTTP TMDb. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_retry_secs(retry_after: Option<f64>, attempt: u32, throttled: bool) -> f64 {
     if throttled { retry_after.map_or_else(|| (2.0 * 2f64.powf(attempt as f64)).min(60.0), |v| v.ceil().clamp(0.0, 60.0)) }
     else { (0.5 * 2f64.powf(attempt as f64)).min(8.0) }
 }
+/// Estado do balde de taxa e espera necessária em milissegundos.
 #[derive(Serialize)]
 pub struct RateStep { pub tokens: f64, pub wait_ms: f64 }
-pub fn tmdb_rate_step(rate: f64, tokens: f64, last: f64, now: f64) -> RateStep {
+/// Avança o balde de taxa TMDb e retorna fichas e espera. Política web; o runtime Android não a usa automaticamente.
+pub fn tmdb_rate_step(rate: f64, tokens: f64, last: f64, now: f64) -> Result<RateStep, &'static str> {
+    if !rate.is_finite() || rate <= 0.0 || !tokens.is_finite() || !last.is_finite() || !now.is_finite() {
+        return Err("parâmetros inválidos do limitador");
+    }
     let available = rate.min(tokens + ((now - last) / 1000.0) * rate);
-    if available >= 1.0 { RateStep { tokens: available - 1.0, wait_ms: 0.0 } }
-    else { RateStep { tokens: available, wait_ms: (((1.0 - available) / rate) * 1000.0).ceil() } }
+    let step = if available >= 1.0 { RateStep { tokens: available - 1.0, wait_ms: 0.0 } }
+    else { RateStep { tokens: available, wait_ms: (((1.0 - available) / rate) * 1000.0).ceil() } };
+    if step.tokens.is_finite() && step.wait_ms.is_finite() { Ok(step) } else { Err("resultado inválido do limitador") }
 }
 
 /// Resolução efetiva informada pelo decodificador, não pelo título da lista.
@@ -171,6 +196,7 @@ pub fn video_resolution(width: f64, height: f64) -> &'static str {
     else { "SD" }
 }
 
+/// Normaliza o nome do codec informado pelo player.
 pub fn video_codec(codec: &str) -> &'static str {
     let s = codec.to_ascii_lowercase();
     if ["hevc", "hvc1", "hev1", "h.265", "h265"].iter().any(|v| s.contains(v)) { "HEVC" }
@@ -178,6 +204,7 @@ pub fn video_codec(codec: &str) -> &'static str {
     else { "" }
 }
 
+/// Identifica HDR nos campos de metadados do decodificador.
 pub fn video_hdr(info: &serde_json::Value) -> bool {
     fn js_string(value: &serde_json::Value, array_element: bool) -> String {
         match value {
@@ -205,9 +232,11 @@ pub fn video_hdr(info: &serde_json::Value) -> bool {
     }))
 }
 
+/// Retângulo de vídeo em coordenadas do player.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VideoRect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 
+/// Geometria e códigos lógicos para os métodos de exibição da plataforma.
 #[derive(Debug, Serialize)]
 pub struct VideoLayout { pub rect: VideoRect, pub avplay_method: &'static str, pub object_fit: &'static str }
 
@@ -292,9 +321,11 @@ mod seek_tests {
         assert!(!tmdb_stop_failures(19, 0));
         assert!(tmdb_stop_failures(20, 0));
         assert!(!tmdb_stop_failures(20, 1));
-        let step = tmdb_rate_step(20., 0., 0., 0.);
+        let step = tmdb_rate_step(20., 0., 0., 0.).unwrap();
         assert_eq!(step.wait_ms, 50.);
-        assert_eq!(tmdb_rate_step(20., step.tokens, 0., 50.).tokens, 0.);
+        assert_eq!(tmdb_rate_step(20., step.tokens, 0., 50.).unwrap().tokens, 0.);
+        assert!(tmdb_rate_step(0., 0., 0., 0.).is_err());
+        assert!(tmdb_rate_step(20., f64::NAN, 0., 0.).is_err());
     }
 
     #[test]

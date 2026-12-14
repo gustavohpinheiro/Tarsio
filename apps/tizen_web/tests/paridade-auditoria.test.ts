@@ -25,6 +25,11 @@ function oldHdr(info: Record<string, unknown>): boolean {
   });
 }
 describe('paridade diferencial de diagnóstico', () => {
+  it('limites inválidos retornam erro explícito na ponte wasm', () => {
+    expect(() => core.tmdb_rate_step(0, 0, 0, 0)).toThrow();
+    expect(() => core.tmdb_rate_step(20, NaN, 0, 0)).toThrow();
+    expect(JSON.parse(core.tmdb_rate_step(20, 0, 0, 0)).wait_ms).toBe(50);
+  });
   it('reproduz ocorrências posteriores e captura gananciosa de código', () => {
     for (const text of ['erro de mídia x; erro de mídia 3', 'erro de midia 2; erro de mídia 4', 'media_errfoo3bar', 'media_errfoo12suffix', 'media_errx 4', 'media_error sem código']) {
       for (const played of [false, true]) expect(core.player_error_kind(text, played), text).toBe(oldMediaCode(text, played));

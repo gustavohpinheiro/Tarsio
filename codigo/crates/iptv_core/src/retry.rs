@@ -59,6 +59,7 @@ const PLAYBACK_DELAYS: [u32; 3] = [1000, 3000, 6000];
 pub fn playback_retry_delay(attempt: usize) -> Option<u32> {
     PLAYBACK_DELAYS.get(attempt).copied()
 }
+/// Retorna o número máximo de tentativas automáticas de reprodução.
 pub fn playback_retry_count() -> u32 { PLAYBACK_DELAYS.len() as u32 }
 
 /// Escolhe formato alternativo apenas quando a abertura ou o decodificador falham.
@@ -67,6 +68,7 @@ pub fn alternate_live_format(live: bool, current: &str, tried: bool, has_open: b
     if current == "ts" { "hls" } else { "ts" }
 }
 
+/// Classifica evidências de erro em um código lógico de reprodução.
 pub fn player_error_kind(message: &str, played: bool) -> &'static str {
     let m = message.to_lowercase();
     if m.is_empty() { return "unknown"; }
@@ -97,16 +99,22 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
     "unknown"
 }
 
+/// Indica se o código de erro permite reconexão automática.
 pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted", "unknown"].contains(&kind) }
+/// Decide se há contexto e erro adequados para reconectar.
 pub fn can_reconnect(has_open: bool, played: bool, has_id: bool, kind: &str) -> bool {
     has_open && played && has_id && retryable_player_error(kind)
 }
+/// Conta as conexões além da sessão atual quando ela está incluída.
 pub fn other_connections(active: f64, includes_self: bool) -> f64 { (active - if includes_self { 1.0 } else { 0.0 }).max(0.0) }
+/// Indica se a medição de conexões tem até cinco minutos.
 pub fn fresh_connection_info(checked_at: f64, now: f64) -> bool { let age = now - checked_at; (0.0..=300.0).contains(&age) }
+/// Decide se uma medição justifica aviso de limite de conexões.
 pub fn connection_warning(shown: bool, max: f64, active: f64, checked_at: f64, now: f64) -> bool {
     !shown && fresh_connection_info(checked_at, now) && max > 0.0 && active >= max
 }
 
+/// Atualiza exceções de formato por canal mantendo as 500 mais recentes.
 pub fn remember_live_format(mut formats: Vec<(String, String)>, id: &str, format: &str, account: &str) -> Option<Vec<(String, String)>> {
     let old = formats.iter().find(|(key, _)| key == id).map(|(_, value)| value.as_str());
     if (format == account && old.is_none()) || (format != account && old == Some(format)) { return None; }

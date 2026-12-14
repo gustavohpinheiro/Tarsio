@@ -13,18 +13,25 @@ pub fn intro_skip_target(position_ms: u64, start_ms: u64, end_ms: u64) -> Option
     (end_ms > start_ms && position_ms >= start_ms && position_ms < end_ms).then_some(end_ms)
 }
 
+/// Indica se o temporizador de desligamento terminou.
 pub fn sleep_due(deadline: f64, now: f64, at_end: bool, ended: bool) -> bool {
     (deadline != 0.0 && now >= deadline) || (at_end && ended)
 }
+/// Indica se o aviso de desligamento deve ser mostrado.
 pub fn sleep_warning(deadline: f64, now: f64, at_end: bool, duration: f64, position: f64, warned: bool) -> bool {
     !warned && ((deadline > 0.0 && deadline - now <= 60_000.0) || (at_end && duration > 0.0 && duration - position <= 60_000.0))
 }
+/// Calcula o prazo de desligamento a partir dos minutos escolhidos.
 pub fn sleep_deadline(now: f64, minutes: f64) -> f64 { if minutes > 0.0 { now + minutes * 60_000.0 } else { 0.0 } }
+/// Prorroga o desligamento por quinze minutos.
 pub fn sleep_extend(deadline: f64, now: f64, at_end: bool) -> f64 { (if at_end { now } else { deadline }) + 900_000.0 }
+/// Decide se o próximo episódio deve ser oferecido.
 pub fn next_offer(automatic: bool, playing: bool, ended: bool, due: bool) -> bool {
     if automatic { (playing || ended) && due } else { ended }
 }
+/// Calcula o prazo da contagem automática do próximo episódio.
 pub fn next_deadline(now: f64, automatic: bool) -> f64 { if automatic { now + 10_000.0 } else { 0.0 } }
+/// Calcula os segundos restantes da oferta do próximo episódio.
 pub fn next_seconds(deadline: f64, now: f64) -> f64 { ((deadline - now) / 1000.0).ceil().max(0.0) }
 
 #[cfg(test)]

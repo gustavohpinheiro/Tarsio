@@ -70,6 +70,18 @@ fn engine(dir: &std::path::Path) -> Arc<Engine> {
     .unwrap()
 }
 
+#[test]
+fn plano_e_limitador_reportam_erros_explicitamente() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let plan: serde_json::Value = serde_json::from_str(&e.ratings_user_plan(false, 1, 0).unwrap()).unwrap();
+    assert_eq!(plan["full"], true);
+    assert!(e.tmdb_rate_step(0.0, 0.0, 0.0, 0.0).is_err());
+    assert!(e.tmdb_rate_step(20.0, f64::NAN, 0.0, 0.0).is_err());
+    let step: serde_json::Value = serde_json::from_str(&e.tmdb_rate_step(20.0, 0.0, 0.0, 0.0).unwrap()).unwrap();
+    assert_eq!(step["wait_ms"], 50.0);
+}
+
 fn with_m3u(dir: &std::path::Path) -> (Arc<Engine>, String) {
     let base = serve(|_| M3U.to_string());
     let e = engine(dir);
