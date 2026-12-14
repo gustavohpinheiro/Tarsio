@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use iptv_app::action::Action;
 use iptv_app::effect::Effect;
@@ -151,6 +152,22 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn historico_e_migrado_uma_vez_por_perfil_e_geracao() {
+        let mut e = Engine::new();
+        e.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,A\nhttp://x/movie/a.mp4\n#EXTINF:-1,B\nhttp://x/movie/b.mp4\n", None).unwrap();
+        let a = e.store.vod[0].id.clone();
+        let b = e.store.vod[1].id.clone();
+        e.user.progress.insert(a, Progress { pos: 1, dur: 10, at: 100 });
+        e.cache_seed_history();
+        e.user.progress.insert(b, Progress { pos: 1, dur: 10, at: 101 });
+        e.cache_seed_history();
+        assert_eq!(e.user.cache_uses.len(), 1);
+        e.store.epoch += 1;
+        e.cache_seed_history();
+        assert_eq!(e.user.cache_uses.len(), 2);
+    }
+
+    #[test]
     fn importa_historico_tipado_sem_catalogo_e_nao_substitui_uso_atual() {
         let mut e = Engine::new();
         let data = json!([
@@ -201,6 +218,42 @@ mod access_cache_tests {
         for kind in ["vod", "series"] {
             assert_eq!(original.parsed_cache_page("s", kind, 0, 64).unwrap(), restored.parsed_cache_page("s", kind, 0, 64).unwrap());
         }
+    }
+
+    #[test]
+    fn previa_restrita_atualiza_indice_e_exibe_categoria_bloqueada() {
+        let mut original = Engine::new();
+        original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1 group-title=\"Adulto\",Filme A\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Livre\",Filme B\nhttp://x/movie/b.mp4\n", None).unwrap();
+        let cat = original.store.vod[0].category_id.clone().unwrap();
+        let mut e = Engine::new();
+        e.parsed_cache_begin("s").unwrap();
+        for kind in ["meta_vod", "vod"] {
+            let page = original.parsed_cache_page("s", kind, 0, 64).unwrap();
+            e.parsed_cache_push(kind, &page.to_string()).unwrap();
+        }
+        e.set_category_locked(&cat, true);
+        assert_eq!(e.counts()["vod"], 1);
+        assert_eq!(e.loading.as_ref().unwrap().preview_access.borrow().scanned[1], 2);
+        assert_eq!(e.items_page("vod", "", 0, 20).unwrap()["total"], 1);
+        let cats = e.categories("vod").unwrap();
+        assert!(cats.as_array().unwrap().iter().any(|c| c["id"] == cat && c["locked"] == true));
+        e.set_category_locked(&cat, false);
+        assert_eq!(e.counts()["vod"], 2);
+        assert_eq!(e.items_page("vod", "", 0, 20).unwrap()["total"], 2);
+    }
+
+    #[test]
+    fn colisao_da_previa_confere_o_id_original() {
+        let mut e = Engine::new();
+        e.parsed_cache_begin("s").unwrap();
+        let mut original = Engine::new();
+        original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme A\nhttp://x/movie/a.mp4\n#EXTINF:-1,Filme B\nhttp://x/movie/b.mp4\n", None).unwrap();
+        let page = original.parsed_cache_page("s", "vod", 0, 64).unwrap();
+        e.parsed_cache_push("vod", &page.to_string()).unwrap();
+        let st = e.loading.as_mut().unwrap();
+        let id = st.staging.vod[0].id.clone();
+        st.preview_ids.insert(preview_hash(&id), (Kind::Vod, 1));
+        assert_eq!(preview_lookup(st, &id), Some((Kind::Vod, 0)));
     }
 
     #[test]
@@ -398,6 +451,7 @@ pub struct Engine {
     access_revision: u64,
     recommendation_candidates: Vec<(Kind, u32)>,
     child_counts_cache: RefCell<Option<(u64, u64, Value)>>,
+    history_seeded: HashMap<String, u64>,
     version_indexes: RefCell<[Option<VersionIndex>; 3]>,
     access_index: RefCell<Option<AccessIndex>>,
     access_build: Option<AccessJob>,
@@ -592,8 +646,8 @@ struct M3uLoad {
     merge_job: Option<MergeJob>,
     base_epoch: u64,
     cache_sorted: bool,
-    preview_ids: HashMap<String, (Kind, u32)>,
-    preview_cats: [HashMap<String, Vec<u32>>; 3],
+    preview_ids: HashMap<u64, (Kind, u32)>,
+    preview_access: RefCell<PreviewAccess>,
     pending_plots: HashMap<String, (Kind, String)>,
     base: Option<Url>,
     /// Tamanho do bloco analisado de cada vez.
@@ -618,6 +672,36 @@ struct M3uLoad {
 #[derive(Default)]
 struct M3uReserveJob { kind: usize, pos: usize, counts: [usize; 3], phase: u8, epoch: u64 }
 
+#[derive(Default)]
+struct PreviewAccess {
+    revision: u64,
+    scanned: [usize; 3],
+    allowed: [Vec<u32>; 3],
+    categories: [HashMap<String, Vec<u32>>; 3],
+    category_counts: [HashMap<String, usize>; 3],
+}
+
+fn preview_hash(id: &str) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hash);
+    hash.finish()
+}
+
+fn preview_lookup(st: &M3uLoad, id: &str) -> Option<(Kind, u32)> {
+    let &(kind, pos) = st.preview_ids.get(&preview_hash(id))?;
+    let matches = |kind, pos: u32| match kind {
+        Kind::Live => st.staging.live.get(pos as usize).is_some_and(|x| x.id == id),
+        Kind::Vod => st.staging.vod.get(pos as usize).is_some_and(|x| x.id == id),
+        Kind::Series => st.staging.series.get(pos as usize).is_some_and(|x| x.id == id),
+    };
+    if matches(kind, pos) { return Some((kind, pos)); }
+    // Uma colisão de hash não deve ocultar outro item nem conceder acesso incorreto.
+    for kind in [Kind::Live, Kind::Vod, Kind::Series] {
+        if let Some(pos) = (0..st.staging.len(kind) as u32).find(|pos| matches(kind, *pos)) { return Some((kind, pos)); }
+    }
+    None
+}
+
 fn push_cached_episodes(st: &mut M3uLoad, rows: Vec<Episode>) -> Result<usize, String> {
     if st.incremental_eps_done { return Err("episódios já finalizados".into()); }
     let prefix = format!("{}:", st.source_id);
@@ -640,8 +724,7 @@ fn push_cached_vod(st: &mut M3uLoad, mut rows: Vec<Vod>) -> Result<usize, String
             row.plot = Some(plot);
         }
         let pos = (st.staging.vod.len() + i) as u32;
-        st.preview_ids.insert(row.id.clone(), (Kind::Vod, pos));
-        st.preview_cats[1].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+        st.preview_ids.insert(preview_hash(&row.id), (Kind::Vod, pos));
     }
     st.n_vod += n;
     st.staging.vod.extend(rows);
@@ -760,6 +843,7 @@ impl Engine {
             access_revision: 0,
             recommendation_candidates: Vec::new(),
             child_counts_cache: RefCell::new(None),
+            history_seeded: HashMap::new(),
             version_indexes: RefCell::new([None, None, None]),
             access_index: RefCell::new(None),
             access_build: None,
@@ -862,7 +946,7 @@ impl Engine {
             base_epoch: 0,
             cache_sorted: false,
             preview_ids: HashMap::new(),
-            preview_cats: Default::default(),
+            preview_access: RefCell::new(PreviewAccess::default()),
             pending_plots: HashMap::new(),
             base: base_url,
             chunk: chunk.max(64),
@@ -979,7 +1063,7 @@ impl Engine {
         let st = self.loading.as_mut().ok_or("cache não iniciado")?;
         let n = rows.rows.len();
         for row in rows.rows {
-            match st.preview_ids.get(&row.id).copied() {
+            match preview_lookup(st, &row.id) {
                 Some((Kind::Vod, pos)) if kind == Kind::Vod => st.staging.vod[pos as usize].plot = Some(row.plot),
                 Some((Kind::Series, pos)) if kind == Kind::Series => st.staging.series[pos as usize].plot = Some(row.plot),
                 Some(_) => return Err("tipo de detalhe inválido".into()),
@@ -1083,6 +1167,8 @@ impl Engine {
 
     /// Converte o histórico anterior a esta versão quando o catálogo já está disponível.
     pub fn cache_seed_history(&mut self) {
+        if self.history_seeded.get(&self.user.active_profile) == Some(&self.store.epoch) { return; }
+        self.history_seeded.insert(self.user.active_profile.clone(), self.store.epoch);
         let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
         let mut events: Vec<CacheUse> = self.user.progress.iter().chain(self.user.recommendation_history.iter())
             .filter_map(|(id, progress)| {
@@ -1300,8 +1386,7 @@ impl Engine {
                 let n = rows.len();
                 for (i, row) in rows.iter().enumerate() {
                     let pos = (st.staging.live.len() + i) as u32;
-                    st.preview_ids.insert(row.id.clone(), (Kind::Live, pos));
-                    st.preview_cats[0].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+                    st.preview_ids.insert(preview_hash(&row.id), (Kind::Live, pos));
                 }
                 st.n_live += n;
                 st.staging.live.extend(rows);
@@ -1323,8 +1408,7 @@ impl Engine {
                         row.plot = Some(plot);
                     }
                     let pos = (st.staging.series.len() + i) as u32;
-                    st.preview_ids.insert(row.id.clone(), (Kind::Series, pos));
-                    st.preview_cats[2].entry(row.category_id.clone().unwrap_or_default()).or_default().push(pos);
+                    st.preview_ids.insert(preview_hash(&row.id), (Kind::Series, pos));
                 }
                 st.staging.series.extend(rows);
                 n
@@ -2424,9 +2508,32 @@ impl Engine {
         load.cache_sorted.then_some(&load.staging)
     }
 
+    fn preview_access<'a>(&self, st: &'a M3uLoad) -> std::cell::RefMut<'a, PreviewAccess> {
+        let mut access = st.preview_access.borrow_mut();
+        if access.revision != self.access_revision {
+            *access = PreviewAccess { revision: self.access_revision, ..PreviewAccess::default() };
+        }
+        for kind in [Kind::Live, Kind::Vod, Kind::Series] {
+            let i = kind as usize;
+            while access.scanned[i] < st.staging.len(kind) {
+                let pos = access.scanned[i] as u32;
+                access.scanned[i] += 1;
+                let category = st.staging.category_of(kind, pos);
+                if !locked_in_store(&st.staging, &self.user, self.unlocked, kind, pos) {
+                    access.allowed[i].push(pos);
+                    if let Some(cat) = category { access.categories[i].entry(cat.to_owned()).or_default().push(pos); }
+                }
+                let category_visible = if self.active_child() { !locked_in_store(&st.staging, &self.user, self.unlocked, kind, pos) }
+                    else { !locked_in_store(&st.staging, &self.user, true, kind, pos) };
+                if category_visible { if let Some(cat) = category { *access.category_counts[i].entry(cat.to_owned()).or_default() += 1; } }
+            }
+        }
+        access
+    }
+
     fn preview_pos(&self, id: &str) -> Option<(Kind, u32)> {
         let store = self.preview_store()?;
-        let (kind, pos) = *self.loading.as_ref()?.preview_ids.get(id)?;
+        let (kind, pos) = preview_lookup(self.loading.as_ref()?, id)?;
         (!locked_in_store(store, &self.user, self.unlocked, kind, pos)).then_some((kind, pos))
     }
 
@@ -2652,9 +2759,11 @@ impl Engine {
 
     pub fn counts(&self) -> Value {
         if let Some(store) = self.preview_store() {
-            let unrestricted = !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty());
-            let count = |kind| if unrestricted { store.len(kind) } else { (0..store.len(kind) as u32).filter(|p| !locked_in_store(store, &self.user, self.unlocked, kind, *p)).count() };
-            return json!({"live":count(Kind::Live), "vod":count(Kind::Vod), "series":count(Kind::Series), "epg_channels":0, "epg_matched":0});
+            if !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty()) {
+                return json!({"live":store.live.len(), "vod":store.vod.len(), "series":store.series.len(), "epg_channels":0, "epg_matched":0});
+            }
+            let access = self.preview_access(self.loading.as_ref().expect("prévia em carga"));
+            return json!({"live":access.allowed[0].len(), "vod":access.allowed[1].len(), "series":access.allowed[2].len(), "epg_channels":0, "epg_matched":0});
         }
         if self.active_child() || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty() {
             if let Some((epoch, rev, value)) = self.child_counts_cache.borrow().as_ref() {
@@ -2677,10 +2786,11 @@ impl Engine {
     pub fn categories(&self, kind: &str) -> Result<Value, String> {
         let k = Kind::parse(kind).ok_or("tipo desconhecido")?;
         if let Some(store) = self.preview_store() {
-                let counts = &self.loading.as_ref().expect("prévia em carga").preview_cats[k as usize];
+                let access = self.preview_access(self.loading.as_ref().expect("prévia em carga"));
+                let counts = &access.category_counts[k as usize];
                 let out: Vec<Value> = store.cats[k as usize].iter().filter(|c| !c.hidden).filter_map(|c| {
-                    let count = counts.get(c.id.as_str()).map_or(0, |positions| positions.iter().filter(|p| !locked_in_store(store, &self.user, self.unlocked, k, **p)).count());
-                    (count > 0).then(|| json!({"id": c.id, "name": c.name, "count": count, "locked": false}))
+                    let count = counts.get(c.id.as_str()).copied().unwrap_or(0);
+                    (count > 0).then(|| json!({"id": c.id, "name": c.name, "count": count, "locked": self.user.locked_categories.iter().any(|id| id == &c.id)}))
                 }).collect();
                 return Ok(Value::Array(out));
         }
@@ -2784,6 +2894,12 @@ impl Engine {
         if let Some(store) = self.preview_store() {
                 if !self.unlocked && !category.is_empty() && self.user.locked_categories.iter().any(|id| id == category) {
                     return Ok(json!({"total": 0, "items": [], "locked": true}));
+                }
+                if min_rating10 == 0 && (sort != "rating" || k == Kind::Live) && category != FAVORITES && !(category.is_empty() && !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty())) {
+                    let access = self.preview_access(self.loading.as_ref().expect("prévia em carga"));
+                    let positions: &[u32] = if category.is_empty() { &access.allowed[k as usize] } else { access.categories[k as usize].get(category).map_or(&[], Vec::as_slice) };
+                    let items: Vec<_> = positions.iter().skip(offset).take(limit.min(500)).map(|p| self.summary_from(store, k, *p)).collect();
+                    return Ok(json!({"total": positions.len(), "items": items}));
                 }
                 if category.is_empty() && min_rating10 == 0 && (sort != "rating" || k == Kind::Live) && !self.active_child() && self.user.hidden_categories.is_empty() && self.user.source_selection.disabled.is_empty() && (self.unlocked || self.user.locked_categories.is_empty()) {
                     let total = store.len(k);
@@ -3507,7 +3623,7 @@ impl Engine {
         if let (Some(store), Some((kind, pos))) = (self.preview_store(), self.preview_pos(id)) {
             return Some(self.summary_from(store, kind, pos));
         }
-        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| st.preview_ids.contains_key(id)) { return None; }
+        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| preview_lookup(st, id).is_some()) { return None; }
         if let Some((k, p)) = self.store.by_id.get(id) {
             if self.locked(*k, *p) { return None; }
             return Some(self.summary(*k, *p));
@@ -3526,7 +3642,7 @@ impl Engine {
     }
 
     fn allowed_id(&self, id: &str) -> bool {
-        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| st.preview_ids.contains_key(id)) { return self.preview_pos(id).is_some(); }
+        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| preview_lookup(st, id).is_some()) { return self.preview_pos(id).is_some(); }
         match self.store.by_id.get(id) {
             Some((kind, pos)) => !self.locked(*kind, *pos),
             None => self.home_pos(id).is_some(),
@@ -3535,9 +3651,9 @@ impl Engine {
 
     pub fn can_access_resume(&self, id: &str, series_id: &str) -> bool {
         let staged = self.loading.as_ref().filter(|_| self.preview_store().is_some());
-        if self.store.by_id.contains_key(id) || self.home_preview.by_id.contains_key(id) || staged.is_some_and(|s| s.preview_ids.contains_key(id)) { return self.allowed_id(id); }
+        if self.store.by_id.contains_key(id) || self.home_preview.by_id.contains_key(id) || staged.is_some_and(|s| preview_lookup(s, id).is_some()) { return self.allowed_id(id); }
         if let Some(episode) = self.find_episode(id) { return self.allowed_id(&episode.series_id); }
-        if !series_id.is_empty() && (self.store.by_id.contains_key(series_id) || self.home_preview.by_id.contains_key(series_id) || staged.is_some_and(|s| s.preview_ids.contains_key(series_id))) { return self.allowed_id(series_id); }
+        if !series_id.is_empty() && (self.store.by_id.contains_key(series_id) || self.home_preview.by_id.contains_key(series_id) || staged.is_some_and(|s| preview_lookup(s, series_id).is_some())) { return self.allowed_id(series_id); }
         !self.active_child()
     }
 
@@ -4235,7 +4351,7 @@ impl Engine {
 
     /// Converte qualquer item reproduzível em `Channel` (formato que o núcleo de estado entende).
     fn as_channel(&self, id: &str) -> Option<Channel> {
-        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| st.preview_ids.contains_key(id)) && self.preview_pos(id).is_none() { return None; }
+        if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| preview_lookup(st, id).is_some()) && self.preview_pos(id).is_none() { return None; }
         if let Some((kind, pos)) = self.store.by_id.get(id) {
             if self.locked(*kind, *pos) { return None; }
         } else if self.preview_pos(id).is_none() && self.home_pos(id).is_none() && !self.find_episode(id).is_some_and(|e| self.allowed_id(&e.series_id)) {
@@ -4788,6 +4904,7 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.history_seeded.clear();
         self.access_revision += 1;
         self.ensure_profiles();
         let active = self.user.active_profile.clone();
