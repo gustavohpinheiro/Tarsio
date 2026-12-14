@@ -1815,13 +1815,15 @@ impl Engine {
                 }).collect();
                 return Ok(Value::Array(out));
         }
+        let unrestricted = !self.active_child() && self.user.hidden_categories.is_empty()
+            && self.user.source_selection.disabled.is_empty();
         let mut out: Vec<Value> = self.store.cats[k as usize]
             .iter()
             .filter(|c| !c.hidden)
-            .filter(|c| self.store.by_cat[k as usize].get(&c.id).is_some_and(|items| items.iter().any(|p| if self.active_child() { !self.locked(k, *p) } else { !self.hidden(k, *p) })))
+            .filter(|c| self.store.by_cat[k as usize].get(&c.id).is_some_and(|items| unrestricted || items.iter().any(|p| if self.active_child() { !self.locked(k, *p) } else { !self.hidden(k, *p) })))
             .map(|c| {
                 let count = self.store.by_cat[k as usize].get(&c.id).map_or(0, |items| {
-                    items.iter().filter(|p| if self.active_child() { !self.locked(k, **p) } else { !self.hidden(k, **p) }).count()
+                    if unrestricted { items.len() } else { items.iter().filter(|p| if self.active_child() { !self.locked(k, **p) } else { !self.hidden(k, **p) }).count() }
                 });
                 json!({
                     "id": c.id, "name": c.name, "count": count,
@@ -1829,7 +1831,7 @@ impl Engine {
                 })
             })
             .collect();
-        out.sort_by_key(|c| {
+        if !self.user.category_order.is_empty() { out.sort_by_cached_key(|c| {
             let id = c["id"].as_str().unwrap_or("");
             self.store.by_cat[k as usize].get(id).into_iter().flatten().filter_map(|p| {
                 let source = self.source_of(k, *p)?;
@@ -1837,7 +1839,7 @@ impl Engine {
                 let key = serde_json::to_string(&(source, kind)).ok()?;
                 self.user.category_order.get(&key)?.iter().position(|v| v == id)
             }).min().unwrap_or(usize::MAX)
-        });
+        }); }
         Ok(Value::Array(out))
     }
 
