@@ -2659,7 +2659,8 @@ impl Engine {
             }
             let next = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
                 .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?;
-            self.rt.select_profile(next.id, next.name, None)?;
+            if self.rt.read(|st| st.has_profile_pin(next.id))? { self.rt.choose_after_profile_removal(next.id)?; }
+            else { self.rt.select_profile(next.id, next.name, None)?; }
             access_change.changed = true;
         }
         self.rt.write(|st| st.remove_profile(id))?;
@@ -2694,6 +2695,8 @@ impl Engine {
         Ok(())
     }
 
+    pub fn verify_current_profile_access(&self, id: i64, pin: String) -> Res<bool> { Ok(self.rt.verify_current_profile_access(id, &pin)?) }
+
     pub fn profile_pin_wait_seconds(&self, id: i64) -> Res<u64> { Ok(self.rt.read(|st| st.profile_pin_wait_seconds(id))?) }
 
     pub fn set_profile_pin(&self, id: i64, auth: String, new_pin: String, ask_on_open: bool) -> Res<()> {
@@ -2711,7 +2714,16 @@ impl Engine {
     pub fn set_pin(&self, pin: String) -> Res<()> {
         let _access_gate = lock(&self.access_gate);
         let mut change = self.begin_access_change(true)?;
-        self.rt.write(|st| st.set_pin(&pin))?;
+        self.rt.set_parental_pin(&pin, None)?;
+        change.changed = true;
+        Ok(())
+    }
+
+    pub fn set_pin_with_profiles(&self, pin: String, proofs_json: String) -> Res<()> {
+        let proofs: Vec<(i64, String)> = serde_json::from_str(&proofs_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let _access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false)?;
+        self.rt.set_parental_pin(&pin, Some(&proofs))?;
         change.changed = true;
         Ok(())
     }

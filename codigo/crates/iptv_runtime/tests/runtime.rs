@@ -561,11 +561,20 @@ fn perfil_com_pin_e_sem_pedido_direto_abre_na_escolha() {
     let dir = tempfile::tempdir().unwrap();
     let secrets = Arc::new(MemorySecretStore::new());
     let rt = open(dir.path(), secrets.clone());
-    rt.write(|st| st.set_profile_pin(1, 1, "", "4321", false).unwrap());
+    rt.write(|st| { st.set_pin("123456").unwrap(); st.set_profile_pin(1, 1, "123456", "4321", false).unwrap(); });
     drop(rt);
     let rt = open(dir.path(), secrets);
     assert_eq!(rt.snapshot().profile.id, "0");
     assert_eq!(rt.pending_profile_id(), Some(1));
     assert!(rt.select_profile(1, "Padrão".into(), None).is_err());
     rt.select_profile(1, "Padrão".into(), Some("4321")).unwrap();
+}
+
+#[test]
+fn erros_de_pin_pessoal_nao_bloqueiam_pin_parental_global() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let id = rt.write(|st| { let id = st.add_profile("Ana").unwrap(); st.set_pin("1234").unwrap(); st.set_profile_pin(id, 1, "1234", "4321", true).unwrap(); id });
+    for _ in 0..5 { assert!(rt.select_profile(id, "Ana".into(), Some("0000")).is_err()); }
+    assert!(rt.read(|st| st.verify_pin("1234").unwrap()));
 }

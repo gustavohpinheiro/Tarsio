@@ -1053,7 +1053,27 @@ fn pin_de_perfil_e_independente_e_parental_recupera() {
     st.set_profile_pin(id, id, "1234", "5678", false).unwrap();
     assert!(!st.profile_pin_on_open(id).unwrap());
     assert!(st.verify_profile_pin(id, "5678").unwrap());
-    assert!(st.set_profile_pin(id, id, "5678", "", true).is_err());
+    st.set_profile_pin(id, id, "5678", "", true).unwrap();
+    st.set_profile_pin(id, 1, "123456", "5678", true).unwrap();
     st.set_profile_pin(id, 1, "123456", "", true).unwrap();
     assert!(!st.has_profile_pin(id).unwrap());
+}
+
+#[test]
+fn parental_antes_e_recuperacao_exige_todos_os_perfis_legados() {
+    let mut st = Store::open_in_memory().unwrap();
+    let other = st.add_profile("Ana").unwrap();
+    assert!(st.set_profile_pin(1, 1, "", "1111", true).is_err());
+    st.set_pin("123456").unwrap();
+    st.set_profile_pin(1, 1, "123456", "1111", true).unwrap();
+    st.set_profile_pin(other, 1, "123456", "2222", true).unwrap();
+    st.clear_pin("123456").unwrap();
+    assert!(st.set_pin("9999").is_err());
+    assert!(st.set_pin_with_profiles("9999", &[(1, "1111".into())]).is_err());
+    assert!(st.set_pin_with_profiles("9999", &[(1, "1111".into()), (other, "0000".into())]).is_err());
+    st.set_pin_with_profiles("9999", &[(1, "1111".into()), (other, "2222".into())]).unwrap();
+    for _ in 0..5 { assert!(!st.verify_parental_for_profile(other, "0000").unwrap()); }
+    assert!(st.verify_pin("9999").unwrap(), "tentativas do perfil não bloqueiam o parental");
+    st.set_profile_pin(other, other, "2222", "", true).unwrap();
+    assert!(!st.has_profile_pin(other).unwrap());
 }

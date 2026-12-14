@@ -93,6 +93,59 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn remover_ativo_exige_pin_do_proximo() {
+        let mut e = Engine::new(); e.ensure_profiles(); e.set_pin("1234", "").unwrap();
+        e.add_profile("a", "Ana").unwrap(); e.set_profile_pin("a", "1234", "4321", true).unwrap();
+        e.remove_profile("default").unwrap();
+        assert!(e.user.profile_auth_pending);
+        assert!(e.select_profile("a").is_err());
+        e.select_profile_with_pin("a", "4321").unwrap();
+    }
+
+    #[test]
+    fn protege_dados_pendentes_e_migra_parental_legado() {
+        let old = UserData { pin_salt: "legado".into(), pin_hash: Engine::pin_hash("legado", "1234"), ..Default::default() };
+        let mut e = Engine::new(); e.load_user_json(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert!(e.unlock("1234"));
+        assert!(e.user.parental_credential.is_some()); assert!(e.user.pin_hash.is_empty());
+        e.favorite_folder_create("p", "Privada").unwrap();
+        e.set_progress("episodio", 42, 100, 5);
+        e.set_profile_pin("default", "1234", "4321", true).unwrap();
+        let saved = e.user_json(); let mut restored = Engine::new(); restored.load_user_json(&saved).unwrap();
+        assert_eq!(restored.favorite_folders(), json!([]));
+        assert!(restored.favorite_folder_create("x", "Outro").is_err());
+        restored.set_progress("episodio", 90, 100, 7);
+        assert!(restored.configure_child("default", true, "1234").is_err());
+        restored.select_profile_with_pin("default", "4321").unwrap();
+        assert_eq!(restored.user.progress["episodio"].pos, 42);
+        assert_eq!(restored.favorite_folders().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exige_parental_antes_e_provas_de_todos_os_perfis() {
+        let mut e = Engine::new(); e.ensure_profiles();
+        assert!(e.set_profile_pin("default", "", "1111", true).is_err());
+        e.set_pin("1234", "").unwrap(); e.add_profile("a", "Ana").unwrap();
+        e.set_profile_pin("default", "1234", "1111", true).unwrap();
+        e.set_profile_pin("a", "1234", "2222", true).unwrap();
+        e.change_pin("1234", "", "").unwrap();
+        assert!(e.set_pin("9999", "").is_err());
+        let mut proofs = HashMap::new(); proofs.insert("default".into(), "1111".into());
+        assert!(e.set_pin_with_profiles("9999", &proofs).is_err());
+        proofs.insert("a".into(), "2222".into());
+        let saved = e.user_json();
+        let mut pending = Engine::new(); pending.load_user_json(&saved).unwrap();
+        assert!(pending.user.profile_auth_pending);
+        pending.set_pin_with_profiles("9999", &proofs).unwrap();
+        assert!(pending.user.profile_auth_pending);
+        e.set_pin_with_profiles("9999", &proofs).unwrap();
+        for _ in 0..5 { assert!(!e.verify_parental_for_profile("a", "0000")); }
+        assert!(e.verify_pin("9999"));
+        e.set_profile_pin("default", "1111", "", true).unwrap();
+        assert!(!e.user.profile_pins.contains_key("default"));
+    }
+
+    #[test]
     fn consultas_usam_cache_e_revisao_de_permissoes_o_invalida() {
         let mut e = Engine::new();
         e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1,Canal A\nhttp://x/a.ts\n", None).unwrap();
@@ -143,6 +196,7 @@ pub struct UserData {
     pub recommendation_cleared_at: i64,
     pub pin_salt: String,
     pub pin_hash: String,
+    pub parental_credential: Option<ParentCredential>,
     pub pin_throttle: iptv_core::pin_throttle::PinThrottle,
     pub locked_categories: Vec<String>,
     pub profiles: Vec<Profile>,
@@ -165,6 +219,9 @@ pub struct UserData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParentCredential { salt: [u8; 16], hash: [u8; 32] }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfilePin {
     salt: [u8; 16],
     hash: [u8; 32],
@@ -172,6 +229,8 @@ pub struct ProfilePin {
     ask_on_open: bool,
     #[serde(default)]
     throttle: iptv_core::pin_throttle::PinThrottle,
+    #[serde(default)]
+    parental_throttle: iptv_core::pin_throttle::PinThrottle,
 }
 fn default_true() -> bool { true }
 fn derive_profile_pin(pin: &str, salt: &[u8; 16]) -> [u8; 32] {
@@ -1838,12 +1897,12 @@ impl Engine {
     }
 
     fn is_fav(&self, id: &str) -> bool {
-        self.user.favorites.iter().any(|f| f == id)
+        !self.user.profile_auth_pending && self.user.favorites.iter().any(|f| f == id)
     }
 
     /// Prévia limitada da primeira página enquanto a fonte ainda é validada.
     fn preview_store(&self) -> Option<&Store> {
-        if self.active_child() || (!self.unlocked && !self.user.locked_categories.is_empty())
+        if self.user.profile_auth_pending || self.active_child() || (!self.unlocked && !self.user.locked_categories.is_empty())
             || !self.user.hidden_categories.is_empty() || !self.user.source_selection.disabled.is_empty()
             || !self.store.live.is_empty() || !self.store.vod.is_empty() || !self.store.series.is_empty() {
             return None;
@@ -3756,10 +3815,12 @@ impl Engine {
     // ------------------------------------------------------------ dados do usuário
 
     pub fn vote(&self, id: &str) -> i8 {
+        if self.user.profile_auth_pending { return 0; }
         self.user.votes.get(id).copied().unwrap_or(0)
     }
 
     pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
+        if self.user.profile_auth_pending { return 0; }
         if !matches!(vote, -1 | 1)
             || (self.preview_pos(id).is_none() && !self
                 .store
@@ -3780,6 +3841,7 @@ impl Engine {
     }
 
     pub fn clear_recommendation_history(&mut self, now: i64) {
+        if self.user.profile_auth_pending { return; }
         self.user.votes.clear();
         self.recommendation_revision += 1;
         self.user.recommendation_cleared_at = now;
@@ -3830,6 +3892,7 @@ impl Engine {
     }
 
     pub fn recommendations_begin(&mut self, now: i64, watched: &[String]) -> bool {
+        if self.user.profile_auth_pending { return false; }
         use iptv_core::recommendations::{Ranker, Signal};
         let watched_set: HashSet<&String> = if self.user.recommendation_cleared_at == 0 {
             watched.iter().collect()
@@ -4031,6 +4094,7 @@ impl Engine {
     }
 
     pub fn toggle_favorite(&mut self, id: &str) -> bool {
+        if self.user.profile_auth_pending { return false; }
         self.recommendation_revision += 1;
         if let Some(i) = self.user.favorites.iter().position(|f| f == id) {
             self.user.favorites.remove(i);
@@ -4046,6 +4110,7 @@ impl Engine {
     }
 
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
+        if self.user.profile_auth_pending { return; }
         if self.preview_pos(id).is_none() && !self
             .store
             .by_id
@@ -4071,6 +4136,7 @@ impl Engine {
     }
 
     pub fn set_progress(&mut self, id: &str, pos: i64, dur: i64, now: i64) {
+        if self.user.profile_auth_pending { return; }
         self.recommendation_revision += 1;
         // concluído (>95%): limpa para não ficar em "continuar assistindo"
         if iptv_core::resume::finished(pos, dur) {
@@ -4094,6 +4160,7 @@ impl Engine {
     }
 
     pub fn continue_watching(&self, limit: usize) -> Value {
+        if self.user.profile_auth_pending { return json!([]); }
         let mut list: Vec<(&String, &Progress)> = self.user.progress.iter().collect();
         list.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
         Value::Array(
@@ -4107,6 +4174,7 @@ impl Engine {
     }
 
     pub fn favorites(&self, limit: usize) -> Value {
+        if self.user.profile_auth_pending { return json!([]); }
         Value::Array(
             self.user
                 .favorites
@@ -4118,6 +4186,7 @@ impl Engine {
     }
 
     pub fn favorite_folders(&self) -> Value {
+        if self.user.profile_auth_pending { return json!([]); }
         Value::Array(self.user.favorite_folders.list().iter().map(|f| {
             let count = f.items.iter().filter(|id| self.item(id).is_some()).count();
             json!({"id":f.id, "name":f.name, "count":count})
@@ -4125,33 +4194,40 @@ impl Engine {
     }
 
     pub fn favorite_folder_items(&self, id: &str) -> Result<Value, String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         let folder = self.user.favorite_folders.list().iter().find(|f| f.id == id).ok_or("pasta inexistente")?;
         Ok(Value::Array(folder.items.iter().filter_map(|id| self.item(id)).collect()))
     }
 
     pub fn favorite_folder_create(&mut self, id: &str, name: &str) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         self.user.favorite_folders.create(id, name).map_err(str::to_string)
     }
 
     pub fn favorite_folder_rename(&mut self, id: &str, name: &str) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         self.user.favorite_folders.rename(id, name).map_err(str::to_string)
     }
 
     pub fn favorite_folder_delete(&mut self, id: &str) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         self.user.favorite_folders.delete(id).map_err(str::to_string)
     }
 
     pub fn favorite_folder_transfer(&mut self, origin: Option<&str>, destination: &str, ids: &[String], moving: bool) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         if ids.iter().any(|id| !self.is_fav(id) || self.item(id).is_none()) { return Err("favorito indisponível".into()); }
         self.user.favorite_folders.transfer(origin, destination, ids, moving).map_err(str::to_string)
     }
 
     pub fn favorite_folder_remove(&mut self, folder: &str, ids: &[String]) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         if ids.iter().any(|id| self.item(id).is_none()) { return Err("favorito indisponível".into()); }
         self.user.favorite_folders.remove(folder, ids).map_err(str::to_string)
     }
 
     pub fn set_favorites_batch(&mut self, ids: &[String], on: bool) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         if ids.iter().any(|id| self.item(id).is_none()) { return Err("item indisponível".into()); }
         for id in ids {
             if self.is_fav(id) != on { self.toggle_favorite(id); }
@@ -4248,7 +4324,7 @@ impl Engine {
         if leaving_child || target_locked {
             if pin.is_empty() { return Err("PIN necessário".into()); }
             let own = !leaving_child && target_locked && self.verify_profile_pin(id, pin);
-            let parental = !own && self.has_pin() && self.verify_pin(pin);
+            let parental = !own && self.has_pin() && if target_locked { self.verify_parental_for_profile(id, pin) } else { self.verify_pin(pin) };
             if !own && !parental { return Err("PIN inválido".into()); }
         }
         self.user.profile_auth_pending = false;
@@ -4288,7 +4364,7 @@ impl Engine {
     }
 
     pub fn profile_pin_wait_seconds(&self, id: &str) -> u32 {
-        let profile = self.user.profile_pins.get(id).map_or(0, |p| p.throttle.blocked_until);
+        let profile = self.user.profile_pins.get(id).map_or(0, |p| p.throttle.blocked_until.max(p.parental_throttle.blocked_until));
         profile.max(self.user.pin_throttle.blocked_until).saturating_sub(pin_time()).clamp(0, u32::MAX as i64) as u32
     }
 
@@ -4306,15 +4382,15 @@ impl Engine {
         if !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente".into()); }
         if !new_pin.is_empty() && (!(4..=8).contains(&new_pin.len()) || !new_pin.bytes().all(|b| b.is_ascii_digit())) { return Err("PIN inválido".into()); }
         let exists = self.user.profile_pins.contains_key(id);
-        let own = !new_pin.is_empty() && id == self.user.active_profile && exists && self.verify_profile_pin(id, auth);
-        let parental = !own && self.has_pin() && self.verify_pin(auth);
-        let initial_own = id == self.user.active_profile && !exists && !self.has_pin();
-        if !own && !parental && !initial_own { return Err("PIN inválido".into()); }
+        if !exists && !new_pin.is_empty() && !self.has_pin() { return Err("Defina antes o PIN parental".into()); }
+        let own = id == self.user.active_profile && exists && self.verify_profile_pin(id, auth);
+        let parental = !own && self.has_pin() && if exists { self.verify_parental_for_profile(id, auth) } else { self.verify_pin(auth) };
+        if !own && !parental { return Err("PIN inválido".into()); }
         if new_pin.is_empty() { self.user.profile_pins.remove(id); }
         else {
             let mut salt = [0; 16];
             rand::rng().fill_bytes(&mut salt);
-            self.user.profile_pins.insert(id.into(), ProfilePin { salt, hash: derive_profile_pin(new_pin, &salt), ask_on_open, throttle: Default::default() });
+            self.user.profile_pins.insert(id.into(), ProfilePin { salt, hash: derive_profile_pin(new_pin, &salt), ask_on_open, throttle: Default::default(), parental_throttle: Default::default() });
         }
         Ok(())
     }
@@ -4323,10 +4399,34 @@ impl Engine {
         !self.has_pin() || self.verify_pin(pin)
     }
 
+    fn matches_parental_pin(&mut self, pin: &str) -> bool {
+        if let Some(credential) = &self.user.parental_credential {
+            return same_profile_pin(&derive_profile_pin(pin, &credential.salt), &credential.hash);
+        }
+        let candidate = Self::pin_hash(&self.user.pin_salt, pin);
+        let expected = self.user.pin_hash.as_bytes();
+        let bytes = candidate.as_bytes();
+        let ok = !expected.is_empty() && expected.len() == bytes.len() && expected.iter().zip(bytes).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+        if ok {
+            let mut salt = [0; 16]; rand::rng().fill_bytes(&mut salt);
+            self.user.parental_credential = Some(ParentCredential { salt, hash: derive_profile_pin(pin, &salt) });
+            self.user.pin_salt.clear(); self.user.pin_hash.clear();
+        }
+        ok
+    }
+
+    fn verify_parental_for_profile(&mut self, id: &str, pin: &str) -> bool {
+        let now = pin_time();
+        if self.user.profile_pins.get(id).is_some_and(|p| !p.parental_throttle.allowed(now)) { return false; }
+        let ok = self.matches_parental_pin(pin);
+        if let Some(p) = self.user.profile_pins.get_mut(id) { p.parental_throttle.record(now, ok); }
+        ok
+    }
+
     fn verify_pin(&mut self, pin: &str) -> bool {
         let now = pin_time();
         if !self.user.pin_throttle.allowed(now) { return false; }
-        let ok = self.has_pin() && Self::pin_hash(&self.user.pin_salt, pin) == self.user.pin_hash;
+        let ok = self.matches_parental_pin(pin);
         self.user.pin_throttle.record(now, ok);
         ok
     }
@@ -4338,6 +4438,7 @@ impl Engine {
     pub fn sensitive_allowed(&self) -> bool { !self.user.profile_auth_pending && (!self.active_child() || self.unlocked) }
 
     pub fn configure_child(&mut self, id: &str, child: bool, pin: &str) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
         let profile = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
         profile.child = child;
@@ -4348,6 +4449,7 @@ impl Engine {
     }
 
     pub fn set_child_grant(&mut self, id: &str, source: &str, kind: &str, category: &str, allow: bool, pin: &str) -> Result<(), String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
         let kind = Kind::parse(kind).ok_or("tipo desconhecido")?.category_kind();
         if source.is_empty() || category.is_empty() { return Err("categoria inválida".into()); }
@@ -4361,6 +4463,7 @@ impl Engine {
     }
 
     pub fn child_categories(&mut self, id: &str, pin: &str) -> Result<Value, String> {
+        if self.user.profile_auth_pending { return Err("PIN necessário".into()); }
         if !self.valid_child_pin(pin) { return Err("PIN inválido".into()); }
         let profile = self.user.profiles.iter().find(|p| p.id == id).ok_or("perfil inexistente")?;
         let mut seen = HashSet::new();
@@ -4388,7 +4491,14 @@ impl Engine {
         if self.user.profiles.len() <= 1 || !self.user.profiles.iter().any(|p| p.id == id) { return Err("perfil inexistente ou último perfil".into()); }
         if self.user.active_profile == id {
             let next = self.user.profiles.iter().find(|p| p.id != id).unwrap().id.clone();
-            self.select_profile(&next)?;
+            let protected = self.user.profile_pins.remove(&next);
+            let selection = self.select_profile(&next);
+            if let Some(pin) = protected {
+                self.user.profile_pins.insert(next, pin);
+                self.user.profile_auth_pending = true;
+                self.access_revision += 1;
+            }
+            selection?;
         }
         self.user.profiles.retain(|p| p.id != id);
         self.user.profile_data.remove(id);
@@ -4397,7 +4507,7 @@ impl Engine {
     }
 
     pub fn has_pin(&self) -> bool {
-        !self.user.pin_hash.is_empty()
+        !self.user.pin_hash.is_empty() || self.user.parental_credential.is_some()
     }
 
     fn pin_hash(salt: &str, pin: &str) -> String {
@@ -4407,7 +4517,16 @@ impl Engine {
     /// Define o primeiro PIN parental. Alterações posteriores exigem o PIN atual.
     pub fn set_pin(&mut self, pin: &str, salt: &str) -> Result<(), String> {
         if self.has_pin() || self.active_child() || self.user.profile_auth_pending { return Err("PIN necessário".into()); }
+        if !self.user.profile_pins.is_empty() { return Err("informe o PIN de todos os perfis protegidos".into()); }
         self.store_parental_pin(pin, salt)
+    }
+
+    pub fn set_pin_with_profiles(&mut self, pin: &str, proofs: &HashMap<String, String>) -> Result<(), String> {
+        if self.has_pin() { return Err("PIN necessário".into()); }
+        let ids: Vec<String> = self.user.profile_pins.keys().cloned().collect();
+        if ids.len() != proofs.len() || ids.iter().any(|id| !proofs.contains_key(id)) { return Err("PIN inválido".into()); }
+        for id in ids { if !self.verify_profile_pin(&id, &proofs[&id]) { return Err("PIN inválido".into()); } }
+        self.store_parental_pin(pin, "")
     }
 
     pub fn change_pin(&mut self, current: &str, pin: &str, salt: &str) -> Result<(), String> {
@@ -4421,6 +4540,7 @@ impl Engine {
             self.access_revision += 1;
             self.user.pin_hash.clear();
             self.user.pin_salt.clear();
+            self.user.parental_credential = None;
             self.user.locked_categories.clear();
             self.unlocked = false;
             return Ok(());
@@ -4429,8 +4549,10 @@ impl Engine {
             return Err("o PIN deve ter de 4 a 8 dígitos".into());
         }
         self.access_revision += 1;
-        self.user.pin_salt = salt.to_string();
-        self.user.pin_hash = Self::pin_hash(salt, pin);
+        let _ = salt;
+        let mut salt = [0; 16]; rand::rng().fill_bytes(&mut salt);
+        self.user.parental_credential = Some(ParentCredential { salt, hash: derive_profile_pin(pin, &salt) });
+        self.user.pin_salt.clear(); self.user.pin_hash.clear();
         self.user.pin_throttle = Default::default();
         Ok(())
     }

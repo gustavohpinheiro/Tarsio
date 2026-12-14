@@ -1197,6 +1197,11 @@ impl Engine {
         self.inner.set_pin(pin, salt).map_err(js)
     }
 
+    pub fn set_pin_with_profiles(&mut self, pin: &str, proofs_json: &str) -> Result<(), JsError> {
+        let proofs = serde_json::from_str(proofs_json).map_err(|e: serde_json::Error| js(e.to_string()))?;
+        self.inner.set_pin_with_profiles(pin, &proofs).map_err(js)
+    }
+
     pub fn change_pin(&mut self, current: &str, pin: &str, salt: &str) -> Result<(), JsError> { self.inner.change_pin(current, pin, salt).map_err(js) }
 
     pub fn unlock(&mut self, pin: &str) -> bool {

@@ -180,6 +180,7 @@ impl Store {
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
         tx.commit()?;
         Ok(())
     }
@@ -197,10 +198,10 @@ impl Store {
     pub fn set_profile_pin(&mut self, id: i64, current_id: i64, auth: &str, new: &str, ask_on_open: bool) -> Result<()> {
         let exists = self.has_profile_pin(id)?;
         if !new.is_empty() { Self::validate_pin(new)?; }
-        let own = !new.is_empty() && id == current_id && exists && self.verify_profile_pin(id, auth)?;
-        let parental = !own && self.has_pin()? && self.verify_pin(auth)?;
-        let initial_own = id == current_id && !exists && !self.has_pin()?;
-        if !parental && !own && !initial_own { return Err(StoreError::WrongPin); }
+        if !exists && !new.is_empty() && !self.has_pin()? { return Err(StoreError::NoPin); }
+        let own = id == current_id && exists && self.verify_profile_pin(id, auth)?;
+        let parental = !own && self.has_pin()? && if exists { self.verify_parental_for_profile(id, auth)? } else { self.verify_pin(auth)? };
+        if !parental && !own { return Err(StoreError::WrongPin); }
         let key = Self::profile_pin_key(id);
         let throttle = Self::profile_pin_throttle_key(id);
         let tx = self.conn.transaction()?;
@@ -214,6 +215,7 @@ impl Store {
             tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, value])?;
         }
         tx.execute("DELETE FROM settings WHERE key = ?1", [&throttle])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
         tx.commit()?;
         Ok(())
     }
@@ -224,12 +226,28 @@ impl Store {
         Ok(value.get("ask_on_open").and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
+    /// A tentativa de recuperação não consome o limite global do PIN parental.
+    pub fn verify_parental_for_profile(&self, id: i64, pin: &str) -> Result<bool> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let key = format!("profile.parent_throttle.{id}");
+        let state: Option<String> = tx.query_row("SELECT value FROM settings WHERE key = ?1", [&key], |r| r.get(0)).optional()?;
+        let mut throttle: iptv_core::pin_throttle::PinThrottle = state.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        let now = now_unix();
+        if !throttle.allowed(now) { return Ok(false); }
+        let row: Option<(Vec<u8>, Vec<u8>, u32)> = tx.query_row("SELECT salt, hash, iterations FROM parental WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let ok = row.is_some_and(|(salt, hash, iterations)| ct_eq(&derive(pin, &salt, iterations), &hash));
+        throttle.record(now, ok);
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![key, serde_json::to_string(&throttle)?])?;
+        tx.commit()?;
+        Ok(ok)
+    }
+
     pub fn profile_pin_wait_seconds(&self, id: i64) -> Result<u64> {
         let remaining = |key: &str| -> Result<u64> {
             let state: Option<iptv_core::pin_throttle::PinThrottle> = self.get_setting(key)?.map(|s| serde_json::from_str(&s)).transpose()?;
             Ok(state.map_or(0, |s| s.blocked_until.saturating_sub(now_unix()).max(0) as u64))
         };
-        Ok(remaining(&Self::profile_pin_throttle_key(id))?.max(remaining("pin_throttle")?))
+        Ok(remaining(&Self::profile_pin_throttle_key(id))?.max(remaining(&format!("profile.parent_throttle.{id}"))?).max(remaining("pin_throttle")?))
     }
 
     pub fn verify_profile_pin(&self, id: i64, pin: &str) -> Result<bool> {
@@ -507,6 +525,22 @@ impl Store {
             return Err(StoreError::Invalid(
                 "já existe um PIN; use change_pin".into(),
             ));
+        }
+        if self.profiles()?.iter().any(|p| self.has_profile_pin(p.id).unwrap_or(true)) {
+            return Err(StoreError::Invalid("informe o PIN de todos os perfis protegidos".into()));
+        }
+        self.store_pin(pin)
+    }
+
+    /// Recupera a criação do PIN parental quando há perfis protegidos legados.
+    pub fn set_pin_with_profiles(&mut self, pin: &str, proofs: &[(i64, String)]) -> Result<()> {
+        Self::validate_pin(pin)?;
+        if self.has_pin()? { return Err(StoreError::Invalid("já existe um PIN parental".into())); }
+        let protected: Vec<i64> = self.profiles()?.into_iter().filter_map(|p| match self.has_profile_pin(p.id) { Ok(true) => Some(Ok(p.id)), Ok(false) => None, Err(e) => Some(Err(e)) }).collect::<Result<_>>()?;
+        if protected.len() != proofs.len() || protected.iter().any(|id| proofs.iter().filter(|(given, _)| given == id).count() != 1) { return Err(StoreError::WrongPin); }
+        for id in protected {
+            let proof = &proofs.iter().find(|(given, _)| *given == id).unwrap().1;
+            if !self.verify_profile_pin(id, proof)? { return Err(StoreError::WrongPin); }
         }
         self.store_pin(pin)
     }

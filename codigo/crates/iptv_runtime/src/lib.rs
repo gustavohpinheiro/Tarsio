@@ -310,7 +310,7 @@ impl Runtime {
                 if pin.is_empty() { return Err(iptv_store::StoreError::WrongPin.into()); }
                 // Uma entrada válida no perfil não conta como erro no PIN parental.
                 let own = !leaving_child && target_locked && st.verify_profile_pin(id, pin)?;
-                let parental = !own && st.has_pin()? && st.verify_pin(pin)?;
+                let parental = !own && st.has_pin()? && if target_locked { st.verify_parental_for_profile(id, pin)? } else { st.verify_pin(pin)? };
                 if !own && !parental { return Err(iptv_store::StoreError::WrongPin.into()); }
             }
         }
@@ -332,6 +332,35 @@ impl Runtime {
         drop(gate);
         for effect in effects { self.inner.execute(effect); }
         self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
+    }
+
+    /// Ao remover o perfil ativo, mantém a escolha protegida até a autenticação.
+    pub fn choose_after_profile_removal(&self, next: i64) -> Result<()> {
+        let gate = lock(&self.inner.profile_gate);
+        if !lock(&self.inner.reader).has_profile_pin(next)? { return Err(iptv_store::StoreError::Invalid("perfil não protegido".into()).into()); }
+        lock(&self.inner.writer).set_setting(SETTING_PROFILE, &next.to_string())?;
+        *lock(&self.inner.locked_previous_profile) = None;
+        let effects = lock(&self.inner.core).dispatch(Action::SelectProfile { id: "0".into(), name: String::new() });
+        drop(gate);
+        for effect in effects { if !matches!(effect, Effect::PersistActiveProfile { .. }) { self.inner.execute(effect); } }
+        self.inner.emit(RuntimeEvent::StateChanged);
+        Ok(())
+    }
+
+    pub fn verify_current_profile_access(&self, id: i64, pin: &str) -> Result<bool> {
+        let _gate = lock(&self.inner.profile_gate);
+        if self.snapshot().profile.id.parse::<i64>().ok() != Some(id) { return Ok(false); }
+        let st = lock(&self.inner.reader);
+        if !st.has_profile_pin(id)? { return Ok(false); }
+        if st.verify_profile_pin(id, pin)? { return Ok(true); }
+        Ok(st.has_pin()? && st.verify_parental_for_profile(id, pin)?)
+    }
+
+    pub fn set_parental_pin(&self, pin: &str, proofs: Option<&[(i64, String)]>) -> Result<()> {
+        let _gate = lock(&self.inner.profile_gate);
+        let mut writer = lock(&self.inner.writer);
+        match proofs { Some(proofs) => writer.set_pin_with_profiles(pin, proofs)?, None => writer.set_pin(pin)? }
         Ok(())
     }
 
