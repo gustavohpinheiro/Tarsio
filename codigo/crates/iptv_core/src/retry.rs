@@ -76,13 +76,17 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
         !m[..i].chars().next_back().is_some_and(word) && !m[i + 3..].chars().next().is_some_and(word)
     });
     if contains(&["tn-error:dns", "enotfound", "getaddrinfo", "eai_again"]) || dns_word { return "dns"; }
-    let code = ["erro de mídia", "erro de midia"].iter().find_map(|prefix| m.find(prefix).and_then(|i| m[i + prefix.len()..].trim_start().chars().next().filter(|c| c.is_ascii_digit())))
+    let code = m.match_indices("erro de m").find_map(|(i, _)| {
+            let rest = &m[i + "erro de m".len()..];
+            rest.strip_prefix("ídia").or_else(|| rest.strip_prefix("idia"))
+                .and_then(|tail| tail.trim_start().chars().next().filter(|c| c.is_ascii_digit()))
+        })
         .or_else(|| m.match_indices("media_err").find_map(|(i, _)| {
             let rest = &m[i + 9..];
             let word_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
             let word = &rest[..word_end];
             rest[word_end..].trim_start().chars().next().filter(|c| c.is_ascii_digit())
-                .or_else(|| word.chars().next_back().filter(|c| c.is_ascii_digit()))
+                .or_else(|| word.chars().rev().find(|c| c.is_ascii_digit()))
         }));
     match code { Some('1') => return "aborted", Some('2') => return "network", Some('3') => return "decode", Some('4') => return if played { "network" } else { "unsupported" }, _ => {} }
     if contains(&["not_supported", "invalid_uri", "nosupport"]) { return "unsupported"; }
@@ -132,6 +136,9 @@ mod live_format_tests {
         assert_eq!(player_error_kind("getaddrinfo ENOTFOUND", false), "dns");
         assert_eq!(player_error_kind("manifestLoadError", false), "network");
         assert_eq!(player_error_kind("MEDIA_ERR 3", false), "decode");
+        assert_eq!(player_error_kind("erro de mídia x; erro de mídia 3", false), "decode");
+        assert_eq!(player_error_kind("erro de midia 2; erro de mídia 4", false), "network");
+        assert_eq!(player_error_kind("media_errfoo3bar", false), "decode");
         assert!(retryable_player_error("timeout"));
         assert!(!retryable_player_error("decode"));
     }

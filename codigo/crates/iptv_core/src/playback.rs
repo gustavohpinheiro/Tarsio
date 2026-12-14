@@ -179,6 +179,16 @@ pub fn video_codec(codec: &str) -> &'static str {
 }
 
 pub fn video_hdr(info: &serde_json::Value) -> bool {
+    fn js_string(value: &serde_json::Value, array_element: bool) -> String {
+        match value {
+            serde_json::Value::Null if array_element => String::new(),
+            serde_json::Value::Null => "null".to_owned(),
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Object(_) => "[object Object]".to_owned(),
+            serde_json::Value::Array(values) => values.iter().map(|v| js_string(v, true)).collect::<Vec<_>>().join(","),
+            _ => value.to_string(),
+        }
+    }
     fn marker(s: &str, prefix: &str, suffix: &str) -> bool {
         s.match_indices(prefix).any(|(i, _)| {
             let rest = &s[i + prefix.len()..];
@@ -186,7 +196,7 @@ pub fn video_hdr(info: &serde_json::Value) -> bool {
         })
     }
     info.as_object().is_some_and(|o| o.iter().any(|(key, value)| {
-        let s = match value { serde_json::Value::String(s) => s.clone(), _ => value.to_string() }.to_ascii_lowercase();
+        let s = js_string(value, false).to_ascii_lowercase();
         (key.eq_ignore_ascii_case("hdr") && ["true", "1", "hdr"].contains(&s.as_str()))
             || s.contains("hdr10") || s.contains("hlg") || marker(&s, "smpte", "2084") || s.match_indices("arib").any(|(i, _)| {
                 let rest = &s[i + 4..];
@@ -295,6 +305,8 @@ mod seek_tests {
         assert_eq!(video_codec("AVC1"), "H.264");
         assert!(video_hdr(&serde_json::json!({"transfer": "SMPTE-2084"})));
         assert!(!video_hdr(&serde_json::json!({"hdr": false})));
+        assert!(!video_hdr(&serde_json::json!({"transfer": {"mode": "HDR10"}})));
+        assert!(video_hdr(&serde_json::json!({"transfer": [null, ["SMPTE-2084"]]})));
         let r = VideoRect { x: 0., y: 0., w: 1920., h: 1080. };
         assert_eq!(video_layout(r, "4:3", 0., 0., None, false).rect, VideoRect { x: 240., y: 0., w: 1440., h: 1080. });
         assert_eq!(video_layout(r, "auto", 720., 576., None, true).rect, r);
