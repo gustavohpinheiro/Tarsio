@@ -207,6 +207,7 @@ interface TvCore {
 
     // ---- fontes e organização de categorias
     fun addSourceM3u(name: String, url: String, userAgent: String?): String
+    fun addSourceM3uBytes(name: String, bytes: ByteArray): String = throw UnsupportedOperationException()
     fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?): String
     fun updateSource(
         sourceId: String,
@@ -516,6 +517,7 @@ class EngineCore(
 
     override fun addSourceM3u(name: String, url: String, userAgent: String?) =
         engine.addSourceM3u(name, url, userAgent, null)
+    override fun addSourceM3uBytes(name: String, bytes: ByteArray) = engine.addSourceM3uBytes(name, bytes)
 
     override fun addSourceXtream(
         name: String,

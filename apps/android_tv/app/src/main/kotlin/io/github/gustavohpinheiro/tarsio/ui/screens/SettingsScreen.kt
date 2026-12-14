@@ -1,6 +1,7 @@
 package io.github.gustavohpinheiro.tarsio.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -39,6 +41,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.R
+import io.github.gustavohpinheiro.tarsio.relay.RelayClient
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import android.graphics.Bitmap
 import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.TvCore
@@ -100,7 +106,7 @@ private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
 /** Configurações: perfis/infantil, fontes com saúde, categorias, EPG, IMDb/TMDb, temas, idioma e backup. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}) {
+fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null) {
     val colors = TarsioTheme.colors
     val snap by core.state.collectAsState()
     val ui by vm.ui.collectAsState()
@@ -108,6 +114,8 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val deviceTag = remember { Locale.getDefault().toLanguageTag() }
+    var relayQr by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(snap.child) { if (snap.child) relayQr = null }
 
     LaunchedEffect(snap.sources.size, snap.profileId) { vm.load() }
     LaunchedEffect(Unit) { vm.refreshTmdb() }
@@ -162,6 +170,11 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         }
 
         if (!snap.child) {
+        if (relay?.enabled == true) {
+            item { SectionTitle(stringResource(R.string.relay_title)) }
+            if (relay.paired) item { TvButton(stringResource(R.string.relay_revoke), { relay.revoke() }) }
+            item { TvButton(stringResource(R.string.relay_pair), { relayQr = runCatching { relay.create() }.getOrNull() }) }
+        }
         // ---- fontes (listas ligáveis com saúde)
         item { SectionTitle(stringResource(R.string.settings_sources)) }
         if (snap.sources.isEmpty()) item { Text(stringResource(R.string.settings_no_sources), color = colors.muted) }
@@ -447,6 +460,21 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         item { Text(stringResource(R.string.settings_about), color = colors.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp)) }
         item { Text(stringResource(R.string.imdb_attribution), color = colors.muted, fontSize = 12.sp) }
         item { Text(stringResource(R.string.tmdb_attribution), color = colors.muted, fontSize = 12.sp) }
+    }
+
+    relayQr?.let { url ->
+        Dialog(onDismissRequest = { relayQr = null }) {
+            val bitmap = remember(url) {
+                val matrix = QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 400, 400)
+                Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply {
+                    for (y in 0 until 400) for (x in 0 until 400) setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                }.asImageBitmap()
+            }
+            Column(Modifier.background(colors.surface).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(stringResource(R.string.relay_scan)); Image(bitmap, contentDescription = stringResource(R.string.relay_scan), modifier = Modifier.size(300.dp))
+                TvButton(stringResource(R.string.back), { relayQr = null })
+            }
+        }
     }
 
     // ---- diálogos
