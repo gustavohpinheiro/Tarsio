@@ -40,7 +40,10 @@ class PlaybackController(
     private val context: Context,
     /** Cliente HTTP compartilhado (DNS próprio e redirecionamentos entre protocolos). */
     private val calls: Call.Factory,
+    readPreference: (String) -> String?,
+    writePreference: (String, String) -> Unit,
 ) : PlayerPort {
+    val audioEffects = AudioEffects(readPreference, writePreference)
     private var exo: ExoPlayer? = null
     private var currentBufferMs = 0
 
@@ -71,6 +74,7 @@ class PlaybackController(
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(http))
             .build()
         p.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) { audioEffects.attach(audioSessionId) }
             override fun onPlaybackStateChanged(state: Int) = publish()
             override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
             override fun onTracksChanged(tracks: Tracks) = publish()
@@ -181,6 +185,7 @@ class PlaybackController(
     }
 
     fun release() {
+        audioEffects.release()
         exo?.release()
         exo = null
         _status.value = PlayerStatus()

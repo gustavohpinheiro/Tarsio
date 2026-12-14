@@ -212,4 +212,12 @@
     <string name="tmdb_verify_all">Verify all by poster</string>
     <string name="tmdb_verify_all_hint">Also re-checks matches the title match considers safe; takes longer.</string>
     <string name="tmdb_estimate" formatted="true">First check: ~%1$d items, about %2$s</string>
+    <string name="audio_night">Night mode</string>
+    <string name="audio_on">On</string>
+    <string name="audio_equalizer">Equalizer</string>
+    <string name="audio_dialogue">Dialogue</string>
+    <string name="audio_music">Music</string>
+    <string name="audio_cinema">Cinema</string>
+    <string name="audio_custom">Custom</string>
+    <string name="audio_gain">Amplifier</string>
 </resources>

@@ -212,4 +212,12 @@
     <string name="tmdb_verify_all">Verificar todos pela capa</string>
     <string name="tmdb_verify_all_hint">Também reconfere os casamentos que o título já considera seguros; demora mais.</string>
     <string name="tmdb_estimate" formatted="true">Primeira conferência: ~%1$d itens, cerca de %2$s</string>
+    <string name="audio_night">Modo noturno</string>
+    <string name="audio_on">Ligado</string>
+    <string name="audio_equalizer">Equalizador</string>
+    <string name="audio_dialogue">Diálogos</string>
+    <string name="audio_music">Música</string>
+    <string name="audio_cinema">Cinema</string>
+    <string name="audio_custom">Personalizado</string>
+    <string name="audio_gain">Amplificador</string>
 </resources>

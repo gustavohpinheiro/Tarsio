@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import io.github.gustavohpinheiro.tarsio.core.TvKey
 import io.github.gustavohpinheiro.tarsio.core.formatClock
 import io.github.gustavohpinheiro.tarsio.core.formatDuration
 import io.github.gustavohpinheiro.tarsio.core.progressFraction
+import io.github.gustavohpinheiro.tarsio.player.AudioEffects
 import io.github.gustavohpinheiro.tarsio.player.PlaybackController
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import io.github.gustavohpinheiro.tarsio.player.messageRes
@@ -401,6 +403,9 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
 @Composable
 private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, modifier: Modifier) {
     val status by controller.status.collectAsState()
+    var audioRevision by remember { mutableIntStateOf(0) }
+    val effects = controller.audioEffects
+    @Suppress("UNUSED_VARIABLE") val revision = audioRevision
     LazyColumn(
         modifier.width(380.dp).fillMaxHeight().background(TN.Graphite.copy(alpha = 0.95f)).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -408,6 +413,39 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         item { Text(stringResource(R.string.player_audio), fontSize = 18.sp, color = TN.Turquoise) }
         if (status.audio.isEmpty()) item { Text("—", color = TN.Muted) }
         items(status.audio) { o -> ListRow(o.label, { controller.selectAudio(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
+        item {
+            ListRow(stringResource(R.string.audio_night) + ": " + stringResource(if (effects.night) R.string.audio_on else R.string.player_off),
+                { effects.setNight(!effects.night); audioRevision++ }, selected = effects.night)
+        }
+        item { Text(stringResource(R.string.audio_equalizer), color = TN.Turquoise) }
+        items(AudioEffects.Profile.entries.toList()) { profile ->
+            val label = when (profile) {
+                AudioEffects.Profile.OFF -> R.string.player_off
+                AudioEffects.Profile.DIALOGUE -> R.string.audio_dialogue
+                AudioEffects.Profile.NIGHT -> R.string.audio_night
+                AudioEffects.Profile.MUSIC -> R.string.audio_music
+                AudioEffects.Profile.CINEMA -> R.string.audio_cinema
+                AudioEffects.Profile.CUSTOM -> R.string.audio_custom
+            }
+            ListRow(stringResource(label), { effects.setProfile(profile); audioRevision++ }, selected = effects.profile == profile)
+        }
+        if (effects.profile == AudioEffects.Profile.CUSTOM) {
+            items(5) { band ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvButton("−", { effects.setBand(band, effects.customBands[band] - 100); audioRevision++ })
+                    Text("${band + 1}: ${effects.customBands[band] / 100f} dB", modifier = Modifier.padding(top = 12.dp))
+                    TvButton("+", { effects.setBand(band, effects.customBands[band] + 100); audioRevision++ })
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvButton("−", { effects.setGain(effects.gain - 100); audioRevision++ })
+                Text(stringResource(R.string.audio_gain) + ": " + (effects.gain / 100f) + " dB", modifier = Modifier.padding(top = 12.dp))
+                TvButton("+", { effects.setGain(effects.gain + 100); audioRevision++ })
+            }
+        }
+
         item { Text(stringResource(R.string.player_subtitles), fontSize = 18.sp, color = TN.Turquoise, modifier = Modifier.padding(top = 12.dp)) }
         item { ListRow(stringResource(R.string.player_off), { controller.selectText(null) }, selected = !status.textEnabled, trailing = if (!status.textEnabled) "✓" else null) }
         items(status.text) { o -> ListRow(o.label, { controller.selectText(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }

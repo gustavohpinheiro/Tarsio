@@ -212,4 +212,12 @@
     <string name="tmdb_verify_all">Verificar todos por la carátula</string>
     <string name="tmdb_verify_all_hint">También revisa las coincidencias que el título ya considera seguras; tarda más.</string>
     <string name="tmdb_estimate" formatted="true">Primera comprobación: ~%1$d elementos, unos %2$s</string>
+    <string name="audio_night">Modo nocturno</string>
+    <string name="audio_on">Activado</string>
+    <string name="audio_equalizer">Ecualizador</string>
+    <string name="audio_dialogue">Diálogos</string>
+    <string name="audio_music">Música</string>
+    <string name="audio_cinema">Cine</string>
+    <string name="audio_custom">Personalizado</string>
+    <string name="audio_gain">Amplificador</string>
 </resources>
