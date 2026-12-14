@@ -73,6 +73,7 @@ data class PlayerUiState(
     /** Próximo episódio oferecido quando o atual passou de 95%. */
     val nextEpisode: MediaItem? = null,
     val nextSeconds: Int = 0,
+    val autoNextEpisode: Boolean = true,
     val sleepMinutes: Int = 0,
     val sleepFinished: Boolean = false,
     val invertChannels: Boolean = false,
@@ -100,9 +101,12 @@ class PlayerViewModel(
     private val _state = MutableStateFlow(PlayerUiState(reconnectMax = core.playbackRetryCount()))
     val state: StateFlow<PlayerUiState> get() = _state
 
+    private var ended = false
     private var lastOnline = true
     private var triedAlternate = false
     private var currentAccountFormat = "ts"
+    private data class SeriesMarkers(val start: Double? = null, val end: Double? = null, val credits: Double? = null)
+    private var markers = SeriesMarkers()
     private var nextDeadline = 0.0
     private var sleepDeadline = 0.0
     private var seekJob: Job? = null
@@ -119,7 +123,7 @@ class PlayerViewModel(
     private var formatJob: Job? = null
     private var connectionJob: Job? = null
     private var checkingSource: String? = null
-    private data class ConnectionSample(val active: Long?, val maximum: Long?, val checkedAt: Double)
+    private data class ConnectionSample(val active: Long?, val maximum: Long?, val checkedAt: Double, val includesSelf: Boolean)
     private val connectionSamples = mutableMapOf<String, ConnectionSample>()
     private var playingSince = 0L
     private var watchedEpisodes: Set<String> = emptySet()
@@ -130,7 +134,7 @@ class PlayerViewModel(
 
     /** Abre [item] com a [queue] de onde ele veio (CH± e próximo episódio). */
     fun open(item: MediaItem, queue: List<MediaItem> = listOf(item), resume: ResumeChoice = ResumeChoice.Ask) {
-        _state.update { it.copy(invertChannels = core.prefGet("player.invert_channels") == "1") }
+        _state.update { it.copy(invertChannels = core.prefGet("player.invert_channels") == "1", autoNextEpisode = core.autoNextEpisode()) }
         this.queue = queue.ifEmpty { listOf(item) }
         index = this.queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         _state.update { it.copy(queueSize = this.queue.size, message = null) }
@@ -144,6 +148,7 @@ class PlayerViewModel(
     }
 
     private fun start(item: MediaItem, resumeCatchup: ProgrammeItem?, resume: ResumeChoice = ResumeChoice.Ask) {
+        val includesCurrent = playingSince != 0L && _state.value.item?.sourceId == item.sourceId
         saveProgress()
         seekJob?.cancel()
         seekTarget = null
@@ -154,6 +159,9 @@ class PlayerViewModel(
         retryAttempt = 0
         playingSince = 0
         nextDeadline = 0.0
+        sleepDeadline = 0.0
+        ended = false
+        markers = SeriesMarkers()
         triedAlternate = false
         catchupProgramme = resumeCatchup
         _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it }
@@ -169,10 +177,10 @@ class PlayerViewModel(
             it.copy(
                 liveFormat = if (xtream && resumeCatchup == null) channelFormat else "", accountFormat = currentAccountFormat, connectionWarning = false,
                 item = item, catalogQuality = core.parseQuality(item.title, item.group).badges.joinToString(" · ") { it.label }, info = null, loading = true, message = null, catchup = resumeCatchup != null,
-                resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null,
+                resumePrompt = null, reconnecting = 0, fault = null, nextEpisode = null, sleepMinutes = 0, sleepFinished = false,
             )
         }
-        if (xtream) checkConnections(item.sourceId)
+        if (xtream) checkConnections(item.sourceId, includesCurrent)
         startJob = viewModelScope.launch {
             val result = withContext(io) {
                 runCatching {
@@ -184,10 +192,17 @@ class PlayerViewModel(
                     }
                     val nn = if (item.kind == MediaKind.LIVE) core.nowNext(listOf(item.id)).firstOrNull() else null
                     if (item.kind == MediaKind.LIVE && resumeCatchup == null) rememberLive(item)
-                    info to nn
+                    val series = item.parentId
+                    val marks = if (item.kind == MediaKind.EPISODE && series != null) SeriesMarkers(
+                        core.prefGet("intro.$series.start")?.toDoubleOrNull(),
+                        core.prefGet("intro.$series.end")?.toDoubleOrNull(),
+                        core.prefGet("credits.$series")?.toDoubleOrNull(),
+                    ) else SeriesMarkers()
+                    Triple(info, nn, marks)
                 }
             }
-            result.onSuccess { (info, nn) ->
+            result.onSuccess { (info, nn, marks) ->
+                markers = marks
                 val ask = resume == ResumeChoice.Ask && info.resumeSecs >= MIN_PROMPT_SECS && !info.isLive
                 when {
                     ask -> _state.update { it.copy(info = info, nowNext = nn, loading = false, resumePrompt = info) }
@@ -204,7 +219,7 @@ class PlayerViewModel(
     }
 
     /** A consulta de conta é compartilhada entre zappings e expira rapidamente. */
-    private fun checkConnections(sourceId: String) {
+    private fun checkConnections(sourceId: String, includesCurrent: Boolean) {
         val now = clockMs() / 1000.0
         val cached = connectionSamples[sourceId]
         if (cached != null && now - cached.checkedAt in 0.0..CONNECTION_CACHE_SECS) {
@@ -217,7 +232,7 @@ class PlayerViewModel(
         connectionJob = viewModelScope.launch {
             val counts = withContext(io) { runCatching { core.xtreamConnections(sourceId) }.getOrNull() }
             val checkedAt = clockMs() / 1000.0
-            val sample = ConnectionSample(counts?.first, counts?.second, checkedAt)
+            val sample = ConnectionSample(counts?.first, counts?.second, checkedAt, includesCurrent || (playingSince != 0L && _state.value.item?.sourceId == sourceId))
             connectionSamples[sourceId] = sample
             checkingSource = null
             showConnectionWarning(sourceId, sample, checkedAt)
@@ -228,7 +243,7 @@ class PlayerViewModel(
         val active = sample.active ?: return
         val maximum = sample.maximum ?: return
         if (_state.value.item?.sourceId == sourceId &&
-            core.connectionWarning(false, maximum.toDouble(), active.toDouble(), sample.checkedAt, now)) {
+            core.connectionWarning(false, maximum.toDouble(), core.otherConnections(active.toDouble(), sample.includesSelf), sample.checkedAt, now)) {
             _state.update { it.copy(connectionWarning = true) }
         }
     }
@@ -269,6 +284,12 @@ class PlayerViewModel(
         _state.update { it.copy(invertChannels = value) }
     }
 
+    fun setAutoNextEpisode(enabled: Boolean) {
+        core.setAutoNextEpisode(enabled)
+        nextDeadline = 0.0
+        _state.update { it.copy(autoNextEpisode = enabled, nextEpisode = null, nextSeconds = 0) }
+    }
+
     fun setSleep(minutes: Int) {
         sleepDeadline = core.sleepDeadline(clockMs().toDouble(), minutes.toDouble())
         _state.update { it.copy(sleepMinutes = minutes, sleepFinished = false) }
@@ -278,7 +299,9 @@ class PlayerViewModel(
         val series = _state.value.item?.parentId ?: return
         if (point !in listOf("intro_start", "intro_end", "credits")) return
         val key = when (point) { "intro_start" -> "intro.$series.start"; "intro_end" -> "intro.$series.end"; else -> "credits.$series" }
-        core.prefSet(key, port.positionMs().toString())
+        val value = port.positionMs().toDouble()
+        markers = when (point) { "intro_start" -> markers.copy(start = value); "intro_end" -> markers.copy(end = value); else -> markers.copy(credits = value) }
+        core.prefSet(key, value.toLong().toString())
     }
 
     fun skipIntro() { _state.value.introTargetMs?.let(port::seekTo) }
@@ -318,14 +341,14 @@ class PlayerViewModel(
         if (item?.kind == MediaKind.EPISODE) {
             val pos = port.positionMs().toDouble()
             val duration = port.durationMs().toDouble()
-            val series = item.parentId
-            val introStart = series?.let { core.prefGet("intro.$it.start")?.toDoubleOrNull() }
-            val introEnd = series?.let { core.prefGet("intro.$it.end")?.toDoubleOrNull() }
+            val introStart = markers.start
+            val introEnd = markers.end
             val target = if (introStart != null && introEnd != null) core.introTarget(pos, introStart, introEnd)?.toLong() else null
-            val credits = series?.let { core.prefGet("credits.$it")?.toDoubleOrNull() }
+            val credits = markers.credits
+            val automatic = _state.value.autoNextEpisode
             val next = nextUnwatchedIndex()?.let { queue[it] }
-            if (next != null && core.nextOffer(true, playing, false, core.nextEpisodeDue(pos, duration, credits))) {
-                if (nextDeadline == 0.0) nextDeadline = core.nextDeadline(now, true)
+            if (next != null && core.nextOffer(automatic, playing, ended, core.nextEpisodeDue(pos, duration, credits))) {
+                if (nextDeadline == 0.0) nextDeadline = core.nextDeadline(now, automatic)
                 val remaining = core.nextSeconds(nextDeadline, now).toInt()
                 _state.update { it.copy(nextEpisode = next, nextSeconds = remaining, introTargetMs = target) }
                 if (nextDeadline > 0 && now >= nextDeadline) { nextDeadline = 0.0; playNextEpisode() }
@@ -418,13 +441,20 @@ class PlayerViewModel(
 
     /** O vídeo terminou: marca como concluído e, em séries, passa ao próximo episódio da fila. */
     fun onEnded() {
+        ended = true
         val item = _state.value.item ?: return
         if (item.kind == MediaKind.EPISODE || item.kind == MediaKind.MOVIE) {
             val dur = port.durationMs().takeIf { it > 0 }?.div(1000)
             if (dur != null) writeProgress(item, dur, dur, blocking = false)
         }
         if (item.kind == MediaKind.EPISODE) {
-            nextUnwatchedIndex()?.let { index = it; start(queue[it], null) }
+            nextUnwatchedIndex()?.let { next ->
+                val automatic = _state.value.autoNextEpisode
+                if (core.nextOffer(automatic, false, true, true)) {
+                    if (automatic) { index = next; start(queue[next], null) }
+                    else { nextDeadline = core.nextDeadline(clockMs().toDouble(), false); _state.update { it.copy(nextEpisode = queue[next], nextSeconds = 0, osdVisible = true) } }
+                }
+            }
         }
     }
 
@@ -565,7 +595,10 @@ class PlayerViewModel(
         formatJob = viewModelScope.launch {
             val result = withContext(io) { runCatching { core.playbackLiveFormat(item.sourceId, item.id, format) } }
             result.onSuccess { begin(it, _state.value.nowNext) }
-                .onFailure { _state.update { state -> state.copy(loading = false, fault = PlayerFault.Other, diagnosticKind = "unsupported") } }
+                .onFailure { error ->
+                    val diagnostic = core.playbackDiagnostic(error.message.orEmpty(), lastOnline, false, null)
+                    _state.update { state -> state.copy(loading = false, fault = PlayerFault.Other, diagnosticKind = diagnostic) }
+                }
         }
     }
     fun dismissConnectionWarning() = _state.update { it.copy(connectionWarning = false) }
@@ -587,6 +620,9 @@ class PlayerViewModel(
         formatJob?.cancel()
         connectionJob?.cancel()
         checkingSource = null
+        sleepDeadline = 0.0
+        nextDeadline = 0.0
+        markers = SeriesMarkers()
         seekJob?.cancel()
         seekTarget = null
         seekRepeats = 0

@@ -376,4 +376,5 @@
     <string name="err_auth_failed">Autenticación rechazada.</string>
     <string name="err_missing_secret">Credencial no disponible en el almacén del dispositivo.</string>
     <string name="err_cancelled">Operación cancelada.</string>
+    <string name="player_auto_next">Reproducir el siguiente episodio automáticamente</string>
 </resources>

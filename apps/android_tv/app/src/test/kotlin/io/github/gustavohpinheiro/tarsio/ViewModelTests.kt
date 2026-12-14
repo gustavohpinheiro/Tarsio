@@ -206,6 +206,69 @@ class PlayerViewModelTest : VmTest() {
         assertTrue(core.calls.none { it.startsWith("progress:c1") })
     }
 
+    @Test fun proximoEpisodioAutomaticoPodeSerDesligadoEPersistido() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        val episodes = listOf(item("e1", MediaKind.EPISODE), item("e2", MediaKind.EPISODE))
+        vm.open(episodes[0], episodes); advanceUntilIdle()
+        assertTrue(vm.state.value.autoNextEpisode)
+        vm.setAutoNextEpisode(false)
+        vm.onEnded(); advanceUntilIdle()
+        assertEquals(1, port.played.size)
+        assertEquals("e2", vm.state.value.nextEpisode?.id)
+        vm.tick(false)
+        assertEquals("e2", vm.state.value.nextEpisode?.id)
+        vm.close(); vm.open(episodes[0], episodes); advanceUntilIdle()
+        assertFalse(vm.state.value.autoNextEpisode)
+        assertEquals("0", core.prefGet("player.auto_next_episode"))
+    }
+
+    @Test fun temporizadorNaoSobreviveAoFecharOuAbrirOutroItem() = runTest(dispatcher) {
+        var now = 1000L
+        val core = object : StubCore() {
+            override fun sleepDeadline(now: Double, minutes: Double) = now + minutes * 60000
+            override fun sleepDue(deadline: Double, now: Double, loading: Boolean, ended: Boolean) = deadline > 0 && now >= deadline
+        }
+        val port = FakePlayer()
+        val vm = PlayerViewModel(core, port, dispatcher) { now }
+        vm.open(item("c1")); advanceUntilIdle(); vm.setSleep(1)
+        vm.open(item("c2")); advanceUntilIdle(); now += 61000; vm.tick()
+        assertFalse(port.stopped)
+        vm.setSleep(1); vm.close(); port.stopped = false
+        vm.open(item("c3")); advanceUntilIdle(); now += 61000; vm.tick()
+        assertFalse(port.stopped)
+        assertEquals(0, vm.state.value.sleepMinutes)
+    }
+
+    @Test fun marcasSaoLidasUmaVezPorEpisodio() = runTest(dispatcher) {
+        var reads = 0
+        val core = object : StubCore() {
+            override fun prefGet(key: String): String? { if (key.startsWith("intro.") || key.startsWith("credits.")) reads++; return super.prefGet(key) }
+        }
+        val vm = PlayerViewModel(core, FakePlayer(), dispatcher)
+        val episodes = listOf(item("e1", MediaKind.EPISODE).copy(parentId = "serie"), item("e2", MediaKind.EPISODE).copy(parentId = "serie"))
+        vm.open(episodes[0], episodes); advanceUntilIdle()
+        assertEquals(3, reads)
+        repeat(20) { vm.tick() }
+        assertEquals(3, reads)
+        vm.onEnded(); advanceUntilIdle()
+        assertEquals(6, reads)
+    }
+
+    @Test fun conexaoPropriaNaoAcionaLimiteDeUmaConexao() = runTest(dispatcher) {
+        var now = 100000L
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val core = object : StubCore() {
+            override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
+            override fun xtreamConnections(sourceId: String) = 1L to 1L
+            override fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double) = active >= max
+        }
+        val vm = PlayerViewModel(core, FakePlayer(), dispatcher) { now }
+        val channels = listOf(item("c1"), item("c2"))
+        vm.open(channels[0], channels); advanceUntilIdle(); vm.onPlaying()
+        now += 61000; vm.next(); advanceUntilIdle()
+        assertFalse(vm.state.value.connectionWarning)
+    }
+
     @Test fun proximoEpisodioAoTerminar() = runTest(dispatcher) {
         val (_, port, vm) = setup()
         val eps = (1..3).map { item("e$it", MediaKind.EPISODE) }
@@ -287,6 +350,22 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("unsupported", vm.state.value.diagnosticKind)
     }
 
+    @Test fun falhaAoTrocarFormatoUsaDiagnosticoDoNucleo() = runTest(dispatcher) {
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val core = object : StubCore() {
+            override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
+            override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
+                if (format == "hls") throw IllegalStateException("falha de rede")
+                return playbackRequest(MediaKind.LIVE, sourceId, itemId)
+            }
+            override fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?) = if (message.contains("rede")) "network" else "unknown"
+        }
+        val vm = PlayerViewModel(core, FakePlayer(), dispatcher)
+        vm.open(item("c1")); advanceUntilIdle()
+        vm.switchLiveFormat(); advanceUntilIdle()
+        assertEquals("network", vm.state.value.diagnosticKind)
+    }
+
     @Test fun avisoDeConexoesAcompanhaZappingSemNovaAutenticacao() = runTest(dispatcher) {
         var calls = 0
         var now = 100_000L
@@ -336,6 +415,22 @@ class PlayerViewModelTest : VmTest() {
         vm.onPlaying()
         assertTrue(calls.contains("salvar:c1:hls:ts"))
         assertEquals(2, port.played.size)
+    }
+
+    @Test fun errosHttpDoClienteNaoRetentamMasServidorERedeSim() = runTest(dispatcher) {
+        for ((fault, expected) in listOf(
+            io.github.gustavohpinheiro.tarsio.player.PlayerFault.Http(404) to 1,
+            io.github.gustavohpinheiro.tarsio.player.PlayerFault.Http(403) to 1,
+            io.github.gustavohpinheiro.tarsio.player.PlayerFault.Other to 1,
+            io.github.gustavohpinheiro.tarsio.player.PlayerFault.Http(503) to 2,
+            io.github.gustavohpinheiro.tarsio.player.PlayerFault.Network to 2,
+        )) {
+            val (_, port, vm) = setup()
+            vm.open(item("m", kind = MediaKind.MOVIE)); advanceUntilIdle()
+            vm.onFault(fault); advanceUntilIdle()
+            assertEquals(expected, port.played.size)
+            vm.close()
+        }
     }
 
     @Test fun temporizadorUsaPrazoEDecisaoDoNucleo() = runTest(dispatcher) {

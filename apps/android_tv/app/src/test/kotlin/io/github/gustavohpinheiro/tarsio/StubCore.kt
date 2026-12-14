@@ -58,6 +58,7 @@ fun snapshot() = AppSnapshot(
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
 open class StubCore : TvCore {
     override fun playerErrorKind(message: String, played: Boolean) = when {
+        message == "http 404" || message == "http 403" -> "http_client"
         message.contains("dns") -> "dns"
         message.contains("codec") -> "decode"
         message.contains("timeout") -> "timeout"
@@ -66,8 +67,11 @@ open class StubCore : TvCore {
     }
     override fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?) =
         if (!online) "offline" else if (message.contains("codec")) "unsupported" else "unknown"
-    override fun retryablePlayerError(kind: String) = kind in listOf("network", "timeout", "aborted", "unknown")
+    override fun retryablePlayerError(kind: String) = kind in listOf("network", "timeout", "aborted")
     override fun playbackRetryDelay(attempt: Int) = listOf(1000L, 3000L, 6000L).getOrNull(attempt)
+    override fun otherConnections(active: Double, includesSelf: Boolean) = if (includesSelf) (active - 1).coerceAtLeast(0.0) else active
+    override fun autoNextEpisode() = prefGet("player.auto_next_episode") != "0"
+    override fun setAutoNextEpisode(enabled: Boolean) = prefSet("player.auto_next_episode", if (enabled) "1" else "0")
     override fun nextEpisodeDue(position: Double, duration: Double, credits: Double?) = duration > 0 && position >= duration - 20000
     override fun nextOffer(automatic: Boolean, playing: Boolean, ended: Boolean, due: Boolean) = if (automatic) (playing || ended) && due else ended
     override fun nextDeadline(now: Double, automatic: Boolean) = if (automatic) now + 10000 else 0.0

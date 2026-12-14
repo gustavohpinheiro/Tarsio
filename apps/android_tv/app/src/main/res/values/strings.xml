@@ -376,4 +376,5 @@
     <string name="err_auth_failed">Autenticação recusada.</string>
     <string name="err_missing_secret">Chave indisponível no cofre do aparelho.</string>
     <string name="err_cancelled">Operação cancelada.</string>
+    <string name="player_auto_next">Reproduzir próximo episódio automaticamente</string>
 </resources>

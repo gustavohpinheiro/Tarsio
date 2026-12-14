@@ -87,6 +87,9 @@ interface TvCore {
     fun videoHdr(info: String): Boolean = false
     fun subtitleDelay(delay: Double): Double = delay
     fun nextEpisodeDue(position: Double, duration: Double, credits: Double?): Boolean = false
+    fun autoNextEpisode(): Boolean = true
+    fun setAutoNextEpisode(enabled: Boolean) {}
+    fun otherConnections(active: Double, includesSelf: Boolean): Double = active
     fun nextOffer(automatic: Boolean, playing: Boolean, ended: Boolean, due: Boolean): Boolean = false
     fun nextDeadline(now: Double, automatic: Boolean): Double = 0.0
     fun nextSeconds(deadline: Double, now: Double): Double = 0.0
@@ -416,6 +419,9 @@ class EngineCore(
     override fun videoHdr(info: String) = engine.videoHdr(info)
     override fun subtitleDelay(delay: Double) = engine.subtitleDelay(delay, false)
     override fun nextEpisodeDue(position: Double, duration: Double, credits: Double?) = engine.nextEpisodeDue(position, duration, credits)
+    override fun autoNextEpisode() = engine.autoNextEpisode()
+    override fun setAutoNextEpisode(enabled: Boolean) = engine.setAutoNextEpisode(enabled)
+    override fun otherConnections(active: Double, includesSelf: Boolean) = engine.otherConnections(active, includesSelf)
     override fun nextOffer(automatic: Boolean, playing: Boolean, ended: Boolean, due: Boolean) = engine.nextOffer(automatic, playing, ended, due)
     override fun nextDeadline(now: Double, automatic: Boolean) = engine.nextDeadline(now, automatic)
     override fun nextSeconds(deadline: Double, now: Double) = engine.nextSeconds(deadline, now)

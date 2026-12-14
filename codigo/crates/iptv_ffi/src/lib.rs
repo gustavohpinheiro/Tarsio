@@ -2687,6 +2687,12 @@ impl Engine {
             .filter(|v| !v.is_empty())
     }
 
+    /// A reprodução automática é ativada por padrão.
+    pub fn auto_next_episode(&self) -> bool { self.pref_get("player.auto_next_episode".into()).as_deref() != Some("0") }
+    pub fn set_auto_next_episode(&self, enabled: bool) -> Res<()> {
+        self.pref_set("player.auto_next_episode".into(), Some(if enabled { "1" } else { "0" }.into()))
+    }
+
     pub fn pref_set(&self, key: String, value: Option<String>) -> Res<()> {
         let v = value.unwrap_or_default();
         Ok(self

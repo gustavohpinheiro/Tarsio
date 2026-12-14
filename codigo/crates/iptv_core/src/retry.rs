@@ -64,7 +64,7 @@ pub fn playback_retry_count() -> u32 { PLAYBACK_DELAYS.len() as u32 }
 
 /// Escolhe formato alternativo apenas quando a abertura ou o decodificador falham.
 pub fn alternate_live_format(live: bool, current: &str, tried: bool, has_open: bool, played: bool, error: &str, online: bool) -> &'static str {
-    if !live || current.is_empty() || tried || !has_open || error == "dns" || !online || (played && error != "unsupported" && error != "decode") { return ""; }
+    if !live || current.is_empty() || tried || !has_open || ["dns", "http_client", "unknown"].contains(&error) || !online || (played && error != "unsupported" && error != "decode") { return ""; }
     if current == "ts" { "hls" } else { "ts" }
 }
 
@@ -93,6 +93,14 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
     match code { Some('1') => return "aborted", Some('2') => return "network", Some('3') => return "decode", Some('4') => return if played { "network" } else { "unsupported" }, _ => {} }
     if contains(&["not_supported", "invalid_uri", "nosupport"]) { return "unsupported"; }
     if contains(&["timeout", "tempo esgotado"]) || m.match_indices("time").any(|(i, _)| m[i + 4..].chars().skip(1).collect::<String>().starts_with("out")) { return "timeout"; }
+    if let Some(status) = m.strip_prefix("http ").and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()).and_then(|s| s.parse::<u16>().ok()) {
+        match status {
+            408 => return "timeout",
+            429 | 500..=599 => return "network",
+            400..=499 => return "http_client",
+            _ => {}
+        }
+    }
     let http5 = m.match_indices("http 5").any(|(i, _)| m[i + 6..].chars().take(2).filter(|c| c.is_ascii_digit()).count() == 2);
     if contains(&["network", "connection_failed", "manifestload", "levelload", "fragload", "erro de rede", "failed to fetch"]) || http5 { return "network"; }
     if contains(&["decode", "bufferappend", "media_error", "mediaerror", "codec"]) { return "decode"; }
@@ -100,7 +108,7 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
 }
 
 /// Indica se o código de erro permite reconexão automática.
-pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted", "unknown"].contains(&kind) }
+pub fn retryable_player_error(kind: &str) -> bool { ["network", "timeout", "aborted"].contains(&kind) }
 /// Decide se há contexto e erro adequados para reconectar.
 pub fn can_reconnect(has_open: bool, played: bool, has_id: bool, kind: &str) -> bool {
     has_open && played && has_id && retryable_player_error(kind)
@@ -147,6 +155,11 @@ mod live_format_tests {
         assert_eq!(player_error_kind("erro de mídia x; erro de mídia 3", false), "decode");
         assert_eq!(player_error_kind("erro de midia 2; erro de mídia 4", false), "network");
         assert_eq!(player_error_kind("media_errfoo3bar", false), "decode");
+        assert_eq!(player_error_kind("http 404", false), "http_client");
+        assert_eq!(player_error_kind("http 403", false), "http_client");
+        assert_eq!(player_error_kind("http 503", false), "network");
+        assert!(!retryable_player_error("http_client"));
+        assert!(!retryable_player_error("unknown"));
         assert!(retryable_player_error("timeout"));
         assert!(!retryable_player_error("decode"));
     }

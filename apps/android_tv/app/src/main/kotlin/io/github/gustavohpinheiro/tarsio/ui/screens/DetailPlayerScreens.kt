@@ -960,7 +960,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 Text(resolveCoreText(err), color = TN.Muted, fontSize = 15.sp, modifier = Modifier.padding(vertical = 10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton(stringResource(R.string.player_retry), { vm.retry() }, primary = true)
-                    if (st.liveFormat.isNotBlank()) TvButton(stringResource(R.string.player_switch_format), vm::switchLiveFormat)
+                    if (st.liveFormat.isNotBlank() && !controller.core.state.collectAsState().value.child) TvButton(stringResource(R.string.player_switch_format), vm::switchLiveFormat)
                     TvButton(stringResource(R.string.back), onExit)
                 }
             }
@@ -1082,6 +1082,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
             item { ListRow(stringResource(R.string.mark_intro_end), { vm.markSeriesPoint("intro_end") }) }
             item { ListRow(stringResource(R.string.mark_credits), { vm.markSeriesPoint("credits") }) }
         }
+        item { ListRow(stringResource(R.string.player_auto_next), { vm.setAutoNextEpisode(!playerState.autoNextEpisode) }, selected = playerState.autoNextEpisode) }
         item { Text(stringResource(R.string.sleep_timer), color = TN.Turquoise) }
         items(listOf(0, 15, 30, 60, 120)) { minutes ->
             ListRow(if (minutes == 0) stringResource(R.string.player_off) else stringResource(R.string.duration_minutes, minutes.toString()), { vm.setSleep(minutes) }, selected = playerState.sleepMinutes == minutes)
