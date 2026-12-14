@@ -207,13 +207,16 @@ impl GuideSourceJob {
                                 truncate_chars(d, MAX_DESC_CHARS);
                             }
                             self.kept += 1;
-                            self.programmes_by_epg
-                                .entry(p.channel_id.clone())
-                                .or_default()
-                                .push(p);
+                            use std::collections::hash_map::Entry;
+                            match self.programmes_by_epg.entry(p.channel_id.clone()) {
+                                Entry::Occupied(mut entry) => entry.get_mut().push(p),
+                                Entry::Vacant(entry) => {
+                                    self.keys.push(p.channel_id.clone());
+                                    entry.insert(vec![p]);
+                                }
+                            }
                         }
                         None => {
-                            self.keys = self.programmes_by_epg.keys().cloned().collect();
                             self.pos = 0;
                             self.phase = 1;
                             return Ok(true);
@@ -278,10 +281,11 @@ impl GuideSourceJob {
                     .unwrap_or(0);
             }
         }
-        let index = self.index.unwrap_or_else(|| EpgIndex::new(&channels));
+        let completed = self.phase >= 3 && self.pos == channels.len();
+        let index = if completed { self.index.unwrap_or_else(|| EpgIndex::new(&channels)) } else { EpgIndex::new(&channels) };
         let epg_channels = channels.len();
         let kept = self.kept;
-        let sg = if self.phase >= 3 {
+        let sg = if completed {
             SourceGuide { channels, by_id: self.by_id, index, programmes: self.programmes_by_epg, kept_programmes: kept, pruned: false }
         } else {
             SourceGuide::from_raw(channels, self.programmes_by_epg, index, kept)
@@ -519,7 +523,6 @@ pub struct Guide {
     pub sources: HashMap<String, SourceGuide>,
     pub bindings: HashMap<String, ChannelBinding>,
     topic_items: Vec<TopicIndexedItem>,
-    topic_channels: Vec<String>,
     topic_pos: usize,
     topic_window_now: i64,
     topic_ready: bool,
@@ -534,7 +537,6 @@ impl Guide {
         self.sources.clear();
         self.bindings.clear();
         self.topic_items.clear();
-        self.topic_channels.clear();
         self.topic_pos = 0;
         self.topic_ready = false;
     }
@@ -764,22 +766,15 @@ impl Guide {
         self.topic_pos = 0;
         self.topic_window_now = now;
         self.topic_ready = false;
-        self.topic_channels = live
-            .iter()
-            .filter(|c| self.bindings.contains_key(&c.id))
-            .map(|c| c.id.clone())
-            .collect();
-        if self.topic_channels.is_empty() {
-            self.topic_ready = true;
-        }
-        self.topic_channels.len()
+        self.topic_ready = live.is_empty();
+        live.len()
     }
 
     pub fn topic_index_step(
         &mut self,
         budget: usize,
         live: &[Channel],
-        by_id: &HashMap<String, (crate::store::Kind, u32)>,
+        _by_id: &HashMap<String, (crate::store::Kind, u32)>,
         sources: &[EpgSourceConfig],
         global_shift_hours: f64,
     ) -> bool {
@@ -787,17 +782,15 @@ impl Guide {
             return false;
         }
         let budget = budget.max(1);
-        let end = (self.topic_pos + budget).min(self.topic_channels.len());
+        let end = (self.topic_pos + budget).min(live.len());
         let win_from = self.topic_window_now;
         let win_to = self.topic_window_now + TOPIC_WINDOW_SECS;
         let mut batch: Vec<TopicIndexedItem> = Vec::new();
 
         for idx in self.topic_pos..end {
-            let cid = &self.topic_channels[idx];
-            let Some((crate::store::Kind::Live, pos)) = by_id.get(cid) else {
-                continue;
-            };
-            let ch = &live[*pos as usize];
+            let ch = &live[idx];
+            let cid = &ch.id;
+            if !self.bindings.contains_key(cid) { continue; }
             let base_shift =
                 ((ch.tvg_shift.unwrap_or(0.0) + global_shift_hours) * 3600.0).round() as i64;
             let Some((list, shift_secs)) = self.channel_schedule(cid, sources, base_shift) else {
@@ -829,7 +822,7 @@ impl Guide {
         }
         self.topic_items.extend(batch);
         self.topic_pos = end;
-        if self.topic_pos >= self.topic_channels.len() {
+        if self.topic_pos >= live.len() {
             self.topic_items
                 .sort_by(|a, b| a.dto.start.cmp(&b.dto.start).then_with(|| a.dto.channel_name.cmp(&b.dto.channel_name)));
             self.topic_ready = true;
