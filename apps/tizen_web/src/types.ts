@@ -182,6 +182,8 @@ export interface TmdbSessionApi {
 
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
 export interface EngineApi {
+  next_episode_due?(position: number, duration: number, credits?: number): boolean;
+  intro_skip_target?(position: number, start: number, end: number): number | undefined;
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;
   xtream_live_format?(url: string, format: string): string | undefined;
   diagnostic_key?(evidence_json: string): string;

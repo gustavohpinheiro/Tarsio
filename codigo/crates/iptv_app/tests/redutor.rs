@@ -244,11 +244,11 @@ fn digitos_numero_de_canal_e_tempo_limite() {
     reduce(&mut s, Action::Key(Key::Digit(2)));
     assert_eq!(selectors::channel_entry_text(&s), Some("12"));
     // antes do prazo nada acontece
-    assert!(reduce(&mut s, Action::Tick { now_ms: 11_999 }).is_empty());
+    assert!(reduce(&mut s, Action::Tick { now_ms: 11_499 }).is_empty());
     let fx = reduce(
         &mut s,
         Action::Tick {
-            now_ms: 12_000 + 500,
+            now_ms: 11_500,
         },
     );
     assert_eq!(fx, vec![Effect::ResolveChannel { number: 12 }]);

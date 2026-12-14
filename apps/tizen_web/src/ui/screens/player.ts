@@ -7,9 +7,10 @@
 import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
-import { episodeTag, ratioOf } from '../../core/resume';
+import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
 import { classifyQuality, streamType, type AspectMode } from '../../player/adapter';
 import { seekStep } from '../../player/seek';
+import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import { PlaybackController } from '../playback';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS } from '../dom';
@@ -53,12 +54,37 @@ export class PlayerScreen implements Screen {
   private osdTimer: ReturnType<typeof setTimeout> | undefined;
   private tick: ReturnType<typeof setInterval> | undefined;
   private osdVisible = true;
+  private active = false;
   private unsub: (() => void)[] = [];
   private promptOpen = false;
   private last: Record<string, string> = {};
   private seekMenu: HTMLElement | null = null;
   private seekMenuIndex = 0;
   private seekSeconds = 10;
+  private subtitle = h('div', { class: 'subtitle-layer' });
+  private subtitleQueue = new SubtitleQueue();
+  private subtitleTick: ReturnType<typeof setInterval> | undefined;
+  private subtitleLastId: string | null = null;
+  private subtitleLastPos = 0;
+  private subtitleEnabled = true;
+  private subtitleStyleKey = '';
+  private skipHint = h('div', { class: 'intro-skip-hint', text: tr('series.skip_hint') });
+  private nextCard = h('div', { class: 'next-episode-card' });
+  private nextText = h('div');
+  private nextNow = h('span', { class: 'btn focusable' });
+  private nextCancel = h('span', { class: 'btn focusable' });
+  private nextId: string | null = null;
+  private nextFor: string | null = null;
+  private nextDismissed: string | null = null;
+  private nextDeadline = 0;
+  private nextFocus = 0;
+  private sleepDeadline = 0;
+  private sleepAtEnd = false;
+  private sleepWarned = false;
+  private sleepWarningOpen = false;
+  private btnSkip: HTMLElement;
+  private btnIntro: HTMLElement;
+  private btnCredits: HTMLElement;
 
   constructor(private readonly ctx: Ctx) {
     const savedSeek = ctx.prefs?.().seekStepSeconds;
@@ -93,8 +119,8 @@ export class PlayerScreen implements Screen {
     this.btnPlay = mk(tr('player.pause'), 'pause', () => ctx.playback.togglePause(), 'main', 'vod');
     this.focusedButton = this.btnPlay;
     this.btnFwd = mk(tr('player.fwd'), 'forward', () => ctx.playback.seekBy(this.seekSeconds * 1000), '', 'vod');
-    this.btnDown = mk(tr('player.channel_down'), 'channelDown', () => ctx.dispatch({ type: 'key', key: 'ch_down' }), '', 'live');
-    this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => ctx.dispatch({ type: 'key', key: 'ch_up' }), '', 'live');
+    this.btnDown = mk(tr('player.channel_down'), 'channelDown', () => this.channelStep('ch_down'), '', 'live');
+    this.btnUp = mk(tr('player.channel_up'), 'channelUp', () => this.channelStep('ch_up'), '', 'live');
     const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
     const btnSub = mk(tr('player.subtitles'), 'subtitles', () => this.trackMenu('subtitle'));
     const btnAspect = mk(tr('player.aspect'), 'aspect', () => this.aspectMenu());
@@ -104,11 +130,15 @@ export class PlayerScreen implements Screen {
     btnCatchup.dataset.catchup = '1';
     const btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
     const btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
+    this.btnSkip = mk(tr('series.skip_intro'), 'forward', () => this.skipIntro(), '', 'vod');
+    this.btnIntro = mk(tr('series.intro_menu'), 'aspect', () => this.introMenu(), '', 'vod');
+    this.btnCredits = mk(tr('series.mark_credits'), 'aspect', () => this.markCredits(), '', 'vod');
+    const btnSleep = mk(tr('sleep.menu'), 'aspect', () => this.sleepMenu());
     this.btnFormat = mk(tr('player.format'), 'aspect', () => this.formatMenu(), '', 'live');
     const btnStats = mk(tr('player.stats'), 'aspect', () => this.statsMenu());
     this.btnRetry = mk(tr('player.retry'), 'play', () => ctx.playback.retry());
     const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, btnStats, this.btnRetry, btnBack);
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, btnStats, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnRetry, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -120,7 +150,13 @@ export class PlayerScreen implements Screen {
     this.updateSeekLabels();
     this.osd = h('div', { class: 'osd' }, h('div', { class: 'top' }, this.chNum, this.chName, this.quality), this.progLine, this.nextLine, this.bar, this.times, ctl, this.hints);
     this.osd.addEventListener('click', (e) => e.stopPropagation());
-    this.el = h('div', { class: 'player' }, this.clock, this.entry, this.status, this.osd);
+    this.nextNow.textContent = tr('series.play_now'); this.nextCancel.textContent = tr('common.cancel');
+    this.nextNow.addEventListener('click', e => { e.stopPropagation(); this.playNext(); });
+    this.nextCancel.addEventListener('click', e => { e.stopPropagation(); this.cancelNext(); });
+    this.nextCard.appendChild(this.nextText); this.nextCard.appendChild(this.nextNow); this.nextCard.appendChild(this.nextCancel);
+    this.nextCard.style.display = 'none';
+    this.skipHint.addEventListener('click', e => { e.stopPropagation(); this.skipIntro(); });
+    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.skipHint, this.nextCard, this.osd);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
     this.el.addEventListener('mousemove', () => this.pokeOsd());
     this.el.addEventListener('click', () => {
@@ -131,16 +167,23 @@ export class PlayerScreen implements Screen {
   }
 
   onShow(): void {
+    this.active = true;
     this.showOsd();
-    this.tick = setInterval(() => this.draw(), 1000);
+    if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
-    this.unsub.push(this.ctx.playback.onFinished((e) => this.offerNext(e.id)));
+    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || pos + 2000 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
+    this.subtitleTick = setInterval(() => this.drawSubtitle(), 100);
+
     this.checkPrompt();
   }
 
   onHide(): void {
+    this.active = false;
     this.closeSeekMenu();
-    if (this.tick) clearInterval(this.tick);
+    if (this.tick && !this.sleepDeadline && !this.sleepAtEnd) { clearInterval(this.tick); this.tick = undefined; }
+    if (this.subtitleTick) clearInterval(this.subtitleTick);
+    this.subtitleQueue.clear();
+    this.nextId = null; this.nextFor = null; this.nextCard.style.display = 'none';
     if (this.seekTimer) clearTimeout(this.seekTimer);
     if (this.osdTimer) clearTimeout(this.osdTimer);
     for (const u of this.unsub) u();
@@ -197,6 +240,13 @@ export class PlayerScreen implements Screen {
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
     this.btnFormat.style.display = live && pb.currentFormat ? '' : 'none';
+    const seriesId = !live ? this.seriesId() : null;
+    this.btnIntro.style.display = seriesId ? '' : 'none';
+    this.btnCredits.style.display = seriesId ? '' : 'none';
+    const canSkip = !!seriesId && this.introTarget() !== null;
+    this.btnSkip.style.display = canSkip ? '' : 'none';
+    this.skipHint.style.display = canSkip ? 'block' : 'none';
+    this.updateConveniences();
     const id = pb.currentId;
     const catchupButton = this.buttons.find(b => b.el.dataset.catchup === '1');
     if (catchupButton) catchupButton.el.style.display = live && ch.catchup_days > 0 ? '' : 'none';
@@ -279,18 +329,97 @@ export class PlayerScreen implements Screen {
     );
   }
 
-  /** Terminou um episódio: oferece o próximo. */
-  private offerNext(id: string): void {
-    const next = this.ctx.playback.nextEpisodeOf(id);
-    if (!next) return;
-    const label = (next.season && next.number ? `S${next.season}E${next.number} ` : '') + next.name;
-    this.ctx.modal.confirm(tr('player.next_ep', label), () => this.ctx.playItem(next.id, 'start'), tr('player.play'), true);
+  private seriesId(): string | null {
+    const id = this.ctx.playback.currentId;
+    if (!id || !id.startsWith('ep:')) return null;
+    return seriesIdOfEpisode(id, sid => this.ctx.core.item(sid) !== null);
+  }
+
+  private introTarget(): number | null {
+    const sid = this.seriesId(); if (!sid) return null;
+    const mark = this.ctx.prefs().introBySeries?.[sid]; if (!mark) return null;
+    const pos = this.ctx.playback.adapter.position();
+    const raw = this.ctx.core.raw;
+    return raw.intro_skip_target ? raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null : pos >= mark.startMs && pos < mark.endMs ? mark.endMs : null;
+  }
+  private skipIntro(): void { const target = this.introTarget(); if (target !== null) this.ctx.playback.adapter.seekTo(target); }
+  private introMenu(): void {
+    const sid = this.seriesId(); if (!sid) return;
+    const current = this.ctx.prefs().introBySeries ?? {};
+    this.ctx.modal.choose(tr('series.intro_menu'), [
+      { label: tr('series.mark_intro'), value: 'mark' },
+      { label: tr('series.clear_intro'), value: 'clear' },
+    ], choice => {
+      const updated = { ...current };
+      if (choice === 'clear') delete updated[sid];
+      else { const endMs = Math.floor(this.ctx.playback.adapter.position()); if (endMs <= 0) return; updated[sid] = { startMs: 0, endMs }; }
+      this.ctx.savePrefs({ introBySeries: updated }); this.draw();
+    });
+  }
+  private markCredits(): void {
+    const sid = this.seriesId(); if (!sid) return;
+    const value = Math.floor(this.ctx.playback.adapter.position()); if (value <= 0) return;
+    this.ctx.savePrefs({ creditsBySeries: { ...this.ctx.prefs().creditsBySeries, [sid]: value } });
+    this.ctx.toast(tr('series.credits_saved'));
+  }
+
+  private updateConveniences(): void {
+    const pb = this.ctx.playback; const id = pb.currentId; const now = Date.now();
+    if (this.sleepDeadline && now >= this.sleepDeadline || this.sleepAtEnd && pb.state === 'ended') {
+      this.sleepDeadline = 0; this.sleepAtEnd = false; this.nextId = null; this.nextCard.style.display = 'none';
+      if (this.sleepWarningOpen) { this.sleepWarningOpen = false; this.ctx.modal.closeTop(); }
+      if (this.active) { pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); }
+      else { if (['playing', 'paused', 'loading', 'buffering'].includes(pb.state)) pb.stopAll(); this.ctx.toast(tr('sleep.stopped')); if (this.tick) clearInterval(this.tick); this.tick = undefined; }
+      return;
+    }
+    const duration = pb.adapter.duration(), position = pb.adapter.position();
+    const endSoon = this.sleepAtEnd && duration > 0 && duration - position <= 60_000;
+    if (!this.sleepWarned && (this.sleepDeadline > 0 && this.sleepDeadline - now <= 60_000 || endSoon)) {
+      this.sleepWarned = true; this.sleepWarningOpen = true;
+      this.ctx.modal.choose(tr('sleep.warning'), [
+        { label: tr('sleep.extend'), value: true }, { label: tr('sleep.keep'), value: false },
+      ], extend => { this.sleepWarningOpen = false; if (extend) { this.sleepDeadline = (this.sleepAtEnd ? Date.now() : this.sleepDeadline) + 15 * 60_000; this.sleepAtEnd = false; this.sleepWarned = false; } }, () => { this.sleepWarningOpen = false; });
+    }
+    if (!this.active) return;
+    if (id !== this.nextFor) { this.nextFor = id; this.nextId = null; this.nextDeadline = 0; this.nextDismissed = null; this.nextCard.style.display = 'none'; }
+    if (!id || pb.live || this.sleepAtEnd || this.nextDismissed === id) return;
+    const pos = pb.adapter.position(), dur = pb.adapter.duration();
+    const sid = this.seriesId();
+    const credits = (sid ? this.ctx.prefs().creditsBySeries?.[sid] : undefined) ?? this.ctx.prefs().creditsByTitle?.[id];
+    const automatic = this.ctx.prefs().autoNextEpisode !== false;
+    const due = pb.state === 'ended' || (this.ctx.core.raw.next_episode_due?.(pos, dur, credits) ?? (credits && credits > 0 && (!dur || credits < dur) ? pos >= credits : dur > 0 && pos >= Math.max(0, dur - 20_000)));
+    if (!this.nextId && (automatic ? (pb.state === 'playing' || pb.state === 'ended') && due : pb.state === 'ended')) {
+      const next = pb.nextEpisodeOf(id);
+      if (next) { this.nextId = next.id; this.nextDeadline = automatic ? now + 10_000 : 0; this.nextFocus = 0; this.nextCard.style.display = 'block'; }
+    }
+    if (this.nextId) {
+      const seconds = Math.max(0, Math.ceil((this.nextDeadline - now) / 1000));
+      this.nextText.textContent = this.nextDeadline ? tr('series.next_countdown', seconds) : tr('player.next_ep');
+      this.nextNow.classList.toggle('focus', this.nextFocus === 0); this.nextCancel.classList.toggle('focus', this.nextFocus === 1);
+      if (this.nextDeadline && !seconds) this.playNext();
+    }
+  }
+  private playNext(): void { const id = this.nextId; this.nextId = null; this.nextCard.style.display = 'none'; if (id) this.ctx.playItem(id, 'start'); }
+  private cancelNext(): void { this.nextDismissed = this.nextFor; this.nextId = null; this.nextCard.style.display = 'none'; }
+  private sleepMenu(): void {
+    const options = [15, 30, 45, 60, 90].map(n => ({ label: tr('sleep.minutes', n), value: n }));
+    if (!this.ctx.playback.live) options.push({ label: tr('sleep.end'), value: -1 });
+    options.push({ label: tr('sleep.off'), value: 0 });
+    this.ctx.modal.choose(tr('sleep.menu'), options, n => {
+      this.sleepAtEnd = n === -1; this.sleepDeadline = n > 0 ? Date.now() + n * 60_000 : 0; this.sleepWarned = false;
+      if (this.sleepAtEnd) this.cancelNext();
+    });
   }
 
   onKey(k: LogicalKey): boolean {
     const pb = this.ctx.playback;
     const snap = this.ctx.snap();
     const live = pb.live;
+    if (this.nextId) {
+      if (k === 'left' || k === 'right') { this.nextFocus = k === 'left' ? 0 : 1; this.updateConveniences(); return true; }
+      if (k === 'ok') { if (this.nextFocus === 0) this.playNext(); else this.cancelNext(); return true; }
+      if (k === 'back') { this.cancelNext(); return true; }
+    }
     if (this.osdVisible) this.showOsd();
     if (this.seekMenu) {
       if (k === 'up' || k === 'down') { this.seekMenuIndex = Math.max(0, Math.min(SEEK_STEPS.length - 1, this.seekMenuIndex + (k === 'up' ? -1 : 1))); this.paintSeekMenu(); }
@@ -321,11 +450,11 @@ export class PlayerScreen implements Screen {
       case 'play': pb.adapter.play(); return true;
       case 'pause': pb.adapter.pause(); return true;
       case 'ch_up': case 'ch_down':
-        if (live) this.ctx.dispatch({ type: 'key', key: k });
+        if (live) this.channelStep(k);
         this.showOsd(); return true;
       case 'up': case 'down':
         if (k === 'down' && this.osdVisible && !live && !this.timeline && (this.focusedButton === this.btnRew || this.focusedButton === this.btnFwd)) { this.openSeekMenu(); return true; }
-        if (!this.osdVisible && live) this.ctx.dispatch({ type: 'key', key: k === 'up' ? 'ch_up' : 'ch_down' });
+        if (!this.osdVisible && live) this.channelStep(k === 'up' ? 'ch_up' : 'ch_down');
         else if (this.osdVisible && !live) { this.timeline = k === 'up'; this.paintFocus(); }
         this.showOsd(); return true;
       case 'left': case 'right':
@@ -353,6 +482,7 @@ export class PlayerScreen implements Screen {
         this.ctx.dispatch({ type: 'key', key: 'last' });
         return true;
       case 'green':
+        if (!live && this.introTarget() !== null) { this.skipIntro(); return true; }
         this.catchupMenu();
         return true;
       case 'blue':
@@ -362,6 +492,11 @@ export class PlayerScreen implements Screen {
       default:
         return false;
     }
+  }
+
+  private channelStep(key: 'ch_up' | 'ch_down'): void {
+    const reversed = this.ctx.prefs?.().invertChannelKeys;
+    this.ctx.dispatch({ type: 'key', key: reversed ? (key === 'ch_up' ? 'ch_down' : 'ch_up') : key });
   }
 
   private stepLabel(seconds: number): string { return seconds < 60 ? `${seconds} s` : `${seconds / 60} min`; }
@@ -419,13 +554,55 @@ export class PlayerScreen implements Screen {
     this.seekTarget = null; this.seekCount = 0; this.seekDirection = 0; this.draw();
   }
 
+  private drawSubtitle(): void {
+    const pb = this.ctx.playback;
+    const id = pb.currentId;
+    const pos = pb.adapter.position();
+    if (id !== this.subtitleLastId || pos + 2000 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
+    this.subtitleLastPos = pos;
+    const prefs = this.ctx.prefs();
+    const style = { ...DEFAULT_SUBTITLE_STYLE, ...prefs.subtitleStyle };
+    const styleKey = [style.size, style.color, style.background, style.high].join(':');
+    if (styleKey !== this.subtitleStyleKey) { Object.assign(this.subtitle.style, subtitleCss(style)); this.subtitle.classList.toggle('subtitle-shadow', style.background === 'shadow'); this.subtitleStyleKey = styleKey; }
+    const delay = (id ? prefs.subtitleDelayByTitle?.[id] : undefined) ?? prefs.subtitleDelayMs ?? 0;
+    if (this.subtitleEnabled) for (const cue of pb.adapter.subtitleCues?.(pos) ?? []) this.subtitleQueue.add(cue);
+    const text = this.subtitleQueue.textAt(pos, effectiveSubtitleDelay(delay, pb.adapter.name));
+    if (this.last.subtitle !== text) { this.last.subtitle = text; this.subtitle.innerHTML = safeSubtitleMarkup(text); }
+  }
+
   private trackMenu(kind: 'audio' | 'subtitle'): void {
     const pb = this.ctx.playback;
     const tracks = pb.tracks().filter(t => t.kind === kind);
-    if (!tracks.length) { this.ctx.toast(tr('player.tracks_none')); return; }
-    const opts = tracks.map(t => ({ label: t.lang ? trackLanguage(t.lang) : t.label, selected: t.selected, value: () => pb.adapter.selectTrack(t) }));
-    if (kind === 'subtitle') opts.unshift({ label: tr('player.subtitles_off'), selected: !tracks.some(t => t.selected), value: () => pb.adapter.selectTrack({ index: -1, kind: 'subtitle', lang: '', label: '' }) });
+    if (!tracks.length && kind === 'audio') { this.ctx.toast(tr('player.tracks_none')); return; }
+    const opts = tracks.map(t => ({ label: t.lang ? trackLanguage(t.lang) : t.label, selected: t.selected, value: () => { this.subtitleQueue.clear(); if (kind === 'subtitle') this.subtitleEnabled = true; pb.adapter.selectTrack(t); } }));
+    if (kind === 'subtitle') {
+      opts.unshift({ label: tr('player.subtitles_off'), selected: !tracks.some(t => t.selected), value: () => { this.subtitleEnabled = false; this.subtitleQueue.clear(); this.last.subtitle = ''; this.subtitle.textContent = ''; pb.adapter.selectTrack({ index: -1, kind: 'subtitle', lang: '', label: '' }); } });
+      opts.push({ label: tr('subtitle.style'), selected: false, value: () => this.subtitleStyleMenu() });
+      opts.push({ label: tr('subtitle.delay'), selected: false, value: () => this.subtitleDelayMenu(false) });
+      opts.push({ label: tr('subtitle.default_delay'), selected: false, value: () => this.subtitleDelayMenu(true) });
+    }
     this.ctx.modal.choose(tr(kind === 'audio' ? 'player.audio' : 'player.subtitles'), opts, fn => { fn(); this.showOsd(); }, () => this.showOsd());
+  }
+
+  private subtitleStyleMenu(): void {
+    const style = { ...DEFAULT_SUBTITLE_STYLE, ...this.ctx.prefs().subtitleStyle };
+    const set = (patch: Partial<SubtitleStyle>) => { this.ctx.savePrefs({ subtitleStyle: { ...style, ...patch } }); this.drawSubtitle(); };
+    this.ctx.modal.choose(tr('subtitle.style'), [
+      { label: tr('subtitle.size'), value: () => this.ctx.modal.choose(tr('subtitle.size'), (['s', 'm', 'l', 'xl'] as const).map(v => ({ label: tr('subtitle.size_' + v), value: v, selected: style.size === v })), v => set({ size: v })) },
+      { label: tr('subtitle.color'), value: () => this.ctx.modal.choose(tr('subtitle.color'), (['white', 'yellow', 'cyan'] as const).map(v => ({ label: tr('subtitle.' + v), value: v, selected: style.color === v })), v => set({ color: v })) },
+      { label: tr('subtitle.background'), value: () => this.ctx.modal.choose(tr('subtitle.background'), (['none', 'shadow', 'box'] as const).map(v => ({ label: tr('subtitle.' + v), value: v, selected: style.background === v })), v => set({ background: v })) },
+      { label: tr('subtitle.position'), value: () => this.ctx.modal.choose(tr('subtitle.position'), [false, true].map(v => ({ label: tr(v ? 'subtitle.high' : 'subtitle.normal'), value: v, selected: style.high === v })), v => set({ high: v })) },
+    ], fn => fn());
+  }
+
+  private subtitleDelayMenu(global: boolean): void {
+    const id = this.ctx.playback.currentId; const prefs = this.ctx.prefs();
+    const current = global ? prefs.subtitleDelayMs ?? 0 : (id && prefs.subtitleDelayByTitle?.[id]) ?? prefs.subtitleDelayMs ?? 0;
+    const options = Array.from({ length: 101 }, (_, i) => (i - 50) * 100).map(v => ({ label: `${v > 0 ? '+' : ''}${(v / 1000).toFixed(1)} s`, value: v, selected: v === current }));
+    this.ctx.modal.choose(tr(global ? 'subtitle.default_delay' : 'subtitle.delay') + (this.ctx.playback.adapter.name === 'avplay' ? ' — ' + tr('subtitle.tv_limit') : ''), options, value => {
+      if (global) this.ctx.savePrefs({ subtitleDelayMs: value });
+      else if (id) this.ctx.savePrefs({ subtitleDelayByTitle: { ...prefs.subtitleDelayByTitle, [id]: value } });
+    });
   }
 
   private formatMenu(): void {

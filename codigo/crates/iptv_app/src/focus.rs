@@ -2,7 +2,7 @@
 //! `linhas × colunas`. Funções puras e determinísticas, testáveis sem UI.
 
 /// Tempo-limite (lógico, em ms) para concluir a digitação de um número de canal.
-pub const CHANNEL_ENTRY_TIMEOUT_MS: i64 = 2_000;
+pub const CHANNEL_ENTRY_TIMEOUT_MS: i64 = 1_500;
 /// Máximo de dígitos de um número de canal.
 pub const CHANNEL_ENTRY_MAX_DIGITS: usize = 4;
 
@@ -247,8 +247,8 @@ mod tests {
         e.push(1, 1_000);
         e.push(2, 1_500);
         assert_eq!(e.digits(), "12");
-        assert!(!e.expired(3_499));
-        assert!(e.expired(3_500));
+        assert!(!e.expired(2_999));
+        assert!(e.expired(3_000));
         assert_eq!(e.take_number(), Some(12));
         assert!(e.is_empty());
         assert!(!e.expired(10_000));

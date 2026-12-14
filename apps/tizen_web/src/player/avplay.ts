@@ -119,6 +119,12 @@ export class AvPlayAdapter implements PlayerAdapter {
             if ((this.state === 'playing' || this.state === 'paused') && Date.now() - this.qualityCheckedAt >= 5000) this.refreshAspect();
             this.ev.emit('time', ms, this.safeDuration());
           },
+          onsubtitlechange: (duration, text) => {
+            if (!current() || !text) return;
+            const startMs = this.position();
+            const length = Math.max(0, Number(duration) || 0);
+            if (length) this.ev.emit('subtitle', { text, startMs, endMs: startMs + length });
+          },
           onstreamcompleted: () => {
             if (!current()) return;
             this.setState('ended');

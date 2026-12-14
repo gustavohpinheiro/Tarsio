@@ -42,11 +42,11 @@ function setup() {
     { index: 2, kind: 'subtitle', lang: 'pt', label: 'Português', selected: true },
   ];
   const seekTo = vi.fn(); const seekBy = vi.fn(); const selectTrack = vi.fn(); const dispatch = vi.fn();
-  const prefs: { seekStepSeconds?: number } = {}; const savePrefs = vi.fn((p: typeof prefs) => Object.assign(prefs, p));
+  const prefs = {} as import('../src/core/storage').Prefs; const savePrefs = vi.fn((p: typeof prefs) => Object.assign(prefs, p));
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
-  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeOf: () => hasNext ? { id: 'next' } : null, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn() };
-  const ctx = { playback, modal, dispatch, prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
+  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeOf: () => hasNext ? { id: 'next' } : null, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
+  const ctx = { playback, modal, dispatch, core: { raw: {}, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
   return { screen, root, modal, key, seekTo, seekBy, prefs, savePrefs, ctx, selectTrack, dispatch, playback, setNext: (v: boolean) => { hasNext = v; } };
@@ -73,7 +73,7 @@ describe('OSD com player falso', () => {
     vi.advanceTimersByTime(1); expect(osd.classList.contains('hidden')).toBe(true); t.screen.onHide();
   });
   it('preserva a ação focada quando próximo episódio aparece e desaparece', () => {
-    const t = setup(); for (let i = 0; i < 6; i++) t.key('right');
+    const t = setup(); for (let i = 0; i < 12; i++) t.key('right');
     const focused = (t.screen.el as unknown as FakeElement).find(x => x.classList.contains('pbtn') && x.classList.contains('focus'));
     expect(focused?.attributes['aria-label']).toContain('Voltar');
     t.setNext(true); t.screen.refresh(); expect(focused?.classList.contains('focus')).toBe(true);
@@ -263,4 +263,65 @@ it('não avisa conexões em prévia e avisa ao promovê-la a tela cheia', () => 
   const deps = { adapter, onOpenLive: openLive, core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 's:1', name: 'A', live: true } }, settings: { buffer_ms: 2500, audio_passthrough: false } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
   const p = new PlaybackController(deps); p.preview('s:1', { x: 0, y: 0, w: 100, h: 100 }); expect(openLive).not.toHaveBeenCalled();
   Object.assign(p, { state: 'playing' }); p.play(1, req.url, {}); expect(openLive).toHaveBeenCalledTimes(1); p.stopAll();
+});
+
+describe('conveniências com relógio e player falsos', () => {
+  it('mostra contagem e abre o próximo episódio após dez segundos; cancelar impede abertura', () => {
+    const t = setup(); t.playback.currentId = 'ep:series:1'; t.setNext(true);
+    t.playback.adapter.position = () => 985000; t.screen.refresh();
+    expect((t.screen.el as unknown as FakeElement).find(x => x.textContent === 'Próximo episódio em 10 s')).not.toBeNull();
+    vi.advanceTimersByTime(10000); expect(t.ctx.playItem).toHaveBeenCalledWith('next', 'start');
+    t.screen.onHide();
+    const u = setup(); u.playback.currentId = 'ep:series:1'; u.setNext(true); u.playback.adapter.position = () => 985000; u.screen.refresh();
+    u.key('back'); vi.advanceTimersByTime(11000); expect(u.ctx.playItem).not.toHaveBeenCalled(); u.screen.onHide();
+  });
+  it('salta abertura apenas dentro da marcação da série', () => {
+    const t = setup(); t.playback.currentId = 'ep:series:2'; t.prefs.introBySeries = { series: { startMs: 0, endMs: 120000 } };
+    const screen = t.screen as unknown as { skipIntro(): void };
+    screen.skipIntro(); expect(t.seekTo).toHaveBeenCalledWith(120000);
+    t.playback.adapter.position = () => 130000; screen.skipIntro(); expect(t.seekTo).toHaveBeenCalledTimes(1); t.screen.onHide();
+  });
+  it('avisa um minuto antes, permite estender e retorna ao menu no fim', () => {
+    const t = setup(); const screen = t.screen as unknown as { sleepMenu(): void };
+    screen.sleepMenu(); t.key('ok');
+    vi.setSystemTime(Date.now() + 14 * 60000); t.screen.refresh(); expect(t.modal.open).toBe(true);
+    t.key('ok'); vi.setSystemTime(Date.now() + 60000); t.screen.refresh(); expect(t.dispatch).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + 15 * 60000); t.screen.refresh(); expect(t.dispatch).toHaveBeenCalledWith({ type: 'key', key: 'back' }); t.screen.onHide();
+  });
+});
+
+
+describe('auditoria das conveniências', () => {
+  it('mantém oferta manual ao acabar com reprodução automática desligada', () => {
+    const t = setup(); t.prefs.autoNextEpisode = false; t.playback.currentId = 'ep:series:1'; t.setNext(true);
+    t.playback.state = 'ended'; t.screen.refresh(); vi.advanceTimersByTime(11000);
+    expect(t.ctx.playItem).not.toHaveBeenCalled();
+    expect((t.screen.el as unknown as FakeElement).find(x => x.textContent === 'Próximo episódio')).not.toBeNull();
+    t.key('ok'); expect(t.ctx.playItem).toHaveBeenCalledWith('next', 'start'); t.screen.onHide();
+  });
+  it('esconde o cartão ao sair e conserva temporizador fora do player', () => {
+    const t = setup(); t.playback.currentId = 'ep:series:1'; t.setNext(true); t.playback.adapter.position = () => 985000; t.screen.refresh();
+    const card = (t.screen.el as unknown as FakeElement).querySelector('.next-episode-card')!;
+    expect(card.style.display).toBe('block');
+    (t.screen as unknown as { sleepMenu(): void }).sleepMenu(); t.key('ok'); t.screen.onHide(); expect(card.style.display).toBe('none');
+    vi.setSystemTime(Date.now() + 15 * 60000); vi.advanceTimersByTime(1000);
+    expect(t.playback.stopAll).toHaveBeenCalledTimes(1); expect(t.ctx.toast).toHaveBeenCalledWith('Temporizador encerrado'); expect(t.dispatch).not.toHaveBeenCalled();
+  });
+  it('usa créditos marcados na série em outro episódio', () => {
+    const t = setup(); t.playback.currentId = 'ep:series:1'; t.playback.adapter.position = () => 300000;
+    (t.screen as unknown as { markCredits(): void }).markCredits(); expect(t.prefs.creditsBySeries?.series).toBe(300000);
+    t.playback.currentId = 'ep:series:2'; t.setNext(true); t.screen.refresh();
+    expect((t.screen.el as unknown as FakeElement).querySelector('.next-episode-card')?.style.display).toBe('block'); t.screen.onHide();
+  });
+  it('liga e desliga o silêncio do AVPlay conforme a faixa selecionada', () => {
+    const silent = vi.fn(); const api = { setSilentSubtitle: silent, setSelectTrack: vi.fn() } as unknown as AvPlayApi;
+    const adapter = new AvPlayAdapter(api); adapter.selectTrack({ index: 1, kind: 'subtitle', lang: 'pt', label: 'PT' });
+    expect(silent).toHaveBeenLastCalledWith(false); adapter.selectTrack({ index: -1, kind: 'subtitle', lang: '', label: '' }); expect(silent).toHaveBeenLastCalledWith(true);
+  });
+  it('extrai cues futuras e mantém a faixa HTML em hidden', () => {
+    const host = new FakeElement(); const adapter = new Html5Adapter(); adapter.init(host as unknown as HTMLElement);
+    const track = { kind: 'subtitles', mode: 'showing', cues: [{ text: 'Fala', startTime: 10, endTime: 12.5 }] };
+    Object.assign(host.children[0], { textTracks: [track] });
+    expect(adapter.subtitleCues(7000)).toEqual([{ text: 'Fala', startMs: 10000, endMs: 12500 }]); expect(track.mode).toBe('hidden');
+  });
 });

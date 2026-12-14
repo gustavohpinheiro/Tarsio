@@ -6,6 +6,7 @@
 pub mod altserver;
 pub mod catchup;
 pub mod config_export;
+pub mod convenience;
 pub mod diagnostics;
 pub mod epg;
 pub mod episode;

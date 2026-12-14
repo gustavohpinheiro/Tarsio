@@ -1,7 +1,9 @@
 /* Tarsio — resolução base 1920x1080. */
 @font-face {
   font-family: 'Tarsio Rounded';
-  src: local('Tarsio Rounded'), url('../assets/fonts/TarsioRounded.woff2') format('woff2');
+  /* Nunito (SIL OFL 1.1, Copyright 2014 The Nunito Project Authors): fonte variável embutida no app, sem rede */
+  src: url('../assets/fonts/Nunito-wght.ttf') format('truetype');
+  font-weight: 200 1000;
   font-display: swap;
 }
 :root {
@@ -1894,3 +1896,19 @@ body.light .hero-info { width: 45%; }
 .skel-card, .skel-title { animation: none; }
 body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: #00c2ff; color: #0d1b30; }
 body.theme-light .hero-category { color: #0d1b30; }
+
+/* Rodada C: número do canal digitado fora do player. */
+.channel-entry-indicator { position: absolute; z-index: 200; top: 48px; right: 70px; padding: 12px 24px; color: white; background: rgba(0,0,0,.82); font-size: 46px; border-radius: 8px; display: none; }
+
+/* Rodada C: camada de legendas. */
+.subtitle-layer { position: absolute; z-index: 8; left: 8%; right: 8%; text-align: center; white-space: pre-line; pointer-events: none; font-weight: bold; line-height: 1.2; }
+/* Rodada C: aviso de próximo episódio. */
+.next-episode-card { position: absolute; right: 4%; bottom: 20%; z-index: 30; padding: 18px 22px; background: rgba(0,0,0,.85); color: white; border-radius: 8px; }
+.next-episode-card .btn { margin: 10px 8px 0 0; padding: 8px 14px; color: white; background: #333; border: 2px solid transparent; }
+.next-episode-card .btn.focus { border-color: white; }
+
+.intro-skip-hint { position: absolute; right: 4%; bottom: 26%; z-index: 25; padding: 12px 18px; color: white; background: rgba(0,0,0,.85); border: 2px solid white; border-radius: 6px; cursor: pointer; }
+
+/* Auditoria: controles acima das legendas e contraste no modo leve. */
+.player .osd { z-index: 10; }
+body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px -1px 3px #000 !important; }

@@ -34,6 +34,7 @@ export interface PlayerEvents {
   error: (message: string) => void;
   time: (positionMs: number, durationMs: number) => void;
   tracks: (tracks: TrackInfo[]) => void;
+  subtitle: (cue: import('../core/subtitles').SubtitleCue) => void;
 }
 
 export interface PlayerAdapter {
@@ -49,6 +50,7 @@ export interface PlayerAdapter {
   position(): number;
   duration(): number;
   tracks(): TrackInfo[];
+  subtitleCues?(positionMs: number): import('../core/subtitles').SubtitleCue[];
   videoQuality?(): VideoQuality | null;
   selectTrack(track: TrackInfo): void;
   /** Define o retângulo de vídeo na tela (coordenadas da resolução base 1920x1080). */

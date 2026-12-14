@@ -95,6 +95,13 @@ impl Engine {
         iptv_core::retry::playback_retry_delay(attempt)
     }
 
+    pub fn next_episode_due(&self, pos_ms: f64, duration_ms: f64, credits_ms: Option<f64>) -> bool {
+        iptv_core::convenience::next_episode_due(pos_ms.max(0.0) as u64, duration_ms.max(0.0) as u64, credits_ms.map(|v| v.max(0.0) as u64))
+    }
+    pub fn intro_skip_target(&self, pos_ms: f64, start_ms: f64, end_ms: f64) -> Option<f64> {
+        iptv_core::convenience::intro_skip_target(pos_ms.max(0.0) as u64, start_ms.max(0.0) as u64, end_ms.max(0.0) as u64).map(|n| n as f64)
+    }
+
     // ---- fontes e catálogo
 
     pub fn xtream_stage_begin(&mut self, source_id: &str) {

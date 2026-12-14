@@ -70,6 +70,7 @@ export class App implements Ctx {
   private ui = document.getElementById('ui') as HTMLElement;
   private screen: Screen | null = null;
   private screenKey = '';
+  private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private override: Route | null = null;
   private lastRust = '';
@@ -82,6 +83,8 @@ export class App implements Ctx {
   private lightApplied: boolean | null = null;
   private pointerOn = false;
   private userRev = 0;
+  private entryTimer: ReturnType<typeof setTimeout> | undefined;
+  private entryIndicator = h('div', { class: 'channel-entry-indicator' });
   private connectionWarnings = new ConnectionWarnings();
   private bootReady = false;
 
@@ -291,6 +294,7 @@ export class App implements Ctx {
     window.addEventListener('load', () => this.fit());
     for (const ms of [0, 250, 1000, 3000]) setTimeout(() => this.fit(), ms);
     this.stage.appendChild(this.statusEl);
+    this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
     this.refresh();
     requestAnimationFrame(() => {
@@ -517,6 +521,11 @@ export class App implements Ctx {
   dispatch(action: Record<string, unknown>): void {
     let fx;
     try {
+      if (action.type === 'key' && typeof action.key === 'string' && /^[0-9]$/.test(action.key)) {
+        this.tick();
+        if (this.entryTimer) clearTimeout(this.entryTimer);
+        this.entryTimer = setTimeout(() => this.tick(), 1500);
+      }
       fx = this.core.dispatch(action);
     } catch (e) {
       this.toast(String(e instanceof Error ? e.message : e));
@@ -581,6 +590,7 @@ export class App implements Ctx {
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
     this.playback.choice = choice ?? null;
+    if (this.core.snapshot().screen === 'guide' && this.prefs().closeGuideOnSelect !== false) this.dispatch({ type: 'navigate', screen: 'live' });
     this.dispatch({ type: 'play_item', id });
   }
 
@@ -603,6 +613,8 @@ export class App implements Ctx {
 
   refresh(): void {
     const snap = this.core.snapshot();
+    this.entryIndicator.textContent = snap.screen === 'live' ? snap.entry ?? '' : '';
+    this.entryIndicator.style.display = this.entryIndicator.textContent ? 'block' : 'none';
     document.body.classList.toggle('has-player', snap.screen === 'player');
     if (this.lightApplied !== snap.settings.light_mode) {
       this.lightApplied = snap.settings.light_mode;
@@ -664,7 +676,7 @@ export class App implements Ctx {
         s = new SettingsScreen(this);
         break;
       case 'player':
-        s = new PlayerScreen(this);
+        s = this.playerScreen ?? (this.playerScreen = new PlayerScreen(this));
         break;
       default:
         s = new HomeScreen(this);

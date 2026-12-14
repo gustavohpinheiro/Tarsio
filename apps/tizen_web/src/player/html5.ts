@@ -99,6 +99,22 @@ export class Html5Adapter implements PlayerAdapter {
     host.appendChild(v);
     this.video = v;
     this.applyRect();
+    const attach = (track: TextTrack) => {
+      if (track.kind !== 'subtitles' && track.kind !== 'captions') return;
+      track.addEventListener('cuechange', () => {
+        const cues = track.activeCues;
+        if (!cues) return;
+        for (let i = 0; i < cues.length; i++) {
+          const cue = cues[i] as VTTCue;
+          if (typeof cue.text === 'string') this.ev.emit('subtitle', { text: cue.text, startMs: cue.startTime * 1000, endMs: cue.endTime * 1000 });
+        }
+      });
+      if (track.mode === 'showing') track.mode = 'hidden';
+    };
+    if (v.textTracks) {
+      for (let i = 0; i < v.textTracks.length; i++) attach(v.textTracks[i]);
+      v.textTracks.addEventListener?.('addtrack', (event) => { if (event.track) attach(event.track); });
+    }
     v.addEventListener('playing', () => this.setState('playing'));
     v.addEventListener('pause', () => {
       if (!v.ended) this.setState('paused');
@@ -245,6 +261,28 @@ export class Html5Adapter implements PlayerAdapter {
     return v && v.videoWidth && v.videoHeight ? { width: v.videoWidth, height: v.videoHeight, bitrate } : null;
   }
 
+  /** Lê cues já disponíveis, inclusive futuras, para antecipar legendas. */
+  subtitleCues(positionMs: number): import('../core/subtitles').SubtitleCue[] {
+    const out: import('../core/subtitles').SubtitleCue[] = [];
+    const tracks = this.video?.textTracks;
+    if (!tracks) return out;
+    for (let i = 0; i < tracks.length; i++) {
+      const track = tracks[i];
+      if (track.kind !== 'subtitles' && track.kind !== 'captions') continue;
+      if (track.mode === 'showing') track.mode = 'hidden';
+      if (track.mode !== 'hidden' || !track.cues) continue;
+      const cues = track.cues;
+      let lo = 0, hi = cues.length;
+      while (lo < hi) { const mid = (lo + hi) >>> 1; if (cues[mid].startTime * 1000 < positionMs - 10000) lo = mid + 1; else hi = mid; }
+      for (let j = lo; j < cues.length; j++) {
+        const cue = cues[j] as VTTCue;
+        if (cue.startTime * 1000 > positionMs + 5500) break;
+        if (typeof cue.text === 'string') out.push({ text: cue.text, startMs: cue.startTime * 1000, endMs: cue.endTime * 1000 });
+      }
+    }
+    return out;
+  }
+
   tracks(): TrackInfo[] {
     const out: TrackInfo[] = [];
     if (this.hls) {
@@ -255,13 +293,23 @@ export class Html5Adapter implements PlayerAdapter {
         out.push({ index: i, kind: 'subtitle', lang: t.lang ?? '', label: t.name || t.lang || `legenda ${i + 1}`, selected: i === this.hls?.subtitleTrack }),
       );
     }
+    if (!this.hls && this.video?.textTracks) for (let i = 0; i < this.video.textTracks.length; i++) {
+      const track = this.video.textTracks[i];
+      if (track.kind === 'subtitles' || track.kind === 'captions') out.push({ index: i, kind: 'subtitle', lang: track.language, label: track.label || track.language || `legenda ${i + 1}`, selected: track.mode !== 'disabled' });
+    }
     return out;
   }
 
   selectTrack(t: TrackInfo): void {
-    if (!this.hls) return;
+    if (!this.hls) {
+      if (t.kind === 'subtitle' && this.video?.textTracks) for (let i = 0; i < this.video.textTracks.length; i++) this.video.textTracks[i].mode = i === t.index ? 'hidden' : 'disabled';
+      return;
+    }
     if (t.kind === 'audio') this.hls.audioTrack = t.index;
-    else this.hls.subtitleTrack = t.index;
+    else {
+      this.hls.subtitleTrack = t.index;
+      if (this.video?.textTracks) for (let i = 0; i < this.video.textTracks.length; i++) if (this.video.textTracks[i].mode === 'showing') this.video.textTracks[i].mode = 'hidden';
+    }
   }
 
   setRect(r: Rect): void {

@@ -1,6 +1,7 @@
 {
   "name": "tarsio-tizen",
   "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
   "private": true,
   "description": "Tarsio para TVs Samsung (Tizen): UI TypeScript sobre o núcleo Rust em WebAssembly.",
   "type": "module",

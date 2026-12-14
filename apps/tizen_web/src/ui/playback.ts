@@ -5,6 +5,7 @@
  */
 
 import type { Core } from '../core/engine';
+import type { SubtitleCue } from '../core/subtitles';
 import type { Net } from '../core/net';
 import type { PlayerPort } from '../core/effects';
 import { altUrlForItem, type AltConfig } from '../core/altserver';
@@ -70,6 +71,7 @@ export class PlaybackController implements PlayerPort {
   live = true;
   private lastSaveMs = 0;
   private listeners: (() => void)[] = [];
+  private subtitleListeners: ((cue: SubtitleCue) => void)[] = [];
   private finishedListeners: ((e: ResumeEntry) => void)[] = [];
   aspect: AspectMode = 'auto';
   /** URL de catch-up a usar no próximo `play` (substitui a URL ao vivo). */
@@ -109,6 +111,7 @@ export class PlaybackController implements PlayerPort {
     d.adapter.on('error', (m) => this.onError(m));
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
     d.adapter.on('tracks', () => this.notify());
+    d.adapter.on('subtitle', cue => { for (const cb of this.subtitleListeners) cb(cue); });
   }
 
   /** Registra um ouvinte de mudanças; devolve a função que o remove. */
@@ -117,6 +120,11 @@ export class PlaybackController implements PlayerPort {
     return () => {
       this.listeners = this.listeners.filter((l) => l !== cb);
     };
+  }
+
+  onSubtitle(cb: (cue: SubtitleCue) => void): () => void {
+    this.subtitleListeners.push(cb);
+    return () => { this.subtitleListeners = this.subtitleListeners.filter(x => x !== cb); };
   }
 
   /** Avisa quando um VOD passa de 95 % (a UI oferece o próximo episódio). */

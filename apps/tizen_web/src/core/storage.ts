@@ -106,6 +106,15 @@ export interface Prefs {
   xtreamFormats?: Record<string, 'ts' | 'hls'>;
   xtreamChannelFormats?: Record<string, 'ts' | 'hls'>;
   seekStepSeconds?: number;
+  subtitleStyle?: import('./subtitles').SubtitleStyle;
+  subtitleDelayMs?: number;
+  subtitleDelayByTitle?: Record<string, number>;
+  invertChannelKeys?: boolean;
+  closeGuideOnSelect?: boolean;
+  autoNextEpisode?: boolean;
+  introBySeries?: Record<string, { startMs: number; endMs: number }>;
+  creditsByTitle?: Record<string, number>;
+  creditsBySeries?: Record<string, number>;
   keyOverrides?: Record<string, import('../input/keys').LogicalKey>;
   epgUrl: string;
   epgAutoUrl: string;
