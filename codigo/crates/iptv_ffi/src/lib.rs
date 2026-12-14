@@ -727,9 +727,12 @@ impl Engine {
         Ok(())
     }
 
-    pub fn remove_source(&self, source_id: String) {
-        if self.require_adult().is_err() { return; }
+    pub fn remove_source(&self, source_id: String) -> Res<()> {
+        self.require_adult()?;
+        let mut access_change = self.begin_access_change()?;
         self.rt.dispatch(Action::RemoveSource(source_id));
+        access_change.changed = true;
+        Ok(())
     }
 
     pub fn refresh_source(&self, source_id: String) {
@@ -2322,6 +2325,7 @@ impl Engine {
                     CategoryKind::Vod => {
                         if let Some(v) = st.vod(&r.source_id, &r.item_key)? {
                             if !Self::category_allowed(st, pid, &r.source_id, CategoryKind::Vod, v.category_id.as_deref()) { continue; }
+                            if let Some(cat) = v.category_id.as_deref() { if st.is_locked(&r.source_id, CategoryKind::Vod, cat)? { continue; } }
                             out.push(MediaItem::from_vod(v, false, r.position_secs));
                         }
                     }
@@ -2329,6 +2333,7 @@ impl Engine {
                         if let Some(e) = st.episode(&r.source_id, &r.item_key)? {
                             let series = st.series(&r.source_id, &e.series_id)?;
                             if !series.as_ref().map_or(!st.child_policy(pid)?.child, |s| Self::category_allowed(st, pid, &r.source_id, CategoryKind::Series, s.category_id.as_deref())) { continue; }
+                            if let Some(cat) = series.as_ref().and_then(|s| s.category_id.as_deref()) { if st.is_locked(&r.source_id, CategoryKind::Series, cat)? { continue; } }
                             let mut m = MediaItem::from_episode(e, &r.source_id, r.position_secs);
                             if let Some(s) = series {
                                 m.subtitle = Some(s.title);
@@ -2468,10 +2473,11 @@ impl Engine {
     }
 
     pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {
+        let mut access_change = self.begin_access_change()?;
         let src = self.active_source()?;
-        Ok(self
-            .rt
-            .write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?)
+        self.rt.write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?;
+        access_change.changed = true;
+        Ok(())
     }
 
     pub fn unlock_category(&self, kind: MediaKind, category_id: String, pin: String) -> Res<()> {
@@ -2579,6 +2585,7 @@ impl Engine {
     /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
     pub fn import_config(&self, json: String) -> Res<ImportReport> {
         self.require_adult()?;
+        let mut access_change = self.begin_access_change()?;
         let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;
@@ -2598,6 +2605,7 @@ impl Engine {
             }
             self.rt.dispatch(Action::AddSource(src));
         }
+        access_change.changed = true;
         Ok(ImportReport {
             sources: n,
             sources_needing_password: needing,

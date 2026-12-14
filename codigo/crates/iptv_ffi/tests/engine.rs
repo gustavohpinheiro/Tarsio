@@ -932,3 +932,19 @@ fn revisao_de_acesso_e_limpeza_antecedem_mudancas_e_falham_fechadas() {
     probe.reject.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(e.enable_all_sources().is_err()); assert_eq!(e.access_revision(), 4);
 }
+
+struct ProfileProbe { engine: std::sync::Weak<Engine>, events: Mutex<Vec<i64>> }
+impl iptv_ffi::AccessListener for ProfileProbe {
+    fn before_access_change(&self) -> bool { self.events.lock().unwrap().push(self.engine.upgrade().unwrap().snapshot().profile_id); true }
+    fn after_access_change(&self, _: u64, _: bool) {}
+}
+#[test]
+fn remover_perfil_limpa_antes_de_ativar_perfil_infantil() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    let adult = e.snapshot().profile_id; e.set_pin("1234".into()).unwrap();
+    let child = e.add_profile("Crianca".into()).unwrap();
+    e.set_child_policy(child, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    let listener = Arc::new(ProfileProbe { engine: Arc::downgrade(&e), events: Mutex::new(Vec::new()) });
+    e.set_access_listener(Some(listener.clone())); e.remove_profile(adult).unwrap();
+    assert_eq!(*listener.events.lock().unwrap(), vec![adult]); assert_eq!(e.snapshot().profile_id, child);
+}
