@@ -284,6 +284,7 @@ fun SearchScreen(vm: SearchViewModel, onOpen: (MediaItem) -> Unit, onPlay: (Medi
     Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
         ScreenHeader(stringResource(R.string.nav_search))
         SearchBar(st.query, vm::setQuery, stringResource(R.string.search_type_here), focusRequester = field)
+        VoiceSearchButton(vm::setQuery)
         Row(Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Column(Modifier.width(380.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
