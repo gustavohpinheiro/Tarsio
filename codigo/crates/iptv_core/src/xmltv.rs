@@ -222,7 +222,6 @@ struct ProgDraft {
     p: Programme,
     has_title: bool,
     has_desc: bool,
-    has_category: bool,
 }
 
 /// Leitor XMLTV em fluxo; implementa `Iterator<Item = Result<XmltvItem, XmltvError>>`.
@@ -291,9 +290,20 @@ impl<R: BufRead> XmltvReader<R> {
                 d.has_desc = true;
                 d.p.desc = Some(text).filter(|t| !t.is_empty());
             }
-            (Ctx::Programme(d), Field::Category) if !d.has_category => {
-                d.has_category = true;
-                d.p.category = Some(text).filter(|t| !t.is_empty());
+            (Ctx::Programme(d), Field::Category) if !text.is_empty() => {
+                match &mut d.p.category {
+                    None => d.p.category = Some(text),
+                    Some(existing) => {
+                        let low = text.to_lowercase();
+                        let dup = existing
+                            .split(',')
+                            .any(|part| part.trim().to_lowercase() == low);
+                        if !dup {
+                            existing.push_str(", ");
+                            existing.push_str(&text);
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -320,7 +330,6 @@ impl<R: BufRead> XmltvReader<R> {
                     },
                     has_title: false,
                     has_desc: false,
-                    has_category: false,
                 }));
             }
             _ => {

@@ -1912,3 +1912,155 @@ body.theme-light .hero-category { color: #0d1b30; }
 /* Auditoria: controles acima das legendas e contraste no modo leve. */
 .player .osd { z-index: 10; }
 body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px -1px 3px #000 !important; }
+
+/* ===================== EPG robusto v2: temas, vínculo manual e lista de desejos ===================== */
+.guide-tabs,
+.guide-mods {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px 0;
+}
+.no-flexgap .guide-tabs > *,
+.no-flexgap .guide-mods > * {
+  margin-right: 10px;
+  margin-bottom: 8px;
+}
+.guide-mods .mod-chip {
+  height: 40px;
+  font-size: 19px;
+  padding: 0 16px;
+}
+.guide-topics {
+  position: relative;
+}
+.topic-row {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px;
+  gap: 14px;
+}
+.no-flexgap .topic-row > * + * {
+  margin-left: 14px;
+}
+.topic-main {
+  flex: 1;
+  min-width: 0;
+}
+.topic-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 20px;
+}
+.no-flexgap .topic-top > * + * {
+  margin-left: 12px;
+}
+.topic-ch {
+  font-weight: 600;
+  color: var(--accent);
+  max-width: 360px;
+}
+.topic-badge {
+  font-size: 16px;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--text);
+  white-space: nowrap;
+}
+.topic-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.topic-prog {
+  font-size: 25px;
+  font-weight: 600;
+  margin: 4px 0 6px;
+}
+.topic-progbar {
+  margin-top: 0;
+}
+.epg-bind-meta {
+  font-size: 18px;
+  margin-top: 10px;
+}
+.epg-pick-btn {
+  margin-top: 10px;
+  font-size: 20px;
+  padding: 8px 16px;
+  height: auto;
+}
+.epg-pick-input {
+  width: 100%;
+  height: 58px;
+  margin: 12px 0;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 2px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 24px;
+  outline: none;
+  box-sizing: border-box;
+}
+.epg-pick-input.focus {
+  border-color: var(--accent);
+}
+.epg-pick-list {
+  max-height: 540px;
+  overflow-y: auto;
+}
+.epg-cand-row {
+  height: auto;
+  min-height: 60px;
+  padding: 10px 18px;
+}
+.wishlist-banner {
+  position: absolute;
+  top: 28px;
+  right: 36px;
+  max-width: 780px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: rgba(17, 22, 28, 0.95);
+  border: 2px solid var(--accent);
+  z-index: 25;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+}
+.no-flexgap .wishlist-banner > * + * {
+  margin-left: 14px;
+}
+body.theme-light .wishlist-banner {
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--text);
+}
+.wishlist-dot {
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.wishlist-title {
+  font-size: 22px;
+  font-weight: 700;
+}
+.wishlist-ch {
+  font-size: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.wishlist-btn {
+  font-size: 18px;
+  padding: 6px 14px;
+  height: auto;
+  background: #2e8b57;
+  color: #fff;
+}

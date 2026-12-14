@@ -584,6 +584,195 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn epg_sources_json(&self) -> String {
+        self.inner.epg_sources_json()
+    }
+
+    pub fn epg_pruned_sources_json(&self) -> String {
+        self.inner.epg_pruned_sources_json()
+    }
+
+    pub fn epg_register_auto_sources(&mut self, urls_json: &str) -> Result<String, JsError> {
+        let urls: Vec<String> = serde_json::from_str(urls_json).map_err(|e| js(e.to_string()))?;
+        Ok(self.inner.epg_register_auto_sources(&urls))
+    }
+
+    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {
+        self.inner.epg_add_source(name, url).map_err(js)
+    }
+
+    pub fn epg_set_source_enabled(&mut self, id: &str, enabled: bool) -> Result<String, JsError> {
+        self.inner
+            .epg_set_source_enabled(id, enabled)
+            .map_err(js)
+    }
+
+    pub fn epg_move_source(&mut self, id: &str, delta: i32) -> Result<String, JsError> {
+        self.inner.epg_move_source(id, delta).map_err(js)
+    }
+
+    pub fn epg_set_source_offset(
+        &mut self,
+        id: &str,
+        offset_minutes: i32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .epg_set_source_offset(id, offset_minutes)
+            .map_err(js)
+    }
+
+    pub fn epg_remove_source(&mut self, id: &str) -> String {
+        self.inner.epg_remove_source(id)
+    }
+
+    pub fn epg_clear_source_cache(&mut self, id: &str) -> String {
+        self.inner.epg_clear_source_cache(id)
+    }
+
+    pub fn epg_set_source_error(&mut self, id: &str, error: Option<String>) -> String {
+        self.inner.epg_set_source_error(id, error.as_deref())
+    }
+
+    pub fn epg_import_source_begin(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        keep_from: f64,
+        keep_to: f64,
+        now: f64,
+    ) -> Result<(), JsError> {
+        self.inner
+            .epg_import_source_begin(source_id, bytes, keep_from as i64, keep_to as i64, now as i64)
+            .map_err(js)
+    }
+
+    pub fn epg_import_source_step(&mut self, limit: usize) -> Result<bool, JsError> {
+        self.inner.epg_import_source_step(limit).map_err(js)
+    }
+
+    pub fn epg_import_source_finish(&mut self, now: f64) -> Result<String, JsError> {
+        self.inner
+            .epg_import_source_finish(now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.inner.epg_rematch_begin(prune_shadowed)
+    }
+
+    pub fn epg_rematch_step(&mut self, limit: usize) -> Result<bool, JsError> {
+        self.inner.epg_rematch_step(limit).map_err(js)
+    }
+
+    pub fn epg_rematch_finish(&mut self) -> Result<String, JsError> {
+        self.inner
+            .epg_rematch_finish()
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn import_xmltv_source(
+        &mut self,
+        source_id: &str,
+        bytes: &[u8],
+        keep_from: f64,
+        keep_to: f64,
+        now: f64,
+    ) -> Result<String, JsError> {
+        self.inner
+            .import_xmltv_source(source_id, bytes, keep_from as i64, keep_to as i64, now as i64)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn epg_rematch(&mut self) -> u32 {
+        self.inner.epg_rematch() as u32
+    }
+
+    pub fn epg_channel_binding(&self, channel_id: &str) -> String {
+        self.inner.epg_channel_binding(channel_id).to_string()
+    }
+
+    pub fn epg_channel_candidates(
+        &self,
+        channel_id: &str,
+        query: &str,
+        limit: u32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .epg_channel_candidates(channel_id, query, limit as usize)
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn set_channel_epg_override(
+        &mut self,
+        channel_id: &str,
+        epg_id: &str,
+        epg_source_id: Option<String>,
+    ) -> Result<(), JsError> {
+        self.inner
+            .set_channel_epg_override(channel_id, epg_id, epg_source_id.as_deref())
+            .map_err(js)
+    }
+
+    pub fn clear_channel_epg_override(&mut self, channel_id: &str) {
+        self.inner.clear_channel_epg_override(channel_id);
+    }
+
+    pub fn epg_topic_index_begin(&mut self, now: f64) -> u32 {
+        self.inner.epg_topic_index_begin(now as i64) as u32
+    }
+
+    pub fn epg_topic_index_step(&mut self, budget: u32) -> bool {
+        self.inner.epg_topic_index_step(budget as usize)
+    }
+
+    pub fn epg_is_topic_index_ready(&self) -> bool {
+        self.inner.epg_is_topic_index_ready()
+    }
+
+    pub fn epg_topic_now(
+        &self,
+        topic: &str,
+        modality: Option<String>,
+        now: f64,
+        offset: u32,
+        limit: u32,
+    ) -> Result<String, JsError> {
+        self.inner
+            .epg_topic_now(
+                topic,
+                modality.as_deref(),
+                now as i64,
+                offset as usize,
+                limit as usize,
+            )
+            .map(|v| v.to_string())
+            .map_err(js)
+    }
+
+    pub fn epg_wishlist_json(&self) -> String {
+        self.inner.epg_wishlist_json()
+    }
+
+    pub fn epg_add_wishlist(&mut self, keyword: &str) -> Result<String, JsError> {
+        self.inner.epg_add_wishlist(keyword).map_err(js)
+    }
+
+    pub fn epg_remove_wishlist(&mut self, keyword: &str) -> String {
+        self.inner.epg_remove_wishlist(keyword)
+    }
+
+    pub fn epg_mark_wishlist_seen(&mut self, alert_key: &str, seen_at: f64) {
+        self.inner.epg_mark_wishlist_seen(alert_key, seen_at as i64);
+    }
+
+    pub fn epg_wishlist_matches(&self, now: f64) -> String {
+        self.inner.epg_wishlist_matches(now as i64).to_string()
+    }
+
     pub fn clear_epg(&mut self) {
         self.inner.clear_epg();
     }

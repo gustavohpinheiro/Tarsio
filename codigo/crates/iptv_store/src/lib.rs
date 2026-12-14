@@ -8,6 +8,7 @@
 
 mod catalog;
 mod epg;
+mod epg_robusto;
 pub mod error;
 mod extras;
 mod maintenance;
@@ -25,6 +26,7 @@ use iptv_core::model::{CategoryKind, Source, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub use catalog::{Catalog, Cursor, CursorPage, PageOpts, RefreshStats};
+pub use epg_robusto::{ChannelBinding, TopicGuidePage, TopicProgrammeRow};
 pub use error::{Result, StoreError};
 pub use extras::RecentItem;
 pub use ratings::ImdbRating;
