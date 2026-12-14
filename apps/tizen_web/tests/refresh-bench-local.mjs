@@ -4,18 +4,22 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const synthetic = process.argv.includes('--synthetic');
 const assertLatency = process.argv.includes('--assert-latency');
 const fallback = process.argv.includes('--fallback');
+const background = process.argv.includes('--background');
+const fakeRatings = ['titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n', 'tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n', 'tconst\taverageRating\tnumVotes\n'].map(text => gzipSync(text).toString('base64'));
 let playlist = '';
 if (synthetic) {
   const lines = ['#EXTM3U\n'];
   for (let i = 0; i < 150_000; i++) {
     const path = i < 20_000 ? 'live' : i < 120_000 ? 'movie' : 'series';
     const title = path === 'series' ? `Serie ${i % 8000} S01E${1 + Math.floor((i - 120000) / 8000)}` : `Item ${i}`;
-    lines.push(`#EXTINF:-1 group-title="Grupo ${i % 100}",${title}\nhttp://example.invalid/${path}/u/p/${i}.mp4\n`);
+    const logo = background && i % 10 === 0 ? ` tvg-logo="https://image.tmdb.org/t/p/w300/${i}.jpg"` : '';
+    lines.push(`#EXTINF:-1${logo} group-title="Grupo ${i % 100}",${title}\nhttp://example.invalid/${path}/u/p/${i}.mp4\n`);
   }
   playlist = lines.join('');
 }
@@ -68,6 +72,7 @@ try {
       const nextBlobs = new PackedBlobStore(new IdbBlobStore()); nextBlobs.setCodec(next.codec);
       const nextLoader = new SourceLoader({core:next, blobs:nextBlobs, store, net:new Net(), nowSec:()=>Date.now()/1000, onStatus:()=>{}, sourceExists:()=>true, onEpgUrls:()=>{}});
       await nextLoader.loadAllFromCache([source], true);
+      window.bench.restored = { core: next, blobs: nextBlobs, store };
       return next.snapshot().counts;
     } };
   })()`);
@@ -75,7 +80,7 @@ try {
     await evaluate(`window.bench.loader.loadAllFromCache([window.bench.source], true)`);
     await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
   }
-  for (const phase of process.env.TN_CACHE_ONLY ? [] : process.env.TN_WORKER_ONCE ? ['update'] : ['first', 'update']) {
+  for (const phase of process.env.TN_CACHE_ONLY ? [] : process.env.TN_WORKER_ONCE ? ['update'] : background ? ['first'] : ['first', 'update']) {
     await evaluate(`if (window.__tnTimings) window.__tnTimings.length = 0`);
     if (phase === 'update' && process.env.TN_TRACE) await send('Tracing.start', { categories: 'toplevel,devtools.timeline,v8', transferMode: 'ReportEvents' });
     if (phase === 'update' && process.env.TN_PROFILE) { await send('Profiler.enable'); await send('Profiler.start'); }
@@ -126,6 +131,50 @@ try {
     }
     if (phase === 'first') await evaluate(`window.bench.loader.parsedWrites.get('benchmark') || Promise.resolve()`);
     await evaluate(`window.bench.events.length=0; window.bench.long.length=0; window.bench.longDetails.length=0; for(const k of Object.keys(window.bench.timings)) delete window.bench.timings[k]`);
+  }
+  if (background) {
+    // A geração e a primeira gravação são preparação; o trecho observado começa na restauração.
+    await evaluate(`(async () => {
+      const lines = ['<tv>'];
+      for (let i = 0; i < 3000; i++) {
+        lines.push('<channel id="c' + i + '"><display-name>Item ' + i + '</display-name></channel>');
+        for (let j = 0; j < 4; j++) lines.push('<programme channel="c' + i + '" start="20261214000000 +0000" stop="20261215000000 +0000"><title>Programa ' + j + '</title></programme>');
+      }
+      lines.push('</tv>');
+      window.bench.epgBytes = new TextEncoder().encode(lines.join(''));
+      window.bench.ratingBytes = ${JSON.stringify(fakeRatings)}.map(x => Uint8Array.from(atob(x), c => c.charCodeAt(0)));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      window.bench.long.length = 0; window.bench.longDetails.length = 0;
+    })()`);
+    const restored = await evaluate(`window.bench.restore()`);
+    const result = await evaluate(`(async () => {
+      const {core, blobs, store} = window.bench.restored;
+      const {ImdbManager} = await import('/src/core/imdb.ts');
+      const {EpgManager} = await import('/src/core/epg.ts');
+      const {TmdbManager} = await import('/src/core/tmdb.ts');
+      const ratings = window.bench.ratingBytes; let request = 0;
+      const net = { dev:false, open:async () => new Response(ratings[request++ % 3], {status:200}), fetchBytes:async () => window.bench.epgBytes };
+      const imdb = new ImdbManager({core, blobs, store, net, nowSec:()=>1797206400, localDir:()=>''});
+      const epg = new EpgManager({core, blobs, store, net, nowSec:()=>1797206400, isPlaying:()=>false, onUserDataChanged:()=>{}});
+      const list = await epg.addSource('Teste', 'http://example.invalid/epg', false);
+      await imdb.run({redo:false, full:true, ratings:false});
+      if (imdb.state.error) throw Error(imdb.state.error);
+      const {loadCore} = await import('/src/core/wasm.ts');
+      const restoredCore = await loadCore(true);
+      const restoredNotes = new ImdbManager({core:restoredCore, blobs, store, net, nowSec:()=>1797206400, localDir:()=>''});
+      await restoredNotes.restore();
+      const tmdb = new TmdbManager({core, blobs, store, net, imdb, nowSec:()=>1797206400});
+      await tmdb.queueItemsSliced(true);
+      await epg.refreshSource(list[0].id);
+      await new Promise(resolve=>setTimeout(resolve,100));
+      return {durations:window.bench.long, details:window.bench.longDetails, trace:window.__tnTimings};
+    })()`);
+    console.log('background', JSON.stringify({counts:restored, long:result.durations.length, longest:Math.max(0,...result.durations), details:result.details, trace:result.trace}));
+    if (result.durations.length) throw Error('Boot e tarefas de fundo bloquearam a interface');
+    for (const name of ['background.imdb.queue.step', 'background.imdb.job.step', 'background.imdb.resolve.step', 'background.imdb.merge.step', 'background.imdb.serialize.step', 'background.imdb.restore.step', 'background.tmdb.queue.step', 'background.epg.import.step', 'background.epg.rematch.step']) {
+      const item = result.trace.find(entry => entry.stage === name);
+      if (!item || item.maxMs >= 50) throw Error('Etapa ausente ou acima do limite: ' + name);
+    }
   }
   if (!synthetic) {
     if (!process.env.TN_CACHE_ONLY) await evaluate(`window.bench.loader.parsedWrites.get('benchmark') || Promise.resolve()`);
