@@ -257,3 +257,29 @@ fn fila_tmdb_em_lotes_equivale_a_fila_integral() {
     e.imdb_clear();
     assert!(e.tmdb_queue_step(1).is_err());
 }
+
+#[test]
+fn prepara_casamento_incremental_equivale_ao_trabalho_integral() {
+    let mut e = Engine::new();
+    e.load_m3u("s1", M3U.as_bytes(), None).unwrap();
+    let mut old = e.imdb_job(2026);
+    e.imdb_queue_begin();
+    while e.imdb_queue_step(1).unwrap() {}
+    e.imdb_job_prepare_begin(2026).unwrap();
+    while e.imdb_job_prepare_step(1).unwrap() {}
+    let mut new = e.imdb_job_prepare_finish().unwrap();
+    assert_eq!(old.needed_len(), new.needed_len());
+    for (i, text) in [AKAS, BASICS, RATINGS].iter().enumerate() {
+        let file = iptv_ratings::DataFile::from_index(i as u8).unwrap();
+        old.begin(file).unwrap();
+        new.begin(file).unwrap();
+        old.push(&gz(text)).unwrap();
+        new.push(&gz(text)).unwrap();
+        old.end().unwrap();
+        new.end().unwrap();
+    }
+    let old = serde_json::to_value(old.finish(1000).unwrap()).unwrap();
+    let new = serde_json::to_value(new.finish(1000).unwrap()).unwrap();
+    assert_eq!(old["records"].as_array().unwrap().len(), new["records"].as_array().unwrap().len());
+    assert_eq!(old["processed"].as_array().unwrap().len(), new["processed"].as_array().unwrap().len());
+}

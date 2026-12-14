@@ -378,6 +378,56 @@ pub struct RatingsJob {
     rated: HashMap<u32, (u16, u32)>,
 }
 
+/// Prepara as estruturas de casamento sem percorrer toda a fila de uma só vez.
+pub struct RatingsJobBuilder {
+    pending: std::collections::hash_map::IntoIter<(Kind, String), NeededItem>,
+    skipped: Option<HashSet<(Kind, String)>>,
+    skipped_rest: Option<std::collections::hash_set::IntoIter<(Kind, String)>>,
+    needed: NeededSet,
+    keys: HashSet<String>,
+    targets: Vec<(Kind, Option<i32>)>,
+    key_targets: HashMap<String, Vec<usize>>,
+    matched_flags: Vec<bool>,
+    current_year: i32,
+}
+
+impl RatingsJobBuilder {
+    pub fn new(needed: NeededSet, current_year: i32) -> Self {
+        Self { pending: needed.items.into_iter(), skipped: Some(needed.skipped), skipped_rest: None,
+            needed: NeededSet::new(), keys: HashSet::new(), targets: Vec::new(),
+            key_targets: HashMap::new(), matched_flags: Vec::new(), current_year }
+    }
+
+    /// Devolve verdadeiro enquanto há mais trabalho.
+    pub fn step(&mut self, limit: usize) -> bool {
+        for _ in 0..limit.max(1) {
+            if let Some((key, item)) = self.pending.next() {
+                if self.skipped.as_ref().is_some_and(|s| s.contains(&key)) { continue; }
+                let idx = self.targets.len();
+                self.keys.insert(item.key.clone());
+                self.targets.push((item.kind, item.year));
+                self.key_targets.entry(item.key.clone()).or_default().push(idx);
+                self.matched_flags.push(false);
+                self.needed.items.insert(key, item);
+                self.needed.active_count += 1;
+            } else {
+                if let Some(skipped) = self.skipped.take() { self.skipped_rest = Some(skipped.into_iter()); }
+                if self.skipped_rest.as_mut().is_some_and(|s| s.next().is_some()) { continue; }
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn finish(self) -> RatingsJob {
+        RatingsJob { needed: self.needed, keys: self.keys, targets: self.targets,
+            key_targets: self.key_targets, matched_flags: self.matched_flags, matched_count: 0,
+            current_year: self.current_year, index_mode: false, file: None, done: Vec::new(),
+            gz: GzLines::new(), lines_in_file: 0, lines_total: 0, akas: HashMap::new(),
+            titles: HashMap::new(), rated: HashMap::new() }
+    }
+}
+
 impl RatingsJob {
     /// Passagem enxuta (akas, basics, ratings). `current_year` entra no critério de
     /// "lançamentos" (sem relógio aqui: wasm).

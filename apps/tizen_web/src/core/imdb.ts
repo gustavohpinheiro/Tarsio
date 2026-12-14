@@ -14,7 +14,7 @@
 import type { BlobStore, Store } from './storage';
 import { timeSync, TimingSamples } from './timings';
 import type { Net, ResponseLike } from './net';
-import type { EngineApi } from '../types';
+import type { EngineApi, ImdbJobApi } from '../types';
 
 export const IMDB_BASE = 'https://datasets.imdbws.com';
 export const IMDB_FILES = ['title.akas.tsv.gz', 'title.basics.tsv.gz', 'title.ratings.tsv.gz'] as const;
@@ -317,25 +317,47 @@ export class ImdbManager {
     return true;
   }
 
-  private async checkAutoQueue(): Promise<void> {
+  private async countQueueSliced(): Promise<number> {
+    if (!this.raw.imdb_queue_begin || !this.raw.imdb_queue_step || !this.raw.imdb_queue_result) return this.queue();
     const samples = new TimingSamples();
     try {
       timeSync('background.imdb.queue.begin', () => this.raw.imdb_queue_begin!());
       let more: boolean;
       do {
+        if (this.ctl?.signal.aborted) throw new Error('cancelado');
         more = samples.sample(() => this.raw.imdb_queue_step!(32));
         if (more) await yieldToUi();
       } while (more);
-      const queue = timeSync('background.imdb.queue.result', () => this.raw.imdb_queue_result!());
+      return timeSync('background.imdb.queue.result', () => this.raw.imdb_queue_result!());
+    } finally { samples.flush('background.imdb.queue.step'); }
+  }
+
+  private async checkAutoQueue(): Promise<void> {
+    try {
+      const queue = await this.countQueueSliced();
       if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return;
       const p = autoPlan(this.raw, this.meta, queue, this.known(), this.d.nowSec());
       if (!planIsEmpty(this.raw, p)) void this.run(p, queue);
     } catch {
       // Um catálogo ou estado alterado invalida a contagem: a próxima verificação recomeça.
-    } finally {
-      samples.flush('background.imdb.queue.step');
-      this.autoQueuePending = false;
+    } finally { this.autoQueuePending = false; }
+  }
+
+  private async prepareFullJob(year: number): Promise<ImdbJobApi> {
+    if (!this.raw.imdb_job_prepare_begin || !this.raw.imdb_job_prepare_step || !this.raw.imdb_job_prepare_finish) {
+      return timeSync('background.imdb.job', () => this.raw.imdb_job(year));
     }
+    const samples = new TimingSamples();
+    try {
+      timeSync('background.imdb.job.begin', () => this.raw.imdb_job_prepare_begin!(year));
+      let more: boolean;
+      do {
+        if (this.ctl?.signal.aborted) throw new Error('cancelado');
+        more = samples.sample(() => this.raw.imdb_job_prepare_step!(32));
+        if (more) await yieldToUi();
+      } while (more);
+      return timeSync('background.imdb.job.finish', () => this.raw.imdb_job_prepare_finish!());
+    } finally { samples.flush('background.imdb.job.step'); }
   }
 
   cancel(): void {
@@ -366,7 +388,8 @@ export class ImdbManager {
       }
       const now = this.d.nowSec();
       let didFull = false;
-      if (plan.full && (queued ?? this.queue()) > 0) {
+      const queue = plan.full ? (queued ?? await this.countQueueSliced()) : 0;
+      if (plan.full && queue > 0) {
         await this.runFull(now);
         didFull = true;
       }
@@ -446,7 +469,7 @@ export class ImdbManager {
   }
 
   private async runFull(now: number): Promise<void> {
-    const job = timeSync('background.imdb.job', () => this.raw.imdb_job(new Date(now * 1000).getFullYear()));
+    const job = await this.prepareFullJob(new Date(now * 1000).getFullYear());
     try {
       const hasMatched = typeof job.matched === 'function';
       const needed = typeof job.needed === 'function' ? job.needed() : this.queue();

@@ -646,6 +646,18 @@ impl Engine {
     }
 
     /// Itens à espera de casamento.
+    pub fn imdb_job_prepare_begin(&mut self, year: i32) -> Result<(), JsError> {
+        self.inner.imdb_job_prepare_begin(year).map_err(|e| JsError::new(&e))
+    }
+
+    pub fn imdb_job_prepare_step(&mut self, limit: u32) -> Result<bool, JsError> {
+        self.inner.imdb_job_prepare_step(limit as usize).map_err(|e| JsError::new(&e))
+    }
+
+    pub fn imdb_job_prepare_finish(&mut self) -> Result<ImdbJob, JsError> {
+        self.inner.imdb_job_prepare_finish().map(|inner| ImdbJob { inner: Some(inner) }).map_err(|e| JsError::new(&e))
+    }
+
     pub fn imdb_queue_begin(&mut self) { self.inner.imdb_queue_begin(); }
 
     pub fn imdb_queue_step(&mut self, limit: u32) -> Result<bool, JsError> {

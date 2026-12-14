@@ -449,6 +449,9 @@ export interface EngineApi {
   items_page(kind: string, category: string, offset: number, limit: number): string;
   items_page_sorted(kind: string, category: string, offset: number, limit: number, sort: string, min_rating10: number): string;
   imdb_job(year: number): ImdbJobApi;
+  imdb_job_prepare_begin?(year: number): void;
+  imdb_job_prepare_step?(limit: number): boolean;
+  imdb_job_prepare_finish?(): ImdbJobApi;
   imdb_ratings_job(): ImdbRatingsJobApi;
   /** Trabalho de notas só para os ids dados (JSON `["tt..."]`). */
   imdb_ratings_job_for(ids_json: string): ImdbRatingsJobApi;

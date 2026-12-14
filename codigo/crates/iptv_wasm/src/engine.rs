@@ -230,6 +230,7 @@ pub struct Engine {
     /// Notas do IMDb (resultado do trabalho em fluxo) e ordens por nota em cache.
     ratings: Ratings,
     imdb_queue_job: Option<ImdbQueueJob>,
+    imdb_job_builder: Option<(u64, u64, iptv_ratings::RatingsJobBuilder, bool)>,
     tmdb_queue_job: Option<TmdbQueueJob>,
     /// Metadados ricos (elenco, direção, gêneros, trailer, temporadas/episódios) em cache LRU.
     metadata_cache: MetadataCache,
@@ -559,6 +560,7 @@ impl Engine {
             live_context: None,
             ratings: Ratings::default(),
             imdb_queue_job: None,
+            imdb_job_builder: None,
             tmdb_queue_job: None,
             metadata_cache: MetadataCache::default(),
             metadata_last_now: 0,
@@ -2506,6 +2508,31 @@ impl Engine {
         }
         if !job.series || job.pos < self.store.series.len() { return Err("fila incompleta".into()); }
         Ok(job.needed.len())
+    }
+
+    pub fn imdb_job_prepare_begin(&mut self, year: i32) -> Result<(), String> {
+        self.imdb_queue_result()?;
+        let job = self.imdb_queue_job.take().ok_or("fila não iniciada")?;
+        self.imdb_job_builder = Some((job.epoch, job.revision, iptv_ratings::RatingsJobBuilder::new(job.needed, year), false));
+        Ok(())
+    }
+
+    pub fn imdb_job_prepare_step(&mut self, limit: usize) -> Result<bool, String> {
+        let (epoch, revision, builder, finished) = self.imdb_job_builder.as_mut().ok_or("preparação não iniciada")?;
+        if *epoch != self.store.epoch || *revision != self.recommendation_revision {
+            return Err("catálogo ou notas alterados durante a preparação".into());
+        }
+        let more = builder.step(limit);
+        *finished = !more;
+        Ok(more)
+    }
+
+    pub fn imdb_job_prepare_finish(&mut self) -> Result<iptv_ratings::RatingsJob, String> {
+        let (epoch, revision, _, finished) = self.imdb_job_builder.as_ref().ok_or("preparação não iniciada")?;
+        if *epoch != self.store.epoch || *revision != self.recommendation_revision || !finished {
+            return Err("preparação incompleta ou catálogo alterado".into());
+        }
+        Ok(self.imdb_job_builder.take().unwrap().2.finish())
     }
 
     /// Instala o estado guardado (notas + cache negativo).
