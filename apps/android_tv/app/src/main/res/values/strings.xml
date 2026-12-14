@@ -221,4 +221,8 @@
     <string name="audio_custom">Personalizado</string>
     <string name="audio_gain">Amplificador</string>
     <string name="player_jump_step">Passo de salto</string>
+    <string name="subtitle_size">Tamanho</string>
+    <string name="subtitle_color">Cor</string>
+    <string name="subtitle_background">Fundo</string>
+    <string name="subtitle_position">Posição</string>
 </resources>

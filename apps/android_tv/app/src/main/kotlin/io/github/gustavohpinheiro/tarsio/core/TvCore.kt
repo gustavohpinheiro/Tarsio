@@ -71,6 +71,7 @@ interface TvCore {
     fun videoResolution(width: Double, height: Double): String = ""
     fun videoCodec(codec: String): String = codec
     fun videoHdr(info: String): Boolean = false
+    fun subtitleDelay(delay: Double): Double = delay
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
@@ -290,6 +291,7 @@ class EngineCore(
     override fun videoResolution(width: Double, height: Double) = engine.videoResolution(width, height)
     override fun videoCodec(codec: String) = engine.videoCodec(codec)
     override fun videoHdr(info: String) = engine.videoHdr(info)
+    override fun subtitleDelay(delay: Double) = engine.subtitleDelay(delay, false)
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)

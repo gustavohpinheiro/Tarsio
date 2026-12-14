@@ -57,6 +57,23 @@ class PlaybackController(
     private val _aspect = MutableStateFlow(0)
     val aspect: StateFlow<Int> get() = _aspect
 
+    data class SubtitleStyle(val size: Int = 1, val color: Int = 0, val background: Boolean = true, val position: Int = 0)
+    private val _subtitleStyle = MutableStateFlow(SubtitleStyle(
+        size = core.prefGet("subtitle.size")?.toIntOrNull()?.coerceIn(0, 2) ?: 1,
+        color = core.prefGet("subtitle.color")?.toIntOrNull()?.coerceIn(0, 2) ?: 0,
+        background = core.prefGet("subtitle.background") != "0",
+        position = core.prefGet("subtitle.position")?.toIntOrNull()?.coerceIn(0, 2) ?: 0,
+    ))
+    val subtitleStyle: StateFlow<SubtitleStyle> get() = _subtitleStyle
+    fun setSubtitleStyle(style: SubtitleStyle) {
+        val normalized = style
+        _subtitleStyle.value = normalized
+        core.prefSet("subtitle.size", normalized.size.toString())
+        core.prefSet("subtitle.color", normalized.color.toString())
+        core.prefSet("subtitle.background", if (normalized.background) "1" else "0")
+        core.prefSet("subtitle.position", normalized.position.toString())
+    }
+
     val player: ExoPlayer
         get() = exo ?: create(2_500).also { exo = it }
 

@@ -66,6 +66,7 @@ import uniffi.iptv_ffi.NowNext
 @Composable
 fun VideoSurface(controller: PlaybackController, modifier: Modifier = Modifier) {
     val aspect by controller.aspect.collectAsState()
+    val subtitle by controller.subtitleStyle.collectAsState()
     val status by controller.status.collectAsState()
     BoxWithConstraints(modifier) {
         val modes = listOf("auto", "16:9", "4:3", "21:9", "zoom", "fill")
@@ -92,6 +93,13 @@ fun VideoSurface(controller: PlaybackController, modifier: Modifier = Modifier) 
             } },
             update = {
                 it.player = controller.player
+                it.subtitleView?.apply {
+                    setFractionalTextSize(listOf(0.04f, 0.0533f, 0.07f)[subtitle.size])
+                    val foreground = listOf(android.graphics.Color.WHITE, android.graphics.Color.YELLOW, android.graphics.Color.CYAN)[subtitle.color]
+                    val bg = if (subtitle.background) android.graphics.Color.BLACK else android.graphics.Color.TRANSPARENT
+                    setStyle(androidx.media3.ui.CaptionStyleCompat(foreground, bg, android.graphics.Color.TRANSPARENT, androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null))
+                    setBottomPaddingFraction(listOf(0.08f, 0.16f, 0.24f)[subtitle.position])
+                }
                 it.resizeMode = when (mode) {
                     "zoom" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     "fill", "16:9", "4:3", "21:9" -> AspectRatioFrameLayout.RESIZE_MODE_FILL

@@ -411,6 +411,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
     val status by controller.status.collectAsState()
     var audioRevision by remember { mutableIntStateOf(0) }
     val playerState by vm.state.collectAsState()
+    val subtitle by controller.subtitleStyle.collectAsState()
     val effects = controller.audioEffects
     @Suppress("UNUSED_VARIABLE") val revision = audioRevision
     LazyColumn(
@@ -461,6 +462,10 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         item { Text(stringResource(R.string.player_subtitles), fontSize = 18.sp, color = TN.Turquoise, modifier = Modifier.padding(top = 12.dp)) }
         item { ListRow(stringResource(R.string.player_off), { controller.selectText(null) }, selected = !status.textEnabled, trailing = if (!status.textEnabled) "✓" else null) }
         items(status.text) { o -> ListRow(o.label, { controller.selectText(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
+        item { ListRow(stringResource(R.string.subtitle_size) + ": " + (subtitle.size + 1), { controller.setSubtitleStyle(subtitle.copy(size = (subtitle.size + 1) % 3)) }) }
+        item { ListRow(stringResource(R.string.subtitle_color) + ": " + (subtitle.color + 1), { controller.setSubtitleStyle(subtitle.copy(color = (subtitle.color + 1) % 3)) }) }
+        item { ListRow(stringResource(R.string.subtitle_background) + ": " + stringResource(if (subtitle.background) R.string.audio_on else R.string.player_off), { controller.setSubtitleStyle(subtitle.copy(background = !subtitle.background)) }) }
+        item { ListRow(stringResource(R.string.subtitle_position) + ": " + (subtitle.position + 1), { controller.setSubtitleStyle(subtitle.copy(position = (subtitle.position + 1) % 3)) }) }
         item { TvButton(stringResource(R.string.back), vm::closeOptions, Modifier.padding(top = 12.dp)) }
     }
 }
