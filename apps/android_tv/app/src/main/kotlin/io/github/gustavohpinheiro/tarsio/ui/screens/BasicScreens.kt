@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
@@ -97,6 +98,32 @@ import uniffi.iptv_ffi.UiAction
 // ------------------------------------------------------------------ menu lateral
 
 private data class NavEntry(val route: Route, val label: Int, val vector: ImageVector?, val drawable: Int?)
+
+/** Todas as rotas permanecem acessíveis por rolagem horizontal na barra de toque. */
+@Composable
+fun PhoneNavigation(current: Route, onSelect: (Route) -> Unit, onSwitchProfile: (() -> Unit)?) {
+    val entries = listOf(
+        Route.Home to R.string.nav_home, Route.Live to R.string.nav_live,
+        Route.Movies to R.string.nav_movies, Route.Series to R.string.nav_series,
+        Route.Continue to R.string.nav_continue, Route.Watched to R.string.nav_watched,
+        Route.Guide to R.string.nav_guide, Route.Favorites to R.string.nav_favorites,
+        Route.Search to R.string.nav_search, Route.Settings to R.string.nav_settings,
+    )
+    Row(Modifier.fillMaxWidth().background(TarsioTheme.colors.surface).horizontalScroll(rememberScrollState())) {
+        entries.forEach { (route, label) ->
+            FocusBox(onClick = { onSelect(route) }, selected = current == route, shape = RoundedCornerShape(8.dp)) {
+                Text(stringResource(label), Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    color = if (current == route) TarsioTheme.colors.accent else TarsioTheme.colors.onSurface,
+                    maxLines = 1)
+            }
+        }
+        if (onSwitchProfile != null) {
+            FocusBox(onClick = onSwitchProfile, shape = RoundedCornerShape(8.dp)) {
+                Text(stringResource(R.string.profile_pick_title), Modifier.padding(horizontal = 16.dp, vertical = 16.dp))
+            }
+        }
+    }
+}
 
 /** Menu lateral Tarsio: mascote + marca, perfil ativo, rotas principais e Configurações no rodapé. */
 @Composable

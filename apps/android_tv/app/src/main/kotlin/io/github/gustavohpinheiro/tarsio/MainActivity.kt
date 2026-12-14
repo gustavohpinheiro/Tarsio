@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,7 @@ import io.github.gustavohpinheiro.tarsio.ui.screens.SearchScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.SeriesDetailScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.SettingsScreen
 import io.github.gustavohpinheiro.tarsio.ui.screens.SideRail
+import io.github.gustavohpinheiro.tarsio.ui.screens.PhoneNavigation
 import io.github.gustavohpinheiro.tarsio.ui.screens.WatchedScreen
 import io.github.gustavohpinheiro.tarsio.ui.theme.LocalBack
 import io.github.gustavohpinheiro.tarsio.ui.theme.LocalToggleWatched
@@ -206,6 +209,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     val nav = remember { NavState(Route.Home) }
     var route by remember { mutableStateOf<Route>(Route.Home) }
     val scope = rememberCoroutineScope()
+    val form = currentDeviceForm()
 
     val playerVm: PlayerViewModel = viewModel(factory = factory { PlayerViewModel(core, app.playback) })
     val liveVm: LiveViewModel = viewModel(factory = factory { LiveViewModel(core) })
@@ -231,12 +235,25 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         liveVm.reload()
     }
 
+    // No telefone e tablet o player acompanha a orientação paisagem; a TV não muda.
+    val activity = LocalView.current.context as? android.app.Activity
+    DisposableEffect(route, form, activity) {
+        val previous = activity?.requestedOrientation
+        if (form != DeviceForm.TV && route == Route.Player) {
+            activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        onDispose { if (previous != null && form != DeviceForm.TV && route == Route.Player) activity?.requestedOrientation = previous }
+    }
+
     // Segurança contra queda/encerramento: ao pausar ou parar a tela grava a posição na hora.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, form, route) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 playerVm.saveProgress(blocking = true)
+            }
+            if (event == Lifecycle.Event.ON_STOP && form != DeviceForm.TV && route == Route.Player && app.playback.status.value.playing) {
+                playerVm.togglePause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -335,7 +352,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         LocalToggleWatched provides watchedVm::toggle,
     ) {
         val screenBody: @Composable () -> Unit = {
-            Row(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            Column(Modifier.fillMaxSize().then(if (form != DeviceForm.TV && route != Route.Player) Modifier.safeDrawingPadding() else Modifier)) {
+            Row(Modifier.weight(1f).fillMaxSize().onPreviewKeyEvent { event ->
                 val key = event.nativeKeyEvent
                 if ((key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST) && key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0) {
                     if (route == Route.Player) playerVm.close()
@@ -343,7 +361,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                     true
                 } else key.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || key.keyCode == android.view.KeyEvent.KEYCODE_ASSIST
             }) {
-                if (route.isRoot) {
+                if (route.isRoot && form != DeviceForm.PHONE) {
                     SideRail(
                         current = route,
                         onSelect = { go(it) },
@@ -384,6 +402,10 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = ::back)
                     }
                 }
+            }
+            if (route.isRoot && form == DeviceForm.PHONE) {
+                PhoneNavigation(route, ::go, if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null)
+            }
             }
         }
 

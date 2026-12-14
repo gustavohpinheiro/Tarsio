@@ -879,7 +879,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             .background(Color.Black)
             .focusRequester(focus)
             .focusable()
-            .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleOsd() }) }
+            .pointerInput(Unit) { detectTapGestures(onTap = { vm.toggleOsd() }, onDoubleTap = { offset -> vm.acceleratedSeek(if (offset.x < size.width / 2f) -1 else 1) }) }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
