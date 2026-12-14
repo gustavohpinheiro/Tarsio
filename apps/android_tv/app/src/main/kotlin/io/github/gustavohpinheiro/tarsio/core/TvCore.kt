@@ -72,6 +72,12 @@ interface TvCore {
     fun videoCodec(codec: String): String = codec
     fun videoHdr(info: String): Boolean = false
     fun subtitleDelay(delay: Double): Double = delay
+    fun nextEpisodeDue(position: Double, duration: Double, credits: Double?): Boolean = false
+    fun nextDeadline(now: Double, automatic: Boolean): Double = 0.0
+    fun nextSeconds(deadline: Double, now: Double): Double = 0.0
+    fun sleepDeadline(now: Double, minutes: Double): Double = 0.0
+    fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean): Boolean = false
+    fun introTarget(position: Double, start: Double, end: Double): Double? = null
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
     fun playbackRequest(kind: MediaKind, sourceId: String, itemId: String): PlaybackInfo
     fun catchupUrl(sourceId: String, channelId: String, start: Long, stop: Long): PlaybackInfo
@@ -292,6 +298,12 @@ class EngineCore(
     override fun videoCodec(codec: String) = engine.videoCodec(codec)
     override fun videoHdr(info: String) = engine.videoHdr(info)
     override fun subtitleDelay(delay: Double) = engine.subtitleDelay(delay, false)
+    override fun nextEpisodeDue(position: Double, duration: Double, credits: Double?) = engine.nextEpisodeDue(position, duration, credits)
+    override fun nextDeadline(now: Double, automatic: Boolean) = engine.nextDeadline(now, automatic)
+    override fun nextSeconds(deadline: Double, now: Double) = engine.nextSeconds(deadline, now)
+    override fun sleepDeadline(now: Double, minutes: Double) = engine.sleepDeadline(now, minutes)
+    override fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean) = engine.sleepDue(deadline, now, atEnd, ended)
+    override fun introTarget(position: Double, start: Double, end: Double) = engine.introSkipTarget(position, start, end)
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)

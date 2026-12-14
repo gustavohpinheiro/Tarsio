@@ -212,6 +212,21 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("http://x/e2", port.played.last().url)
     }
 
+    @Test fun temporizadorUsaPrazoEDecisaoDoNucleo() = runTest(dispatcher) {
+        var now = 1000L
+        val core = object : StubCore() {
+            override fun sleepDeadline(now: Double, minutes: Double) = now + minutes * 60000
+            override fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean) = deadline > 0 && now >= deadline
+        }
+        val port = FakePlayer()
+        val vm = PlayerViewModel(core, port, dispatcher) { now }
+        vm.open(item("c1")); advanceUntilIdle()
+        vm.setSleep(15)
+        now += 899999; vm.tick(); assertFalse(port.stopped)
+        now++; vm.tick(); assertTrue(port.stopped)
+        assertTrue(vm.state.value.sleepFinished)
+    }
+
     @Test fun avancosRepetidosUsamNucleoEUmaUnicaBusca() = runTest(dispatcher) {
         val calls = mutableListOf<Int>()
         val core = object : StubCore() {

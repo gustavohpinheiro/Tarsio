@@ -69,6 +69,11 @@ data class PlayerUiState(
     val fault: PlayerFault? = null,
     /** Próximo episódio oferecido quando o atual passou de 95%. */
     val nextEpisode: MediaItem? = null,
+    val nextSeconds: Int = 0,
+    val sleepMinutes: Int = 0,
+    val sleepFinished: Boolean = false,
+    val invertChannels: Boolean = false,
+    val introTargetMs: Long? = null,
 ) {
     val isLive: Boolean get() = item?.kind == MediaKind.LIVE && !catchup
 }
@@ -88,6 +93,8 @@ class PlayerViewModel(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> get() = _state
 
+    private var nextDeadline = 0.0
+    private var sleepDeadline = 0.0
     private var seekJob: Job? = null
     private var seekTarget: Long? = null
     private var seekRepeats = 0
@@ -107,6 +114,7 @@ class PlayerViewModel(
 
     /** Abre [item] com a [queue] de onde ele veio (CH± e próximo episódio). */
     fun open(item: MediaItem, queue: List<MediaItem> = listOf(item), resume: ResumeChoice = ResumeChoice.Ask) {
+        _state.update { it.copy(invertChannels = core.prefGet("player.invert_channels") == "1") }
         this.queue = queue.ifEmpty { listOf(item) }
         index = this.queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         _state.update { it.copy(queueSize = this.queue.size, message = null) }
@@ -123,6 +131,7 @@ class PlayerViewModel(
         retryJob?.cancel()
         retryAttempt = 0
         playingSince = 0
+        nextDeadline = 0.0
         catchupProgramme = resumeCatchup
         _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it }
         _state.update {
@@ -183,9 +192,29 @@ class PlayerViewModel(
 
     // ---------------------------------------------------------------- zapping
 
-    fun next() = step(+1)
+    fun next() = step(if (_state.value.invertChannels) -1 else 1)
 
-    fun previous() = step(-1)
+    fun previous() = step(if (_state.value.invertChannels) 1 else -1)
+
+    fun toggleInvertChannels() {
+        val value = !_state.value.invertChannels
+        core.prefSet("player.invert_channels", if (value) "1" else "0")
+        _state.update { it.copy(invertChannels = value) }
+    }
+
+    fun setSleep(minutes: Int) {
+        sleepDeadline = core.sleepDeadline(clockMs().toDouble(), minutes.toDouble())
+        _state.update { it.copy(sleepMinutes = minutes, sleepFinished = false) }
+    }
+
+    fun markSeriesPoint(point: String) {
+        val series = _state.value.item?.parentId ?: return
+        if (point !in listOf("intro_start", "intro_end", "credits")) return
+        val key = when (point) { "intro_start" -> "intro.$series.start"; "intro_end" -> "intro.$series.end"; else -> "credits.$series" }
+        core.prefSet(key, port.positionMs().toString())
+    }
+
+    fun skipIntro() { _state.value.introTargetMs?.let(port::seekTo) }
 
     private fun step(delta: Int) {
         if (queue.size <= 1) return
@@ -209,7 +238,32 @@ class PlayerViewModel(
 
     /** Chamado periodicamente: confirma a entrada quando o tempo acaba. */
     fun tick() {
-        if (entry.expired(clockMs())) commitEntry()
+        val now = clockMs().toDouble()
+        if (entry.expired(now.toLong())) commitEntry()
+        if (core.sleepDue(sleepDeadline, now, false, false)) {
+            sleepDeadline = 0.0
+            saveProgress(blocking = true)
+            port.stop()
+            _state.update { it.copy(sleepMinutes = 0, sleepFinished = true) }
+            return
+        }
+        val item = _state.value.item
+        if (item?.kind == MediaKind.EPISODE) {
+            val pos = port.positionMs().toDouble()
+            val duration = port.durationMs().toDouble()
+            val series = item.parentId
+            val introStart = series?.let { core.prefGet("intro.$it.start")?.toDoubleOrNull() }
+            val introEnd = series?.let { core.prefGet("intro.$it.end")?.toDoubleOrNull() }
+            val target = if (introStart != null && introEnd != null) core.introTarget(pos, introStart, introEnd)?.toLong() else null
+            val credits = series?.let { core.prefGet("credits.$it")?.toDoubleOrNull() }
+            val next = nextUnwatchedIndex()?.let { queue[it] }
+            if (next != null && core.nextEpisodeDue(pos, duration, credits)) {
+                if (nextDeadline == 0.0) nextDeadline = core.nextDeadline(now, true)
+                val remaining = core.nextSeconds(nextDeadline, now).toInt()
+                _state.update { it.copy(nextEpisode = next, nextSeconds = remaining, introTargetMs = target) }
+                if (nextDeadline > 0 && now >= nextDeadline) { nextDeadline = 0.0; playNextEpisode() }
+            } else _state.update { it.copy(introTargetMs = target) }
+        }
     }
 
     fun commitEntry() {
@@ -337,12 +391,7 @@ class PlayerViewModel(
         val dur = port.durationMs().takeIf { it > 0 }?.div(1000)
         if (pos <= 0) return
         writeProgress(item, pos, dur, blocking)
-        // passou de 95%: oferece o próximo episódio
-        val nextIdx = nextUnwatchedIndex()
-        if (item.kind == MediaKind.EPISODE && dur != null && pos * 100 >= dur * 95 && nextIdx != null) {
-            val next = queue[nextIdx]
-            if (_state.value.nextEpisode?.id != next.id) _state.update { it.copy(nextEpisode = next) }
-        }
+
     }
 
     /** O reprodutor começou a tocar (zera o contador de falhas depois de um tempo estável). */

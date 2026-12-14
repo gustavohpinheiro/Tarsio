@@ -225,4 +225,10 @@
     <string name="subtitle_color">Cor</string>
     <string name="subtitle_background">Fundo</string>
     <string name="subtitle_position">Posição</string>
+    <string name="skip_intro">Pular abertura</string>
+    <string name="invert_channels">Inverter canais</string>
+    <string name="sleep_timer">Temporizador</string>
+    <string name="mark_intro_start">Marcar início da abertura</string>
+    <string name="mark_intro_end">Marcar fim da abertura</string>
+    <string name="mark_credits">Marcar início dos créditos</string>
 </resources>

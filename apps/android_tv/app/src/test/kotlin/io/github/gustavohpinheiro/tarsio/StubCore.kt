@@ -51,6 +51,9 @@ fun snapshot() = AppSnapshot(
 
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
 open class StubCore : TvCore {
+    override fun nextEpisodeDue(position: Double, duration: Double, credits: Double?) = duration > 0 && position >= duration - 20000
+    override fun nextDeadline(now: Double, automatic: Boolean) = if (automatic) now + 10000 else 0.0
+    override fun nextSeconds(deadline: Double, now: Double) = kotlin.math.ceil((deadline - now) / 1000).coerceAtLeast(0.0)
     override val state: StateFlow<AppSnapshot> = MutableStateFlow(snapshot())
     override val events: SharedFlow<EngineEvent> = MutableSharedFlow()
 

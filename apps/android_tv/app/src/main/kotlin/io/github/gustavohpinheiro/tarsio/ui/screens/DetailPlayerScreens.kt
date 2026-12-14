@@ -245,6 +245,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
     LaunchedEffect(st.osdVisible, st.resumePrompt) {
         if (!st.osdVisible && st.resumePrompt == null) runCatching { focus.requestFocus() }
     }
+    LaunchedEffect(st.sleepFinished) { if (st.sleepFinished) onExit() }
     LaunchedEffect(status.ended) { if (status.ended) vm.onEnded() }
     // falhas do Media3 viram reconexão automática (3 tentativas) ou uma mensagem amigável
     LaunchedEffect(status.fault) { status.fault?.let { vm.onFault(it) } }
@@ -332,7 +333,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
 
         if (st.nextEpisode != null && !st.osdVisible) {
             TvButton(
-                stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode,
+                stringResource(R.string.player_next_episode) + " (${st.nextSeconds}) ▶", vm::playNextEpisode,
                 Modifier.align(Alignment.BottomEnd).padding(32.dp), primary = true,
             )
         }
@@ -401,6 +402,7 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
             TvButton(stringResource(R.string.player_aspect) + ": " + listOf("Auto", "16:9", "4:3", "21:9", "Zoom", "Fill")[aspect], controller::cycleAspect)
             if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
+            st.introTargetMs?.let { TvButton(stringResource(R.string.skip_intro), vm::skipIntro) }
             TvButton(stringResource(R.string.player_close), onExit)
         }
     }
@@ -419,6 +421,16 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item { Text(status.statistics, color = TN.Muted) }
+        item { ListRow(stringResource(R.string.invert_channels), vm::toggleInvertChannels, selected = playerState.invertChannels) }
+        if (playerState.item?.parentId != null) {
+            item { ListRow(stringResource(R.string.mark_intro_start), { vm.markSeriesPoint("intro_start") }) }
+            item { ListRow(stringResource(R.string.mark_intro_end), { vm.markSeriesPoint("intro_end") }) }
+            item { ListRow(stringResource(R.string.mark_credits), { vm.markSeriesPoint("credits") }) }
+        }
+        item { Text(stringResource(R.string.sleep_timer), color = TN.Turquoise) }
+        items(listOf(0, 15, 30, 60, 120)) { minutes ->
+            ListRow(if (minutes == 0) stringResource(R.string.player_off) else "$minutes min", { vm.setSleep(minutes) }, selected = playerState.sleepMinutes == minutes)
+        }
         item { Text(stringResource(R.string.player_jump_step), color = TN.Turquoise) }
         items(listOf(5, 10, 30, 60)) { seconds ->
             ListRow("$seconds s", { vm.setJumpSeconds(seconds) }, selected = playerState.jumpSeconds == seconds)

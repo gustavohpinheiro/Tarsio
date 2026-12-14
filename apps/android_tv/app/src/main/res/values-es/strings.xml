@@ -225,4 +225,10 @@
     <string name="subtitle_color">Color</string>
     <string name="subtitle_background">Fondo</string>
     <string name="subtitle_position">Posición</string>
+    <string name="skip_intro">Saltar introducción</string>
+    <string name="invert_channels">Invertir canales</string>
+    <string name="sleep_timer">Temporizador</string>
+    <string name="mark_intro_start">Marcar inicio de introducción</string>
+    <string name="mark_intro_end">Marcar fin de introducción</string>
+    <string name="mark_credits">Marcar inicio de créditos</string>
 </resources>

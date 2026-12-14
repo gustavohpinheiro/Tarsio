@@ -370,15 +370,15 @@ class PlayerResumeTest : VmTest() {
         assertTrue(r.core.calls.none { it.startsWith("progress:c1") })
     }
 
-    @Test fun ofereceProximoEpisodioDepoisDe95PorCento() = runTest(dispatcher) {
+    @Test fun ofereceProximoEpisodioNoPontoDoNucleo() = runTest(dispatcher) {
         val r = rig()
         val eps = (1..3).map { item("e$it", MediaKind.EPISODE) }
         r.vm.open(eps[0], eps); advanceUntilIdle()
         r.port.position = 300_000; r.port.duration = 600_000
         r.vm.saveProgress(); advanceUntilIdle()
         assertNull(r.vm.state.value.nextEpisode)
-        r.port.position = 575_000
-        r.vm.saveProgress(); advanceUntilIdle()
+        r.port.position = 580_000
+        r.vm.tick(); advanceUntilIdle()
         assertEquals("e2", r.vm.state.value.nextEpisode?.id)
         r.vm.playNextEpisode(); advanceUntilIdle()
         assertEquals("http://x/e2", r.port.played.last().url)
