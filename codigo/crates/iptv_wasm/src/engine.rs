@@ -1021,7 +1021,7 @@ impl Engine {
                     .or_else(|| self.find_episode(id).map(|_| Kind::Series))?;
                 Some(CacheUse { kind: kind.name().into(), at: progress.at, id: id.clone() })
             }).collect();
-        events.sort_by(|a, b| b.at.cmp(&a.at));
+        events.sort_by_key(|event| std::cmp::Reverse(event.at));
         let mut seen = HashSet::new();
         events.retain(|event| seen.insert(event.id.clone()));
         events.append(&mut self.user.cache_uses);
