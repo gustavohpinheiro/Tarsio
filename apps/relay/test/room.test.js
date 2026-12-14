@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('../public/index.html', () => ({ default: '<html></html>' }));
+vi.mock('../public/phone.js', () => ({ default: '' }));
+vi.mock('../public/protocol.js', () => ({ default: '' }));
 import worker, { Room, MAX_FRAME, MAX_PER_MINUTE, ROOM_TTL } from '../src/index.js';
 
 function socket() {

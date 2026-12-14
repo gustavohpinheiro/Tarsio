@@ -1,3 +1,6 @@
+import page from '../public/index.html';
+import phone from '../public/phone.js';
+import protocol from '../public/protocol.js';
 // The room transports opaque binary frames; clients hold all keys and plaintext.
 export const MAX_FRAME = 64 * 1024;
 export const MAX_PER_MINUTE = 120;
@@ -5,7 +8,7 @@ export const ROOM_TTL = 90 * 24 * 60 * 60 * 1000;
 const security = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' wss: ws:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   'Cache-Control': 'no-store'
 };
 const response = (body, status) => new Response(body, { status, headers: security });
@@ -13,6 +16,11 @@ const response = (body, status) => new Response(body, { status, headers: securit
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const assets = { '/': [page, 'text/html; charset=utf-8'], '/phone.js': [phone, 'text/javascript; charset=utf-8'], '/protocol.js': [protocol, 'text/javascript; charset=utf-8'] };
+    if (request.method === 'GET' && assets[url.pathname]) {
+      const [body, type] = assets[url.pathname];
+      return new Response(body, { headers: { ...security, 'Content-Type': type } });
+    }
     const match = /^\/room\/([A-Za-z0-9_-]{22,128})$/.exec(url.pathname);
     if (!match) return response('Not found', 404);
     const origin = request.headers.get('Origin');

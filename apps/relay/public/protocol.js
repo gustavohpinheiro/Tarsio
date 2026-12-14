@@ -3,7 +3,7 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 const INFO = enc.encode('tarsio/relay/pair/v1');
-const CHUNK = 24 * 1024;
+const CHUNK = 40 * 1024;
 const MAX_MESSAGE = 4 * 1024 * 1024;
 const MAX_PARTS = Math.ceil(MAX_MESSAGE / CHUNK);
 
