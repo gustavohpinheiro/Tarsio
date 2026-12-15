@@ -12,7 +12,7 @@ import {
   ImdbManager,
   planIsEmpty,
   pumpRanges,
-  pumpResumableRanges,
+  xhrRange,
   pumpStream,
   ratingText,
   signatureOf,
@@ -89,57 +89,23 @@ describe('plano de atualização', () => {
 });
 
 describe('entrega em fluxo e por faixas', () => {
-  it('retoma após interrupção reconstruindo o processamento sem baixar os blocos anteriores', async () => {
-    const store = new MemoryBlobStore();
-    const source = new Uint8Array([1, 2, 3, 4, 5, 6]);
-    const calls: number[] = [];
-    let fail = true;
-    const range: RangeFn = async (_url, from, to, _signal, validator) => {
-      calls.push(from);
-      if (from === 2 && fail) throw new Error('queda');
-      expect(validator === undefined || validator === 'versão').toBe(true);
-      return { status: 206, start: from, total: source.length, validator: 'versão', bytes: source.slice(from, to + 1) };
-    };
-    const first: number[] = [];
-    await expect(pumpResumableRanges(store, '0', 'fixture', b => first.push(...b), { range, chunk: 2 })).rejects.toThrow('queda');
-    expect(first).toEqual([1, 2]);
-    fail = false; calls.length = 0;
-    const resumed: number[] = [];
-    await pumpResumableRanges(store, '0', 'fixture', b => resumed.push(...b), { range, chunk: 2 });
-    expect(calls).toEqual([0, 2, 4]); // sonda de um byte, depois a próxima faixa
-    expect(resumed).toEqual(Array.from(source));
-  });
-
-  it('preserva o último bloco gravado ao cancelar', async () => {
-    const store = new MemoryBlobStore(), controller = new AbortController();
-    const bytes = new Uint8Array([1, 2, 3, 4]);
-    const calls: number[] = [];
-    const range: RangeFn = async (_url, from, to) => {
-      calls.push(from);
-      return { status: 206, start: from, total: bytes.length, validator: 'v1', bytes: bytes.slice(from, to + 1) };
-    };
-    await expect(pumpResumableRanges(store, '0', 'fixture', () => {}, {
-      range, chunk: 2, signal: controller.signal, onBytes: () => controller.abort(),
-    })).rejects.toThrow('cancelado');
-    calls.length = 0;
-    const replay: number[] = [];
-    await pumpResumableRanges(store, '0', 'fixture', b => replay.push(...b), { range, chunk: 2 });
-    expect(calls).toEqual([0, 2]);
-    expect(replay).toEqual([1, 2, 3, 4]);
-  });
-
-  it('descarta blocos se o arquivo remoto mudou', async () => {
-    const store = new MemoryBlobStore();
-    let version = 'v1', broken = true;
-    const range: RangeFn = async (_u, from, to) => {
-      if (from === 2 && broken) throw new Error('queda');
-      return { status: 206, start: from, total: 4, validator: version, bytes: new Uint8Array([1, 2, 3, 4]).slice(from, to + 1) };
-    };
-    await expect(pumpResumableRanges(store, '0', 'fixture', () => {}, { range, chunk: 2 })).rejects.toThrow();
-    version = 'v2'; broken = false;
-    const received: number[] = [];
-    await pumpResumableRanges(store, '0', 'fixture', b => received.push(...b), { range, chunk: 2 });
-    expect(received).toEqual([1, 2, 3, 4]);
+  it('interrompe o XHR assim que o servidor responde 200, antes do corpo', async () => {
+    let aborted = false;
+    const headers: string[] = [];
+    class FakeXhr {
+      readyState = 0; status = 200; responseType = ''; timeout = 0;
+      onreadystatechange: (() => void) | null = null; onload: (() => void) | null = null;
+      onerror: (() => void) | null = null; onabort: (() => void) | null = null; ontimeout: (() => void) | null = null;
+      open() {} setRequestHeader(name: string) { headers.push(name); }
+      abort() { aborted = true; this.onabort?.(); }
+      send() { this.readyState = 2; this.onreadystatechange?.(); }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    try {
+      await expect(xhrRange('fixture', 0, 2)).rejects.toThrow('faixa');
+      expect(aborted).toBe(true);
+      expect(headers).toEqual(['Range']);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('retoma a faixa que falhou sem repetir os bytes já entregues', async () => {
@@ -151,11 +117,25 @@ describe('entrega em fluxo e por faixas', () => {
       range: async (_url, from) => {
         offsets.push(from);
         if (from === 2 && !failed) { failed = true; throw new Error('queda'); }
-        return { bytes: new Uint8Array(from === 0 ? [1, 2] : [3, 4]), total: 4, status: 206 };
+        return { bytes: new Uint8Array(from === 0 ? [1, 2] : [3, 4]), total: 4, status: 206, start: from };
       },
     });
     expect(offsets).toEqual([0, 2, 2]);
     expect(received).toEqual([1, 2, 3, 4]);
+  });
+
+  it('limita falhas transitórias a três tentativas', async () => {
+    const range = vi.fn(async () => { throw new Error('queda'); });
+    await expect(pumpRanges('fixture', () => {}, { range })).rejects.toThrow('queda');
+    expect(range).toHaveBeenCalledTimes(3);
+  });
+
+  it('recusa uma faixa cuja versão mudou ou desapareceu', async () => {
+    const range: RangeFn = async (_url, from) => ({
+      bytes: new Uint8Array([1]), total: 2, status: 206, start: from,
+      validator: from === 0 ? 'versão' : undefined,
+    });
+    await expect(pumpRanges('fixture', () => {}, { range, chunk: 1 })).rejects.toThrow('mudou');
   });
 
   it('pumpRanges junta as faixas na ordem e para no tamanho total', async () => {
@@ -163,7 +143,7 @@ describe('entrega em fluxo e por faixas', () => {
     const calls: [number, number][] = [];
     const range: RangeFn = async (_u, from, to) => {
       calls.push([from, to]);
-      return { bytes: data.slice(from, Math.min(to + 1, data.length)), total: data.length, status: 206 };
+      return { bytes: data.slice(from, Math.min(to + 1, data.length)), total: data.length, status: 206, start: from };
     };
     const got: number[] = [];
     await pumpRanges('u', (c) => got.push(...c), { range, chunk: 10 });
@@ -175,11 +155,11 @@ describe('entrega em fluxo e por faixas', () => {
     ]);
   });
 
-  it('servidor que ignora Range (200) entrega o corpo inteiro', async () => {
+  it('rejeita servidor que ignora Range (200)', async () => {
     const range: RangeFn = async () => ({ bytes: new Uint8Array([1, 2, 3]), total: 3, status: 200 });
     const got: number[] = [];
-    await pumpRanges('u', (c) => got.push(...c), { range, chunk: 2 });
-    expect(got).toEqual([1, 2, 3]);
+    await expect(pumpRanges('u', (c) => got.push(...c), { range, chunk: 2 })).rejects.toThrow('faixa');
+    expect(got).toEqual([]);
   });
 
   it('cancelamento interrompe a leitura', async () => {
@@ -332,30 +312,73 @@ function manager(c: ReturnType<typeof fakeCore>, n: ReturnType<typeof fakeNet>, 
 }
 
 describe('ImdbManager', () => {
-  it('reabre e retoma o plano interrompido no próximo momento permitido', async () => {
-    const c = fakeCore(1, 0), n = fakeNet(), store = new Store(new MemoryKV()), blobs = new MemoryBlobStore();
-    let fail = true;
-    const seen: { url: string; from: number }[] = [];
-    const range: RangeFn = async (url, from, to) => {
-      seen.push({ url, from });
-      if (from === 2 && fail) throw new Error('queda');
-      return { status: 206, start: from, total: 4, validator: 'v1', bytes: new Uint8Array([1, 2, 3, 4]).slice(from, Math.min(to + 1, 4)) };
+  it('sinaliza cota cheia e remove os blocos legados sem gravar nova meta', async () => {
+    const c = fakeCore(1, 0), net = fakeNet(), store = new Store(new MemoryKV());
+    const blobs = new MemoryBlobStore();
+    await blobs.put('imdb-download-v1:0:0', new Uint8Array([1]));
+    await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([1]));
+    await blobs.put('imdb-ratings-data', new Uint8Array([1]));
+    const originalPut = blobs.put.bind(blobs);
+    blobs.put = async (key, value, signal) => {
+      if (key === 'imdb-state') throw new DOMException('cota cheia', 'QuotaExceededError');
+      return originalPut(key, value, signal);
     };
-    // Cada pedido recebe apenas dois bytes, simulando uma conexão interrompida.
-    const shortRange: RangeFn = (url, from, to, signal, validator) => range(url, from, Math.min(to, from + 1), signal, validator);
-    const deps = { core: c.core, net: n.net, store, blobs, nowSec: () => NOW, localDir: () => '', range: shortRange };
-    const first = new ImdbManager(deps);
-    await first.run({ redo: false, full: true, ratings: false });
-    expect(first.state.error).not.toBeNull();
-    expect(first.hasResume()).toBe(true);
-    fail = false; seen.length = 0;
-    const resumed = new ImdbManager(deps);
-    expect(resumed.autoCheck()).toBe(true);
-    await vi.waitFor(() => expect(resumed.state.running).toBe(false));
-    expect(resumed.state.error).toBeNull();
-    expect(resumed.hasResume()).toBe(false);
-    expect(seen.slice(0, 2).map(x => x.from)).toEqual([0, 2]);
+    const m = new ImdbManager({ core: c.core, net: net.net, store, blobs, nowSec: () => NOW, localDir: () => '' });
+    await m.run({ redo: false, full: true, ratings: false });
+    expect(m.state.error).toContain('guardar as notas');
+    expect(store.load('imdb', null)).toBeNull();
+    expect(await blobs.listKeys('imdb-download-v1:')).toEqual([]);
+    expect(await blobs.get('imdb-job-checkpoint-v1')).toBeNull();
+    expect(await blobs.get('imdb-ratings-data')).toBeNull();
+  });
+
+  it('cota cheia no checkpoint parcial remove o arquivo e não trava a importação', async () => {
+    const c = fakeCore(1, 0), net = fakeNet({ headers: { etag: '"v1"', 'content-length': '10' } });
+    const makeJob = c.core.raw.imdb_job;
+    c.core.raw.imdb_job = year => Object.assign(makeJob(year), { checkpoint: () => '{"parcial":true}' });
+    const checkpoints = new MemoryBlobStore();
+    checkpoints.put = async () => { throw new DOMException('cota cheia', 'QuotaExceededError'); };
+    const remove = vi.spyOn(checkpoints, 'delete');
+    const m = new ImdbManager({ core: c.core, net: net.net, store: new Store(new MemoryKV()), blobs: new MemoryBlobStore(),
+      checkpointStore: checkpoints, nowSec: () => NOW, localDir: () => '', persistResults: false });
+    await m.run({ redo: false, full: true, ratings: false });
+    expect(m.state.error).toBeNull();
+    expect(remove).toHaveBeenCalledWith('imdb-job-checkpoint-v1');
     expect(c.log).toContain('merge');
+  });
+
+  it('falha ao gravar a meta final não é tratada como sucesso', async () => {
+    class FailingKV extends MemoryKV {
+      override setItem(key: string, value: string): void {
+        if (key === 'tn:imdb') throw new DOMException('cota cheia', 'QuotaExceededError');
+        super.setItem(key, value);
+      }
+    }
+    const c = fakeCore(1, 0), net = fakeNet();
+    const m = new ImdbManager({ core: c.core, net: net.net, store: new Store(new FailingKV()),
+      blobs: new MemoryBlobStore(), nowSec: () => NOW, localDir: () => '' });
+    await m.run({ redo: false, full: true, ratings: false });
+    expect(m.state.error).toContain('guardar as notas');
+  });
+
+  it('desligar automático remove os dados temporários antigos', async () => {
+    const blobs = new MemoryBlobStore();
+    await blobs.put('imdb-download-v1:0:0', new Uint8Array([1]));
+    await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([2]));
+    await blobs.put('imdb-ratings-data', new Uint8Array([3]));
+    const m = new ImdbManager({ core: fakeCore(1, 0).core, net: fakeNet().net, store: new Store(new MemoryKV()),
+      blobs, nowSec: () => NOW, localDir: () => '' });
+    m.setAuto(false);
+    await vi.waitFor(async () => expect(await blobs.listKeys('imdb-')).toEqual([]));
+  });
+
+  it('cancelamento explícito impede nova execução automática até o usuário reativar', () => {
+    const m = manager(fakeCore(1, 0), fakeNet());
+    m.cancel();
+    expect(m.autoCheck()).toBe(false);
+    m.setAuto(true);
+    expect(m.autoCheck()).toBe(true);
+    m.cancel();
   });
 
   it('inicia a primeira passagem automaticamente para uma fila não vazia', async () => {
@@ -466,7 +489,9 @@ describe('ImdbManager', () => {
   it('só notas: manda If-None-Match e trata 304 sem baixar o corpo', async () => {
     const c = fakeCore(0, 7);
     const n = fakeNet({ status: 304 });
-    const m = manager(c, n);
+    const range = vi.fn(async () => { throw new Error('faixa não deveria ser solicitada'); });
+    const m = new ImdbManager({ core: c.core, net: n.net, store: new Store(new MemoryKV()),
+      blobs: new MemoryBlobStore(), nowSec: () => NOW, localDir: () => '', range });
     m.meta.signature = '"abc"|ontem';
     m.meta.updatedAt = 1;
     await m.run(m.userPlan(false));
@@ -475,6 +500,8 @@ describe('ImdbManager', () => {
     expect(m.state.upToDate).toBe(true);
     expect(c.jobs).toHaveLength(0);
     expect(m.meta.checkedAt).toBe(NOW);
+    expect(m.meta.updatedAt).toBe(1);
+    expect(range).not.toHaveBeenCalled();
   });
 
   it('só notas com mudança: aplica a atualização diferencial e guarda a nova assinatura', async () => {
@@ -577,6 +604,41 @@ describe.runIf(has)('wasm real: passagem completa, fila, diferencial e ordem por
     '#EXTM3U\n#EXTINF:-1 group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n' +
     '#EXTINF:-1 group-title="FILMES | DRAMA",Outro\nhttp://h/movie/u/p/2.mp4\n' +
     '#EXTINF:-1 group-title="SÉRIES | DRAMA",Minha Série S01E01\nhttp://h/series/u/p/3.mkv\n';
+
+  it('retoma arquivos processados no worker sem guardar os gzip grandes', async () => {
+    const wasm = req(path.join(wasmDir, 'iptv_wasm.js')) as { Engine: new () => EngineApi };
+    const raw = new wasm.Engine();
+    raw.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
+    const files = [text(AKAS), text(BASICS), text(RATINGS('7.8'))];
+    const names = ['title.akas.tsv.gz', 'title.basics.tsv.gz', 'title.ratings.tsv.gz'];
+    const opened: string[] = [];
+    let fail = true;
+    const net = { dev: false, resolve: (u: string) => u, open: async (url: string) => {
+      const index = names.findIndex(name => url.endsWith(name)); opened.push(names[index]);
+      if (index === 2 && fail) throw new Error('queda');
+      let pos = 0; const body = new Uint8Array(files[index]);
+      return { ok: true, status: 200, headers: { get: (name: string) => name === 'etag' ? '"v1"' : name === 'content-length' ? String(body.length) : null },
+        arrayBuffer: async () => body.buffer, body: { getReader: () => ({ read: async () => pos++ === 0 ? { done: false, value: body } : { done: true } }) } };
+    } };
+    const range: RangeFn = async (url, from, to) => {
+      const index = names.findIndex(name => url.endsWith(name));
+      return { status: 206, start: from, total: files[index].length, validator: '"v1"', bytes: new Uint8Array(files[index].subarray(from, to + 1)) };
+    };
+    const checkpointStore = new MemoryBlobStore();
+    const deps = { core: { raw }, net: net as never, store: new Store(new MemoryKV()), blobs: new MemoryBlobStore(),
+      checkpointStore, nowSec: () => NOW, localDir: () => '', range, persistResults: false };
+    const first = new ImdbManager(deps);
+    await first.run({ redo: false, full: true, ratings: false });
+    expect(first.state.error).toContain('queda');
+    expect(await checkpointStore.get('imdb-job-checkpoint-v1')).not.toBeNull();
+    expect(await checkpointStore.listKeys('imdb-download-v1:')).toEqual([]);
+    fail = false; opened.length = 0;
+    const resumed = new ImdbManager(deps);
+    await resumed.run({ redo: false, full: true, ratings: false });
+    expect(resumed.state.error).toBeNull();
+    expect(opened).toEqual(['title.ratings.tsv.gz']);
+    expect(raw.imdb_rating_count()).toBe(2);
+  });
 
   it('ponta a ponta com fatias minúsculas', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports

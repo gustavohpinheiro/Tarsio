@@ -505,6 +505,7 @@ export class SettingsScreen extends MainScreen {
           imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
           rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
         } else {
+          rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
           rows.push({ label: im.meta.auto && im.hasResume() ? tr('imdb.waiting') : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : im.meta.auto ? tr('imdb.waiting') : tr('imdb.status', known, im.queue()), note: true });
           rows.push({
             label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),

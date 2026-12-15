@@ -1,9 +1,10 @@
 //! Casamento puro entre um item do catálogo e os candidatos do IMDb (sem I/O).
 
 use crate::genres::Hints;
+use serde::{Deserialize, Serialize};
 
 /// Tipo de mídia casada.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
     Movie,
     Series,

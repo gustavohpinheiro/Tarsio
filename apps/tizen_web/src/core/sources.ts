@@ -11,7 +11,7 @@ import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
 import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
 import { SourceFingerprint } from './source-fingerprint';
-import type { ImdbMeta } from './imdb';
+import type { ImdbMeta, ImdbPlan } from './imdb';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { createCoreWorker, openWorkerOrFallback, WorkerRpc } from './worker-rpc';
 
@@ -1168,25 +1168,25 @@ export class SourceLoader {
     }
   }
 
-  /** Atualização diária das notas isolada, aplicada em páginas após a lista. */
-  async refreshDailyRatings(meta: ImdbMeta, onUpdated?: (updated: ImdbMeta) => Promise<void>): Promise<ImdbMeta | null> {
-    if (this.dailyRatings) return this.dailyRatings;
-    const task = (async () => {
-      const updated = await this.runDailyRatings(meta);
-      if (updated) await onUpdated?.(updated);
-      return updated;
-    })();
-    this.dailyRatings = task;
-    try { return await task; } finally { if (this.dailyRatings === task) this.dailyRatings = null; }
+  /** Executa o casamento no núcleo isolado e publica somente páginas pequenas. */
+  async runRatingsInWorker(plan: ImdbPlan, meta: ImdbMeta, parent: AbortSignal, onProgress: (fraction: number) => void, automatic: boolean): Promise<{ meta: ImdbMeta; unchanged: boolean }> {
+    if (this.dailyRatings) throw new Error('notas já em atualização');
+    const task = this.performRatingsInWorker(plan, meta, parent, onProgress, automatic);
+    const barrier = task.then(result => result.meta, () => null);
+    this.dailyRatings = barrier;
+    try { return await task; } finally { if (this.dailyRatings === barrier) this.dailyRatings = null; }
   }
 
-  private async runDailyRatings(meta: ImdbMeta): Promise<ImdbMeta | null> {
+  private async performRatingsInWorker(plan: ImdbPlan, meta: ImdbMeta, parent: AbortSignal, onProgress: (fraction: number) => void, automatic: boolean): Promise<{ meta: ImdbMeta; unchanged: boolean }> {
     const raw = this.d.core.raw;
-    if (!this.d.backgroundCore || !raw.imdb_state_counts || !raw.imdb_apply_records) return null;
+    if (!this.d.backgroundCore || !raw.imdb_state_counts || !raw.imdb_apply_records) throw new Error('Worker de notas indisponível');
     const initial = JSON.parse(raw.imdb_state_counts()) as { revision: number };
-    const worker = await timeAsync('worker.ratings.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }]));
-    if (!worker) return null;
+    const worker = await timeAsync('worker.ratings.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], parent));
+    if (!worker) throw new Error('Worker de notas indisponível');
     const cancel = new AbortController();
+    const abort = () => cancel.abort();
+    if (parent.aborted) cancel.abort(); else parent.addEventListener('abort', abort);
+    const unsubscribe = worker.subscribeProgress(event => { if (event.stage === 'imdb') onProgress(event.percent / 100); });
     const updateControl = () => {
       const control = this.d.refreshControl?.();
       if (control) {
@@ -1203,10 +1203,11 @@ export class SourceLoader {
         prefs: this.prefs(), secrets: this.secrets(), http: this.d.store.load('source_http', {}),
       }], { signal: cancel.signal, waitForCancel: true });
       updateControl();
-      const result = await timeAsync('worker.ratings.run', () => worker.call<{ meta: ImdbMeta; unchanged: boolean }>('ratings', [meta], { signal: cancel.signal, waitForCancel: true }));
-      if (result.unchanged) return result.meta;
+      const result = await timeAsync('worker.ratings.run', () => worker.call<{ meta: ImdbMeta; unchanged: boolean }>('ratings', [meta, plan, this.prefs().imdbDir ?? '', this.d.net.dev, automatic], { signal: cancel.signal, waitForCancel: true }));
+      if (result.unchanged) return result;
       if ((JSON.parse(raw.imdb_state_counts()) as { revision: number }).revision !== initial.revision) throw new Error('notas alteradas durante a manutenção');
-      let offset = 0, more = true, revision = initial.revision;
+      if (plan.redo) raw.imdb_clear();
+      let offset = 0, more = true, revision = (JSON.parse(raw.imdb_state_counts()) as { revision: number }).revision;
       const samples = new TimingSamples();
       try {
         while (more) {
@@ -1224,8 +1225,10 @@ export class SourceLoader {
           await tick();
         }
       } finally { samples.flush('background.imdb.apply_records'); }
-      return result.meta;
+      return result;
     } finally {
+      parent.removeEventListener('abort', abort);
+      unsubscribe();
       if (controlTimer !== undefined) clearInterval(controlTimer);
       worker.close();
     }

@@ -1,8 +1,7 @@
 /**
  * Notas do IMDb: baixa em fluxo as bases públicas não comerciais (https://datasets.imdbws.com/),
  * entrega os bytes ao núcleo wasm (que descompacta o gzip e casa com o catálogo) e guarda só o
- * resultado pequeno (notas + cache negativo). Blocos comprimidos temporários permitem retomar
- * o download interrompido e são removidos depois de salvar os resultados.
+ * resultado pequeno (notas + cache negativo). Os arquivos grandes não são guardados no aparelho.
  *
  * Custos (do menor ao maior): atualização das notas (só `title.ratings`, ~9 MB; `If-None-Match`
  * evita até isso), passagem completa só sobre a fila de itens novos (~770 MB em fluxo). Na
@@ -117,7 +116,11 @@ export interface RangeResult {
   validator?: string;
 }
 
-export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal, ifRange?: string) => Promise<RangeResult>;
+export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal) => Promise<RangeResult>;
+
+export class RangeUnsupportedError extends Error {
+  constructor() { super('servidor não aceita pedidos por faixa'); this.name = 'RangeUnsupportedError'; }
+}
 
 const NETWORK_IDLE_MS = 30_000;
 
@@ -140,16 +143,24 @@ function networkScope(parent?: AbortSignal) {
 }
 
 /** Pedido de faixa por XMLHttpRequest (TVs antigas sem fluxo de resposta). */
-export const xhrRange: RangeFn = (url, from, to, signal, ifRange) =>
+export const xhrRange: RangeFn = (url, from, to, signal) =>
   new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('GET', url, true);
     xhr.responseType = 'arraybuffer';
     xhr.timeout = NETWORK_IDLE_MS;
     xhr.setRequestHeader('Range', `bytes=${from}-${to}`);
-    if (ifRange) xhr.setRequestHeader('If-Range', ifRange);
     const onAbort = () => xhr.abort();
     signal?.addEventListener('abort', onAbort);
+    let rejectedWhole = false;
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState === 2 && xhr.status === 200) {
+        rejectedWhole = true;
+        signal?.removeEventListener('abort', onAbort);
+        xhr.abort();
+        reject(new RangeUnsupportedError());
+      }
+    };
     xhr.onload = () => {
       signal?.removeEventListener('abort', onAbort);
       if (xhr.status !== 200 && xhr.status !== 206) return reject(new Error(`HTTP ${xhr.status}`));
@@ -161,7 +172,7 @@ export const xhrRange: RangeFn = (url, from, to, signal, ifRange) =>
       resolve({ bytes, total: m ? Number(m[2]) : xhr.status === 200 ? bytes.length : 0, status: xhr.status, start: m ? Number(m[1]) : undefined, validator: validator || undefined });
     };
     xhr.onerror = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('falha de rede')); };
-    xhr.onabort = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('cancelado')); };
+    xhr.onabort = () => { signal?.removeEventListener('abort', onAbort); if (!rejectedWhole) reject(new Error('cancelado')); };
     xhr.ontimeout = () => { signal?.removeEventListener('abort', onAbort); xhr.onabort = null; xhr.abort(); reject(new Error('tempo esgotado')); };
     xhr.send();
   });
@@ -211,6 +222,7 @@ export async function pumpRanges(
   const feed = slicedFeeder(sink);
   let from = 0;
   let total = 0;
+  let validator: string | undefined;
   for (;;) {
     if (o.signal?.aborted) throw new Error('cancelado');
     // Uma falha transitória retoma no próximo byte ainda não entregue ao descompressor.
@@ -220,16 +232,14 @@ export async function pumpRanges(
         r = await networkWait(o.range(url, from, from + chunk - 1, o.signal), () => o.abort?.(), o.signal);
         break;
       } catch (error) {
-        if (o.signal?.aborted || attempt === 2) throw error;
-        await yieldToUi();
+        if (o.signal?.aborted || error instanceof RangeUnsupportedError || attempt === 2) throw error;
+        await abortable(new Promise<void>(resolve => setTimeout(resolve, 250 * (attempt + 1))), o.signal);
       }
     }
     if (!r) throw new Error('falha de rede');
-    if (r.status === 200) {
-      await feed(r.bytes);
-      o.onBytes?.(r.bytes.length, r.bytes.length);
-      return;
-    }
+    if (r.status !== 206 || r.start !== from || !r.total) throw new Error('servidor não aceita pedidos por faixa');
+    if (from > 0 && ((total && total !== r.total) || (validator && validator !== r.validator))) throw new Error('arquivo do IMDb mudou durante o download');
+    validator = validator || r.validator;
     total = r.total || total;
     if (r.bytes.length === 0) return;
     await feed(r.bytes);
@@ -240,82 +250,19 @@ export async function pumpRanges(
   }
 }
 
-interface ResumeManifest { url: string; validator: string; total: number; sizes: number[]; complete: boolean }
 const RESUME_PREFIX = 'imdb-download-v1:';
+const JOB_CHECKPOINT_KEY = 'imdb-job-checkpoint-v1';
+const CHECKPOINT_LIMIT = 8 * 1024 * 1024;
 
-/** Reproduz os bytes gravados para reconstruir o descompressor e retoma em uma faixa validada. */
-export async function pumpResumableRanges(
-  store: BlobStore, slot: string, url: string, sink: (c: Uint8Array) => void,
-  o: { range: RangeFn; chunk?: number; signal?: AbortSignal; onBytes?: (n: number, total: number) => void },
-): Promise<string> {
-  const key = RESUME_PREFIX + slot;
-  const rawStore = store as BlobStore & { putStored?: BlobStore['put']; getStored?: BlobStore['get'] };
-  const put = (k: string, b: Uint8Array) => rawStore.putStored ? rawStore.putStored(k, b) : store.put(k, b);
-  const get = (k: string) => rawStore.getStored ? rawStore.getStored(k) : store.get(k);
-  const encoder = new TextEncoder(), decoder = new TextDecoder();
-  const chunkKey = (i: number) => `${key}:${i}`;
-  let manifest: ResumeManifest | null = null;
-  try {
-    const data = await get(key);
-    if (data) manifest = JSON.parse(decoder.decode(data)) as ResumeManifest;
-  } catch { manifest = null; }
-  const clear = async () => {
-    const count = manifest && Array.isArray(manifest.sizes) ? manifest.sizes.length : 0;
-    await store.delete(key);
-    for (let i = 0; i < count; i++) { await store.delete(chunkKey(i)); if (i % 8 === 7) await yieldToUi(); }
-    manifest = null;
-  };
-  if (manifest && (manifest.url !== url || !manifest.validator || !Array.isArray(manifest.sizes) ||
-      !manifest.sizes.every(n => Number.isSafeInteger(n) && n > 0) || !Number.isSafeInteger(manifest.total) || manifest.total <= 0)) await clear();
-  if (manifest) {
-    const probe = await o.range(url, 0, 0, o.signal, manifest.validator);
-    if (probe.status !== 206 || probe.start !== 0 || probe.total !== manifest.total || probe.validator !== manifest.validator) await clear();
-  }
-  const feed = slicedFeeder(sink);
-  let from = 0;
-  if (manifest) {
-    for (let i = 0; i < manifest.sizes.length; i++) {
-      if (o.signal?.aborted) throw new Error('cancelado');
-      const bytes = await get(chunkKey(i));
-      if (!bytes || bytes.length !== manifest.sizes[i]) { await clear(); throw new Error('download de notas incompleto; tente novamente'); }
-      await feed(bytes); from += bytes.length; o.onBytes?.(from, manifest.total);
-    }
-    if (from > manifest.total) throw new Error('download de notas inválido');
-    if (manifest.complete && from === manifest.total) return manifest.validator;
-  }
-  const chunk = o.chunk ?? RANGE_CHUNK;
-  for (;;) {
-    if (o.signal?.aborted) throw new Error('cancelado');
-    const r = await o.range(url, from, from + chunk - 1, o.signal, manifest?.validator);
-    if (r.status === 200 && from === 0) { await feed(r.bytes); o.onBytes?.(r.bytes.length, r.bytes.length); return r.validator || ''; }
-    if (from === 0 && (!r.validator || !r.total || r.start === undefined)) {
-      await pumpRanges(url, sink, { range: o.range, chunk, signal: o.signal, onBytes: o.onBytes });
-      return '';
-    }
-    if (r.status !== 206 || r.start !== from || !r.validator || !r.total || !r.bytes.length ||
-        (manifest && (r.validator !== manifest.validator || r.total !== manifest.total)) || from + r.bytes.length > r.total) {
-      await clear();
-      throw new Error('servidor não permite retomar as notas com segurança');
-    }
-    if (!manifest) manifest = { url, validator: r.validator, total: r.total, sizes: [], complete: false };
-    // O bloco precede o manifesto: após queda, o último byte anunciado sempre existe no disco.
-    await put(chunkKey(manifest.sizes.length), r.bytes);
-    manifest.sizes.push(r.bytes.length);
-    from += r.bytes.length;
-    manifest.complete = from === manifest.total;
-    await put(key, encoder.encode(JSON.stringify(manifest)));
-    if (o.signal?.aborted) throw new Error('cancelado');
-    await feed(r.bytes);
-    o.onBytes?.(from, manifest.total);
-    if (manifest.complete) return manifest.validator;
-  }
+/** Remove arquivos de versões anteriores, inclusive blocos órfãos após interrupção. */
+export async function clearLegacyImdbDownloads(store: BlobStore): Promise<void> {
+  if (!store.listKeys) return;
+  for (const key of await store.listKeys(RESUME_PREFIX)) await store.delete(key);
 }
 
-export async function clearResumableRanges(store: BlobStore, slot: string): Promise<void> {
-  const prefix = RESUME_PREFIX + slot;
-  const keys = store.listKeys ? await store.listKeys(prefix) : [];
-  for (const key of keys) await store.delete(key);
-  if (!keys.length) await store.delete(prefix);
+async function clearImdbTemporaryData(store: BlobStore): Promise<void> {
+  await clearLegacyImdbDownloads(store);
+  for (const key of [JOB_CHECKPOINT_KEY, 'imdb-ratings-data', 'imdb-ratings-data-signature']) await store.delete(key);
 }
 
 /** Lê o corpo de uma resposta em fluxo (ReadableStream) e entrega cada pedaço. */
@@ -471,11 +418,14 @@ export interface ImdbDeps {
   beforeWork?: () => Promise<void>;
   autoAllowed?: () => boolean;
   persistResults?: boolean;
+  checkpointStore?: BlobStore;
+  runWorker?: (plan: ImdbPlan, meta: ImdbMeta, signal: AbortSignal, progress: (fraction: number) => void, automatic: boolean) => Promise<{ meta: ImdbMeta; unchanged: boolean }>;
 }
 
 const META_KEY = 'imdb';
 const BLOB_KEY = 'imdb-state';
 const RESUME_PLAN_KEY = 'imdb-resume-plan';
+const MANUAL_CANCEL_KEY = 'imdb-manual-cancel';
 
 /** Orquestra os trabalhos de notas na casca. */
 export class ImdbManager {
@@ -484,6 +434,7 @@ export class ImdbManager {
   private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
   private automatic = false;
+  private discardCheckpoint = false;
 
   constructor(private readonly d: ImdbDeps) {
     this.meta = { ...DEFAULT_META, ...d.store.load<Partial<ImdbMeta>>(META_KEY, {}) };
@@ -496,6 +447,7 @@ export class ImdbManager {
   /** Instala as notas guardadas no núcleo (chamar depois de criar o núcleo). */
   async restore(onProgress?: (done: number, total: number) => void): Promise<number> {
     try {
+      await clearLegacyImdbDownloads(this.d.blobs).catch(() => {});
       const b = await this.d.blobs.get(BLOB_KEY, onProgress);
       if (!b) return 0;
       const restored = await restoreImdbBytes(this.raw, b);
@@ -508,10 +460,10 @@ export class ImdbManager {
 
   /** Grava metas e o estado do núcleo (notas + conferências do TMDb) no IndexedDB. */
   async persist(): Promise<boolean> {
-    this.d.store.save(META_KEY, this.meta);
     try {
       const bytes = await encodeImdbState(this.raw);
       await this.d.blobs.put(BLOB_KEY, bytes);
+      if (!this.d.store.save(META_KEY, this.meta)) return false;
       return true;
     } catch {
       /* Conserva o download para uma tentativa posterior de salvar as notas. */
@@ -530,6 +482,13 @@ export class ImdbManager {
   setAuto(on: boolean): void {
     this.meta.auto = on;
     this.d.store.save(META_KEY, this.meta);
+    if (on) this.d.store.save(MANUAL_CANCEL_KEY, false);
+    if (!on) {
+      this.discardCheckpoint = true;
+      this.d.store.save(RESUME_PLAN_KEY, null);
+      this.cancelAutomatic();
+      void clearImdbTemporaryData(this.d.blobs).catch(() => {});
+    }
   }
 
   userPlan(redo: boolean): ImdbPlan {
@@ -540,7 +499,7 @@ export class ImdbManager {
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.autoAllowed?.() === false) return false;
+    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.store.load(MANUAL_CANCEL_KEY, false) || this.d.autoAllowed?.() === false) return false;
     const resume = this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null);
     if (resume) { this.automatic = true; void this.run(resume); return true; }
     const now = this.d.nowSec();
@@ -614,13 +573,20 @@ export class ImdbManager {
   }
 
   cancel(): void {
+    this.discardCheckpoint = true;
+    this.d.store.save(RESUME_PLAN_KEY, null);
+    this.d.store.save(MANUAL_CANCEL_KEY, true);
     this.ctl?.abort();
+    void clearImdbTemporaryData(this.d.blobs).catch(() => {});
   }
+
+  /** Interrupção da janela automática preserva o último arquivo processado. */
+  interrupt(): void { this.ctl?.abort(); }
 
   isAutomatic(): boolean { return this.automatic; }
 
   cancelAutomatic(): void {
-    if (this.automatic) this.cancel();
+    if (this.automatic) this.ctl?.abort();
   }
 
   private emit(): void {
@@ -636,32 +602,46 @@ export class ImdbManager {
   /** Executa um plano; os erros ficam em `state.error`. */
   async run(plan: ImdbPlan, queued?: number): Promise<void> {
     if (this.state.running) return;
+    if (!this.automatic) this.d.store.save(MANUAL_CANCEL_KEY, false);
+    this.discardCheckpoint = false;
     this.ctl = cancellation();
     this.lastEmit = { at: 0, f: -1, m: -1 };
     this.state = { running: true, mode: plan.full ? 'full' : 'ratings', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
     if (this.d.persistResults !== false && (this.d.range || typeof XMLHttpRequest !== 'undefined')) this.d.store.save(RESUME_PLAN_KEY, plan);
     this.emit();
     try {
-      const now = this.d.nowSec();
-      let didFull = false;
-      const queue = plan.full ? (queued ?? await this.countQueueSliced(plan.redo)) : 0;
-      if (plan.full && queue > 0) {
-        await this.runFull(now, plan.redo);
-        didFull = true;
+      if (this.d.runWorker) {
+        const result = await this.d.runWorker(plan, { ...this.meta }, this.ctl.signal, fraction => this.setFraction(fraction), this.automatic);
+        if (this.ctl.signal.aborted) throw new Error('cancelado');
+        this.meta = { ...result.meta, auto: this.meta.auto };
+        this.state.upToDate = result.unchanged;
+        this.state.fraction = 1;
+      } else {
+        const now = this.d.nowSec();
+        let didFull = false;
+        const queue = plan.full ? (queued ?? await this.countQueueSliced(plan.redo)) : 0;
+        if (plan.full && queue > 0) {
+          await this.runFull(now, plan.redo);
+          didFull = true;
+        }
+        if (plan.ratings && !didFull && (this.known() > 0 || this.d.persistResults === false)) await this.runRatings(now);
+        else if (!didFull && !plan.ratings) this.state.upToDate = true;
       }
-      if (plan.ratings && !didFull && (this.known() > 0 || this.d.persistResults === false)) await this.runRatings(now);
-      else if (!didFull && !plan.ratings) this.state.upToDate = true;
       await this.d.beforeWork?.();
       if (this.d.persistResults !== false) {
-        if (await this.persist()) {
-          this.d.store.save(RESUME_PLAN_KEY, null);
-          for (const slot of ['0', '1', '2', 'ratings']) await clearResumableRanges(this.d.blobs, slot);
-        }
+        const saved = this.state.upToDate ? this.d.store.save(META_KEY, this.meta) : await this.persist();
+        if (!saved) throw new Error('Não foi possível guardar as notas; verifique o espaço disponível');
+        this.d.store.save(RESUME_PLAN_KEY, null);
+        await clearLegacyImdbDownloads(this.d.blobs);
+        await this.d.blobs.delete(JOB_CHECKPOINT_KEY);
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      this.state.error = msg === 'cancelado' ? null : msg;
+      this.state.error = msg.toLowerCase().includes('cancelado') ? null : msg;
+      if (/guardar as notas|quota|cota/i.test(msg)) await clearImdbTemporaryData(this.d.blobs).catch(() => {});
+      else await clearLegacyImdbDownloads(this.d.blobs).catch(() => {});
     } finally {
+      if (this.discardCheckpoint) await clearImdbTemporaryData(this.d.blobs).catch(() => {});
       this.state.running = false;
       this.state.mode = 'idle';
       this.ctl = null;
@@ -743,7 +723,35 @@ export class ImdbManager {
       this.state.matched = hasMatched ? 0 : null;
       const totals = [...IMDB_APPROX];
       const sum = () => totals.reduce((a, b) => a + b, 0);
-      for (let i = 0; i < 3; i++) {
+      const savedFiles: { validator: string; total: number }[] = [];
+      let start = 0;
+      const checkpoint = this.d.checkpointStore;
+      if (checkpoint && job.restore_checkpoint && !this.d.localDir().trim() && (this.d.range || typeof XMLHttpRequest !== 'undefined')) {
+        let restored = false;
+        try {
+          const raw = await checkpoint.get(JOB_CHECKPOINT_KEY);
+          if (raw && raw.length <= CHECKPOINT_LIMIT) {
+            const saved = JSON.parse(new TextDecoder().decode(raw)) as { job: string; files: { validator: string; total: number }[] };
+            if (!Array.isArray(saved.files) || saved.files.length < 1 || saved.files.length > 2) throw new Error('checkpoint inválido');
+            for (let i = 0; i < saved.files.length; i++) {
+              if (this.ctl?.signal.aborted) throw new Error('cancelado');
+              const expected = saved.files[i];
+              if (!expected.validator || !Number.isSafeInteger(expected.total) || expected.total <= 0) throw new Error('checkpoint sem versão');
+              const probe = await (this.d.range ?? xhrRange)(this.d.net.resolve(this.urlOf(i)), 0, 0, this.ctl?.signal);
+              if (probe.status !== 206 || probe.start !== 0 || probe.validator !== expected.validator || probe.total !== expected.total) throw new Error('arquivo alterado');
+            }
+            start = job.restore_checkpoint(saved.job);
+            restored = true;
+            if (start !== saved.files.length) throw new Error('checkpoint incompatível');
+            savedFiles.push(...saved.files);
+          }
+        } catch (error) {
+          if (this.ctl?.signal.aborted) throw error;
+          await checkpoint.delete(JOB_CHECKPOINT_KEY).catch(() => {});
+          if (restored) throw error;
+        }
+      }
+      for (let i = start; i < 3; i++) {
         job.begin(i);
         const before = totals.slice(0, i).reduce((a, b) => a + b, 0);
         const onBytes = (n: number, total: number) => {
@@ -751,16 +759,27 @@ export class ImdbManager {
           const matched = hasMatched ? job.matched!() : null;
           this.setFraction((before + Math.min(n, totals[i])) / sum(), matched, needed);
         };
-        if (this.d.persistResults !== false && (this.d.range || typeof XMLHttpRequest !== 'undefined')) {
-          const validator = await pumpResumableRanges(this.d.blobs, String(i), this.d.net.resolve(this.urlOf(i)),
-            c => job.push(c), { range: this.d.range ?? xhrRange, signal: this.ctl?.signal, onBytes });
-          if (i === 2) signature = validator.startsWith('"') ? validator + '|' : '|' + validator;
-        } else {
-          await this.pump(this.urlOf(i), c => job.push(c), onBytes,
-            i === 2 ? r => (signature = signatureOf(r)) : undefined);
-        }
+        let fileSignature = '';
+        let fileValidator = '';
+        let fileTotal = 0;
+        await this.pump(this.urlOf(i), c => job.push(c), onBytes, r => {
+          fileSignature = signatureOf(r);
+          const etag = r.headers.get('etag') ?? '';
+          fileValidator = etag && !/^W\//i.test(etag) ? etag : (r.headers.get('last-modified') ?? '');
+          fileTotal = Number(r.headers.get('content-length') ?? 0) || 0;
+        });
+        if (i === 2) signature = fileSignature;
         if (this.ctl?.signal.aborted) throw new Error('cancelado');
         timeSync('background.imdb.end', () => job.end());
+        if (checkpoint && !this.d.localDir().trim() && i < 2 && job.checkpoint && fileValidator && fileTotal > 0 && savedFiles.length === i) {
+          savedFiles[i] = { validator: fileValidator, total: fileTotal };
+          try {
+            const json = JSON.stringify({ files: savedFiles, job: job.checkpoint() });
+            const bytes = new TextEncoder().encode(json);
+            if (bytes.length > CHECKPOINT_LIMIT) throw new Error('checkpoint excede o limite');
+            await checkpoint.put(JOB_CHECKPOINT_KEY, bytes);
+          } catch { await checkpoint.delete(JOB_CHECKPOINT_KEY).catch(() => {}); }
+        }
         await yieldToUi();
         const matched = hasMatched ? job.matched!() : null;
         this.setFraction((before + totals[i]) / sum(), matched, needed);
@@ -819,22 +838,6 @@ export class ImdbManager {
     const scope = networkScope(this.ctl?.signal);
     const { signal, abort } = scope;
     try {
-    if (this.d.persistResults !== false && (this.d.range || typeof XMLHttpRequest !== 'undefined')) {
-      const job = this.raw.imdb_ratings_job();
-      try {
-        job.begin();
-        const validator = await pumpResumableRanges(this.d.blobs, 'ratings', this.d.net.resolve(this.urlOf(2)), c => job.push(c), {
-          range: this.d.range ?? xhrRange, signal, onBytes: (n, total) => this.setFraction(n / total),
-        });
-        await this.d.beforeWork?.();
-        job.end();
-        await this.d.beforeWork?.();
-        timeSync('background.imdb.apply', () => this.raw.imdb_apply_updates(job.finish()));
-        this.meta.signature = validator.startsWith('"') ? validator + '|' : '|' + validator;
-        this.meta.checkedAt = now; this.meta.updatedAt = now; this.state.fraction = 1;
-        return;
-      } finally { job.free?.(); }
-    }
     const local = !!this.d.localDir().trim() && this.d.net.dev;
     const headers: Record<string, string> = {};
     const [etag, lm] = this.meta.signature.split('|');

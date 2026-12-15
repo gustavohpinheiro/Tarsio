@@ -289,6 +289,8 @@ export interface ImdbJobApi {
   needed(): number;
   /** Itens da fila já casados com algum título do IMDb até agora (ausente em builds antigos). */
   matched?(): number;
+  checkpoint?(): string;
+  restore_checkpoint?(json: string): number;
   finish(now: number): string;
   finish_begin?(now: number): void;
   finish_step?(limit: number): string;

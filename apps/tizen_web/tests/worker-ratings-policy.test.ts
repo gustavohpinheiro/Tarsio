@@ -19,15 +19,14 @@ vi.mock('../src/core/imdb', async importOriginal => {
   } };
 });
 
-it('só dispara a passagem completa automática com 25 itens e 30 dias', async () => {
+it('executa no worker o plano escolhido pelo agendador', async () => {
   state.now = Math.floor(Date.now() / 1000); state.calls = []; state.queue = 100;
   vi.stubGlobal('self', { addEventListener: () => {}, postMessage: () => {} });
   await import('../src/core/core-worker');
   const signal = new AbortController().signal; const progress = () => {};
   await state.handlers.initialize([], signal, progress);
   await state.handlers.restore([{ sources: [] }], signal, progress);
-  await state.handlers.ratings([{ auto:true, updatedAt:1, checkedAt:1, fullAt:1, signature:'' }], signal, progress);
-  expect(state.calls).toEqual([false]);
-  expect(state.dataset).toBe(1);
+  await state.handlers.ratings([{ auto:true, updatedAt:1, checkedAt:1, fullAt:1, signature:'' }, { redo:false, ratings:true, full:true }], signal, progress);
+  expect(state.calls).toEqual([true]);
   vi.unstubAllGlobals();
 });

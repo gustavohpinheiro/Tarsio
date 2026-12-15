@@ -26,7 +26,7 @@ pub const INDEX_MIN_VOTES: u32 = 100;
 pub const INDEX_MAGIC: &str = "TNIDX1";
 
 /// Arquivos das bases públicas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DataFile {
     Akas,
     Basics,
@@ -277,6 +277,7 @@ fn field<'a>(it: &mut std::slice::Split<'a, u8, impl FnMut(&u8) -> bool>) -> &'a
     it.next().unwrap_or(&[])
 }
 
+#[derive(Serialize, Deserialize)]
 struct TitleInfo {
     kind: Kind,
     year: Option<i32>,
@@ -381,6 +382,30 @@ pub struct RatingsJob {
     akas: HashMap<u32, Vec<String>>,
     titles: HashMap<u32, TitleInfo>,
     rated: HashMap<u32, (u16, u32)>,
+}
+
+/// Estado compacto entre arquivos concluídos; nunca contém os arquivos gzip originais.
+#[derive(Serialize, Deserialize)]
+struct RatingsCheckpoint {
+    version: u8,
+    fingerprint: u64,
+    done: Vec<DataFile>,
+    lines_total: u64,
+    akas: HashMap<u32, Vec<String>>,
+    titles: HashMap<u32, TitleInfo>,
+    rated: HashMap<u32, (u16, u32)>,
+}
+
+struct LimitedWriter { bytes: Vec<u8>, limit: usize }
+impl std::io::Write for LimitedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(std::io::Error::other("checkpoint excede o limite"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 /// Prepara as estruturas de casamento sem percorrer toda a fila de uma só vez.
@@ -566,6 +591,51 @@ impl RatingsJob {
             titles: HashMap::new(),
             rated: HashMap::new(),
         }
+    }
+
+    fn checkpoint_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut entries: Vec<_> = self.needed.items.values().collect();
+        entries.sort_by(|a, b| (a.kind, &a.key, a.year).cmp(&(b.kind, &b.key, b.year)));
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.current_year.hash(&mut hash);
+        for item in entries {
+            item.kind.hash(&mut hash); item.key.hash(&mut hash); item.year.hash(&mut hash);
+            item.hints.genres.hash(&mut hash); item.hints.nacional.hash(&mut hash); item.hints.recente.hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    /// Serializa apenas os candidatos, com limite rígido e somente entre arquivos.
+    pub fn checkpoint(&self, limit: usize) -> Result<String, String> {
+        if self.index_mode || self.file.is_some() || self.done.is_empty() || self.done.len() >= 3 {
+            return Err("checkpoint indisponível".into());
+        }
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            version: u8, fingerprint: u64, done: &'a [DataFile], lines_total: u64,
+            akas: &'a HashMap<u32, Vec<String>>, titles: &'a HashMap<u32, TitleInfo>, rated: &'a HashMap<u32, (u16, u32)>,
+        }
+        let snapshot = Snapshot { version: 1, fingerprint: self.checkpoint_fingerprint(), done: &self.done,
+            lines_total: self.lines_total, akas: &self.akas, titles: &self.titles, rated: &self.rated };
+        let mut out = LimitedWriter { bytes: Vec::new(), limit };
+        serde_json::to_writer(&mut out, &snapshot).map_err(|e| e.to_string())?;
+        String::from_utf8(out.bytes).map_err(|e| e.to_string())
+    }
+
+    /// Restaura um checkpoint apenas se a fila e a ordem ainda forem idênticas.
+    pub fn restore_checkpoint(&mut self, json: &str, limit: usize) -> Result<usize, String> {
+        if json.len() > limit || self.index_mode || self.file.is_some() || !self.done.is_empty() {
+            return Err("checkpoint inválido".into());
+        }
+        let cp: RatingsCheckpoint = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if cp.version != 1 || cp.fingerprint != self.checkpoint_fingerprint() || cp.done.is_empty() ||
+            cp.done.len() >= 3 || cp.done.as_slice() != &DataFile::ALL[..cp.done.len()] {
+            return Err("checkpoint incompatível".into());
+        }
+        self.done = cp.done; self.lines_total = cp.lines_total;
+        self.akas = cp.akas; self.titles = cp.titles; self.rated = cp.rated;
+        Ok(self.done.len())
     }
 
     /// Ordem em que os arquivos devem ser entregues.

@@ -226,9 +226,9 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       localDir: () => this.prefs().imdbDir ?? '',
       onChange: () => this.onImdbChange(),
-      autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && performance.now() - this.lastInteraction >= 180_000,
+      ...(isTizen() ? { runWorker: (plan, meta, signal, progress, automatic) => this.loader.runRatingsInWorker(plan, meta, signal, progress, automatic) } : {}),
+      autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !(this.playback?.live !== false && ['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle')) && performance.now() - this.lastInteraction >= 180_000,
     });
-    if (this.imdb.hasResume()) this.store.save('imdb_attempt', { last: 0, failures: 0 });
     this.tmdb = new TmdbManager({
       core,
       net: this.net,

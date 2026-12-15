@@ -1447,6 +1447,16 @@ impl ImdbJob {
         job_mut(self)?.end().map_err(js)
     }
 
+    /// Salva somente o casamento parcial, limitado a 8 MiB.
+    pub fn checkpoint(&mut self) -> Result<String, JsError> {
+        job_mut(self)?.checkpoint(8 * 1024 * 1024).map_err(js)
+    }
+
+    /// Restaura apenas se a fila for a mesma usada no checkpoint.
+    pub fn restore_checkpoint(&mut self, json: &str) -> Result<u32, JsError> {
+        job_mut(self)?.restore_checkpoint(json, 8 * 1024 * 1024).map(|n| n as u32).map_err(js)
+    }
+
     /// Itens do catálogo a casar.
     pub fn needed(&self) -> u32 {
         self.inner.as_ref().map_or(0, |j| j.needed_len() as u32)

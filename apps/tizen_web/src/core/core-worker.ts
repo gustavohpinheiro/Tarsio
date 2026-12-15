@@ -8,7 +8,7 @@ import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './st
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
 import { enableWorkerTimings } from './timings';
-import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta } from './imdb';
+import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta, type ImdbPlan } from './imdb';
 import type { ResponseLike } from './net';
 
 interface RestoreArgs { sources: SourceRecord[]; settings?: unknown; user?: unknown; prefs?: unknown; secrets?: unknown; news?: unknown; rejected?: unknown; http?: unknown; homeIds?: string[]; backgroundRefresh?: boolean }
@@ -68,11 +68,13 @@ async function limitRefreshChunk(bytes: number): Promise<void> {
 class MaintenanceNet extends Net {
   private captured: Uint8Array[] = [];
   private capturedComplete = false;
+  private capturedBytes = 0;
+  private captureOverflow = false;
   useCachedRatings = false;
-  constructor(private cached: Uint8Array | null) { super(); }
+  constructor(private cached: Uint8Array | null, dev = false) { super({ dev }); }
 
   async capturedRatings(): Promise<Uint8Array | null> {
-    if (!this.capturedComplete) return null;
+    if (!this.capturedComplete || this.captureOverflow) return null;
     this.cached = await concatAsync(this.captured);
     this.captured = [];
     return this.cached;
@@ -93,11 +95,11 @@ class MaintenanceNet extends Net {
     }
     const response = await super.open(url, options);
     if (!response.body?.getReader) {
-      if (response.status !== 304) throw new Error('fluxo necessário para limitar a rede');
+      if (response.status !== 304 && refreshRate > 0) throw new Error('fluxo necessário para limitar a rede');
       return response;
     }
     const record = ratingsFile && !this.useCachedRatings && response.ok;
-    if (record) { this.captured = []; this.capturedComplete = false; }
+    if (record) { this.captured = []; this.capturedComplete = false; this.capturedBytes = 0; this.captureOverflow = false; }
     return {
       ok: response.ok, status: response.status, headers: response.headers,
       arrayBuffer: () => response.arrayBuffer(),
@@ -108,7 +110,11 @@ class MaintenanceNet extends Net {
           const part = await reader.read();
           if (part.value?.length) {
             await limitRefreshChunk(part.value.length);
-            if (record) this.captured.push(part.value.slice());
+            if (record && !this.captureOverflow) {
+              this.capturedBytes += part.value.length;
+              if (this.capturedBytes > 16 * 1024 * 1024) { this.captured = []; this.captureOverflow = true; }
+              else this.captured.push(part.value.slice());
+            }
           }
           if (record && part.done) this.capturedComplete = true;
           return part;
@@ -218,13 +224,16 @@ serveWorker(self as unknown as HostPort, {
       statusSink = null; operationSignal = null; refreshAutomatic = false;
     }
   },
-  ratings: async (args, signal) => {
+  ratings: async (args, signal, progress) => {
     if (!core || !workerStore) throw new Error('Catálogo não restaurado');
     const meta = args[0] as ImdbMeta;
-    if (!meta || !meta.auto || meta.updatedAt <= 0) throw new Error('notas automáticas indisponíveis');
+    const plan = args[1] as ImdbPlan;
+    const localDir = String(args[2] ?? '');
+    const dev = args[3] === true;
+    if (!meta || !plan) throw new Error('plano de notas indisponível');
     workerStore.save('imdb', meta);
-    operationSignal = signal; refreshAutomatic = true;
-    const abort = () => manager?.cancel();
+    operationSignal = signal; refreshAutomatic = args[4] === true;
+    const abort = () => manager?.interrupt();
     let manager: ImdbManager | undefined;
     signal.addEventListener('abort', abort, { once: true });
     try {
@@ -232,20 +241,26 @@ serveWorker(self as unknown as HostPort, {
       const savedSignature = await archive.get('imdb-ratings-data-signature');
       const cached = meta.signature && savedSignature && new TextDecoder().decode(savedSignature) === meta.signature
         ? await archive.get('imdb-ratings-data') : null;
-      const net = new MaintenanceNet(cached);
+      const net = new MaintenanceNet(cached, dev);
       manager = new ImdbManager({ core, net, store: workerStore, blobs: new MemoryBlobStore(),
-        nowSec: () => Math.floor(Date.now() / 1000), localDir: () => '', beforeWork: waitRefreshReady, persistResults: false });
-      await manager.run({ redo: false, full: false, ratings: true });
+        nowSec: () => Math.floor(Date.now() / 1000), localDir: () => localDir, beforeWork: waitRefreshReady, persistResults: false, checkpointStore: archive,
+        onChange: () => { if (manager) progress('imdb', manager.state.fraction * 100); } });
+      await manager.run(plan);
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       if (manager.state.error) throw new Error(manager.state.error);
       const unchanged = manager.state.upToDate;
       const captured = await net.capturedRatings();
       if (captured) {
-        await archive.put('imdb-ratings-data', captured);
-        await archive.put('imdb-ratings-data-signature', new TextEncoder().encode(manager.meta.signature));
+        try {
+          await archive.put('imdb-ratings-data', captured);
+          await archive.put('imdb-ratings-data-signature', new TextEncoder().encode(manager.meta.signature));
+        } catch {
+          await archive.delete('imdb-ratings-data').catch(() => {});
+          await archive.delete('imdb-ratings-data-signature').catch(() => {});
+        }
       }
       const raw = core.raw;
-      if (raw.imdb_queue_begin && raw.imdb_queue_step && raw.imdb_queue_result) {
+      if (!plan.full && !plan.redo && raw.imdb_queue_begin && raw.imdb_queue_step && raw.imdb_queue_result) {
         if (raw.imdb_queue_begin_unrated) raw.imdb_queue_begin_unrated(manager.meta.updatedAt);
         else raw.imdb_queue_begin();
         let more: boolean;

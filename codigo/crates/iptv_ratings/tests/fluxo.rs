@@ -205,3 +205,22 @@ fn matched_len_acompanha_progresso_durante_basics() {
     assert_eq!(job.matched_len(), 6);
     assert!(job.matched_len() <= job.needed_len());
 }
+
+#[test]
+fn checkpoint_compacto_retomado_casa_igual_e_valida_fila_e_limite() {
+    let mut first = RatingsJob::new(needed(), 2026);
+    for (file, data) in [(DataFile::Akas, AKAS), (DataFile::Basics, BASICS)] {
+        first.feed_reader(file, &gz(data)[..], &mut |_| true).unwrap();
+    }
+    assert!(first.checkpoint(16).is_err());
+    let checkpoint = first.checkpoint(8 * 1024 * 1024).unwrap();
+    let mut changed = RatingsJob::new(NeededSet::new(), 2026);
+    assert!(changed.restore_checkpoint(&checkpoint, 8 * 1024 * 1024).is_err());
+    let mut resumed = RatingsJob::new(needed(), 2026);
+    assert_eq!(resumed.restore_checkpoint(&checkpoint, 8 * 1024 * 1024).unwrap(), 2);
+    resumed.feed_reader(DataFile::Ratings, &gz(RATINGS)[..], &mut |_| true).unwrap();
+    let mut got = resumed.finish(1_700_000_000).unwrap().records;
+    let mut expected = run(needed(), 64).records;
+    got.sort_by(|a, b| a.key.cmp(&b.key)); expected.sort_by(|a, b| a.key.cmp(&b.key));
+    assert_eq!(got, expected);
+}
