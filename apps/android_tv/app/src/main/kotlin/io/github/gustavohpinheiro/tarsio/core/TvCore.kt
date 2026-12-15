@@ -51,6 +51,7 @@ interface TvCore {
     fun restoreWatched(data: String) {}
     fun takeRecentLive(item: String, profile: Long): String = ""
     fun restoreRecentLive(data: String) {}
+    fun setExplicitChannelFormats(sourceId: String, value: String) { prefSet("live.formats.$sourceId", value) }
     /** Estado do aplicativo; atualizado pelo ouvinte do núcleo. */
     val state: StateFlow<AppSnapshot>
 
@@ -491,6 +492,7 @@ class EngineCore(
     override fun restoreWatched(data: String) = engine.restoreWatched(data)
     override fun takeRecentLive(item: String, profile: Long): String = engine.takeRecentLive(item, profile)
     override fun restoreRecentLive(data: String) = engine.restoreRecentLive(data)
+    override fun setExplicitChannelFormats(sourceId: String, value: String) = engine.setExplicitChannelFormats(sourceId, value)
 
     override fun actorCreditsMatch(personId: ULong, lang: String) = engine.actorCreditsMatch(engine.actorCreditsFetch(personId, lang))
     override fun tmdbStatus() = engine.tmdbStatus()

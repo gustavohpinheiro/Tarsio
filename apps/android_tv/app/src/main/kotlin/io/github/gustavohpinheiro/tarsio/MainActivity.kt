@@ -607,6 +607,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                     when (r) {
                         Route.Home -> HomeScreen(
                             core, homeVm, continueVm,
+                            onTakePrevious = playerVm::takePrevious,
+                            onRestorePrevious = playerVm::restorePrevious,
                             onOpen = openDetail,
                             onPlay = { i, q, resume -> play(i, q, resume) },
                             onAddSource = { go(Route.Settings) },
@@ -630,7 +632,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
                         Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
                         Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
-                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient(), onBack = ::back, anonymous = anonymous, onAnonymous = setAnonymous)
+                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient(), onBack = ::back, anonymous = anonymous, onAnonymous = setAnonymous, onHistoryCleared = playerVm::clearPrevious)
                         is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back, onOpen = openDetail)
                         is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back, onOpen = openDetail)
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },

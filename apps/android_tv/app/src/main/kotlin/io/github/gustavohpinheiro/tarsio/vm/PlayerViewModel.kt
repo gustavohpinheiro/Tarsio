@@ -116,7 +116,9 @@ class PlayerViewModel(
     private var queue: List<MediaItem> = emptyList()
     private var index = 0
     private var previous: MediaItem? = null
+    private var previousProfile: Long = 0
     private var currentWasAnonymous = false
+    private var explicitFormatPending = false
     private val entry = ChannelEntry()
     private var catchupProgramme: ProgrammeItem? = null
     private var retryAttempt = 0
@@ -164,11 +166,12 @@ class PlayerViewModel(
         sleepDeadline = 0.0
         ended = false
         markers = SeriesMarkers()
+        explicitFormatPending = false
         triedAlternate = false
         catchupProgramme = resumeCatchup
         val anonymous = core.anonymous()
         if (!anonymous && !currentWasAnonymous) {
-            _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it }
+            _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it; previousProfile = core.state.value.profileId }
         }
         currentWasAnonymous = anonymous
         val xtream = item.kind == MediaKind.LIVE && core.state.value.sources.any { it.id == item.sourceId && it.kind == uniffi.iptv_ffi.SourceType.XTREAM }
@@ -346,10 +349,26 @@ class PlayerViewModel(
 
     /** Volta ao canal visto antes do atual (tecla "último canal"). */
     fun lastChannel() {
+        if (previousProfile != core.state.value.profileId) return
         val p = previous ?: return
         index = queue.indexOfFirst { it.id == p.id }.let { if (it >= 0) it else index }
         start(p, null)
     }
+
+    fun takePrevious(item: MediaItem): MediaItem? {
+        val old = previous ?: return null
+        if (core.anonymous() || previousProfile != core.state.value.profileId || old.id != item.id || old.sourceId != item.sourceId) return null
+        previous = null
+        return old
+    }
+
+    fun restorePrevious(item: MediaItem, profile: Long) {
+        if (!core.anonymous() && core.state.value.profileId == profile && previous == null) {
+            previous = item; previousProfile = profile
+        }
+    }
+
+    fun clearPrevious() { previous = null; previousProfile = 0 }
 
     // ---------------------------------------------------- entrada por dígitos
 
@@ -537,7 +556,11 @@ class PlayerViewModel(
             runCatching {
                 val old = core.prefGet(key) ?: "[]"
                 val updated = core.rememberLiveFormat(old, item.id, format, currentAccountFormat)
-                if (updated != "null") core.prefSet(key, updated)
+                if (updated != "null") {
+                    if (explicitFormatPending) core.setExplicitChannelFormats(item.sourceId, updated)
+                    else if (!core.anonymous() && !currentWasAnonymous) core.prefSet(key, updated)
+                }
+                explicitFormatPending = false
             }
         }
         if (playingSince == 0L) playingSince = clockMs()
@@ -617,7 +640,11 @@ class PlayerViewModel(
     }
     fun switchLiveFormat() {
         val format = _state.value.liveFormat
-        if (format.isNotBlank()) changeLiveFormat(if (format == "ts") "hls" else "ts")
+        if (format.isNotBlank()) {
+            val chosen = if (format == "ts") "hls" else "ts"
+            explicitFormatPending = true
+            changeLiveFormat(chosen)
+        }
     }
     private fun changeLiveFormat(format: String) {
         val item = _state.value.item ?: return

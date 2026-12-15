@@ -87,6 +87,7 @@ object HomePublisher {
     fun refresh(context: Context) = locked {
         if (!supported(context)) return@locked
         val e = engine ?: return@locked
+        if (e.anonymous()) return@locked
         val profile = e.snapshot().profileId
         if (!canPublishProfile(e.profiles().firstOrNull { it.id == profile }?.hasPin)) { clear(context); return@locked }
         val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)

@@ -131,7 +131,7 @@ private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
 /** Configurações: perfis/infantil, fontes com saúde, categorias, EPG, IMDb/TMDb, temas, idioma e backup. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null, onBack: () -> Unit = {}, anonymous: Boolean = false, onAnonymous: (Boolean) -> Unit = {}) {
+fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null, onBack: () -> Unit = {}, anonymous: Boolean = false, onAnonymous: (Boolean) -> Unit = {}, onHistoryCleared: () -> Unit = {}) {
     val colors = TarsioTheme.colors
     val snap by core.state.collectAsState()
     val ui by vm.ui.collectAsState()
@@ -583,7 +583,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 form = Form.None
                 scope.launch {
                     val result = withContext(Dispatchers.IO) { runCatching { core.clearHistory(f.profile) } }
-                    if (result.isSuccess) onCatalogChanged()
+                    if (result.isSuccess && !core.anonymous() && core.state.value.profileId == f.profile) { onHistoryCleared(); onCatalogChanged() }
                 }
             },
             secondaryLabel = stringResource(R.string.cancel),

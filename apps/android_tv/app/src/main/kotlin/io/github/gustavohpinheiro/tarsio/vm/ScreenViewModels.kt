@@ -69,7 +69,7 @@ class HomeViewModel(
     private var recentUndo: String? = null
     private var recentSequence = 0
 
-    fun removeRecent(item: MediaItem) {
+    fun removeRecent(item: MediaItem, onComplete: () -> Unit = {}) {
         if (core.anonymous()) return
         val profile = core.state.value.profileId
         val key = itemKey(item.sourceId, item.id)
@@ -81,19 +81,19 @@ class HomeViewModel(
             recentUndo = previous
             val sequence = ++recentSequence
             _canUndoRecent.value = true
+            onComplete()
             refresh()
             delay(5000)
             if (sequence == recentSequence) { recentUndo = null; _canUndoRecent.value = false }
         }
     }
 
-    fun undoRecent() {
+    fun undoRecent(onComplete: () -> Unit = {}) {
         val token = recentUndo ?: return
         recentUndo = null; ++recentSequence; _canUndoRecent.value = false
         viewModelScope.launch {
-            withContext(io) {
-                if (!core.anonymous()) runCatching { core.restoreRecentLive(token) }
-            }
+            val restored = withContext(io) { if (core.anonymous()) false else runCatching { core.restoreRecentLive(token); true }.getOrDefault(false) }
+            if (restored) onComplete()
             refresh()
         }
     }
