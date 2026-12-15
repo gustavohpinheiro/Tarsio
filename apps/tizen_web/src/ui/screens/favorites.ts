@@ -33,7 +33,6 @@ export class FavoritesScreen extends MainScreen {
       cols: COLS,
       viewportH: 848,
       cellClass: 'poster focusable',
-      focusRerender: () => this.ctx.isLight(),
       showPosition: true,
       render: (el, it, i) => {
         el.style.width = `${CELL_W - 24}px`;
@@ -42,8 +41,7 @@ export class FavoritesScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        const light = this.ctx.isLight() && !(i === this.grid?.focusIndex && this.zone === 'content');
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336, light });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
         if (this.selecting) el.appendChild(h('span', { class: 'badge', text: this.selected.has(it.id) ? '✓' : '○' }));
       },
       onHover: (i) => {
@@ -141,7 +139,6 @@ export class FavoritesScreen extends MainScreen {
 
   protected zoneChanged(): void {
     this.grid.setActive(this.zone === 'content');
-    if (this.ctx.isLight()) this.grid.rerender(this.grid.focusIndex);
   }
 
   private toggleAt(i: number): void {

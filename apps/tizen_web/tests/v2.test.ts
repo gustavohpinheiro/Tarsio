@@ -526,8 +526,8 @@ describe('Modo leve automático', () => {
     expect(shouldAutoLight({ legacyWasm: true })).toBe(false);
     expect(shouldAutoLight({ legacyWasm: true, deviceMemory: 2, userAgent: 'Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit' })).toBe(false);
     expect(shouldAutoLight({ legacyWasm: true, userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 4.0) AppleWebKit' })).toBe(false);
-    expect(shouldAutoLight({ deviceMemory: 1 })).toBe(true);
-    expect(shouldAutoLight({ deviceMemory: 0.5 })).toBe(true);
+    expect(shouldAutoLight({ deviceMemory: 1 })).toBe(false);
+    expect(shouldAutoLight({ deviceMemory: 0.5 })).toBe(false);
     expect(shouldAutoLight({ deviceMemory: 4 })).toBe(false);
     expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 4.0) AppleWebKit/537.36' })).toBe(false);
     expect(shouldAutoLight({ userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit' })).toBe(false);

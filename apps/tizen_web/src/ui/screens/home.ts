@@ -227,7 +227,6 @@ export class HomeScreen extends MainScreen {
       return;
     }
 
-    const light = this.ctx.isLight();
     const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
     const summaryBar = h(
       'div',
@@ -274,7 +273,7 @@ export class HomeScreen extends MainScreen {
         gap: GAP,
         viewportW: RAIL_W,
         render: (el, it) => {
-          fillCard(el, it.card, { w: CARD_W, imgH: IMG_H, light });
+          fillCard(el, it.card, { w: CARD_W, imgH: IMG_H });
           if (d.id === 'continue' && it.item) {
             el.appendChild(h('span', { class: it.card.toggle ? 'card-i' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));
           }

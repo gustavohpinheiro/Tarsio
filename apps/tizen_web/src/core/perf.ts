@@ -15,16 +15,19 @@ export function tizenVersion(ua: string | undefined): number | null {
   return m ? parseFloat(m[1]) : null;
 }
 
-/** Apenas aparelhos que informam até 1 GB entram automaticamente no Modo leve. */
-export function shouldAutoLight(env: PerfEnv): boolean {
-  return env.deviceMemory !== undefined && env.deviceMemory <= 1;
+/** O Modo leve é sempre uma escolha do usuário. */
+export function shouldAutoLight(_env: PerfEnv): boolean {
+  return false;
 }
 
 /** Aplica uma única vez a regra 4, preservando escolhas feitas depois da migração. */
 export function lightModeAfterMigration(env: PerfEnv, checked: boolean, rule: number | undefined, enabled: boolean): boolean {
   if (!checked) return enabled || shouldAutoLight(env);
   const revision = rule ?? 1;
-  if (revision >= 4 || !enabled || shouldAutoLight(env)) return enabled;
+  if (revision >= 5 || !enabled) return enabled;
+  // A regra 4 ativava automaticamente em aparelhos que informam até 1 GB.
+  if (env.deviceMemory !== undefined && env.deviceMemory <= 1) return false;
+  if (revision >= 4) return enabled;
   const tizen = tizenVersion(env.userAgent);
   const chrome = /(?:Chrome|Chromium)\/(\d+)/i.exec(env.userAgent ?? '');
   const legacyRule = revision < 2 && !!env.legacyWasm;

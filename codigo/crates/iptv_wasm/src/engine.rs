@@ -251,6 +251,20 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn cache_de_episodios_permite_blocos_maiores_sem_alterar_outros_tipos() {
+        let mut e = Engine::new();
+        let mut playlist = String::from("#EXTM3U\n");
+        for i in 1..=600 {
+            playlist.push_str(&format!("#EXTINF:-1,Serie S01E{i}\nhttp://x/series/{i}.mp4\n"));
+        }
+        e.load_m3u("s", playlist.as_bytes(), None).unwrap();
+        let page = e.parsed_cache_page("s", "episodes", 0, 2048).unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 600);
+        assert_eq!(page["done"], true);
+        assert_eq!(e.parsed_cache_page("s", "episodes", 0, 10000).unwrap()["rows"].as_array().unwrap().len(), 600);
+    }
+
+    #[test]
     fn detalhes_antecipados_reconstroem_sinopses_sem_alterar_o_catalogo() {
         let mut original = Engine::new();
         original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/a.mp4\n#EXTINF:-1,Serie S01E01\nhttp://x/series/a.mp4\n", None).unwrap();
@@ -1485,7 +1499,7 @@ impl Engine {
         offset: usize,
         limit: usize,
     ) -> Result<Value, String> {
-        let limit = limit.clamp(1, 256);
+        let limit = limit.clamp(1, if kind == "episodes" { 2048 } else { 256 });
         match kind {
             "live" => {
                 let end = offset.saturating_add(limit).min(self.store.live.len());

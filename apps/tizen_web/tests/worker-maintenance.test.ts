@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import type { SourceRecord } from '../src/types';
-import { SourceLoader } from '../src/core/sources';
+import { SourceLoader, waitForPreparedEpisodes } from '../src/core/sources';
 import { openWorkerOrFallback } from '../src/core/worker-rpc';
 
 vi.mock('../src/core/worker-rpc', async importOriginal => ({
@@ -10,17 +10,17 @@ vi.mock('../src/core/worker-rpc', async importOriginal => ({
 
 const source: SourceRecord = { id:'s', name:'teste', kind:'m3u_url', url:'http://example.invalid/list',
   username:null, secret_ref:null, user_agent:null, refresh_hours:24 };
-function setup(worker: object, paused = false) {
+function setup(worker: object, paused = false, playing?: () => boolean, video?: () => boolean) {
   vi.mocked(openWorkerOrFallback).mockResolvedValue(worker as never);
   const core = { raw: { user_json: () => '{}', parsed_cache_epoch: () => 1 },
-    snapshot: () => ({ counts: { live: 0, vod: 0, series: 0 } }) };
+    snapshot: () => ({ counts: { live: 0, vod: 0, series: 0 }, sources: [source] }), dispatch: () => [] };
   const loader = new SourceLoader({ core: core as never, net: {} as never, blobs: new MemoryBlobStore(),
     store: new Store(new MemoryKV()), nowSec: () => 0, onStatus: () => {}, backgroundCore: true,
-    refreshControl: () => ({ paused, bytesPerSecond: 0, allowDuringPlayback: true }) });
+    isPlaying: video, refreshControl: () => ({ paused: playing ? playing() : paused, bytesPerSecond: 0, allowDuringPlayback: true }) });
   return loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> };
 }
 const fake = (call: ReturnType<typeof vi.fn>) => ({ call, close: vi.fn(), confirmShrink: vi.fn(),
-  subscribeProgress: vi.fn(), setRefreshControl: vi.fn() });
+  subscribeProgress: vi.fn(), onCatalogPrepared: vi.fn(), setRefreshControl: vi.fn() });
 
 describe('atualização em Worker', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -37,6 +37,59 @@ describe('atualização em Worker', () => {
     const worker = fake(vi.fn(async () => { throw new Error('cache inválido'); }));
     await expect(setup(worker).prepareInWorker(source, false, () => {})).resolves.toBeNull();
     expect(worker.close).toHaveBeenCalled();
+  });
+  it('recomeça após falha do worker depois da publicação antecipada', async () => {
+    let prepared!: (value: { generation: string; manifest: string }) => void;
+    const call = vi.fn(async (method: string) => {
+      if (method === 'restore') return { counts: { live: 0, vod: 0, series: 0 } };
+      prepared({ generation: 'g', manifest: JSON.stringify({ counts: { live: 0 } }) });
+      await Promise.resolve(); await Promise.resolve();
+      throw new Error('falha interna do cache');
+    });
+    const worker = fake(call);
+    worker.onCatalogPrepared.mockImplementation(fn => { prepared = fn; });
+    const loader = setup(worker) as unknown as SourceLoader;
+    vi.spyOn(loader as never, 'readParsed' as never).mockResolvedValue(true as never);
+    const retry = vi.spyOn(loader as never, 'retryEarlyCatalog' as never).mockResolvedValue(undefined as never);
+    await expect((loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> }).prepareInWorker(source, false, () => {})).rejects.toThrow('falha interna do cache');
+    expect(retry).toHaveBeenCalledOnce();
+  });
+  it('pausa o worker durante reprodução após a publicação antecipada', async () => {
+    let prepared!: (value: { generation: string; manifest: string }) => void;
+    let playing = false;
+    let aborted = false;
+    const call = vi.fn(async (method: string, _args: unknown[], options: { signal?: AbortSignal }) => {
+      if (method === 'restore') return { counts: { live: 0, vod: 0, series: 0 } };
+      prepared({ generation: 'g', manifest: JSON.stringify({ counts: { live: 0 } }) });
+      await Promise.resolve(); await Promise.resolve();
+      playing = true;
+      await new Promise(resolve => setTimeout(resolve, 300));
+      aborted = !!options.signal?.aborted;
+      throw new Error('fim de teste');
+    });
+    const worker = fake(call); worker.onCatalogPrepared.mockImplementation(fn => { prepared = fn; });
+    const loader = setup(worker, false, () => false, () => playing) as unknown as SourceLoader;
+    vi.spyOn(loader as never, 'readParsed' as never).mockResolvedValue(true as never);
+    vi.spyOn(loader as never, 'retryEarlyCatalog' as never).mockResolvedValue(undefined as never);
+    await expect((loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> }).prepareInWorker(source, false, () => {})).rejects.toThrow('fim de teste');
+    expect(worker.setRefreshControl).toHaveBeenCalledWith(true, 0);
+    expect(aborted).toBe(false);
+  });
+  it('aguarda o fim da reprodução antes de tentar recuperar a fonte', async () => {
+    const worker = fake(vi.fn()); const loader = setup(worker) as unknown as SourceLoader;
+    let resume!: () => void;
+    const idle = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(loader as never, 'waitUntilIdleAfterCommit' as never).mockReturnValue(idle as never);
+    const refresh = vi.spyOn(loader, 'refresh').mockResolvedValue({ live: 0, vod: 0, series: 1 });
+    const work = (loader as unknown as { retryEarlyCatalog(s: SourceRecord): Promise<void> }).retryEarlyCatalog(source);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(refresh).not.toHaveBeenCalled();
+    resume(); await work;
+    expect(refresh).toHaveBeenCalledWith(source, true);
+  });
+  it('limita a espera e oculta falhas internas da atualização', async () => {
+    await expect(waitForPreparedEpisodes(Promise.reject(new Error('detalhe interno')), 20)).rejects.toThrow('Os episódios ainda estão sendo preparados');
+    await expect(waitForPreparedEpisodes(new Promise<void>(() => {}), 5)).rejects.toThrow('Tente novamente em instantes');
   });
   it('propaga falha após restauração em vez de tentar fallback', async () => {
     const call = vi.fn(async (method: string) => {

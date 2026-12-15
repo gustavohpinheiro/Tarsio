@@ -28,20 +28,20 @@ try {
     const {Net}=await import('/src/core/net.ts');
     // Chrome 69 não possui Blob.prototype.arrayBuffer.
     for (const name of ['arrayBuffer','text','stream']) Object.defineProperty(Blob.prototype,name,{value:undefined,configurable:true});
-    window.__workerCalls=[];const OriginalWorker=window.Worker;
+    window.__workerCalls=[];window.__prepared=0;window.__earlyPublished=false;const OriginalWorker=window.Worker;
     window.Worker=class extends OriginalWorker {
-      constructor(url, options) { super(url,options);this.core=String(url).includes('core-worker'); }
+      constructor(url, options) { super(url,options);this.core=String(url).includes('core-worker');if(this.core)this.addEventListener('message',event=>{if(event.data?.type==='catalog_prepared')window.__prepared++;}); }
       postMessage(message,...args) { if(this.core&&message.method)window.__workerCalls.push(message.method);return super.postMessage(message,...args); }
     };
     const source={id:'instalacao',name:'Teste',kind:'m3u_url',url:'http://127.0.0.1:5199/__playlist',username:null,secret_ref:null,user_agent:null,refresh_hours:null};
     const store=new Store(new MemoryKV());store.save('sources',[source]);store.save('fetched',{instalacao:50});
     const status=[];
-    const make=async()=>{const core=await loadCore(true);const blobs=new PackedBlobStore(new IdbBlobStore());blobs.setCodec(core.codec);const loader=new SourceLoader({core,blobs,store,net:new Net(),nowSec:()=>100,onStatus:e=>{status.push(e);if(e.phase==='done'){const f=store.load('fetched',{});f[e.sourceId]=100;store.save('fetched',f);}},sourceExists:()=>true,onEpgUrls:()=>{},backgroundCore:true,backgroundTestLegacy:true});return {core,blobs,loader};};
+    const make=async()=>{const core=await loadCore(true);core.dispatch({type:'sources_loaded',sources:store.load('sources',[])});const blobs=new PackedBlobStore(new IdbBlobStore());blobs.setCodec(core.codec);const loader=new SourceLoader({core,blobs,store,net:new Net(),nowSec:()=>100,onDetailsReady:()=>{if(core.page('series','',0,1).total)window.__earlyPublished=true;},onStatus:e=>{status.push(e);if(e.phase==='done'){const f=store.load('fetched',{});f[e.sourceId]=100;store.save('fetched',f);}},sourceExists:()=>true,onEpgUrls:()=>{},backgroundCore:true,backgroundTestLegacy:true});return {core,blobs,loader};};
     const a=await make(); await a.loader.loadAllFromCache([source],true);
     if(a.core.page('series','',0,2).total!==0)throw Error('IndexedDB inicial não estava vazio');
     if(store.load('fetched',{}).instalacao!==undefined)throw Error('Sucesso antigo sem cache não foi descartado');
     let refreshError=null;try{await a.loader.refresh(source,true);}catch(e){refreshError=String(e);}
-    const first=a.core.page('series','',0,2).total;
+    const first=a.core.page('series','',0,2).total; const early=window.__earlyPublished; const prepared=window.__prepared;
     const keys=await a.blobs.listKeys('parsed:');
     const pointer=await a.blobs.get('parsed-generation:instalacao');
     const b=await make();await b.loader.loadAllFromCache([source],true);
@@ -54,10 +54,10 @@ try {
     const failedStatus=status.filter(e=>e.sourceId==='falha');
     a.blobs.get=get;
     await a.loader.refresh(bad,true);
-    return {first,reopened:b.core.page('series','',0,2).total,refreshError,status,keys,pointer:pointer&&new TextDecoder().decode(pointer),workerCalls,failure,marked,failedStatus,retried:a.core.page('series','',0,2).total};
+    return {first,reopened:b.core.page('series','',0,2).total,prepared,early,refreshError,status,keys,pointer:pointer&&new TextDecoder().decode(pointer),workerCalls,failure,marked,failedStatus,retried:a.core.page('series','',0,2).total};
   })()`);
   console.log(JSON.stringify(result));
   if(!workerPatched)throw Error('Simulação de Blob legado não entrou no Worker');
-  if(result.refreshError || result.first!==40 || result.reopened!==40 || !result.pointer || !result.workerCalls.includes('refresh'))throw Error('Catálogo não foi publicado e restaurado pelo Worker');
+  if(!result.prepared || !result.early || result.refreshError || result.first!==40 || result.reopened!==40 || !result.pointer || !result.workerCalls.includes('refresh'))throw Error('Catálogo não foi publicado e restaurado pelo Worker');
   if(!result.failure.includes('cache_adocao_falhou') || result.marked!==undefined || result.failedStatus.some(e=>e.phase==='done') || !result.failedStatus.some(e=>e.phase==='error'&&e.message==='cache_adocao_falhou') || result.retried!==80)throw Error('Falha de adoção não preservou erro e tentativa');
 } finally {ws?.close();chrome.kill();await server.close();try{rmSync(profile,{recursive:true,force:true});}catch{}}

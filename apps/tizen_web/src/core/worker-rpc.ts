@@ -19,9 +19,15 @@ export class WorkerRpc {
   private pending = new Map<number, Pending>();
   private closed = false;
   private progress = new Set<(event: WorkerProgress) => void>();
+  private prepared: ((value: { generation: string; manifest: string }) => void) | null = null;
   private shrink: ((oldCount: number, newCount: number) => Promise<boolean>) | null = null;
   private readonly onMessage: EventListener = (event) => {
     const raw = (event as MessageEvent).data as Record<string, unknown>;
+    if (raw?.type === 'catalog_prepared' && raw.prepared && typeof raw.prepared === 'object') {
+      const value = raw.prepared as { generation?: unknown; manifest?: unknown };
+      if (typeof value.generation === 'string' && typeof value.manifest === 'string') this.prepared?.({ generation: value.generation, manifest: value.manifest });
+      return;
+    }
     if (raw?.type === 'timing' && raw.entry && typeof raw.entry === 'object') {
       const entry = raw.entry as TimingEntry;
       if (typeof entry.stage === 'string' && typeof entry.ms === 'number') recordTiming('worker.' + entry.stage, entry.ms, entry.count, entry.maxMs);
@@ -56,6 +62,7 @@ export class WorkerRpc {
   subscribeProgress(listener: (event: WorkerProgress) => void): () => void {
     this.progress.add(listener); return () => { this.progress.delete(listener); };
   }
+  onCatalogPrepared(handler: (value: { generation: string; manifest: string }) => void): void { this.prepared = handler; }
   confirmShrink(handler: (oldCount: number, newCount: number) => Promise<boolean>): void { this.shrink = handler; }
   call<T>(method: string, args: unknown[] = [], options: { signal?: AbortSignal; transfer?: Transferable[]; waitForCancel?: boolean } = {}): Promise<T> {
     if (this.closed) return Promise.reject(new WorkerUnavailableError());

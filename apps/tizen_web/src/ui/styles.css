@@ -81,13 +81,10 @@ body:not(.native-video) #av-player {
 
 /* foco: contorno + escala 1,06 (animação desligada no modo leve) */
 .focusable {
-  outline: 3px solid transparent;
-  outline-offset: 2px;
   transition: transform 0.12s ease;
 }
 .focus,
 .focusable.focus {
-  outline-color: var(--accent);
   transform: scale(1.06);
   z-index: 3;
 }
@@ -98,7 +95,6 @@ body.light .focus {
 .row.focus,
 .vcell.focus {
   transform: none;
-  outline-offset: -3px;
   background: var(--raised);
 }
 
@@ -1210,7 +1206,6 @@ body.light *::after {
 body.light .focus,
 body.light .focusable.focus {
   transform: none;
-  outline-width: 4px;
 }
 body.light .hero {
   background: var(--panel);
@@ -1384,8 +1379,8 @@ body.pointer .poster:hover .card-w {
   word-break: break-word;
 }
 
-.pbtn.focus { outline: 3px solid white; background: #365780; }
-.osd .bar.focus { outline: 3px solid white; }
+.pbtn.focus { background: #365780; }
+
 
 .pbtn .pbtn-icon { display: inline-block; font-size: 30px; line-height: 1; }
 .pbtn .pbtn-label { display: none; margin-left: 8px; }
@@ -1451,10 +1446,6 @@ body.theme-light {
   --danger: #b91c1c;
   --warn: #92400e;
   --focus-ring: #00a9db;
-}
-body.theme-light .focus,
-body.theme-light .focusable.focus {
-  outline-color: var(--focus-ring);
 }
 body.theme-light .field.focus input,
 body.theme-light .field.focus select,
@@ -1861,7 +1852,6 @@ body.theme-light .card-i {
 }
 /* Opções de salto ancoradas ao botão focado do player. */
 .player .pbtn { position: relative; }
-.player .pbtn.focus[title]::after { content: '▼'; font-size: 10px; opacity: .7; }
 .player .seek-options { position: absolute; z-index: 5; bottom: 100%; left: 0; min-width: 90px; padding: 5px; background: #222; border-radius: 6px; text-align: center; }
 .player .seek-options > div { padding: 5px 10px; }
 .player .seek-options > .selected { background: #555; }
@@ -1880,7 +1870,6 @@ body.theme-light .card-i {
 .menu > .menu-back { margin-top: 8px; }
 .screen.compact-menu:not(.menu-open) .brand-words { display: none; }
 .screen.compact-menu:not(.menu-open) .brand-mascot { width: 56px; height: 56px; }
-.focusable.focus { box-shadow: 0 0 14px rgba(0, 194, 255, .42); }
 .menu-item.focus { transform: none; }
 .hero { background: #1a2e4c; border: 1px solid var(--line); }
 .hero-bg::after { background: linear-gradient(to right, #1a2e4c 0%, rgba(26, 46, 76, 0) 72%); }
@@ -1905,7 +1894,6 @@ body.theme-light .hero-category { color: #0d1b30; }
 /* Rodada C: aviso de próximo episódio. */
 .next-episode-card { position: absolute; right: 4%; bottom: 20%; z-index: 30; padding: 18px 22px; background: rgba(0,0,0,.85); color: white; border-radius: 8px; }
 .next-episode-card .btn { margin: 10px 8px 0 0; padding: 8px 14px; color: white; background: #333; border: 2px solid transparent; }
-.next-episode-card .btn.focus { border-color: white; }
 
 .intro-skip-hint { position: absolute; right: 4%; bottom: 26%; z-index: 25; padding: 12px 18px; color: white; background: rgba(0,0,0,.85); border: 2px solid white; border-radius: 6px; cursor: pointer; }
 
@@ -1920,7 +1908,6 @@ body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,194,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
   --surface-border: rgba(255,255,255,.08);
   --surface-shadow: 0 10px 26px rgba(0,0,0,.22);
-  --focus-shadow: 0 0 0 4px rgba(0,194,255,.16), 0 8px 24px rgba(0,0,0,.32);
   --radius: 15px;
 }
 body.theme-light {
@@ -1929,7 +1916,6 @@ body.theme-light {
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,125,165,.09), transparent 42%), linear-gradient(135deg, #f9fbfe, #f4f7fb 52%, #e6f0fa);
   --surface-border: rgba(13,27,48,.10);
   --surface-shadow: 0 10px 26px rgba(25,53,82,.10);
-  --focus-shadow: 0 0 0 4px rgba(0,103,128,.15), 0 8px 24px rgba(25,53,82,.16);
 }
 /* The full-screen gradient lives on its own composited layer, rasterized once: painting it on every
    .screen made each focus change repaint 1920x1080 of gradients (~300-600 ms per key on Tizen 5.5,
@@ -1940,7 +1926,6 @@ body:not(.native-video-visible):not(.has-player) #stage::before { content: ""; p
 .col, .modal, .setting, .pcard, .poster, .rcard, .search-box { background: var(--surface-gradient); border: 1px solid var(--surface-border); box-shadow: var(--surface-shadow); }
 .detail .info { padding: 30px; background: var(--surface-gradient); border: 1px solid var(--surface-border); border-radius: var(--radius); box-shadow: var(--surface-shadow); }
 .detail .cover { box-shadow: var(--surface-shadow); }
-.focusable.focus { box-shadow: var(--focus-shadow); }
 .pcard.focus .pc-cap, .poster.focus .pc-cap { color: var(--accent); font-weight: 800; }
 h1, h2, .hero-title, .rail-title { font-weight: 800; }
 body { font-weight: 600; }
@@ -2177,7 +2162,7 @@ body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom
 .detail .plot.detail-plot-clamped > span:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .detail-plot-more { display: block; margin-top: 6px; font-size: 18px; color: var(--accent); font-weight: 600; }
 .detail-cast-section { margin-top: 24px; }
-.detail-cast-list { display: flex; overflow-x: auto; padding: 6px 2px 10px; }
+.detail-cast-list { display: flex; overflow-x: auto; padding: 6px 6px 10px; }
 .detail-cast-list > * + * { margin-left: 16px; }
 .detail-cast-card { width: 120px; flex: none; padding: 8px; border-radius: 12px; background: var(--panel); border: 2px solid transparent; text-align: center; }
 .detail-cast-avatar { position: relative; width: 88px; height: 88px; margin: 0 auto 8px; border-radius: 50%; overflow: hidden; background: var(--raised); display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); }
@@ -2223,7 +2208,7 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 
 /* Células virtuais deslocam-se por composição e não animam o foco. */
 .vview-inner > .focusable, .hrail-track > .focusable { transition: none; }
-.vview-inner > .focusable.focus, .hrail-track > .focusable.focus { box-shadow: none; filter: none; }
+.vview-inner > .focusable.focus, .hrail-track > .focusable.focus { filter: none; }
 
 /* Superfícies grandes ficam em camadas próprias, sem repintar o gradiente ao mudar foco. */
 .detail-screen::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: var(--app-gradient); pointer-events: none; will-change: transform; transform: translateZ(0); }
@@ -2233,3 +2218,21 @@ body.native-video-visible .detail-screen::before { display: none; }
 .col:not(.col-preview)::before, .detail .info::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; background: var(--surface-gradient); box-shadow: var(--surface-shadow); pointer-events: none; will-change: transform; transform: translateZ(0); }
 .osd::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; pointer-events: none; background: linear-gradient(to top, rgba(8, 10, 12, .92), rgba(8, 10, 12, 0)); will-change: transform; transform: translateZ(0); }
 body.light .osd::before { background: rgba(8, 10, 12, .92); }
+
+body.onboarding-active .status-bar.active { left: 48px; }
+body.onboarding-active .status-bar .loading-mark { display: none; }
+.onboarding-steps { display: inline-block; max-width: 100%; margin: 0 auto 20px; padding: 0; list-style: none; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }
+.onboarding-active .center-box .btns { align-items: center; }
+.onboarding-active .center-box .btn.focus { transform: none; }
+/* A TV só pinta a borda do próprio elemento. A largura fica fixa com e sem foco. */
+.focusable, body.theme-light .focusable, .pbtn, .osd .bar, .field, .epg-pick-input, .next-episode-card .btn {
+  box-sizing: border-box; border: 3px solid transparent;
+}
+.field input, .field select { border-width: 3px; }
+.focusable.focus, .pbtn.focus, .osd .bar.focus, .field.focus, .epg-pick-input.focus,
+.field.focus input, .field.focus select { border-color: var(--accent); }
+body.theme-light .focusable.focus, body.theme-light .pbtn.focus, body.theme-light .osd .bar.focus,
+body.theme-light .field.focus, body.theme-light .epg-pick-input.focus,
+body.theme-light .field.focus input, body.theme-light .field.focus select { border-color: var(--focus-ring); }
+/* O preenchimento escuro deixa a borda azul visível no botão primário. */
+.primary.focus, body.theme-light .primary.focus { background: var(--accent-dim); color: white; }

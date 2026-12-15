@@ -7,7 +7,7 @@ import { SourceLoader } from './sources';
 import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './storage';
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
-import { enableWorkerTimings } from './timings';
+import { enableWorkerTimings, timeAsync } from './timings';
 import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta } from './imdb';
 import type { ResponseLike } from './net';
 
@@ -153,7 +153,8 @@ serveWorker(self as unknown as HostPort, {
         core: current, net: new Net(), blobs, store, nowSec: () => Math.floor(Date.now() / 1000),
         homeIds: () => input.homeIds ?? [],
         offThread: true,
-        isPlaying: () => refreshAutomatic && refreshPaused,
+        onCatalogPrepared: prepared => self.postMessage({ type: 'catalog_prepared', prepared }),
+        isPlaying: () => refreshPaused,
         beforeNetworkRead: waitRefreshReady,
         beforeNetworkChunk: limitRefreshChunk,
         requireNetworkStream: () => refreshAutomatic,
@@ -207,9 +208,9 @@ serveWorker(self as unknown as HostPort, {
       lastDiff = null; lastM3u = null;
       const result = await loader.refresh(source, args[1] !== false);
       const unchanged = loader.wasUnchanged(source.id);
-      if (!unchanged && !await loader.waitForParsed(source.id)) throw new Error('cache_gravacao_falhou');
+      if (!unchanged && !await timeAsync('worker.cache.wait', () => loader!.waitForParsed(source.id))) throw new Error('cache_gravacao_falhou');
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
-      await loader.finishGeneration(source.id, !unchanged);
+      await timeAsync('worker.generation.commit', () => loader!.finishGeneration(source.id, !unchanged));
       published = true;
       return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
     }
