@@ -91,6 +91,17 @@ export function imdbProgressLines(st: ImdbState): string[] {
   return lines;
 }
 
+export function scrollPositionForFocus(scrollTop: number, height: number, top: number, itemHeight: number): number {
+  if (top - 6 < scrollTop) return Math.max(0, top - 6);
+  if (top + itemHeight + 6 > scrollTop + height) return top + itemHeight + 6 - height;
+  return scrollTop;
+}
+
+export function scrollbarMetrics(height: number, total: number, scrollTop: number): { size: number; top: number } {
+  const size = total > height ? Math.max(20, height * height / total) : height;
+  return { size, top: total > height ? scrollTop / (total - height) * (height - size) : 0 };
+}
+
 export class SettingsScreen extends MainScreen {
   private pairing = false;
   private pairPhone(): void {
@@ -141,7 +152,10 @@ export class SettingsScreen extends MainScreen {
   private rowIdx = 0;
   private area: 'sections' | 'rows' = 'sections';
   private secEls: HTMLElement[] = [];
-  private panel = h('div', { style: { flex: '1', minWidth: '0' } });
+  private panel = h('div', { class: 'settings-scroll col', style: { flex: '1', minWidth: '0' } });
+  private list = h('div', { class: 'settings-scroll col', style: { width: '420px' } });
+  private sectionThumb = h('div', { class: 'settings-thumb' });
+  private rowThumb = h('div', { class: 'settings-thumb' });
   private rows: Row[] = [];
   /** Resultado da última "Testar chave" (texto pronto; nunca contém a chave). */
   private tmdbTest: string | null = null;
@@ -149,7 +163,9 @@ export class SettingsScreen extends MainScreen {
   constructor(ctx: Ctx, section?: SectionId) {
     super(ctx, 'settings');
     if (section) this.secIdx = Math.max(0, SECTIONS.findIndex((s) => s.id === section));
-    const list = h('div', { class: 'col', style: { width: '420px' } });
+    const list = this.list;
+    list.addEventListener('scroll', () => this.updateThumb(list, this.sectionThumb));
+    this.panel.addEventListener('scroll', () => this.updateThumb(this.panel, this.rowThumb));
     SECTIONS.forEach((s, i) => {
       const el = h('div', { class: 'setting focusable', text: tr(s.key) });
       // mouse: passar por cima troca a seção; clicar entra nas linhas
@@ -174,8 +190,13 @@ export class SettingsScreen extends MainScreen {
       list.appendChild(el);
     });
     this.content.appendChild(h('h1', { text: tr('nav.settings') }));
-    this.content.appendChild(h('div', { class: 'cols', style: { height: '860px' } }, list, this.panel));
+    this.content.appendChild(h('div', { class: 'cols settings-cols' }, h('div', { class: 'settings-column', style: { width: '420px' } }, list, h('div', { class: 'settings-track' }, this.sectionThumb)), h('div', { class: 'settings-column', style: { flex: '1', minWidth: '0' } }, this.panel, h('div', { class: 'settings-track' }, this.rowThumb))));
     this.buildRows();
+    this.paint();
+  }
+
+  onShow(): void {
+    super.onShow();
     this.paint();
   }
 
@@ -846,12 +867,33 @@ export class SettingsScreen extends MainScreen {
       el.classList.toggle('focus', this.zone === 'content' && this.area === 'sections' && i === this.secIdx);
       el.style.color = i === this.secIdx ? 'var(--accent)' : '';
     });
+    const previousScroll = this.panel.scrollTop;
     clear(this.panel);
-    const box = h('div', { class: 'col', style: { height: '100%' } });
+    const box = h('div');
     this.rows.forEach((r, i) => box.appendChild(this.rowEl(r, i)));
     const cur = this.rows[this.rowIdx];
     if (this.area === 'rows' && cur?.hint) box.appendChild(h('div', { class: 'muted', style: { margin: '12px 8px', fontSize: '22px' }, text: cur.hint }));
     this.panel.appendChild(box);
+    this.panel.scrollTop = previousScroll;
+    const target = this.area === 'sections' ? this.secEls[this.secIdx] : box.children[this.rowIdx] as HTMLElement;
+    const viewport = this.area === 'sections' ? this.list : this.panel;
+    if (this.zone === 'content' && target) this.reveal(viewport, target);
+    this.updateThumb(this.list, this.sectionThumb);
+    this.updateThumb(this.panel, this.rowThumb);
+  }
+
+  private reveal(viewport: HTMLElement, target: HTMLElement): void {
+    const top = target.offsetTop - viewport.offsetTop;
+    viewport.scrollTop = scrollPositionForFocus(viewport.scrollTop, viewport.clientHeight, top, target.offsetHeight);
+  }
+
+  private updateThumb(viewport: HTMLElement, thumb: HTMLElement): void {
+    const height = viewport.clientHeight;
+    const total = viewport.scrollHeight;
+    const metrics = scrollbarMetrics(height, total, viewport.scrollTop);
+    thumb.style.height = metrics.size + 'px';
+    thumb.style.top = metrics.top + 'px';
+    thumb.style.display = total > height ? 'block' : 'none';
   }
 
   /** Linha de configuração com ponteiro: passar por cima foca, clicar executa. */

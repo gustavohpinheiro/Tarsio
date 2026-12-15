@@ -2233,3 +2233,14 @@ body.theme-light .field.focus, body.theme-light .epg-pick-input.focus,
 body.theme-light .field.focus input, body.theme-light .field.focus select { border-color: var(--focus-ring); }
 /* O preenchimento escuro deixa a borda azul visível no botão primário. */
 .primary.focus, body.theme-light .primary.focus { background: var(--accent-dim); color: white; }
+
+/* Rolagem interna de configurações com indicador real para TVs antigas. */
+.settings-cols { height: calc(100% - 72px); }
+.settings-column { position: relative; height: 100%; display: flex; }
+.settings-scroll { box-sizing: border-box; width: 100%; height: 100%; overflow-y: auto; padding-right: 22px; }
+.settings-track { position: absolute; right: 5px; top: 0; bottom: 0; width: 8px; pointer-events: none; }
+.settings-thumb { position: absolute; width: 8px; border-radius: 4px; background: var(--muted); }
+.settings-scroll .setting.focus { transform: none; }
+.menu-profile .profile-avatar, .menu-profile-fallback { width: 32px; height: 32px; flex: 0 0 32px; margin: 0; border-radius: 50%; }
+.menu-profile-fallback { display: flex; align-items: center; justify-content: center; background: var(--accent); color: var(--panel); font-size: 20px; }
+.settings-scroll { background: var(--panel); }
