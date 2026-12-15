@@ -1,3 +1,4 @@
+import { tmdb, cleanup } from './tmdb.js';
 import page from '../public/index.html';
 import phone from '../public/phone.js';
 import protocol from '../public/protocol.js';
@@ -13,8 +14,10 @@ const security = {
 const response = (body, status) => new Response(body, { status, headers: security });
 
 export default {
+  async scheduled(_event, env, ctx) { ctx.waitUntil(cleanup(env)); },
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith('/tmdb/')) return tmdb(request, env);
     const assets = { '/': [page, 'text/html; charset=utf-8'], '/phone.js': [phone, 'text/javascript; charset=utf-8'], '/protocol.js': [protocol, 'text/javascript; charset=utf-8'] };
     if (request.method === 'GET' && assets[url.pathname]) {
       const [body, type] = assets[url.pathname];

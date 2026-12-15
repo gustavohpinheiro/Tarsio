@@ -322,6 +322,12 @@ impl Ratings {
             .map(|(r, _)| r.ph == ph)
     }
 
+    pub fn tmdb_done_at(&self, kind: char, key: &str, ph: i64, now: i64) -> Option<bool> {
+        self.tmdb.get(&(kind, key.to_string())).map(|(r, _)| {
+            r.ph == ph && iptv_ratings::tmdb::cache_current(r.at, r.tmdb_id, &r.imdb_id, now)
+        })
+    }
+
     /// `tmdb_id` já confirmado pela capa para este item, se houver.
     pub fn version(&self) -> u64 { self.version }
 
@@ -385,6 +391,24 @@ impl Ratings {
         self.tmdb_confirmed_count = 0;
     }
 
+    /// Aplica somente identidades cuja nota já está em memória; as demais ficam pendentes.
+    pub fn tmdb_apply_known(&mut self, now: i64) -> usize {
+        let known: HashMap<String, (u16, u32)> = self.map.values().map(|r| (r.id.clone(), (r.rating10, r.votes))).collect();
+        let pending: Vec<_> = self.tmdb.iter().filter_map(|(key, (rec, applied))| {
+            if *applied || rec.imdb_id.is_empty() { return None; }
+            let &(rating, votes) = known.get(&rec.imdb_id)?;
+            Some((key.clone(), rec.imdb_id.clone(), rec.by, rating, votes))
+        }).collect();
+        let count = pending.len();
+        for (key, id, by, rating10, votes) in pending {
+            self.mark_seen(key.clone());
+            self.map.insert(key.clone(), Rated { id, rating10, votes, confidence: if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER }, matched_at: now });
+            if let Some((_, applied)) = self.tmdb.get_mut(&key) { *applied = true; self.tmdb_pending -= 1; }
+        }
+        if count > 0 { self.version += 1; }
+        count
+    }
+
     /// Aplica as confirmações pendentes (a capa vence o casamento por título). `ratings` traz a
     /// nota dos ids novos. Devolve (trocadas, acrescentadas, removidas, confirmadas).
     pub fn tmdb_apply(&mut self, ratings: &[RatingUpdate], now: i64) -> (u32, u32, u32, u32) {
@@ -398,14 +422,15 @@ impl Ratings {
             .values()
             .map(|r| (r.id.clone(), (r.rating10, r.votes)))
             .collect();
-        let pending: Vec<(char, String, String)> = self
+        let pending: Vec<(char, String, String, u8)> = self
             .tmdb
             .iter()
             .filter(|(_, (r, ap))| !*ap && !r.imdb_id.is_empty())
-            .map(|((c, k), (r, _))| (*c, k.clone(), r.imdb_id.clone()))
+            .map(|((c, k), (r, _))| (*c, k.clone(), r.imdb_id.clone(), r.by))
             .collect();
         let (mut over, mut added, mut removed, mut conf) = (0, 0, 0, 0);
-        for (c, key, imdb) in pending {
+        for (c, key, imdb, by) in pending {
+            let confidence = if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER };
             let rating = fresh
                 .get(imdb.as_str())
                 .copied()
@@ -421,20 +446,20 @@ impl Ratings {
                             rating10: r,
                             votes: v,
                             id: imdb.clone(),
-                            confidence: CONFIDENCE_POSTER,
+                            confidence,
                             matched_at: now,
                         },
                     );
                 }
                 ApplyOp::Mark => {
                     if let Some(r) = self.map.get_mut(&(c, key.clone())) {
-                        r.confidence = CONFIDENCE_POSTER;
+                        r.confidence = confidence;
                     }
                 }
                 ApplyOp::Delete => {
                     self.map.remove(&(c, key.clone()));
                 }
-                ApplyOp::Nothing => {}
+                ApplyOp::Nothing => { self.mark_seen_at((c, key.clone()), now); }
             }
             match effect {
                 ApplyEffect::Overridden => over += 1,
@@ -466,6 +491,7 @@ impl Ratings {
     /// `imdb_id` de todos os itens casados (para a atualização diferencial).
     pub fn known_ids(&self) -> Vec<String> {
         let mut v: Vec<String> = self.map.values().map(|r| r.id.clone()).collect();
+        v.extend(self.tmdb.values().filter(|(r, _)| !r.imdb_id.is_empty()).map(|(r, _)| r.imdb_id.clone()));
         v.sort();
         v.dedup();
         v
@@ -484,6 +510,16 @@ impl Ratings {
                     n += 1;
                 }
             }
+        }
+        let missing: Vec<_> = self.tmdb.iter().filter_map(|(key, (rec, _))| {
+            if self.map.contains_key(key) { return None; }
+            let update = by_id.get(rec.imdb_id.as_str())?;
+            Some((key.clone(), rec.imdb_id.clone(), rec.by, rec.at, update.rating10, update.votes))
+        }).collect();
+        for (key, id, by, at, rating10, votes) in missing {
+            self.mark_seen(key.clone());
+            self.map.insert(key, Rated { rating10, votes, id, confidence: if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER }, matched_at: at });
+            n += 1;
         }
         if n > 0 {
             self.version += 1;
@@ -555,6 +591,19 @@ mod tmdb_tests {
             at: 1,
             by: 1,
         }
+    }
+
+    #[test]
+    fn negativos_expiram_e_lote_preserva_nota_desconhecida() {
+        let mut r = Ratings::default();
+        r.set_json(r#"{"records":[{"k":"m","key":"outro|0","imdb_id":"ttvelho","rating10":50,"votes":10,"confidence":2},{"k":"m","key":"origem|0","imdb_id":"tt1","rating10":71,"votes":9,"confidence":2}],"seen":[]}"#).unwrap();
+        let mut negative = rec("negativo|0", ""); negative.tmdb_id = 0; negative.at = 100;
+        let mut without_id = rec("outro|0", ""); without_id.at = 100;
+        r.tmdb_merge(vec![negative, without_id, rec("novo|0", "tt1"), rec("outro|0", "ttdesconhecido")]);
+        assert_eq!(r.tmdb_done_at('m', "negativo|0", 1, 100 + 30 * 86400), Some(false));
+        assert_eq!(r.tmdb_apply_known(200), 1);
+        assert_eq!(r.lookup_id('m', "novo|0").as_deref(), Some("tt1"));
+        assert_eq!(r.lookup_id('m', "outro|0").as_deref(), Some("ttvelho"));
     }
 
     #[test]

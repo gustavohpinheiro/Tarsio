@@ -187,7 +187,7 @@
     <string name="imdb_fetch">Buscar notas de IMDb</string>
     <string name="imdb_update">Actualizar notas de IMDb</string>
     <string name="imdb_redo">Rehacer coincidencias</string>
-    <string name="imdb_redo_hint">Borra las notas guardadas y rehace todo (~770 MB de descarga, no se guarda).</string>
+    <string name="imdb_redo_hint">Vuelve a comprobar títulos con TMDb en segundo plano; las listas grandes pueden tardar muchas horas. Las notas existentes siguen visibles. La alternativa IMDb puede descargar unos 770 MB.</string>
     <string name="imdb_start">Comenzar</string>
     <string name="imdb_confirm_body" formatted="true">Se descargarán unos %1$d MB en flujo; nada de la base queda en el dispositivo.</string>
     <string name="imdb_estimate_full">~770 MB de descarga, no se guarda</string>
@@ -279,7 +279,7 @@
     <string name="aspect_zoom">Zoom</string>
     <string name="duration_seconds">%1$s s</string>
     <string name="duration_minutes">%1$s min</string>
-    <string name="tmdb_key_embedded">Clave integrada activa (opcional cambiar)</string>
+    <string name="tmdb_key_embedded">Automático por el servidor de Tarsio</string>
 
     <string name="brand_subtitle">OPEN IPTV PLAYER</string>
     <string name="boot_loading_core">Cargando el núcleo…</string>

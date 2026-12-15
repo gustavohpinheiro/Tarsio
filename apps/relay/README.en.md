@@ -78,8 +78,16 @@ Monitor usage and billing in the dashboard. Requests, messages, alarms and stora
 
 ## Next services
 
-Planned near launch: a TMDb proxy with D1 cache and differential ratings matching in the same Worker. These are not implemented here yet. The future key should be stored as a secret using `npx wrangler secret put <SECRET_NAME>` once the service and name are defined; do not put it in the repository.
+The TMDb proxy uses a D1 cache and keeps the key as a Worker secret; see below.
 
 ## Phone page integrity
 
 `public/index.html` pins the SRI hash (sha384) of `protocol.js` and `phone.js`. When you change either file, recompute the hash (for example `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) and update the `integrity` attribute; `npm test` (`test/integrity.test.js`) fails while they differ. Never deploy with that test failing: the browser would refuse the module and the phone page would stop working.
+
+## TMDb
+
+The proxy stores text responses in D1; images remain on TMDb. Create the database with `npx wrangler d1 create tarsio-tmdb`, copy `wrangler.toml` to `wrangler.local.toml` (ignored by Git), set its `database_id` to the returned identifier, and apply the schema with `npx wrangler d1 migrations apply tarsio-tmdb --remote --config wrangler.local.toml`. Also pass `--config wrangler.local.toml` to deployment and secret commands. Configure the key only as a secret with `npx wrangler secret put TMDB_API_KEY`. Do not commit the identifier or key.
+
+Per minute, interactive requests are limited to 30 per IP per location and 600 uncached globally; scans have separate limits of 24 per IP per location and 200 uncached globally. D1 cache hits have their own limit of 600 per IP; requests without an IP share limits of 5 queries and 30 cache hits per minute per location. IPv6 addresses are grouped by /64; responses are limited to 1 MiB. D1 retains searches for 7 days, details for 30 days and 404 responses for 1 day. Check current [D1 quotas and pricing](https://developers.cloudflare.com/d1/platform/pricing/) and Workers plan limits before enabling it. To disable the service, run `npx wrangler secret delete TMDB_API_KEY`; it will return 503.
+
+The cache is capped at 100,000 entries and 100 MiB, and an hourly task deletes expired entries. Prefer a v4 Bearer token: a v3 key is sent to TMDb in the `api_key` URL parameter, which observability or tracing tools may record. This product uses the TMDB API but is not endorsed or certified by TMDB; check TMDb non-commercial use terms.

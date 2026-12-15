@@ -267,7 +267,7 @@ impl Store {
     pub fn imdb_known_ids(&self) -> Result<Vec<String>> {
         let mut st = self
             .conn
-            .prepare("SELECT DISTINCT imdb_id FROM imdb_ratings")?;
+            .prepare("SELECT imdb_id FROM imdb_ratings UNION SELECT imdb_id FROM tmdb_matches WHERE imdb_id <> ''")?;
         let rows = st.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -282,8 +282,14 @@ impl Store {
                 "UPDATE imdb_ratings SET rating10 = ?2, votes = ?3
                  WHERE imdb_id = ?1 AND (rating10 <> ?2 OR votes <> ?3)",
             )?;
+            let mut add = tx.prepare(
+                "INSERT OR IGNORE INTO imdb_ratings (kind, k, imdb_id, rating10, votes, confidence, matched_at)
+                 SELECT kind, k, imdb_id, ?2, ?3, CASE WHEN by = 2 THEN 2 ELSE 5 END, ?4
+                 FROM tmdb_matches WHERE imdb_id = ?1 AND imdb_id <> ''",
+            )?;
             for u in updates {
                 changed += up.execute(params![u.imdb_id, u.rating10, u.votes])?;
+                changed += add.execute(params![u.imdb_id, u.rating10, u.votes, now])?;
             }
         }
         tx.execute(

@@ -202,6 +202,7 @@ export class SettingsScreen extends MainScreen {
 
   /** Texto do download estimado do que o botão faria agora. */
   private imdbEstimate(redo: boolean): string {
+    if (redo && this.ctx.tmdb.hasKey()) return tr('imdb.estimate_ratings');
     const mb = estimateMb(this.ctx.core.raw, this.ctx.imdb.userPlan(redo));
     return mb >= 700 ? tr('imdb.estimate_full') : mb > 0 ? tr('imdb.estimate_ratings') : tr('imdb.estimate_none');
   }
@@ -210,7 +211,23 @@ export class SettingsScreen extends MainScreen {
   private runImdb(redo: boolean): void {
     const plan = this.ctx.imdb.userPlan(redo);
     const go = () => {
-      void this.ctx.imdb.run(plan).then(() => {
+      void (async () => {
+        const redoByServer = redo && await this.ctx.tmdb.redoForImdb();
+        if (!redo && plan.full) {
+          await this.ctx.tmdb.startBeforeImdb(true);
+        }
+        if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return false;
+        if (redoByServer && this.ctx.tmdb.state.error && (!this.ctx.tmdb.canUseImdbFallback() || this.ctx.tmdb.counts.unapplied > 0)) {
+          this.ctx.toast(this.ctx.tmdb.state.error);
+          return false;
+        }
+        const nextPlan = redoByServer && !this.ctx.tmdb.state.error
+          ? { redo: false, full: false, ratings: false }
+          : this.ctx.imdb.userPlan(redo && !redoByServer);
+        await this.ctx.imdb.run(nextPlan);
+        return true;
+      })().then(completed => {
+        if (!completed) return;
         const s = this.ctx.imdb.state;
         if (s.error) this.ctx.toast(s.error);
         else this.ctx.toast(tr(s.upToDate ? 'imdb.up_to_date' : 'imdb.done'));
@@ -238,7 +255,7 @@ export class SettingsScreen extends MainScreen {
   /** Pede a chave (campo mascarado, sem valor inicial) e a guarda no cofre de segredos. */
   private askTmdbKey(): void {
     const tm = this.ctx.tmdb;
-    this.ctx.modal.form(tr(tm.hasKey() ? 'tmdb.key_replace' : 'tmdb.key_set'), [{ key: 'key', label: tr('tmdb.key_field'), type: 'password', required: true }], tr('common.save'), (v) => {
+    this.ctx.modal.form(tr(tm.hasUserKey() ? 'tmdb.key_replace' : 'tmdb.key_set'), [{ key: 'key', label: tr('tmdb.key_field'), type: 'password', required: true }], tr('common.save'), (v) => {
       if (!v.key.trim()) return tr('tmdb.key_empty');
       tm.setKey(v.key);
       this.tmdbTest = null;
@@ -619,18 +636,18 @@ export class SettingsScreen extends MainScreen {
           // a chave nunca é mostrada: só bolinhas (ou estado da chave embutida)
           rows.push({
             label: tr('tmdb.key'),
-            value: hasUser ? '••••••••' : hasDetail ? tr('tmdb.key_embedded') : '—',
+            value: hasUser ? '••••••••' : hasDetail ? tr('tmdb.server_automatic') : '—',
             run: () => this.askTmdbKey(),
           });
           if (hasDetail) {
             rows.push({ label: tr('tmdb.test'), run: () => this.testTmdbKey() });
             if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true, loading: this.tmdbTest === tr('tmdb.testing') });
           }
-          if (hasUser) {
+          if (tm.hasKey()) {
             const q = tm.queueCount(tm.meta.all);
             if (tm.meta.auto && tm.hasResume()) rows.push({ label: tm.stopUntil() > Date.now() / 1000 ? tr('background.resume_at', new Date(tm.stopUntil() * 1000).toLocaleString()) : tr(tm.pausedByPlayer() ? 'background.paused' : 'imdb.waiting'), note: true });
             else if (tm.readyAt() && (!tm.meta.auto || q === 0)) rows.push({ label: tr('imdb.ready', new Date(tm.readyAt() * 1000).toLocaleDateString()), note: true });
-            rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
+            if (hasUser) rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
             const c = tm.counts;
             rows.push({ label: tr('tmdb.confirmed', c.confirmed), note: true });
             if (tm.meta.auto && !tm.hasResume() && q > 0) rows.push({ label: tr('imdb.waiting'), note: true });

@@ -483,7 +483,10 @@ export class ImdbManager {
   }
 
   known(): number {
-    return this.raw.imdb_rating_count();
+    const count = this.raw.imdb_rating_count();
+    if (count > 0 || !this.raw.tmdb_counts_json) return count;
+    try { return (JSON.parse(this.raw.tmdb_counts_json()) as { confirmed: number }).confirmed; }
+    catch { return count; }
   }
 
   setAuto(on: boolean): void {
@@ -514,22 +517,23 @@ export class ImdbManager {
   }
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
-  autoCheck(): boolean {
+  autoCheck(allowFull = true, minInitial = 0): boolean {
     if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.autoAllowed?.() === false) return false;
     if (!this.retryAllowed()) return false;
     const resume = this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null);
-    if (resume) { this.automatic = true; void this.run(resume); return true; }
+    if (resume) { if (resume.full && !allowFull) return false; this.automatic = true; void this.run(resume); return true; }
     const now = this.d.nowSec();
     const known = this.known();
     // Consulte a política com uma fila suficiente antes de percorrer o catálogo.
     // Se nem essa fila dispararia a passagem completa, seu tamanho real é irrelevante.
-    const possible = autoPlan(this.raw, this.meta, AUTO_NEW_ITEMS, known, now);
+    const possible = autoPlan(this.raw, this.meta, allowFull ? AUTO_NEW_ITEMS : 0, known, now);
     if (possible.full && this.raw.imdb_queue_begin && this.raw.imdb_queue_step && this.raw.imdb_queue_result) {
       this.autoQueuePending = true;
-      void this.checkAutoQueue();
+      void this.checkAutoQueue(minInitial);
       return true;
     }
-    const p = possible.full ? autoPlan(this.raw, this.meta, this.queue(), known, now) : possible;
+    const queue = possible.full ? this.queue() : 0;
+    const p = possible.full ? autoPlan(this.raw, this.meta, this.meta.updatedAt <= 0 && queue < minInitial ? 0 : queue, known, now) : possible;
     if (planIsEmpty(this.raw, p)) return false;
     this.automatic = true;
     void this.run(p);
@@ -556,11 +560,11 @@ export class ImdbManager {
     } finally { samples.flush('background.imdb.queue.step'); }
   }
 
-  private async checkAutoQueue(): Promise<void> {
+  private async checkAutoQueue(minInitial: number): Promise<void> {
     try {
       const queue = await this.countQueueSliced();
       if (this.state.running || !this.meta.auto || this.stopUntil() > this.d.nowSec() || !this.retryAllowed() || this.d.autoAllowed?.() === false) return;
-      const p = autoPlan(this.raw, this.meta, queue, this.known(), this.d.nowSec());
+      const p = autoPlan(this.raw, this.meta, this.meta.updatedAt <= 0 && queue < minInitial ? 0 : queue, this.known(), this.d.nowSec());
       if (!planIsEmpty(this.raw, p)) { this.automatic = true; void this.run(p, queue); }
     } catch {
       // Um catálogo ou estado alterado invalida a contagem: a próxima verificação recomeça.

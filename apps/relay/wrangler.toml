@@ -31,3 +31,46 @@ namespace_id = "1002"
   [ratelimits.simple]
   limit = 10
   period = 60
+
+[[d1_databases]]
+binding = "TMDB_DB"
+database_name = "tarsio-tmdb"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[ratelimits]]
+name = "TMDB_LIMIT"
+namespace_id = "1003"
+  [ratelimits.simple]
+  limit = 30
+  period = 60
+
+[[ratelimits]]
+name = "TMDB_SCAN_LIMIT"
+namespace_id = "1004"
+  [ratelimits.simple]
+  limit = 24
+  period = 60
+
+[triggers]
+crons = ["17 * * * *"]
+
+[[ratelimits]]
+name = "TMDB_UNKNOWN_LIMIT"
+namespace_id = "1005"
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
+[[ratelimits]]
+name = "TMDB_CACHE_LIMIT"
+namespace_id = "1006"
+  [ratelimits.simple]
+  limit = 600
+  period = 60
+
+[[ratelimits]]
+name = "TMDB_UNKNOWN_CACHE_LIMIT"
+namespace_id = "1007"
+  [ratelimits.simple]
+  limit = 30
+  period = 60

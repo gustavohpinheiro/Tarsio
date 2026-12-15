@@ -38,11 +38,13 @@ pub const TOP_CANDIDATES: usize = 5;
 /// Limite de requisições por segundo (gentil com a API; o limite deles é maior).
 pub const MAX_REQUESTS_PER_SEC: u32 = 20;
 /// Requisições médias por item na primeira passagem (estimativa de tempo).
-pub const AVG_REQUESTS_PER_ITEM: f64 = 2.6;
+pub const AVG_REQUESTS_PER_ITEM: f64 = 4.0;
 /// Valor de `Confidence` gravado quando a capa confirmou o título (`capa`).
 pub const CONFIDENCE_POSTER: u8 = 5;
 /// `by` gravado em [`TmdbRecord`]: confirmado pela capa.
 pub const BY_POSTER: u8 = 1;
+/// Identidade escolhida por título e ano, sem confirmação pela capa.
+pub const BY_TITLE: u8 = 2;
 
 /// Item a conferir: um filme/série com capa do TMDb.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +156,15 @@ pub fn make_item(
     })
 }
 
+/// Item para identificação por título quando não há uma capa reconhecível.
+pub fn make_lookup_item(kind: Kind, raw_title: &str, explicit_year: Option<i32>, cover: Option<&str>) -> Option<TmdbItem> {
+    if let Some(item) = cover.and_then(|url| make_item(kind, raw_title, explicit_year, url)) { return Some(item); }
+    let cleaned = clean_title(raw_title);
+    if cleaned.key.is_empty() { return None; }
+    let year = cleaned.year.or(explicit_year);
+    Some(TmdbItem { kind, key: storage_key(&cleaned.key, year), title: search_title(raw_title), year, poster: String::new() })
+}
+
 /// O item (com a confiança do casamento do IMDb, se houver) entra na fila da capa?
 /// Sem casamento, `dica` e `popular` sempre; com `all`, qualquer um ainda não confirmado.
 pub fn needs_check(imdb_confidence: Option<u8>, all: bool) -> bool {
@@ -202,7 +213,7 @@ impl TmdbRecord {
 
     pub fn from_outcome(item: &TmdbItem, outcome: &Outcome, at: i64) -> TmdbRecord {
         let (tmdb_id, imdb_id, by) = match outcome {
-            Outcome::Confirmed(c) => (c.tmdb_id, c.imdb_id.clone().unwrap_or_default(), BY_POSTER),
+            Outcome::Confirmed(c) => (c.tmdb_id, c.imdb_id.clone().unwrap_or_default(), if item.poster.is_empty() { BY_TITLE } else { BY_POSTER }),
             Outcome::NotFound => (0, String::new(), 0),
         };
         TmdbRecord {
@@ -215,6 +226,13 @@ impl TmdbRecord {
             by,
         }
     }
+}
+
+/// Resultados sem identidade são renovados; identificações com IMDb continuam válidas.
+pub fn cache_current(at: i64, tmdb_id: u64, imdb_id: &str, now: i64) -> bool {
+    if tmdb_id != 0 && !imdb_id.is_empty() { return true; }
+    let ttl = if tmdb_id == 0 { 30 * 86400 } else { 7 * 86400 };
+    at > 0 && now.saturating_sub(at) < ttl
 }
 
 /// [`TmdbItem`] em JSON (`k` = `m`/`s`), para a casca web.
@@ -323,6 +341,12 @@ struct Hit {
     id: u64,
     #[serde(default)]
     poster_path: Option<String>,
+    #[serde(default, alias = "name")]
+    title: Option<String>,
+    #[serde(default, alias = "original_name")]
+    original_title: Option<String>,
+    #[serde(default, alias = "first_air_date")]
+    release_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -543,8 +567,8 @@ impl Session {
     /// Passa para a próxima tentativa de busca (ou termina sem achar): sem resultado, alarga a
     /// busca; com resultados que não batem, só repete sem o ano (pode estar errado na lista).
     fn advance(&mut self, attempt: usize, had_hits: bool) {
-        let used_year = self.attempts[attempt].1.is_some();
-        if attempt + 1 < self.attempts.len() && (!had_hits || used_year) {
+        let stop_with_hits = !self.item.poster.is_empty() && had_hits && self.attempts[attempt].1.is_none();
+        if attempt + 1 < self.attempts.len() && !stop_with_hits {
             self.start_search(attempt + 1);
         } else {
             self.finish(Outcome::NotFound);
@@ -619,6 +643,23 @@ impl Session {
             .unwrap_or_default();
         if hits.is_empty() {
             return self.advance(attempt, false);
+        }
+        if self.item.poster.is_empty() {
+            let title_key = clean_title(&self.item.title).key;
+            let matches: Vec<_> = hits.iter().filter(|h| {
+                h.id != 0 && [h.title.as_deref(), h.original_title.as_deref()].into_iter().flatten().any(|t| clean_title(t).key == title_key)
+                    && (self.item.kind != Kind::Series || self.item.year.is_some() || h.original_title.as_deref().is_some_and(|t| clean_title(t).key == title_key))
+                    && self.item.year.is_none_or(|year| year_of(&h.release_date) == Some(year))
+            }).collect();
+            if matches.len() == 1 {
+                self.pending = details_path(self.item.kind, matches[0].id, false);
+                self.stage = Stage::Verify { id: matches[0].id };
+            } else if matches.len() > 1 {
+                self.finish(Outcome::NotFound);
+            } else {
+                self.advance(attempt, true);
+            }
+            return;
         }
         // 1) de graça: o pôster principal de algum resultado é o da lista
         if let Some(h) = hits
@@ -711,6 +752,54 @@ mod tests {
     const CHAO_SEARCH: &str = r#"{"page":1,"results":[
         {"id":1111,"title":"ChaO","release_date":"2025-04-02","poster_path":"/outra.jpg"},
         {"id":2222,"title":"Chão","release_date":"2019-08-01","poster_path":"/chao.jpg"}]}"#;
+
+    #[test]
+    fn serie_sem_ano_exige_titulo_original() {
+        let item = make_lookup_item(Kind::Series, "Casa", None, None).unwrap();
+        let mut s = Session::new(item.clone());
+        let translated = r#"{"results":[{"id":7,"name":"Casa","original_name":"Home"}]}"#;
+        s.feed(translated);
+        s.feed(translated);
+        assert!(matches!(s.step(), Step::Done(Outcome::NotFound)));
+        let mut original = Session::new(item);
+        original.feed(r#"{"results":[{"id":7,"name":"Casa","original_name":"Casa"}]}"#);
+        assert!(matches!(original.step(), Step::Fetch(ref p) if p.contains("/tv/7?")));
+        let item_with_year = make_lookup_item(Kind::Series, "Casa (2020)", None, None).unwrap();
+        assert_eq!(item_with_year.year, Some(2020));
+        let mut dated = Session::new(item_with_year);
+        dated.feed(r#"{"results":[{"id":7,"name":"Casa","original_name":"Home","first_air_date":"2020-01-01"}]}"#);
+        assert!(matches!(dated.step(), Step::Fetch(ref p) if p.contains("/tv/7?")));
+    }
+
+    #[test]
+    fn identidade_sem_capa_exige_titulo_unico_e_ano() {
+        let item = make_lookup_item(Kind::Movie, "Filme Bom (2020)", None, None).unwrap();
+        assert!(item.poster.is_empty());
+        let mut s = Session::new(item);
+        s.feed(r#"{"results":[{"id":7,"title":"Filme Bom","release_date":"2020-01-01"}]}"#);
+        assert!(matches!(s.step(), Step::Fetch(ref p) if p.contains("/movie/7?")));
+        s.feed(r#"{"id":7,"external_ids":{"imdb_id":"tt0000007"}}"#);
+        assert!(matches!(s.step(), Step::Done(Outcome::Confirmed(ref c)) if c.imdb_id.as_deref() == Some("tt0000007")));
+        let mut ambiguous = Session::new(make_lookup_item(Kind::Movie, "Filme Bom (2020)", None, None).unwrap());
+        let body = r#"{"results":[{"id":7,"title":"Filme Bom","release_date":"2020-01-01"},{"id":8,"title":"Filme Bom","release_date":"2020-02-01"}]}"#;
+        ambiguous.feed(body);
+        assert!(matches!(ambiguous.step(), Step::Done(Outcome::NotFound)));
+    }
+
+    #[test]
+    fn consulta_titulo_original_e_renova_negativos() {
+        let mut s = Session::new(make_lookup_item(Kind::Movie, "Original (2020)", None, None).unwrap());
+        s.feed(r#"{"results":[{"id":7,"title":"Traduzido","original_title":"Original","release_date":"2020-01-01"}]}"#);
+        assert!(matches!(s.step(), Step::Fetch(ref p) if p.contains("/movie/7?")));
+        let mut s = Session::new(make_lookup_item(Kind::Movie, "Original (2020)", None, None).unwrap());
+        let other = r#"{"results":[{"id":8,"title":"Outro","release_date":"2020-01-01"}]}"#;
+        s.feed(other); s.feed(other);
+        assert!(matches!(s.step(), Step::Fetch(ref p) if !p.contains("language=")));
+        assert!(cache_current(100, 0, "", 100 + 29*86400));
+        assert!(!cache_current(100, 0, "", 100 + 30*86400));
+        assert!(!cache_current(100, 2, "", 100 + 7*86400));
+        assert!(cache_current(100, 2, "tt123", 100 + 100*86400));
+    }
 
     #[test]
     fn extrai_arquivo_da_capa() {
@@ -1014,6 +1103,6 @@ mod tests {
     #[test]
     fn estimativa_de_tempo() {
         assert_eq!(estimate_secs(0), 0);
-        assert_eq!(estimate_secs(1000), 130);
+        assert_eq!(estimate_secs(1000), 200);
     }
 }

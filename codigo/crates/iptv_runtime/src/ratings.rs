@@ -224,14 +224,18 @@ impl Runtime {
         ImdbPlan {
             redo: false,
             local: has_index && queue > 0,
-            full: !has_index && queue > 0 && (st.updated_at.is_none() || (queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS))),
+            full: !has_index && queue > 0 && if self.tmdb_has_key() && self.tmdb_flags().0 {
+                queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS)
+            } else {
+                st.updated_at.is_none() || (queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS))
+            },
             ratings: st.updated_at.is_some() && checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
         }
     }
 
     /// Inicia o trabalho pedido pelo usuário. `redo` apaga o cache e refaz tudo.
     pub fn imdb_start(&self, redo: bool) {
-        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); });
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); if redo { let _ = s.set_setting("tmdb.resume_force", "0"); } });
         let plan = self.imdb_user_plan(redo);
         self.imdb_run(plan);
     }
@@ -249,7 +253,10 @@ impl Runtime {
     /// Política automática (chamar só em momentos ociosos: app aberto, nada tocando).
     /// Devolve `true` se iniciou algo.
     pub fn imdb_auto_check(&self) -> bool {
-        let plan = self.imdb_auto_plan();
+        if lock(&self.inner.tmdb).running { return false; }
+        if self.tmdb_auto_check() { return true; }
+        let mut plan = self.imdb_auto_plan();
+        if self.tmdb_has_key() && self.tmdb_flags().0 && !self.tmdb_fallback_allowed() { plan.full = false; }
         if plan.is_empty() {
             // nada do IMDb a fazer: ainda pode haver itens novos para conferir pela capa
             return self.tmdb_auto_check();
@@ -280,7 +287,8 @@ impl Runtime {
         let activity = if state.screen == iptv_app::state::Screen::Player {
             iptv_app::refresh::RefreshActivity::Live
         } else { iptv_app::refresh::RefreshActivity::Menu };
-        let plan = self.imdb_auto_plan();
+        let mut plan = self.imdb_auto_plan();
+        if self.tmdb_has_key() && self.tmdb_flags().0 && !self.tmdb_fallback_allowed() { plan.full = false; }
         if plan.is_empty() {
             let quiet = iptv_app::refresh::maintenance_notes_due(true, 0, 0, unix_now().saturating_mul(1000), activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true);
             return quiet && self.tmdb_auto_check();
@@ -294,6 +302,8 @@ impl Runtime {
             s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
         ));
         if !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
+        if lock(&self.inner.tmdb).running { return false; }
+        if self.tmdb_auto_check() { return true; }
         self.imdb_run_inner(plan, true);
         true
     }
@@ -433,11 +443,37 @@ impl Runtime {
     /// Corpo do trabalho. `Ok(true)` = nada precisou ser baixado nem alterado.
     fn run_imdb(&self, cancel: &Arc<AtomicBool>, plan: ImdbPlan) -> Result<bool, RuntimeError> {
         let now = unix_now();
-        if plan.redo {
-            self.write(|s| s.clear_imdb_matches())?;
-            let _ = std::fs::remove_file(self.imdb_index_path());
+        let mut resolved_first = false;
+        let use_tmdb = plan.full && (!lock(&self.inner.imdb).automatic || self.tmdb_flags().0) && self.tmdb_has_key();
+        let retry_deferred = self.read(|s| s.get_setting("tmdb.retry_until").ok().flatten().and_then(|v| v.parse::<i64>().ok()).is_some_and(|until| until > now));
+        if use_tmdb && retry_deferred && !self.tmdb_fallback_allowed() {
+            return Err(RuntimeError::Invalid("TMDb temporariamente indisponível; tente novamente mais tarde".into()));
         }
-        let queue = self.read(|s| s.imdb_queue())?;
+        if use_tmdb && !retry_deferred {
+            if let Some(key) = self.tmdb_key() {
+                let fresh_redo = plan.redo && self.read(|s| s.get_setting("tmdb.resume_force").ok().flatten().as_deref() != Some("1"));
+                if fresh_redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "1"); }); }
+                let first = self.run_tmdb(&key, cancel, fresh_redo);
+                let result = match first {
+                    Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
+                    Err(RuntimeError::TmdbAuth) if !key.starts_with("relay:") => {
+                        if let Some(relay) = self.embedded_tmdb_key().filter(|k| k.starts_with("relay:")) {
+                            self.run_tmdb(&relay, cancel, false)
+                        } else { Err(RuntimeError::TmdbAuth) }
+                    }
+                    other => other,
+                };
+                match result {
+                    Ok(()) => { self.tmdb_record_success(); if plan.redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "0"); }); } resolved_first = true; }
+                    Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
+                    Err(error) => {
+                        self.tmdb_record_error(&error);
+                        if !matches!(error, RuntimeError::TmdbUnavailable(_)) || !self.tmdb_fallback_allowed() || self.read(|s| s.tmdb_unapplied_count().unwrap_or(0)) > 0 { return Err(error); }
+                    }
+                }
+            }
+        }
+        let queue = if plan.redo { self.read(|s| s.ratings_needed())? } else { self.read(|s| s.imdb_queue())? };
         if self.read(|s| s.ratings_needed())?.is_empty() {
             return Err(RuntimeError::Invalid(
                 "não há filmes ou séries no catálogo para buscar notas".into(),
@@ -454,7 +490,7 @@ impl Runtime {
         {
             client.allow_host(&h);
         }
-        let mut did_something = false;
+        let mut did_something = resolved_first;
 
         if plan.ratings && !plan.full {
             let ids = self.read(|s| s.imdb_known_ids())?;
@@ -490,15 +526,16 @@ impl Runtime {
                     .and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
                 full.max(self.imdb_status().updated_at.unwrap_or(0))
             });
-        let queue = if dataset_at > 0 { self.read(|s| s.imdb_queue_unrated(dataset_at))? } else { queue };
+        let queue = if !plan.redo && dataset_at > 0 { self.read(|s| s.imdb_queue_unrated(dataset_at))? } else { queue };
         if !queue.is_empty() {
             let index = self.imdb_index_path();
             let full_age = self.read(|s| age(s.get_setting(SETTING_FULL_AT).ok().flatten(), now));
             let old_enough = full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS);
-            if plan.full || (dataset_at > 0 && !index.exists() && queue.len() >= AUTO_NEW_ITEMS && old_enough) {
+            if (!resolved_first || (!plan.redo && queue.len() >= AUTO_NEW_ITEMS && old_enough)) && (plan.full || (dataset_at > 0 && !index.exists() && queue.len() >= AUTO_NEW_ITEMS && old_enough)) {
                 self.run_full(&client, &base, cancel, queue, now)?;
+                if plan.redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "0"); }); }
                 did_something = true;
-            } else if (plan.local || dataset_at > 0) && index.exists() {
+            } else if !plan.redo && (plan.local || dataset_at > 0) && index.exists() {
                 self.set_progress(ImdbMode::Local);
                 let f = File::open(&index).map_err(|e| RuntimeError::Io(e.to_string()))?;
                 let res = match_index(std::io::BufReader::new(f), queue, current_year(), now)

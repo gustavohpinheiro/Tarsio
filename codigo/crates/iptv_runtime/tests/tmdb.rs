@@ -263,14 +263,14 @@ fn confirma_pela_capa_troca_a_nota_errada_e_nao_repete() {
     let rt = open(dir.path(), &f);
     rt.tmdb_set_key(Some("boa"));
     let st = rt.tmdb_status();
-    assert_eq!((st.queue, st.confirmed), (2, 0));
+    assert_eq!((st.queue, st.confirmed), (3, 0));
     assert!(st.estimate_secs <= 1);
 
     rt.tmdb_start(false);
     assert!(rt.wait_idle(Duration::from_secs(60)));
     let s = rt.tmdb_status();
     assert_eq!(s.state.error, None);
-    assert_eq!((s.confirmed, s.checked, s.queue), (2, 2, 0));
+    assert_eq!((s.confirmed, s.checked, s.queue), (2, 3, 0));
 
     // sobreposto: era tt0000002 (popular, 5.0); a capa diz tt9843402 (7.1)
     assert_eq!(
@@ -360,4 +360,153 @@ fn chave_embutida_nao_varre_catalogo_e_detalhes_fazem_fallback_de_401() {
     assert_eq!(meta.tmdb_id, Some(2));
     assert!(meta.origin.uses_tmdb());
     assert!(f.tmdb_hits.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn servidor_automatico_e_chave_pessoal_tem_prioridade() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(false);
+    let rt = open(dir.path(), &fake);
+    let relay = "relay:https://relay.invalid/tmdb";
+    rt.tmdb_set_embedded_key(Some(relay));
+    assert!(rt.tmdb_has_key());
+    assert_eq!(rt.effective_tmdb_key().as_deref(), Some(relay));
+    rt.tmdb_set_key(Some("chave-de-teste"));
+    assert_eq!(rt.effective_tmdb_key().as_deref(), Some("chave-de-teste"));
+    rt.tmdb_set_key(None);
+    assert_eq!(rt.effective_tmdb_key().as_deref(), Some(relay));
+}
+
+#[test]
+fn servidor_identifica_sem_capa_antes_da_primeira_importacao() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let scan_hits = Arc::clone(&hits);
+    std::thread::spawn(move || for req in server.incoming_requests() {
+        let path = req.url().to_string();
+        if path.starts_with("/title.ratings") { let _ = req.respond(tiny_http::Response::from_data(gz(RATINGS))); continue; }
+        if path.contains("tarsio_class=scan") { scan_hits.fetch_add(1, Ordering::SeqCst); }
+        let body = if path.starts_with("/3/search/movie") {
+            r#"{"results":[{"id":42,"title":"Novo Filme","release_date":"2020-01-01"}]}"#
+        } else { r#"{"id":42,"external_ids":{"imdb_id":"tt9843402"}}"# };
+        let _ = req.respond(tiny_http::Response::from_string(body));
+    });
+    let fake = Fake { base: base.clone(), tmdb_hits: hits.clone() };
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.write(|st| {
+        st.refresh_source("s", &Catalog {
+            categories: vec![Category { id: "d".into(), name: "FILMES | DRAMA".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false }],
+            vod: vec![vod("novo", "Novo Filme (2020)", "https://exemplo.invalid/capa.jpg")], ..Catalog::default()
+        }).unwrap();
+    });
+    rt.tmdb_set_embedded_key(Some(&format!("relay:{base}/3")));
+    assert!(rt.tmdb_auto_check());
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.tmdb_status().state.error, None);
+    assert_eq!(rating_of(&rt, "Novo Filme (2020)"), Some(("tt9843402".into(), 71, 2)));
+    assert!(hits.load(Ordering::SeqCst) >= 2);
+}
+
+#[test]
+fn refazer_usa_tmdb_e_notas_sem_bases_grandes() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.write(|st| {
+        st.refresh_source("s", &Catalog {
+            categories: vec![Category { id: "d".into(), name: "FILMES | DRAMA".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false }],
+            vod: vec![vod("1", "Chão", "https://image.tmdb.org/t/p/w500/chao.jpg"), vod("2", "Sem correspondência", "https://exemplo.invalid/capa.jpg")], ..Catalog::default()
+        }).unwrap();
+    });
+    rt.tmdb_set_key(Some("boa"));
+    rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.imdb_status().state.error, None);
+    assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt9843402");
+}
+
+#[test]
+fn atualizacao_diaria_recupera_nota_para_id_antes_sem_nota() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.write(|st| {
+        st.tmdb_save(&[iptv_ratings::TmdbRecord { k: "m".into(), key: "o espelho|0".into(), tmdb_id: 4, imdb_id: "tt5035240".into(), ph: 0, at: 1, by: 2 }]).unwrap();
+        st.tmdb_apply(&[], 1).unwrap();
+    });
+    assert!(rating_of(&rt, "O Espelho").is_none());
+    rt.imdb_run(iptv_runtime::ratings::ImdbPlan { ratings: true, ..Default::default() });
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.imdb_status().state.error, None);
+    assert_eq!(rating_of(&rt, "O Espelho").unwrap().0, "tt5035240");
+}
+
+#[test]
+fn falha_no_arquivo_diario_nao_inicia_bases_grandes() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    let big = Arc::new(AtomicUsize::new(0)); let count = Arc::clone(&big);
+    std::thread::spawn(move || for req in server.incoming_requests() {
+        let url = req.url().to_string();
+        let body = if url.starts_with("/title.ratings") { "invalid" }
+          else if url.starts_with("/title.") { count.fetch_add(1, Ordering::SeqCst); "invalid" }
+          else if url.starts_with("/3/search/movie") { r#"{"results":[{"id":2,"poster_path":"/chao.jpg"}]}"# }
+          else { r#"{"id":2,"external_ids":{"imdb_id":"tt9843402"}}"# };
+        let _ = req.respond(tiny_http::Response::from_string(body));
+    });
+    let fake = Fake { base, tmdb_hits: Arc::new(AtomicUsize::new(0)) };
+    let dir = tempfile::tempdir().unwrap(); let rt = open(dir.path(), &fake);
+    rt.tmdb_set_key(Some("boa")); rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert!(rt.imdb_status().state.error.is_some());
+    assert_eq!(big.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn refazer_falhou_preserva_nota_anterior() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    let before = rating_of(&rt, "Chão");
+    rt.tmdb_set_key(Some("ruim"));
+    rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert!(rt.imdb_status().state.error.is_some());
+    assert_eq!(rating_of(&rt, "Chão"), before);
+    assert_eq!(rt.read(|s| s.get_setting("tmdb.last_failure_kind").unwrap()).as_deref(), Some("auth"));
+    assert!(matches!(rt.read(|s| s.get_setting("tmdb.outage_since").unwrap()).as_deref(), None | Some("0")));
+    assert!(!rt.imdb_auto_check());
+}
+
+#[test]
+fn reserva_so_e_tentada_apos_tres_dias_de_indisponibilidade() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    rt.tmdb_set_key(Some("ruim"));
+    rt.write(|s| {
+        s.set_setting("tmdb.outage_since", &(now - 3 * 86400 - 1).to_string()).unwrap();
+        s.set_setting("tmdb.outage_count", "2").unwrap();
+        s.set_setting("tmdb.outage_last", &now.to_string()).unwrap();
+        s.set_setting("tmdb.retry_until", &(now + 900).to_string()).unwrap();
+    });
+    rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    let error = rt.imdb_status().state.error.unwrap();
+    assert!(!error.contains("Chave do TMDb recusada"));
+    assert!(fake.tmdb_hits.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn desligar_tmdb_automatico_preserva_plano_imdb_original() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.tmdb_set_key(Some("boa"));
+    rt.tmdb_set_auto(false);
+    rt.write(|s| s.set_setting("imdb.updated_at", "").unwrap());
+    assert!(rt.imdb_auto_plan().full);
 }

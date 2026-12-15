@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iptv_ratings::tmdb::{make_item, needs_check, poster_hash, CONFIDENCE_POSTER};
+use iptv_ratings::tmdb::{make_lookup_item, needs_check, poster_hash, CONFIDENCE_POSTER};
 use iptv_ratings::{is_skipped_category, Kind, RatingUpdate, TmdbItem, TmdbRecord};
 use rusqlite::params;
 
@@ -46,11 +46,12 @@ impl Store {
             let rows = st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let done: HashMap<(String, String), i64> = {
-            let mut st = self.conn.prepare("SELECT kind, k, ph FROM tmdb_matches")?;
-            let rows = st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
+        let done: HashMap<(String, String), (i64, i64, i64, String)> = {
+            let mut st = self.conn.prepare("SELECT kind, k, ph, at, tmdb_id, imdb_id FROM tmdb_matches")?;
+            let rows = st.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
         let mut seen: HashSet<(Kind, String)> = HashSet::new();
         let mut out = Vec::new();
         for (table, kind, ck) in [
@@ -71,7 +72,6 @@ impl Store {
                  LEFT JOIN categories c ON c.source_id = ch.source_id AND c.kind = '{ck}'
                                        AND c.id = ch.category_id
                  WHERE ch.generation = (SELECT generation FROM sources WHERE id = ch.source_id)
-                   AND ch.cover IS NOT NULL
                  ORDER BY ch.source_id, ch.position"
             ))?;
             let rows = st.query_map([], |r| {
@@ -84,20 +84,20 @@ impl Store {
             })?;
             for r in rows {
                 let (title, year, cover, group) = r?;
-                let Some(cover) = cover else { continue };
                 if is_skipped_category(&group) {
                     continue;
                 }
-                let Some(item) = make_item(kind, &title, year, &cover) else {
+                let Some(item) = make_lookup_item(kind, &title, year, cover.as_deref()) else {
                     continue;
                 };
                 let id = (kind_str(kind).to_string(), item.key.clone());
-                if done.get(&id) == Some(&poster_hash(&item.poster)) {
+                if done.get(&id).is_some_and(|(ph, at, tmdb, imdb)| *ph == poster_hash(&item.poster) && iptv_ratings::tmdb::cache_current(*at, (*tmdb).max(0) as u64, imdb, now)) {
                     continue;
                 }
                 // já conferido com outra capa (a lista trocou a imagem): confere de novo
                 let changed = done.contains_key(&id);
                 let c = conf.get(&id).copied();
+                if item.poster.is_empty() && c.is_some() && !all && !changed { continue; }
                 // nota `capa` sem registro: as conferências foram esquecidas ("conferir de novo")
                 let orphan = c == Some(CONFIDENCE_POSTER);
                 if !changed && !orphan && !needs_check(c, all) {
@@ -158,6 +158,24 @@ impl Store {
         Ok(n as usize)
     }
 
+    /// Aplica em lote apenas identidades com nota já conhecida, preservando as demais notas.
+    pub fn tmdb_apply_known(&mut self, now: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let entries: Vec<(String, String, String, u8, u16, u32)> = {
+            let mut st = tx.prepare("SELECT t.kind, t.k, t.imdb_id, t.by, r.rating10, r.votes FROM tmdb_matches t JOIN imdb_ratings r ON r.imdb_id = t.imdb_id WHERE t.applied = 0 AND t.imdb_id <> '' GROUP BY t.kind, t.k")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (kind, key, id, by, rating, votes) in &entries {
+            let confidence = if *by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER };
+            tx.execute("INSERT OR REPLACE INTO imdb_ratings (kind, k, imdb_id, rating10, votes, confidence, matched_at) VALUES (?1,?2,?3,?4,?5,?6,?7)", params![kind, key, id, rating, votes, confidence, now])?;
+            tx.execute("DELETE FROM imdb_seen WHERE kind = ?1 AND k = ?2", params![kind, key])?;
+            tx.execute("UPDATE tmdb_matches SET applied = 1 WHERE kind = ?1 AND k = ?2", params![kind, key])?;
+        }
+        tx.commit()?;
+        Ok(entries.len())
+    }
+
     /// Aplica as confirmações pendentes sobre `imdb_ratings` (confiança `capa`). `ratings` traz a
     /// nota atual de ids novos (do `title.ratings`); ids que já têm nota no banco dispensam isso.
     /// A capa sempre vence o casamento por título; se o título confirmado não tem nota, a nota
@@ -170,11 +188,11 @@ impl Store {
         let mut stats = TmdbApplied::default();
         let tx = self.conn.transaction()?;
         {
-            let pending: Vec<(String, String, String)> = {
+            let pending: Vec<(String, String, String, u8)> = {
                 let mut st = tx.prepare(
-                    "SELECT kind, k, imdb_id FROM tmdb_matches WHERE applied = 0 AND imdb_id <> ''",
+                    "SELECT kind, k, imdb_id, by FROM tmdb_matches WHERE applied = 0 AND imdb_id <> ''",
                 )?;
-                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut cur =
@@ -190,7 +208,8 @@ impl Store {
             let mut del = tx.prepare("DELETE FROM imdb_ratings WHERE kind = ?1 AND k = ?2")?;
             let mut mark =
                 tx.prepare("UPDATE tmdb_matches SET applied = 1 WHERE kind = ?1 AND k = ?2")?;
-            for (kind, key, imdb) in pending {
+            for (kind, key, imdb, by) in pending {
+                let confidence = if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER };
                 let current: Option<String> = cur.query_row(params![kind, key], |r| r.get(0)).ok();
                 let rating: Option<(u16, u32)> = fresh.get(imdb.as_str()).copied().or_else(|| {
                     known
@@ -199,7 +218,7 @@ impl Store {
                 });
                 match (rating, &current) {
                     (Some((r, v)), cur_id) => {
-                        put.execute(params![kind, key, imdb, r, v, CONFIDENCE_POSTER, now])?;
+                        put.execute(params![kind, key, imdb, r, v, confidence, now])?;
                         unseen.execute(params![kind, key])?;
                         match cur_id {
                             Some(c) if *c == imdb => stats.confirmed += 1,
@@ -211,7 +230,7 @@ impl Store {
                         // mesmo título e sem nota nova: só marca como confirmado pela capa
                         tx.execute(
                             "UPDATE imdb_ratings SET confidence = ?3 WHERE kind = ?1 AND k = ?2",
-                            params![kind, key, CONFIDENCE_POSTER],
+                            params![kind, key, confidence],
                         )?;
                         stats.confirmed += 1;
                     }
@@ -219,7 +238,9 @@ impl Store {
                         del.execute(params![kind, key])?;
                         stats.removed += 1;
                     }
-                    (None, None) => {}
+                    (None, None) => {
+                        tx.execute("INSERT OR REPLACE INTO imdb_seen (kind, k, at) VALUES (?1, ?2, ?3)", params![kind, key, now])?;
+                    }
                 }
                 mark.execute(params![kind, key])?;
             }

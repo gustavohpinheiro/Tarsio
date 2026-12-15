@@ -495,6 +495,7 @@ export interface EngineApi {
   tmdb_merge(json: string): number;
   tmdb_ids_without_rating_json(): string;
   tmdb_apply(updates_json: string, now: number): string;
+  tmdb_apply_known?(now: number): number;
   tmdb_counts_json(): string;
   tmdb_clear(): void;
   imdb_queue_count(): number;

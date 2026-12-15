@@ -6,10 +6,11 @@ import { createRequire } from 'node:module';
 import { Core } from '../src/core/engine';
 import type { Net } from '../src/core/net';
 import { ImdbManager } from '../src/core/imdb';
-import { estimateSecs, RateLimiter, retryDelaySecs, scrub, SECRET_REF, TmdbManager, type SleepFn } from '../src/core/tmdb';
+import { avatarSearchPath, personCreditsPath, estimateSecs, RateLimiter, retryDelaySecs, scrub, SECRET_REF, TmdbManager, type SleepFn } from '../src/core/tmdb';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { allKeys, rowOf, setLang } from '../src/ui/strings';
 import type { EngineApi, TmdbSessionApi } from '../src/types';
+import { canonical } from '../../relay/src/tmdb.js';
 
 const { Engine: RulesEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 const rules = new RulesEngine();
@@ -17,10 +18,16 @@ const NOW = 1_800_000_000;
 const KEY = 'chave-de-teste';
 
 describe('regras puras', () => {
-  it('estimativa: ceil(n * 2,6 / 20)', () => {
+  it('passa os caminhos web reais pela lista do relay', () => {
+    for (const path of [avatarSearchPath('Chão'), personCreditsPath(42, 'en'), personCreditsPath(42, 'es')]) {
+      expect(canonical(new URL('https://relay.invalid/tmdb' + path))).not.toBeNull();
+    }
+  });
+
+  it('estimativa: ceil(n * 4 / 20)', () => {
     expect(estimateSecs(rules, 0)).toBe(0);
-    expect(estimateSecs(rules, 100)).toBe(13);
-    expect(estimateSecs(rules, 20)).toBe(3);
+    expect(estimateSecs(rules, 100)).toBe(20);
+    expect(estimateSecs(rules, 20)).toBe(4);
   });
 
   it('Retry-After: segundos, padrão 2·2^tentativa, teto de 60 s', () => {
@@ -153,30 +160,31 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
   };
 
   /** Núcleo com a lista carregada e o IMDb já casado (Filme Bom -> tt0000001, por título/ano). */
-  function setup(tmdb: Handler, o: { ratePerSec?: number } = {}) {
+  function setup(tmdb: Handler, o: { ratePerSec?: number; relayUrl?: string; playlist?: string; noImdb?: boolean; nowSec?: () => number } = {}) {
     const e = new wasm.Engine();
-    e.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
+    e.load_m3u('s1', new TextEncoder().encode(o.playlist ?? M3U), undefined);
     const job = e.imdb_job(2026);
-    [AKAS, BASICS, RATINGS].forEach((t, i) => {
+    if (!o.noImdb) [AKAS, BASICS, RATINGS].forEach((t, i) => {
       job.begin(i);
       job.push(gz(t));
       job.end();
     });
-    e.imdb_merge(job.finish(NOW));
+    if (!o.noImdb) e.imdb_merge(job.finish(NOW));
     const core = new Core(e, (() => '') as never, undefined, (j) => wasm.tmdb_session(j));
     const n = fakeNet(tmdb);
     const kv = new MemoryKV();
     const store = new Store(kv);
     const blobs = new MemoryBlobStore();
     const imdb = new ImdbManager({ core, net: n.net, store, blobs, nowSec: () => NOW, localDir: () => '' });
-    imdb.meta.updatedAt = NOW - 10;
+    imdb.meta.updatedAt = o.noImdb ? 0 : NOW - 10;
     const sleeps: number[] = [];
     const tm = new TmdbManager({
       core,
+      relayUrl: o.relayUrl,
       net: n.net,
       store,
       imdb,
-      nowSec: () => NOW,
+      nowSec: o.nowSec ?? (() => NOW),
       sleep: async (ms, signal) => {
         sleeps.push(ms);
         if (signal?.aborted) throw new Error('cancelado');
@@ -186,6 +194,165 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const items = () => (JSON.parse(e.items_page('vod', '', 0, 20)) as { items: { name: string; imdb?: { r: number; id: string } }[] }).items;
     return { e, core, tm, imdb, n, kv, store, blobs, sleeps, items };
   }
+
+  it('não inicia a importação grande durante recuo do servidor', () => {
+    const s = setup(goodTmdb, { noImdb: true });
+    expect(s.imdb.autoCheck(false, 25)).toBe(false);
+    expect(s.imdb.state.running).toBe(false);
+    expect(s.n.calls).toHaveLength(0);
+  });
+
+  it('usa recuo crescente e exige falhas repetidas durante três dias', async () => {
+    let now = NOW;
+    const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }), { nowSec: () => now });
+    s.tm.setKey(KEY);
+    for (const delay of [900, 3600, 21600, 86400]) {
+      await s.tm.run(false);
+      expect(s.store.load('tmdb-retry-at', 0) - now).toBe(delay);
+      now += delay;
+    }
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    now = NOW + 3 * 86400;
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    await s.tm.run(false);
+    expect(s.tm.canUseImdbFallback()).toBe(true);
+  });
+
+  it('erro persistente de um título não mantém indisponibilidade após serviço responder', async () => {
+    let now = NOW;
+    const s = setup((url, n) => {
+      if (url.pathname.endsWith('/configuration')) return { status: 200, body: '{}' };
+      if (url.searchParams.get('query')?.startsWith('Sem Registro')) return { status: 503 };
+      return goodTmdb(url, n);
+    }, { nowSec: () => now });
+    s.tm.setKey(KEY); s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.store.load('tmdb-outage-since', 0)).toBe(0);
+    now += 3 * 86400;
+    await s.tm.run(false);
+    expect(s.store.load('tmdb-outage-since', 0)).toBe(0);
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+  });
+
+  it('guarda 400 do relay como resultado negativo', async () => {
+    const s = setup(() => ({ status: 400 }), { relayUrl: 'https://relay.invalid', noImdb: true });
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.tm.counts.checked).toBeGreaterThan(0);
+  });
+
+  it('fila pequena limitada pelo servidor mantém recuo e não vira sucesso', async () => {
+    const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }));
+    s.tm.setKey(KEY);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    expect(s.tm.counts.checked).toBe(0);
+  });
+
+  it('mantém a reserva adiada após erro transitório e libera após três dias', async () => {
+    let now = NOW;
+    const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }), { nowSec: () => now });
+    s.tm.setKey(KEY);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    now += 3 * 86400;
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    await s.tm.run(false);
+    expect(s.tm.canUseImdbFallback()).toBe(true);
+  });
+
+  it('retoma uma varredura de refazer sem esquecer o modo completo', async () => {
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let first = true;
+    const s = setup((url, n) => {
+      if (first) { first = false; started(); return new Promise<Reply>(() => {}); }
+      return goodTmdb(url, n);
+    });
+    s.tm.setKey(KEY);
+    const work = s.tm.redoForImdb(); await ready;
+    s.tm.interrupt(); await work;
+    expect(s.tm.hasResume()).toBe(true);
+    expect(s.tm.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(s.tm.hasResume()).toBe(false));
+    expect(s.tm.counts.confirmed).toBeGreaterThan(0);
+  });
+
+  it('mantém a nota visível durante um refazer demorado e cancelado', async () => {
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const s = setup(() => { started(); return new Promise<Reply>(() => {}); });
+    const before = s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id;
+    s.tm.setKey(KEY);
+    const work = s.tm.redoForImdb();
+    await ready;
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe(before);
+    s.tm.cancel();
+    await work;
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe(before);
+  });
+
+  it('preserva notas existentes quando refazer falha', async () => {
+    const s = setup(() => ({ status: 401 }));
+    const before = s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id;
+    s.tm.setKey(KEY);
+    expect(await s.tm.redoForImdb()).toBe(true);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe(before);
+  });
+
+  it('refaz casamento pelo TMDb e arquivo diário sem bases grandes', async () => {
+    const playlist = '#EXTM3U\n#EXTINF:-1 tvg-logo="https://image.tmdb.org/t/p/w300/abc.jpg" group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n';
+    const s = setup(goodTmdb, { playlist });
+    s.tm.setKey(KEY);
+    expect(await s.tm.redoForImdb()).toBe(true);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.items()[0].imdb?.id).toBe('tt0000002');
+    expect(s.n.calls.some(c => c.url.includes('title.ratings.tsv.gz'))).toBe(true);
+    expect(s.n.calls.some(c => /title\.(akas|basics)\.tsv/.test(c.url))).toBe(false);
+  });
+
+  it('adiciona nota diária que passou a existir para ID já identificado', async () => {
+    const s = setup(goodTmdb, { noImdb: true });
+    s.e.tmdb_merge(JSON.stringify([{ k: 'm', key: 'filme bom|2020', tmdb_id: 100, imdb_id: 'tt0000002', ph: 1, at: NOW, by: 2 }]));
+    s.e.tmdb_apply('[]', NOW);
+    expect(s.items()[0].imdb).toBeUndefined();
+    s.imdb.meta.updatedAt = NOW - 86401;
+    expect(s.imdb.known()).toBeGreaterThan(0);
+    await s.imdb.run({ redo: false, full: false, ratings: true });
+    expect(s.imdb.state.error).toBeNull();
+    expect(s.items()[0].imdb?.id).toBe('tt0000002');
+  });
+
+  it('identifica item sem capa antes da primeira importação IMDb', async () => {
+    const playlist = '#EXTM3U\n#EXTINF:-1 group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n';
+    const s = setup(u => {
+      if (u.pathname === '/tmdb/search/movie') return { status: 200, body: '{"results":[{"id":100,"title":"Filme Bom","release_date":"2020-01-01"}]}' };
+      if (u.pathname === '/tmdb/movie/100') return { status: 200, body: '{"id":100,"external_ids":{"imdb_id":"tt0000002"}}' };
+      return { status: 404 };
+    }, { relayUrl: 'https://relay.invalid', playlist, noImdb: true });
+    expect(await s.tm.startBeforeImdb()).toBe(true);
+    while (s.tm.state.running) await new Promise(resolve => setTimeout(resolve, 1));
+    expect(s.tm.state.error).toBeNull();
+    expect(s.items()[0].imdb?.id).toBe('tt0000002');
+    expect(s.n.calls.some(c => c.url.includes('tarsio_class=scan'))).toBe(true);
+    expect(s.n.calls.some(c => c.url.includes('title.ratings.tsv.gz'))).toBe(true);
+    expect(s.n.calls.some(c => /title\.(akas|basics)\.tsv/.test(c.url))).toBe(false);
+  });
+
+  it('usa o servidor sem chave e a chave pessoal tem prioridade', async () => {
+    const s = setup(() => ({ status: 200, body: '{"images":{}}' }), { relayUrl: 'https://relay.invalid' });
+    expect(s.tm.hasKey()).toBe(true);
+    expect((await s.tm.testKey()).ok).toBe(true);
+    expect(s.n.calls[0].url).toBe('https://relay.invalid/tmdb/configuration');
+    expect(s.n.calls[0].headers?.Authorization).toBeUndefined();
+    s.tm.setKey(KEY);
+    expect((await s.tm.testKey()).ok).toBe(true);
+    expect(s.n.calls[1].url).toContain('api.themoviedb.org/3/configuration?api_key=');
+  });
 
   it('sem chave nada muda: não consulta nada e a fila não dispara', async () => {
     const s = setup(goodTmdb);
@@ -547,13 +714,10 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('autoCheck: exige chave, "automático", notas do IMDb já buscadas e algo a conferir', async () => {
+  it('autoCheck: exige chave, automático e algo a conferir', async () => {
     const s = setup(goodTmdb);
     expect(s.tm.autoCheck()).toBe(false); // sem chave
     s.tm.setKey(KEY);
-    s.imdb.meta.updatedAt = 0;
-    expect(s.tm.autoCheck()).toBe(false); // IMDb nunca rodou
-    s.imdb.meta.updatedAt = NOW;
     s.tm.setAuto(false);
     expect(s.tm.autoCheck()).toBe(false);
     s.tm.setAuto(true);
@@ -584,11 +748,6 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const counts = vi.spyOn(s.tm, 'counts', 'get').mockReturnValue({ confirmed: 0, checked: 0, unapplied: 1 });
     const queue = vi.spyOn(s.tm, 'queueCount').mockReturnValue(2);
     vi.spyOn(s.tm, 'run').mockResolvedValue(undefined);
-    s.imdb.meta.updatedAt = 0;
-    expect(s.tm.autoCheck()).toBe(false);
-    expect(queue).not.toHaveBeenCalled();
-    expect(counts).not.toHaveBeenCalled();
-    s.imdb.meta.updatedAt = NOW;
     expect(s.tm.autoCheck()).toBe(true);
     expect(counts).not.toHaveBeenCalled();
     queue.mockReturnValue(0);

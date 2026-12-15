@@ -187,7 +187,7 @@
     <string name="imdb_fetch">Buscar notas do IMDb</string>
     <string name="imdb_update">Atualizar notas do IMDb</string>
     <string name="imdb_redo">Refazer casamento</string>
-    <string name="imdb_redo_hint">Apaga as notas guardadas e refaz tudo (~770 MB de download, não fica guardado).</string>
+    <string name="imdb_redo_hint">Confere novamente pelo TMDb em segundo plano; listas grandes podem levar muitas horas. As notas existentes permanecem visíveis. A reserva IMDb pode baixar cerca de 770 MB.</string>
     <string name="imdb_start">Começar</string>
     <string name="imdb_confirm_body" formatted="true">Serão baixados cerca de %1$d MB em fluxo; nada da base fica no aparelho.</string>
     <string name="imdb_estimate_full">~770 MB de download, não fica guardado</string>
@@ -279,7 +279,7 @@
     <string name="aspect_zoom">Zoom</string>
     <string name="duration_seconds">%1$s s</string>
     <string name="duration_minutes">%1$s min</string>
-    <string name="tmdb_key_embedded">Chave embutida ativa (opcional trocar)</string>
+    <string name="tmdb_key_embedded">Automático pelo servidor do Tarsio</string>
 
     <string name="brand_subtitle">OPEN IPTV PLAYER</string>
     <string name="boot_loading_core">Carregando o núcleo…</string>

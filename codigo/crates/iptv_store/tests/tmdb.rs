@@ -70,7 +70,7 @@ fn rec(key: &str, id: &str, conf: u8) -> RatingRecord {
 }
 
 #[test]
-fn fila_so_com_capa_do_tmdb_e_baixa_confianca() {
+fn fila_inclui_itens_novos_sem_capa_e_baixa_confianca() {
     let mut st = store(vec![
         vod("1", "Sem nota", Some(&tm("a.jpg"))),
         vod("2", "Dica", Some(&tm("b.jpg"))),
@@ -87,11 +87,11 @@ fn fila_so_com_capa_do_tmdb_e_baixa_confianca() {
     .unwrap();
     let q = st.tmdb_queue(false).unwrap();
     let keys: Vec<_> = q.iter().map(|i| i.key.as_str()).collect();
-    assert_eq!(keys, ["sem nota|0", "dica|0"]);
+    assert_eq!(keys, ["sem nota|0", "dica|0", "outra capa|0", "sem capa|0"]);
     assert_eq!(q[0].poster, "/a.jpg");
     // "verificar todos" inclui os de confiança alta
     let all = st.tmdb_queue(true).unwrap();
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 5);
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn cache_negativo_so_refaz_com_capa_nova() {
         tmdb_id: 0,
         imdb_id: String::new(),
         ph: poster_hash("/a.jpg"),
-        at: 5,
+        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64,
         by: 0,
     }])
     .unwrap();
@@ -144,7 +144,7 @@ fn confirmed(key: &str, imdb: &str) -> TmdbRecord {
         tmdb_id: 77,
         imdb_id: imdb.into(),
         ph: poster_hash("/a.jpg"),
-        at: 5,
+        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64,
         by: 1,
     }
 }
@@ -247,4 +247,50 @@ fn mesmo_titulo_so_confirma_e_refazer_casamento_reaplica() {
             .imdb_id,
         "tt1"
     );
+}
+
+#[test]
+fn nota_surje_depois_para_imdb_id_ja_conhecido() {
+    let mut st = store(vec![vod("1", "Novo", None)]);
+    st.tmdb_save(&[confirmed("novo|0", "tt5035240")]).unwrap();
+    st.tmdb_apply(&[], 10).unwrap();
+    assert!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().is_none());
+    assert!(st.imdb_known_ids().unwrap().contains(&"tt5035240".to_string()));
+    assert_eq!(st.apply_imdb_updates(&[RatingUpdate { imdb_id: "tt5035240".into(), rating10: 64, votes: 120 }], 20).unwrap(), 1);
+    let rating = st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap();
+    assert_eq!((rating.imdb_id.as_str(), rating.rating10), ("tt5035240", 64));
+}
+
+#[test]
+fn atualizacao_tardia_nao_troca_outro_casamento_existente() {
+    let mut st = store(vec![vod("1", "Novo", None)]);
+    st.tmdb_save(&[confirmed("novo|0", "tt5035240")]).unwrap();
+    st.tmdb_apply(&[], 10).unwrap();
+    st.merge_imdb_matches(&[rec("novo|0", "tt0000001", 2)], &[], 11).unwrap();
+    st.apply_imdb_updates(&[RatingUpdate { imdb_id: "tt5035240".into(), rating10: 64, votes: 120 }], 20).unwrap();
+    assert_eq!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap().imdb_id, "tt0000001");
+}
+
+#[test]
+fn lote_aplica_notas_conhecidas_e_preserva_as_demais() {
+    let mut st = store(vec![vod("1", "Novo", None), vod("2", "Outro", None)]);
+    st.merge_imdb_matches(&[rec("antigo|0", "tt1", 2), rec("outro|0", "ttvelho", 2)], &[], 10).unwrap();
+    st.tmdb_save(&[confirmed("novo|0", "tt1"), confirmed("outro|0", "ttdesconhecido")]).unwrap();
+    assert_eq!(st.tmdb_apply_known(20).unwrap(), 1);
+    assert_eq!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap().imdb_id, "tt1");
+    assert_eq!(st.imdb_for(Kind::Movie, "Outro", None).unwrap().unwrap().imdb_id, "ttvelho");
+    assert_eq!(st.tmdb_unapplied_count().unwrap(), 1);
+}
+
+#[test]
+fn fila_renova_negativos_e_identidades_sem_imdb() {
+    let mut st = store(vec![vod("1", "Alvo", None), vod("2", "Outro", None)]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let records = [TmdbRecord { k: "m".into(), key: "alvo|0".into(), tmdb_id: 0, imdb_id: "".into(), ph: poster_hash(""), at: now, by: 0 },
+        TmdbRecord { k: "m".into(), key: "outro|0".into(), tmdb_id: 5, imdb_id: "".into(), ph: poster_hash(""), at: now, by: 2 }];
+    st.tmdb_save(&records).unwrap();
+    assert!(st.tmdb_queue(false).unwrap().is_empty());
+    let mut stale = records.clone(); stale[0].at = now - 31*86400; stale[1].at = now - 8*86400;
+    st.tmdb_save(&stale).unwrap();
+    assert_eq!(st.tmdb_queue(false).unwrap().len(), 2);
 }
