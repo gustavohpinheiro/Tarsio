@@ -1426,3 +1426,44 @@ fn epg_interrompe_se_catalogo_mudar_durante_importacao() {
     e.load_m3u("s2", M3U.as_bytes(), None).unwrap();
     assert!(e.epg_import_step(1).is_err());
 }
+#[test]
+fn sessao_anonima_preserva_progresso_e_nao_persiste_flag() {
+    let mut e = Engine::new();
+    e.set_progress("filme", 40, 100, 1);
+    e.set_anonymous(true);
+    e.set_progress("filme", 80, 100, 2);
+    e.set_progress("outro", 30, 100, 2);
+    e.toggle_favorite("favorito");
+    let saved = e.user_json();
+    let data: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(data["progress"]["filme"], json!([40, 100, 1]));
+    assert!(data["progress"].get("outro").is_none());
+    assert_eq!(data["favorites"], json!(["favorito"]));
+    let mut restored = Engine::new();
+    restored.load_user_json(&saved).unwrap();
+    assert!(!restored.anonymous());
+    restored.set_progress("outro", 30, 100, 3);
+    let data: Value = serde_json::from_str(&restored.user_json()).unwrap();
+    assert_eq!(data["progress"]["outro"], json!([30, 100, 3]));
+}
+
+#[test]
+fn remover_restaurar_e_limpar_historico_nao_altera_outro_perfil() {
+    let mut e = Engine::new();
+    e.set_progress("filme", 40, 100, 10);
+    e.toggle_favorite("favorito");
+    e.remove_progress("filme");
+    assert!(serde_json::from_str::<Value>(&e.user_json()).unwrap()["progress"].get("filme").is_none());
+    e.restore_progress("filme", 40, 100, 10);
+    let saved: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(saved["progress"]["filme"], json!([40, 100, 10]));
+    e.add_profile("ana", "Ana").unwrap();
+    e.select_profile_with_pin("ana", "").unwrap();
+    e.set_progress("outro", 50, 100, 20);
+    e.clear_history();
+    assert_eq!(serde_json::from_str::<Value>(&e.user_json()).unwrap()["progress"], json!({}));
+    e.select_profile_with_pin("default", "").unwrap();
+    let saved: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(saved["progress"]["filme"], json!([40, 100, 10]));
+    assert_eq!(saved["favorites"], json!(["favorito"]));
+}

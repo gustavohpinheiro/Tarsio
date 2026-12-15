@@ -84,9 +84,11 @@ object HomePublisher {
             .setMinimumLatency(1000).setOverrideDeadline(30000).build())
     }
 
-    fun refresh(context: Context) = locked {
+    fun refresh(context: Context, explicit: Boolean = false) = locked {
         if (!supported(context)) return@locked
         val e = engine ?: return@locked
+        val anonymous = e.anonymous()
+        if (anonymous && !explicit) return@locked
         val profile = e.snapshot().profileId
         if (!canPublishProfile(e.profiles().firstOrNull { it.id == profile }?.hasPin)) { clear(context); return@locked }
         val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)
@@ -99,7 +101,8 @@ object HomePublisher {
         val dismissedKey = prefix + "dismissed"
         val previous = prefs.getStringSet(trackedKey, emptySet())!!.toSet()
         val presentIds = existing.keys.map { it.toString() }.toSet()
-        val dismissed = dismissedEntries(previous, presentIds, prefs.getStringSet(dismissedKey, emptySet())!!)
+        val savedDismissed = prefs.getStringSet(dismissedKey, emptySet())!!
+        val dismissed = if (anonymous) savedDismissed.toSet() else dismissedEntries(previous, presentIds, savedDismissed)
         val desired = history.associateBy(::itemKey)
         val tracked = mutableSetOf<String>()
         val current = existing.entries.associate { it.value to it.key }
@@ -118,6 +121,7 @@ object HomePublisher {
         }
         existing.forEach { (id, key) -> if (key !in desired || key in dismissed) resolver.delete(TvContract.buildWatchNextProgramUri(id), null, null) }
         prefs.edit().putStringSet(trackedKey, tracked).putStringSet(dismissedKey, dismissed).commit()
+        if (anonymous) return@locked
         ownedRows(context, TvContract.PreviewPrograms.CONTENT_URI).keys.forEach { resolver.delete(TvContract.buildPreviewProgramUri(it), null, null) }
         var channelId = prefs.getLong("channel_id", -1L)
         if (channelId < 0 && recommended.isNotEmpty()) {

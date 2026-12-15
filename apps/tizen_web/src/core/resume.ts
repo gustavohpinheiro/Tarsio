@@ -42,6 +42,9 @@ export interface LastLive {
   at: number;
 }
 
+export interface RemovedLive { profile: string; item: LastLive; index: number; wasLast: boolean }
+export interface WatchedSnapshot { profile: string; entries: Record<string, ResumeEntry | null>; manual: string[]; watchedAt: Record<string, number> }
+
 export function isFinished(pos: number, dur: number): boolean {
   return dur > 0 && pos / dur >= FINISH_RATIO;
 }
@@ -102,10 +105,15 @@ interface Data {
 }
 
 export class ResumeStore {
+  private anonymous = false;
+  setAnonymous(enabled: boolean): void { this.anonymous = enabled; }
   constructor(
     private readonly store: Store,
     private readonly nowSec: () => number,
+    private readonly anonymousFromCore?: () => boolean,
   ) {}
+
+  private isAnonymous(): boolean { return this.anonymousFromCore ? this.anonymousFromCore() : this.anonymous; }
 
   private profile = 'default';
 
@@ -124,7 +132,7 @@ export class ResumeStore {
   }
 
   removeProfile(id: string): void {
-    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive'];
+    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive', 'lastlivecategory'];
     for (const key of keys) this.store.remove(id === 'default' ? key : 'profile:' + id + ':' + key);
     if (id === this.profile) {
       this.cache = null;
@@ -206,6 +214,7 @@ export class ResumeStore {
   }
 
   setSeriesTotal(seriesId: string, total: number): void {
+    if (this.isAnonymous()) return;
     const t = this.totalsMap();
     if (t[seriesId] === total) return;
     t[seriesId] = total;
@@ -330,6 +339,7 @@ export class ResumeStore {
 
   /** Grava a posição (síncrono). Devolve a entrada gravada ou `null` se ainda não há o que gravar. */
   save(meta: ResumeMeta, pos: number, dur: number): ResumeEntry | null {
+    if (this.isAnonymous()) return null;
     if (!(dur > 0) || !(pos >= 0)) return null;
     const d = this.load();
     const prev = d.entries[meta.id];
@@ -373,6 +383,78 @@ export class ResumeStore {
     this.store.save(this.key('resume'), d);
   }
 
+  restoreEntry(profile: string, entry: ResumeEntry): boolean {
+    if (profile !== this.profile || this.get(entry.id)) return false;
+    this.load().entries[entry.id] = { ...entry };
+    this.revision++;
+    this.store.save(this.key('resume'), this.load());
+    return true;
+  }
+
+  activeProfile(): string { return this.profile; }
+
+  snapshotWatched(ids: string[]): WatchedSnapshot {
+    const entries: Record<string, ResumeEntry | null> = {};
+    const manual: string[] = [];
+    const watchedAt: Record<string, number> = {};
+    for (const id of ids) {
+      const entry = this.get(id);
+      entries[id] = entry ? { ...entry } : null;
+      if (this.manualSet().has(id)) manual.push(id);
+      if (id in this.watchedAtMap()) watchedAt[id] = this.watchedAtMap()[id];
+    }
+    return { profile: this.profile, entries, manual, watchedAt };
+  }
+
+  restoreWatched(snapshot: WatchedSnapshot): boolean {
+    if (snapshot.profile !== this.profile) return false;
+    for (const id of Object.keys(snapshot.entries)) {
+      if (this.get(id) || this.manualSet().has(id) || id in this.watchedAtMap()) continue;
+      const entry = snapshot.entries[id];
+      if (entry) this.load().entries[id] = { ...entry };
+      if (snapshot.manual.includes(id)) this.manualSet().add(id);
+      if (id in snapshot.watchedAt) this.watchedAtMap()[id] = snapshot.watchedAt[id];
+    }
+    this.store.save(this.key('resume'), this.load());
+    this.saveManual(); this.saveWatchedAt(); this.revision++;
+    return true;
+  }
+
+  removeRecentLive(id: string): RemovedLive | null {
+    const items = this.recentLive(MAX_RECENT);
+    const index = items.findIndex(item => item.id === id);
+    if (index < 0) return null;
+    const item = items[index];
+    const wasLast = this.lastLive()?.id === id;
+    items.splice(index, 1);
+    this.store.save(this.key('recentlive'), items);
+    if (wasLast) this.store.remove(this.key('lastlive'));
+    this.revision++;
+    return { profile: this.profile, item, index, wasLast };
+  }
+
+  restoreRecentLive(removed: RemovedLive): boolean {
+    if (removed.profile !== this.profile) return false;
+    const items = this.recentLive(MAX_RECENT);
+    if (items.some(item => item.id === removed.item.id)) return false;
+    items.splice(Math.min(removed.index, items.length), 0, removed.item);
+    this.store.save(this.key('recentlive'), items.slice(0, MAX_RECENT));
+    if (removed.wasLast && !this.lastLive()) this.store.save(this.key('lastlive'), removed.item);
+    this.revision++;
+    return true;
+  }
+
+  clearHistory(): void {
+    for (const key of ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive']) this.store.remove(this.key(key));
+    this.store.save(this.key('lastlivecategory'), '');
+    if (this.profile === 'default') {
+      const prefs = this.store.load<Record<string, unknown>>('prefs', {});
+      if (prefs && typeof prefs === 'object' && 'lastLiveCategory' in prefs) { delete prefs.lastLiveCategory; this.store.save('prefs', prefs); }
+    }
+    this.cache = null; this.manual = null; this.watchedAt = null; this.totals = null;
+    this.revision++;
+  }
+
   private trim(d: Data): void {
     const ids = Object.keys(d.entries);
     if (ids.length <= MAX_ENTRIES) return;
@@ -384,7 +466,18 @@ export class ResumeStore {
     return this.store.load<LastLive | null>(this.key('lastlive'), null);
   }
 
+  lastLiveCategory(): string {
+    const saved = this.store.load<string | null>(this.key('lastlivecategory'), null);
+    if (saved !== null) return saved;
+    return this.profile === 'default' ? (this.store.load<{ lastLiveCategory?: string } | null>('prefs', {})?.lastLiveCategory ?? '') : '';
+  }
+
+  setLastLiveCategory(id: string): void {
+    if (!this.isAnonymous()) this.store.save(this.key('lastlivecategory'), id);
+  }
+
   setLastLive(id: string, name: string): void {
+    if (this.isAnonymous()) return;
     const at = this.nowSec();
     this.store.save(this.key('lastlive'), { id, name, at });
     const rec = this.recentLive(MAX_RECENT).filter((r) => r.id !== id);

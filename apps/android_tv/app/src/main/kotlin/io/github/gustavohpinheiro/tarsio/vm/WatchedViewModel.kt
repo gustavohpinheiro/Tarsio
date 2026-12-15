@@ -41,6 +41,36 @@ class WatchedViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(WatchedState())
     val state: StateFlow<WatchedState> get() = _state
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> get() = _canUndo
+    private var undoData: String? = null
+    private var undoSequence = 0
+
+    fun removeWithUndo(item: MediaItem) {
+        val profile = core.state.value.profileId
+        viewModelScope.launch {
+            val data = withContext(io) {
+                if (core.state.value.profileId != profile) ""
+                else runCatching { core.takeWatched(item, profile) }.getOrDefault("")
+            }
+            if (data.isEmpty()) return@launch
+            undoData = data
+            val sequence = ++undoSequence
+            _canUndo.value = true
+            refresh()
+            kotlinx.coroutines.delay(5000)
+            if (sequence == undoSequence) { undoData = null; _canUndo.value = false }
+        }
+    }
+
+    fun undoRemoval() {
+        val data = undoData ?: return
+        undoData = null; ++undoSequence; _canUndo.value = false
+        viewModelScope.launch {
+            withContext(io) { runCatching { core.restoreWatched(data) } }
+            refresh()
+        }
+    }
 
     /** Atualiza badges e lista usando apenas o resumo local em SQLite do núcleo (sem rede). */
     fun refresh() {

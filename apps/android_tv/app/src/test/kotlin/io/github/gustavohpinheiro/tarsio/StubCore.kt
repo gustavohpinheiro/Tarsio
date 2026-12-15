@@ -57,6 +57,11 @@ fun snapshot() = AppSnapshot(
 
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
 open class StubCore : TvCore {
+    private var anonymousSession = false
+    private val anonymousFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    override val anonymousState: kotlinx.coroutines.flow.StateFlow<Boolean> get() = anonymousFlow
+    override fun anonymous() = anonymousSession
+    override fun setAnonymous(enabled: Boolean) { anonymousSession = enabled; anonymousFlow.value = enabled }
     override fun playerErrorKind(message: String, played: Boolean) = when {
         message == "http 404" || message == "http 403" -> "http_client"
         message.contains("dns") -> "dns"
@@ -265,6 +270,7 @@ open class StubCore : TvCore {
     var continueItems: List<MediaItem> = emptyList()
     var resumeSecs = 0L
     override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) { calls += "clear:$itemId" }
+    override fun takeProgress(item: MediaItem, profile: Long): String { clearProgress(item.kind, item.sourceId, item.id); return item.id }
 
     val votes = mutableMapOf<String, Int>()
     override fun preference(kind: MediaKind, sourceId: String, itemId: String): Int =
@@ -281,6 +287,8 @@ open class StubCore : TvCore {
     }
 
     val watched = mutableSetOf<String>()
+    override fun takeWatched(item: MediaItem, profile: Long): String = if (watched.remove(item.id)) item.id else ""
+    override fun restoreWatched(data: String) { watched.add(data) }
     override fun watchedIds(kind: MediaKind): Set<String> = watched
     override fun setWatched(item: MediaItem, watched: Boolean) {
         calls += "watched:${item.id}:$watched"
@@ -313,7 +321,10 @@ open class StubCore : TvCore {
     override fun setAltServer(sourceId: String, value: String?) { if (value == null) alt.remove(sourceId) else alt[sourceId] = value }
     val prefs = mutableMapOf<String, String>()
     override fun prefGet(key: String) = prefs[key]
-    override fun prefSet(key: String, value: String?) { if (value == null) prefs.remove(key) else prefs[key] = value }
+    override fun prefSet(key: String, value: String?) {
+        if (anonymousSession && (key == "last_live" || key == "recent_live" || key.startsWith("live.formats."))) return
+        if (value == null) prefs.remove(key) else prefs[key] = value
+    }
 
     val enabledSources = mutableMapOf<String, Boolean>()
     val sourceCats = mutableMapOf<Pair<String, MediaKind>, MutableList<CategoryInfo>>()

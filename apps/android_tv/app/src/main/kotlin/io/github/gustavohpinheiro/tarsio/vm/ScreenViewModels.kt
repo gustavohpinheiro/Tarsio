@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.parseRecents
+import io.github.gustavohpinheiro.tarsio.core.itemKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +64,38 @@ class HomeViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(HomeState())
     val state: StateFlow<HomeState> get() = _state
+    private val _canUndoRecent = MutableStateFlow(false)
+    val canUndoRecent: StateFlow<Boolean> get() = _canUndoRecent
+    private var recentUndo: String? = null
+    private var recentSequence = 0
+
+    fun removeRecent(item: MediaItem, onComplete: () -> Unit = {}) {
+        val profile = core.state.value.profileId
+        val key = itemKey(item.sourceId, item.id)
+        viewModelScope.launch {
+            val previous = withContext(io) {
+                if (core.state.value.profileId != profile) return@withContext null
+                runCatching { core.takeRecentLive(key, profile) }.getOrNull()?.takeIf { it.isNotEmpty() }
+            } ?: return@launch
+            recentUndo = previous
+            val sequence = ++recentSequence
+            _canUndoRecent.value = true
+            onComplete()
+            refresh()
+            delay(5000)
+            if (sequence == recentSequence) { recentUndo = null; _canUndoRecent.value = false }
+        }
+    }
+
+    fun undoRecent(onComplete: () -> Unit = {}) {
+        val token = recentUndo ?: return
+        recentUndo = null; ++recentSequence; _canUndoRecent.value = false
+        viewModelScope.launch {
+            val restored = withContext(io) { runCatching { core.restoreRecentLive(token); true }.getOrDefault(false) }
+            if (restored) onComplete()
+            refresh()
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {
@@ -137,7 +170,7 @@ class HomeViewModel(
 
 // ------------------------------------------------------------- Continuar assistindo
 
-data class ContinueState(val items: List<MediaItem> = emptyList(), val loaded: Boolean = false)
+data class ContinueState(val items: List<MediaItem> = emptyList(), val loaded: Boolean = false, val removed: MediaItem? = null)
 
 /** Tela "Continuar assistindo": filmes e episódios em andamento (30 s a 95%), mais recentes primeiro. */
 class ContinueViewModel(
@@ -146,19 +179,50 @@ class ContinueViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(ContinueState())
     val state: StateFlow<ContinueState> get() = _state
+    private var removedProfile: Long = 0
+    private var removedData: String? = null
+    private var removalSequence = 0
 
     fun refresh() {
         viewModelScope.launch {
             val items = withContext(io) { runCatching { core.continueWatching(60) }.getOrDefault(emptyList()) }
-            _state.value = ContinueState(items, loaded = true)
+            _state.update { it.copy(items = items, loaded = true) }
         }
     }
 
     /** Tira o item da lista (apaga a posição salva). */
-    fun remove(item: MediaItem) {
-        _state.update { st -> st.copy(items = st.items.filterNot { it.id == item.id && it.kind == item.kind }) }
+    fun remove(item: MediaItem, onComplete: () -> Unit = {}) {
+        val profile = core.state.value.profileId
         viewModelScope.launch {
-            withContext(io) { runCatching { core.clearProgress(item.kind, item.sourceId, item.id) } }
+            val data = withContext(io) { runCatching {
+                if (core.state.value.profileId != profile) ""
+                else core.takeProgress(item, profile)
+            }.getOrDefault("") }
+            if (data.isEmpty()) return@launch
+            removedProfile = profile
+            removedData = data
+            val sequence = ++removalSequence
+            _state.update { st -> st.copy(items = st.items.filterNot { it.id == item.id && it.sourceId == item.sourceId && it.kind == item.kind }, removed = item) }
+            onComplete()
+            kotlinx.coroutines.delay(5000)
+            if (sequence == removalSequence) { removedData = null; _state.update { it.copy(removed = null) } }
+        }
+    }
+
+    fun undo(onComplete: () -> Unit = {}) {
+        if (_state.value.removed == null) return
+        val data = removedData ?: return
+        removedData = null
+        val profile = removedProfile
+        ++removalSequence
+        _state.update { it.copy(removed = null) }
+        viewModelScope.launch {
+            withContext(io) {
+                if (core.state.value.profileId == profile)
+                    runCatching { core.restoreWatched(data) }
+            }
+            refresh()
+            onComplete()
         }
     }
 }

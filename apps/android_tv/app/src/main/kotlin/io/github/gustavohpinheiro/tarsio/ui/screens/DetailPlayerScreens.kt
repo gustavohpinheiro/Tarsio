@@ -1149,7 +1149,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 stringResource(R.string.player_reconnecting, st.reconnecting, st.reconnectMax),
                 Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
                     .background(TN.Surface.copy(alpha = 0.92f)).padding(horizontal = 22.dp, vertical = 10.dp),
-                fontSize = 18.sp, color = TN.Turquoise,
+                fontSize = 18.sp, color = TarsioTheme.colors.accent,
             )
         }
         val fault = st.fault
@@ -1190,7 +1190,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 Modifier.align(Alignment.TopCenter).padding(24.dp))
         }
         if (st.entryText.isNotEmpty()) {
-            Text(st.entryText, Modifier.align(Alignment.TopEnd).padding(32.dp).background(TN.Surface).padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 40.sp, color = TN.Turquoise)
+            Text(st.entryText, Modifier.align(Alignment.TopEnd).padding(32.dp).background(TN.Surface).padding(horizontal = 20.dp, vertical = 8.dp), fontSize = 40.sp, color = TarsioTheme.colors.accent)
         }
 
         if (st.nextEpisode != null && !st.osdVisible) {
@@ -1245,11 +1245,11 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
     Column(modifier.fillMaxWidth().background(TN.Graphite.copy(alpha = 0.88f)).padding(horizontal = 40.dp, vertical = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.kind == uniffi.iptv_ffi.MediaKind.LIVE) {
-                Text(item.number?.toString() ?: "", fontSize = 30.sp, color = TN.Turquoise, modifier = Modifier.padding(end = 16.dp))
+                Text(item.number?.toString() ?: "", fontSize = 30.sp, color = TarsioTheme.colors.accent, modifier = Modifier.padding(end = 16.dp))
             }
             Column(Modifier.weight(1f)) {
                 Text(item.title, fontSize = 24.sp, color = TN.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (st.catalogQuality.isNotBlank()) Text(st.catalogQuality, color = TN.Turquoise, fontSize = 13.sp)
+                if (st.catalogQuality.isNotBlank()) Text(st.catalogQuality, color = TarsioTheme.colors.accent, fontSize = 13.sp)
                 if (status.quality.isNotBlank()) Text(status.quality, color = TN.Muted, fontSize = 13.sp)
                 item.subtitle?.let { Text(it, color = TN.Muted, fontSize = 14.sp) }
             }
@@ -1302,7 +1302,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
     ) {
         item { Text(status.statistics, color = TN.Muted) }
         if (playerState.liveFormat.isNotBlank() && !snapshot.child) {
-            item { Text(stringResource(R.string.player_account_format), color = TN.Turquoise) }
+            item { Text(stringResource(R.string.player_account_format), color = TarsioTheme.colors.accent) }
             items(listOf("ts", "hls")) { format ->
                 ListRow(format.uppercase(), { vm.setAccountFormat(format) }, selected = playerState.accountFormat == format)
             }
@@ -1315,22 +1315,22 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
             item { ListRow(stringResource(R.string.mark_credits), { vm.markSeriesPoint("credits") }) }
         }
         item { ListRow(stringResource(R.string.player_auto_next), { vm.setAutoNextEpisode(!playerState.autoNextEpisode) }, selected = playerState.autoNextEpisode) }
-        item { Text(stringResource(R.string.sleep_timer), color = TN.Turquoise) }
+        item { Text(stringResource(R.string.sleep_timer), color = TarsioTheme.colors.accent) }
         items(listOf(0, 15, 30, 60, 120)) { minutes ->
             ListRow(if (minutes == 0) stringResource(R.string.player_off) else stringResource(R.string.duration_minutes, minutes.toString()), { vm.setSleep(minutes) }, selected = playerState.sleepMinutes == minutes)
         }
-        item { Text(stringResource(R.string.player_jump_step), color = TN.Turquoise) }
+        item { Text(stringResource(R.string.player_jump_step), color = TarsioTheme.colors.accent) }
         items(listOf(5, 10, 30, 60)) { seconds ->
             ListRow(stringResource(R.string.duration_seconds, seconds.toString()), { vm.setJumpSeconds(seconds) }, selected = playerState.jumpSeconds == seconds)
         }
-        item { Text(stringResource(R.string.player_audio), fontSize = 18.sp, color = TN.Turquoise) }
+        item { Text(stringResource(R.string.player_audio), fontSize = 18.sp, color = TarsioTheme.colors.accent) }
         if (status.audio.isEmpty()) item { Text("—", color = TN.Muted) }
         items(status.audio) { o -> ListRow(o.label, { controller.selectAudio(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
         item {
             ListRow(stringResource(R.string.audio_night) + ": " + stringResource(if (effects.night) R.string.audio_on else R.string.player_off),
                 { effects.setNight(!effects.night); audioRevision++ }, selected = effects.night)
         }
-        item { Text(stringResource(R.string.audio_equalizer), color = TN.Turquoise) }
+        item { Text(stringResource(R.string.audio_equalizer), color = TarsioTheme.colors.accent) }
         items(AudioEffects.Profile.entries.toList()) { profile ->
             val label = when (profile) {
                 AudioEffects.Profile.OFF -> R.string.player_off
@@ -1359,7 +1359,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
             }
         }
 
-        item { Text(stringResource(R.string.player_subtitles), fontSize = 18.sp, color = TN.Turquoise, modifier = Modifier.padding(top = 12.dp)) }
+        item { Text(stringResource(R.string.player_subtitles), fontSize = 18.sp, color = TarsioTheme.colors.accent, modifier = Modifier.padding(top = 12.dp)) }
         item { ListRow(stringResource(R.string.player_off), { controller.selectText(null) }, selected = !status.textEnabled, trailing = if (!status.textEnabled) "✓" else null) }
         items(status.text) { o -> ListRow(o.label, { controller.selectText(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
         item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

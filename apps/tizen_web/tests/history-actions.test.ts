@@ -1,0 +1,77 @@
+import { expect, it, vi } from 'vitest';
+import { ResumeStore } from '../src/core/resume';
+import { MemoryKV, Store } from '../src/core/storage';
+import type { Ctx } from '../src/ui/ctx';
+import { removeContinue, removeRecentLive } from '../src/ui/history';
+import { unmarkWatched } from '../src/ui/watched';
+
+it('confirma remoção e desfaz a posição original no perfil ativo', () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  const entry = resume.save({ id: 'f', kind: 'vod', name: 'Filme' }, 40, 100)!;
+  let undo: (() => void) | undefined;
+  const raw = {
+    anonymous: () => false,
+    profiles: () => JSON.stringify({ auth_pending: false }),
+    user_json: () => JSON.stringify({ progress: { f: [40, 100, 99] } }),
+    remove_progress: vi.fn(), restore_progress: vi.fn(),
+  };
+  const ctx = {
+    resume, core: { raw }, modal: { confirm: (_: string, yes: () => void) => yes() },
+    persistUser: vi.fn(), offerUndo: (fn: () => void) => { undo = fn; },
+  } as unknown as Ctx;
+  removeContinue(ctx, entry, () => {});
+  expect(resume.get('f')).toBeUndefined();
+  expect(raw.remove_progress).toHaveBeenCalledWith('f');
+  undo?.();
+  expect(resume.get('f')?.pos).toBe(40);
+  expect(raw.restore_progress).toHaveBeenCalledWith('f', 40, 100, 99);
+});
+
+it('desmarca série a partir dos episódios locais e desfaz seus registros', async () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  resume.setWatched('ep:ser:1', true);
+  resume.save({ id: 'ep:ser:2', kind: 'episode', name: 'Ep 2', seriesId: 'ser' }, 40, 100);
+  let undo: (() => void) | undefined;
+  const raw = {
+    anonymous: () => false, profiles: () => JSON.stringify({ auth_pending: false }),
+    user_json: () => JSON.stringify({ progress: {}, recommendation_history: { ser: [100, 100, 50] } }),
+    remove_progress: vi.fn(), set_recommendation_watched: vi.fn(), restore_recommendation_history: vi.fn(),
+  };
+  const ctx = { resume, core: { raw, seriesInfo: () => ({ loaded: true, seasons: [] }) }, persistUser: vi.fn(), refresh: vi.fn(), offerUndo: (fn: () => void) => { undo = fn; } } as unknown as Ctx;
+  await unmarkWatched(ctx, { id: 'ser', kind: 'series' } as never);
+  expect(resume.isWatched('ep:ser:1')).toBe(false);
+  expect(resume.get('ep:ser:2')).toBeUndefined();
+  undo?.();
+  expect(resume.isWatched('ep:ser:1')).toBe(true);
+  expect(resume.get('ep:ser:2')?.pos).toBe(40);
+  expect(raw.restore_recommendation_history).toHaveBeenCalledWith('ser', 100, 100, 50);
+});
+
+it('não restaura canal após trocar de perfil', () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  resume.setLastLive('a', 'Canal');
+  let undo: (() => void) | undefined;
+  const ctx = {
+    resume, core: { raw: { anonymous: () => false, profiles: () => JSON.stringify({ auth_pending: false }) } },
+    modal: { confirm: (_: string, yes: () => void) => yes() },
+    offerUndo: (fn: () => void) => { undo = fn; },
+  } as unknown as Ctx;
+  removeRecentLive(ctx, 'a', () => {});
+  resume.setProfile('outro');
+  undo?.();
+  expect(resume.recentLive()).toEqual([]);
+  resume.setProfile('default');
+  expect(resume.recentLive()).toEqual([]);
+});
+
+it('remove e restaura também o último canal da sessão', () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  resume.setLastLive('a', 'Canal');
+  let undo: (() => void) | undefined;
+  const raw = { anonymous: () => false, profiles: () => '{"auth_pending":false}', take_last_channel: vi.fn(() => 'token'), restore_last_channel: vi.fn() };
+  const ctx = { resume, core: { raw }, modal: { confirm: (_: string, yes: () => void) => yes() }, offerUndo: (fn: () => void) => { undo = fn; } } as unknown as Ctx;
+  removeRecentLive(ctx, 'a', () => {});
+  expect(raw.take_last_channel).toHaveBeenCalledWith('a');
+  undo?.();
+  expect(raw.restore_last_channel).toHaveBeenCalledWith('token');
+});

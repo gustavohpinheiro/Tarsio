@@ -88,6 +88,9 @@ export class App implements Ctx {
   private lastRust = '';
   private lastNotice = '';
   private toastEl: HTMLElement | null = null;
+  private undoAction: (() => void) | null = null;
+  private undoScreen: Screen | null = null;
+  private undoEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
   private statusIndicator: HTMLElement | null = null;
   private statusProgress: HTMLElement | null = null;
@@ -220,7 +223,7 @@ export class App implements Ctx {
       watchdog.stage(label, stage.activity);
     });
     const dev = isDevBrowser();
-    this.resume = new ResumeStore(this.store, () => this.nowSec());
+    this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false);
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
     this.modal = new ModalHost(this.stage);
     this.imdb = new ImdbManager({
@@ -352,6 +355,7 @@ export class App implements Ctx {
         return value === 'hls' ? 'hls' : value === 'ts' ? 'ts' : p.xtreamChannelFormats?.[id] ?? p.xtreamFormats?.[source.id] ?? 'ts';
       },
       onFormatWorking: (id, format) => {
+        if (this.core.raw.anonymous?.()) return;
         const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
         if (!source) return;
         const p = this.prefs();
@@ -892,12 +896,40 @@ export class App implements Ctx {
     }, ms);
   }
 
+  offerUndo(undo: () => void): void {
+    this.undoEl?.remove();
+    const el = h('div', { class: 'toast undo-toast', text: tr('history.removed_undo') });
+    this.stage.appendChild(el);
+    this.undoEl = el;
+    this.undoAction = undo;
+    this.undoScreen = this.screen;
+    el.addEventListener('click', () => this.undo());
+    window.setTimeout(() => { if (this.undoAction === undo) { this.undoAction = null; this.undoEl?.remove(); this.undoEl = null; this.undoScreen = null; } }, 5000);
+  }
+
+  private undo(): void {
+    if (this.screen !== this.undoScreen || this.overlay || this.screenKey === 'player') return;
+    const action = this.undoAction;
+    this.undoAction = null;
+    if (!action) return;
+    this.undoEl?.remove(); this.undoEl = null; this.undoScreen = null;
+    action();
+  }
+
   prefs(): Prefs {
     return loadPrefs(this.store);
   }
 
   savePrefs(p: Partial<Prefs>): void {
     this.store.save('prefs', { ...this.prefs(), ...p });
+  }
+
+  setAnonymous(enabled: boolean): void {
+    const state = JSON.parse(this.core.raw.profiles()) as { auth_pending: boolean };
+    if (state.auth_pending || !this.core.raw.set_anonymous || !this.core.raw.anonymous) return;
+    this.core.raw.set_anonymous(enabled);
+    this.resume.setAnonymous(enabled);
+    document.body.classList.toggle('anonymous', enabled);
   }
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
@@ -1268,6 +1300,7 @@ export class App implements Ctx {
       if (this.screenKey === 'player') (this.screen as Screen & { modalKey?: () => void })?.modalKey?.();
       return this.modal.onKey(k);
     }
+    if (k === 'blue' && this.undoAction && this.screen === this.undoScreen && !this.overlay && this.screenKey !== 'player') { this.undo(); return true; }
     // dígitos: troca de canal por número no Ao vivo
     if (isDigit(k) && this.screenKey === 'live') {
       this.dispatch({ type: 'key', key: k });

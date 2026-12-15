@@ -9,7 +9,7 @@ describe('ações com episódios sob demanda', () => {
     let loaded = false;
     const setWatchedMany = vi.fn();
     const loader = { ensureSeriesInfo: vi.fn(async () => { loaded = true; }) };
-    const ctx = { loader, core: { seriesInfo: () => ({ loaded, seasons: loaded ? [{ episodes: [{ id: 'ep:s:1' }, { id: 'ep:s:2' }] }] : [] }), raw: {} }, resume: { isWatched: () => false, watchedEpisodeIds: () => [], setWatchedMany }, persistUser: vi.fn(), toast: vi.fn() } as unknown as Ctx;
+    const ctx = { loader, core: { seriesInfo: () => ({ loaded, seasons: loaded ? [{ episodes: [{ id: 'ep:s:1' }, { id: 'ep:s:2' }] }] : [] }), raw: { profiles: () => '{"auth_pending":false}', user_json: () => '{}' } }, resume: { isWatched: () => false, activeProfile: () => 'default', watchedEpisodeIds: () => ['ep:s:1', 'ep:s:2'], all: () => [], snapshotWatched: () => ({}), setWatchedMany }, persistUser: vi.fn(), toast: vi.fn() } as unknown as Ctx;
     const series = { id: 's', kind: 'series' } as Item;
     await toggleWatched(ctx, series);
     expect(setWatchedMany).toHaveBeenCalledWith(['s', 'ep:s:1', 'ep:s:2'], true);
@@ -20,7 +20,7 @@ describe('ações com episódios sob demanda', () => {
   });
   it('não altera o estado se o carregamento falha', async () => {
     const setWatchedMany = vi.fn();
-    const ctx = { loader: { ensureSeriesInfo: async () => { throw new Error('falha'); } }, resume: { setWatchedMany } } as unknown as Ctx;
+    const ctx = { core: { raw: {} }, loader: { ensureSeriesInfo: async () => { throw new Error('falha'); } }, resume: { setWatchedMany } } as unknown as Ctx;
     await expect(toggleWatched(ctx, { id: 's', kind: 'series' } as Item)).rejects.toThrow();
     expect(setWatchedMany).not.toHaveBeenCalled();
   });

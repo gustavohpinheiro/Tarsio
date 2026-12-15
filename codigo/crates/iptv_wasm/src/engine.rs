@@ -614,6 +614,7 @@ pub struct PersonalData {
 }
 
 pub struct Engine {
+    anonymous: bool,
     core: Core,
     store: Store,
     home_preview: Store,
@@ -1018,8 +1019,13 @@ pub(crate) fn extension_of(url: &str) -> Option<String> {
 }
 
 impl Engine {
+    /// Modo de sessão, nunca serializado junto aos dados do usuário.
+    pub fn set_anonymous(&mut self, enabled: bool) { self.anonymous = enabled; self.core.set_anonymous(enabled); }
+    pub fn anonymous(&self) -> bool { self.anonymous }
+
     pub fn new() -> Self {
         Self {
+            anonymous: false,
             core: Core::default(),
             store: Store::default(),
             home_preview: Store::default(),
@@ -1312,6 +1318,7 @@ impl Engine {
 
     /// Registra reproduções reais, sem incluir prévias nem tentativas de abertura.
     pub fn cache_record_use(&mut self, id: &str, now: i64) -> bool {
+        if self.anonymous { return false; }
         let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
             .or_else(|| self.preview_pos(id).map(|(kind, _)| kind))
             .or_else(|| self.home_pos(id).map(|(kind, _)| kind))
@@ -1378,6 +1385,7 @@ impl Engine {
 
     /// Converte o histórico anterior a esta versão quando o catálogo já está disponível.
     pub fn cache_seed_history(&mut self) {
+        if self.anonymous { return; }
         if self.history_seeded.get(&self.user.active_profile) == Some(&self.store.epoch) { return; }
         self.history_seeded.insert(self.user.active_profile.clone(), self.store.epoch);
         let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
@@ -1399,6 +1407,7 @@ impl Engine {
 
     /// Importa tipos e datas já conhecidos pela retomada anterior, sem precisar do catálogo.
     pub fn cache_import_history(&mut self, data: &str) -> Result<bool, String> {
+        if self.anonymous { return Ok(false); }
         if self.user.cache_history_migrated { return Ok(false); }
         let input: Vec<CacheUse> = serde_json::from_str(data).map_err(|e| e.to_string())?;
         let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
@@ -5230,7 +5239,7 @@ impl Engine {
     }
 
     pub fn set_progress(&mut self, id: &str, pos: i64, dur: i64, now: i64) {
-        if self.user.profile_auth_pending { return; }
+        if self.anonymous || self.user.profile_auth_pending { return; }
         self.recommendation_revision += 1;
         // concluído (>95%): limpa para não ficar em "continuar assistindo"
         if iptv_core::resume::finished(pos, dur) {
@@ -5250,6 +5259,48 @@ impl Engine {
             self.user
                 .progress
                 .insert(id.to_string(), Progress { pos, dur, at: now });
+        }
+    }
+
+    pub fn remove_progress(&mut self, id: &str) {
+        if self.user.profile_auth_pending { return; }
+        if self.user.progress.remove(id).is_some() { self.recommendation_revision += 1; }
+    }
+
+    pub fn restore_progress(&mut self, id: &str, pos: i64, dur: i64, at: i64) {
+        if self.user.profile_auth_pending || self.user.progress.contains_key(id) { return; }
+        self.user.progress.insert(id.to_string(), Progress { pos, dur, at });
+        self.recommendation_revision += 1;
+    }
+
+    pub fn restore_recommendation_history(&mut self, id: &str, pos: i64, dur: i64, at: i64) {
+        if self.user.profile_auth_pending || self.user.recommendation_history.contains_key(id) { return; }
+        self.user.recommendation_history.insert(id.to_string(), Progress { pos, dur, at });
+        self.recommendation_revision += 1;
+    }
+
+    pub fn clear_history(&mut self) {
+        if self.user.profile_auth_pending { return; }
+        self.core.take_last_channel("", "");
+        self.user.progress.clear();
+        self.user.recommendation_history.clear();
+        self.user.cache_uses.clear();
+        self.user.cache_recommendations.clear();
+        self.user.cache_history_migrated = true;
+        self.recommendation_revision += 1;
+    }
+
+    pub fn take_last_channel(&mut self, id: &str) -> String {
+        if self.user.profile_auth_pending { return String::new(); }
+        self.core.take_last_channel("", id)
+            .and_then(|channel| serde_json::to_string(&(self.user.active_profile.clone(), channel)).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn restore_last_channel(&mut self, data: &str) {
+        if self.user.profile_auth_pending { return; }
+        if let Ok((profile, channel)) = serde_json::from_str::<(String, iptv_core::model::Channel)>(data) {
+            if profile == self.user.active_profile && self.allowed_id(&channel.id) { self.core.restore_last_channel(channel); }
         }
     }
 

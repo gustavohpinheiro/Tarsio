@@ -577,8 +577,16 @@ export interface EngineApi {
   recommendations_step?(offset: number, limit: number): number;
   recommendations_finish?(): string;
   toggle_favorite(id: string): boolean;
+  set_anonymous?(enabled: boolean): void;
+  anonymous?(): boolean;
   set_recommendation_watched?(id: string, on: boolean, now: number): void;
   set_progress(id: string, pos: number, dur: number, now: number): void;
+  remove_progress?(id: string): void;
+  restore_progress?(id: string, pos: number, dur: number, at: number): void;
+  restore_recommendation_history?(id: string, pos: number, dur: number, at: number): void;
+  clear_history?(): void;
+  take_last_channel?(id: string): string;
+  restore_last_channel?(data: string): void;
   continue_watching(limit: number): string;
   favorites(limit: number): string;
   user_json(): string;

@@ -99,6 +99,7 @@ export class WatchedScreen extends MainScreen {
     const it = this.list[i];
     if (!it) return;
     const title = parseQuality(it.name, it.cat).title;
+    const profile = this.ctx.resume.activeProfile();
     const msg =
       it.kind === 'series'
         ? tr('watched.confirm_unmark_series', title)
@@ -106,6 +107,7 @@ export class WatchedScreen extends MainScreen {
     this.ctx.modal.confirm(
       msg,
       () => {
+        if (this.ctx.resume.activeProfile() !== profile) return;
         void unmarkWatched(this.ctx, it).then(() => this.build()).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
       },
       tr('watched.unmark_btn'),

@@ -32,12 +32,14 @@ export interface Ctx {
   dispatch(action: Record<string, unknown>): void;
   go(route: Route): void;
   toast(text: string, ms?: number): void;
+  offerUndo?(undo: () => void): void;
   prefs(): Prefs;
   savePrefs(p: Partial<Prefs>): void;
   nowSec(): number;
   persistUser(): void;
   unlockPin(pin: string): boolean;
   selectProfile(id: string): void;
+  setAnonymous?(enabled: boolean): void;
   /** Abre os detalhes de um filme/série. */
   openDetail(item: Item): void;
   /** Reproduz um programa passado (catch-up) de um canal. */

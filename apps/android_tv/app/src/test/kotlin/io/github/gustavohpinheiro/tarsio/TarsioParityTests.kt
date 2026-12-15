@@ -205,6 +205,31 @@ class Part1To4ViewModelTests : VmTest() {
         assertTrue(c.calls.contains("clear:e1"))
     }
 
+    @Test fun sessaoAnonimaPermiteDesmarcarAssistido() = runTest(dispatcher) {
+        val movie = item("m1", MediaKind.MOVIE, "Filme")
+        val c = StubCore()
+        c.watched.add("m1")
+        c.setAnonymous(true)
+        val vm = WatchedViewModel(c, dispatcher)
+        vm.setWatched(movie, false)
+        advanceUntilIdle()
+        assertFalse("m1" in c.watched)
+        assertTrue(c.calls.contains("clear:m1"))
+    }
+
+    @Test fun desmarcarPermiteDesfazer() = runTest(dispatcher) {
+        val movie = item("m1", MediaKind.MOVIE, "Filme")
+        val c = StubCore().apply { watched.add("m1") }
+        val vm = WatchedViewModel(c, dispatcher)
+        vm.removeWithUndo(movie)
+        advanceTimeBy(1)
+        assertFalse("m1" in c.watched)
+        assertTrue(vm.canUndo.value)
+        vm.undoRemoval()
+        advanceUntilIdle()
+        assertTrue("m1" in c.watched)
+    }
+
     @Test fun movieDetailCarregaMetadadosEVotoEVersao() = runTest(dispatcher) {
         val m1 = item("m1", MediaKind.MOVIE, "Matrix").copy(year = 1999)
         val m2 = item("m2", MediaKind.MOVIE, "Matrix 4K").copy(sourceId = "s2", year = 1999)

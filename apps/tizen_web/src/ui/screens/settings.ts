@@ -309,6 +309,23 @@ export class SettingsScreen extends MainScreen {
     const set = (patch: Record<string, unknown>) => this.ctx.dispatch({ type: 'set_settings', patch });
     switch (id) {
       case 'profiles': {
+        if (this.ctx.core.raw.anonymous && this.ctx.core.raw.set_anonymous) rows.push({ label: tr('anonymous.mode'), value: tr(this.ctx.core.raw.anonymous() ? 'common.on' : 'common.off'), run: () => {
+          const enabled = !this.ctx.core.raw.anonymous?.();
+          if (enabled) this.ctx.modal.confirm(tr('anonymous.description'), () => { this.ctx.setAnonymous?.(true); this.refresh(); });
+          else { this.ctx.setAnonymous?.(false); this.refresh(); }
+        } });
+        if (this.ctx.core.raw.clear_history) rows.push({ label: tr('history.clear'), run: () => {
+          const profile = this.ctx.resume.activeProfile();
+          this.ctx.modal.confirm(tr('history.clear_confirm'), () => {
+            const state = JSON.parse(this.ctx.core.raw.profiles()) as { auth_pending: boolean };
+            if (state.auth_pending || this.ctx.resume.activeProfile() !== profile) return;
+            this.ctx.resume.clearHistory();
+            this.ctx.core.raw.clear_history?.();
+            this.ctx.persistUser();
+            this.ctx.refresh();
+            this.refresh();
+          });
+        } });
         const state = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; child: boolean; has_pin: boolean; ask_pin_on_open: boolean; avatar?: { gallery: number; tmdb_path?: string } }[]; active: string };
         for (const profile of state.profiles) {
           rows.push({ label: (profile.has_pin ? '🔒 ' : '') + profile.name, avatar: profile.avatar, value: profile.id === state.active ? '●' : '', run: () => {

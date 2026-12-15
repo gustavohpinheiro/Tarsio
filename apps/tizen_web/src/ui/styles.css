@@ -15,6 +15,9 @@
   --muted: #aebdce;
   --accent: #00c2ff;
   --accent-dim: #006887;
+  --badge-bg: #00c2ff;
+  --badge-text: #0d1b30;
+  --accent-rgb: 0,194,255;
   --danger: #e0645c;
   --warn: #f5a623;
   --radius: 12px;
@@ -1876,15 +1879,15 @@ body.theme-light .card-i {
 .hero-info { width: 45%; top: 30px; bottom: auto; }
 body.light .hero-info { width: 45%; }
 .hero-title { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.1; max-height: 110px; overflow-wrap: break-word; }
-.hero-category { display: inline-block; color: #0d1b30; background: #00c2ff; border-radius: 20px; padding: 5px 16px; font-size: 19px; font-weight: 700; margin-bottom: 10px; }
+.hero-category { display: inline-block; color: var(--badge-text); background: var(--badge-bg); border-radius: 20px; padding: 5px 16px; font-size: 19px; font-weight: 700; margin-bottom: 10px; }
 .hero-category:empty { display: none; }
 .hero-meta { color: var(--muted); }
 .pc-badge { top: 8px; left: 8px; right: auto; width: 40px; height: 40px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 24px; }
 .pc-imdb { color: #fff; }
 .imdb-star, .imdb-line .imdb-star, .pc-fav { color: #f5a623; }
 .skel-card, .skel-title { animation: none; }
-body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: #00c2ff; color: #0d1b30; }
-body.theme-light .hero-category { color: #0d1b30; }
+body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: var(--badge-bg); color: var(--badge-text); }
+body.theme-light .hero-category { color: var(--badge-text); }
 
 /* Rodada C: número do canal digitado fora do player. */
 .channel-entry-indicator { position: absolute; z-index: 200; top: 48px; right: 70px; padding: 12px 24px; color: white; background: rgba(0,0,0,.82); font-size: 46px; border-radius: 8px; display: none; }
@@ -1905,7 +1908,7 @@ body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px
 :root {
   --surface-gradient: linear-gradient(155deg, #223b5e, #162a46);
   --menu-gradient: linear-gradient(to bottom, #192f4e, #101f35);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,194,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
+  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(var(--accent-rgb),.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
   --surface-border: rgba(255,255,255,.08);
   --surface-shadow: 0 10px 26px rgba(0,0,0,.22);
   --radius: 15px;
@@ -1922,7 +1925,7 @@ body.theme-light {
    ~40 ms once moved to a layer). */
 .splash { background: var(--app-gradient); }
 body:not(.native-video-visible):not(.has-player) #stage::before { content: ""; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: var(--app-gradient); pointer-events: none; will-change: transform; transform: translateZ(0); }
-.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); box-shadow: 1px 0 0 rgba(0,194,255,.10); }
+.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); box-shadow: 1px 0 0 rgba(var(--accent-rgb),.10); }
 .col, .modal, .setting, .pcard, .poster, .rcard, .search-box { background: var(--surface-gradient); border: 1px solid var(--surface-border); box-shadow: var(--surface-shadow); }
 .detail .info { padding: 30px; background: var(--surface-gradient); border: 1px solid var(--surface-border); border-radius: var(--radius); box-shadow: var(--surface-shadow); }
 .detail .cover { box-shadow: var(--surface-shadow); }
@@ -2255,4 +2258,12 @@ body.theme-light .field.focus input, body.theme-light .field.focus select { bord
 .profile-avatar-frame { display: inline-block; width: 44px; height: 44px; flex: 0 0 44px; overflow: hidden; border-radius: 50%; vertical-align: middle; margin-right: 12px; }
 .profile-avatar-frame .profile-avatar { display: block; width: 100%; height: 100%; margin: 0; border-radius: 0; }
 .menu-profile .profile-avatar-frame { width: 32px; height: 32px; flex-basis: 32px; margin: 0; }
+
+body.anonymous { --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; --badge-bg: #b48cff; --accent-rgb: 180,140,255; }
+body.anonymous { --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d); }
+body.theme-light.anonymous { --accent: #6b4fa8; --accent-dim: #533a89; --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168; --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(107,79,168,.09), transparent 42%), linear-gradient(135deg, #f9fbfe, #f4f7fb 52%, #e6f0fa); }
+body.theme-light.anonymous .player { --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; }
+.anonymous-badge { display: none; }
+.undo-toast { bottom: 110px; cursor: pointer; }
+body.anonymous .anonymous-badge { display: inline; font-size: 13px; color: var(--accent); }
 .avatar-choice .profile-avatar-frame { width: 54px; height: 54px; margin: 0; }

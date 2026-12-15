@@ -56,7 +56,7 @@ export abstract class MainScreen implements Screen {
     const profile = state.profiles.find(p => p.id === state.active);
     if (profile) {
       const index = this.items.length;
-      const item = h('div', { class: 'menu-item menu-profile focusable' }, profile.avatar ? avatarImage(profile.avatar, profile.name) : h('div', { class: 'menu-profile-fallback', text: profile.name.slice(0, 1).toUpperCase() }), h('span', { class: 'ell', text: profile.name }));
+      const item = h('div', { class: 'menu-item menu-profile focusable' }, profile.avatar ? avatarImage(profile.avatar, profile.name) : h('div', { class: 'menu-profile-fallback', text: profile.name.slice(0, 1).toUpperCase() }), h('span', { class: 'ell', text: profile.name }), h('span', { class: 'anonymous-badge', text: '◉ ' + tr('anonymous.badge') }));
       item.addEventListener('mouseenter', () => { this.menuIdx = index; this.setZone('menu'); });
       item.addEventListener('click', () => this.openProfiles());
       this.items.push(item);
@@ -109,8 +109,14 @@ export abstract class MainScreen implements Screen {
 
   private openProfiles(): void {
     const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; name: string; has_pin: boolean; avatar?: Avatar }[] };
-    if (state.profiles.length <= 1) { this.ctx.go('settings'); return; }
-    this.ctx.modal.choose(tr('profile.select'), state.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id, selected: p.id === state.active })), id => this.ctx.selectProfile(id));
+    this.ctx.modal.choose(tr('profile.select'), [
+      ...state.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id, selected: p.id === state.active })),
+      ...(this.ctx.core.raw.anonymous && this.ctx.core.raw.set_anonymous ? [{ label: tr('anonymous.mode') + ': ' + tr(this.ctx.core.raw.anonymous() ? 'common.on' : 'common.off'), value: '__anonymous__', selected: false }] : []),
+    ], id => {
+      if (id !== '__anonymous__') { this.ctx.selectProfile(id); return; }
+      if (this.ctx.core.raw.anonymous?.()) this.ctx.setAnonymous?.(false);
+      else this.ctx.modal.confirm(tr('anonymous.description'), () => this.ctx.setAnonymous?.(true));
+    });
   }
 
   private paintMenu(): void {

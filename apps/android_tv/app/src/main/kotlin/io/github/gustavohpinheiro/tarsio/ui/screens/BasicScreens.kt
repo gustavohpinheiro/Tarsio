@@ -137,6 +137,7 @@ fun SideRail(
     activeProfile: ProfileInfo? = null,
     onSwitchProfile: (() -> Unit)? = null,
     compact: Boolean = false,
+    anonymous: Boolean = false,
 ) {
     val colors = TarsioTheme.colors
     val animated = LocalAnimations.current
@@ -211,7 +212,7 @@ fun SideRail(
                     ) {
                         ProfileAvatar(activeProfile, Modifier.size(24.dp))
                         if (expanded) Text(
-                            activeProfile.name,
+                            activeProfile.name + if (anonymous) " ◉ " + stringResource(R.string.anonymous_badge) else "",
                             fontSize = 13.sp,
                             color = colors.muted,
                             maxLines = 1,

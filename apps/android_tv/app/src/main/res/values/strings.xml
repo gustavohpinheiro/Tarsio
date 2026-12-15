@@ -432,4 +432,12 @@
     <string name="avatar_pick_image">Escolha uma imagem</string>
     <string name="avatar_loading">Buscando imagens...</string>
     <string name="avatar_pin">Entre no perfil para alterar o avatar</string>
+    <string name="anonymous_mode">Modo anônimo</string>
+    <string name="history_clear">Limpar histórico</string>
+    <string name="history_removed_undo">Removido · Desfazer</string>
+    <string name="history_remove_confirm">Remover do histórico?</string>
+    <string name="history_hint">Segure OK no cartão para remover do histórico.</string>
+    <string name="history_clear_confirm">Limpar o histórico deste perfil?</string>
+    <string name="anonymous_badge">Anônimo</string>
+    <string name="anonymous_description">O histórico não será salvo nesta sessão. Favoritos e configurações alterados continuam sendo salvos.</string>
 </resources>

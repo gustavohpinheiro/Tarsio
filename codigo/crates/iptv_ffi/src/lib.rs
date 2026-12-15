@@ -10,7 +10,7 @@ mod types;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use iptv_app::i18n::{self, Lang};
 use iptv_app::{Action, Screen};
@@ -48,12 +48,15 @@ fn unix_now() -> i64 {
 }
 
 type Res<T> = Result<T, FfiError>;
+type HistoryUndo = (i64, String, bool, Vec<iptv_store::HistoryProgressRow>);
+type RecentLiveUndo = (i64, String, usize, bool, Option<iptv_core::model::Channel>);
 type ChannelBindingsMap = Arc<HashMap<String, iptv_store::ChannelBinding>>;
 type SourceBindingsCache = Arc<Mutex<HashMap<String, (i64, ChannelBindingsMap)>>>;
 
 /// Núcleo do aplicativo exposto ao Android.
 #[derive(uniffi::Object)]
 pub struct Engine {
+    anonymous: AtomicBool,
     rt: Runtime,
     data_dir: PathBuf,
     active: Arc<Mutex<Option<String>>>,
@@ -501,6 +504,7 @@ impl Engine {
             let _ = rt.write(|st| st.migrate_legacy_epg_url(Some(u)));
         }
         Ok(Arc::new(Self {
+            anonymous: AtomicBool::new(false),
             rt,
             data_dir: dir,
             active: Arc::new(Mutex::new(active)),
@@ -513,6 +517,18 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ estado e eventos
+    /// Estado temporário da sessão; uma nova instância sempre começa desligada.
+    pub fn set_anonymous(&self, enabled: bool) {
+        if enabled {
+            self.anonymous.store(true, Ordering::SeqCst);
+            self.rt.set_anonymous(true);
+            self.rt.write(|_| ());
+        } else {
+            self.rt.set_anonymous(false);
+            self.anonymous.store(false, Ordering::SeqCst);
+        }
+    }
+    pub fn anonymous(&self) -> bool { self.anonymous.load(Ordering::SeqCst) }
     /// Revisão das regras de acesso alteradas por esta instância do núcleo.
     pub fn access_revision(&self) -> u64 { self.access_revision.load(Ordering::SeqCst) }
 
@@ -2398,11 +2414,12 @@ impl Engine {
         position_secs: i64,
         duration_secs: Option<i64>,
     ) -> Res<()> {
-        if matches!(kind, MediaKind::Live | MediaKind::Series) {
+        if self.anonymous() || matches!(kind, MediaKind::Live | MediaKind::Series) {
             return Ok(());
         }
         let pid = self.profile_id();
         Ok(self.rt.write(|st| {
+            if self.anonymous() { return Ok(()); }
             st.set_progress(
                 pid,
                 &source_id,
@@ -2419,6 +2436,77 @@ impl Engine {
         Ok(self
             .rt
             .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?)
+    }
+
+    pub fn clear_history(&self, expected_profile: i64) -> Res<()> {
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
+        let last = self.preference_key("last_live");
+        let recent = self.preference_key("recent_live");
+        self.rt.write(|st| st.clear_profile_history(pid, &last, &recent))?;
+        self.rt.take_last_channel("", "");
+        Ok(())
+    }
+
+    pub fn take_recent_live(&self, item: String, expected_profile: i64) -> Res<String> {
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
+        let last = self.preference_key("last_live");
+        let recent = self.preference_key("recent_live");
+        let Some((index, was_last)) = self.rt.write(|st| st.take_recent_live(&last, &recent, &item))? else { return Ok(String::new()); };
+        let previous = item.split_once('|').and_then(|(source, id)| self.rt.take_last_channel(source, id));
+        serde_json::to_string(&(pid, item, index, was_last, previous)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    pub fn restore_recent_live(&self, data: String) -> Res<()> {
+        if data.is_empty() { return Ok(()); }
+        let (pid, item, index, was_last, previous): RecentLiveUndo = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let _guard = self.rt.profile_guard();
+        if pid <= 0 || self.profile_id() != pid { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
+        let last = self.preference_key("last_live");
+        let recent = self.preference_key("recent_live");
+        self.rt.write(|st| st.restore_recent_live(&last, &recent, &item, index, was_last))?;
+        if let Some(channel) = previous { self.rt.restore_last_channel(channel); }
+        Ok(())
+    }
+
+    /// Remove progresso e devolve os dados necessários para desfazer.
+    pub fn take_progress(&self, kind: MediaKind, source: String, id: String, expected_profile: i64) -> Res<String> {
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
+        let series = match kind { MediaKind::Movie => false, MediaKind::Episode => true, _ => return Ok(String::new()) };
+        let store_kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
+        let rows = self.rt.write(|st| st.take_progress(pid, &source, store_kind, &id))?;
+        if rows.is_empty() { return Ok(String::new()); }
+        serde_json::to_string(&(pid, source, series, rows)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    /// Remove somente conclusões já carregadas e devolve os dados necessários para desfazer.
+    pub fn take_watched(&self, kind: MediaKind, source: String, id: String, expected_profile: i64) -> Res<String> {
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
+        let (store_kind, series) = match kind {
+            MediaKind::Movie => (CategoryKind::Vod, false),
+            MediaKind::Episode => (CategoryKind::Series, false),
+            MediaKind::Series => (CategoryKind::Series, true),
+            MediaKind::Live => return Ok(String::new()),
+        };
+        let rows = self.rt.write(|st| st.take_finished(pid, &source, store_kind, &id, series))?;
+        if rows.is_empty() { return Ok(String::new()); }
+        serde_json::to_string(&(pid, source, series || matches!(kind, MediaKind::Episode), rows)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    pub fn restore_watched(&self, data: String) -> Res<()> {
+        if data.is_empty() { return Ok(()); }
+        let (profile, source, series, rows): HistoryUndo = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let _guard = self.rt.profile_guard();
+        if profile <= 0 || self.profile_id() != profile { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
+        let kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
+        Ok(self.rt.write(|st| st.restore_history_rows(profile, &source, kind, &rows))?)
     }
 
     /// Marca ou desmarca um filme/episódio como assistido (persistente).
@@ -2835,9 +2923,19 @@ impl Engine {
 
     /// Leitura/gravação de pequenas preferências da casca (ex.: último canal visto).
     pub fn pref_get(&self, key: String) -> Option<String> {
+        let storage_key = self.preference_key(&key);
         self.rt
-            .read(|st| st.get_setting(&format!("pref:{key}")).ok().flatten())
+            .read(|st| st.get_setting(&storage_key).ok().flatten())
             .filter(|v| !v.is_empty())
+    }
+
+    fn preference_key(&self, key: &str) -> String {
+        let profile = self.profile_id();
+        if profile != iptv_store::DEFAULT_PROFILE_ID && (key == "last_live" || key == "recent_live") {
+            format!("pref:profile:{profile}:{key}")
+        } else {
+            format!("pref:{key}")
+        }
     }
 
     /// A reprodução automática é ativada por padrão.
@@ -2847,10 +2945,23 @@ impl Engine {
     }
 
     pub fn pref_set(&self, key: String, value: Option<String>) -> Res<()> {
+        if self.anonymous() && (key == "last_live" || key == "recent_live" || key.starts_with("live.formats.")) {
+            return Ok(());
+        }
         let v = value.unwrap_or_default();
+        let storage_key = self.preference_key(&key);
         Ok(self
             .rt
-            .write(|st| st.set_setting(&format!("pref:{key}"), &v))?)
+            .write(|st| {
+                if self.anonymous() && (key == "last_live" || key == "recent_live" || key.starts_with("live.formats.")) { return Ok(()); }
+                st.set_setting(&storage_key, &v)
+            })?)
+    }
+
+    /// Preferência alterada deliberadamente pelo usuário no menu do player.
+    pub fn set_explicit_channel_formats(&self, source_id: String, value: String) -> Res<()> {
+        let key = format!("pref:live.formats.{source_id}");
+        Ok(self.rt.write(|st| st.set_setting(&key, &value))?)
     }
 
     pub fn set_language(&self, tag: String) {

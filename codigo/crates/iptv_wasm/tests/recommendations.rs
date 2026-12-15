@@ -14,6 +14,10 @@ fn votos_historico_e_explicacao_persistem_e_limpeza_ignora_historico_antigo() {
     e.toggle_vote(&a, 1);
     assert_eq!(e.toggle_vote(&c, -1), -1);
     let saved = e.user_json();
+    e.set_anonymous(true);
+    e.cache_record_use(&b, 1001);
+    assert_eq!(e.user_json(), saved);
+    e.set_anonymous(false);
     e.load_user_json(&saved).unwrap();
     assert_eq!(e.vote(&c), -1);
     e.recommendations_begin(1001, &[]);
