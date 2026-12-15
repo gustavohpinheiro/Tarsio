@@ -12,7 +12,7 @@ import { cancellation, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { concatAsync } from './blobs';
 import { createCoreWorker, openWorkerOrFallback } from './worker-rpc';
-import { isTizen } from './platform';
+import { importGuideStream } from './epg-stream';
 
 const EPG_RETENTION_PAST_SECS = 6 * 3600;
 const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
@@ -502,14 +502,41 @@ export class EpgManager {
     } catch (error) { raw.epg_import_source_abort?.(); throw error; }
   }
 
+  /** Sem Worker: o mesmo download em fluxo, mas alimentando o núcleo desta thread em fatias (sem acumular o XMLTV). */
+  private async refreshStreamInMain(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
+    signal: AbortSignal, pause: () => Promise<void>): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
+    const raw = this.raw();
+    if (!raw.epg_stream_begin || !raw.epg_source_page || typeof this.d.net.fetchStream !== 'function') return null;
+    return this.enqueue(async () => {
+      const result = await importGuideStream(raw, this.d.net, { id, url, now: this.d.nowSec(), userAgent: this.prefs().userAgent || undefined,
+        prior, cached: !!manifest }, { signal, prefix: 'background.epg.', beforeRead: pause });
+      if (result.unchanged) return result;
+      const count = result.stats?.epg_channels ?? 0;
+      const generated: WindowManifest = { generation: `${Date.now()}-${Math.random().toString(36).slice(2)}`, pages: Math.ceil(count / EPG_PAGE_SIZE) };
+      try {
+        for (let page = 0; page < generated.pages; page++) {
+          if (signal.aborted) throw new Error('cancelado');
+          await pause();
+          await this.d.blobs.put(this.pageKey(id, generated.generation, page), enc.encode(raw.epg_source_page!(id, page * EPG_PAGE_SIZE, EPG_PAGE_SIZE)), signal);
+          await nextFrame();
+        }
+        await this.d.blobs.put(this.windowKey(id), enc.encode(JSON.stringify(generated)), signal);
+      } catch (error) {
+        for (let i = 0; i < generated.pages; i++) void this.d.blobs.delete(this.pageKey(id, generated.generation, i));
+        throw error;
+      }
+      if (manifest && manifest.generation !== generated.generation) for (let i = 0; i < manifest.pages; i++) void this.d.blobs.delete(this.pageKey(id, manifest.generation, i));
+      try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
+      await this.rematchSliced(false, pause);
+      return result;
+    });
+  }
+
   private async refreshInWorker(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
     signal: AbortSignal, background: boolean, pause: () => Promise<void>): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
-    if (typeof Worker === 'undefined' || !this.raw().epg_stream_begin || !this.raw().epg_adopt_page) {
-      if (isTizen()) throw new Error('Worker de guia indisponível');
-      return null;
-    }
+    if (typeof Worker === 'undefined' || !this.raw().epg_stream_begin || !this.raw().epg_adopt_page) return null;
     const worker = await openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled() }], signal);
-    if (!worker) { if (isTizen()) throw new Error('Worker de guia indisponível'); return null; }
+    if (!worker) return null;
     const control = () => worker.setRefreshControl(background && this.d.isPlaying(), 0);
     control(); const timer = setInterval(control, 250);
     let generated: WindowManifest | null = null;
@@ -605,12 +632,9 @@ export class EpgManager {
 
   private async matchExistingInWorker(incremental: boolean, pause?: () => Promise<void>): Promise<boolean> {
     const raw = this.raw();
-    if (typeof Worker === 'undefined' || !raw.epg_channels_for_match || !raw.epg_restore_binding_page || !raw.epg_clear_bindings || !raw.epg_source_page) {
-      if (isTizen()) throw new Error('Worker de casamento indisponível');
-      return false;
-    }
+    if (typeof Worker === 'undefined' || !raw.epg_channels_for_match || !raw.epg_restore_binding_page || !raw.epg_clear_bindings || !raw.epg_source_page) return false;
     const worker = await openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled() }]);
-    if (!worker) { if (isTizen()) throw new Error('Worker de casamento indisponível'); return false; }
+    if (!worker) return false;
     const control = () => worker.setRefreshControl(this.d.isPlaying(), 0);
     control(); const timer = setInterval(control, 250);
     const generation = `match-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -713,7 +737,8 @@ export class EpgManager {
           }
         }, requireStream: () => background };
       const manifest = await this.windowManifest(id);
-      const workerResult = await this.refreshInWorker(id, url, prior, manifest, ctl.signal, background, opts.beforeRead);
+      const workerResult = await this.refreshInWorker(id, url, prior, manifest, ctl.signal, background, opts.beforeRead)
+        ?? await this.refreshStreamInMain(id, url, prior, manifest, ctl.signal, opts.beforeRead);
       if (workerResult) {
         states[id] = workerResult.unchanged ? { ...prior, checkedAt: this.d.nowSec() } :
           { ...workerResult.meta, size: workerResult.meta.size ?? workerResult.received, checkedAt: this.d.nowSec() };

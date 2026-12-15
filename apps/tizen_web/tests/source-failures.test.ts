@@ -279,7 +279,7 @@ describe('atualização de fonte com servidor HTTP real e núcleo WASM', () => {
     const manager = new EpgManager({ core, blobs, net: new FastNet(), store: new Store(new MemoryKV()), nowSec: () => 1_750_000_000,
       isPlaying: () => false, onUserDataChanged: () => {}, status: () => {} });
     const [source] = await manager.addSource('Guia', `${base}/lista`);
-    expect(await blobs.get(`epg:${source.id}`)).not.toBeNull();
+    expect(await blobs.listKeys!('epg-window:')).not.toHaveLength(0);
     manager.dispose(); raw.free();
   });
 
@@ -304,7 +304,7 @@ describe('atualização de fonte com servidor HTTP real e núcleo WASM', () => {
       const manager = new EpgManager({ core, blobs, net, store, nowSec: () => 1_750_000_000,
         isPlaying: () => false, onUserDataChanged: () => {}, status: () => {} });
       const sources = await manager.addSource('Guia', `${base}/lista`);
-      expect(await blobs.get(`epg:${sources[0].id}`)).not.toBeNull();
+      expect(await blobs.listKeys!('epg-window:')).not.toHaveLength(0);
       manager.dispose();
     } else {
       store.save('secrets', { secret: 'SEGREDO' });
