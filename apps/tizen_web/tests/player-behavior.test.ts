@@ -190,6 +190,24 @@ it('aplica aspecto persistido antes de abrir e salva alterações via dependênc
   expect(order).toEqual(['aspect:4:3','aspect:4:3','open']); p.setAspect('16:9'); expect(save).toHaveBeenCalledWith('16:9');
 });
 
+it('sinaliza vídeo durante prévia, mini player e tela cheia até parar', () => {
+  const visible = vi.fn();
+  const adapter = { name:'avplay', on:vi.fn(), setAspect:vi.fn(), setRect:vi.fn(), stop:vi.fn(), open:vi.fn(async () => {}) };
+  const core = { raw: {}, playbackRequest: () => ({url:'http://example.invalid/canal', headers:{}}), snapshot: () => ({session:{channel:{id:'a',name:'A',live:true}},settings:{buffer_ms:1000,audio_passthrough:false}}) };
+  const deps = { adapter, core, onVideoVisibilityChanged:visible, net:{playbackUrl:(u:string)=>u}, toScreen:(r:unknown)=>r, nowSec:()=>0, resume:{setLastLive:vi.fn()}, altServers:()=>({servers:{},hosts:{}}) } as unknown as PlaybackDeps;
+  const player = new PlaybackController(deps);
+  player.preview('a', {x:100,y:100,w:400,h:300});
+  expect(visible).toHaveBeenLastCalledWith(true);
+  player.setRect({x:0,y:0,w:200,h:150});
+  expect(visible).toHaveBeenLastCalledWith(true);
+  player.stopPreview();
+  expect(visible).toHaveBeenLastCalledWith(false);
+  player.play(1,'http://example.invalid/canal',{},'a');
+  expect(visible).toHaveBeenLastCalledWith(true);
+  player.stopAll();
+  expect(visible).toHaveBeenLastCalledWith(false);
+});
+
 it('interrompe reprodução quando uma revisão torna o item inacessível', () => {
   let revision = 1;
   let allowed = true;

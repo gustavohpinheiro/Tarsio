@@ -35,6 +35,10 @@ try {
     const rail=new HRail({cardW:220,cardH:360,gap:22,viewportW:1450,render:(el,item)=>fillCard(el,item,{w:220,imgH:300,light:true})});
     const stage=document.createElement('div');stage.id='stage';const screen=document.createElement('div');screen.className='screen';stage.appendChild(screen);screen.append(grid.el,rail.el);document.body.appendChild(stage);await new Promise(resolve=>{if(css.sheet)resolve();else css.onload=resolve;});grid.setData(items.length,i=>items[i]);rail.setItems(items);
     const bg=getComputedStyle(stage,'::before').backgroundImage, screenBg=getComputedStyle(screen).backgroundColor;if(!bg.includes('gradient')||screenBg!=='rgba(0, 0, 0, 0)')throw Error('Degradê encoberto: '+bg+' '+screenBg);
+    document.body.classList.add('native-video');if(!getComputedStyle(stage,'::before').backgroundImage.includes('gradient'))throw Error('Degradê ausente no Tizen sem vídeo');
+    document.body.classList.add('native-video-visible');if(getComputedStyle(stage,'::before').content!=='none')throw Error('Degradê cobre vídeo nativo');
+    document.body.classList.remove('native-video-visible');document.body.classList.add('has-player');if(getComputedStyle(stage,'::before').content!=='none')throw Error('Degradê cobre player');
+    document.body.classList.remove('has-player','native-video');
     window.__focusBench={grid,rail,samples:[],mode:'grid',setMode(mode){this.mode=mode;this.samples=[];grid.el.style.display=mode==='grid'?'':'none';rail.el.style.display=mode==='rail'?'':'none';grid.setActive(mode==='grid');rail.setActive(mode==='rail');grid.setFocus(0);rail.setFocus(0);}};
     window.addEventListener('keydown', e=>{const b=window.__focusBench;const start=e.timeStamp;const handler=performance.now();if(b.mode==='grid'){const d=e.key==='ArrowDown'?6:1;b.grid.setFocus(b.grid.focusIndex+d);}else b.rail.setFocus(b.rail.focusIndex+1);const work=performance.now()-handler;const index=b.mode==='grid'?b.grid.focusIndex:b.rail.focusIndex;requestAnimationFrame(()=>b.samples.push({index,frame:performance.now()-start,work}));});
     window.__focusBench.setMode('grid');

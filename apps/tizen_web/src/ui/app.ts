@@ -331,6 +331,7 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
+      onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', adapter.name === 'avplay' && visible),
       ensureSeriesInfo: id => this.loader.ensureSeriesInfo(id),
       initialAspect: this.prefs().aspect,
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),

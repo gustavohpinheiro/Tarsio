@@ -32,6 +32,8 @@ export interface PlaybackDeps {
   initialAspect?: AspectMode;
   onAspectChanged?: (mode: AspectMode) => void;
   onOpenLive?: (id: string) => void;
+  /** Avisa antes de abrir vídeo e depois de pará-lo, inclusive prévias e mini player. */
+  onVideoVisibilityChanged?: (visible: boolean) => void;
   formatFor?: (id: string) => 'ts' | 'hls' | null;
   onFormatWorking?: (id: string, format: 'ts' | 'hls') => void;
   /** Converte retângulo da resolução base para a tela (escala do #stage). */
@@ -399,6 +401,7 @@ export class PlaybackController implements PlayerPort {
     }
     this.lastSaveMs = this.nowMs();
     if (!reconnect && a.live && !a.preview) this.d.onOpenLive?.(a.id);
+    this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(a.rect));
     this.d.adapter.setAspect(this.aspect);
     try {
@@ -507,6 +510,7 @@ export class PlaybackController implements PlayerPort {
     this.openGeneration++;
     this.clearStall();
     this.d.adapter.stop();
+    this.d.onVideoVisibilityChanged?.(false);
     this.currentId = null;
     this.currentUrl = null;
     this.lastOpen = null;
