@@ -100,6 +100,15 @@ describe('TMDb proxy', () => {
     expect((await tmdb(request('/movie/1'), env)).status).toBe(429);
     expect(fetch).not.toHaveBeenCalled();
   });
+  it('coalesces simultaneous requests for the same canonical query', async () => {
+    const { env, fetch } = setup();
+    let finish; fetch.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const a = tmdb(request('/movie/1?language=en'), env);
+    const b = tmdb(request('/movie/1?language=en-US'), env);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    finish(new Response('{"id":1}', { status: 200 }));
+    expect((await a).status).toBe(200); expect((await b).status).toBe(200);
+  });
   it('uses bearer authorization for v4 without adding the token to the URL', async () => {
     const { env, fetch } = setup(); env.TMDB_API_KEY = 'eyJfake-token';
     expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
