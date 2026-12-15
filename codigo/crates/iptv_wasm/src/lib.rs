@@ -1300,6 +1300,9 @@ impl Engine {
         self.inner.toggle_favorite(id)
     }
 
+    pub fn set_anonymous(&mut self, enabled: bool) { self.inner.set_anonymous(enabled); }
+    pub fn anonymous(&self) -> bool { self.inner.anonymous() }
+
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: f64) {
         self.inner.set_recommendation_watched(id, on, now as i64);
     }

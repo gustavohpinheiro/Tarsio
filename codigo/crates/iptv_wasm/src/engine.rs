@@ -614,6 +614,7 @@ pub struct PersonalData {
 }
 
 pub struct Engine {
+    anonymous: bool,
     core: Core,
     store: Store,
     home_preview: Store,
@@ -1018,8 +1019,13 @@ pub(crate) fn extension_of(url: &str) -> Option<String> {
 }
 
 impl Engine {
+    /// Modo de sessão, nunca serializado junto aos dados do usuário.
+    pub fn set_anonymous(&mut self, enabled: bool) { self.anonymous = enabled; }
+    pub fn anonymous(&self) -> bool { self.anonymous }
+
     pub fn new() -> Self {
         Self {
+            anonymous: false,
             core: Core::default(),
             store: Store::default(),
             home_preview: Store::default(),
@@ -1312,6 +1318,7 @@ impl Engine {
 
     /// Registra reproduções reais, sem incluir prévias nem tentativas de abertura.
     pub fn cache_record_use(&mut self, id: &str, now: i64) -> bool {
+        if self.anonymous { return false; }
         let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
             .or_else(|| self.preview_pos(id).map(|(kind, _)| kind))
             .or_else(|| self.home_pos(id).map(|(kind, _)| kind))
@@ -1378,6 +1385,7 @@ impl Engine {
 
     /// Converte o histórico anterior a esta versão quando o catálogo já está disponível.
     pub fn cache_seed_history(&mut self) {
+        if self.anonymous { return; }
         if self.history_seeded.get(&self.user.active_profile) == Some(&self.store.epoch) { return; }
         self.history_seeded.insert(self.user.active_profile.clone(), self.store.epoch);
         let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
@@ -1399,6 +1407,7 @@ impl Engine {
 
     /// Importa tipos e datas já conhecidos pela retomada anterior, sem precisar do catálogo.
     pub fn cache_import_history(&mut self, data: &str) -> Result<bool, String> {
+        if self.anonymous { return Ok(false); }
         if self.user.cache_history_migrated { return Ok(false); }
         let input: Vec<CacheUse> = serde_json::from_str(data).map_err(|e| e.to_string())?;
         let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
@@ -5201,7 +5210,7 @@ impl Engine {
     }
 
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
-        if self.user.profile_auth_pending { return; }
+        if self.anonymous || self.user.profile_auth_pending { return; }
         if self.preview_pos(id).is_none() && !self
             .store
             .by_id
@@ -5227,7 +5236,7 @@ impl Engine {
     }
 
     pub fn set_progress(&mut self, id: &str, pos: i64, dur: i64, now: i64) {
-        if self.user.profile_auth_pending { return; }
+        if self.anonymous || self.user.profile_auth_pending { return; }
         self.recommendation_revision += 1;
         // concluído (>95%): limpa para não ficar em "continuar assistindo"
         if iptv_core::resume::finished(pos, dur) {

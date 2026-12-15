@@ -71,6 +71,33 @@ fn engine(dir: &std::path::Path) -> Arc<Engine> {
 }
 
 #[test]
+fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.save_progress(MediaKind::Movie, "s".into(), "f".into(), 40, Some(100)).unwrap();
+    let at = e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap();
+    e.pref_set("last_live".into(), Some("antigo".into())).unwrap();
+    e.set_anonymous(true);
+    e.save_progress(MediaKind::Movie, "s".into(), "f".into(), 80, Some(100)).unwrap();
+    e.save_progress(MediaKind::Movie, "s".into(), "novo".into(), 50, Some(100)).unwrap();
+    e.set_watched(MediaKind::Movie, "s".into(), "outro".into(), true, Some(100)).unwrap();
+    e.pref_set("last_live".into(), Some("novo".into())).unwrap();
+    e.pref_set("theme_pref".into(), Some("light".into())).unwrap();
+    e.favorite_folder_create("pasta".into(), "Pasta".into()).unwrap();
+    assert!(e.favorite_folders().unwrap().iter().any(|f| f.id == "pasta"));
+    assert_eq!(e.pref_get("last_live".into()).as_deref(), Some("antigo"));
+    assert_eq!(e.pref_get("theme_pref".into()).as_deref(), Some("light"));
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), at);
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "novo".into()).unwrap(), None);
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "outro".into()).unwrap(), None);
+    drop(e);
+    let restored = engine(dir.path());
+    assert!(!restored.anonymous());
+    restored.save_progress(MediaKind::Movie, "s".into(), "novo".into(), 50, Some(100)).unwrap();
+    assert!(restored.progress_updated_at(MediaKind::Movie, "s".into(), "novo".into()).unwrap().is_some());
+}
+
+#[test]
 fn plano_e_limitador_reportam_erros_explicitamente() {
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());

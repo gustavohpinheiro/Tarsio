@@ -54,6 +54,7 @@ type SourceBindingsCache = Arc<Mutex<HashMap<String, (i64, ChannelBindingsMap)>>
 /// Núcleo do aplicativo exposto ao Android.
 #[derive(uniffi::Object)]
 pub struct Engine {
+    anonymous: Mutex<bool>,
     rt: Runtime,
     data_dir: PathBuf,
     active: Arc<Mutex<Option<String>>>,
@@ -501,6 +502,7 @@ impl Engine {
             let _ = rt.write(|st| st.migrate_legacy_epg_url(Some(u)));
         }
         Ok(Arc::new(Self {
+            anonymous: Mutex::new(false),
             rt,
             data_dir: dir,
             active: Arc::new(Mutex::new(active)),
@@ -513,6 +515,9 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ estado e eventos
+    /// Estado temporário da sessão; uma nova instância sempre começa desligada.
+    pub fn set_anonymous(&self, enabled: bool) { *lock(&self.anonymous) = enabled; }
+    pub fn anonymous(&self) -> bool { *lock(&self.anonymous) }
     /// Revisão das regras de acesso alteradas por esta instância do núcleo.
     pub fn access_revision(&self) -> u64 { self.access_revision.load(Ordering::SeqCst) }
 
@@ -2398,7 +2403,8 @@ impl Engine {
         position_secs: i64,
         duration_secs: Option<i64>,
     ) -> Res<()> {
-        if matches!(kind, MediaKind::Live | MediaKind::Series) {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous || matches!(kind, MediaKind::Live | MediaKind::Series) {
             return Ok(());
         }
         let pid = self.profile_id();
@@ -2430,7 +2436,8 @@ impl Engine {
         watched: bool,
         duration_secs: Option<i64>,
     ) -> Res<()> {
-        if matches!(kind, MediaKind::Live | MediaKind::Series) {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous || matches!(kind, MediaKind::Live | MediaKind::Series) {
             return Ok(());
         }
         let pid = self.profile_id();
@@ -2847,6 +2854,10 @@ impl Engine {
     }
 
     pub fn pref_set(&self, key: String, value: Option<String>) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous && (key == "last_live" || key == "recent_live" || key.starts_with("live.formats.")) {
+            return Ok(());
+        }
         let v = value.unwrap_or_default();
         Ok(self
             .rt
