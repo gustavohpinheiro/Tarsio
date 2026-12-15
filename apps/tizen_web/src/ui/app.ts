@@ -95,7 +95,6 @@ export class App implements Ctx {
     if (stage) {
       if (!this.statusIndicator) {
         this.statusIndicator = loadingIndicator(stage.label, true);
-        this.statusIndicator.querySelector('.loading-ring')?.remove();
         this.statusEl.appendChild(this.statusIndicator);
         this.statusProgress = h('div', { class: 'status-progress' });
         this.statusEl.appendChild(this.statusProgress);
@@ -1286,7 +1285,7 @@ export class App implements Ctx {
     if (stage) stage.querySelectorAll('.boot-overlay').forEach((el) => el.remove());
     clear(ui);
     const indicator = loadingIndicator(text);
-    if (!busy) indicator.querySelector('.loading-ring')?.remove();
+    if (!busy) indicator.querySelector('.loading-dots')?.remove();
     ui.appendChild(h('div', { class: 'splash' }, indicator));
   }
 }

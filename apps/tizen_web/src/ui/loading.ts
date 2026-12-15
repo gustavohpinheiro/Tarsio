@@ -10,7 +10,7 @@ function scheduleLightDots(): void {
     dotsTimer = undefined;
     const dots = document.querySelectorAll<HTMLElement>('.loading-dots');
     if (!dots.length) return;
-    if (!document.hidden && document.body.classList.contains('light')) {
+    if (!document.hidden) {
       dotsFrame = (dotsFrame + 1) % 3;
       for (let i = 0; i < dots.length; i++) {
         dots[i].textContent = lightDots(dotsFrame);
@@ -26,7 +26,6 @@ export function lightDots(frame: number): string { return '•'.repeat((frame % 
 export function loadingIndicator(label: string, compact = false): HTMLElement {
   const el = h('div', { class: 'loading-indicator' + (compact ? ' compact' : ''), attrs: { role: 'status', 'aria-live': 'polite' } },
     h('div', { class: 'loading-mark', html: LOGO_SVG }),
-    h('div', { class: 'loading-ring', attrs: { 'aria-hidden': 'true' } }),
     h('div', { class: 'loading-label-window' }, h('div', { class: 'loading-label', text: label })),
     h('span', { class: 'loading-dots', text: lightDots(dotsFrame), attrs: { 'aria-hidden': 'true' } }));
   scheduleLightDots();
