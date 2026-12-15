@@ -313,6 +313,35 @@ fn onboarding_estado_inicial_e_avanco() {
 }
 
 #[test]
+fn ffi_publica_codigo_de_falha_no_evento_e_no_snapshot() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/lista?password=SEGREDO", server.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut socket, _) = server.accept().unwrap();
+            let _ = socket.read(&mut [0; 2048]);
+            let (status, body) = if attempt == 0 { (200, M3U) } else { (503, "erro") };
+            write!(socket, "HTTP/1.1 {status} Status\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path()); e.dispatch(UiAction::OnboardingSkip);
+    let listener = Arc::new(Listener::default()); e.set_listener(Some(listener.clone()));
+    let id = e.add_source_m3u("Lista".into(), url, None, None).unwrap();
+    assert!(e.wait_idle(20_000));
+    e.refresh_source(id.clone()); assert!(e.wait_idle(20_000));
+    let source = e.snapshot().sources.into_iter().find(|source| source.id == id).unwrap();
+    assert_eq!(source.error_code.as_deref(), Some("provider_down"));
+    assert!(!source.error.unwrap().contains("SEGREDO"));
+    assert!(listener.events.lock().unwrap().iter().any(|event| matches!(event,
+        EngineEvent::SourceRefreshFailed { code, message, .. } if code == "provider_down" && !message.contains("SEGREDO"))));
+    assert_eq!(e.source_stats(id).unwrap().channels, 3);
+    worker.join().unwrap();
+}
+
+#[test]
 fn catalogo_paginas_busca_numero_e_listener() {
     let dir = tempfile::tempdir().unwrap();
     let base = serve(|_| M3U.to_string());

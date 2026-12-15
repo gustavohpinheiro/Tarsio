@@ -755,6 +755,8 @@ impl Engine {
 
     pub fn imdb_queue_begin(&mut self) { self.inner.imdb_queue_begin(); }
 
+    pub fn imdb_queue_begin_all(&mut self) { self.inner.imdb_queue_begin_all(); }
+
     pub fn imdb_queue_begin_unrated(&mut self, dataset_at: f64) { self.inner.imdb_queue_begin_unrated(dataset_at as i64); }
 
     pub fn imdb_queue_step(&mut self, limit: u32) -> Result<bool, JsError> {
@@ -1092,6 +1094,10 @@ impl Engine {
 
     pub fn epg_import_source_step(&mut self, limit: usize) -> Result<bool, JsError> {
         self.inner.epg_import_source_step(limit).map_err(js)
+    }
+
+    pub fn epg_import_source_abort(&mut self) {
+        self.inner.epg_import_source_abort();
     }
 
     pub fn epg_import_source_finish(&mut self, now: f64) -> Result<String, JsError> {

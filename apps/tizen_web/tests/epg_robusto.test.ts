@@ -32,6 +32,41 @@ function xmltvTs(sec: number): string {
 }
 
 describe('EPG robusto v2 (wasm + EpgManager)', () => {
+  it('importa itens completos de XMLTV sem fechamento e conserva aviso', async () => {
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    const store = new Store(new MemoryKV()); const blobs = new MemBlobs(); const now = 1_750_000_000;
+    raw.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 tvg-id="a",Canal\nhttp://srv.invalid/1.ts\n'), null);
+    const xml = `<tv><channel id="a"><display-name>Canal</display-name></channel><programme channel="a" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Disponível</title></programme>`;
+    const mgr = new EpgManager({ core, store, blobs, nowSec: () => now, isPlaying: () => false,
+      onUserDataChanged: () => {}, net: { fetchBytes: async () => new TextEncoder().encode(xml) } as unknown as Net });
+    const [source] = await mgr.addSource('Guia', 'http://example.invalid/epg', true);
+    const id = core.page('live', '', 0, 1).items[0].id;
+    expect(core.nowNext([id], now)[id]?.now?.t).toBe('Disponível');
+    expect(mgr.sources().find(s => s.id === source.id)?.last_error).toBe('epg_incomplete');
+    expect(await blobs.get(`epg:${source.id}`)).not.toBeNull();
+    mgr.dispose(); raw.free();
+  });
+  it('preserva o cache e a grade quando o XML de atualização é inválido', async () => {
+    const raw = new wasm.Engine();
+    const core = new Core(raw, () => '');
+    const store = new Store(new MemoryKV());
+    const blobs = new MemBlobs();
+    const now = 1_750_000_000;
+    raw.load_m3u('s1', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 tvg-id="a",Canal\nhttp://srv.invalid/1.ts\n'), null);
+    const valid = `<tv><channel id="a"><display-name>Canal</display-name></channel><programme channel="a" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Programa anterior</title></programme></tv>`;
+    let response = valid;
+    const mgr = new EpgManager({ core, store, blobs, nowSec: () => now, isPlaying: () => false,
+      onUserDataChanged: () => {}, net: { fetchBytes: async () => new TextEncoder().encode(response) } as unknown as Net });
+    const [source] = await mgr.addSource('Guia', 'http://example.invalid/epg', true);
+    const oldBytes = await blobs.get(`epg:${source.id}`);
+    const id = core.page('live', '', 0, 1).items[0].id;
+    expect(core.nowNext([id], now)[id]?.now?.t).toBe('Programa anterior');
+    response = '<tv><channel';
+    await expect(mgr.refreshSource(source.id)).rejects.toThrow();
+    expect(await blobs.get(`epg:${source.id}`)).toEqual(oldBytes);
+    expect(core.nowNext([id], now)[id]?.now?.t).toBe('Programa anterior');
+    mgr.dispose(); raw.free();
+  });
   it('importa em fatias, poda fonte inferior, migra e apaga blob legado', async () => {
     const raw = new wasm.Engine();
     const core = new Core(raw, () => '');

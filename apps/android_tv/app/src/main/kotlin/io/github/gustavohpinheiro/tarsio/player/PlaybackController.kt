@@ -21,6 +21,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.iptv_ffi.PlaybackInfo
 
+internal fun classifyMedia3Error(error: PlaybackException): PlayerFault {
+    val causes = generateSequence<Throwable>(error) { it.cause }.take(8).toList()
+    val http = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+    return PlayerFaults.classify(error.errorCode, http, causes)
+}
+
 /** Uma faixa (áudio ou legenda) selecionável. */
 data class TrackOption(val label: String, val selected: Boolean, val group: Int, val index: Int)
 
@@ -133,17 +139,10 @@ class PlaybackController(
             override fun onTracksChanged(tracks: Tracks) = publish()
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) = publish()
             override fun onPlayerError(error: PlaybackException) {
-                _status.value = _status.value.copy(fault = classify(error), playing = false, buffering = false)
+                _status.value = _status.value.copy(fault = classifyMedia3Error(error), playing = false, buffering = false)
             }
         })
         return p
-    }
-
-    /** Traduz o erro do Media3 para [PlayerFault] (procura o status HTTP e as causas). */
-    private fun classify(e: PlaybackException): PlayerFault {
-        val causes = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
-        val http = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
-        return PlayerFaults.classify(e.errorCode, http, causes)
     }
 
     private fun publish() {

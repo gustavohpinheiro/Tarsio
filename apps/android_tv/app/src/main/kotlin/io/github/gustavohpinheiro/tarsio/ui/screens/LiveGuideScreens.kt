@@ -329,7 +329,8 @@ fun GuideScreen(vm: GuideViewModel, child: Boolean, onPlay: (MediaItem) -> Unit)
                 item { TvButton(stringResource(R.string.guide_add_source), { vm.addSource(sourceName, sourceUrl); sourceName = ""; sourceUrl = "" }) }
                 itemsIndexed(st.sources, key = { _, source -> source.id }) { _, source ->
                     Column {
-                        Text(source.name + "  " + stringResource(R.string.duration_minutes, source.offsetMinutes.toString()) + (source.lastError?.let { " · $it" } ?: ""))
+                        val sourceWarning = if (source.lastError == "epg_incomplete") stringResource(R.string.epg_incomplete_warning) + " [epg_incomplete]" else source.lastError
+                        Text(source.name + "  " + stringResource(R.string.duration_minutes, source.offsetMinutes.toString()) + (sourceWarning?.let { " · $it" } ?: ""))
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TvButton(if (source.enabled) "✓" else "○", { vm.enableSource(source.id, !source.enabled) })
                             TvButton("↑", { vm.moveSource(source.id, -1) })

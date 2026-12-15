@@ -45,6 +45,8 @@ pub struct XmltvStats {
     pub missing_timezone: u64,
     /// Programas descartados por data inválida ou ausente.
     pub skipped_invalid: u64,
+    /// O arquivo terminou antes do fechamento de `tv`; itens completos foram mantidos.
+    pub incomplete: bool,
 }
 
 /// Converte `AAAAMMDDhhmmss ±hhmm` em instante Unix UTC.
@@ -232,6 +234,8 @@ pub struct XmltvReader<R: BufRead> {
     field: Option<Field>,
     text: String,
     stats: XmltvStats,
+    root_seen: bool,
+    root_closed: bool,
     done: bool,
 }
 
@@ -244,6 +248,8 @@ impl<R: BufRead> XmltvReader<R> {
             field: None,
             text: String::new(),
             stats: XmltvStats::default(),
+            root_seen: false,
+            root_closed: false,
             done: false,
         }
     }
@@ -362,9 +368,17 @@ impl<R: BufRead> XmltvReader<R> {
                 .read_event_into(buf)
                 .map_err(|e| XmltvError::Xml(e.to_string()))?;
             match ev {
-                Event::Eof => return Ok(None),
+                Event::Eof => {
+                    if !self.root_seen { return Err(XmltvError::Xml("raiz XMLTV ausente".into())); }
+                    self.stats.incomplete = !self.root_closed;
+                    return Ok(None);
+                }
                 Event::Start(e) => {
                     let name = e.local_name().as_ref().to_string();
+                    if !self.root_seen {
+                        if name != "tv" { return Err(XmltvError::Xml("raiz XMLTV inválida".into())); }
+                        self.root_seen = true;
+                    }
                     match name.as_str() {
                         "channel" => {
                             self.ctx = Ctx::Channel(XmltvChannel {
@@ -378,6 +392,11 @@ impl<R: BufRead> XmltvReader<R> {
                     }
                 }
                 Event::Empty(e) => {
+                    if !self.root_seen {
+                        if e.local_name().as_ref() != "tv" { return Err(XmltvError::Xml("raiz XMLTV inválida".into())); }
+                        self.root_seen = true;
+                        self.root_closed = true;
+                    }
                     if e.local_name().as_ref() == "icon" {
                         self.icon(&e);
                     }
@@ -429,6 +448,7 @@ impl<R: BufRead> XmltvReader<R> {
                             }
                             _ => self.field = None,
                         },
+                        "tv" => self.root_closed = true,
                         _ => {}
                     }
                 }
@@ -476,6 +496,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xmltv_sem_fechamento_preserva_itens_completos_e_avisa() {
+        let xml = b"<tv><channel id='a'><display-name>A</display-name></channel>";
+        let mut items = Vec::new();
+        let stats = for_each(&xml[..], |item| items.push(item)).unwrap();
+        assert!(stats.incomplete);
+        assert_eq!(stats.channels, 1);
+        assert_eq!(items.len(), 1);
+        assert!(for_each(&b"<html>erro</html>"[..], |_| {}).is_err());
+    }
 
     #[test]
     fn t_a3_entidades() {

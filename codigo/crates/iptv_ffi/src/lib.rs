@@ -82,16 +82,20 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
     let sources = s
         .sources
         .iter()
-        .map(|src| SourceInfo {
-            id: src.id.clone(),
-            name: src.name.clone(),
-            kind: src.kind.into(),
-            url: src.url.clone(),
-            username: src.username.clone(),
-            user_agent: src.user_agent.clone(),
-            refresh_hours: src.refresh_hours,
-            busy: busy.contains(&src.id),
-            error: rt.last_error(&src.id),
+        .map(|src| {
+            let failure = rt.last_error_details(&src.id);
+            SourceInfo {
+                id: src.id.clone(),
+                name: src.name.clone(),
+                kind: src.kind.into(),
+                url: src.url.clone(),
+                username: src.username.clone(),
+                user_agent: src.user_agent.clone(),
+                refresh_hours: src.refresh_hours,
+                busy: busy.contains(&src.id),
+                error: failure.as_ref().map(|(message, _)| message.clone()),
+                error_code: failure.map(|(_, code)| code),
+            }
         })
         .collect::<Vec<_>>();
     let active_id = lock(active)
@@ -548,8 +552,8 @@ impl Engine {
                 });
                 l.on_state(build_snapshot(&rt, &active));
             }
-            RuntimeEvent::SourceRefreshFailed { source_id, message } => {
-                l.on_event(EngineEvent::SourceRefreshFailed { source_id, message });
+            RuntimeEvent::SourceRefreshFailed { source_id, message, code } => {
+                l.on_event(EngineEvent::SourceRefreshFailed { source_id, message, code });
                 l.on_state(build_snapshot(&rt, &active));
             }
             RuntimeEvent::EpgImported { programmes } => {

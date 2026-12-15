@@ -4,7 +4,7 @@ use std::io::Write;
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use iptv_ratings::{DataFile, Kind, NeededSet, RatingsJob};
+use iptv_ratings::{DataFile, Kind, NeededSet, RatingsJob, RatingsOnlyJob};
 
 fn gz(text: &str) -> Vec<u8> {
     let mut e = GzEncoder::new(Vec::new(), Compression::fast());
@@ -118,6 +118,46 @@ fn gzip_truncado_e_ordem_invalida_dao_erro() {
     let z = gz(AKAS);
     job.push(&z[..z.len() / 2]).unwrap();
     assert!(job.end().is_err(), "download cortado precisa falhar");
+}
+
+#[test]
+fn gzip_sem_rodape_completo_falha() {
+    let z = gz(AKAS);
+    for missing in 1..=8 {
+        let mut job = RatingsJob::new(needed(), 2026);
+        job.begin(DataFile::Akas).unwrap();
+        for chunk in z[..z.len() - missing].chunks(7) { job.push(chunk).unwrap(); }
+        assert!(job.end().is_err(), "faltam {missing} bytes do rodapé");
+    }
+}
+
+#[test]
+fn gzip_com_crc_ou_tamanho_corrompido_falha() {
+    let z = gz(AKAS);
+    for offset in [8, 4] {
+        let mut broken = z.clone();
+        let index = broken.len() - offset;
+        broken[index] ^= 1;
+        let mut job = RatingsJob::new(needed(), 2026);
+        job.begin(DataFile::Akas).unwrap();
+        let mut failed = false;
+        for chunk in broken.chunks(7) {
+            if job.push(chunk).is_err() { failed = true; break; }
+        }
+        assert!(failed || job.end().is_err(), "rodapé corrompido aceito");
+    }
+}
+
+#[test]
+fn html_no_lugar_de_tsv_e_rejeitado() {
+    let mut full = RatingsJob::new(needed(), 2026);
+    full.begin(DataFile::Akas).unwrap();
+    full.push(b"<html>erro</html>\n").unwrap();
+    assert!(full.end().is_err());
+    let mut ratings = RatingsOnlyJob::new(["tt0000001"]);
+    ratings.begin().unwrap();
+    ratings.push(b"<html>erro</html>\n").unwrap();
+    assert!(ratings.end().is_err());
 }
 
 #[test]

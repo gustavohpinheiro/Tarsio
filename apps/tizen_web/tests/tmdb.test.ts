@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { Core } from '../src/core/engine';
+import type { Net } from '../src/core/net';
 import { ImdbManager } from '../src/core/imdb';
 import { estimateSecs, RateLimiter, retryDelaySecs, scrub, SECRET_REF, TmdbManager, type SleepFn } from '../src/core/tmdb';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
-import { allKeys, rowOf } from '../src/ui/strings';
+import { allKeys, rowOf, setLang } from '../src/ui/strings';
 import type { EngineApi, TmdbSessionApi } from '../src/types';
 
 const { Engine: RulesEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
@@ -195,6 +196,39 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.items().find((i) => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe('tt0000001');
   });
 
+  it('refazer notas não serializa o estado repetidamente durante falha de rede', async () => {
+    const s = setup(goodTmdb);
+    const serializa = vi.spyOn(s.e, 'imdb_state_json');
+    (s.n.net as unknown as { open: () => Promise<unknown> }).open = () => Promise.reject(new Error('falha'));
+    await s.imdb.run({ redo: true, full: true, ratings: false });
+    expect(s.imdb.state.error).toBeTruthy();
+    expect(serializa.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('refazer notas inclui itens já casados e só os substitui depois do download', async () => {
+    const s = setup(goodTmdb);
+    const before = s.e.imdb_state_json();
+    let fail!: (reason: Error) => void; let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const net = s.n.net as unknown as Net;
+    const original = net.open.bind(net);
+    (s.n.net as unknown as { open: typeof original }).open = () => { started(); return new Promise((_resolve, reject) => { fail = reject; }); };
+    const work = s.imdb.run({ redo: true, full: true, ratings: false });
+    await ready; expect(s.e.imdb_state_json()).toBe(before);
+    fail(new Error('falha')); await work;
+    expect(s.e.imdb_state_json()).toBe(before);
+    (s.n.net as unknown as { open: typeof original }).open = async (url, options) => {
+      if (!url.includes('datasets.imdbws.com')) return original(url, options);
+      const data = gz(url.includes('akas') ? AKAS : url.includes('basics') ? BASICS : RATINGS);
+      let read = false;
+      return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => data.buffer as ArrayBuffer,
+        body: { getReader: () => ({ read: async () => read ? { done: true } : (read = true, { done: false, value: data }) }) } };
+    };
+    await s.imdb.run({ redo: true, full: true, ratings: false });
+    expect(s.imdb.state.error).toBeNull();
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe('tt0000001');
+  });
+
   it('confirmação pela capa sobrepõe o casamento por título (ponta a ponta) e a chave fica só no cofre', async () => {
     const s = setup(goodTmdb);
     s.tm.setKey(KEY);
@@ -331,7 +365,78 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect((await ok.tm.testKey('')).ok).toBe(false);
   });
 
-  it('cancelar interrompe sem erro e guarda o que já estava pronto', async () => {
+  it('falha de teste de chave tem mensagem traduzida e código do núcleo', async () => {
+    const s = setup(() => ({ status: 503 })); const messages: string[] = [];
+    try {
+      for (const lang of ['pt-BR', 'en', 'es'] as const) {
+        setLang(lang);
+        const result = await s.tm.testKey(KEY);
+        expect(result.ok).toBe(false); expect(result.error).toContain('[provider_down]');
+        expect(result.error).not.toContain(KEY); messages.push(result.error!);
+      }
+    } finally { setLang('pt-BR'); }
+    expect(new Set(messages).size).toBe(3);
+  });
+
+  it('teste de chave encerra quando servidor não responde', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = setup(() => new Promise<Reply>(() => {}));
+      const result = s.tm.testKey(KEY);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await result).ok).toBe(false);
+      expect(s.n.tmdbCalls()).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('limita espera também em plataforma sem AbortController', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = setup(() => new Promise<Reply>(() => {}));
+      vi.stubGlobal('AbortController', undefined);
+      const result = s.tm.testKey(KEY);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await result).ok).toBe(false);
+    } finally { vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it('teste de chave limita também corpo que para depois dos cabeçalhos', async () => {
+    vi.useFakeTimers();
+    try {
+      const s = setup(goodTmdb);
+      (s.n.net as unknown as { open: () => Promise<unknown> }).open = async () => ({ ok: true, status: 200, headers: { get: () => null },
+        arrayBuffer: () => new Promise<ArrayBuffer>(() => {}), body: null });
+      const result = s.tm.testKey(KEY);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await result).ok).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('recusa resposta TMDb sem tamanho anunciado que ultrapassa 8 MiB', async () => {
+    const s = setup(goodTmdb); let reads = 0; let cancelled = false;
+    (s.n.net as unknown as { open: (_url: string, options: { signal?: AbortSignal }) => Promise<unknown> }).open = async (_url, options) => {
+      options.signal?.addEventListener('abort', () => { cancelled = true; });
+      return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: () => { throw new Error('não deve acumular'); },
+        body: { getReader: () => ({ read: async () => ({ done: false, value: new Uint8Array(++reads === 1 ? 8 * 1024 * 1024 : 1) }) }) } };
+    };
+    expect((await s.tm.testKey(KEY)).ok).toBe(false);
+    expect(reads).toBe(2); expect(cancelled).toBe(true);
+  });
+
+  it('falha HTTP mantém confirmações e reenfileira apenas itens pulados', async () => {
+    const s = setup((url, n) => {
+      if (url.pathname === '/3/search/movie' && (url.searchParams.get('query') ?? '').startsWith('Sem')) return { status: 503, body: 'erro' };
+      return goodTmdb(url, n);
+    });
+    s.tm.setKey(KEY); s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.counts.checked).toBe(1);
+    expect(s.tm.queueItems(true)).toHaveLength(1);
+    expect(s.tm.queueItems(true)[0].title).toMatch(/^Sem/);
+    expect(await s.blobs.get('imdb-state')).not.toBeNull();
+  });
+
+  it('cancelar conserva o que foi confirmado e reenfileira o restante', async () => {
     let release: (() => void) | null = null;
     const s = setup(async (u, n) => {
       if (u.pathname === '/3/search/movie' && (u.searchParams.get('query') ?? '').startsWith('Sem')) {
@@ -343,16 +448,51 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     s.tm.setKey(KEY);
     s.tm.setAll(true);
     const p = s.tm.run(false);
-    for (let i = 0; i < 200 && !release; i++) await new Promise((r) => setTimeout(r, 5));
+    await vi.waitFor(() => expect(release).not.toBeNull(), { timeout: 30000 });
     expect(release).not.toBeNull();
     s.tm.cancel();
     (release as unknown as () => void)();
     await p;
     expect(s.tm.state.running).toBe(false);
     expect(s.tm.state.error).toBeNull();
-    // o item que terminou antes do cancelamento foi gravado; o outro continua na fila
-    expect(s.tm.counts.checked).toBeLessThanOrEqual(1);
-    expect(s.tm.queueCount(true)).toBeGreaterThanOrEqual(1);
+    expect(s.tm.counts.checked).toBe(1);
+    expect(s.tm.queueItems(true)).toHaveLength(1);
+  });
+
+  it('refazer TMDb conserva itens confirmados antes da falha', async () => {
+    const s = setup(goodTmdb); s.tm.setKey(KEY); s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.counts.checked).toBeGreaterThan(0);
+    const beforePersist = vi.spyOn(s.imdb, 'persist');
+    await s.tm.run(true);
+    expect(s.tm.counts.checked).toBeGreaterThan(0);
+    expect(beforePersist).toHaveBeenCalled();
+  });
+
+  it('falha ao baixar notas conserva conferências já gravadas', async () => {
+    const s = setup(goodTmdb); s.tm.setKey(KEY); s.tm.setAll(true);
+    let reject!: (reason: Error) => void; let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    vi.spyOn(s.imdb, 'ratingsFor').mockImplementation(() => { started(); return new Promise((_resolve, fail) => { reject = fail; }); });
+    const work = s.tm.run(false); await ready;
+    expect(s.tm.counts.checked).toBe(2);
+    expect(await s.blobs.get('imdb-state')).not.toBeNull();
+    reject(new Error('falha de rede')); await work;
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.tm.counts.checked).toBe(2);
+  });
+
+  it('cancelar TMDb funciona sem AbortController', async () => {
+    vi.stubGlobal('AbortController', undefined);
+    try {
+      const s = setup(goodTmdb); s.tm.setKey(KEY); s.tm.setAll(true);
+      const before = s.e.imdb_state_json();
+      let started!: () => void; const ready = new Promise<void>(resolve => { started = resolve; });
+      (s.n.net as unknown as { open: () => Promise<unknown> }).open = () => { started(); return new Promise(() => {}); };
+      const work = s.tm.run(false); await ready; s.tm.cancel(); await work;
+      expect(s.tm.state.running).toBe(false); expect(s.tm.state.error).toBeNull();
+      expect(s.e.imdb_state_json()).toBe(before);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('autoCheck: exige chave, "automático", notas do IMDb já buscadas e algo a conferir', async () => {

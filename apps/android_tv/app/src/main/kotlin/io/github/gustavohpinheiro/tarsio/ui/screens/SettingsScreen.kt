@@ -52,6 +52,7 @@ import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
 import io.github.gustavohpinheiro.tarsio.core.formatBytesMb
 import io.github.gustavohpinheiro.tarsio.core.formatCount
 import io.github.gustavohpinheiro.tarsio.core.formatShortDateTime
+import io.github.gustavohpinheiro.tarsio.core.sourceFailureResource
 import io.github.gustavohpinheiro.tarsio.core.tmdbEstimateText
 import io.github.gustavohpinheiro.tarsio.core.tmdbMaskText
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
@@ -202,11 +203,17 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 null -> stringResource(R.string.source_never_refreshed)
                 else -> stringResource(R.string.source_last_refresh, formatShortDateTime(ts, snap.language))
             }
+            val sourceError = s.error?.let { message ->
+                val code = s.errorCode
+                val resource = sourceFailureResource(code)
+                val text = if (resource == null) message else stringResource(resource)
+                if (code == null) text else "$text [$code]"
+            }
             val sub = buildString {
                 append(hostOf(s.url))
                 if (countsText != null) append(" · $countsText")
                 append(" · $syncText")
-                s.error?.let { append("  ⚠ $it") }
+                sourceError?.let { append("  ⚠ $it") }
             }
             val statusBadge = if (enabled) stringResource(R.string.on) else stringResource(R.string.off)
             val trailingText = if (s.busy) stringResource(R.string.settings_updating) else "$statusBadge · ${s.kind.label()}"

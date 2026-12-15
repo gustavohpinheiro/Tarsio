@@ -497,6 +497,7 @@ export interface EngineApi {
   tmdb_clear(): void;
   imdb_queue_count(): number;
   imdb_queue_begin?(): void;
+  imdb_queue_begin_all?(): void;
   imdb_queue_begin_unrated?(datasetAt: number): void;
   imdb_queue_step?(limit: number): boolean;
   imdb_queue_result?(): number;
@@ -541,6 +542,7 @@ export interface EngineApi {
   epg_import_source_begin?(source_id: string, bytes: Uint8Array, keep_from: number, keep_to: number, now: number): void;
   epg_import_source_step?(limit: number): boolean;
   epg_import_source_finish?(now: number): string;
+  epg_import_source_abort?(): void;
   epg_rematch_begin?(prune_shadowed: boolean): boolean;
   epg_rematch_step?(limit: number): boolean;
   epg_rematch_finish?(): string;

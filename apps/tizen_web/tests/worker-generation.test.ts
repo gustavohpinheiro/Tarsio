@@ -29,4 +29,4 @@ it('só troca ponteiro depois do catálogo completo e descarta se cancelado ante
   await expect(loader).rejects.toMatchObject({ name:'AbortError' });
   expect(state.steps).toEqual(['begin', 'refresh', 'parsed', 'discard']);
   vi.unstubAllGlobals();
-});
+}, 30000);

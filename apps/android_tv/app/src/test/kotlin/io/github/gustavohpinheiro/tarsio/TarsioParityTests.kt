@@ -135,7 +135,7 @@ class ThemeLocaleFormattingTests {
         assertEquals("https://image.tmdb.org/t/p/w185/abc.jpg", tmdbImageUrl("/abc.jpg", "w185"))
         assertEquals("https://exemplo/x.png", tmdbImageUrl("https://exemplo/x.png", "w185"))
 
-        val src = SourceInfo("s1", "Minha Lista", SourceType.M3U_URL, "http://x", null, null, null, false, null)
+        val src = SourceInfo("s1", "Minha Lista", SourceType.M3U_URL, "http://x", null, null, null, false, null, null)
         val never = formatHomeSync(listOf(src), emptyMap(), "pt-BR", "nunca", { "em $it" }, { it }, { "+$it" })
         assertEquals("nunca", never)
         val one = formatHomeSync(listOf(src), mapOf("s1" to SourceStats(10u, 20u, 5u, 1_700_000_000L)), "pt-BR", "nunca", { "em $it" }, { it }, { "+$it" })
@@ -157,7 +157,7 @@ class Part1To4ViewModelTests : VmTest() {
         val m3 = item("m3", MediaKind.MOVIE, "Filme Extra").copy(categoryId = "acao", year = 2024)
         val c = StubCore().apply {
             state.value = snapshot().copy(
-                sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null)),
+                sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null, null)),
             )
             statsMap = mapOf("s1" to SourceStats(120u, 340u, 50u, 1_700_000_000L))
             recommendationsList = listOf(
@@ -305,7 +305,7 @@ class Part1To4ViewModelTests : VmTest() {
     @Test fun settingsPerfisInfantilPinCategoriasEFontes() = runTest(dispatcher) {
         val c = StubCore().apply {
             state.value = snapshot().copy(
-                sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null)),
+                sources = listOf(SourceInfo("s1", "Lista 1", SourceType.M3U_URL, "http://x", null, null, null, false, null, null)),
             )
             categories = listOf(CategoryInfo("kids", "Infantil", false, false), CategoryInfo("adult", "Ação", false, false))
             sourceCats["s1" to MediaKind.MOVIE] = categories.toMutableList()

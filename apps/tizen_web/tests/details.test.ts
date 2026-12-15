@@ -18,6 +18,7 @@ function makeMockCore() {
   const raw: Record<string, unknown> = {
     tmdb_auto_eligible: real.tmdb_auto_eligible.bind(real),
     tmdb_response: real.tmdb_response.bind(real),
+    diagnostic_key: real.diagnostic_key.bind(real),
     tmdb_worker_count: real.tmdb_worker_count.bind(real),
     tmdb_stop_failures: real.tmdb_stop_failures.bind(real),
     tmdb_default_limits: real.tmdb_default_limits.bind(real),
@@ -294,6 +295,8 @@ describe('chave embutida TMDb, prioridade do usuário, cache e falha de rede', (
     const spyMiss = vi.spyOn(raw, 'metadata_mark_search_missed');
     await tm.fetchItemMetadata('vod:miss', 'pt-BR');
     expect(tm.state.error).toBeTruthy();
+    expect(tm.state.error).toContain('[auth]');
+    expect(tm.state.error).not.toContain('user-bad-key');
     expect(tm.autoCheck()).toBe(false);
     expect(calls.some((u) => u.includes('user-bad-key'))).toBe(true);
     expect(calls.some((u) => u.includes('embedded-ok-key'))).toBe(true);

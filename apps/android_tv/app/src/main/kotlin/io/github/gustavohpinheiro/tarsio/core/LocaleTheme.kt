@@ -1,5 +1,6 @@
 package io.github.gustavohpinheiro.tarsio.core
 
+import io.github.gustavohpinheiro.tarsio.R
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -7,6 +8,19 @@ import java.util.Locale
 import uniffi.iptv_ffi.FfiException
 import uniffi.iptv_ffi.SourceInfo
 import uniffi.iptv_ffi.SourceStats
+
+fun sourceFailureResource(code: String?): Int? = when (code) {
+    "dns" -> R.string.fault_dns
+    "timeout" -> R.string.fault_timeout
+    "network" -> R.string.fault_network
+    "auth", "forbidden" -> R.string.source_access_denied
+    "removed" -> R.string.source_removed
+    "provider_down" -> R.string.source_provider_down
+    "rate_limited" -> R.string.fault_rate_limited
+    "playlist_invalid" -> R.string.fault_playlist_invalid
+    "unknown" -> R.string.err_generic
+    else -> null
+}
 
 /** Códigos de erro do núcleo traduzidos pela camada de UI (evita textos crus ou heurísticas em string). */
 object CoreError {

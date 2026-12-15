@@ -132,6 +132,10 @@
     <string name="fault_http_auth" formatted="true">The server denied access (error %1$d). Check username, password and subscription.</string>
     <string name="fault_http_4xx" formatted="true">The server could not find this content (error %1$d).</string>
     <string name="fault_http_5xx" formatted="true">The server is having problems (error %1$d). Try again shortly.</string>
+    <string name="fault_rate_limited">The server received too many requests. Wait before trying again.</string>
+    <string name="source_provider_down">The server is having problems. Try again shortly.</string>
+    <string name="source_access_denied">The server denied access. Check your account details and subscription.</string>
+    <string name="source_removed">The server could not find the source.</string>
     <string name="fault_http_other">The server answered with an error.</string>
     <string name="fault_codec">This device cannot play this video or audio format (codec).</string>
     <string name="fault_network">Connection to the server failed. Check your internet.</string>
@@ -407,4 +411,5 @@
     <string name="profile_yes">Yes</string>
     <string name="profile_no">No</string>
     <string name="profile_set_parental_first">Set a parental PIN before creating a profile PIN.</string>
+    <string name="epg_incomplete_warning">XMLTV ended without a closing tag; complete data was imported.</string>
 </resources>

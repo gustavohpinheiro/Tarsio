@@ -376,6 +376,7 @@ pub struct RatingsJob {
     done: Vec<DataFile>,
     gz: GzLines,
     lines_in_file: u64,
+    header_valid: bool,
     lines_total: u64,
     akas: HashMap<u32, Vec<String>>,
     titles: HashMap<u32, TitleInfo>,
@@ -440,7 +441,7 @@ impl RatingsJobBuilder {
         RatingsJob { needed: self.needed, keys: self.keys, targets: self.targets,
             key_targets: self.key_targets, matched_flags: self.matched_flags, matched_count: 0,
             current_year: self.current_year, index_mode: false, file: None, done: Vec::new(),
-            gz: GzLines::new(), lines_in_file: 0, lines_total: 0, akas: HashMap::new(),
+            gz: GzLines::new(), lines_in_file: 0, header_valid: false, lines_total: 0, akas: HashMap::new(),
             titles: HashMap::new(), rated: HashMap::new() }
     }
 }
@@ -559,6 +560,7 @@ impl RatingsJob {
             done: Vec::new(),
             gz: GzLines::new(),
             lines_in_file: 0,
+            header_valid: false,
             lines_total: 0,
             akas: HashMap::new(),
             titles: HashMap::new(),
@@ -617,6 +619,7 @@ impl RatingsJob {
         self.file = Some(file);
         self.gz = GzLines::new();
         self.lines_in_file = 0;
+        self.header_valid = false;
         Ok(())
     }
 
@@ -634,6 +637,7 @@ impl RatingsJob {
                 titles: &mut self.titles,
                 rated: &mut self.rated,
                 lines: &mut self.lines_in_file,
+                header_valid: &mut self.header_valid,
             },
             &mut self.gz,
         )
@@ -654,6 +658,7 @@ impl RatingsJob {
         if !gz.complete() {
             return Err("arquivo vazio ou incompleto".into());
         }
+        if !self.header_valid { return Err("cabeçalho TSV inválido".into()); }
         self.lines_total += self.lines_in_file;
         self.lines_in_file = 0;
         self.done.push(file);
@@ -809,6 +814,18 @@ struct Sink<'a> {
     titles: &'a mut HashMap<u32, TitleInfo>,
     rated: &'a mut HashMap<u32, (u16, u32)>,
     lines: &'a mut u64,
+    header_valid: &'a mut bool,
+}
+
+fn valid_header(file: DataFile, line: &[u8]) -> bool {
+    let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+    let expected: &[&[u8]] = match file {
+        DataFile::Akas => &[b"titleId", b"ordering", b"title", b"region", b"language"],
+        DataFile::Basics => &[b"tconst", b"titleType", b"primaryTitle", b"originalTitle", b"isAdult", b"startYear"],
+        DataFile::Ratings => &[b"tconst", b"averageRating", b"numVotes"],
+    };
+    let mut fields = line.split(|b| *b == b'\t');
+    expected.iter().all(|column| fields.next() == Some(*column))
 }
 
 type Fields<'x, F> = std::slice::Split<'x, u8, F>;
@@ -817,7 +834,8 @@ impl Sink<'_> {
     fn line(&mut self, l: &[u8]) {
         *self.lines += 1;
         if *self.lines == 1 {
-            return; // cabeçalho
+            *self.header_valid = valid_header(self.file, l);
+            return;
         }
         let mut it = l.split(|b| *b == b'\t');
         match self.file {
@@ -983,6 +1001,7 @@ pub struct RatingsOnlyJob {
     found: Vec<RatingUpdate>,
     gz: GzLines,
     lines: u64,
+    header_valid: bool,
     open: bool,
     ended: bool,
 }
@@ -995,6 +1014,7 @@ impl RatingsOnlyJob {
             found: Vec::new(),
             gz: GzLines::new(),
             lines: 0,
+            header_valid: false,
             open: false,
             ended: false,
         }
@@ -1012,9 +1032,10 @@ impl RatingsOnlyJob {
         Ok(())
     }
 
-    fn on_line(ids: &HashSet<u32>, found: &mut Vec<RatingUpdate>, lines: &mut u64, l: &[u8]) {
+    fn on_line(ids: &HashSet<u32>, found: &mut Vec<RatingUpdate>, lines: &mut u64, header_valid: &mut bool, l: &[u8]) {
         *lines += 1;
         if *lines == 1 {
+            *header_valid = valid_header(DataFile::Ratings, l);
             return;
         }
         let mut it = l.split(|b| *b == b'\t');
@@ -1043,21 +1064,22 @@ impl RatingsOnlyJob {
         if !self.open {
             return Err("nenhum arquivo aberto".into());
         }
-        let (ids, found, lines) = (&self.ids, &mut self.found, &mut self.lines);
+        let (ids, found, lines, header_valid) = (&self.ids, &mut self.found, &mut self.lines, &mut self.header_valid);
         self.gz
-            .push(chunk, &mut |l| Self::on_line(ids, found, lines, l))
+            .push(chunk, &mut |l| Self::on_line(ids, found, lines, header_valid, l))
     }
 
     pub fn end(&mut self) -> Result<(), String> {
         if !self.open {
             return Err("nenhum arquivo aberto".into());
         }
-        let (ids, found, lines) = (&self.ids, &mut self.found, &mut self.lines);
+        let (ids, found, lines, header_valid) = (&self.ids, &mut self.found, &mut self.lines, &mut self.header_valid);
         self.gz
-            .finish(&mut |l| Self::on_line(ids, found, lines, l))?;
+            .finish(&mut |l| Self::on_line(ids, found, lines, header_valid, l))?;
         if !self.gz.complete() {
             return Err("arquivo vazio ou incompleto".into());
         }
+        if !self.header_valid { return Err("cabeçalho TSV inválido".into()); }
         self.open = false;
         self.ended = true;
         Ok(())

@@ -15,7 +15,7 @@ import ratingsImportWorkerUrl from './ratings-import-worker.ts?worker&url';
 import type { BlobStore, Store } from './storage';
 import { timeSync, TimingSamples } from './timings';
 import { concatAsync } from './blobs';
-import type { Net, ResponseLike } from './net';
+import { abortable, cancellation, type Net, type ResponseLike } from './net';
 import type { EngineApi, ImdbJobApi } from '../types';
 
 export const IMDB_BASE = 'https://datasets.imdbws.com';
@@ -116,12 +116,33 @@ export interface RangeResult {
 
 export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal) => Promise<RangeResult>;
 
+const NETWORK_IDLE_MS = 30_000;
+
+/** Cada espera de rede tem prazo próprio e cancela também o transporte. */
+async function networkWait<T>(work: Promise<T>, abort: () => void, signal?: AbortSignal): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([abortable(work, signal), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { reject(new Error('tempo esgotado')); abort(); }, NETWORK_IDLE_MS);
+    })]);
+  } finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
+function networkScope(parent?: AbortSignal) {
+  const ctl = cancellation();
+  const abort = () => ctl.abort();
+  if (parent?.aborted) abort();
+  else parent?.addEventListener('abort', abort);
+  return { signal: ctl.signal, abort, close: () => parent?.removeEventListener('abort', abort) };
+}
+
 /** Pedido de faixa por XMLHttpRequest (TVs antigas sem fluxo de resposta). */
 export const xhrRange: RangeFn = (url, from, to, signal) =>
   new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('GET', url, true);
     xhr.responseType = 'arraybuffer';
+    xhr.timeout = NETWORK_IDLE_MS;
     xhr.setRequestHeader('Range', `bytes=${from}-${to}`);
     const onAbort = () => xhr.abort();
     signal?.addEventListener('abort', onAbort);
@@ -133,8 +154,9 @@ export const xhrRange: RangeFn = (url, from, to, signal) =>
       const bytes = new Uint8Array(xhr.response as ArrayBuffer);
       resolve({ bytes, total: m ? Number(m[1]) : xhr.status === 200 ? bytes.length : 0, status: xhr.status });
     };
-    xhr.onerror = () => reject(new Error('falha de rede'));
-    xhr.onabort = () => reject(new Error('cancelado'));
+    xhr.onerror = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('falha de rede')); };
+    xhr.onabort = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('cancelado')); };
+    xhr.ontimeout = () => { signal?.removeEventListener('abort', onAbort); xhr.onabort = null; xhr.abort(); reject(new Error('tempo esgotado')); };
     xhr.send();
   });
 
@@ -177,7 +199,7 @@ export function slicedFeeder(sink: (c: Uint8Array) => void, slice = FEED_SLICE, 
 export async function pumpRanges(
   url: string,
   sink: (c: Uint8Array) => void,
-  o: { range: RangeFn; chunk?: number; signal?: AbortSignal; onBytes?: (n: number, total: number) => void },
+  o: { range: RangeFn; chunk?: number; signal?: AbortSignal; onBytes?: (n: number, total: number) => void; abort?: () => void },
 ): Promise<void> {
   const chunk = o.chunk ?? RANGE_CHUNK;
   const feed = slicedFeeder(sink);
@@ -185,7 +207,7 @@ export async function pumpRanges(
   let total = 0;
   for (;;) {
     if (o.signal?.aborted) throw new Error('cancelado');
-    const r = await o.range(url, from, from + chunk - 1, o.signal);
+    const r = await networkWait(o.range(url, from, from + chunk - 1, o.signal), () => o.abort?.(), o.signal);
     if (r.status === 200) {
       await feed(r.bytes);
       o.onBytes?.(r.bytes.length, r.bytes.length);
@@ -205,7 +227,7 @@ export async function pumpRanges(
 export async function pumpStream(
   res: ResponseLike,
   sink: (c: Uint8Array) => void,
-  o: { signal?: AbortSignal; onBytes?: (n: number, total: number) => void },
+  o: { signal?: AbortSignal; onBytes?: (n: number, total: number) => void; abort?: () => void },
 ): Promise<void> {
   const total = Number(res.headers.get('content-length') ?? 0) || 0;
   const reader = res.body?.getReader ? res.body.getReader() : null;
@@ -214,7 +236,7 @@ export async function pumpStream(
   let n = 0;
   for (;;) {
     if (o.signal?.aborted) throw new Error('cancelado');
-    const { done, value } = await reader.read();
+    const { done, value } = await networkWait(reader.read(), () => { o.abort?.(); void reader.cancel?.().catch(() => {}); }, o.signal);
     if (done) return;
     if (value && value.length) {
       await feed(value);
@@ -362,7 +384,7 @@ const BLOB_KEY = 'imdb-state';
 export class ImdbManager {
   state: ImdbState = { running: false, mode: 'idle', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
   meta: ImdbMeta;
-  private ctl: AbortController | null = null;
+  private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
 
   constructor(private readonly d: ImdbDeps) {
@@ -435,11 +457,11 @@ export class ImdbManager {
     return true;
   }
 
-  private async countQueueSliced(): Promise<number> {
+  private async countQueueSliced(all = false): Promise<number> {
     if (!this.raw.imdb_queue_begin || !this.raw.imdb_queue_step || !this.raw.imdb_queue_result) return this.queue();
     const samples = new TimingSamples();
     try {
-      timeSync('background.imdb.queue.begin', () => this.raw.imdb_queue_begin!());
+      timeSync('background.imdb.queue.begin', () => all && this.raw.imdb_queue_begin_all ? this.raw.imdb_queue_begin_all() : this.raw.imdb_queue_begin!());
       let more: boolean;
       do {
         if (this.ctl?.signal.aborted) throw new Error('cancelado');
@@ -505,20 +527,16 @@ export class ImdbManager {
   /** Executa um plano; os erros ficam em `state.error`. */
   async run(plan: ImdbPlan, queued?: number): Promise<void> {
     if (this.state.running) return;
-    this.ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.ctl = cancellation();
     this.lastEmit = { at: 0, f: -1, m: -1 };
     this.state = { running: true, mode: plan.full ? 'full' : 'ratings', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
     this.emit();
     try {
-      if (plan.redo) {
-        this.raw.imdb_clear();
-        this.meta.fullAt = 0;
-      }
       const now = this.d.nowSec();
       let didFull = false;
-      const queue = plan.full ? (queued ?? await this.countQueueSliced()) : 0;
+      const queue = plan.full ? (queued ?? await this.countQueueSliced(plan.redo)) : 0;
       if (plan.full && queue > 0) {
-        await this.runFull(now);
+        await this.runFull(now, plan.redo);
         didFull = true;
       }
       if (plan.ratings && !didFull && (this.known() > 0 || this.d.persistResults === false)) await this.runRatings(now);
@@ -565,14 +583,16 @@ export class ImdbManager {
     onRes?: (r: ResponseLike) => void,
     sig?: AbortSignal,
   ): Promise<void> {
-    const signal = sig ?? this.ctl?.signal;
-    const res = await this.d.net.open(url, { signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    onRes?.(res);
-    if (res.body?.getReader) return pumpStream(res, sink, { signal, onBytes });
-    // sem fluxo: descarta esta resposta e baixa por faixas
-    const range = this.d.range ?? xhrRange;
-    return pumpRanges(this.d.net.resolve(url), sink, { range, signal, onBytes });
+    const scope = networkScope(sig ?? this.ctl?.signal);
+    const { signal, abort } = scope;
+    try {
+      const res = await networkWait(this.d.net.open(url, { signal }), abort, signal);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      onRes?.(res);
+      if (res.body?.getReader) return await pumpStream(res, sink, { signal, onBytes, abort });
+      const range = this.d.range ?? xhrRange;
+      return await pumpRanges(this.d.net.resolve(url), sink, { range, signal, onBytes, abort });
+    } finally { scope.close(); }
   }
 
   /**
@@ -597,7 +617,8 @@ export class ImdbManager {
     }
   }
 
-  private async runFull(now: number): Promise<void> {
+  private async runFull(now: number, redo = false): Promise<void> {
+    let signature = this.meta.signature;
     const job = await this.prepareFullJob(new Date(now * 1000).getFullYear());
     try {
       const hasMatched = typeof job.matched === 'function';
@@ -618,7 +639,7 @@ export class ImdbManager {
             this.setFraction((before + Math.min(n, totals[i])) / sum(), matched, needed);
           },
           // assinatura do arquivo de notas: o diferencial parte dela
-          i === 2 ? (r) => (this.meta.signature = signatureOf(r)) : undefined,
+          i === 2 ? (r) => (signature = signatureOf(r)) : undefined,
         );
         timeSync('background.imdb.end', () => job.end());
         await yieldToUi();
@@ -645,6 +666,7 @@ export class ImdbManager {
           if (more) await yieldToUi();
         } while (more);
         samples.flush('background.imdb.resolve.step');
+        if (redo) this.raw.imdb_clear();
         timeSync('background.imdb.merge.reserve', () => this.raw.imdb_reserve_seen!(needed));
         const merges = new TimingSamples();
         let offset = 0;
@@ -658,11 +680,13 @@ export class ImdbManager {
         merges.flush('background.imdb.merge.step');
       } else {
         const json = timeSync('background.imdb.resolve', () => job.finish(now));
+        if (redo) this.raw.imdb_clear();
         timeSync('background.imdb.merge', () => this.raw.imdb_merge_at ? this.raw.imdb_merge_at(json, now) : this.raw.imdb_merge(json));
       }
     } finally {
       job.free?.();
     }
+    this.meta.signature = signature;
     this.meta.fullAt = now;
     this.meta.checkedAt = now;
     this.meta.updatedAt = now;
@@ -671,14 +695,16 @@ export class ImdbManager {
 
   private async runRatings(now: number): Promise<void> {
     this.state.mode = 'ratings';
-    const signal = this.ctl?.signal;
+    const scope = networkScope(this.ctl?.signal);
+    const { signal, abort } = scope;
+    try {
     const local = !!this.d.localDir().trim() && this.d.net.dev;
     const headers: Record<string, string> = {};
     const [etag, lm] = this.meta.signature.split('|');
     if (!local && etag) headers['If-None-Match'] = etag;
     else if (!local && lm) headers['If-Modified-Since'] = lm;
     const url = this.urlOf(2);
-    const res = await this.d.net.open(url, { signal, headers });
+    const res = await networkWait(this.d.net.open(url, { signal, headers }), abort, signal);
     if (res.status === 304) {
       this.meta.checkedAt = now;
       this.state.upToDate = true;
@@ -690,8 +716,8 @@ export class ImdbManager {
     try {
       job.begin();
       const onBytes = (n: number, total: number) => this.setFraction(n / (total || IMDB_APPROX[2]));
-      if (res.body?.getReader) await pumpStream(res, (c) => job.push(c), { signal, onBytes });
-      else await pumpRanges(this.d.net.resolve(url), (c) => job.push(c), { range: this.d.range ?? xhrRange, signal, onBytes });
+      if (res.body?.getReader) await pumpStream(res, (c) => job.push(c), { signal, onBytes, abort });
+      else await pumpRanges(this.d.net.resolve(url), (c) => job.push(c), { range: this.d.range ?? xhrRange, signal, onBytes, abort });
       await this.d.beforeWork?.();
       job.end();
       await this.d.beforeWork?.();
@@ -703,5 +729,6 @@ export class ImdbManager {
     this.meta.checkedAt = now;
     this.meta.updatedAt = now;
     this.state.fraction = 1;
+    } finally { scope.close(); }
   }
 }

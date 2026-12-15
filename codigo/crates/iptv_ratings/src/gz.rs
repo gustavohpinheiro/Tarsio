@@ -1,7 +1,7 @@
 //! Leitor gzip incremental que entrega linhas: recebe bytes à medida que chegam (rede) e nunca
 //! guarda mais que um bloco de saída e uma linha parcial. Rust puro (compila para wasm32).
 
-use flate2::{Decompress, FlushDecompress, Status};
+use flate2::{Crc, Decompress, FlushDecompress, Status};
 
 const OUT_BLOCK: usize = 64 * 1024;
 
@@ -12,7 +12,7 @@ enum State {
     /// Acumulando o cabeçalho gzip.
     Header,
     Body,
-    /// Pulando o rodapé (CRC32 + tamanho) de um membro.
+    /// Acumulando o rodapé (CRC32 + tamanho) de um membro.
     Trailer(usize),
     /// Texto sem compressão (fixtures, arquivos já descompactados).
     Plain,
@@ -31,6 +31,8 @@ pub struct GzLines {
     pub bytes_out: u64,
     /// Terminou ao menos um membro gzip inteiro.
     finished_member: bool,
+    crc: Crc,
+    trailer: [u8; 8],
 }
 
 impl Default for GzLines {
@@ -81,6 +83,8 @@ impl GzLines {
             bytes_in: 0,
             bytes_out: 0,
             finished_member: false,
+            crc: Crc::new(),
+            trailer: [0; 8],
         }
     }
 
@@ -125,8 +129,16 @@ impl GzLines {
                 }
                 State::Trailer(n) => {
                     let k = n.min(data.len());
+                    self.trailer[8 - n..8 - n + k].copy_from_slice(&data[..k]);
                     data = &data[k..];
                     self.state = if k == n {
+                        let crc = u32::from_le_bytes(self.trailer[..4].try_into().unwrap());
+                        let size = u32::from_le_bytes(self.trailer[4..].try_into().unwrap());
+                        if crc != self.crc.sum() || size != self.crc.amount() {
+                            return Err("gzip corrompido: rodapé inválido".into());
+                        }
+                        self.finished_member = true;
+                        self.crc.reset();
                         // possível próximo membro
                         self.dec = Decompress::new(false);
                         State::Header
@@ -157,6 +169,7 @@ impl GzLines {
             data = &data[used..];
             if made > 0 {
                 self.bytes_out += made as u64;
+                self.crc.update(&self.out[..made]);
                 // `emit` empresta `self`; copia o ponteiro do bloco para evitar o conflito
                 let out = std::mem::take(&mut self.out);
                 self.emit(&out[..made], f);
@@ -164,7 +177,6 @@ impl GzLines {
             }
             match st {
                 Status::StreamEnd => {
-                    self.finished_member = true;
                     self.state = State::Trailer(8);
                     return Ok(data);
                 }
@@ -203,7 +215,7 @@ impl GzLines {
                 let b = std::mem::take(&mut self.head);
                 self.emit(&b, f);
             }
-            State::Body => return Err("download incompleto (gzip truncado)".into()),
+            State::Body | State::Trailer(_) => return Err("download incompleto (gzip truncado)".into()),
             State::Header if !self.head.is_empty() => {
                 return Err("download incompleto (gzip truncado)".into())
             }
