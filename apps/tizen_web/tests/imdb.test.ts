@@ -320,6 +320,8 @@ describe('ImdbManager', () => {
     await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([1]));
     m.schedule(plan);
     expect(m.hasResume()).toBe(true);
+    m.schedule({ redo: true, full: true, ratings: true });
+    expect(store.load('imdb-resume-plan', null)).toEqual(plan);
     m.cancel();
     expect(m.hasResume()).toBe(true);
     expect(await blobs.get('imdb-job-checkpoint-v1')).toEqual(new Uint8Array([1]));

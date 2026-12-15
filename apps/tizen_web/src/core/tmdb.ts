@@ -489,6 +489,7 @@ export class TmdbManager {
     if (!this.supported || !key) return;
     this.paused = false;
     this.d.store.save(CANCEL_UNTIL_KEY, 0);
+    this.d.store.save(RETRY_KEY, 0);
     this.d.store.save(RESUME_KEY, true);
     this.ctl = cancellation();
     this.state = { running: true, phase: 'checking', done: 0, total: 0, confirmed: 0, error: null };

@@ -336,6 +336,7 @@ fn pular_download_reserva_plano_sem_desligar_automatico() {
     let dir = tempfile::tempdir().unwrap();
     let rt = open_with_catalog(dir.path(), &base);
     rt.imdb_schedule(true);
+    rt.imdb_schedule(false);
     assert!(rt.imdb_status().auto_enabled);
     assert!(rt.imdb_status().resume_pending);
     assert!(rt.imdb_auto_plan().redo);
