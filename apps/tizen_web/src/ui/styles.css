@@ -74,6 +74,11 @@ body.native-video,
 body.native-video #stage {
   background: transparent;
 }
+/* Sem vídeo nativo na tela, pinta a cor do tema no próprio palco: a camada de degradê fica num
+   pseudo-elemento, que a TV Tizen 5.5 não pinta, e sem isso o fundo ficava na cor padrão da TV. */
+body.native-video:not(.native-video-visible) #stage {
+  background: var(--bg);
+}
 body:not(.native-video) #av-player {
   display: none;
 }
@@ -1418,6 +1423,7 @@ body.pointer .poster:hover .card-w {
 }
 
 .pbtn.focus { background: var(--raised); }
+.pbtn.main.focus { background: var(--accent); color: #05100f; border-color: #fff; }
 
 
 .pbtn .pbtn-icon { display: inline-block; font-size: 30px; line-height: 1; }
@@ -2299,19 +2305,19 @@ body.theme-light .field.focus input, body.theme-light .field.focus select { bord
 body.anonymous {
   --palette-danger-dark: #4a2945;
   --palette-progress-track: rgba(200,186,217,.25);
-  --palette-player-status: rgba(26,18,40,.90);
-  --palette-modal-scrim: rgba(26,18,40,.78);
-  --palette-card-progress: rgba(26,18,40,.55);
-  --palette-card-overlay: rgba(26,18,40,.88);
+  --palette-player-status: rgba(42,29,69,.90);
+  --palette-modal-scrim: rgba(42,29,69,.78);
+  --palette-card-progress: rgba(42,29,69,.55);
+  --palette-card-overlay: rgba(42,29,69,.88);
   --palette-control-overlay: rgba(200,186,217,.14);
   --palette-danger-overlay: rgba(94,42,72,.94);
-  --palette-player-quality: #30224a;
+  --palette-player-quality: #43306e;
   --palette-player-quality-4k: #4a3152;
   --palette-player-quality-hdr: linear-gradient(110deg, #57417d, #805a9c);
   --palette-player-quality-hdr-flat: #57417d;
   --palette-danger-light: #f4ddeb;
-  --palette-card-overlay-light: rgba(26,18,40,.9);
-  --palette-modal-scrim-light: rgba(26,18,40,.55);
+  --palette-card-overlay-light: rgba(42,29,69,.9);
+  --palette-modal-scrim-light: rgba(42,29,69,.55);
   --palette-quality-4k: rgba(74,49,82,.95);
   --palette-quality-hdr: linear-gradient(135deg, #7044ad, #9460ad);
   --palette-quality-hdr-flat: #5b3a8c;
@@ -2326,16 +2332,16 @@ body.anonymous {
   --palette-hero-action-overlay: rgba(200,186,217,.16);
   --palette-skeleton-sheen: linear-gradient(to right, transparent, rgba(200,186,217,.10), transparent);
   --palette-success: #70508b;
-  --bg: #1a1228; --panel: #251a3a; --raised: #30224a; --line: #66527f;
+  --bg: #2a1d45; --panel: #36265a; --raised: #43306e; --line: #66527f;
   --text: #f1eaf9; --muted: #c8bad9; --accent: #b48cff; --accent-dim: #6b4fa8;
-  --focus-ring: #b48cff; --badge-bg: #b48cff; --badge-text: #1a1228; --accent-rgb: 180,140,255;
-  --quality-surface: #30224a; --preview-background: #211630; --media-placeholder: #211630; --overlay-bg: rgba(26,18,40,.94);
-  --surface-gradient: linear-gradient(155deg, #30224a, #251a3a);
-  --menu-gradient: linear-gradient(to bottom, #281b3d, #1a1228);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), linear-gradient(135deg, #160e22, #1a1228 52%, #241733);
+  --focus-ring: #b48cff; --badge-bg: #b48cff; --badge-text: #2a1d45; --accent-rgb: 180,140,255;
+  --quality-surface: #43306e; --preview-background: #2f2150; --media-placeholder: #2f2150; --overlay-bg: rgba(42,29,69,.94);
+  --surface-gradient: linear-gradient(155deg, #43306e, #36265a);
+  --menu-gradient: linear-gradient(to bottom, #3a2a5e, #2a1d45);
+  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), linear-gradient(135deg, #231739, #2a1d45 52%, #3a2860);
   --surface-border: #4a3866;
-  --hero-fade: linear-gradient(to top, rgba(26,18,40,.28), transparent 18%), linear-gradient(to right, #241733 0%, #241733 43%, rgba(36,23,51,0) 55%);
-  --detail-fade: linear-gradient(to bottom, rgba(26,18,40,.55), var(--bg) 82%);
+  --hero-fade: linear-gradient(to top, rgba(42,29,69,.28), transparent 18%), linear-gradient(to right, #3a2860 0%, #3a2860 43%, rgba(58,40,96,0) 55%);
+  --detail-fade: linear-gradient(to bottom, rgba(42,29,69,.55), var(--bg) 82%);
 }
 body.theme-light.anonymous {
   --palette-danger-dark: #f4ddeb;
