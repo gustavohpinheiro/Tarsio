@@ -2324,6 +2324,8 @@ impl Engine {
         item_id: String,
         vote: i8,
     ) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(()); }
         let pid = self.profile_id();
         Ok(self
             .rt
@@ -2338,6 +2340,8 @@ impl Engine {
     }
 
     pub fn clear_preferences(&self) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(()); }
         let pid = self.profile_id();
         Ok(self.rt.write(|st| st.clear_preferences(pid))?)
     }
@@ -2421,10 +2425,65 @@ impl Engine {
     }
 
     pub fn clear_progress(&self, kind: MediaKind, source_id: String, item_id: String) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(()); }
         let pid = self.profile_id();
         Ok(self
             .rt
             .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?)
+    }
+
+    pub fn clear_history(&self) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(()); }
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 { return Err(FfiError::Invalid { detail: "perfil não autenticado".into() }); }
+        let last = self.preference_key("last_live");
+        let recent = self.preference_key("recent_live");
+        Ok(self.rt.write(|st| st.clear_profile_history(pid, &last, &recent))?)
+    }
+
+    /// Remove progresso e devolve os dados necessários para desfazer.
+    pub fn take_progress(&self, kind: MediaKind, source: String, id: String) -> Res<String> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(String::new()); }
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 { return Err(FfiError::Invalid { detail: "perfil não autenticado".into() }); }
+        let series = match kind { MediaKind::Movie => false, MediaKind::Episode => true, _ => return Ok(String::new()) };
+        let store_kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
+        let rows = self.rt.write(|st| st.take_progress(pid, &source, store_kind, &id))?;
+        if rows.is_empty() { return Ok(String::new()); }
+        serde_json::to_string(&(pid, source, series, rows)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    /// Remove somente conclusões já carregadas e devolve os dados necessários para desfazer.
+    pub fn take_watched(&self, kind: MediaKind, source: String, id: String) -> Res<String> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(String::new()); }
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 { return Err(FfiError::Invalid { detail: "perfil não autenticado".into() }); }
+        let (store_kind, series) = match kind {
+            MediaKind::Movie => (CategoryKind::Vod, false),
+            MediaKind::Episode => (CategoryKind::Series, false),
+            MediaKind::Series => (CategoryKind::Series, true),
+            MediaKind::Live => return Ok(String::new()),
+        };
+        let rows = self.rt.write(|st| st.take_finished(pid, &source, store_kind, &id, series))?;
+        if rows.is_empty() { return Ok(String::new()); }
+        serde_json::to_string(&(pid, source, series || matches!(kind, MediaKind::Episode), rows)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    pub fn restore_watched(&self, data: String) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous || data.is_empty() { return Ok(()); }
+        let (profile, source, series, rows): (i64, String, bool, Vec<(String, i64, Option<i64>, i64)>) = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let _guard = self.rt.profile_guard();
+        if profile <= 0 || self.profile_id() != profile { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
+        let kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
+        Ok(self.rt.write(|st| st.restore_history_rows(profile, &source, kind, &rows))?)
     }
 
     /// Marca ou desmarca um filme/episódio como assistido (persistente).

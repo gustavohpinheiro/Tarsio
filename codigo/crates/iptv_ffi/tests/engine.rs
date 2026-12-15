@@ -76,11 +76,19 @@ fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
     let e = engine(dir.path());
     e.save_progress(MediaKind::Movie, "s".into(), "f".into(), 40, Some(100)).unwrap();
     let at = e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap();
+    let undo = e.take_progress(MediaKind::Movie, "s".into(), "f".into()).unwrap();
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), None);
+    e.restore_watched(undo).unwrap();
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), at);
     e.pref_set("last_live".into(), Some("antigo".into())).unwrap();
+    e.set_preference(MediaKind::Movie, "s".into(), "f".into(), 1).unwrap();
     e.set_anonymous(true);
     e.save_progress(MediaKind::Movie, "s".into(), "f".into(), 80, Some(100)).unwrap();
     e.save_progress(MediaKind::Movie, "s".into(), "novo".into(), 50, Some(100)).unwrap();
     e.set_watched(MediaKind::Movie, "s".into(), "outro".into(), true, Some(100)).unwrap();
+    e.set_preference(MediaKind::Movie, "s".into(), "f".into(), -1).unwrap();
+    e.clear_preferences().unwrap();
+    assert_eq!(e.preference(MediaKind::Movie, "s".into(), "f".into()).unwrap(), 1);
     e.pref_set("last_live".into(), Some("novo".into())).unwrap();
     e.pref_set("theme_pref".into(), Some("light".into())).unwrap();
     e.favorite_folder_create("pasta".into(), "Pasta".into()).unwrap();
@@ -103,14 +111,20 @@ fn canais_recentes_sao_isolados_por_perfil() {
     let e = engine(dir.path());
     e.pref_set("last_live".into(), Some("canal A".into())).unwrap();
     e.pref_set("recent_live".into(), Some("A".into())).unwrap();
+    e.save_progress(MediaKind::Movie, "s".into(), "filme A".into(), 30, Some(100)).unwrap();
     let other = e.add_profile("Ana".into()).unwrap();
     e.select_profile_with_pin(other, "".into()).unwrap();
     assert_eq!(e.pref_get("last_live".into()), None);
     assert_eq!(e.pref_get("recent_live".into()), None);
     e.pref_set("last_live".into(), Some("canal B".into())).unwrap();
+    e.save_progress(MediaKind::Movie, "s".into(), "filme B".into(), 40, Some(100)).unwrap();
+    e.clear_history().unwrap();
+    assert_eq!(e.pref_get("last_live".into()), None);
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "filme B".into()).unwrap(), None);
     e.select_profile_with_pin(1, "".into()).unwrap();
     assert_eq!(e.pref_get("last_live".into()).as_deref(), Some("canal A"));
     assert_eq!(e.pref_get("recent_live".into()).as_deref(), Some("A"));
+    assert!(e.progress_updated_at(MediaKind::Movie, "s".into(), "filme A".into()).unwrap().is_some());
 }
 
 #[test]
@@ -1033,6 +1047,14 @@ fn watched_summary_orders_by_real_timestamp_and_filters_by_profile() {
     assert_eq!(sum.episode_ids, vec![ep1.id.clone()]);
     assert_eq!(sum.series_counts.len(), 1);
     assert_eq!((sum.series_counts[0].watched, sum.series_counts[0].total), (1, 2));
+
+    let before = e.progress_updated_at(MediaKind::Episode, src.clone(), ep1.id.clone()).unwrap();
+    let undo = e.take_watched(MediaKind::Series, src.clone(), ser.id.clone()).unwrap();
+    assert_eq!(e.progress_updated_at(MediaKind::Episode, src.clone(), ep1.id.clone()).unwrap(), None);
+    assert_eq!(e.watched_summary().unwrap().items.len(), 2);
+    e.restore_watched(undo).unwrap();
+    assert_eq!(e.progress_updated_at(MediaKind::Episode, src.clone(), ep1.id.clone()).unwrap(), before);
+    assert_eq!(e.watched_summary().unwrap().items.len(), 3);
 
     // Perfil infantil vê apenas categorias permitidas no resumo de assistidos
     e.set_pin("1234".into()).unwrap();

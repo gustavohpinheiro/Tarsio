@@ -520,6 +520,51 @@ impl Store {
         Ok(())
     }
 
+    /// Remove histórico de reprodução e canais do perfil em uma transação.
+    pub fn clear_profile_history(&mut self, profile_id: i64, last_key: &str, recent_key: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM progress WHERE profile_id = ?1", [profile_id])?;
+        tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", params![last_key, recent_key])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn take_finished(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str, series: bool) -> Result<Vec<(String, i64, Option<i64>, i64)>> {
+        let tx = self.conn.transaction()?;
+        let rows = {
+            let sql = if series {
+                "SELECT p.item_key, p.position_secs, p.duration_secs, p.updated_at FROM progress p JOIN episodes e ON e.source_id=p.source_id AND e.id=p.item_key JOIN sources s ON s.id=e.source_id AND s.generation=e.generation WHERE p.profile_id=?1 AND p.source_id=?2 AND p.kind=?3 AND e.series_id=?4 AND p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95"
+            } else {
+                "SELECT p.item_key, p.position_secs, p.duration_secs, p.updated_at FROM progress p WHERE p.profile_id=?1 AND p.source_id=?2 AND p.kind=?3 AND p.item_key=?4 AND p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95"
+            };
+            let mut stmt = tx.prepare(sql)?;
+            let mapped = stmt.query_map(params![profile, source, cat_kind_str(kind), id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (key, _, _, _) in &rows {
+            tx.execute("DELETE FROM progress WHERE profile_id=?1 AND source_id=?2 AND kind=?3 AND item_key=?4", params![profile, source, cat_kind_str(kind), key])?;
+        }
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    pub fn take_progress(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str) -> Result<Vec<(String, i64, Option<i64>, i64)>> {
+        let tx = self.conn.transaction()?;
+        let row = tx.query_row("SELECT item_key, position_secs, duration_secs, updated_at FROM progress WHERE profile_id=?1 AND source_id=?2 AND kind=?3 AND item_key=?4", params![profile, source, cat_kind_str(kind), id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+        tx.execute("DELETE FROM progress WHERE profile_id=?1 AND source_id=?2 AND kind=?3 AND item_key=?4", params![profile, source, cat_kind_str(kind), id])?;
+        tx.commit()?;
+        Ok(row.into_iter().collect())
+    }
+
+    pub fn restore_history_rows(&mut self, profile: i64, source: &str, kind: CategoryKind, rows: &[(String, i64, Option<i64>, i64)]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (key, pos, dur, at) in rows {
+            tx.execute("INSERT OR IGNORE INTO progress (profile_id, source_id, kind, item_key, position_secs, duration_secs, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![profile, source, cat_kind_str(kind), key, pos, dur, at])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // ---------------------------------------------------------- controle parental
 
     fn validate_pin(pin: &str) -> Result<()> {
