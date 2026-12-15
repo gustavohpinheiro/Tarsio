@@ -4,6 +4,7 @@ import type { LogicalKey } from '../input/keys';
 import { isDigit } from '../input/keys';
 import { h } from './dom';
 import { tr } from './strings';
+import { avatarImage, type Avatar } from './avatar';
 
 export interface FormField {
   key: string;
@@ -110,11 +111,12 @@ export class ModalHost {
   }
 
   /** Lista de opções (OK escolhe; clique também). */
-  choose<T>(title: string, options: { label: string; value: T; selected?: boolean }[], onPick: (v: T) => void, onCancel?: () => void): void {
+  choose<T>(title: string, options: { label: string; value: T; selected?: boolean; avatar?: Avatar | null }[], onPick: (v: T) => void, onCancel?: () => void): void {
     let idx = Math.max(0, options.findIndex((o) => o.selected));
     const list = h('div', { class: 'choose-list' });
     const rows = options.map((o, i) => {
       const r = h('div', { class: 'setting focusable', text: (o.selected ? '● ' : '') + o.label });
+      if (o.avatar) r.insertBefore(avatarImage(o.avatar), r.firstChild);
       r.addEventListener('mouseenter', () => {
         if (idx !== i) {
           idx = i;
@@ -159,6 +161,30 @@ export class ModalHost {
         return true;
       },
     });
+  }
+
+  avatarGrid(selected: number, onPick: (gallery: number) => void): void {
+    let idx = Math.max(0, Math.min(23, selected));
+    const grid = h('div', { class: 'avatar-grid' });
+    const cells: HTMLElement[] = [];
+    const paint = () => cells.forEach((cell, i) => cell.classList.toggle('focus', idx === i));
+    const pick = () => { this.closeTop(); onPick(idx); };
+    for (let i = 0; i < 24; i++) {
+      const cell = h('div', { class: 'avatar-choice focusable' }, avatarImage({ gallery: i }));
+      cell.addEventListener('mouseenter', () => { idx = i; paint(); });
+      cell.addEventListener('click', () => { idx = i; pick(); });
+      cells.push(cell); grid.appendChild(cell);
+    }
+    paint();
+    this.show({ el: h('div', { class: 'modal' }, h('h2', { text: 'Escolha um avatar' }), grid), onKey: k => {
+      if (k === 'left') idx = Math.max(0, idx - 1);
+      else if (k === 'right') idx = Math.min(23, idx + 1);
+      else if (k === 'up') idx = Math.max(0, idx - 6);
+      else if (k === 'down') idx = Math.min(23, idx + 6);
+      else if (k === 'ok') { pick(); return true; }
+      else if (k === 'back') { this.closeTop(); return true; }
+      paint(); return true;
+    } });
   }
 
   /** Formulário com campos de texto reais (o teclado do sistema/IME cuida da digitação). */

@@ -217,6 +217,16 @@ export class TmdbManager {
     return this.hasUserKey();
   }
 
+  async searchAvatar(query: string): Promise<{ label: string; path: string }[]> {
+    const key = this.userKey();
+    if (!key) return [];
+    const result = await this.request('/search/multi?query=' + encodeURIComponent(query), key, undefined, 1);
+    if (result.status !== 'ok') return [];
+    const data = JSON.parse(result.body) as { results?: { media_type?: string; name?: string; title?: string; profile_path?: string; poster_path?: string }[] };
+    return (data.results ?? []).map(item => ({ label: item.name || item.title || '', path: item.media_type === 'person' ? item.profile_path || '' : item.poster_path || '' }))
+      .filter(item => !!item.label && /^\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(item.path)).slice(0, 20);
+  }
+
   /** Detalhes sob demanda podem usar a chave do usuário ou a embutida. */
   hasDetailKey(): boolean {
     return this.detailKey() !== '';

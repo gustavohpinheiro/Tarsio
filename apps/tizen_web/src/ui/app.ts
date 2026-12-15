@@ -171,11 +171,11 @@ export class App implements Ctx {
       window.setTimeout(() => {
         bootOverlay.remove();
         if (!this.userWritable) this.toast(tr('user.corrupt'));
-        const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; ask_pin_on_open: boolean }[]; active: string; auth_pending: boolean };
+        const profiles = JSON.parse(core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; ask_pin_on_open: boolean; avatar?: { gallery: number; tmdb_path?: string } }[]; active: string; auth_pending: boolean };
         if (this.prefs().askProfileOnOpen || profiles.auth_pending) {
           const protectedProfiles = profiles.profiles.filter(p => p.has_pin);
           const choose = () => this.modal.choose(tr('profile.select'), [
-            ...profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: { id: p.id, recovery: false }, selected: p.id === profiles.active })),
+            ...profiles.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: { id: p.id, recovery: false }, selected: p.id === profiles.active })),
             ...(!core.raw.has_pin() && protectedProfiles.length ? [{ label: tr('profile.set_parental'), value: { id: '', recovery: true }, selected: false }] : []),
           ], choice => {
             if (choice.recovery) { recover(0, {}); return; }
@@ -898,8 +898,8 @@ export class App implements Ctx {
     const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
     if (needsPin) {
       const chooseAgain = () => {
-        const current = JSON.parse(this.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean }[] };
-        this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
+        const current = JSON.parse(this.core.raw.profiles()) as { profiles: { id: string; name: string; has_pin: boolean; avatar?: { gallery: number; tmdb_path?: string } }[] };
+        this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
       };
       this.modal.pin(tr('set.pin_unlock'), pin => {
         try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
