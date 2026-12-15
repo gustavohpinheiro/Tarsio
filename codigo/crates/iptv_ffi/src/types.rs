@@ -832,6 +832,8 @@ pub struct ProfileInfo {
     pub child: bool,
     pub has_pin: bool,
     pub ask_pin_on_open: bool,
+    pub avatar_gallery: Option<u8>,
+    pub avatar_tmdb_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

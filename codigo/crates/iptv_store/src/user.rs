@@ -25,6 +25,7 @@ const HASH_LEN: usize = 32;
 pub struct Profile {
     pub id: i64,
     pub name: String,
+    pub avatar: Option<iptv_core::avatar::Avatar>,
 }
 
 /// Posição de reprodução salva.
@@ -137,9 +138,22 @@ impl Store {
             Ok(Profile {
                 id: r.get(0)?,
                 name: r.get(1)?,
+                avatar: None,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut profiles = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for profile in &mut profiles {
+            profile.avatar = self.get_setting(&format!("profile.avatar.{}", profile.id))?
+                .and_then(|value| serde_json::from_str::<iptv_core::avatar::Avatar>(&value).ok())
+                .filter(|avatar| avatar.valid());
+        }
+        Ok(profiles)
+    }
+
+    pub fn set_profile_avatar(&mut self, id: i64, avatar: &iptv_core::avatar::Avatar) -> Result<()> {
+        if !avatar.valid() { return Err(StoreError::Invalid("avatar inválido".into())); }
+        if !self.profiles()?.iter().any(|p| p.id == id) { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        self.set_setting(&format!("profile.avatar.{id}"), &serde_json::to_string(avatar)?)
     }
 
     pub fn add_profile(&mut self, name: &str) -> Result<i64> {
@@ -147,11 +161,15 @@ impl Store {
         if name.is_empty() {
             return Err(StoreError::Invalid("nome de perfil vazio".into()));
         }
-        self.conn.execute(
-            "INSERT INTO profiles (name, created_at) VALUES (?1, ?2)",
-            params![name, now_unix()],
-        )?;
-        Ok(self.conn.last_insert_rowid())
+        let used: Vec<u8> = self.profiles()?.iter().filter_map(|p| p.avatar.as_ref().map(|a| a.gallery)).collect();
+        let gallery = (0..iptv_core::avatar::Avatar::GALLERY_SIZE).find(|n| !used.contains(n)).unwrap_or(0);
+        let avatar = serde_json::to_string(&iptv_core::avatar::Avatar { gallery, tmdb_path: None })?;
+        let tx = self.conn.transaction()?;
+        tx.execute("INSERT INTO profiles (name, created_at) VALUES (?1, ?2)", params![name, now_unix()])?;
+        let id = tx.last_insert_rowid();
+        tx.execute("INSERT INTO settings (key, value) VALUES (?1, ?2)", params![format!("profile.avatar.{id}"), avatar])?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn rename_profile(&mut self, id: i64, name: &str) -> Result<()> {
@@ -176,6 +194,7 @@ impl Store {
         }
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.avatar.{id}")])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;

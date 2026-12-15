@@ -1352,6 +1352,9 @@ impl Engine {
     pub fn set_child_grant(&mut self, id: &str, source: &str, kind: &str, category: &str, allow: bool, pin: &str) -> Result<(), JsError> { self.inner.set_child_grant(id, source, kind, category, allow, pin).map_err(js) }
     pub fn child_categories(&mut self, id: &str, pin: &str) -> Result<String, JsError> { self.inner.child_categories(id, pin).map(|v| v.to_string()).map_err(js) }
     pub fn add_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.add_profile(id, name).map_err(js) }
+    pub fn set_profile_avatar(&mut self, id: &str, gallery: u8, tmdb_path: Option<String>) -> Result<(), JsError> {
+        self.inner.set_profile_avatar(id, iptv_core::avatar::Avatar { gallery, tmdb_path }).map_err(js)
+    }
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.rename_profile(id, name).map_err(js) }
     pub fn select_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.select_profile(id).map_err(js) }
     pub fn remove_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.remove_profile(id).map_err(js) }

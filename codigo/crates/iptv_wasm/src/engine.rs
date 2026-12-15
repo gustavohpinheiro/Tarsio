@@ -72,6 +72,22 @@ mod access_cache_tests {
     use super::*;
 
     #[test]
+    fn avatar_perfil_antigo_e_serializacao() {
+        let old: Profile = serde_json::from_str(r#"{"id":"old","name":"Antigo"}"#).unwrap();
+        assert!(old.avatar.is_none());
+        let mut engine = Engine::new();
+        engine.profiles();
+        engine.add_profile("a", "A").unwrap();
+        engine.add_profile("b", "B").unwrap();
+        assert_ne!(engine.user.profiles[1].avatar, engine.user.profiles[2].avatar);
+        let avatar = iptv_core::avatar::Avatar { gallery: 7, tmdb_path: Some("/foto.jpg".into()) };
+        engine.set_profile_avatar("a", avatar.clone()).unwrap();
+        let mut restored = Engine::new();
+        restored.load_user_json(&engine.user_json()).unwrap();
+        assert_eq!(restored.user.profiles[1].avatar, Some(avatar));
+    }
+
+    #[test]
     fn ordem_de_cache_pondera_frequencia_recencia_e_isola_perfis() {
         let mut e = Engine::new();
         let now = 100 * 86400;
@@ -538,6 +554,8 @@ pub struct Profile {
     pub child: bool,
     #[serde(default)]
     pub allowed: Vec<iptv_core::access::CategoryGrant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<iptv_core::avatar::Avatar>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -5308,7 +5326,7 @@ impl Engine {
 
     fn ensure_profiles(&mut self) {
         if self.user.profiles.is_empty() {
-            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new() });
+            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: None });
         }
         if !self.user.profiles.iter().any(|p| p.id == self.user.active_profile) {
             self.user.active_profile = self.user.profiles[0].id.clone();
@@ -5318,7 +5336,7 @@ impl Engine {
     pub fn profiles(&mut self) -> Value {
         self.ensure_profiles();
         let profiles: Vec<Value> = self.user.profiles.iter().map(|p| json!({
-            "id": p.id, "name": p.name, "child": p.child,
+            "id": p.id, "name": p.name, "child": p.child, "avatar": p.avatar,
             "has_pin": self.user.profile_pins.contains_key(&p.id),
             "ask_pin_on_open": self.user.profile_pins.get(&p.id).is_some_and(|pin| pin.ask_on_open),
         })).collect();
@@ -5332,7 +5350,17 @@ impl Engine {
         if id.is_empty() || name.is_empty() || self.user.profiles.iter().any(|p| p.id == id || p.name.eq_ignore_ascii_case(name)) {
             return Err("perfil inválido ou duplicado".into());
         }
-        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new() });
+        let used: Vec<u8> = self.user.profiles.iter().filter_map(|p| p.avatar.as_ref().map(|a| a.gallery)).collect();
+        let gallery = (0..iptv_core::avatar::Avatar::GALLERY_SIZE).find(|n| !used.contains(n)).unwrap_or(0);
+        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }) });
+        Ok(())
+    }
+
+    pub fn set_profile_avatar(&mut self, id: &str, avatar: iptv_core::avatar::Avatar) -> Result<(), String> {
+        if !self.sensitive_allowed() || (id != self.user.active_profile && self.user.profile_pins.contains_key(id)) { return Err("PIN necessário".into()); }
+        if !avatar.valid() { return Err("avatar inválido".into()); }
+        let profile = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
+        profile.avatar = Some(avatar);
         Ok(())
     }
 

@@ -2596,7 +2596,7 @@ impl Engine {
                 let mut out = Vec::new();
                 for p in st.profiles()? {
                     let child = st.child_policy(p.id).map(|pol| pol.child).unwrap_or(true);
-                    out.push(ProfileInfo { id: p.id, name: p.name, child, has_pin: st.has_profile_pin(p.id)?, ask_pin_on_open: st.profile_pin_on_open(p.id)? });
+                    out.push(ProfileInfo { id: p.id, name: p.name, child, has_pin: st.has_profile_pin(p.id)?, ask_pin_on_open: st.profile_pin_on_open(p.id)?, avatar_gallery: p.avatar.as_ref().map(|a| a.gallery), avatar_tmdb_path: p.avatar.and_then(|a| a.tmdb_path) });
                 }
                 Ok(out)
             })
@@ -2644,6 +2644,13 @@ impl Engine {
         }).collect() };
         self.rt.set_child_policy(id, &core_policy, &pin)?;
         access_change.changed = true;
+        Ok(())
+    }
+
+    pub fn set_profile_avatar(&self, id: i64, gallery: u8, tmdb_path: Option<String>) -> Res<()> {
+        self.require_adult()?;
+        if id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }
+        self.rt.write(|st| st.set_profile_avatar(id, &iptv_core::avatar::Avatar { gallery, tmdb_path }))?;
         Ok(())
     }
 
