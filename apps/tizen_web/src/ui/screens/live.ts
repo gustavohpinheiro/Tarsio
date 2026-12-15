@@ -92,7 +92,7 @@ export class LiveScreen extends MainScreen {
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
         const showLogo = this.ctx.snap().settings.logos;
-        if (showLogo) el.appendChild(lazyImg(it.logo, 56, 56, 'logo'));
+        el.appendChild(lazyImg(showLogo ? it.logo : null, 56, 56, 'logo'));
         const nn = this.nowNextOf(it);
         el.appendChild(
           h(

@@ -110,8 +110,7 @@ export class CatalogScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        const light = this.ctx.isLight() && !(i === this.grid?.focusIndex && this.sub === 'grid');
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336, light });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
         if (this.selecting) el.appendChild(h('span', { class: 'badge', text: this.selected.has(it.id) ? '✓' : '○' }));
       },
       onHover: (i) => {
@@ -313,7 +312,6 @@ export class CatalogScreen extends MainScreen {
     this.toggle.classList.toggle('focus', on && this.sub === 'toggle');
     this.sortChip.classList.toggle('focus', on && this.sub === 'sort');
     this.filterChip.classList.toggle('focus', on && this.sub === 'filter');
-    if (this.ctx.isLight()) this.grid.rerender(this.grid.focusIndex);
   }
 
   /** Letras do teclado físico fora do campo: vão para a busca. */

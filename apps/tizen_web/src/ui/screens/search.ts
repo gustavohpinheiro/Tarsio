@@ -84,8 +84,7 @@ export class SearchScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        const light = this.ctx.isLight() && !(i === this.view?.focusIndex && this.zone2 === 'results');
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336, light });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: CELL_W - 24, imgH: 336 });
       },
       onHover: (i) => {
         this.enterContent();
@@ -122,7 +121,6 @@ export class SearchScreen extends MainScreen {
     this.field.setFocused(on && this.zone2 === 'field');
     this.kbdBtn.classList.toggle('focus', on && this.zone2 === 'kbd');
     this.view.setActive(on && this.zone2 === 'results');
-    if (this.ctx.isLight()) this.view.rerender(this.view.focusIndex);
   }
 
   protected zoneChanged(): void {

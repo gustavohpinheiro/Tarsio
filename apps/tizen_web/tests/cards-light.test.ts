@@ -8,10 +8,10 @@ describe('fillCard', () => {
   it('mantém capa no modo leve e usa iniciais só quando falta imagem', () => {
     const makeCard = () => ({ textContent: '', children: [] as any[], classList: { add() {}, toggle() {} }, appendChild(child: any) { this.children.push(child); } });
     const card = makeCard();
-    fillCard(card as unknown as HTMLElement, { id: '1', name: 'Filme', img: 'capa.jpg' }, { w: 100, imgH: 150, light: true });
+    fillCard(card as unknown as HTMLElement, { id: '1', name: 'Filme', img: 'capa.jpg' }, { w: 100, imgH: 150 });
     expect(card.children[0].children[0].url).toBe('capa.jpg');
     const missing = makeCard();
-    fillCard(missing as unknown as HTMLElement, { id: '2', name: 'Filme' }, { w: 100, imgH: 150, light: true });
+    fillCard(missing as unknown as HTMLElement, { id: '2', name: 'Filme' }, { w: 100, imgH: 150 });
     expect(missing.children[0].children[0].props.text).toBe('F');
   });
 });

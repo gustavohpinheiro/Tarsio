@@ -34,8 +34,6 @@ export interface CardOpts {
   /** Largura/altura da área da imagem (px). */
   w: number;
   imgH: number;
-  /** Modo leve: reduz recursos de carregamento, mantendo a imagem. */
-  light: boolean;
 }
 
 function initials(name: string): string {
