@@ -30,6 +30,8 @@ export function shouldAutoLight(env: PerfEnv): boolean {
 
 export interface PerfProfile {
   light: boolean;
+  /** Atraso para atualizar imagens e detalhes do item focado. */
+  focusDetailDelay: number;
   /** Itens por página pedida ao núcleo. */
   pageSize: number;
   /** Páginas mantidas em cache. */
@@ -42,6 +44,6 @@ export interface PerfProfile {
 
 export function perfProfile(light: boolean): PerfProfile {
   return light
-    ? { light: true, pageSize: 40, maxPages: 6, imgConcurrency: 2, imgCache: 24 }
-    : { light: false, pageSize: 100, maxPages: 12, imgConcurrency: 4, imgCache: 120 };
+    ? { light: true, focusDetailDelay: 140, pageSize: 40, maxPages: 6, imgConcurrency: 2, imgCache: 24 }
+    : { light: false, focusDetailDelay: 100, pageSize: 100, maxPages: 12, imgConcurrency: 4, imgCache: 120 };
 }

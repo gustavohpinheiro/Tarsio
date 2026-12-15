@@ -14,6 +14,7 @@ import { clear, h, ICONS } from '../dom';
 import { lazyImg, releaseImages } from '../img';
 import { loadingIndicator } from '../loading';
 import { HRail } from '../rail';
+import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
 import { fmtDateTime, fmtNumber, getLang, tr, type Lang } from '../strings';
 import { toggleWatched, watchToggleClick } from '../watched';
@@ -483,7 +484,7 @@ export class HomeScreen extends MainScreen {
     if (key === this.heroKey) return;
     this.heroKey = key;
     if (this.heroTimer) clearTimeout(this.heroTimer);
-    this.heroTimer = setTimeout(() => this.drawHero(), this.ctx.isLight() ? 60 : 140);
+    this.heroTimer = setTimeout(() => this.drawHero(), profile().focusDetailDelay);
   }
 
   private drawHero(): void {

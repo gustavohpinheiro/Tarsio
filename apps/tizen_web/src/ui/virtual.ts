@@ -204,6 +204,11 @@ export class VirtualView<T> {
   private thumb: HTMLElement;
   private posEl: HTMLElement;
   private posTimer: ReturnType<typeof setTimeout> | undefined;
+  private posShowTimer: ReturnType<typeof setTimeout> | undefined;
+  private focusTimer: ReturnType<typeof setTimeout> | undefined;
+  private renderedFocuses = new Set<number>();
+  private drawTimer: ReturnType<typeof setTimeout> | undefined;
+  private drawGeneration = 0;
   private lastThumbH = -1;
   private lastThumbY = -1;
   private rows = new Map<number, HTMLElement>();
@@ -305,13 +310,21 @@ export class VirtualView<T> {
   }
 
   private redraw(): void {
+    if (this.drawTimer) clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    this.drawGeneration++;
+    if (this.focusTimer) clearTimeout(this.focusTimer);
+    this.focusTimer = undefined;
     this.rows.forEach((el) => this.release(el));
     this.rows.clear();
     this.from = this.to = this.firstRow = -1;
+    this.renderedFocuses.clear();
     this.draw();
   }
 
   private release(el: HTMLElement): void {
+    const id = el.getAttribute('data-i');
+    if (id !== null) this.renderedFocuses.delete(Number(id));
     releaseImages(el);
     el.remove();
     if (this.pool.length < 80) this.pool.push(el);
@@ -341,14 +354,20 @@ export class VirtualView<T> {
     }
     this.draw();
     const rerenderFocus = typeof this.o.focusRerender === 'function' ? this.o.focusRerender() : this.o.focusRerender;
+    if (prev !== i && this.focusTimer) { clearTimeout(this.focusTimer); this.focusTimer = undefined; }
     if (rerenderFocus && prev !== i) {
-      this.rerender(prev);
-      this.rerender(i);
+      this.focusTimer = setTimeout(() => {
+        this.focusTimer = undefined;
+        for (const old of this.renderedFocuses) if (old !== this.focus) this.rerender(old);
+        this.rerender(this.focus);
+        this.paintFocus(this.focus);
+      }, profile().focusDetailDelay);
     }
     if (prev !== i) this.paintFocus(prev);
     this.paintFocus(i);
     if (this.o.showPosition && this.el.classList.contains('active') && this.count >= MIN_POS_COUNT && prev >= 0 && prev !== i) {
-      this.showPos();
+      if (this.posShowTimer) clearTimeout(this.posShowTimer);
+      this.posShowTimer = setTimeout(() => { this.posShowTimer = undefined; this.showPos(); }, profile().focusDetailDelay);
     }
   }
 
@@ -385,6 +404,8 @@ export class VirtualView<T> {
   }
 
   private hidePos(): void {
+    if (this.posShowTimer) clearTimeout(this.posShowTimer);
+    this.posShowTimer = undefined;
     if (this.posTimer) clearTimeout(this.posTimer);
     this.posEl.classList.remove('visible');
   }
@@ -396,6 +417,8 @@ export class VirtualView<T> {
     releaseImages(el);
     el.className = this.o.cellClass ?? 'vcell';
     this.o.render(el, this.get(i), i);
+    if (i === this.focus) this.renderedFocuses.add(i); else this.renderedFocuses.delete(i);
+    this.paintFocus(i);
   }
 
   clearFocusVisual(): void {
@@ -420,8 +443,30 @@ export class VirtualView<T> {
 
   private place(el: HTMLElement, i: number, firstRow: number): void {
     const r = Math.floor(i / this.cols) - firstRow;
-    el.style.top = `${r * this.o.rowH}px`;
-    if (this.cols > 1) el.style.left = `${(i % this.cols) * (this.o.cellW ?? 200)}px`;
+    const x = this.cols > 1 ? (i % this.cols) * (this.o.cellW ?? 200) : 0;
+    el.style.transform = `translate(${x}px, ${r * this.o.rowH}px)`;
+  }
+
+  private mountCell(i: number, firstRow: number, parent: HTMLElement | DocumentFragment = this.inner): void {
+    if (i < this.from || i >= this.to || this.rows.has(i)) return;
+    let el = this.pool.pop();
+    if (!el) {
+      el = document.createElement('div');
+      el.style.position = 'absolute';
+      el.style.top = '0';
+      el.style.height = `${this.o.rowH}px`;
+      if (this.cols > 1) { el.style.left = '0'; el.style.width = `${this.o.cellW ?? 200}px`; }
+      else { el.style.left = '0'; el.style.right = '0'; }
+      this.created++;
+    }
+    el.className = this.o.cellClass ?? 'vcell';
+    el.setAttribute('data-i', String(i));
+    this.o.render(el, this.get(i), i);
+    this.place(el, i, firstRow);
+    parent.appendChild(el);
+    this.rows.set(i, el);
+    if (i === this.focus) this.renderedFocuses.add(i);
+    if (i === this.focus && this.el.classList.contains('active')) el.classList.add('focus');
   }
 
   private draw(): void {
@@ -429,46 +474,41 @@ export class VirtualView<T> {
     const w = computeWindow(this.scrollTop, this.o.viewportH, this.o.rowH, nrows, this.o.overscan ?? 1);
     const { from, to } = itemRange(w, this.cols, this.count);
     const tf = `translateY(${-(this.scrollTop - w.firstRow * this.o.rowH)}px)`;
-    if (tf !== this.tf) {
-      this.tf = tf;
-      this.inner.style.transform = tf;
-    }
+    if (tf !== this.tf) { this.tf = tf; this.inner.style.transform = tf; }
     this.updateBarPos();
-    if (from === this.from && to === this.to && w.firstRow === this.firstRow) return;
+    if (from === this.from && to === this.to && w.firstRow === this.firstRow) {
+      if (this.focus >= from && this.focus < to) this.mountCell(this.focus, w.firstRow);
+      return;
+    }
+    const initial = this.from < 0;
     const rebase = w.firstRow !== this.firstRow;
     this.from = from;
     this.to = to;
     this.firstRow = w.firstRow;
+    if (this.drawTimer) clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    const generation = ++this.drawGeneration;
     this.rows.forEach((el, i) => {
-      if (i < from || i >= to) {
-        this.release(el);
-        this.rows.delete(i);
-      } else if (rebase) this.place(el, i, w.firstRow);
+      if (i < from || i >= to) { this.release(el); this.rows.delete(i); }
+      else if (rebase) this.place(el, i, w.firstRow);
     });
-    const fragment = document.createDocumentFragment();
-    for (let i = from; i < to; i++) {
-      if (this.rows.has(i)) continue;
-      let el = this.pool.pop();
-      if (!el) {
-        el = document.createElement('div');
-        el.style.position = 'absolute';
-        el.style.height = `${this.o.rowH}px`;
-        if (this.cols > 1) el.style.width = `${this.o.cellW ?? 200}px`;
-        else {
-          el.style.left = '0';
-          el.style.right = '0';
-        }
-        this.created++;
-      }
-      el.className = this.o.cellClass ?? 'vcell';
-      el.setAttribute('data-i', String(i));
-      this.o.render(el, this.get(i), i);
-      this.place(el, i, w.firstRow);
-      fragment.appendChild(el);
-      this.rows.set(i, el);
-      if (i === this.focus && this.el.classList.contains('active')) el.classList.add('focus');
+    if (initial) {
+      const fragment = document.createDocumentFragment();
+      for (let i = from; i < to; i++) this.mountCell(i, w.firstRow, fragment);
+      this.inner.appendChild(fragment);
+      return;
     }
-    this.inner.appendChild(fragment);
+    // O foco precisa existir já neste quadro; as demais células entram em pequenas tarefas.
+    if (this.focus >= from && this.focus < to) this.mountCell(this.focus, w.firstRow);
+    let next = from;
+    const append = () => {
+      if (generation !== this.drawGeneration) return;
+      while (next < to && this.rows.has(next)) next++;
+      if (next < to) this.mountCell(next++, w.firstRow);
+      if (next < to) this.drawTimer = setTimeout(append, 4);
+      else this.drawTimer = undefined;
+    };
+    this.drawTimer = setTimeout(append, 20);
   }
 
   /** Marca a vista como ativa (foco visível) ou inativa. */

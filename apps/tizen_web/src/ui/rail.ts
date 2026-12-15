@@ -4,6 +4,7 @@
  */
 
 import { releaseImages } from './img';
+import { profile } from './perfstate';
 
 export interface RailOptions<T> {
   cardW: number;
@@ -57,6 +58,7 @@ export class HRail<T> {
   private pool: HTMLElement[] = [];
   private focus = -1;
   private scrollX = 0;
+  private trackTransform = '';
   private active = false;
   private lastHover = -1;
   private from = -1;
@@ -207,10 +209,12 @@ export class HRail<T> {
 
   private draw(): void {
     const step = this.step();
-    this.track.style.transform = `translateX(${-this.scrollX}px)`;
+    const transform = `translateX(${-this.scrollX}px)`;
+    if (transform !== this.trackTransform) { this.trackTransform = transform; this.track.style.transform = transform; }
     this.updateBarPos();
-    const from = Math.max(0, Math.floor(this.scrollX / step) - 1);
-    const to = Math.min(this.items.length, Math.ceil((this.scrollX + this.o.viewportW) / step) + 1);
+    const overscan = profile().light ? 0 : 1;
+    const from = Math.max(0, Math.floor(this.scrollX / step) - overscan);
+    const to = Math.min(this.items.length, Math.ceil((this.scrollX + this.o.viewportW) / step) + overscan);
     if (from === this.from && to === this.to) return;
     this.from = from;
     this.to = to;
@@ -227,12 +231,13 @@ export class HRail<T> {
         c = document.createElement('div');
         c.style.position = 'absolute';
         c.style.top = '8px';
+        c.style.left = '0';
         c.style.width = `${this.o.cardW}px`;
         c.style.height = `${this.o.cardH}px`;
       }
       c.className = 'rcard focusable';
       c.setAttribute('data-i', String(i));
-      c.style.left = `${i * step}px`;
+      c.style.transform = `translateX(${i * step}px)`;
       this.o.render(c, this.items[i], i);
       this.track.appendChild(c);
       this.cells.set(i, c);

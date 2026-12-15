@@ -2215,3 +2215,7 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 
 /* Espaçamento equivalente ao flex gap também no Chromium 69. */
 .brand > * + * { margin-left: 8px; }
+
+/* Células virtuais deslocam-se por composição e não animam o foco. */
+.vview-inner > .focusable, .hrail-track > .focusable { transition: none; }
+.vview-inner > .focusable.focus, .hrail-track > .focusable.focus { box-shadow: none; filter: none; }
