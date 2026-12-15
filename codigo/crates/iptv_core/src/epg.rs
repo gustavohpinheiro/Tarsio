@@ -28,10 +28,10 @@ pub mod epg_err {
     pub const IO_ERROR: &str = "epg_io_error";
 }
 
-const QUALITY_TOKENS: [&str; 26] = [
+const QUALITY_TOKENS: [&str; 28] = [
     "hd", "fhd", "4k", "uhd", "8k", "sd", "h265", "h264", "hevc", "av1", "1080p", "1080i",
     "720p", "480p", "60fps", "30fps", "fullhd", "ultrahd", "alt", "backup", "bkp", "raw",
-    "aac", "ac3", "+1", "+2",
+    "aac", "ac3", "+1", "+2", "leg", "tv",
 ];
 
 /// UFs brasileiras: nunca devem ser removidas como código de país antes de `-` ou entre parênteses
@@ -354,7 +354,8 @@ fn normalize_once(s: &str) -> String {
 /// (`HD`, `FHD`, `4K`, `UHD`, `SD`, `H265`, `(Alt)`, `+1`), sem pontuação e com espaços
 /// colapsados. É idempotente: `N(N(x)) = N(x)`.
 pub fn normalize(name: &str) -> String {
-    fixpoint(name, normalize_once)
+    let cleaned = name.replace('²', " ").replace("[L]", " ").replace("[l]", " ");
+    fixpoint(&cleaned, normalize_once)
 }
 
 /// Extrai deslocamento de timeshift explícito no nome/id do canal (`+1`, `+2`, `+3` em horas -> segundos).
@@ -1006,7 +1007,6 @@ fn conservative_similarity_entry(
 struct NameTarget {
     idx: usize,
     epg_ts: i64,
-    is_clean: bool,
 }
 
 /// Índice reutilizável sobre os canais de uma fonte de EPG.
@@ -1017,7 +1017,7 @@ pub struct EpgIndex {
     epg_timeshift_secs: Vec<i64>,
     by_id_exact: HashMap<String, usize>,
     by_id_norm: HashMap<String, usize>,
-    by_name_exact: HashMap<String, (usize, i64)>,
+    by_name_exact: HashMap<String, Vec<(usize, i64)>>,
     by_name_stripped: HashMap<String, Vec<NameTarget>>,
     by_name_compact: HashMap<String, Vec<NameTarget>>,
     entries: Vec<FuzzyEntry>,
@@ -1085,47 +1085,29 @@ impl EpgIndex {
                 let epg_ts = extract_timeshift_secs(n);
                 let exact = fold(n);
                 if !exact.is_empty() {
-                    match self.by_name_exact.get(&exact) {
-                        Some(&(cur, _)) if !better(epg, i, cur) => {}
-                        _ => {
-                            self.by_name_exact.insert(exact.clone(), (i, epg_ts));
-                        }
-                    }
+                    let targets = self.by_name_exact.entry(exact.clone()).or_default();
+                    if !targets.contains(&(i, epg_ts)) { targets.push((i, epg_ts)); }
                 }
 
                 let norm = normalize(n);
                 if norm.is_empty() {
                     continue;
                 }
-                let is_clean = exact == norm;
                 let targets = self.by_name_stripped.entry(norm.clone()).or_default();
-                if let Some(existing) = targets.iter_mut().find(|t| t.epg_ts == epg_ts) {
-                    if better(epg, i, existing.idx)
-                        || (!better(epg, existing.idx, i) && is_clean && !existing.is_clean)
-                    {
-                        existing.idx = i;
-                        existing.is_clean = is_clean;
-                    }
-                } else {
+                if !targets.iter().any(|t| t.idx == i && t.epg_ts == epg_ts) {
                     targets.push(NameTarget {
                         idx: i,
                         epg_ts,
-                        is_clean,
                     });
                 }
 
                 let compact: String = norm.chars().filter(|c| *c != ' ').collect();
                 if compact.chars().count() >= 4 {
                     let ctargets = self.by_name_compact.entry(compact).or_default();
-                    if let Some(existing) = ctargets.iter_mut().find(|t| t.epg_ts == epg_ts) {
-                        if better(epg, i, existing.idx) {
-                            existing.idx = i;
-                        }
-                    } else {
+                    if !ctargets.iter().any(|t| t.idx == i && t.epg_ts == epg_ts) {
                         ctargets.push(NameTarget {
                             idx: i,
                             epg_ts,
-                            is_clean,
                         });
                     }
                 }
@@ -1236,11 +1218,28 @@ impl EpgIndex {
                 exact_cands.push(f);
             }
         }
-        let exact_match = exact_cands
+        let choose = |candidates: Vec<(usize, i64)>| -> Result<Option<(usize, i64)>, ()> {
+            let mut best: Option<(usize, i64)> = None;
+            let mut ambiguous = false;
+            for (idx, delta) in candidates {
+                match best {
+                    None => best = Some((idx, delta)),
+                    Some((_, old_delta)) if delta == 0 && old_delta != 0 => {
+                        best = Some((idx, delta)); ambiguous = false;
+                    }
+                    Some((old_idx, old_delta)) if (delta == 0) == (old_delta == 0)
+                        && self.epg_ids[idx] != self.epg_ids[old_idx] => ambiguous = true,
+                    _ => {}
+                }
+            }
+            if ambiguous { Err(()) } else { Ok(best) }
+        };
+        let exact_match = choose(exact_cands
             .iter()
-            .filter_map(|c| self.by_name_exact.get(c).copied())
-            .filter_map(|(i, epg_ts)| compatible_timeshift(ch_ts, epg_ts).map(|d| (i, d)))
-            .max_by_key(|&(i, d)| (d == 0, self.future_programs[i]));
+            .filter_map(|c| self.by_name_exact.get(c))
+            .flatten()
+            .filter_map(|&(i, epg_ts)| compatible_timeshift(ch_ts, epg_ts).map(|d| (i, d)))
+            .collect());
 
         // 4) nome normalizado sem prefixos/sufixos
         let mut norm_cands: Vec<String> = Vec::with_capacity(2);
@@ -1250,12 +1249,15 @@ impl EpgIndex {
                 norm_cands.push(norm);
             }
         }
-        let stripped_match = norm_cands
+        let stripped_match = choose(norm_cands
             .iter()
             .filter_map(|c| self.by_name_stripped.get(c))
             .flatten()
             .filter_map(|t| compatible_timeshift(ch_ts, t.epg_ts).map(|d| (t.idx, d)))
-            .max_by_key(|&(i, d)| (d == 0, self.future_programs[i]));
+            .collect());
+
+        let exact_match = match exact_match { Ok(value) => value, Err(()) => return None };
+        let stripped_match = match stripped_match { Ok(value) => value, Err(()) if exact_match.is_some() => None, Err(()) => return None };
 
         match (exact_match, stripped_match) {
             (Some((ei, ed)), Some((si, sd))) => {
@@ -1273,24 +1275,27 @@ impl EpgIndex {
         }
 
         // Forma compacta sem espaços (ex.: "Canal Exemplo" <-> "Canal Exemplo News")
-        if let Some((i, d)) = norm_cands.iter().find_map(|c| {
+        let compact_matches = norm_cands.iter().flat_map(|c| {
             let compact: String = c.chars().filter(|ch| *ch != ' ').collect();
             if compact.chars().count() < 4 {
-                return None;
+                return Vec::new();
             }
             self.by_name_compact
-                .get(&compact)?
-                .iter()
+                .get(&compact).into_iter().flatten()
                 .filter_map(|t| compatible_timeshift(ch_ts, t.epg_ts).map(|d| (t.idx, d)))
-                .max_by_key(|&(i, d)| (d == 0, self.future_programs[i]))
-        }) {
-            return Some(mk(i, MatchRule::NameStripped, d));
+                .collect::<Vec<_>>()
+        }).collect();
+        match choose(compact_matches) {
+            Ok(Some((i, d))) => return Some(mk(i, MatchRule::NameStripped, d)),
+            Err(()) => return None,
+            Ok(None) => {}
         }
 
         // 5) similaridade conservadora usando índice invertido de stems (rarest-first) com corte
         //    e tokens/trigramas pré-computados no índice (zero alocações no laço de candidatos).
         const MAX_FUZZY_CANDIDATES: usize = 64;
         let mut best: Option<(f64, usize, i64)> = None;
+        let mut ambiguous_fuzzy = false;
         for c in &norm_cands {
             let (cand_tokens, cand_has_dist) = build_tokens(c);
             if cand_tokens.is_empty() {
@@ -1370,11 +1375,14 @@ impl EpgIndex {
                     }
                 };
                 if take {
+                    ambiguous_fuzzy = best.is_some_and(|(bs, bi, bd)| ts_delta == bd && (score - bs).abs() <= 1e-12 && self.epg_ids[idx] != self.epg_ids[bi]);
                     best = Some((score, idx, ts_delta));
+                } else if let Some((bs, bi, bd)) = best {
+                    if ts_delta == bd && (score - bs).abs() <= 1e-12 && self.epg_ids[idx] != self.epg_ids[bi] { ambiguous_fuzzy = true; }
                 }
             }
         }
-        best.map(|(_, i, d)| mk(i, MatchRule::Fuzzy, d))
+        if ambiguous_fuzzy { None } else { best.map(|(_, i, d)| mk(i, MatchRule::Fuzzy, d)) }
     }
 
     pub fn match_batch(

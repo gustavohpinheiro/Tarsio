@@ -55,6 +55,15 @@ fn identificador_xtream_precede_nome_mas_nao_tvg_id() {
 }
 
 #[test]
+fn nome_limpo_descarta_marcadores_e_recusa_duplicatas() {
+    for name in ["001 - Canal Exemplo FHD", "Glóbo HD", "Canal Exemplo SD", "Canal Exemplo 4K", "Canal Exemplo H265", "Canal Exemplo H.265", "Canal Exemplo ²", "Canal Exemplo [L]", "Canal Exemplo LEG", "Canal Exemplo TV"] {
+        assert_eq!(normalize(name), "Canal Exemplo", "{name}");
+    }
+    let indice = EpgIndex::new(&[epg_ch("um", &["Canal Exemplo"], 9), epg_ch("dois", &["Canal Exemplo"], 1)]);
+    assert!(indice.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).is_none());
+}
+
+#[test]
 fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
     let casos = [
         ("BR | Canal Exemplo FHD", "Canal Exemplo"),
@@ -64,7 +73,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("ESPORTES | Canal Exemplo 2 4K", "Canal Exemplo 2"),
         ("001 - BR | Canal Exemplo H265", "band"),
         ("012. Canal Exemplo [FHD]", "Canal Exemplo"),
-        ("CH 50 - Canal Exemplo H.265", "Canal Exemplo"),
+        ("CH 50 - Canal Exemplo H.265", "record"),
         ("#07 [PT] RTP 1 HEVC", "rtp 1"),
         ("US - Canal Exemplo 2 (Backup)", "Canal Exemplo 2"),
         ("Canal Exemplo Premium 1080p 60fps", "Canal Exemplo premium"),
@@ -73,7 +82,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("24 Horas", "24 horas"),
         // Auditoria #4: UFs brasileiras e nomes compostos com `|` / `[...]` não se perdem
         ("SP - Canal Exemplo", "sp Canal Exemplo"),
-        ("RJ - Canal Exemplo HD", "rj Canal Exemplo"),
+        ("RJ - Canal Exemplo HD", "rj record"),
         ("MG - Canal Exemplo Alterosa", "mg Canal Exemplo alterosa"),
         ("(RJ) Canal Exemplo", "rj Canal Exemplo"),
         ("(SP) Band", "sp band"),
@@ -140,10 +149,7 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
         by_ch["c_name_exact"],
         ("band_exato", MatchKind::Name, MatchRule::NameExact)
     );
-    assert_eq!(
-        by_ch["c_name_stripped"],
-        ("band_limpo", MatchKind::Name, MatchRule::NameStripped)
-    );
+    assert!(!by_ch.contains_key("c_name_stripped")); // duas grades igualmente compatíveis
     assert_eq!(
         by_ch["c_name_stripped2"],
         ("record_sp", MatchKind::Name, MatchRule::NameStripped)
