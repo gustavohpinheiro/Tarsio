@@ -1242,27 +1242,27 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
     val aspect by controller.aspect.collectAsState()
     val firstControl = remember { FocusRequester() }
     LaunchedEffect(st.optionsOpen) { if (!st.optionsOpen) runCatching { firstControl.requestFocus() } }
-    Column(modifier.fillMaxWidth().background(TN.Graphite.copy(alpha = 0.88f)).padding(horizontal = 40.dp, vertical = 20.dp)) {
+    Column(modifier.fillMaxWidth().background(TarsioTheme.colors.bg.copy(alpha = 0.94f)).padding(horizontal = 40.dp, vertical = 20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (item.kind == uniffi.iptv_ffi.MediaKind.LIVE) {
                 Text(item.number?.toString() ?: "", fontSize = 30.sp, color = TarsioTheme.colors.accent, modifier = Modifier.padding(end = 16.dp))
             }
             Column(Modifier.weight(1f)) {
-                Text(item.title, fontSize = 24.sp, color = TN.OnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.title, fontSize = 24.sp, color = TarsioTheme.colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (st.catalogQuality.isNotBlank()) Text(st.catalogQuality, color = TarsioTheme.colors.accent, fontSize = 13.sp)
-                if (status.quality.isNotBlank()) Text(status.quality, color = TN.Muted, fontSize = 13.sp)
-                item.subtitle?.let { Text(it, color = TN.Muted, fontSize = 14.sp) }
+                if (status.quality.isNotBlank()) Text(status.quality, color = TarsioTheme.colors.muted, fontSize = 13.sp)
+                item.subtitle?.let { Text(it, color = TarsioTheme.colors.muted, fontSize = 14.sp) }
             }
         }
         val nn = st.nowNext
         if (st.isLive && nn?.now != null) {
             val n = nn.now!!
-            Text(formatClock(n.start, tz(n.start)) + "–" + formatClock(n.stop, tz(n.stop)) + "  " + n.title, fontSize = 16.sp, color = TN.OnSurface, modifier = Modifier.padding(top = 6.dp))
+            Text(formatClock(n.start, tz(n.start)) + "–" + formatClock(n.stop, tz(n.stop)) + "  " + n.title, fontSize = 16.sp, color = TarsioTheme.colors.onSurface, modifier = Modifier.padding(top = 6.dp))
             ProgressLine(nn.progress, Modifier.padding(vertical = 6.dp))
-            nn.next?.let { Text(stringResource(R.string.live_next) + ": " + formatClock(it.start, tz(it.start)) + " " + it.title, color = TN.Muted, fontSize = 14.sp) }
+            nn.next?.let { Text(stringResource(R.string.live_next) + ": " + formatClock(it.start, tz(it.start)) + " " + it.title, color = TarsioTheme.colors.muted, fontSize = 14.sp) }
         } else if (!st.isLive && duration > 0) {
             SeekBar(progressFraction(0, duration, position), { f -> vm.seekTo((f * duration).toLong()) }, Modifier.padding(vertical = 4.dp))
-            Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TN.Muted, fontSize = 14.sp)
+            Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TarsioTheme.colors.muted, fontSize = 14.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous, Modifier.focusRequester(firstControl))
@@ -1297,7 +1297,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
     LaunchedEffect(Unit) { runCatching { firstOption.requestFocus() } }
     @Suppress("UNUSED_VARIABLE") val revision = audioRevision
     LazyColumn(
-        modifier.width(380.dp).fillMaxHeight().background(TN.Graphite.copy(alpha = 0.95f)).padding(20.dp),
+        modifier.width(380.dp).fillMaxHeight().background(TarsioTheme.colors.bg.copy(alpha = 0.95f)).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item { Text(status.statistics, color = TN.Muted) }

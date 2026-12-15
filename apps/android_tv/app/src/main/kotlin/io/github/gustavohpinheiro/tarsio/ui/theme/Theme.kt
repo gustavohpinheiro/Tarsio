@@ -241,7 +241,19 @@ fun TarsioTheme(
 ) {
     val isLight = resolveEffectiveLight(themePref, isSystemInDarkTheme())
     val base = if (isLight) LightTarsioColors else DarkTarsioColors
-    val colors = if (!anonymous) base else if (isLight) base.copy(accent = Color(0xFF6B4FA8), focusRing = Color(0xFF6B4FA8), onAccent = Color.White) else base.copy(accent = Color(0xFFB48CFF), focusRing = Color(0xFFB48CFF), onAccent = TN.Graphite)
+    val colors = if (!anonymous) base else if (isLight) base.copy(
+        bg = Color(0xFFF3EEF9), bgTop = Color(0xFFFAF7FF), bgBottom = Color(0xFFE9DFF3),
+        surface = Color(0xFFFAF7FF), surfaceGradStart = Color(0xFFFAF7FF), surfaceGradEnd = Color(0xFFEEE5F7),
+        surfaceHigh = Color(0xFFE6DCF1), surfaceBorder = Color(0xFFC9BADA), menuTop = Color(0xFFFAF7FF), menuBottom = Color(0xFFEAE0F4),
+        accent = Color(0xFF6B4FA8), focusRing = Color(0xFF6B4FA8), onAccent = Color.White,
+        onSurface = Color(0xFF281A3A), muted = Color(0xFF59496C), heroScrim = Color(0xFFEEE5F7),
+    ) else base.copy(
+        bg = Color(0xFF1A1228), bgTop = Color(0xFF160E22), bgBottom = Color(0xFF241733),
+        surface = Color(0xFF251A3A), surfaceGradStart = Color(0xFF30224A), surfaceGradEnd = Color(0xFF251A3A),
+        surfaceHigh = Color(0xFF30224A), surfaceBorder = Color(0xFF4A3866), menuTop = Color(0xFF281B3D), menuBottom = Color(0xFF1A1228),
+        accent = Color(0xFFB48CFF), focusRing = Color(0xFFB48CFF), onAccent = Color(0xFF1A1228),
+        onSurface = Color(0xFFF1EAF9), muted = Color(0xFFC8BAD9), heroScrim = Color(0xFF241733),
+    )
     val scheme = if (isLight) {
         lightColorScheme(
             primary = colors.accent,
