@@ -4917,6 +4917,7 @@ impl Engine {
     }
 
     pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
+        if self.anonymous { return self.vote(id); }
         if self.user.profile_auth_pending { return 0; }
         if !matches!(vote, -1 | 1)
             || (self.preview_pos(id).is_none() && !self
@@ -4938,7 +4939,7 @@ impl Engine {
     }
 
     pub fn clear_recommendation_history(&mut self, now: i64) {
-        if self.user.profile_auth_pending { return; }
+        if self.anonymous || self.user.profile_auth_pending { return; }
         self.user.votes.clear();
         self.recommendation_revision += 1;
         self.user.recommendation_cleared_at = now;
@@ -5257,6 +5258,33 @@ impl Engine {
                 .progress
                 .insert(id.to_string(), Progress { pos, dur, at: now });
         }
+    }
+
+    pub fn remove_progress(&mut self, id: &str) {
+        if self.anonymous || self.user.profile_auth_pending { return; }
+        if self.user.progress.remove(id).is_some() { self.recommendation_revision += 1; }
+    }
+
+    pub fn restore_progress(&mut self, id: &str, pos: i64, dur: i64, at: i64) {
+        if self.anonymous || self.user.profile_auth_pending || self.user.progress.contains_key(id) { return; }
+        self.user.progress.insert(id.to_string(), Progress { pos, dur, at });
+        self.recommendation_revision += 1;
+    }
+
+    pub fn restore_recommendation_history(&mut self, id: &str, pos: i64, dur: i64, at: i64) {
+        if self.anonymous || self.user.profile_auth_pending || self.user.recommendation_history.contains_key(id) { return; }
+        self.user.recommendation_history.insert(id.to_string(), Progress { pos, dur, at });
+        self.recommendation_revision += 1;
+    }
+
+    pub fn clear_history(&mut self) {
+        if self.anonymous || self.user.profile_auth_pending { return; }
+        self.user.progress.clear();
+        self.user.recommendation_history.clear();
+        self.user.cache_uses.clear();
+        self.user.cache_recommendations.clear();
+        self.user.cache_history_migrated = true;
+        self.recommendation_revision += 1;
     }
 
     pub fn continue_watching(&self, limit: usize) -> Value {

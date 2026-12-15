@@ -88,6 +88,7 @@ export class App implements Ctx {
   private lastRust = '';
   private lastNotice = '';
   private toastEl: HTMLElement | null = null;
+  private undoAction: (() => void) | null = null;
   private statusEl: HTMLElement;
   private statusIndicator: HTMLElement | null = null;
   private statusProgress: HTMLElement | null = null;
@@ -352,6 +353,7 @@ export class App implements Ctx {
         return value === 'hls' ? 'hls' : value === 'ts' ? 'ts' : p.xtreamChannelFormats?.[id] ?? p.xtreamFormats?.[source.id] ?? 'ts';
       },
       onFormatWorking: (id, format) => {
+        if (this.core.raw.anonymous?.()) return;
         const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
         if (!source) return;
         const p = this.prefs();
@@ -879,6 +881,7 @@ export class App implements Ctx {
   }
 
   toast(text: string, ms = 3500): void {
+    this.undoAction = null;
     this.toastEl?.remove();
     const el = h('div', { class: 'toast', text });
     this.toastEl = el;
@@ -891,12 +894,36 @@ export class App implements Ctx {
     }, ms);
   }
 
+  offerUndo(undo: () => void): void {
+    this.toast(tr('history.removed_undo'), 5000);
+    this.undoAction = undo;
+    const el = this.toastEl;
+    el?.addEventListener('click', () => this.undo());
+    window.setTimeout(() => { if (this.toastEl === el) this.undoAction = null; }, 5000);
+  }
+
+  private undo(): void {
+    const action = this.undoAction;
+    this.undoAction = null;
+    if (!action) return;
+    this.toastEl?.remove(); this.toastEl = null;
+    action();
+  }
+
   prefs(): Prefs {
     return loadPrefs(this.store);
   }
 
   savePrefs(p: Partial<Prefs>): void {
     this.store.save('prefs', { ...this.prefs(), ...p });
+  }
+
+  setAnonymous(enabled: boolean): void {
+    const state = JSON.parse(this.core.raw.profiles()) as { auth_pending: boolean };
+    if (state.auth_pending || !this.core.raw.set_anonymous || !this.core.raw.anonymous) return;
+    this.core.raw.set_anonymous(enabled);
+    this.resume.setAnonymous(enabled);
+    document.body.classList.toggle('anonymous', enabled);
   }
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
@@ -1267,6 +1294,7 @@ export class App implements Ctx {
       if (this.screenKey === 'player') (this.screen as Screen & { modalKey?: () => void })?.modalKey?.();
       return this.modal.onKey(k);
     }
+    if (k === 'blue' && this.undoAction) { this.undo(); return true; }
     // dígitos: troca de canal por número no Ao vivo
     if (isDigit(k) && this.screenKey === 'live') {
       this.dispatch({ type: 'key', key: k });

@@ -18,6 +18,7 @@ import { profile } from '../perfstate';
 import { MainScreen } from '../shell';
 import { fmtDateTime, fmtNumber, getLang, tr, type Lang } from '../strings';
 import { toggleWatched, watchToggleClick } from '../watched';
+import { removeContinue, removeRecentLive } from '../history';
 
 const CARD_W = 168;
 const IMG_H = 252;
@@ -570,8 +571,11 @@ export class HomeScreen extends MainScreen {
         const it = this.current();
         if (!it) return true;
         if (rs.id === 'continue' && it.entry) {
-          this.ctx.resume.remove(it.entry.id);
-          this.ctx.toast(tr('cont.removed'));
+          removeContinue(this.ctx, it.entry, () => { this.sig = ''; this.build(); });
+          return true;
+        } else if (rs.id === 'recent' && it.item) {
+          removeRecentLive(this.ctx, it.item.id, () => { this.sig = ''; this.build(); });
+          return true;
         } else if (it.item) {
           const on = this.ctx.core.raw.toggle_favorite(it.item.id);
           this.ctx.persistUser();

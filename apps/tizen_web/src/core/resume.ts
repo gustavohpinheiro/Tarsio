@@ -42,6 +42,9 @@ export interface LastLive {
   at: number;
 }
 
+export interface RemovedLive { profile: string; item: LastLive; index: number; wasLast: boolean }
+export interface WatchedSnapshot { profile: string; entries: Record<string, ResumeEntry | null>; manual: string[]; watchedAt: Record<string, number> }
+
 export function isFinished(pos: number, dur: number): boolean {
   return dur > 0 && pos / dur >= FINISH_RATIO;
 }
@@ -378,6 +381,74 @@ export class ResumeStore {
     }
     this.revision++;
     this.store.save(this.key('resume'), d);
+  }
+
+  restoreEntry(profile: string, entry: ResumeEntry): boolean {
+    if (this.anonymous || profile !== this.profile || this.get(entry.id)) return false;
+    this.load().entries[entry.id] = { ...entry };
+    this.revision++;
+    this.store.save(this.key('resume'), this.load());
+    return true;
+  }
+
+  activeProfile(): string { return this.profile; }
+
+  snapshotWatched(ids: string[]): WatchedSnapshot {
+    const entries: Record<string, ResumeEntry | null> = {};
+    const manual: string[] = [];
+    const watchedAt: Record<string, number> = {};
+    for (const id of ids) {
+      const entry = this.get(id);
+      entries[id] = entry ? { ...entry } : null;
+      if (this.manualSet().has(id)) manual.push(id);
+      if (id in this.watchedAtMap()) watchedAt[id] = this.watchedAtMap()[id];
+    }
+    return { profile: this.profile, entries, manual, watchedAt };
+  }
+
+  restoreWatched(snapshot: WatchedSnapshot): boolean {
+    if (this.anonymous || snapshot.profile !== this.profile) return false;
+    for (const id of Object.keys(snapshot.entries)) {
+      const entry = snapshot.entries[id];
+      if (entry && !this.get(id)) this.load().entries[id] = { ...entry };
+      if (snapshot.manual.includes(id)) this.manualSet().add(id);
+      if (id in snapshot.watchedAt) this.watchedAtMap()[id] = snapshot.watchedAt[id];
+    }
+    this.store.save(this.key('resume'), this.load());
+    this.saveManual(); this.saveWatchedAt(); this.revision++;
+    return true;
+  }
+
+  removeRecentLive(id: string): RemovedLive | null {
+    if (this.anonymous) return null;
+    const items = this.recentLive(MAX_RECENT);
+    const index = items.findIndex(item => item.id === id);
+    if (index < 0) return null;
+    const item = items[index];
+    const wasLast = this.lastLive()?.id === id;
+    items.splice(index, 1);
+    this.store.save(this.key('recentlive'), items);
+    if (wasLast) this.store.remove(this.key('lastlive'));
+    this.revision++;
+    return { profile: this.profile, item, index, wasLast };
+  }
+
+  restoreRecentLive(removed: RemovedLive): boolean {
+    if (this.anonymous || removed.profile !== this.profile) return false;
+    const items = this.recentLive(MAX_RECENT);
+    if (items.some(item => item.id === removed.item.id)) return false;
+    items.splice(Math.min(removed.index, items.length), 0, removed.item);
+    this.store.save(this.key('recentlive'), items.slice(0, MAX_RECENT));
+    if (removed.wasLast && !this.lastLive()) this.store.save(this.key('lastlive'), removed.item);
+    this.revision++;
+    return true;
+  }
+
+  clearHistory(): void {
+    if (this.anonymous) return;
+    for (const key of ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive']) this.store.remove(this.key(key));
+    this.cache = null; this.manual = null; this.watchedAt = null; this.totals = null;
+    this.revision++;
   }
 
   private trim(d: Data): void {

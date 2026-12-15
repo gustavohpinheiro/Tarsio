@@ -1312,6 +1312,11 @@ impl Engine {
             .set_progress(id, pos as i64, dur as i64, now as i64);
     }
 
+    pub fn remove_progress(&mut self, id: &str) { self.inner.remove_progress(id); }
+    pub fn restore_progress(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_progress(id, pos as i64, dur as i64, at as i64); }
+    pub fn restore_recommendation_history(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_recommendation_history(id, pos as i64, dur as i64, at as i64); }
+    pub fn clear_history(&mut self) { self.inner.clear_history(); }
+
     pub fn continue_watching(&self, limit: u32) -> String {
         self.inner.continue_watching(limit as usize).to_string()
     }

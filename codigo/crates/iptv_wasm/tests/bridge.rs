@@ -1446,3 +1446,24 @@ fn sessao_anonima_preserva_progresso_e_nao_persiste_flag() {
     let data: Value = serde_json::from_str(&restored.user_json()).unwrap();
     assert_eq!(data["progress"]["outro"], json!([30, 100, 3]));
 }
+
+#[test]
+fn remover_restaurar_e_limpar_historico_nao_altera_outro_perfil() {
+    let mut e = Engine::new();
+    e.set_progress("filme", 40, 100, 10);
+    e.toggle_favorite("favorito");
+    e.remove_progress("filme");
+    assert!(serde_json::from_str::<Value>(&e.user_json()).unwrap()["progress"].get("filme").is_none());
+    e.restore_progress("filme", 40, 100, 10);
+    let saved: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(saved["progress"]["filme"], json!([40, 100, 10]));
+    e.add_profile("ana", "Ana").unwrap();
+    e.select_profile_with_pin("ana", "").unwrap();
+    e.set_progress("outro", 50, 100, 20);
+    e.clear_history();
+    assert_eq!(serde_json::from_str::<Value>(&e.user_json()).unwrap()["progress"], json!({}));
+    e.select_profile_with_pin("default", "").unwrap();
+    let saved: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(saved["progress"]["filme"], json!([40, 100, 10]));
+    assert_eq!(saved["favorites"], json!(["favorito"]));
+}

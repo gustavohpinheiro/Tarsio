@@ -218,7 +218,7 @@ export class LiveScreen extends MainScreen {
 
   private selectCategory(id: string, keepFocus = false): void {
     this.catId = id;
-    this.ctx.savePrefs({ lastLiveCategory: id });
+    if (!this.ctx.core.raw.anonymous?.()) this.ctx.savePrefs({ lastLiveCategory: id });
     this.ctx.core.raw.set_live_context(id === FAV ? '' : id);
     const cache = new PageCache<Item>((o, l) => this.ctx.core.page('live', id, o, l));
     cache.reset();

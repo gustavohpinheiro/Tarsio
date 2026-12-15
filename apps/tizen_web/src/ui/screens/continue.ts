@@ -10,6 +10,7 @@ import { tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
 import { toggleWatched, watchToggleClick } from '../watched';
 import { activateItem } from './home';
+import { removeContinue } from '../history';
 
 const COLS = 6;
 const CELL_W = 250;
@@ -136,9 +137,7 @@ export class ContinueScreen extends MainScreen {
   private removeAt(i: number): void {
     const e = this.entries[i];
     if (!e) return;
-    this.ctx.resume.remove(e.id);
-    this.ctx.toast(tr('cont.removed'));
-    this.build();
+    removeContinue(this.ctx, e, () => this.build());
   }
 
   protected contentKey(k: LogicalKey): boolean {

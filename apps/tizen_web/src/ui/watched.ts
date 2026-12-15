@@ -15,6 +15,7 @@ export function filterLabel(f: WatchFilter): string {
 
 /** Alterna o estado de um item; em série marca/desmarca também os episódios já conhecidos. */
 export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
+  if (ctx.core.raw.anonymous?.()) return ctx.resume.isWatched(it.id);
   if (it.kind === 'series') {
     await ctx.loader.ensureSeriesInfo(it.id);
     if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
@@ -37,22 +38,33 @@ export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
 
 /** Desmarca um item (ou todos os episódios vistos de uma série) na tela "Assistidos". */
 export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
-  if (it.kind === 'series') {
-    await ctx.loader.ensureSeriesInfo(it.id);
-    if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
-  }
+  const profile = JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean };
+  if (profile.auth_pending || ctx.core.raw.anonymous?.()) return;
   const ids = new Set<string>([it.id]);
   if (it.kind === 'series') {
-    const info = ctx.core.seriesInfo(it.id);
-    for (const s of info?.seasons ?? []) for (const e of s.episodes) ids.add(e.id);
     for (const eid of ctx.resume.watchedEpisodeIds(it.id)) ids.add(eid);
   }
-  ctx.resume.setWatchedMany(Array.from(ids), false);
+  const keys = Array.from(ids);
+  const snapshot = ctx.resume.snapshotWatched(keys);
+  const user = JSON.parse(ctx.core.raw.user_json()) as { progress?: Record<string, [number, number, number]>; recommendation_history?: Record<string, [number, number, number]> };
+  ctx.resume.setWatchedMany(keys, false);
+  for (const id of keys) ctx.core.raw.remove_progress?.(id);
   if (it.kind === 'vod' || it.kind === 'series') {
     ctx.core.raw.set_recommendation_watched?.(it.id, false, Math.floor(Date.now() / 1000));
-    ctx.persistUser();
   }
-  ctx.toast(tr('watched.unmarked'));
+  ctx.persistUser();
+  ctx.offerUndo?.(() => {
+    if ((JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean }).auth_pending) return;
+    if (!ctx.resume.restoreWatched(snapshot)) return;
+    for (const id of keys) {
+      const p = user.progress?.[id];
+      if (p) ctx.core.raw.restore_progress?.(id, p[0], p[1], p[2]);
+    }
+    const rec = user.recommendation_history?.[it.id];
+    if (rec) ctx.core.raw.restore_recommendation_history?.(it.id, rec[0], rec[1], rec[2]);
+    ctx.persistUser();
+    ctx.refresh();
+  });
 }
 
 /** Lista de filmes assistidos até o fim e séries com episódios vistos, do mais recente ao mais antigo. */
