@@ -21,6 +21,7 @@ let operationSignal: AbortSignal | null = null;
 let workerStore: Store | null = null;
 let lastDiff: unknown = null;
 let lastM3u: { warnings: number; epg_urls: string[] } | null = null;
+let refreshEpgUrls: string[] = [];
 let shrinkId = 0;
 const shrinkPending = new Map<number, (allowed: boolean) => void>();
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
@@ -168,7 +169,7 @@ serveWorker(self as unknown as HostPort, {
         beforeNetworkChunk: limitRefreshChunk,
         requireNetworkStream: () => refreshAutomatic,
         onStatus: event => { if (event.diff) lastDiff = event.diff; statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : 0); },
-        ...(input.backgroundRefresh ? { onEpgUrls: () => {} } : {}),
+        ...(input.backgroundRefresh ? { onEpgUrls: (urls: string[]) => { refreshEpgUrls.push(...urls); } } : {}),
         onM3uResult: result => { lastM3u = result; },
         confirmShrink: (_source, oldCount, newCount) => confirmShrink(oldCount, newCount),
         isCancelled: () => operationSignal?.aborted ?? false,
@@ -215,14 +216,16 @@ serveWorker(self as unknown as HostPort, {
     loader.beginGeneration(source.id);
     let published = false;
     try {
-      lastDiff = null; lastM3u = null;
+      lastDiff = null; lastM3u = null; refreshEpgUrls = [];
       const result = await loader.refresh(source, args[1] !== false);
       const unchanged = loader.wasUnchanged(source.id);
       if (!unchanged && !await timeAsync('worker.cache.wait', () => loader!.waitForParsed(source.id))) throw new Error('cache_gravacao_falhou');
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       await timeAsync('worker.generation.commit', () => loader!.finishGeneration(source.id, !unchanged));
       published = true;
-      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
+      const metadata = lastM3u as { warnings: number; epg_urls: string[] } | null;
+      const epgUrls = Array.from(new Set([...(metadata?.epg_urls ?? []), ...refreshEpgUrls]));
+      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: metadata || epgUrls.length ? { warnings: metadata?.warnings ?? 0, epg_urls: epgUrls } : null, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
     }
     finally {
       if (!published) await loader.finishGeneration(source.id, false).catch(() => {});
