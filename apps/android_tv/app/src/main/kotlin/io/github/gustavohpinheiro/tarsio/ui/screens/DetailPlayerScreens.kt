@@ -451,14 +451,18 @@ fun SeriesDetailScreen(
     var selectedActor by rememberSaveable(stateSaver = castSaver) { mutableStateOf<CastMemberInfo?>(null) }
     var restoreActor by rememberSaveable(stateSaver = castSaver) { mutableStateOf<CastMemberInfo?>(null) }
     val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
+    val titleOffset = with(LocalDensity.current) { 56.dp.roundToPx() }
+    var inEpisodes by rememberSaveable(item.id) { mutableStateOf(false) }
+    val selectedSeasonMeta = rich?.seasons?.firstOrNull { it.season.toInt() == st.selectedSeason }
+    val episodeMetaMap = remember(selectedSeasonMeta) {
+        selectedSeasonMeta?.episodes?.associateBy { it.number.toInt() }.orEmpty()
+    }
     selectedActor?.let { actor ->
         ActorCatalogScreen(core, snap.language, actor, showImages, { restoreActor = actor; selectedActor = null }, onOpen)
         return
     }
 
-    val scrollScope = rememberCoroutineScope()
-    val titleOffset = with(LocalDensity.current) { 56.dp.roundToPx() }
-    var inEpisodes by remember(item.id) { mutableStateOf(false) }
     val seasonIndex = if (rich?.cast.orEmpty().isNotEmpty()) 2 else 1
     fun showTop() {
         if (inEpisodes) {
@@ -471,11 +475,6 @@ fun SeriesDetailScreen(
             inEpisodes = true
             scrollScope.launch { listState.animateScrollToItem(seasonIndex, -titleOffset) }
         }
-    }
-
-    val selectedSeasonMeta = rich?.seasons?.firstOrNull { it.season.toInt() == st.selectedSeason }
-    val episodeMetaMap = remember(selectedSeasonMeta) {
-        selectedSeasonMeta?.episodes?.associateBy { it.number.toInt() }.orEmpty()
     }
 
     Box(Modifier.fillMaxSize()) {
