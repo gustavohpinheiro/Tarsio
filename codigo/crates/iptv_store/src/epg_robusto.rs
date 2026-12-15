@@ -44,6 +44,7 @@ fn parse_rule(s: &str) -> MatchRule {
         "manual" => MatchRule::Manual,
         "tvg_id_exact" => MatchRule::TvgIdExact,
         "tvg_id_normalized" => MatchRule::TvgIdNormalized,
+        "xtream_stream_id" => MatchRule::XtreamStreamId,
         "name_exact" => MatchRule::NameExact,
         "name_stripped" => MatchRule::NameStripped,
         _ => MatchRule::Fuzzy,

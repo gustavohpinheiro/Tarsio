@@ -636,6 +636,7 @@ pub enum MatchRule {
     Manual,
     TvgIdExact,
     TvgIdNormalized,
+    XtreamStreamId,
     NameExact,
     NameStripped,
     Fuzzy,
@@ -644,7 +645,7 @@ pub enum MatchRule {
 impl MatchRule {
     pub fn kind(self) -> MatchKind {
         match self {
-            MatchRule::Manual | MatchRule::TvgIdExact | MatchRule::TvgIdNormalized => {
+            MatchRule::Manual | MatchRule::TvgIdExact | MatchRule::TvgIdNormalized | MatchRule::XtreamStreamId => {
                 MatchKind::TvgId
             }
             MatchRule::NameExact | MatchRule::NameStripped => MatchKind::Name,
@@ -657,6 +658,7 @@ impl MatchRule {
             MatchRule::Manual => "manual",
             MatchRule::TvgIdExact => "tvg_id_exact",
             MatchRule::TvgIdNormalized => "tvg_id_normalized",
+            MatchRule::XtreamStreamId => "xtream_stream_id",
             MatchRule::NameExact => "name_exact",
             MatchRule::NameStripped => "name_stripped",
             MatchRule::Fuzzy => "fuzzy",
@@ -1196,6 +1198,26 @@ impl EpgIndex {
                         0
                     };
                     return Some(mk(i, MatchRule::TvgIdNormalized, ts));
+                }
+            }
+        }
+
+        // 3) identificador numérico de um stream no formato Xtream.
+        if ch.url.contains("/live/") {
+            if let Ok(url) = url::Url::parse(&ch.url) {
+                if matches!(url.scheme(), "http" | "https") {
+                    if let Some(parts) = url.path_segments() {
+                        let parts: Vec<_> = parts.collect();
+                        if parts.len() == 4 && parts[0] == "live" && !parts[1].is_empty() && !parts[2].is_empty() {
+                            let stream_id = parts[3].split('.').next().unwrap_or_default();
+                            if !stream_id.is_empty() && stream_id.bytes().all(|b| b.is_ascii_digit()) {
+                                if let Some(&i) = self.by_id_exact.get(stream_id) {
+                                    let ts = if self.epg_timeshift_secs[i] == 0 { ch_ts } else { 0 };
+                                    return Some(mk(i, MatchRule::XtreamStreamId, ts));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

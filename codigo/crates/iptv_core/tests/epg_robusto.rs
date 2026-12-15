@@ -41,6 +41,20 @@ fn epg_ch(id: &str, names: &[&str], future: usize) -> EpgChannel {
 }
 
 #[test]
+fn identificador_xtream_precede_nome_mas_nao_tvg_id() {
+    let indice = EpgIndex::new(&[epg_ch("123", &["Outro"], 1), epg_ch("tvg", &["Nome"], 1)]);
+    let mut canal = chan("c", "Nome", None, None);
+    canal.url = "https://exemplo.invalid:8080/live/u/p/123.ts".to_string();
+    let vinculo = indice.match_one(&canal, &HashMap::new()).unwrap();
+    assert_eq!((vinculo.epg_id.as_str(), vinculo.rule), ("123", MatchRule::XtreamStreamId));
+    canal.tvg_id = Some("tvg".to_string());
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "tvg");
+    canal.tvg_id = None;
+    canal.url = "https://exemplo.invalid/movie/u/p/123.ts".to_string();
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "tvg");
+}
+
+#[test]
 fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
     let casos = [
         ("BR | Canal Exemplo FHD", "Canal Exemplo"),
