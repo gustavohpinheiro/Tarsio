@@ -52,6 +52,23 @@ describe('TMDb proxy', () => {
     expect((await follower).status).toBe(200);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+  it('allows a follower to retry after the leader times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { env, fetch } = setup(); let rejectLeader;
+      fetch.mockImplementationOnce(() => new Promise((_, reject) => { rejectLeader = reject; }));
+      const leader = tmdb(request('/movie/998'), env);
+      for (let i = 0; i < 20 && !rejectLeader; i++) await Promise.resolve();
+      expect(rejectLeader).toBeTypeOf('function');
+      const follower = tmdb(request('/movie/998'), env);
+      for (let i = 0; i < 20 && env.TMDB_LIMIT.limit.mock.calls.length < 2; i++) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(13000);
+      expect((await follower).status).toBe(200);
+      rejectLeader(new Error('cancelled'));
+      expect((await leader).status).toBe(503);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
   it('uses a conservative limiter when the connecting IP is missing', async () => {
     const { env } = setup(); env.TMDB_UNKNOWN_LIMIT.limit.mockResolvedValue({ success: false });
     expect((await tmdb(new Request('https://relay.invalid/tmdb/movie/1'), env)).status).toBe(429);
