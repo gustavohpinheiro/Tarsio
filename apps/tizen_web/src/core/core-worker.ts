@@ -159,7 +159,7 @@ serveWorker(self as unknown as HostPort, {
         core: current, net: new Net(), blobs, store, nowSec: () => Math.floor(Date.now() / 1000),
         homeIds: () => input.homeIds ?? [],
         offThread: true,
-        onCatalogPrepared: prepared => self.postMessage({ type: 'catalog_prepared', prepared }),
+        onCatalogPrepared: prepared => (self as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }).postMessage({ type: 'catalog_prepared', prepared }, Object.values(prepared.buffers ?? {})),
         isPlaying: () => refreshPaused,
         beforeNetworkRead: waitRefreshReady,
         beforeNetworkChunk: limitRefreshChunk,

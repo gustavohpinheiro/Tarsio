@@ -505,7 +505,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     first.engine.load_m3u(src.id, enc(playlist()));
     const store = new Store(new MemoryKV());
     const net = new Net();
-    let prepared!: { generation: string; manifest: string };
+    let prepared!: { generation: string; manifest: string; buffers?: Record<string, ArrayBuffer> };
     let notify!: () => void, release!: () => void, entered!: () => void;
     const ready = new Promise<void>(resolve => { notify = resolve; });
     const blocked = new Promise<void>(resolve => { entered = resolve; });
@@ -522,16 +522,21 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     try {
       await ready; await blocked;
       expect(await first.inner.get('parsed-generation:precoce')).toBeNull();
+      expect(Object.keys(prepared.buffers ?? {})).toHaveLength(5);
+      const transferred = { ...prepared, buffers: Object.fromEntries(Object.entries(prepared.buffers ?? {}).map(([key, value]) => [key, value.slice(0)])) };
       const cancelled = stack(); const cancelledBlobs = new PackedBlobStore(first.inner); cancelledBlobs.setCodec(cancelled.codec);
       const abort = new AbortController();
       const cancelledReader = new SourceLoader({ core: cancelled.core, blobs: cancelledBlobs, net, store, nowSec: () => 1, onStatus: () => undefined,
         onCacheProgress: (_kind, percent) => { if (percent > 0) abort.abort(); } });
-      expect(await (cancelledReader as unknown as { readParsed(s: SourceRecord, p: typeof prepared, epoch: undefined, signal: AbortSignal): Promise<boolean> }).readParsed(src, prepared, undefined, abort.signal)).toBe(false);
+      expect(await (cancelledReader as unknown as { readParsed(s: SourceRecord, p: typeof prepared, epoch: undefined, signal: AbortSignal): Promise<boolean> }).readParsed(src, transferred, undefined, abort.signal)).toBe(false);
       expect(cancelled.core.page('series', '', 0, 10).total).toBe(0);
       const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
       const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
       (reader as unknown as { records: Map<string, SourceRecord> }).records.set(src.id, src);
+      const reads = vi.spyOn(first.inner, 'get');
       expect(await (reader as unknown as { readParsed(s: SourceRecord, p: typeof prepared): Promise<boolean> }).readParsed(src, prepared)).toBe(true);
+      expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:precoce:part:'))).toHaveLength(0);
+      reads.mockRestore();
       expect(next.core.page('series', '', 0, 10).items.length).toBeGreaterThan(0);
       const firstSeries = next.core.page('series', '', 0, 1).items[0];
       expect(next.core.seriesInfo(firstSeries.id)?.loaded).toBe(false);

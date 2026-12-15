@@ -1,3 +1,4 @@
+import type { PreparedCatalog } from './sources';
 import coreWorkerUrl from './core-worker.ts?worker&url';
 /** Transporte de mensagens para chamadas ao núcleo fora da interface. */
 import { recordTiming, type TimingEntry } from './timings';
@@ -19,13 +20,13 @@ export class WorkerRpc {
   private pending = new Map<number, Pending>();
   private closed = false;
   private progress = new Set<(event: WorkerProgress) => void>();
-  private prepared: ((value: { generation: string; manifest: string }) => void) | null = null;
+  private prepared: ((value: PreparedCatalog) => void) | null = null;
   private shrink: ((oldCount: number, newCount: number) => Promise<boolean>) | null = null;
   private readonly onMessage: EventListener = (event) => {
     const raw = (event as MessageEvent).data as Record<string, unknown>;
     if (raw?.type === 'catalog_prepared' && raw.prepared && typeof raw.prepared === 'object') {
-      const value = raw.prepared as { generation?: unknown; manifest?: unknown };
-      if (typeof value.generation === 'string' && typeof value.manifest === 'string') this.prepared?.({ generation: value.generation, manifest: value.manifest });
+      const value = raw.prepared as { generation?: unknown; manifest?: unknown; buffers?: Record<string, ArrayBuffer> };
+      if (typeof value.generation === 'string' && typeof value.manifest === 'string') this.prepared?.({ generation: value.generation, manifest: value.manifest, buffers: value.buffers });
       return;
     }
     if (raw?.type === 'timing' && raw.entry && typeof raw.entry === 'object') {
@@ -62,7 +63,7 @@ export class WorkerRpc {
   subscribeProgress(listener: (event: WorkerProgress) => void): () => void {
     this.progress.add(listener); return () => { this.progress.delete(listener); };
   }
-  onCatalogPrepared(handler: (value: { generation: string; manifest: string }) => void): void { this.prepared = handler; }
+  onCatalogPrepared(handler: (value: PreparedCatalog) => void): void { this.prepared = handler; }
   confirmShrink(handler: (oldCount: number, newCount: number) => Promise<boolean>): void { this.shrink = handler; }
   call<T>(method: string, args: unknown[] = [], options: { signal?: AbortSignal; transfer?: Transferable[]; waitForCancel?: boolean } = {}): Promise<T> {
     if (this.closed) return Promise.reject(new WorkerUnavailableError());

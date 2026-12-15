@@ -28,7 +28,7 @@ export interface StatusEvent {
 
 interface NewsBatch { sourceId: string; at: number; keys: string[] }
 interface LazyEpisodeCache { anchor: string; part: string; template: string; count: number; generation: number; playlistGeneration: string }
-interface PreparedCatalog { generation: string; manifest: string }
+export interface PreparedCatalog { generation: string; manifest: string; buffers?: Record<string, ArrayBuffer> }
 interface EpisodeIndex { anchor: string; count: number; pages: number; series: Record<string, number[]> }
 interface EpisodeIndexBuild { cache: LazyEpisodeCache; index: EpisodeIndex; closed: Set<string>; waiters: Map<string, Set<(index: EpisodeIndex) => void>>; last: string | null }
 
@@ -511,8 +511,10 @@ export class SourceLoader {
         checkRead();
         const ps = this.packedStore();
         const readStart = performance.now();
-        const bytes = m.version >= 3 && ps ? await ps.getStored(part.key) : await this.d.blobs.get(part.key);
-        recordTiming('cache.blob.read.' + part.kind, performance.now() - readStart, bytes?.length ?? 0);
+        const transferred = prepared?.buffers?.[part.key];
+        const bytes = transferred ? new Uint8Array(transferred) : m.version >= 3 && ps ? await ps.getStored(part.key) : await this.d.blobs.get(part.key);
+        if (transferred) { delete prepared!.buffers![part.key]; recordTiming('cache.parsed.transfer.' + part.kind, performance.now() - readStart, bytes!.length); }
+        else recordTiming('cache.blob.read.' + part.kind, performance.now() - readStart, bytes?.length ?? 0);
         if (!bytes || (this.parsedGeneration.get(s.id) ?? 0) !== gen) throw new Error('cache incompleto');
         const push = (kind: string, json: string) => {
           checkRead();
@@ -662,6 +664,7 @@ export class SourceLoader {
     const manifestKey = this.manifestKey(s.id, generation);
     const playlistGeneration = generation;
     const parts: { key: string; kind: string }[] = [];
+    const preparedBuffers: Record<string, ArrayBuffer> = Object.create(null) as Record<string, ArrayBuffer>;
     const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
     const lazyCache: LazyEpisodeCache = { anchor: `parsed:${s.id}:part:${nonce}:0`, part: '', template, count: 0, generation: gen, playlistGeneration: generation };
     const lazyIndex: EpisodeIndex = { anchor: lazyCache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> };
@@ -727,10 +730,13 @@ export class SourceLoader {
           const ps = this.packedStore();
           await timeAsync('cache.parsed.store.' + kind, () => ps ? ps.putStored(key, bytes, this.d.cancelSignal?.()) : this.d.blobs.put(key, bytes, this.d.cancelSignal?.()));
           parts.push({ key, kind: kind === 'meta_series' ? 'metadata' : kind === 'detail_series' ? 'details' : kind });
+          if (sidecar && kind !== 'episodes' && this.stagedGeneration?.id === s.id && this.d.onCatalogPrepared) {
+            preparedBuffers[key] = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer as ArrayBuffer : bytes.slice().buffer as ArrayBuffer;
+          }
           bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
           if (kind === 'detail_series' && sidecar && this.stagedGeneration?.id === s.id && this.d.onCatalogPrepared) {
             const provisional = { version: 7, template, signature: this.parsedSignature(s), generation: playlistGeneration, counts: { ...counts, episodes: 0 }, parts: [...parts, { key: `parsed:${s.id}:part:${nonce}:${parts.length}`, kind: 'episodes' }] };
-            this.d.onCatalogPrepared({ generation: playlistGeneration, manifest: JSON.stringify(provisional) });
+            this.d.onCatalogPrepared({ generation: playlistGeneration, manifest: JSON.stringify(provisional), buffers: preparedBuffers });
           }
         }
       }
