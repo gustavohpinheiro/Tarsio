@@ -10,6 +10,7 @@ pub mod catchup;
 pub mod categories;
 pub mod source_selection;
 pub mod versions;
+pub mod votes;
 pub mod pin_throttle;
 pub mod config_export;
 pub mod convenience;
