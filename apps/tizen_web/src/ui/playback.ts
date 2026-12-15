@@ -180,7 +180,12 @@ export class PlaybackController implements PlayerPort {
     } else if (s === 'buffering' || s === 'loading') {
       if (prev === 'playing') this.saveProgress(false); // possível queda de rede: garante a posição
       // travou: sem avanço por 25 s => tratar como queda
-      this.stallTimer = setTimeout(() => this.onError('tempo esgotado (travado)'), 25_000);
+      this.stallTimer = setTimeout(() => {
+        if (this.lastOpen?.preview) {
+          this.state = 'error';
+          this.notify();
+        } else this.onError('tempo esgotado (travado)');
+      }, this.lastOpen?.preview ? 15_000 : 25_000);
     }
     this.notify();
   }
@@ -195,6 +200,7 @@ export class PlaybackController implements PlayerPort {
     if (this.retryTimer) return;
     this.lastError = message;
     this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, this.hasPlayed);
+    if (this.lastOpen?.preview) { this.state = 'error'; this.notify(); return; }
     if (!this.live || this.catchup) this.saveProgress(true);
     if (this.hasPlayed && this.offline()) { this.lastErrorKind = 'network'; this.waitForOnline(); return; }
     const cause = diagnosticKey(this.d.core.raw, message, { has_played: this.hasPlayed });
@@ -440,6 +446,8 @@ export class PlaybackController implements PlayerPort {
       this.live = live;
       if (live && this.lastOpen?.preview) {
         this.lastOpen.preview = false;
+        this.lastOpen.req.access_ticket = ticket;
+        this.lastOpen.rect = FULLSCREEN;
         if (this.hasPlayed && this.d.core.raw.cache_record_use?.(id, this.d.nowSec())) this.d.onProgressSaved();
         this.d.onOpenLive?.(id);
       }
@@ -500,6 +508,11 @@ export class PlaybackController implements PlayerPort {
   /** Efeito `stop` do núcleo. */
   stop(_session: number): void {
     this.saveProgress(true);
+    const snap = this.d.core.snapshot();
+    if (snap.screen === 'live' && snap.settings.preview && this.live && !this.catchup && this.lastOpen && this.state !== 'error') {
+      this.lastOpen.preview = true;
+      return;
+    }
     this.stopAll();
   }
 
@@ -540,6 +553,7 @@ export class PlaybackController implements PlayerPort {
       return;
     }
     if (this.currentUrl === req.url) {
+      if (this.lastOpen) this.lastOpen.preview = true;
       this.d.adapter.setRect(this.d.toScreen(rect));
       return;
     }
@@ -548,7 +562,7 @@ export class PlaybackController implements PlayerPort {
   }
 
   stopPreview(): void {
-    if (this.currentUrl) this.stopAll();
+    if (this.lastOpen?.preview) this.stopAll();
   }
 
   setRect(r: Rect): void {
