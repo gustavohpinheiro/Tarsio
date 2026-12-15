@@ -258,7 +258,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         var automaticImdb = false
         while (true) {
             while (withContext(Dispatchers.IO) { core.imdbStatus().running }) {
-                if (automaticImdb && core.state.value.screen == ScreenId.PLAYER) withContext(Dispatchers.IO) { core.imdbCancel() }
+                if (automaticImdb && core.state.value.screen == ScreenId.PLAYER) withContext(Dispatchers.IO) { core.imdbPause() }
                 delay(1000)
             }
             automaticImdb = false

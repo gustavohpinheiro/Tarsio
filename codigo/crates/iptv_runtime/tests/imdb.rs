@@ -293,7 +293,7 @@ fn politica_automatica() {
 }
 
 #[test]
-fn reabrir_reinicia_atraso_para_retomar_na_primeira_janela() {
+fn reabrir_preserva_recuo_da_retomada() {
     let state = Arc::new(Srv::default());
     let base = serve(state);
     let dir = tempfile::tempdir().unwrap();
@@ -306,7 +306,27 @@ fn reabrir_reinicia_atraso_para_retomar_na_primeira_janela() {
     }
     let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
     assert!(rt.imdb_status().resume_pending);
-    assert_eq!(rt.read(|s| s.get_setting("imdb.attempt_failures").unwrap()), Some("0".to_owned()));
+    assert_eq!(rt.read(|s| s.get_setting("imdb.attempt_failures").unwrap()), Some("3".to_owned()));
+}
+
+#[test]
+fn pausa_preserva_plano_e_cancelamento_adianta_proxima_janela() {
+    let state = Arc::new(Srv::default());
+    let base = serve(state);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    rt.write(|s| s.set_setting("imdb.resume_plan", "full").unwrap());
+    rt.imdb_pause();
+    assert!(rt.imdb_status().resume_pending);
+    assert!(rt.imdb_auto_plan().full);
+    rt.imdb_cancel();
+    assert!(!rt.imdb_status().resume_pending);
+    assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default());
+    drop(rt);
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default());
+    rt.write(|s| s.set_setting("imdb.cancel_until", "1").unwrap());
+    assert!(rt.imdb_auto_plan().full);
 }
 
 #[test]

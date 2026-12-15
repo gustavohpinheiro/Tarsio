@@ -170,6 +170,7 @@ interface TvCore {
     /** Pedido do usuário: casa os itens novos e atualiza as notas. `redo` = refazer o casamento. */
     fun imdbStart(redo: Boolean)
     fun imdbCancel()
+    fun imdbPause()
 
     /** Download estimado (MB) do que [imdbStart] faria agora. */
     fun imdbEstimateMb(redo: Boolean): Int
@@ -516,6 +517,7 @@ class EngineCore(
     override fun imdbStatus() = engine.imdbStatus()
     override fun imdbStart(redo: Boolean) = engine.imdbStart(redo)
     override fun imdbCancel() = engine.imdbCancel()
+    override fun imdbPause() = engine.imdbPause()
     override fun imdbEstimateMb(redo: Boolean) = engine.imdbEstimateMb(redo).toInt()
     override fun imdbSetAuto(on: Boolean) = engine.imdbSetAuto(on)
     override fun imdbSetIndexEnabled(on: Boolean) = engine.imdbSetIndexEnabled(on)

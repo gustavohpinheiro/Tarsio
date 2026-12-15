@@ -32,6 +32,7 @@ const SETTING_CHECKED: &str = "imdb.checked_at";
 const SETTING_AUTO: &str = "imdb.auto";
 const SETTING_ATTEMPT: &str = "imdb.attempt_at";
 const SETTING_FAILURES: &str = "imdb.attempt_failures";
+const SETTING_CANCEL_UNTIL: &str = "imdb.cancel_until";
 const SETTING_DATASET_AT: &str = "imdb.dataset_at";
 const SETTING_FULL_AT: &str = "imdb.full_at";
 const SETTING_INDEX_AT: &str = "imdb.index_at";
@@ -119,8 +120,7 @@ fn age(setting: Option<String>, now: i64) -> Option<i64> {
 }
 
 impl Runtime {
-    /// Uma execução interrompida pode ser retomada na primeira janela após a abertura;
-    /// falhas seguintes voltam a obedecer ao atraso exponencial normal.
+    /// Remove downloads legados sem alterar o recuo persistido entre aberturas.
     pub(crate) fn imdb_prepare_resume(&self) {
         let root = self.imdb_index_path();
         for dir in [root.with_file_name("imdb-download"), root.with_file_name("imdb-download-ratings")] {
@@ -130,9 +130,6 @@ impl Runtime {
                 let _ = std::fs::remove_file(path.with_extension("resume.json"));
             }
             let _ = std::fs::remove_dir(dir);
-        }
-        if self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten().is_some_and(|v| !v.is_empty())) {
-            self.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); });
         }
     }
 
@@ -205,6 +202,9 @@ impl Runtime {
         if st.state.running || !st.auto_enabled {
             return ImdbPlan::default();
         }
+        if self.read(|s| s.get_setting(SETTING_CANCEL_UNTIL).ok().flatten().and_then(|v| v.parse::<i64>().ok()).is_some_and(|until| unix_now() < until)) {
+            return ImdbPlan::default();
+        }
         if let Some(saved) = self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten()) {
             if saved == "redo" { return ImdbPlan { redo: true, full: true, ..ImdbPlan::default() }; }
             if saved == "full" { return ImdbPlan { full: true, ..ImdbPlan::default() }; }
@@ -225,6 +225,7 @@ impl Runtime {
 
     /// Inicia o trabalho pedido pelo usuário. `redo` apaga o cache e refaz tudo.
     pub fn imdb_start(&self, redo: bool) {
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); });
         let plan = self.imdb_user_plan(redo);
         self.imdb_run(plan);
     }
@@ -289,10 +290,8 @@ impl Runtime {
         self.inner.spawn_job("imdb".into(), move |cancel| {
             let r = me.run_imdb(cancel, plan);
             let ok = r.is_ok();
-            let cancelled = matches!(&r, Err(RuntimeError::Cancelled));
             // Publica o fim apenas depois de atualizar o plano persistido, para o agendador
             // não iniciar outra execução entre os dois estados.
-            if cancelled { me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); }); }
             if ok { me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); let _ = s.set_setting(SETTING_RESUME, ""); }); }
             {
                 let mut s = lock(&me.inner.imdb);
@@ -326,8 +325,17 @@ impl Runtime {
         });
     }
 
-    /// Cancela o trabalho em andamento.
+    /// Cancela a pedido do usuário e adia o automático por um dia.
     pub fn imdb_cancel(&self) {
+        self.write(|s| {
+            let _ = s.set_setting(SETTING_RESUME, "");
+            let _ = s.set_setting(SETTING_CANCEL_UNTIL, &unix_now().saturating_add(AUTO_INTERVAL_SECS).to_string());
+        });
+        self.cancel("imdb");
+    }
+
+    /// Interrompe para reprodução, preservando o plano e o recuo existentes.
+    pub fn imdb_pause(&self) {
         self.cancel("imdb");
     }
 

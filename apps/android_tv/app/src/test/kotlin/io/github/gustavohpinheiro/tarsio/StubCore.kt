@@ -181,6 +181,7 @@ open class StubCore : TvCore {
     override fun imdbStatus() = imdb
     override fun imdbStart(redo: Boolean) { calls += "imdbStart:$redo" }
     override fun imdbCancel() { calls += "imdbCancel" }
+    override fun imdbPause() { calls += "imdbPause" }
     override fun imdbEstimateMb(redo: Boolean) = if (redo) 770 else imdbEstimate
     override fun imdbSetAuto(on: Boolean) { calls += "imdbAuto:$on" }
     override fun imdbSetIndexEnabled(on: Boolean) { calls += "imdbIndex:$on" }

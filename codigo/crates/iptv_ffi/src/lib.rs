@@ -1282,13 +1282,17 @@ impl Engine {
         self.rt.imdb_cancel();
     }
 
+    pub fn imdb_pause(&self) {
+        self.rt.imdb_pause();
+    }
+
     /// Liga/desliga a atualização diária automática.
     pub fn imdb_set_auto(&self, on: bool) {
         self.rt.imdb_set_auto(on);
     }
 
     /// Política automática: chame em momentos ociosos (app aberto, nada tocando). Devolve
-    /// `true` se iniciou uma atualização (a primeira sempre é a pedido do usuário).
+    /// `true` se iniciou uma atualização, inclusive a primeira importação.
     pub fn imdb_auto_check(&self) -> bool {
         self.rt.imdb_auto_check()
     }
