@@ -1,6 +1,6 @@
 # Host your own relay
 
-[Versão em português](README.md)
+[Versão em português](README.md) | [Español](README.es.md)
 
 This Worker serves the phone page and relays end-to-end encrypted frames between phone and TV over WebSockets. It does not fetch sources or store playlists; with the official clients it cannot see their contents. The QR carries a secret seed in the URL fragment, which is not sent in requests; clients derive keys and encrypt the data. The server cannot enforce encryption by unofficial clients.
 
