@@ -154,7 +154,7 @@ serveWorker(self as unknown as HostPort, {
         homeIds: () => input.homeIds ?? [],
         offThread: true,
         onCatalogPrepared: prepared => self.postMessage({ type: 'catalog_prepared', prepared }),
-        isPlaying: () => refreshAutomatic && refreshPaused,
+        isPlaying: () => refreshPaused,
         beforeNetworkRead: waitRefreshReady,
         beforeNetworkChunk: limitRefreshChunk,
         requireNetworkStream: () => refreshAutomatic,

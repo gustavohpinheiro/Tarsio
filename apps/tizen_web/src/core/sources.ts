@@ -80,6 +80,16 @@ const XTREAM_PARTS: { kind: 'live' | 'vod' | 'series'; cats: string; items: stri
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder('utf-8').decode(b);
 
+/** A abertura de uma série não fica presa à manutenção nem expõe seu erro interno. */
+export async function waitForPreparedEpisodes(pending: Promise<void>, timeoutMs = 15000): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([pending, new Promise<void>((_, reject) => { timer = setTimeout(() => reject(new Error('tempo esgotado')), timeoutMs); })]);
+  } catch {
+    throw new Error('Os episódios ainda estão sendo preparados. Tente novamente em instantes.');
+  } finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
 export class SourceLoader {
   /** Fontes carregadas na sessão (para resolver credenciais ao buscar `get_series_info`). */
   private records = new Map<string, SourceRecord>();
@@ -96,6 +106,7 @@ export class SourceLoader {
   private episodesRequested = false;
   private lazyEpisodes = new Map<string, LazyEpisodeCache>();
   private earlyEpisodeWait = new Map<string, Promise<void>>();
+  private earlyRecoveryNeeded = new Set<string>();
   private episodeIndexes = new Map<string, Promise<EpisodeIndex>>();
   private episodeBuilds = new Map<string, EpisodeIndexBuild>();
   private cacheLoading: Promise<void> | null = null;
@@ -1106,12 +1117,14 @@ export class SourceLoader {
     let earlyPublished = false;
     const updateControl = () => {
       const control = this.d.refreshControl?.();
-      if (control && !manual && !earlyPublished) {
+      if (!control) return;
+      if (earlyPublished) worker.setRefreshControl(control.paused || !!this.d.isPlaying?.(), control.bytesPerSecond);
+      else if (!manual) {
         if (control.paused) { deferred = true; cancel.abort(); }
         else worker.setRefreshControl(false, control.bytesPerSecond);
       }
     };
-    const controlTimer = !manual && this.d.refreshControl ? setInterval(updateControl, 200) : undefined;
+    const controlTimer = this.d.refreshControl ? setInterval(updateControl, 200) : undefined;
     updateControl();
     const baseline = this.d.core.raw.parsed_cache_epoch?.();
     const initialSnapshot = this.d.core.snapshot();
@@ -1240,8 +1253,19 @@ export class SourceLoader {
     } catch (error) {
       cancel.abort();
       if (earlyAdoption) await earlyAdoption;
-      rejectEpisodes?.(error);
-      if (this.earlyEpisodeWait.get(source.id) === episodeWait) this.earlyEpisodeWait.delete(source.id);
+      if (earlyPublished && this.d.sourceExists?.(source.id) !== false) {
+        this.earlyRecoveryNeeded.add(source.id);
+        const recovery = this.retryEarlyCatalog(source);
+        void recovery.then(() => resolveEpisodes?.(), retryError => rejectEpisodes?.(retryError));
+        void episodeWait?.then(() => {
+          if (this.earlyEpisodeWait.get(source.id) === episodeWait) this.earlyEpisodeWait.delete(source.id);
+        }, () => {
+          if (this.earlyEpisodeWait.get(source.id) === episodeWait) this.earlyEpisodeWait.delete(source.id);
+        });
+      } else {
+        rejectEpisodes?.(error);
+        if (this.earlyEpisodeWait.get(source.id) === episodeWait) this.earlyEpisodeWait.delete(source.id);
+      }
       checkCurrent();
       if (deferred) { if (pendingWrite) this.pendingParsed.add(source.id); throw new Error('maintenance_deferred'); }
       throw error;
@@ -1769,6 +1793,15 @@ export class SourceLoader {
     finally { listeners.delete(resolve); if (!listeners.size) build.waiters.delete(series); }
   }
 
+  /** Reimporta a fonte provisória numa janela sem reprodução, se o worker falhou. */
+  private async retryEarlyCatalog(source: SourceRecord): Promise<void> {
+    await tick(); // permite ao refresh anterior liberar a geração antes de recomeçar
+    await this.waitUntilIdleAfterCommit(() => this.d.sourceExists?.(source.id) !== false);
+    if (this.d.sourceExists?.(source.id) === false) throw new Error('source_removed');
+    await this.refresh(source, true);
+    this.earlyRecoveryNeeded.delete(source.id);
+  }
+
   private prefetchHomeEpisodes(): void {
     for (const id of this.d.homeIds?.() ?? []) if (this.d.core.item(id)?.kind === 'series') void this.ensureSeriesInfo(id).catch(() => undefined);
   }
@@ -1782,8 +1815,15 @@ export class SourceLoader {
     const source = this.records.get(sourceId);
     if (source && source.kind !== 'xtream') {
       if (this.cacheLoading) await this.cacheLoading;
-      const pending = this.earlyEpisodeWait.get(sourceId);
-      if (pending) await pending;
+      let pending = this.earlyEpisodeWait.get(sourceId);
+      if (!pending && this.earlyRecoveryNeeded.has(sourceId)) {
+        pending = this.retryEarlyCatalog(source);
+        this.earlyEpisodeWait.set(sourceId, pending);
+        void pending.then(() => { if (this.earlyEpisodeWait.get(sourceId) === pending) this.earlyEpisodeWait.delete(sourceId); },
+          () => { if (this.earlyEpisodeWait.get(sourceId) === pending) this.earlyEpisodeWait.delete(sourceId); });
+      }
+      if (pending) await waitForPreparedEpisodes(pending);
+      if (this.d.core.seriesInfo(seriesId)?.loaded) return;
       const cache = this.lazyEpisodes.get(sourceId);
       if (!cache || !this.d.core.raw.load_cached_series_episodes) return;
       for (let attempt = 0; attempt < 2; attempt++) {
