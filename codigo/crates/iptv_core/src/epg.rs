@@ -604,7 +604,7 @@ pub fn conservative_similarity(a: &str, b: &str) -> Option<f64> {
 }
 
 /// Canal declarado no EPG, reduzido ao necessário para o casamento.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpgChannel {
     pub id: String,
     pub display_names: Vec<String>,

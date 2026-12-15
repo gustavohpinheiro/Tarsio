@@ -2,13 +2,13 @@
 import type { Core } from './engine';
 import { loadCore } from './wasm';
 import { concatAsync, PackedBlobStore, tick } from './blobs';
-import { Net } from './net';
+import { Net, NetError } from './net';
 import { SourceLoader } from './sources';
 import { postPrepared } from './worker-publish';
 import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './storage';
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
-import { enableWorkerTimings, timeAsync } from './timings';
+import { enableWorkerTimings, recordTiming, timeAsync, TimingSamples } from './timings';
 import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta, type ImdbPlan } from './imdb';
 import type { ResponseLike } from './net';
 
@@ -45,6 +45,7 @@ let refreshPublishEarly = false;
 let refreshPaused = false;
 let refreshRate = 0;
 let refreshDeadline = 0;
+let epgMaintenance = false;
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
   const value = event.data as { type?: string; paused?: boolean; bytesPerSecond?: number };
   if (value?.type !== 'refresh_control') return;
@@ -53,10 +54,12 @@ if (typeof self.addEventListener === 'function') self.addEventListener('message'
   if (!refreshRate) refreshDeadline = 0;
 });
 async function waitRefreshReady(): Promise<void> {
+  const pausedAt = refreshPaused && epgMaintenance ? performance.now() : 0;
   while (refreshPaused) {
     if (operationSignal?.aborted) throw new DOMException('Cancelado', 'AbortError');
     await new Promise(resolve => setTimeout(resolve, 100));
   }
+  if (pausedAt) recordTiming('epg.pause', performance.now() - pausedAt);
 }
 async function limitRefreshChunk(bytes: number): Promise<void> {
   await waitRefreshReady();
@@ -136,6 +139,116 @@ serveWorker(self as unknown as HostPort, {
     if (options?.diagnostics) enableWorkerTimings();
     if (!core) core = await loadCore(options?.forceLegacy === true);
     return core.snapshot();
+  },
+  epgStream: async (args, signal, progress) => {
+    if (!core) throw new Error('Núcleo não inicializado');
+    const input = args[0] as { id: string; url: string; user: string; now: number; userAgent?: string; dev?: boolean; prior?: { etag?: string; modified?: string; size?: number }; cached?: boolean };
+    const raw = core.raw;
+    if (!raw.epg_stream_begin || !raw.epg_stream_push || !raw.epg_stream_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Importação incremental indisponível');
+    raw.load_user_json(input.user);
+    operationSignal = signal;
+    epgMaintenance = true;
+    const samples = new TimingSamples();
+    const net = new Net({ dev: input.dev });
+    let status = 0; let same = false; let received = 0; let peakWasm = raw.epg_memory_bytes?.() ?? 0;
+    let meta: { etag?: string; modified?: string; size?: number } = {};
+    const headers: Record<string, string> = {};
+    if (input.cached && input.prior?.etag) headers['If-None-Match'] = input.prior.etag;
+    else if (input.cached && input.prior?.modified) headers['If-Modified-Since'] = input.prior.modified;
+    try {
+      raw.epg_stream_begin(input.id, input.now - 6 * 3600, input.now + 3 * 86400, input.now);
+      const start = performance.now();
+      const opts = { signal, timeoutMs: 120_000, userAgent: input.userAgent, headers,
+        allowNotModified: !!input.cached, beforeRead: waitRefreshReady, requireStream: () => true,
+        onResponse: (res: ResponseLike) => { status = res.status; meta = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined, size: Number(res.headers.get('content-length')) || undefined }; },
+        skipBody: () => { same = !!input.cached && !!input.prior && ((!!input.prior.etag && input.prior.etag === meta.etag) || (!!input.prior.modified && input.prior.modified === meta.modified && !!input.prior.size && input.prior.size === meta.size)); return same; },
+        onProgress: (loaded: number, total: number) => progress('download', total ? 100 * loaded / total : 0),
+      };
+      const consume = async (chunk: Uint8Array) => {
+        let sliceStarted = performance.now();
+        for (let offset = 0; offset < chunk.length; offset += 4096) {
+          if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+          await waitRefreshReady();
+          const part = chunk.subarray(offset, offset + 4096);
+          samples.sample(() => raw.epg_stream_push!(part));
+          peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
+          received += part.length;
+          if (performance.now() - sliceStarted >= 4) { await tick(); sliceStarted = performance.now(); }
+        }
+      };
+      try { await net.fetchStream(input.url, opts, consume); }
+      catch (error) {
+        if (!(error instanceof NetError) || error.message !== 'fluxo necessário para limitar a rede' || signal.aborted) throw error;
+        await net.fetchRanges(input.url, opts, consume);
+      }
+      recordTiming('epg.download', performance.now() - start, received, 0);
+      samples.flush('epg.parse');
+      if ((status === 304 || same) && input.cached) { raw.epg_import_source_abort?.(); return { unchanged: true, meta }; }
+      await waitRefreshReady();
+      raw.epg_stream_end();
+      let more = true;
+      while (more) {
+        if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+        await waitRefreshReady();
+        const started = performance.now();
+        do { more = samples.sample(() => raw.epg_import_source_step!(8)); } while (more && performance.now() - started < 4);
+        if (more) await tick();
+      }
+      samples.flush('epg.index');
+      peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
+      recordTiming('epg.wasm_peak_bytes', peakWasm);
+      const stats = JSON.parse(raw.epg_import_source_finish(input.now)) as { epg_channels: number; kept: number };
+      const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
+      if (typeof memory === 'number') recordTiming('epg.js_heap_bytes', memory);
+      return { unchanged: false, stats, meta, received };
+    } catch (error) { raw.epg_import_source_abort?.(); throw error; }
+    finally { operationSignal = null; epgMaintenance = false; }
+  },
+  epgPage: (args) => {
+    if (!core?.raw.epg_source_page) throw new Error('Guia indisponível');
+    return core.raw.epg_source_page(String(args[0]), Number(args[1]), Number(args[2]));
+  },
+  epgInit: (args) => {
+    if (!core) throw new Error('Núcleo não inicializado');
+    core.raw.load_user_json(String(args[0]));
+  },
+  epgOtherBegin: (args) => {
+    if (!core?.raw.epg_stream_begin) throw new Error('Guia indisponível');
+    const now = Number(args[1]);
+    core.raw.epg_stream_begin(String(args[0]), now - 6 * 3600, now + 3 * 86400, now);
+  },
+  epgOtherPage: (args) => {
+    if (!core?.raw.epg_adopt_page) throw new Error('Guia indisponível');
+    core.raw.epg_adopt_page(String(args[0]));
+  },
+  epgOtherEnd: async (args, signal) => {
+    const raw = core?.raw;
+    if (!raw?.epg_adopt_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Guia indisponível');
+    operationSignal = signal;
+    try {
+      raw.epg_adopt_end();
+      let more = true;
+      while (more) {
+        await waitRefreshReady();
+        if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+        const start = performance.now();
+        do { more = raw.epg_import_source_step(8); } while (more && performance.now() - start < 4);
+        if (more) await tick();
+      }
+      return raw.epg_import_source_finish(Number(args[0]));
+    } finally { operationSignal = null; }
+  },
+  epgMatch: (args) => {
+    if (!core?.raw.epg_match_channel_batch) throw new Error('Casamento indisponível');
+    const start = performance.now();
+    const value = core.raw.epg_match_channel_batch(String(args[0]));
+    recordTiming('epg.match', performance.now() - start);
+    return value;
+  },
+  epgMemory: () => {
+    if (!core) throw new Error('Núcleo não inicializado');
+    return { wasm: core.raw.epg_memory_bytes?.() ?? 0,
+      js: (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize ?? null };
   },
   restore: async (args, signal, progress) => {
     if (!core) throw new Error('Núcleo não inicializado');

@@ -51,6 +51,44 @@ fn cancelar_importacao_libera_trabalho_e_permite_nova_tentativa() {
 }
 
 #[test]
+fn importacao_em_fluxo_casa_janela_sem_reter_xmltv() {
+    let mut e = Engine::new();
+    e.load_m3u("src", sample_m3u().as_bytes(), None).unwrap();
+    e.epg_add_source("Guia", "http://guia.invalid/").unwrap();
+    let sources: Vec<serde_json::Value> = serde_json::from_str(&e.epg_sources_json()).unwrap();
+    let id = sources[0]["id"].as_str().unwrap();
+    let now = 1_750_000_000;
+    let xml = format!("<tv><channel id='Canal Exemplo.rj'><display-name>Canal Exemplo RJ</display-name></channel><programme channel='Canal Exemplo.rj' start='{}' stop='{}'><title>Agora</title></programme></tv>", ts_utc(now - 60), ts_utc(now + 600));
+    e.epg_stream_begin(id, now - 3600, now + 86400, now).unwrap();
+    for part in xml.as_bytes().chunks(3) { e.epg_stream_push(part).unwrap(); }
+    e.epg_stream_end().unwrap();
+    while e.epg_import_source_step(2).unwrap() {}
+    let stats = e.epg_import_source_finish(now).unwrap();
+    assert_eq!(stats["kept"], 1);
+    assert_eq!(e.epg_rematch(), 1);
+    let page = e.epg_source_page(id, 0, 16).unwrap();
+    let mut destination = Engine::new();
+    destination.load_m3u("src", sample_m3u().as_bytes(), None).unwrap();
+    destination.epg_add_source("Guia", "http://guia.invalid/").unwrap();
+    destination.epg_stream_begin(id, now - 3600, now + 86400, now).unwrap();
+    destination.epg_adopt_page(&page).unwrap();
+    destination.epg_adopt_end().unwrap();
+    while destination.epg_import_source_step(2).unwrap() {}
+    assert_eq!(destination.epg_import_source_finish(now).unwrap()["kept"], 1);
+    assert_eq!(destination.epg_rematch(), 1);
+    let channels = destination.epg_channels_for_match(0, 128, false).unwrap();
+    assert!(!channels.contains("/live/usuario/senha"));
+    let page: serde_json::Value = serde_json::from_str(&channels).unwrap();
+    let rows = e.epg_match_channel_batch(&page["channels"].to_string()).unwrap();
+    destination.epg_clear_bindings();
+    destination.epg_restore_binding_page(&rows).unwrap();
+    let cached: serde_json::Value = serde_json::from_str(&destination.epg_binding_page(0, 128).unwrap()).unwrap();
+    assert_eq!(cached["rows"].as_array().unwrap().len(), 4);
+    let new_only: serde_json::Value = serde_json::from_str(&destination.epg_channels_for_match(0, 128, true).unwrap()).unwrap();
+    assert!(new_only["channels"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
     let mut e = Engine::new();
     e.load_m3u("src1", sample_m3u().as_bytes(), None).unwrap();

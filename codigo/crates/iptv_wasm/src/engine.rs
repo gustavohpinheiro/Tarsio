@@ -4459,6 +4459,83 @@ impl Engine {
             .step(limit)
     }
 
+    pub fn epg_stream_begin(&mut self, source_id: &str, keep_from: i64, keep_to: i64, now: i64) -> Result<(), String> {
+        let src = self.user.epg_sources.iter().find(|s| s.id == source_id).ok_or(epg_err::UNKNOWN_SOURCE)?;
+        self.guide_source_job = Some(GuideSourceJob::new_stream(source_id.to_string(), keep_from, keep_to, src.offset_minutes, now)?);
+        self.guide_job_epoch = self.store.epoch;
+        Ok(())
+    }
+
+    pub fn epg_stream_push(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.guide_job_epoch != self.store.epoch { self.guide_source_job = None; return Err(epg_err::CATALOG_CHANGED.into()); }
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.push(bytes)
+    }
+
+    pub fn epg_stream_end(&mut self) -> Result<(), String> {
+        if self.guide_job_epoch != self.store.epoch { self.guide_source_job = None; return Err(epg_err::CATALOG_CHANGED.into()); }
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.end_stream()
+    }
+
+    pub fn epg_source_page(&self, source_id: &str, offset: usize, limit: usize) -> Result<String, String> {
+        let source = self.guide.sources.get(source_id).ok_or(epg_err::UNKNOWN_SOURCE)?;
+        let end = offset.saturating_add(limit.clamp(1, 64)).min(source.channels.len());
+        let mut items = Vec::with_capacity(end.saturating_sub(offset));
+        for channel in source.channels.get(offset..end).unwrap_or_default() {
+            items.push(crate::guide::GuidePageItem { channel: channel.clone(), programmes: source.programmes.get(&channel.id).cloned().unwrap_or_default() });
+        }
+        serde_json::to_string(&items).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
+    pub fn epg_adopt_page(&mut self, json: &str) -> Result<(), String> {
+        if self.guide_job_epoch != self.store.epoch { self.guide_source_job = None; return Err(epg_err::CATALOG_CHANGED.into()); }
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.adopt_page(json)
+    }
+
+    pub fn epg_adopt_end(&mut self) -> Result<(), String> {
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.end_adopt();
+        Ok(())
+    }
+
+    pub fn epg_binding_page(&self, offset: usize, limit: usize) -> Result<String, String> {
+        let end = offset.saturating_add(limit.clamp(1, 512)).min(self.store.live.len());
+        let rows: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter().filter_map(|ch| self.guide.cached_binding(&ch.id)).collect();
+        serde_json::to_string(&json!({"rows": rows, "next": end, "more": end < self.store.live.len()})).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
+    pub fn epg_restore_binding_page(&mut self, json: &str) -> Result<(), String> {
+        let rows: Vec<crate::guide::CachedBinding> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
+        for row in rows { self.guide.restore_binding(row)?; }
+        Ok(())
+    }
+
+    pub fn epg_clear_bindings(&mut self) { self.guide.clear_bindings(); }
+
+    pub fn epg_channels_for_match(&self, offset: usize, limit: usize, incremental: bool) -> Result<String, String> {
+        let end = offset.saturating_add(limit.clamp(1, 256)).min(self.store.live.len());
+        let channels: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter()
+            .filter(|ch| !incremental || self.guide.cached_binding(&ch.id).is_none())
+            .map(|ch| {
+                let mut item = ch.clone();
+                let id = Url::parse(&ch.url).ok().and_then(|u| {
+                    let parts: Vec<_> = u.path_segments()?.collect();
+                    if parts.len() != 4 || parts[0] != "live" { return None; }
+                    let id = parts[3].split('.').next().unwrap_or_default();
+                    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
+                });
+                item.url = id.map_or_else(String::new, |id| format!("http://provider.invalid/live/u/p/{id}"));
+                item.logo = None;
+                item.catchup = None;
+                item.options = Default::default();
+                item
+            }).collect();
+        serde_json::to_string(&json!({"channels": channels, "next": end, "more": end < self.store.live.len()})).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
+    pub fn epg_match_channel_batch(&self, json: &str) -> Result<String, String> {
+        let channels: Vec<Channel> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
+        serde_json::to_string(&self.guide.match_batch(&channels, &self.user.epg_sources, &self.user.epg_overrides)).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
     pub fn epg_import_source_abort(&mut self) {
         self.guide_source_job = None;
     }
