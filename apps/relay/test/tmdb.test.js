@@ -18,6 +18,7 @@ describe('TMDb proxy', () => {
     expect(canonical(new URL('https://relay.invalid/tmdb/movie/2?include_video_language=evil'))).toBeNull();
     expect(ipKey('::ffff:192.0.2.1')).toBe('192.0.2.1');
     expect(ipKey('::ffff:c000:0201')).toBe('192.0.2.1');
+    expect(ipKey('0000:0000:0000:0000:0000:ffff:192.0.2.1')).toBe('192.0.2.1');
     expect(ipKey('2001:db8::1')).toBe(ipKey('2001:db8::ffff'));
     expect(ipKey('2001:db8:0:1::1')).not.toBe(ipKey('2001:db8::1'));
   });

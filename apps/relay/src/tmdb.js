@@ -46,6 +46,12 @@ export function ipKey(ip) {
   const hexMapped = /^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
   if (hexMapped) { const a = parseInt(hexMapped[1], 16), b = parseInt(hexMapped[2], 16); return [a >> 8, a & 255, b >> 8, b & 255].join('.'); }
   if (!ip.includes(':')) return ip;
+  const dotted = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
+  if (dotted) {
+    const n = dotted[2].split('.').map(Number);
+    if (n.some(v => v > 255)) return 'invalid';
+    ip = dotted[1] + ((n[0] << 8) | n[1]).toString(16) + ':' + ((n[2] << 8) | n[3]).toString(16);
+  }
   const parts = ip.toLowerCase().split('::');
   if (parts.length > 2) return 'invalid';
   const left = parts[0] ? parts[0].split(':') : [];
@@ -53,7 +59,9 @@ export function ipKey(ip) {
   if ([...left, ...right].some(p => !/^[0-9a-f]{1,4}$/.test(p))) return 'invalid';
   const missing = 8 - left.length - right.length;
   if (missing < 0 || (parts.length === 1 && missing !== 0) || (parts.length === 2 && missing < 1)) return 'invalid';
-  return [...left, ...Array(missing).fill('0'), ...right].slice(0, 4).map(p => parseInt(p, 16).toString(16)).join(':') + '::/64';
+  const words = [...left, ...Array(missing).fill('0'), ...right].map(p => parseInt(p, 16));
+  if (words.slice(0, 5).every(n => n === 0) && words[5] === 0xffff) return [words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join('.');
+  return words.slice(0, 4).map(n => n.toString(16)).join(':') + '::/64';
 }
 
 export async function cleanup(env) {
