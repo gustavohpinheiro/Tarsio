@@ -1,0 +1,56 @@
+#EXTM3U url-tvg="epg.xml"
+# Tarsio demo playlist — 100% free content, safe to share and redistribute.
+#
+# - Live channels are fictional ("Demo" channels). Their stream addresses use the reserved
+#   ".invalid" domain, so they never resolve: they exist to show the guide, categories and logos.
+# - Movies are open movies by the Blender Foundation (CC BY) and public-domain classics.
+#   Only the two titles whose official files are directly playable have a real address;
+#   the others use ".invalid" placeholders (replace them with your own copy to play).
+# - Posters and logos are original artwork generated for this project (see CREDITS.md).
+# - Relative paths (covers/, logos/, epg.xml) are made absolute by `npm run demo`.
+
+#EXTINF:-1 tvg-id="tarsio.news" tvg-name="Tarsio News Demo" tvg-logo="logos/news.png" group-title="News",Tarsio News Demo
+http://demo.tarsio.invalid/live/news.m3u8
+#EXTINF:-1 tvg-id="tarsio.nature" tvg-name="Nature 24/7 Demo" tvg-logo="logos/nature.png" group-title="Nature",Nature 24/7 Demo
+http://demo.tarsio.invalid/live/nature.m3u8
+#EXTINF:-1 tvg-id="tarsio.music" tvg-name="Tarsio Music Demo" tvg-logo="logos/music.png" group-title="Music",Tarsio Music Demo
+http://demo.tarsio.invalid/live/music.m3u8
+#EXTINF:-1 tvg-id="tarsio.kids" tvg-name="Tarsio Kids Demo" tvg-logo="logos/kids.png" group-title="Kids",Tarsio Kids Demo
+http://demo.tarsio.invalid/live/kids.m3u8
+#EXTINF:-1 tvg-id="tarsio.cinema" tvg-name="Open Cinema Demo" tvg-logo="logos/cinema.png" group-title="Movies",Open Cinema Demo
+http://demo.tarsio.invalid/live/cinema.m3u8
+#EXTINF:-1 tvg-id="tarsio.sports" tvg-name="Tarsio Sports Demo" tvg-logo="logos/sports.png" group-title="Sports",Tarsio Sports Demo
+http://demo.tarsio.invalid/live/sports.m3u8
+#EXTINF:-1 tvg-id="tarsio.tech" tvg-name="Tech Today Demo" tvg-logo="logos/tech.png" group-title="Technology",Tech Today Demo
+http://demo.tarsio.invalid/live/tech.m3u8
+#EXTINF:-1 tvg-id="tarsio.retro" tvg-name="Retro Classics Demo" tvg-logo="logos/retro.png" group-title="Classics",Retro Classics Demo
+http://demo.tarsio.invalid/live/retro.m3u8
+
+#EXTINF:-1 tvg-logo="covers/big-buck-bunny.png" group-title="Blender Open Movies",Big Buck Bunny (2008)
+http://demo.tarsio.invalid/movies/big_buck_bunny.mp4
+#EXTINF:-1 tvg-logo="covers/sintel.png" group-title="Blender Open Movies",Sintel (2010)
+http://demo.tarsio.invalid/movies/sintel.mp4
+#EXTINF:-1 tvg-logo="covers/elephants-dream.png" group-title="Blender Open Movies",Elephants Dream (2006)
+https://download.blender.org/ED/elephantsdream-720-h264-st-aac.mov
+#EXTINF:-1 tvg-logo="covers/tears-of-steel.png" group-title="Blender Open Movies",Tears of Steel (2012)
+https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov
+#EXTINF:-1 tvg-logo="covers/cosmos-laundromat.png" group-title="Blender Open Movies",Cosmos Laundromat (2015)
+http://demo.tarsio.invalid/movies/cosmos_laundromat.mp4
+#EXTINF:-1 tvg-logo="covers/spring.png" group-title="Blender Open Movies",Spring (2019)
+http://demo.tarsio.invalid/movies/spring.mp4
+
+#EXTINF:-1 tvg-logo="covers/nosferatu.png" group-title="Public Domain Classics",Nosferatu (1922)
+http://demo.tarsio.invalid/movies/nosferatu.mp4
+#EXTINF:-1 tvg-logo="covers/a-trip-to-the-moon.png" group-title="Public Domain Classics",A Trip to the Moon (1902)
+http://demo.tarsio.invalid/movies/a_trip_to_the_moon.mp4
+#EXTINF:-1 tvg-logo="covers/the-general.png" group-title="Public Domain Classics",The General (1926)
+http://demo.tarsio.invalid/movies/the_general.mp4
+#EXTINF:-1 tvg-logo="covers/metropolis.png" group-title="Public Domain Classics",Metropolis (1927)
+http://demo.tarsio.invalid/movies/metropolis.mp4
+
+#EXTINF:-1 tvg-logo="covers/caminandes.png" group-title="Blender Shorts",Caminandes S01E01 - Llama Drama
+http://demo.tarsio.invalid/series/caminandes_1_llama_drama.mp4
+#EXTINF:-1 tvg-logo="covers/caminandes.png" group-title="Blender Shorts",Caminandes S01E02 - Gran Dillama
+http://demo.tarsio.invalid/series/caminandes_2_gran_dillama.mp4
+#EXTINF:-1 tvg-logo="covers/caminandes.png" group-title="Blender Shorts",Caminandes S01E03 - Llamigos
+http://demo.tarsio.invalid/series/caminandes_3_llamigos.mp4
