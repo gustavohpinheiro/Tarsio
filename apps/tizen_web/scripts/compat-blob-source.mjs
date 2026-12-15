@@ -13,13 +13,16 @@ export function findBlobMethods(root) {
   for (const file of program.getSourceFiles()) {
     if (file.isDeclarationFile || !path.resolve(file.fileName).startsWith(src)) continue;
     const visit = node => {
-      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ['arrayBuffer', 'text', 'stream'].includes(node.expression.name.text)) {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ['arrayBuffer', 'text', 'stream', 'at'].includes(node.expression.name.text)) {
         const receiver = node.expression.expression;
         const symbol = checker.resolveName('Blob', receiver, ts.SymbolFlags.Type, false);
         const type = checker.getTypeAtLocation(receiver);
-        if (symbol && !(type.flags & ts.TypeFlags.Any) && checker.isTypeAssignableTo(type, checker.getDeclaredTypeOfSymbol(symbol))) {
+        const name = node.expression.name.text;
+        const blob = name !== 'at' && symbol && !(type.flags & ts.TypeFlags.Any) && checker.isTypeAssignableTo(type, checker.getDeclaredTypeOfSymbol(symbol));
+        const at = name === 'at' && (checker.isArrayType(type) || checker.isTupleType(type) || !!(type.flags & ts.TypeFlags.StringLike));
+        if (blob || at) {
           const pos = file.getLineAndCharacterOfPosition(node.getStart());
-          failures.push(`${path.relative(root, file.fileName)}:${pos.line + 1}: Blob.${node.expression.name.text}`);
+          failures.push(`${path.relative(root, file.fileName)}:${pos.line + 1}: ${blob ? 'Blob.' : 'Array/String.'}${name}`);
         }
       }
       ts.forEachChild(node, visit);

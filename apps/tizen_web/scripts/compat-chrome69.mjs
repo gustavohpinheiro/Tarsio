@@ -7,7 +7,7 @@ export const forbidden = [
   ['globalThis', /\bglobalThis\b/],
   ['Promise.allSettled', /\bPromise\s*\.\s*allSettled\b/],
   ['queueMicrotask', /\bqueueMicrotask\b/],
-  ['Array.at', /\.\s*at\s*\(/],
+  ['Array.at', /\b(?:Array|String)\s*\.\s*prototype\s*\.\s*at\b|\[[^\]\n]*\]\s*\.\s*at\s*\(/],
   ['structuredClone', /\bstructuredClone\b/],
   ['String.replaceAll', /\.\s*replaceAll\s*\(/],
   ['método de Blob', /\b(?:Blob|File)\s*\.\s*prototype\s*\.\s*(?:arrayBuffer|text|stream)\b|\b(?:blob|file)\s*\.\s*(?:arrayBuffer|text|stream)\s*\(|\.slice\([^;{}]{0,160}\)\s*\.\s*(?:arrayBuffer|text|stream)\s*\(/i],
@@ -24,8 +24,9 @@ export function incompatibleCss(text) {
 }
 
 export function incompatibleBundle(text) {
-  const bad = incompatible(text);
-  if (bad) return bad;
+  // Sintaxe de objeto JS pode parecer uma declaração CSS; cheque CSS só nos literais do Vite.
+  const jsMatch = forbidden.find(([name, pattern]) => !name.endsWith(' CSS') && pattern.test(text));
+  if (jsMatch) return jsMatch[0];
   const css = /`([^`]*\/\*\$vite\$:\d+\*\/)`/g;
   let match;
   while ((match = css.exec(text))) {

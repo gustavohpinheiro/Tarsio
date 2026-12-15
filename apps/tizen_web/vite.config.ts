@@ -248,7 +248,7 @@ export default defineConfig(({ mode }) => ({
   // e pode manter a transferência do wasm aberta indefinidamente durante o desenvolvimento.
   server: { port: 5173, strictPort: false, host: '127.0.0.1', watch: { ignored: ['**/.capturas/**'] } },
   build: {
-    target: 'chrome69',
+    target: 'es2017',
     // Mantém o CSS compatível com o Chromium 69 da Tizen 5.5.
     cssTarget: 'chrome69',
     outDir: 'dist',
