@@ -9,9 +9,9 @@ function canChangeHistory(ctx: Ctx): boolean {
 
 export function removeContinue(ctx: Ctx, entry: ResumeEntry, refresh: () => void): void {
   if (!canChangeHistory(ctx) || !ctx.core.raw.remove_progress || !ctx.core.raw.restore_progress) return;
+  const profile = ctx.resume.activeProfile();
   ctx.modal.confirm(tr('history.confirm_remove'), () => {
-    if (!canChangeHistory(ctx)) return;
-    const profile = ctx.resume.activeProfile();
+    if (!canChangeHistory(ctx) || ctx.resume.activeProfile() !== profile) return;
     const saved = JSON.parse(ctx.core.raw.user_json()) as { progress?: Record<string, [number, number, number]> };
     const progress = saved.progress?.[entry.id];
     ctx.resume.remove(entry.id);
@@ -30,8 +30,9 @@ export function removeContinue(ctx: Ctx, entry: ResumeEntry, refresh: () => void
 
 export function removeRecentLive(ctx: Ctx, id: string, refresh: () => void): void {
   if (!canChangeHistory(ctx)) return;
+  const profile = ctx.resume.activeProfile();
   ctx.modal.confirm(tr('history.confirm_remove'), () => {
-    if (!canChangeHistory(ctx)) return;
+    if (!canChangeHistory(ctx) || ctx.resume.activeProfile() !== profile) return;
     const removed = ctx.resume.removeRecentLive(id);
     if (!removed) return;
     refresh();

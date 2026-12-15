@@ -298,9 +298,10 @@ export class SettingsScreen extends MainScreen {
           else { this.ctx.setAnonymous?.(false); this.refresh(); }
         } });
         if (this.ctx.core.raw.clear_history && !this.ctx.core.raw.anonymous?.()) rows.push({ label: tr('history.clear'), run: () => {
+          const profile = this.ctx.resume.activeProfile();
           this.ctx.modal.confirm(tr('history.clear_confirm'), () => {
             const state = JSON.parse(this.ctx.core.raw.profiles()) as { auth_pending: boolean };
-            if (state.auth_pending || this.ctx.core.raw.anonymous?.()) return;
+            if (state.auth_pending || this.ctx.core.raw.anonymous?.() || this.ctx.resume.activeProfile() !== profile) return;
             this.ctx.resume.clearHistory();
             this.ctx.core.raw.clear_history?.();
             this.ctx.persistUser();
