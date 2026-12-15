@@ -608,7 +608,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Home -> HomeScreen(
                             core, homeVm, continueVm,
                             onTakePrevious = playerVm::takePrevious,
-                            onRestorePrevious = playerVm::restorePrevious,
+                            onRestorePrevious = playerVm::restoreTakenPrevious,
                             onOpen = openDetail,
                             onPlay = { i, q, resume -> play(i, q, resume) },
                             onAddSource = { go(Route.Settings) },

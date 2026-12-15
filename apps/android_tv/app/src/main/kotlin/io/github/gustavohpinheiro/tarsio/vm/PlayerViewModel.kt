@@ -117,6 +117,7 @@ class PlayerViewModel(
     private var index = 0
     private var previous: MediaItem? = null
     private var previousProfile: Long = 0
+    private var removedPrevious: Pair<Long, MediaItem>? = null
     private var currentWasAnonymous = false
     private var explicitFormatPending = false
     private val entry = ChannelEntry()
@@ -356,9 +357,11 @@ class PlayerViewModel(
     }
 
     fun takePrevious(item: MediaItem): MediaItem? {
+        removedPrevious = null
         val old = previous ?: return null
         if (core.anonymous() || previousProfile != core.state.value.profileId || old.id != item.id || old.sourceId != item.sourceId) return null
         previous = null
+        removedPrevious = previousProfile to old
         return old
     }
 
@@ -368,7 +371,13 @@ class PlayerViewModel(
         }
     }
 
-    fun clearPrevious() { previous = null; previousProfile = 0 }
+    fun restoreTakenPrevious() {
+        val (profile, item) = removedPrevious ?: return
+        removedPrevious = null
+        restorePrevious(item, profile)
+    }
+
+    fun clearPrevious() { previous = null; previousProfile = 0; removedPrevious = null }
 
     // ---------------------------------------------------- entrada por dígitos
 

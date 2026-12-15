@@ -90,7 +90,7 @@ fun HomeScreen(
     vm: HomeViewModel,
     continueVm: ContinueViewModel,
     onTakePrevious: (MediaItem) -> MediaItem?,
-    onRestorePrevious: (MediaItem, Long) -> Unit,
+    onRestorePrevious: () -> Unit,
     onOpen: (MediaItem) -> Unit,
     onPlay: (MediaItem, List<MediaItem>, ResumeChoice) -> Unit,
     onAddSource: () -> Unit,
@@ -122,9 +122,6 @@ fun HomeScreen(
     var activeRailId by remember { mutableStateOf<String?>(null) }
     var activeRailPos by remember { mutableIntStateOf(-1) }
     var removeTarget by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
-    var removedPrevious by remember { mutableStateOf<MediaItem?>(null) }
-    var removedPreviousProfile by remember { mutableStateOf(0L) }
-    LaunchedEffect(canUndoRecent) { if (!canUndoRecent) removedPrevious = null }
 
     val heroItem = activeHeroItem ?: st.hero
 
@@ -160,9 +157,7 @@ fun HomeScreen(
         if (continueState.removed != null || canUndoRecent) item {
             TvButton(stringResource(R.string.history_removed_undo), {
                 if (canUndoRecent) {
-                    val old = removedPrevious
-                    val profile = removedPreviousProfile
-                    vm.undoRecent { if (old != null) onRestorePrevious(old, profile) }
+                    vm.undoRecent(onRestorePrevious)
                 } else continueVm.undo { vm.refresh() }
             })
         }
@@ -331,7 +326,7 @@ fun HomeScreen(
             title = stringResource(R.string.action_remove), body = stringResource(R.string.history_remove_confirm),
             primaryLabel = stringResource(R.string.action_remove), onPrimary = {
                 removeTarget = null
-                if (live) vm.removeRecent(target) { removedPrevious = onTakePrevious(target); removedPreviousProfile = snap.profileId }
+                if (live) vm.removeRecent(target) { onTakePrevious(target) }
                 else continueVm.remove(target) { vm.refresh() }
             }, secondaryLabel = stringResource(R.string.cancel), onSecondary = { removeTarget = null },
             onDismiss = { removeTarget = null }, defaultSecondaryFocus = true,

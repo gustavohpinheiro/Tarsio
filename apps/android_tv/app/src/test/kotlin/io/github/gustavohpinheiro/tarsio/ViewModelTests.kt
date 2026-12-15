@@ -233,11 +233,10 @@ class PlayerViewModelTest : VmTest() {
         val (core, port, vm) = setup()
         vm.open(core.live[0], core.live); advanceUntilIdle()
         vm.next(); advanceUntilIdle()
-        val profile = core.state.value.profileId
-        val removed = vm.takePrevious(core.live[0])!!
+        assertNotNull(vm.takePrevious(core.live[0]))
         vm.lastChannel(); advanceUntilIdle()
         assertEquals("http://x/c2", port.played.last().url)
-        vm.restorePrevious(removed, profile)
+        vm.restoreTakenPrevious()
         vm.lastChannel(); advanceUntilIdle()
         assertEquals("http://x/c1", port.played.last().url)
     }
