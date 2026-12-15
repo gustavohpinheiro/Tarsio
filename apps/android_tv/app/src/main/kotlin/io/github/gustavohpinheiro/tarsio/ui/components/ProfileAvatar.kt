@@ -25,6 +25,7 @@ private val gallery = listOf(
     R.drawable.avatar_16, R.drawable.avatar_17, R.drawable.avatar_18, R.drawable.avatar_19,
     R.drawable.avatar_20, R.drawable.avatar_21, R.drawable.avatar_22, R.drawable.avatar_23,
 )
+private val tmdbImagePath = Regex("/[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 
 @Composable
 fun ProfileAvatar(profile: ProfileInfo, modifier: Modifier = Modifier) {
@@ -34,7 +35,7 @@ fun ProfileAvatar(profile: ProfileInfo, modifier: Modifier = Modifier) {
         if (resource == null) Text(profile.name.take(1).uppercase(), color = TarsioTheme.colors.accent)
         else {
             val fallback = painterResource(resource)
-            val path = profile.avatarTmdbPath?.takeIf { it.matches(Regex("/[A-Za-z0-9_-][A-Za-z0-9_.-]*")) }
+            val path = profile.avatarTmdbPath?.takeIf { it.matches(tmdbImagePath) }
             if (path == null) Image(fallback, contentDescription = null, modifier = Modifier.fillMaxSize())
             else AsyncImage(model = "https://image.tmdb.org/t/p/w185$path", contentDescription = null,
                 placeholder = fallback, error = fallback, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

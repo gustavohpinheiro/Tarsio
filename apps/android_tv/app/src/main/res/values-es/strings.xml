@@ -412,4 +412,14 @@
     <string name="profile_no">No</string>
     <string name="profile_set_parental_first">Defina un PIN parental antes de crear un PIN de perfil.</string>
     <string name="epg_incomplete_warning">El XMLTV terminó sin cierre; se importaron los datos completos.</string>
+    <string name="avatar_choose">Elige un avatar</string>
+    <string name="avatar_change">Cambiar avatar</string>
+    <string name="avatar_photo">Foto de actor o cartel</string>
+    <string name="avatar_no_key">Configura la clave TMDb para buscar fotos</string>
+    <string name="avatar_search">Buscar actor o título</string>
+    <string name="avatar_empty">No se encontraron imágenes</string>
+    <string name="avatar_error">No se pudieron buscar imágenes; comprueba la conexión y la clave TMDb.</string>
+    <string name="avatar_pick_image">Elige una imagen</string>
+    <string name="avatar_loading">Buscando imágenes...</string>
+    <string name="avatar_pin">Entra en el perfil para cambiar su avatar</string>
 </resources>

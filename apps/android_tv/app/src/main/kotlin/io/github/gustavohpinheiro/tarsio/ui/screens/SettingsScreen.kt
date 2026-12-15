@@ -94,6 +94,7 @@ private sealed interface Form {
     data class ProfileMenu(val profile: ProfileInfo) : Form
     data class ProfileAvatarPicker(val profile: ProfileInfo) : Form
     data class ProfileAvatarSearch(val profile: ProfileInfo) : Form
+    data object ProfileAvatarLoading : Form
     data class ProfileAvatarResults(val profile: ProfileInfo, val results: List<Pair<String, String>>) : Form
     data object NewProfile : Form
     data class RenameProfile(val profile: ProfileInfo) : Form
@@ -516,6 +517,9 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
     // ---- diálogos
     val pinWrongMsg = stringResource(R.string.pin_wrong)
     val savedMsg = stringResource(R.string.settings_saved)
+    val avatarEmptyMsg = stringResource(R.string.avatar_empty)
+    val avatarErrorMsg = stringResource(R.string.avatar_error)
+    val avatarPinMsg = stringResource(R.string.avatar_pin)
 
     // Um diálogo aberto por um adulto não sobrevive visualmente à troca para perfil infantil.
     val visibleForm = if (snap.child && (form is Form.SourceMenu || form is Form.Edit ||
@@ -533,7 +537,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         }
         is Form.ProfileAvatarPicker -> Dialog(onDismissRequest = { form = Form.None }) {
             Column(Modifier.width(520.dp).background(colors.bg).padding(24.dp)) {
-                Text("Escolha um avatar", fontSize = 20.sp)
+                Text(stringResource(R.string.avatar_choose), fontSize = 20.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     (0 until 24).forEach { index ->
                         FocusBox(onClick = { vm.setProfileAvatar(f.profile.id, index.toUByte()); form = Form.None }, modifier = Modifier.size(68.dp)) {
@@ -541,22 +545,26 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                         }
                     }
                 }
-                if (ui.tmdb?.hasKey == true) TvButton("Foto de ator ou capa", { form = Form.ProfileAvatarSearch(f.profile) })
-                else Text("Configure a chave TMDb para buscar fotos", color = colors.muted)
+                if (ui.tmdb?.hasKey == true) TvButton(stringResource(R.string.avatar_photo), { form = Form.ProfileAvatarSearch(f.profile) })
+                else Text(stringResource(R.string.avatar_no_key), color = colors.muted)
                 TvButton(stringResource(R.string.cancel), { form = Form.None })
             }
         }
-        is Form.ProfileAvatarSearch -> TextDialog("Buscar ator ou título", "", { form = Form.ProfileAvatarPicker(f.profile) }) { query ->
-            form = Form.None
+        is Form.ProfileAvatarSearch -> TextDialog(stringResource(R.string.avatar_search), "", { form = Form.ProfileAvatarPicker(f.profile) }) { query ->
+            form = Form.ProfileAvatarLoading
             scope.launch {
-                val results = withContext(Dispatchers.IO) { runCatching { core.searchProfileAvatar(query) }.getOrDefault(emptyList()) }
-                if (results.isEmpty()) vm.showMessage("Nenhuma imagem encontrada")
+                val result = withContext(Dispatchers.IO) { runCatching { core.searchProfileAvatar(query) } }
+                val results = result.getOrNull()
+                if (results == null || results.isEmpty()) { form = Form.None; vm.showMessage(if (results == null) avatarErrorMsg else avatarEmptyMsg) }
                 else form = Form.ProfileAvatarResults(f.profile, results)
             }
         }
+        Form.ProfileAvatarLoading -> Dialog(onDismissRequest = {}) {
+            Column(Modifier.background(colors.bg).padding(24.dp)) { TarsioLoadingIndicator(stringResource(R.string.avatar_loading)) }
+        }
         is Form.ProfileAvatarResults -> Dialog(onDismissRequest = { form = Form.None }) {
             Column(Modifier.width(460.dp).background(colors.bg).padding(24.dp).verticalScroll(rememberScrollState())) {
-                Text("Escolha uma imagem", fontSize = 20.sp)
+                Text(stringResource(R.string.avatar_pick_image), fontSize = 20.sp)
                 f.results.forEach { (label, path) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ProfileAvatar(f.profile.copy(avatarGallery = f.profile.avatarGallery ?: 0u, avatarTmdbPath = path), Modifier.size(44.dp))
@@ -582,7 +590,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 }
             },
             onRename = { form = Form.RenameProfile(f.profile) },
-            onAvatar = { form = Form.ProfileAvatarPicker(f.profile) },
+            onAvatar = { if (f.profile.hasPin && f.profile.id != snap.profileId) { vm.showMessage(avatarPinMsg); form = Form.None } else form = Form.ProfileAvatarPicker(f.profile) },
             onPin = {
                 form = if (!ui.hasPin && (!f.profile.hasPin || f.profile.id != snap.profileId)) Form.ProfileNeedsParental
                 else Form.ProfilePinAuth(f.profile, false)
@@ -865,7 +873,7 @@ private fun ProfileActionsDialog(
             }
             ListRow(stringResource(R.string.profile_select), onSelect)
             ListRow(stringResource(R.string.profile_rename), onRename)
-            ListRow("Alterar avatar", onAvatar)
+            ListRow(stringResource(R.string.avatar_change), onAvatar)
             ListRow(stringResource(if (profile.hasPin) R.string.profile_pin_change else R.string.profile_pin_set), onPin)
             if (profile.hasPin) ListRow(stringResource(R.string.profile_pin_remove), onRemovePin)
             ListRow("${stringResource(R.string.profile_child_on)} / ${stringResource(R.string.profile_child_off)}", onToggleChild)
