@@ -90,18 +90,24 @@ export class App implements Ctx {
   private toastEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
   private statusIndicator: HTMLElement | null = null;
+  private statusProgress: HTMLElement | null = null;
   private backgroundStages = new LoadingStages((stage) => {
     if (stage) {
       if (!this.statusIndicator) {
         this.statusIndicator = loadingIndicator(stage.label, true);
+        this.statusIndicator.querySelector('.loading-ring')?.remove();
         this.statusEl.appendChild(this.statusIndicator);
+        this.statusProgress = h('div', { class: 'status-progress' });
+        this.statusEl.appendChild(this.statusProgress);
       } else setLoadingLabel(this.statusIndicator, stage.label);
     } else {
       this.statusEl.textContent = '';
       this.statusIndicator = null;
+      this.statusProgress = null;
     }
+    document.body.classList.toggle('background-task-active', !!stage);
     this.statusEl.classList.toggle('active', !!stage);
-    this.statusEl.style.setProperty('--task-progress', stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%');
+    if (this.statusProgress) this.statusProgress.style.width = stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%';
   });
   private t0 = Date.now();
   private readonly bootClock = performance.now();

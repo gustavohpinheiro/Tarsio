@@ -1979,11 +1979,12 @@ body.light .loading-dots { display: inline-block; }
 body.light .loading-ring { border-color: var(--accent); border-right-color: transparent; }
 body.page-hidden .loading-ring, body.page-hidden .loading-label.scrolling, body.page-hidden .loading-label-window, body.page-hidden .skel-row::after, body.page-hidden .image-arrived { animation-play-state: paused; }
 .status-bar.active { top: 8px; bottom: auto; left: 328px; right: 48px; padding: 7px 8px 10px; background: var(--panel); border-radius: 8px; font-size: 18px; overflow: hidden; }
-.status-bar.active::after { content: ''; position: absolute; left: 0; bottom: 0; width: var(--task-progress); height: 3px; background: var(--accent); }
+.status-progress { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); }
+body.background-task-active .content { padding-top: 64px; }
 body.has-player .status-bar { display: none; }
 .status-bar .loading-indicator { flex-direction: row; max-width: none; }
 .status-bar .loading-indicator.compact .loading-mark .brand-mascot { width: 28px; height: 28px; }
-.status-bar .loading-indicator.compact .loading-ring { width: 20px; height: 20px; margin: 0 8px; }
+.status-bar .loading-mark { margin-right: 8px; }
 .setting-loading .loading-indicator { flex-direction: row; justify-content: flex-start; }
 .setting-loading .loading-indicator.compact .loading-mark .brand-mascot { width: 32px; height: 32px; }
 .setting-loading .loading-indicator.compact .loading-ring { width: 22px; height: 22px; margin: 0 8px; }
