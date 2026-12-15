@@ -499,6 +499,36 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(next.core.item(movie.id)?.plot).toBe('Sinopse guardada separadamente');
   });
 
+  it('libera uma série durante a migração antes das demais páginas', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 'migracao-parcial', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    const net = new Net(); const store = new Store(new MemoryKV());
+    let text = playlist();
+    for (let i = 1; i <= 300; i++) text += `#EXTINF:-1,Outra Série S01E${i}\nhttp://srv.invalid/series/u/p/outra${i}.mkv\n`;
+    await first.blobs.put('playlist:migracao-parcial', enc(text));
+    const writer = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await writer.loadFromCache(src); await writer.persistPendingParsed([src]);
+    for (const key of await first.inner.listKeys('parsed-episodes:migracao-parcial:')) await first.inner.delete(key);
+    const firstSeries = first.core.page('series', '', 0, 10).items.find(item => (first.core.seriesInfo(item.id)?.seasons?.length ?? 0) === 3)!;
+    const originalPut = first.inner.put.bind(first.inner);
+    let release!: () => void, entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const blocked = new Promise<void>(resolve => { entered = resolve; });
+    vi.spyOn(first.inner, 'put').mockImplementation(async (key, bytes, signal) => {
+      if (key.endsWith(':page:1')) { entered(); await gate; }
+      return originalPut(key, bytes, signal);
+    });
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    try {
+      await reader.loadAllFromCache([src], true);
+      await blocked;
+      const loaded = await Promise.race([reader.ensureSeriesInfo(firstSeries.id).then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2000))]);
+      expect(loaded).toBe(true);
+      expect(next.core.seriesInfo(firstSeries.id)).toEqual(first.core.seriesInfo(firstSeries.id));
+    } finally { release(); }
+  }, 15000);
+
   it('não restaura episódios no boot e carrega somente a série pedida', async () => {
     const first = stack(); const src: SourceRecord = { id: 'episodios-prioridade', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net(); const store = new Store(new MemoryKV());
@@ -519,6 +549,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     await reader.ensureSeriesInfo(series[0].id);
     expect(next.core.seriesInfo(series[0].id)).toEqual(first.core.seriesInfo(series[0].id));
     expect(next.core.seriesInfo(series[1].id)?.loaded).toBe(false);
+    await (reader as unknown as { episodeIndexes: Map<string, Promise<unknown>> }).episodeIndexes.get(src.id);
     const indexedKeys = await first.inner.listKeys('parsed-episodes:episodios-prioridade:');
     expect(indexedKeys.some(key => key.endsWith(':index'))).toBe(true);
     // Uma página desaparecida invalida o índice e é reconstruída a partir do cache original.

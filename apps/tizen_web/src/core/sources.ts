@@ -29,6 +29,7 @@ export interface StatusEvent {
 interface NewsBatch { sourceId: string; at: number; keys: string[] }
 interface LazyEpisodeCache { anchor: string; part: string; template: string; count: number; generation: number; playlistGeneration: string }
 interface EpisodeIndex { anchor: string; count: number; pages: number; series: Record<string, number[]> }
+interface EpisodeIndexBuild { cache: LazyEpisodeCache; index: EpisodeIndex; closed: Set<string>; waiters: Map<string, Set<(index: EpisodeIndex) => void>>; last: string | null }
 
 interface SourceHttpState { signature: string; etag: string; modified: string; fingerprint: string; counts: { live: number; vod: number; series: number } }
 
@@ -93,6 +94,7 @@ export class SourceLoader {
   private episodesRequested = false;
   private lazyEpisodes = new Map<string, LazyEpisodeCache>();
   private episodeIndexes = new Map<string, Promise<EpisodeIndex>>();
+  private episodeBuilds = new Map<string, EpisodeIndexBuild>();
   private cacheLoading: Promise<void> | null = null;
   private epgSerial: Promise<void> = Promise.resolve();
   private backgroundWorkers = new Map<string, WorkerRpc>();
@@ -553,6 +555,8 @@ export class SourceLoader {
       } else raw.parsed_cache_commit();
       const latest = raw.parsed_cache_template && raw.parsed_cache_page_compact && raw.parsed_cache_push_compact ? raw.parsed_cache_page_light && raw.parsed_cache_plot_page && raw.parsed_cache_push_plots ? 7 : 6 : 5;
       if (m.version < latest) this.pendingParsed.add(s.id);
+      this.episodeIndexes.delete(s.id);
+      this.episodeBuilds.delete(s.id);
       if (lazy && episodePart) this.lazyEpisodes.set(s.id, { anchor: m.parts[0].key, part: episodePart.key, template: m.template!, count: m.counts.episodes, generation: gen, playlistGeneration: generation });
       else this.lazyEpisodes.delete(s.id);
       this.loadedSources.add(s.id);
@@ -1538,6 +1542,8 @@ export class SourceLoader {
   private episodeIndex(source: string, cache: LazyEpisodeCache): Promise<EpisodeIndex> {
     const active = this.episodeIndexes.get(source);
     if (active) return active;
+    const build: EpisodeIndexBuild = { cache, index: { anchor: cache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> }, closed: new Set(), waiters: new Map(), last: null };
+    this.episodeBuilds.set(source, build);
     const work = (async () => {
       const prefix = this.episodePrefix(source, cache);
       const key = prefix + 'index';
@@ -1551,7 +1557,12 @@ export class SourceLoader {
       const ps = this.packedStore();
       const bytes = ps ? await ps.getStored(cache.part) : await this.d.blobs.get(cache.part);
       if (!bytes) throw new Error('cache de episódios ausente');
-      const index: EpisodeIndex = { anchor: cache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> };
+      const index = build.index;
+      const closeSeries = (id: string) => {
+        build.closed.add(id);
+        const listeners = build.waiters.get(id);
+        if (listeners) { build.waiters.delete(id); for (const resolve of listeners) resolve(index); }
+      };
       const current = () => this.lazyEpisodes.get(source) === cache && (this.parsedGeneration.get(source) ?? 0) === cache.generation;
       const reader = await ParsedBundleWorker.open(this.d.backgroundTestLegacy);
       try {
@@ -1564,6 +1575,10 @@ export class SourceLoader {
           for (const id of page.series as string[]) (index.series[id] ??= []).push(pageNo);
           index.count += page.rows.length;
           await this.d.blobs.put(this.episodePageKey(source, cache, pageNo), enc(json));
+          const ids = page.series as string[];
+          if (build.last && !ids.includes(build.last)) closeSeries(build.last);
+          for (let i = 0; i + 1 < ids.length; i++) closeSeries(ids[i]);
+          build.last = ids.length ? ids[ids.length - 1] : null;
         };
         const check = () => { if (!current()) throw new Error('fonte alterada'); };
         const yieldForPlayback = () => this.waitUntilIdleAfterCommit(current);
@@ -1571,6 +1586,7 @@ export class SourceLoader {
         else await readParsedBundle(bytes, this.d.core.codec ?? null, accept, check, yieldForPlayback);
         check();
         if (index.count !== cache.count) throw new Error('cache de episódios incompleto');
+        if (build.last) closeSeries(build.last);
         await this.d.blobs.put(key, enc(JSON.stringify(index)));
         check();
         if (this.d.blobs.listKeys) {
@@ -1582,9 +1598,25 @@ export class SourceLoader {
         return index;
       } finally { reader?.close(); }
     })();
+    void work.finally(() => { if (this.episodeBuilds.get(source) === build) this.episodeBuilds.delete(source); }).catch(() => undefined);
     this.episodeIndexes.set(source, work);
     void work.catch(() => { if (this.episodeIndexes.get(source) === work) this.episodeIndexes.delete(source); });
     return work;
+  }
+
+  /** Durante a migração, libera a série assim que suas páginas ordenadas estão disponíveis. */
+  private async indexForSeries(source: string, cache: LazyEpisodeCache, series: string): Promise<EpisodeIndex> {
+    const complete = this.episodeIndex(source, cache);
+    const build = this.episodeBuilds.get(source);
+    if (!build || build.cache !== cache) return complete;
+    if (build.closed.has(series)) return build.index;
+    let resolve!: (index: EpisodeIndex) => void;
+    const partial = new Promise<EpisodeIndex>(done => { resolve = done; });
+    const listeners = build.waiters.get(series) ?? new Set<(index: EpisodeIndex) => void>();
+    listeners.add(resolve);
+    build.waiters.set(series, listeners);
+    try { return await Promise.race([complete, partial]); }
+    finally { listeners.delete(resolve); if (!listeners.size) build.waiters.delete(series); }
   }
 
   /** Busca temporadas/episódios e metadados de uma série Xtream sob demanda. */
@@ -1600,7 +1632,7 @@ export class SourceLoader {
       if (!cache || !this.d.core.raw.load_cached_series_episodes) return;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const index = await this.episodeIndex(sourceId, cache);
+          const index = await this.indexForSeries(sourceId, cache, seriesId);
           const nums = index.series[seriesId] ?? [];
           const pages: string[] = [];
           for (const num of nums) {
