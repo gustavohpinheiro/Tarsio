@@ -51,7 +51,12 @@ pub fn refresh_in_window(
 #[allow(clippy::too_many_arguments)]
 pub fn maintenance_notes_due(enabled: bool, updated_ms: i64, checked_ms: i64, now_ms: i64,
     activity: RefreshActivity, idle_ms: i64, buffering: bool, rate_limited: bool, worker: bool) -> bool {
-    if !enabled || updated_ms <= 0 { return false; }
+    if !enabled { return false; }
+    if updated_ms <= 0 {
+        return activity != RefreshActivity::Live && !buffering &&
+            ((activity == RefreshActivity::Menu && idle_ms >= 180_000) ||
+             (activity == RefreshActivity::Vod && worker && rate_limited));
+    }
     let last = if checked_ms > 0 { checked_ms } else { updated_ms };
     refresh_in_window(Some(24), Some(last), now_ms, activity, idle_ms, buffering, rate_limited, worker)
 }
@@ -133,7 +138,9 @@ mod tests {
         let due = |enabled, updated, checked, now, activity, idle|
             maintenance_notes_due(enabled, updated, checked, now, activity, idle, false, true, true);
         assert!(!due(false, 1, 1, day + 1, RefreshActivity::Menu, 180_000));
-        assert!(!due(true, 0, 0, day + 1, RefreshActivity::Menu, 180_000));
+        assert!(due(true, 0, 0, day + 1, RefreshActivity::Menu, 180_000));
+        assert!(!due(true, 0, 0, day + 1, RefreshActivity::Menu, 179_999));
+        assert!(!due(true, 0, 0, day + 1, RefreshActivity::Live, 180_000));
         assert!(!due(true, 1, 1, day, RefreshActivity::Menu, 180_000));
         assert!(due(true, 1, 1, day + 1, RefreshActivity::Menu, 180_000));
         assert!(!due(true, 1, 1, day + 1, RefreshActivity::Live, 180_000));

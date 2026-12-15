@@ -72,8 +72,10 @@ describe('plano de atualização', () => {
     expect(estimateMb(planCore, userPlan(planCore, false, 0, 0))).toBe(0);
   });
 
-  it('automático: nunca na primeira vez, semanal só as notas, passagem completa só 30 dias + 25 itens', () => {
-    expect(planIsEmpty(planCore, autoPlan(planCore, meta({}), 100, 10, NOW))).toBe(true);
+  it('automático: primeira passagem e depois atualização diária ou fila após 30 dias', () => {
+    expect(autoPlan(planCore, meta({}), 1, 0, NOW).full).toBe(true);
+    expect(planIsEmpty(planCore, autoPlan(planCore, meta({}), 0, 0, NOW))).toBe(true);
+    expect(planIsEmpty(planCore, autoPlan(planCore, meta({ auto: false }), 1, 0, NOW))).toBe(true);
     const m = meta({ updatedAt: NOW - 100, checkedAt: NOW - 100, fullAt: NOW - 100 });
     expect(planIsEmpty(planCore, autoPlan(planCore, m, 100, 10, NOW))).toBe(true);
     const week = meta({ updatedAt: 1, checkedAt: NOW - AUTO_INTERVAL_SECS - 5, fullAt: NOW - 100 });
@@ -86,6 +88,22 @@ describe('plano de atualização', () => {
 });
 
 describe('entrega em fluxo e por faixas', () => {
+  it('retoma a faixa que falhou sem repetir os bytes já entregues', async () => {
+    const offsets: number[] = [];
+    const received: number[] = [];
+    let failed = false;
+    await pumpRanges('fixture', chunk => received.push(...chunk), {
+      chunk: 2,
+      range: async (_url, from) => {
+        offsets.push(from);
+        if (from === 2 && !failed) { failed = true; throw new Error('queda'); }
+        return { bytes: new Uint8Array(from === 0 ? [1, 2] : [3, 4]), total: 4, status: 206 };
+      },
+    });
+    expect(offsets).toEqual([0, 2, 2]);
+    expect(received).toEqual([1, 2, 3, 4]);
+  });
+
   it('pumpRanges junta as faixas na ordem e para no tamanho total', async () => {
     const data = new Uint8Array(25).map((_, i) => i);
     const calls: [number, number][] = [];
@@ -260,6 +278,31 @@ function manager(c: ReturnType<typeof fakeCore>, n: ReturnType<typeof fakeNet>, 
 }
 
 describe('ImdbManager', () => {
+  it('inicia a primeira passagem automaticamente para uma fila não vazia', async () => {
+    const c = fakeCore(1, 0);
+    const n = fakeNet();
+    const m = manager(c, n);
+    expect(m.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(m.state.running).toBe(false));
+    expect(c.log).toContain('merge');
+    expect(m.meta.updatedAt).toBe(NOW);
+  });
+
+  it('adia o início automático fora da janela permitida', () => {
+    const c = fakeCore(1, 0);
+    const n = fakeNet();
+    const m = new ImdbManager({ core: c.core, net: n.net, store: new Store(new MemoryKV()),
+      blobs: new MemoryBlobStore(), nowSec: () => NOW, localDir: () => '', autoAllowed: () => false });
+    expect(m.autoCheck()).toBe(false);
+    expect(n.calls).toHaveLength(0);
+  });
+
+  it('não inicia automaticamente quando está desligado', () => {
+    const m = manager(fakeCore(1, 0), fakeNet());
+    m.setAuto(false);
+    expect(m.autoCheck()).toBe(false);
+  });
+
   it('passagem completa: três arquivos na ordem, merge e metas', async () => {
     const c = fakeCore(5, 0);
     const n = fakeNet({ headers: { etag: '"x"' } });
@@ -422,7 +465,8 @@ describe('ImdbManager', () => {
     const m = manager(c, fakeNet({ status: 304 }));
     const countQueue = vi.spyOn(c.core.raw, 'imdb_queue_count');
     expect(m.autoCheck()).toBe(false);
-    expect(countQueue).not.toHaveBeenCalled();
+    expect(countQueue).toHaveBeenCalled();
+    countQueue.mockClear();
     m.meta.auto = false;
     m.meta.updatedAt = 1;
     expect(m.autoCheck()).toBe(false);

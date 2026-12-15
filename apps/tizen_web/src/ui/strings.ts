@@ -339,6 +339,8 @@ const S: Record<string, Row> = {
   'imdb.running_download': ['Download: {0} %', 'Download: {0}%', 'Descarga: {0} %'],
   'imdb.running_match': ['Encontrados: {0} de {1} ({2} %)', 'Found: {0} of {1} ({2}%)', 'Encontrados: {0} de {1} ({2} %)'],
   'imdb.running_ratings': ['Atualizando notas… {0} %', 'Updating ratings… {0}%', 'Actualizando notas… {0} %'],
+  'imdb.waiting': ['Aguardando momento tranquilo', 'Waiting for a quiet moment', 'Esperando un momento tranquilo'],
+  'imdb.ready': ['Pronto em {0}', 'Ready on {0}', 'Listo el {0}'],
   'imdb.cancel': ['Cancelar', 'Cancel', 'Cancelar'],
   'imdb.status': ['{0} notas · {1} sem nota ainda', '{0} ratings · {1} without rating yet', '{0} notas · {1} sin nota aún'],
   'imdb.updated': ['Atualizado em {0}', 'Updated on {0}', 'Actualizado el {0}'],

@@ -266,7 +266,12 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 item { TvButton(stringResource(R.string.cancel), vm::imdbCancel) }
             } else {
                 item {
-                    Text(stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt()), color = colors.muted, fontSize = 14.sp)
+                    val status = when {
+                        im.updatedAt != null -> stringResource(R.string.imdb_ready, java.text.DateFormat.getDateInstance().format(java.util.Date(im.updatedAt!! * 1000)))
+                        im.autoEnabled -> stringResource(R.string.imdb_waiting)
+                        else -> stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt())
+                    }
+                    Text(status, color = colors.muted, fontSize = 14.sp)
                 }
                 im.error?.let { e -> item { Text(e, color = colors.error, fontSize = 14.sp) } }
                 if (im.upToDate && im.error == null) item { Text(stringResource(R.string.imdb_up_to_date), color = colors.accent, fontSize = 14.sp) }

@@ -186,6 +186,13 @@ class MovieDetailViewModel(
     private var activeSourceId = sourceId
     private var activeId = id
 
+    fun refreshRating() {
+        viewModelScope.launch {
+            val item = withContext(io) { runCatching { core.vodInfo(activeSourceId, activeId) }.getOrNull() }
+            if (item != null) _state.update { it.copy(item = item) }
+        }
+    }
+
     fun load() {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, notFound = false) }
@@ -296,6 +303,13 @@ class SeriesDetailViewModel(
     private var seasonJob: Job? = null
     private var activeSourceId = sourceId
     private var activeId = id
+
+    fun refreshRating() {
+        viewModelScope.launch {
+            val details = withContext(io) { runCatching { core.seriesInfo(activeSourceId, activeId) }.getOrNull() }
+            if (details != null) _state.update { it.copy(details = details) }
+        }
+    }
 
     fun load() {
         requestedSeasons.clear()

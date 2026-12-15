@@ -189,6 +189,8 @@
     <string name="imdb_running_ratings" formatted="true">Atualizando notas… %1$d %%</string>
     <string name="imdb_running_local" formatted="true">Casando com o índice local… %1$d %%</string>
     <string name="imdb_status" formatted="true">%1$d notas · %2$d sem nota ainda</string>
+    <string name="imdb_waiting">Aguardando momento tranquilo</string>
+    <string name="imdb_ready">Pronto em %1$s</string>
     <string name="imdb_up_to_date">As notas já estão em dia.</string>
     <string name="imdb_auto">Atualização diária automática</string>
     <string name="imdb_index">Índice local do IMDb</string>

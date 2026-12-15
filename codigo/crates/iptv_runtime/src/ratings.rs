@@ -179,10 +179,10 @@ impl Runtime {
         }
     }
 
-    /// Plano automático (vazio = nada a fazer). Só depois de uma primeira execução do usuário.
+    /// Plano automático (vazio = nada a fazer), incluindo a primeira importação.
     pub fn imdb_auto_plan(&self) -> ImdbPlan {
         let st = self.imdb_status();
-        if st.state.running || !st.auto_enabled || st.updated_at.is_none() {
+        if st.state.running || !st.auto_enabled {
             return ImdbPlan::default();
         }
         let now = unix_now();
@@ -193,8 +193,8 @@ impl Runtime {
         ImdbPlan {
             redo: false,
             local: has_index && queue > 0,
-            full: !has_index && queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS),
-            ratings: checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
+            full: !has_index && queue > 0 && (st.updated_at.is_none() || (queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS))),
+            ratings: st.updated_at.is_some() && checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
         }
     }
 
@@ -227,15 +227,17 @@ impl Runtime {
         let activity = if state.screen == iptv_app::state::Screen::Player {
             iptv_app::refresh::RefreshActivity::Live
         } else { iptv_app::refresh::RefreshActivity::Menu };
-        if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, updated, checked, unix_now().saturating_mul(1000),
+        let plan = self.imdb_auto_plan();
+        if plan.is_empty() { return false; }
+        // A fila elegível usa a janela tranquila mesmo antes do prazo diário das notas.
+        let window_updated = if plan.full || plan.local { 0 } else { updated };
+        if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, window_updated, checked, unix_now().saturating_mul(1000),
             activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true) { return false; }
         let (last, failures) = self.read(|s| (
             s.get_setting(SETTING_ATTEMPT).ok().flatten().and_then(|v| v.parse::<i64>().ok()),
             s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
         ));
         if !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
-        let plan = self.imdb_auto_plan();
-        if plan.is_empty() { return false; }
         self.write(|s| {
             let _ = s.set_setting(SETTING_ATTEMPT, &unix_now().saturating_mul(1000).to_string());
             let _ = s.set_setting(SETTING_FAILURES, &failures.saturating_add(1).to_string());

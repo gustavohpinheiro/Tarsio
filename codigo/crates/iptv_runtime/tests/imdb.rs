@@ -264,8 +264,7 @@ fn politica_automatica() {
     let base = serve(Arc::clone(&state));
     let dir = tempfile::tempdir().unwrap();
     let rt = open_with_catalog(dir.path(), &base);
-    assert!(!rt.imdb_auto_check(), "nunca roda sozinho na primeira vez");
-    rt.imdb_start(false);
+    assert!(rt.imdb_auto_check(), "a primeira importação é automática");
     wait(&rt);
     assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default(), "recém atualizado");
     assert!(!rt.imdb_auto_check());

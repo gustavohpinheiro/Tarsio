@@ -207,7 +207,18 @@ export async function pumpRanges(
   let total = 0;
   for (;;) {
     if (o.signal?.aborted) throw new Error('cancelado');
-    const r = await networkWait(o.range(url, from, from + chunk - 1, o.signal), () => o.abort?.(), o.signal);
+    // Uma falha transitória retoma no próximo byte ainda não entregue ao descompressor.
+    let r: RangeResult | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        r = await networkWait(o.range(url, from, from + chunk - 1, o.signal), () => o.abort?.(), o.signal);
+        break;
+      } catch (error) {
+        if (o.signal?.aborted || attempt === 2) throw error;
+        await yieldToUi();
+      }
+    }
+    if (!r) throw new Error('falha de rede');
     if (r.status === 200) {
       await feed(r.bytes);
       o.onBytes?.(r.bytes.length, r.bytes.length);
@@ -374,6 +385,7 @@ export interface ImdbDeps {
   range?: RangeFn;
   onChange?: () => void;
   beforeWork?: () => Promise<void>;
+  autoAllowed?: () => boolean;
   persistResults?: boolean;
 }
 
@@ -386,6 +398,7 @@ export class ImdbManager {
   meta: ImdbMeta;
   private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
+  private automatic = false;
 
   constructor(private readonly d: ImdbDeps) {
     this.meta = { ...DEFAULT_META, ...d.store.load<Partial<ImdbMeta>>(META_KEY, {}) };
@@ -438,9 +451,7 @@ export class ImdbManager {
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    // A política não executa nada antes da primeira atualização ou quando está desligada.
-    // Evita construir a fila completa, cara, apenas para descartá-la.
-    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.meta.updatedAt <= 0) return false;
+    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.autoAllowed?.() === false) return false;
     const now = this.d.nowSec();
     const known = this.known();
     // Consulte a política com uma fila suficiente antes de percorrer o catálogo.
@@ -453,6 +464,7 @@ export class ImdbManager {
     }
     const p = possible.full ? autoPlan(this.raw, this.meta, this.queue(), known, now) : possible;
     if (planIsEmpty(this.raw, p)) return false;
+    this.automatic = true;
     void this.run(p);
     return true;
   }
@@ -480,9 +492,9 @@ export class ImdbManager {
   private async checkAutoQueue(): Promise<void> {
     try {
       const queue = await this.countQueueSliced();
-      if (this.state.running || !this.meta.auto || this.meta.updatedAt <= 0) return;
+      if (this.state.running || !this.meta.auto || this.d.autoAllowed?.() === false) return;
       const p = autoPlan(this.raw, this.meta, queue, this.known(), this.d.nowSec());
-      if (!planIsEmpty(this.raw, p)) void this.run(p, queue);
+      if (!planIsEmpty(this.raw, p)) { this.automatic = true; void this.run(p, queue); }
     } catch {
       // Um catálogo ou estado alterado invalida a contagem: a próxima verificação recomeça.
     } finally { this.autoQueuePending = false; }
@@ -512,6 +524,10 @@ export class ImdbManager {
 
   cancel(): void {
     this.ctl?.abort();
+  }
+
+  cancelAutomatic(): void {
+    if (this.automatic) this.cancel();
   }
 
   private emit(): void {
@@ -550,6 +566,7 @@ export class ImdbManager {
       this.state.running = false;
       this.state.mode = 'idle';
       this.ctl = null;
+      this.automatic = false;
       this.emit();
     }
   }

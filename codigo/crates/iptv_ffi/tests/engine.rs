@@ -831,10 +831,8 @@ fn notas_do_imdb_aparecem_nos_itens_e_ordenam() {
         .unwrap();
     assert!(e.wait_idle(20_000));
     assert_eq!(e.imdb_status().ratings, 0);
-    assert!(!e.imdb_auto_check(), "a primeira vez é sempre a pedido");
-
     e.imdb_set_mirror(serve_imdb()).unwrap();
-    e.imdb_start(false);
+    assert!(e.imdb_auto_check(), "a primeira importação é automática");
     assert!(e.wait_idle(30_000));
     let st = e.imdb_status();
     assert_eq!((st.error, st.ratings), (None, 2));

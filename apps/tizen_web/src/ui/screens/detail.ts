@@ -128,7 +128,7 @@ export class DetailScreen implements Screen {
   onShow(): void {
     this.alive = true;
     if (!this.ctl || this.ctl.signal.aborted) this.ctl = new AbortController();
-    this.actorView?.setData(this.actorItems.length, i => this.actorItems[i]);
+    this.actorView?.refreshVisible();
   }
 
   onHide(): void {
@@ -942,7 +942,7 @@ export class DetailScreen implements Screen {
   refresh(): void {
     if (this.actorView) {
       this.actorItems = this.actorItems.map(item => this.ctx.core.item(item.id) ?? item);
-      this.actorView.setData(this.actorItems.length, i => this.actorItems[i]);
+      this.actorView.refreshVisible();
     }
     if (this.item.kind === 'vod') this.item = this.ctx.core.vodInfo(this.item.id) ?? this.ctx.core.item(this.item.id) ?? this.item;
     else {

@@ -226,6 +226,7 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       localDir: () => this.prefs().imdbDir ?? '',
       onChange: () => this.onImdbChange(),
+      autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading(),
     });
     this.tmdb = new TmdbManager({
       core,
@@ -660,7 +661,8 @@ export class App implements Ctx {
     const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
     if (activity === 'vod' && buffering && worker && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, now, activity, idleMs, false, true, worker)) nextCheckMs = Math.min(nextCheckMs, 5000);
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
-    if (dueSources.length || notesDue) void this.runMaintenance(dueSources, notesDue);
+    const queueDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
+    if (dueSources.length || notesDue || queueDue) void this.runMaintenance(dueSources, notesDue, queueDue);
     if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
     this.autoRefreshTimer = window.setTimeout(() => {
       this.autoRefreshTimer = undefined;
@@ -669,13 +671,15 @@ export class App implements Ctx {
     bootMeasure('agendar autoRefresh', refreshStart);
   }
 
-  private async runMaintenance(sources: SourceRecord[], notesDue: boolean): Promise<void> {
+  private async runMaintenance(sources: SourceRecord[], notesDue: boolean, queueDue: boolean): Promise<void> {
     if (this.maintenanceRunning) return;
     this.maintenanceRunning = true;
     try {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
-      if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt > 0) {
+      if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt <= 0) {
+        this.imdb.autoCheck();
+      } else if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt > 0) {
         const attempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
         this.store.save('imdb_attempt', { last: Date.now(), failures: attempt.failures + 1 });
         let success = false;
@@ -693,6 +697,7 @@ export class App implements Ctx {
         }
         if (success) this.store.save('imdb_attempt', { last: Date.now(), failures: 0 });
       }
+      if (queueDue && !notesDue && !this.imdb.state.running && this.core.snapshot().screen !== 'player') this.imdb.autoCheck();
       if (!this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
     } catch {
       // Uma próxima janela tenta novamente; o último estado válido continua guardado.
@@ -708,6 +713,7 @@ export class App implements Ctx {
     const snap = this.core.snapshot();
     const playing = snap.screen === 'player';
     if (playing) {
+      this.imdb.cancelAutomatic();
       this.wishlist?.dismiss();
     } else {
       if (this.wasPlaying) {
@@ -772,7 +778,7 @@ export class App implements Ctx {
     if (s.running) this.backgroundStages.begin('imdb', tr('loading.imdb', Math.round(s.fraction * 100)), Math.round(s.fraction * 100));
     else this.backgroundStages.end('imdb');
     const justFinished = this.lastImdbRunning && !s.running;
-    if (justFinished) this.refresh();
+    if (justFinished) { this.userRev++; this.refresh(); }
     this.lastImdbRunning = s.running;
     if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
     else if (!s.error) this.refresh();

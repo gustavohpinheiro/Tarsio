@@ -177,6 +177,16 @@ fun MovieDetailScreen(
         key = "movie-$sourceId-$id",
         factory = vmFactory { MovieDetailViewModel(core, sourceId, id) },
     )
+    LaunchedEffect(core, vm) {
+        var wasRunning = false
+        core.events.collect { event ->
+            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged) {
+                val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
+                if (wasRunning && !running) vm.refreshRating()
+                wasRunning = running
+            }
+        }
+    }
     val st by vm.state.collectAsState()
     val snap by core.state.collectAsState()
     LaunchedEffect(sourceId, id) { vm.load() }
@@ -385,6 +395,16 @@ fun SeriesDetailScreen(
         key = "series-$sourceId-$id",
         factory = vmFactory { SeriesDetailViewModel(core, sourceId, id) },
     )
+    LaunchedEffect(core, vm) {
+        var wasRunning = false
+        core.events.collect { event ->
+            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged) {
+                val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
+                if (wasRunning && !running) vm.refreshRating()
+                wasRunning = running
+            }
+        }
+    }
     val st by vm.state.collectAsState()
     val snap by core.state.collectAsState()
     LaunchedEffect(sourceId, id) { vm.load() }
@@ -827,7 +847,11 @@ private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo
     LaunchedEffect(items) { if (!items.isNullOrEmpty()) runCatching { firstCard.requestFocus() } }
     BackHandler(onBack = onDismiss)
     Column(Modifier.fillMaxSize().background(colors.bg).padding(32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(actor.name, color = colors.onSurface, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            val photo = if (showImages) tmdbImageUrl(actor.photo, "w185") else null
+            if (photo != null) AsyncImage(model = photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(72.dp).clip(CircleShape))
+            Text(actor.name, color = colors.onSurface, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        }
         when {
             error != 0 -> Text(stringResource(error), color = colors.muted)
             items == null -> TarsioLoadingIndicator(stringResource(R.string.actor_loading), compact = true)

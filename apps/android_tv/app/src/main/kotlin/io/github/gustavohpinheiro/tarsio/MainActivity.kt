@@ -341,6 +341,17 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         liveVm.reload()
     }
 
+    LaunchedEffect(core) {
+        var wasRunning = false
+        core.events.collect { event ->
+            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged) {
+                val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
+                if (wasRunning && !running) refreshAllCatalogs()
+                wasRunning = running
+            }
+        }
+    }
+
     // No telefone e tablet o player acompanha a orientação paisagem; a TV não muda.
     val activity = LocalView.current.context as? android.app.Activity
     DisposableEffect(route, form, activity) {
