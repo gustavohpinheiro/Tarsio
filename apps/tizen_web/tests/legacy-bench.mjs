@@ -12,7 +12,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const { Engine } = require('./wasm-node/iptv_wasm.js');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const profiles = ['z', 's', '3'];
+const profiles = process.env.TN_WASM_MODES ? process.env.TN_WASM_MODES.split(',') : ['z', 's', '3'];
+const deferEpisodes = process.argv.includes('--sem-episodios');
 const paths = Object.fromEntries(profiles.map(x => [x, process.env['TN_WASM_' + x.toUpperCase()]]));
 if (profiles.some(x => !paths[x])) throw Error('Informe TN_WASM_Z, TN_WASM_S e TN_WASM_3');
 const lines = ['#EXTM3U\n'];
@@ -80,6 +81,7 @@ try {
       core.parsed_cache_begin('bench');
       let finished=false;
       for (const p of fixture.pages) {
+        if (${deferEpisodes} && p.kind === 'episodes') continue;
         if (p.kind.startsWith('detail_')) core.parsed_cache_push_plots(p.kind,p.page);
         else core.parsed_cache_push_compact(p.kind,p.page,fixture.template);
         if (p.kind==='episodes') finished=true;
