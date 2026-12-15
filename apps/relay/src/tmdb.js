@@ -100,7 +100,7 @@ export async function tmdb(request, env) {
     const ttl = upstream.status === 404 ? 86400 : query.startsWith('/search/') ? 604800 : 2592000;
     try {
       await env.TMDB_DB.prepare('DELETE FROM tmdb_cache WHERE cache_key = ? AND expires <= ?').bind(query, now).run();
-      await env.TMDB_DB.prepare('INSERT OR IGNORE INTO tmdb_cache (cache_key, body, status, expires) SELECT ?, ?, ?, ? WHERE (SELECT rows FROM tmdb_cache_usage WHERE id = 1) < ? AND (SELECT bytes FROM tmdb_cache_usage WHERE id = 1) + ? <= ?').bind(query, body, upstream.status, now + ttl, MAX_ROWS, size, MAX_BYTES).run();
+      await env.TMDB_DB.prepare('INSERT OR IGNORE INTO tmdb_cache (cache_key, body, status, expires) SELECT ?, ?, ?, ? WHERE (SELECT rows FROM tmdb_cache_usage WHERE id = 1) < ? AND (SELECT bytes FROM tmdb_cache_usage WHERE id = 1) + ? <= ?').bind(query, body, upstream.status, now + ttl, MAX_ROWS, size + new TextEncoder().encode(query).byteLength, MAX_BYTES).run();
     } catch { console.error('TMDB_CACHE_WRITE'); }
     return reply(body, upstream.status, origin, ttl);
   } catch { console.error('TMDB_REQUEST_FAILED'); return reply('{"error":"TMDb unavailable"}', 503, origin); }
