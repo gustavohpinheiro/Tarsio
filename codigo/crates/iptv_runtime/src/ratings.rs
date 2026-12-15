@@ -263,7 +263,7 @@ impl Runtime {
             s.get_setting(SETTING_ATTEMPT).ok().flatten().and_then(|v| v.parse::<i64>().ok()),
             s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
         ));
-        if !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
+        if !status.resume_pending && !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
         self.write(|s| {
             let _ = s.set_setting(SETTING_ATTEMPT, &unix_now().saturating_mul(1000).to_string());
             let _ = s.set_setting(SETTING_FAILURES, &failures.saturating_add(1).to_string());
@@ -328,7 +328,6 @@ impl Runtime {
     /// Cancela a pedido do usuário e adia o automático por um dia.
     pub fn imdb_cancel(&self) {
         self.write(|s| {
-            let _ = s.set_setting(SETTING_RESUME, "");
             let _ = s.set_setting(SETTING_CANCEL_UNTIL, &unix_now().saturating_add(AUTO_INTERVAL_SECS).to_string());
         });
         self.cancel("imdb");

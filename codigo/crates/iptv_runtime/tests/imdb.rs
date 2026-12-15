@@ -320,7 +320,7 @@ fn pausa_preserva_plano_e_cancelamento_adianta_proxima_janela() {
     assert!(rt.imdb_status().resume_pending);
     assert!(rt.imdb_auto_plan().full);
     rt.imdb_cancel();
-    assert!(!rt.imdb_status().resume_pending);
+    assert!(rt.imdb_status().resume_pending);
     assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default());
     drop(rt);
     let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
