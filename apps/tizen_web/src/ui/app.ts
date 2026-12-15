@@ -421,10 +421,10 @@ export class App implements Ctx {
       userAgent: navigator.userAgent,
     };
     const lightPrefs = this.prefs();
-    if (!lightPrefs.lightChecked || (lightPrefs.lightRule ?? 1) < 4) {
+    if (!lightPrefs.lightChecked || (lightPrefs.lightRule ?? 1) < 5) {
       const currentLight = core.snapshot().settings.light_mode;
       const desiredLight = lightModeAfterMigration(perfEnv, lightPrefs.lightChecked, lightPrefs.lightRule, currentLight);
-      this.savePrefs({ lightChecked: true, lightRule: 4 });
+      this.savePrefs({ lightChecked: true, lightRule: 5 });
       if (desiredLight !== currentLight) this.safeDispatch({ type: 'set_light_mode', on: desiredLight });
     }
     this.lightApplied = core.snapshot().settings.light_mode;

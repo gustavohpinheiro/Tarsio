@@ -34,7 +34,7 @@ export interface CardOpts {
   /** Largura/altura da área da imagem (px). */
   w: number;
   imgH: number;
-  /** Modo leve: sem imagem (iniciais do título). */
+  /** Modo leve: reduz recursos de carregamento, mantendo a imagem. */
   light: boolean;
 }
 
@@ -49,7 +49,7 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
   el.textContent = '';
   el.classList.add('pcard');
   const box = h('div', { class: 'pc-img' + (d.logo ? ' logo' : ''), style: { height: o.imgH + 'px' } });
-  if (d.img && !o.light) box.appendChild(lazyImg(d.img, o.w, o.imgH, 'pc-photo'));
+  if (d.img) box.appendChild(lazyImg(d.img, o.w, o.imgH, 'pc-photo'));
   else box.appendChild(h('span', { class: 'pc-ph', text: initials(d.name) }));
   if (d.badges && d.badges.length > 0) {
     const shown = d.badges.slice(0, 3);
