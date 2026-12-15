@@ -30,6 +30,8 @@ describe('guarda Chromium 69', () => {
     expect(incompatibleCss('.btn.focus::after { border: 3px solid red; }')).toBe('pseudo-elemento de foco');
     expect(incompatibleCss('.btn:focus:before { content: ""; }')).toBe('pseudo-elemento de foco');
     expect(incompatibleCss('.btn.focus { border-color: var(--accent); }')).toBe(null);
+    expect(incompatibleCss('.focus-ring::after { box-shadow: 0 0 2px red; }')).toBe(null);
+    expect(incompatibleCss('/* .btn.focus */ .other::after { box-shadow: 0 0 2px red; }')).toBe(null);
     expect(incompatibleBundle('const css=`a:where(.x){}/*$vite$:1*/`')).toBe('seletor CSS');
   });
   it('mantém o foco real na borda de três pixels do elemento', () => {

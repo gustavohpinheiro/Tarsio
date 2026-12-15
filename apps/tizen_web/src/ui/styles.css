@@ -1903,7 +1903,6 @@ body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,194,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
   --surface-border: rgba(255,255,255,.08);
   --surface-shadow: 0 10px 26px rgba(0,0,0,.22);
-  --focus-shadow: 0 0 0 4px rgba(0,194,255,.16), 0 8px 24px rgba(0,0,0,.32);
   --radius: 15px;
 }
 body.theme-light {
@@ -1912,7 +1911,6 @@ body.theme-light {
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,125,165,.09), transparent 42%), linear-gradient(135deg, #f9fbfe, #f4f7fb 52%, #e6f0fa);
   --surface-border: rgba(13,27,48,.10);
   --surface-shadow: 0 10px 26px rgba(25,53,82,.10);
-  --focus-shadow: 0 0 0 4px rgba(0,103,128,.15), 0 8px 24px rgba(25,53,82,.16);
 }
 /* The full-screen gradient lives on its own composited layer, rasterized once: painting it on every
    .screen made each focus change repaint 1920x1080 of gradients (~300-600 ms per key on Tizen 5.5,
@@ -2159,7 +2157,7 @@ body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom
 .detail .plot.detail-plot-clamped > span:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .detail-plot-more { display: block; margin-top: 6px; font-size: 18px; color: var(--accent); font-weight: 600; }
 .detail-cast-section { margin-top: 24px; }
-.detail-cast-list { display: flex; overflow-x: auto; padding: 6px 2px 10px; }
+.detail-cast-list { display: flex; overflow-x: auto; padding: 6px 6px 10px; }
 .detail-cast-list > * + * { margin-left: 16px; }
 .detail-cast-card { width: 120px; flex: none; padding: 8px; border-radius: 12px; background: var(--panel); border: 2px solid transparent; text-align: center; }
 .detail-cast-avatar { position: relative; width: 88px; height: 88px; margin: 0 auto 8px; border-radius: 50%; overflow: hidden; background: var(--raised); display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); }
@@ -2217,7 +2215,7 @@ body.native-video-visible .detail-screen::before { display: none; }
 body.light .osd::before { background: rgba(8, 10, 12, .92); }
 
 body.onboarding-active .status-bar.active { left: 48px; }
-.status-bar .loading-mark { display: none; }
+body.onboarding-active .status-bar .loading-mark { display: none; }
 .onboarding-steps { display: inline-block; max-width: 100%; margin: 0 auto 20px; padding: 0; list-style: none; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }
 .onboarding-active .center-box .btns { align-items: center; }
 .onboarding-active .center-box .btn.focus { transform: none; }
