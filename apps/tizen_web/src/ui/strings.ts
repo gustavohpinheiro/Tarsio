@@ -406,7 +406,7 @@ const S: Record<string, Row> = {
   'tmdb.running_ratings': ['Buscando as notas dos itens confirmados…', 'Fetching ratings of confirmed items…', 'Buscando las notas de los elementos confirmados…'],
   'tmdb.done': ['Conferência pelas capas concluída.', 'Poster check finished.', 'Comprobación por carátulas terminada.'],
   'tmdb.cancel': ['Cancelar', 'Cancel', 'Cancelar'],
-  'tmdb.about': ['Usado só para confirmar filmes e séries pela capa e acertar as notas do IMDb. Sem chave, nada muda.', 'Used only to confirm movies and series by poster so IMDb ratings match better. Without a key nothing changes.', 'Se usa solo para confirmar películas y series por la carátula y acertar las notas de IMDb. Sin clave, nada cambia.'],
+  'tmdb.about': ['Metadados e conferência de capas usam o servidor do Tarsio ou sua chave pessoal. As notas vêm do IMDb.', 'Metadata and poster checks use the Tarsio server or your personal key. Ratings come from IMDb.', 'Los metadatos y la verificación de carátulas usan el servidor de Tarsio o tu clave personal. Las notas provienen de IMDb.'],
   'tmdb.attribution': ['Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.', 'This product uses the TMDB API but is not endorsed or certified by TMDB.', 'Este producto usa la API de TMDB, pero no está respaldado ni certificado por TMDB.'],
   'tmdb.link': ['TMDb', 'TMDb', 'TMDb'],
   'tmdb.link_hint': ['https://www.themoviedb.org', 'https://www.themoviedb.org', 'https://www.themoviedb.org'],
