@@ -20,6 +20,21 @@ export function incompatible(text) {
 
 /** Examina seletores com contexto inequívoco de CSS, inclusive dentro do bundle do Vite. */
 export function incompatibleCss(text) {
+  // Chromium 69 desenha outline retangular, mesmo com border-radius.
+  const css = text.replace(/\/\*[\s\S]*?\*\//g, '');
+  const focusRule = /([^{}]+)\{([^{}]*)\}/g;
+  let rule;
+  while ((rule = focusRule.exec(css))) {
+    if (!/(?::focus(?![\w-])|\.(?:focused|focus)(?![\w-]))/i.test(rule[1])) continue;
+    // Pseudo-elementos não são pintados em algumas TVs Tizen 5.5.
+    if (/::?(?:before|after)\b/i.test(rule[1])) return 'pseudo-elemento de foco';
+    for (const declaration of rule[2].split(';')) {
+      const shadow = /^\s*box-shadow\s*:\s*(.*?)\s*$/i.exec(declaration);
+      if (shadow && !/^(?:none|0)(?:\s*!important)?$/i.test(shadow[1])) return 'box-shadow de foco';
+      const outline = /^\s*outline(?:-color)?\s*:\s*(.*?)\s*$/i.exec(declaration);
+      if (outline && !/^(?:none|0|transparent)(?:\s*!important)?$/i.test(outline[1])) return 'outline de foco';
+    }
+  }
   return incompatible(text) || (/:(?:is|where)\s*\(/.test(text) ? 'seletor CSS' : null);
 }
 

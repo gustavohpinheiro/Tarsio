@@ -299,6 +299,7 @@ class SettingsViewModel(
     // ---- perfis e modo infantil com PIN
     fun addProfile(name: String) = run(reload = true, invalidCode = CoreError.PROFILE_EMPTY, fallbackCode = CoreError.PROFILE_ERROR) { core.addProfile(name) }
     fun renameProfile(id: Long, name: String) = run(reload = true, invalidCode = CoreError.PROFILE_EMPTY, notFoundCode = CoreError.PROFILE_NOT_FOUND, fallbackCode = CoreError.PROFILE_ERROR) { core.renameProfile(id, name) }
+    fun setProfileAvatar(id: Long, gallery: UByte, path: String? = null) = run(reload = true, fallbackCode = CoreError.PROFILE_ERROR) { core.setProfileAvatar(id, gallery, path) }
     fun removeProfile(id: Long) = run(reload = true, invalidCode = CoreError.PROFILE_LAST, notFoundCode = CoreError.PROFILE_NOT_FOUND, fallbackCode = CoreError.PROFILE_ERROR) { core.removeProfile(id) }
 
     fun setAskProfileOnOpen(on: Boolean) {

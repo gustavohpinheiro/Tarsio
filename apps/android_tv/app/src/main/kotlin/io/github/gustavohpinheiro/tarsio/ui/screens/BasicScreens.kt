@@ -72,6 +72,7 @@ import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.nav.Route
 import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
+import io.github.gustavohpinheiro.tarsio.ui.components.ProfileAvatar
 import io.github.gustavohpinheiro.tarsio.ui.components.PositionAwareBox
 import io.github.gustavohpinheiro.tarsio.ui.components.PosterCard
 import io.github.gustavohpinheiro.tarsio.ui.components.ScreenHeader
@@ -208,17 +209,7 @@ fun SideRail(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            Modifier.size(24.dp).clip(CircleShape).background(colors.accent.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                activeProfile.name.take(1).uppercase(),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.accent,
-                            )
-                        }
+                        ProfileAvatar(activeProfile, Modifier.size(24.dp))
                         Text(
                             activeProfile.name,
                             fontSize = 13.sp,

@@ -337,6 +337,9 @@ class Part1To4ViewModelTests : VmTest() {
 
         // PIN de perfil exige credencial e aceita recuperação pelo parental.
         val anaId = c.addProfile("Ana")
+        vm.setProfileAvatar(anaId, 4u, "/foto.jpg"); advanceUntilIdle()
+        assertEquals(4.toUByte(), c.profiles().first { it.id == anaId }.avatarGallery)
+        assertEquals("/foto.jpg", c.profiles().first { it.id == anaId }.avatarTmdbPath)
         assertNull(vm.setProfilePin(anaId, "1234", "9876", true))
         assertTrue(c.profiles().first { it.id == anaId }.hasPin)
         assertEquals("PIN_REQUIRED", vm.trySelectProfile(anaId, null))

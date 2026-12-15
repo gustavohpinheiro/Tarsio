@@ -5,6 +5,7 @@
 
 pub mod altserver;
 pub mod access;
+pub mod avatar;
 pub mod catchup;
 pub mod categories;
 pub mod source_selection;

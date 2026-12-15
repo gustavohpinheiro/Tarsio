@@ -193,7 +193,18 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.autoCheck()).toBe(false);
     await s.tm.run(false);
     expect(s.n.tmdbCalls()).toHaveLength(0);
+    expect(await s.tm.searchAvatar('Ana')).toEqual([]);
+    expect(s.n.tmdbCalls()).toHaveLength(0);
     expect(s.items().find((i) => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe('tt0000001');
+  });
+
+  it('busca fotos e filtra caminhos inválidos', async () => {
+    const s = setup(() => ({ status: 200, body: JSON.stringify({ results: [
+      { media_type: 'person', name: 'Ana', profile_path: '/ana.jpg' },
+      { media_type: 'movie', title: 'Filme', poster_path: '//host/a' },
+    ] }) }));
+    s.tm.setKey(KEY);
+    expect(await s.tm.searchAvatar('Ana')).toEqual([{ label: 'Ana', path: '/ana.jpg' }]);
   });
 
   it('refazer notas não serializa o estado repetidamente durante falha de rede', async () => {

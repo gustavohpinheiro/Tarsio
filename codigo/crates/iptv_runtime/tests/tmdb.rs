@@ -59,7 +59,9 @@ fn serve(first_429: bool) -> Fake {
                 let _ = req.respond(r);
                 continue;
             }
-            let body = if url.starts_with("/3/configuration") {
+            let body = if url.starts_with("/3/search/multi?") {
+                r#"{"results":[{"media_type":"person","name":"Ana","profile_path":"/ana.jpg"},{"title":"Inválido","poster_path":"//evil/x"}]}"#.to_string()
+            } else if url.starts_with("/3/configuration") {
                 "{}".to_string()
             } else if url.starts_with("/3/search/movie?query=Ch%C3%A3o") {
                 r#"{"results":[{"id":1,"poster_path":"/outro.jpg"},{"id":2,"poster_path":"/chao.jpg"}]}"#
@@ -181,11 +183,28 @@ fn sem_chave_nada_acontece() {
     let dir = tempfile::tempdir().unwrap();
     let rt = open(dir.path(), &f);
     assert!(!rt.tmdb_has_key());
+    assert!(rt.search_profile_avatars("Ana").unwrap().is_empty());
     rt.tmdb_start(false);
     assert!(rt.wait_idle(Duration::from_secs(10)));
     assert_eq!(f.tmdb_hits.load(Ordering::SeqCst), 0);
     assert!(rt.tmdb_status().state.error.is_some());
     assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt0000002");
+}
+
+#[test]
+fn busca_de_avatar_usa_cliente_e_filtra_caminhos() {
+    let f = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &f);
+    assert!(rt.search_profile_avatars("Ana").unwrap().is_empty());
+    assert_eq!(f.tmdb_hits.load(Ordering::SeqCst), 0);
+    rt.tmdb_set_key(Some("boa"));
+    assert_eq!(rt.search_profile_avatars("Ana").unwrap(), vec![("Ana".into(), "/ana.jpg".into())]);
+    assert_eq!(f.tmdb_hits.load(Ordering::SeqCst), 1);
+    rt.tmdb_set_key(Some("ruim"));
+    assert!(rt.search_profile_avatars("Ana").is_err());
+    assert!(rt.search_profile_avatars("Ana").is_err());
+    assert_eq!(f.tmdb_hits.load(Ordering::SeqCst), 2);
 }
 
 #[test]

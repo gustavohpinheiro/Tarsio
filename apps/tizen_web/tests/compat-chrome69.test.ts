@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error módulo sem declarações TypeScript
@@ -27,7 +27,23 @@ describe('guarda Chromium 69', () => {
     expect(incompatibleBundle('h("div",{style:{gap:"2px"}})')).toBe('propriedade CSS');
     expect(incompatibleBundle('const rail={gap:22}')).toBeNull();
     expect(incompatibleCss('a:is(.x){}')).toBe('seletor CSS');
+    expect(incompatibleCss('.botao.focus { outline: 3px solid red; }')).toBe('outline de foco');
+    expect(incompatibleCss('input:focus { outline: none; }')).toBe(null);
+    expect(incompatibleCss('.btn.focus { box-shadow: 0 0 0 3px red; }')).toBe('box-shadow de foco');
+    expect(incompatibleCss('.btn.focus { box-shadow: none; }')).toBe(null);
+    expect(incompatibleCss('.btn.focus::after { border: 3px solid red; }')).toBe('pseudo-elemento de foco');
+    expect(incompatibleCss('.btn:focus:before { content: ""; }')).toBe('pseudo-elemento de foco');
+    expect(incompatibleCss('.btn.focus { border-color: var(--accent); }')).toBe(null);
+    expect(incompatibleCss('.focus-ring::after { box-shadow: 0 0 2px red; }')).toBe(null);
+    expect(incompatibleCss('/* .btn.focus */ .other::after { box-shadow: 0 0 2px red; }')).toBe(null);
     expect(incompatibleBundle('const css=`a:where(.x){}/*$vite$:1*/`')).toBe('seletor CSS');
+  });
+  it('mantém o foco real na borda de três pixels do elemento', () => {
+    const css = readFileSync(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+    expect(incompatibleCss(css)).toBeNull();
+    expect(css).toMatch(/\.focusable, body\.theme-light \.focusable[^{}]*\{\s*box-sizing: border-box; border: 3px solid transparent;/);
+    expect(css).toMatch(/\.focusable\.focus[^{}]*\{\s*border-color: var\(--accent\)/);
+    expect(css).toMatch(/body\.theme-light \.primary\.focus\s*\{\s*background: var\(--accent-dim\)/);
   });
   it('identifica métodos de Blob pelo tipo, preservando métodos de Response', () => {
     const dir = mkdtempSync(join(tmpdir(), 'tn-blob-guard-'));

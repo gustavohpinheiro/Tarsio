@@ -217,6 +217,20 @@ export class TmdbManager {
     return this.hasUserKey();
   }
 
+  async searchAvatar(query: string): Promise<{ label: string; path: string }[]> {
+    const key = this.userKey();
+    if (!key) return [];
+    if (this.userAuthFailed) throw new Error(tr('tmdb.key_rejected'));
+    try {
+      const result = await this.request('/search/multi?query=' + encodeURIComponent(query), key, undefined, 1, this.detailLimiter);
+      if (result.status !== 'ok') return [];
+      return (JSON.parse(this.raw.avatar_search_results(result.body)) as [string, string][]).map(([label, path]) => ({ label, path }));
+    } catch (e) {
+      if (e instanceof TmdbAuthError) this.userAuthFailed = true;
+      throw e;
+    }
+  }
+
   /** Detalhes sob demanda podem usar a chave do usuário ou a embutida. */
   hasDetailKey(): boolean {
     return this.detailKey() !== '';

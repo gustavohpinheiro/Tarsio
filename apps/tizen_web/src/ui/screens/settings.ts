@@ -11,6 +11,7 @@ import { randomSalt, readBlobArrayBuffer, type Secrets } from '../../core/storag
 import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
+import { avatarImage, type Avatar } from '../avatar';
 import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
 import { estimateMb, type ImdbState } from '../../core/imdb';
@@ -25,6 +26,7 @@ export const APP_VERSION = '0.1.0';
 
 interface Row {
   label: string;
+  avatar?: Avatar;
   value?: string;
   hint?: string;
   run?: () => void;
@@ -266,12 +268,13 @@ export class SettingsScreen extends MainScreen {
     const set = (patch: Record<string, unknown>) => this.ctx.dispatch({ type: 'set_settings', patch });
     switch (id) {
       case 'profiles': {
-        const state = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; child: boolean; has_pin: boolean; ask_pin_on_open: boolean }[]; active: string };
+        const state = JSON.parse(this.ctx.core.raw.profiles()) as { profiles: { id: string; name: string; child: boolean; has_pin: boolean; ask_pin_on_open: boolean; avatar?: { gallery: number; tmdb_path?: string } }[]; active: string };
         for (const profile of state.profiles) {
-          rows.push({ label: (profile.has_pin ? '🔒 ' : '') + profile.name.charAt(0).toUpperCase() + ' · ' + profile.name, value: profile.id === state.active ? '●' : '', run: () => {
+          rows.push({ label: (profile.has_pin ? '🔒 ' : '') + profile.name, avatar: profile.avatar, value: profile.id === state.active ? '●' : '', run: () => {
             this.ctx.modal.choose(profile.name, [
               { label: tr('profile.select'), value: 'select' },
               { label: tr('profile.rename'), value: 'rename' },
+              { label: tr('avatar.change'), value: 'avatar' },
               { label: tr(profile.has_pin ? 'profile.pin_change' : 'profile.pin_set'), value: 'pin' },
               ...(profile.has_pin ? [{ label: tr('profile.pin_remove'), value: 'pin_remove' }] : []),
               { label: tr(profile.child ? 'profile.child_off' : 'profile.child_on'), value: 'child' },
@@ -279,6 +282,28 @@ export class SettingsScreen extends MainScreen {
               { label: tr('profile.remove'), value: 'remove' },
             ], action => {
               if (action === 'select') { this.ctx.selectProfile(profile.id); return; }
+              if (action === 'avatar') {
+                if (profile.has_pin && profile.id !== state.active) { this.ctx.toast(tr('avatar.pin')); return; }
+                this.ctx.modal.choose(tr('avatar.change'), [
+                  { label: tr('avatar.gallery'), value: 'gallery' },
+                  { label: tr(this.ctx.tmdb.hasKey() ? 'avatar.photo' : 'avatar.no_key'), value: 'tmdb', disabled: !this.ctx.tmdb.hasKey() },
+                ], choice => {
+                  if (choice === 'gallery') this.ctx.modal.avatarGrid(profile.avatar?.gallery ?? 0, gallery => {
+                    try { this.ctx.core.raw.set_profile_avatar(profile.id, gallery); this.ctx.persistUser(); this.refresh(); }
+                    catch { this.ctx.toast(tr('profile.error')); }
+                  });
+                  else if (this.ctx.tmdb.hasKey()) this.ctx.modal.form(tr('avatar.search'), [{ key: 'query', label: tr('avatar.query'), required: true }], tr('avatar.search_button'), values => {
+                    void this.ctx.tmdb.searchAvatar(values.query).then(items => {
+                      if (!items.length) { this.ctx.toast(tr('avatar.empty')); return; }
+                      this.ctx.modal.choose(tr('avatar.pick_image'), items.map(item => ({ label: item.label, value: item.path, avatar: { gallery: profile.avatar?.gallery ?? 0, tmdb_path: item.path } })), path => {
+                        try { this.ctx.core.raw.set_profile_avatar(profile.id, profile.avatar?.gallery ?? 0, path); this.ctx.persistUser(); this.refresh(); }
+                        catch { this.ctx.toast(tr('profile.error')); }
+                      });
+                    }).catch(() => this.ctx.toast(tr('avatar.error')));
+                  });
+                });
+                return;
+              }
               if (action === 'pin' || action === 'pin_remove') {
                 if (!this.ctx.core.raw.has_pin() && (!profile.has_pin || profile.id !== state.active)) {
                   this.ctx.modal.choose(tr('profile.set_parental_first'), [{ label: tr('profile.set_parental'), value: 'set' }], () => this.setPin());
@@ -837,6 +862,7 @@ export class SettingsScreen extends MainScreen {
     const line = h(
       'div',
       { class: 'setting focusable' + (focused ? ' focus' : '') },
+      r.avatar ? avatarImage(r.avatar) : null,
       h('span', { class: 'ell', text: r.label }),
       h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
     );

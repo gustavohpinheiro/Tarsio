@@ -30,7 +30,6 @@ export class ContinueScreen extends MainScreen {
       cols: COLS,
       viewportH: 848,
       cellClass: 'poster focusable',
-      focusRerender: () => this.ctx.isLight(),
       showPosition: true,
       render: (el, e, i) => {
         el.style.width = `${CELL_W - 24}px`;
@@ -39,10 +38,9 @@ export class ContinueScreen extends MainScreen {
           el.textContent = '';
           return;
         }
-        const light = this.ctx.isLight() && !(i === this.grid?.focusIndex && this.zone === 'content');
         const item = resolveContinueItem(this.ctx.core, e);
         const card = cardOfContinue(e, item, this.ctx.resume);
-        fillCard(el, card, { w: CELL_W - 24, imgH: 336, light });
+        fillCard(el, card, { w: CELL_W - 24, imgH: 336 });
         el.appendChild(h('span', { class: card.toggle ? 'card-x card-x-paired' : 'card-x', text: '✕', attrs: { title: tr('cont.remove') } }));
         if (item) {
           el.appendChild(h('span', { class: card.toggle ? 'card-i card-i-paired' : 'card-i', text: 'i', attrs: { title: tr('cont.details') } }));
@@ -113,7 +111,6 @@ export class ContinueScreen extends MainScreen {
 
   protected zoneChanged(): void {
     this.grid.setActive(this.zone === 'content');
-    if (this.ctx.isLight()) this.grid.rerender(this.grid.focusIndex);
   }
 
   private resumeAt(i: number): void {

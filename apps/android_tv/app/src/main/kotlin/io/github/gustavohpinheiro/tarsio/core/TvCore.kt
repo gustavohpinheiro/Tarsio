@@ -256,6 +256,8 @@ interface TvCore {
     fun profiles(): List<ProfileInfo>
     fun addProfile(name: String): Long
     fun renameProfile(id: Long, name: String)
+    fun setProfileAvatar(id: Long, gallery: UByte, tmdbPath: String?)
+    fun searchProfileAvatar(query: String): List<Pair<String, String>>
     fun removeProfile(id: Long)
     fun selectProfile(id: Long)
     fun selectProfileWithPin(id: Long, pin: String)
@@ -588,6 +590,14 @@ class EngineCore(
     override fun profiles() = engine.profiles()
     override fun addProfile(name: String) = engine.addProfile(name)
     override fun renameProfile(id: Long, name: String) = engine.renameProfile(id, name)
+    override fun setProfileAvatar(id: Long, gallery: UByte, tmdbPath: String?) = engine.setProfileAvatar(id, gallery, tmdbPath)
+    override fun searchProfileAvatar(query: String): List<Pair<String, String>> {
+        val results = org.json.JSONArray(engine.searchProfileAvatars(query))
+        return (0 until results.length()).map { i ->
+            val row = results.getJSONArray(i)
+            row.getString(0) to row.getString(1)
+        }
+    }
     override fun removeProfile(id: Long) = engine.removeProfile(id)
     override fun selectProfile(id: Long) = engine.selectProfile(id)
     override fun selectProfileWithPin(id: Long, pin: String) = engine.selectProfileWithPin(id, pin)

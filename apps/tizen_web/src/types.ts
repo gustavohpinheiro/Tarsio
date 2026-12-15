@@ -599,6 +599,8 @@ export interface EngineApi {
   set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
   child_categories(id: string, pin: string): string;
   add_profile(id: string, name: string): void;
+  set_profile_avatar(id: string, gallery: number, tmdbPath?: string | null): void;
+  avatar_search_results(body: string): string;
   rename_profile(id: string, name: string): void;
   select_profile(id: string): void;
   remove_profile(id: string): void;
