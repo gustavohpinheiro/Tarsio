@@ -32,6 +32,9 @@ it('mantém transparente a raiz da página sobre o vídeo nativo', () => {
   expect(css).toMatch(/html\s*\{\s*background:\s*transparent/);
   expect(css).toMatch(/body\s*\{\s*background:\s*var\(--bg\)/);
   expect(css).toMatch(/body\.native-video\s*,\s*body\.native-video #stage\s*\{\s*background:\s*transparent/);
+  expect(css).toContain('body:not(.native-video-visible):not(.has-player) #stage::before');
+  expect(css).toContain('body.native-video-visible .detail-screen::before { display: none; }');
+  expect(css).toContain('.col:not(.col-preview)::before');
 });
 
 it.each([false, true])('promove e devolve a prévia AVPlay sem fechar (já tocando: %s)', (alreadyPlaying) => {
