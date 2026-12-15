@@ -1355,6 +1355,9 @@ impl Engine {
     pub fn set_profile_avatar(&mut self, id: &str, gallery: u8, tmdb_path: Option<String>) -> Result<(), JsError> {
         self.inner.set_profile_avatar(id, iptv_core::avatar::Avatar { gallery, tmdb_path }).map_err(js)
     }
+    pub fn avatar_search_results(&self, body: &str) -> String {
+        serde_json::to_string(&iptv_core::avatar::search_results(body)).unwrap_or_else(|_| "[]".into())
+    }
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.rename_profile(id, name).map_err(js) }
     pub fn select_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.select_profile(id).map_err(js) }
     pub fn remove_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.remove_profile(id).map_err(js) }

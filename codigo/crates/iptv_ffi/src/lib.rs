@@ -2654,6 +2654,11 @@ impl Engine {
         Ok(())
     }
 
+    pub fn search_profile_avatars(&self, query: String) -> Res<String> {
+        let results = self.rt.search_profile_avatars(&query)?;
+        Ok(serde_json::to_string(&results).unwrap_or_else(|_| "[]".into()))
+    }
+
     pub fn rename_profile(&self, id: i64, name: String) -> Res<()> {
         self.require_adult()?;
         self.rt.write(|st| st.rename_profile(id, &name))?;

@@ -86,6 +86,22 @@ fn user_error(e: &TmdbError) -> Option<String> {
 }
 
 impl Runtime {
+    /// Busca imagens usando apenas a chave informada pelo usuário e o cliente de rede do TMDb.
+    pub fn search_profile_avatars(&self, query: &str) -> Result<Vec<(String, String)>, RuntimeError> {
+        if self.inner.tmdb_user_key_rejected.load(std::sync::atomic::Ordering::Relaxed) { return Err(RuntimeError::Invalid("Chave do TMDb recusada".into())); }
+        let Some(key) = self.user_tmdb_key() else { return Ok(Vec::new()) };
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let client = self.tmdb_client(&key, Arc::new(AtomicBool::new(false)));
+        match client.fetch(&format!("/search/multi?query={encoded}")) {
+            Ok(Some(body)) => Ok(iptv_core::avatar::search_results(&body)),
+            Ok(None) => Ok(Vec::new()),
+            Err(TmdbError::InvalidKey) => {
+                self.inner.tmdb_user_key_rejected.store(true, std::sync::atomic::Ordering::Relaxed);
+                Err(RuntimeError::Invalid("Chave do TMDb recusada".into()))
+            }
+            Err(e) => Err(RuntimeError::Invalid(user_error(&e).unwrap_or_default())),
+        }
+    }
     /// Define (ou apaga, com `None`/vazio) a chave do TMDb do usuário (prioridade sobre a embutida).
     pub fn tmdb_set_key(&self, key: Option<&str>) {
         let k = key

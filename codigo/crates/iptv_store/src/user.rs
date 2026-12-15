@@ -145,7 +145,7 @@ impl Store {
         for profile in &mut profiles {
             profile.avatar = self.get_setting(&format!("profile.avatar.{}", profile.id))?
                 .and_then(|value| serde_json::from_str::<iptv_core::avatar::Avatar>(&value).ok())
-                .filter(|avatar| avatar.valid());
+                .filter(|avatar| avatar.valid()).or(Some(iptv_core::avatar::Avatar::default_profile()));
         }
         Ok(profiles)
     }

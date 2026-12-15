@@ -83,6 +83,22 @@ fn plano_e_limitador_reportam_erros_explicitamente() {
 }
 
 #[test]
+fn avatar_exige_perfil_autenticado_e_adulto() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    assert_eq!(e.profiles().unwrap()[0].avatar_gallery, Some(0));
+    e.set_pin("1234".into()).unwrap();
+    let other = e.add_profile("Ana".into()).unwrap();
+    e.set_profile_pin(other, "1234".into(), "4321".into(), true).unwrap();
+    assert!(e.set_profile_avatar(other, 1, None).is_err());
+    e.select_profile_with_pin(other, "4321".into()).unwrap();
+    e.set_profile_avatar(other, 1, None).unwrap();
+    e.set_child_policy(other, ChildProfilePolicy { child: true, allowed: vec![] }, "1234".into()).unwrap();
+    assert!(e.set_profile_avatar(other, 2, None).is_err());
+    assert_eq!(e.search_profile_avatars("teste".into()).unwrap(), "[]");
+}
+
+#[test]
 fn parse_quality_expoe_mesmos_selos_do_nucleo() {
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());

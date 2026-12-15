@@ -8,7 +8,7 @@ fn perfis_antigos_e_avatares_persistidos() {
     let id;
     {
         let mut store = Store::open(&path).unwrap();
-        assert_eq!(store.profiles().unwrap()[0].avatar, None);
+        assert_eq!(store.profiles().unwrap()[0].avatar, Some(Avatar::default_profile()));
         id = store.add_profile("Ana").unwrap();
         let other = store.add_profile("Beto").unwrap();
         let profiles = store.profiles().unwrap();

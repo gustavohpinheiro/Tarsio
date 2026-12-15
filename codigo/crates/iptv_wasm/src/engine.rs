@@ -88,6 +88,26 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn avatar_invalido_nao_impede_recuperacao_e_pin_protege_edicao() {
+        for invalid in [json!({"gallery": 24}), json!({"gallery": -1}), json!("x"), json!({"gallery": 0, "tmdb_path": "https://invalid"})] {
+            let mut e = Engine::new();
+            e.profiles();
+            let mut user: Value = serde_json::from_str(&e.user_json()).unwrap();
+            user["profiles"][0]["avatar"] = invalid;
+            e.load_user_json(&user.to_string()).unwrap();
+            assert_eq!(e.user.profiles[0].avatar, Some(iptv_core::avatar::Avatar::default_profile()));
+        }
+        let mut e = Engine::new();
+        e.profiles();
+        e.set_pin("1234", "salt").unwrap();
+        e.add_profile("ana", "Ana").unwrap();
+        e.set_profile_pin("ana", "1234", "4321", true).unwrap();
+        assert!(e.set_profile_avatar("ana", iptv_core::avatar::Avatar::default_profile()).is_err());
+        e.select_profile_with_pin("ana", "4321").unwrap();
+        assert!(e.set_profile_avatar("ana", iptv_core::avatar::Avatar::default_profile()).is_ok());
+    }
+
+    #[test]
     fn ordem_de_cache_pondera_frequencia_recencia_e_isola_perfis() {
         let mut e = Engine::new();
         let now = 100 * 86400;
@@ -554,8 +574,13 @@ pub struct Profile {
     pub child: bool,
     #[serde(default)]
     pub allowed: Vec<iptv_core::access::CategoryGrant>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "deserialize_profile_avatar", skip_serializing_if = "Option::is_none")]
     pub avatar: Option<iptv_core::avatar::Avatar>,
+}
+
+fn deserialize_profile_avatar<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<iptv_core::avatar::Avatar>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|v| serde_json::from_value::<iptv_core::avatar::Avatar>(v).ok()).filter(|a| a.valid()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -5326,7 +5351,10 @@ impl Engine {
 
     fn ensure_profiles(&mut self) {
         if self.user.profiles.is_empty() {
-            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: None });
+            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()) });
+        }
+        for profile in &mut self.user.profiles {
+            if profile.avatar.is_none() { profile.avatar = Some(iptv_core::avatar::Avatar::default_profile()); }
         }
         if !self.user.profiles.iter().any(|p| p.id == self.user.active_profile) {
             self.user.active_profile = self.user.profiles[0].id.clone();
