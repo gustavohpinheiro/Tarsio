@@ -98,6 +98,22 @@ fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
 }
 
 #[test]
+fn canais_recentes_sao_isolados_por_perfil() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    e.pref_set("last_live".into(), Some("canal A".into())).unwrap();
+    e.pref_set("recent_live".into(), Some("A".into())).unwrap();
+    let other = e.add_profile("Ana".into()).unwrap();
+    e.select_profile_with_pin(other, "".into()).unwrap();
+    assert_eq!(e.pref_get("last_live".into()), None);
+    assert_eq!(e.pref_get("recent_live".into()), None);
+    e.pref_set("last_live".into(), Some("canal B".into())).unwrap();
+    e.select_profile_with_pin(1, "".into()).unwrap();
+    assert_eq!(e.pref_get("last_live".into()).as_deref(), Some("canal A"));
+    assert_eq!(e.pref_get("recent_live".into()).as_deref(), Some("A"));
+}
+
+#[test]
 fn plano_e_limitador_reportam_erros_explicitamente() {
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());

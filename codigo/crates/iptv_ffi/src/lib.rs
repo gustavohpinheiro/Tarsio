@@ -2842,9 +2842,19 @@ impl Engine {
 
     /// Leitura/gravação de pequenas preferências da casca (ex.: último canal visto).
     pub fn pref_get(&self, key: String) -> Option<String> {
+        let storage_key = self.preference_key(&key);
         self.rt
-            .read(|st| st.get_setting(&format!("pref:{key}")).ok().flatten())
+            .read(|st| st.get_setting(&storage_key).ok().flatten())
             .filter(|v| !v.is_empty())
+    }
+
+    fn preference_key(&self, key: &str) -> String {
+        let profile = self.profile_id();
+        if profile != iptv_store::DEFAULT_PROFILE_ID && (key == "last_live" || key == "recent_live") {
+            format!("pref:profile:{profile}:{key}")
+        } else {
+            format!("pref:{key}")
+        }
     }
 
     /// A reprodução automática é ativada por padrão.
@@ -2859,9 +2869,10 @@ impl Engine {
             return Ok(());
         }
         let v = value.unwrap_or_default();
+        let storage_key = self.preference_key(&key);
         Ok(self
             .rt
-            .write(|st| st.set_setting(&format!("pref:{key}"), &v))?)
+            .write(|st| st.set_setting(&storage_key, &v))?)
     }
 
     pub fn set_language(&self, tag: String) {
