@@ -135,15 +135,15 @@ export class PlayerScreen implements Screen {
     btnCatchup.dataset.catchup = '1';
     const btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
     const btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
-    this.btnSkip = mk(tr('series.skip_intro'), 'forward', () => this.skipIntro(), '', 'vod');
-    this.btnIntro = mk(tr('series.intro_menu'), 'aspect', () => this.introMenu(), '', 'vod');
-    this.btnCredits = mk(tr('series.mark_credits'), 'aspect', () => this.markCredits(), '', 'vod');
-    const btnSleep = mk(tr('sleep.menu'), 'aspect', () => this.sleepMenu());
-    this.btnFormat = mk(tr('player.format'), 'aspect', () => this.formatMenu(), '', 'live');
-    const btnStats = mk(tr('player.stats'), 'aspect', () => this.statsMenu());
-    this.btnRetry = mk(tr('player.retry'), 'play', () => ctx.playback.retry());
+    this.btnFormat = mk(tr('player.format'), 'format', () => this.formatMenu(), '', 'live');
+    this.btnSkip = mk(tr('series.skip_intro'), 'skipIntro', () => this.skipIntro(), '', 'vod');
+    this.btnIntro = mk(tr('series.intro_menu'), 'intro', () => this.introMenu(), '', 'vod');
+    this.btnCredits = mk(tr('series.mark_credits'), 'credits', () => this.markCredits(), '', 'vod');
+    const btnSleep = mk(tr('sleep.menu'), 'sleep', () => this.sleepMenu());
+    this.btnRetry = mk(tr('player.retry'), 'retry', () => ctx.playback.retry());
+    const btnStats = mk(tr('player.stats'), 'stats', () => this.statsMenu());
     const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, btnStats, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnRetry, btnBack);
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnRetry, btnStats, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
