@@ -95,7 +95,7 @@ impl Runtime {
     /// Busca imagens usando apenas a chave informada pelo usuário e o cliente de rede do TMDb.
     pub fn search_profile_avatars(&self, query: &str) -> Result<Vec<(String, String)>, RuntimeError> {
         if self.inner.tmdb_user_key_rejected.load(std::sync::atomic::Ordering::Relaxed) { return Err(RuntimeError::Invalid("Chave do TMDb recusada".into())); }
-        let Some(key) = self.user_tmdb_key() else { return Ok(Vec::new()) };
+        let Some(key) = self.tmdb_key() else { return Ok(Vec::new()) };
         let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
         let client = self.tmdb_client(&key, Arc::new(AtomicBool::new(false)));
         match client.fetch(&format!("/search/multi?query={encoded}")) {
@@ -144,7 +144,7 @@ impl Runtime {
 
     /// A conferência em massa pela capa usa estritamente a chave informada pelo usuário.
     pub fn tmdb_has_key(&self) -> bool {
-        self.user_tmdb_key().is_some()
+        self.tmdb_key().is_some()
     }
 
     pub fn effective_tmdb_key(&self) -> Option<String> {
@@ -168,7 +168,7 @@ impl Runtime {
     }
 
     fn tmdb_key(&self) -> Option<String> {
-        self.user_tmdb_key()
+        self.user_tmdb_key().or_else(|| self.embedded_tmdb_key().filter(|k| k.starts_with("relay:")))
     }
 
     fn tmdb_api_base(&self) -> String {
@@ -182,6 +182,9 @@ impl Runtime {
     }
 
     fn tmdb_client(&self, key: &str, cancel: Arc<AtomicBool>) -> TmdbClient {
+        if let Some(base) = key.strip_prefix("relay:") {
+            return TmdbClient::with_relay(self.net_config(), cancel, base);
+        }
         TmdbClient::with_base(
             self.net_config(),
             key,
@@ -241,7 +244,7 @@ impl Runtime {
             self.read(|s| s.tmdb_queue(all).map(|q| q.len()).unwrap_or(0)) as u32
         };
         TmdbStatus {
-            has_key: self.tmdb_has_key(),
+            has_key: self.user_tmdb_key().is_some(),
             auto_enabled: auto,
             verify_all: all,
             confirmed,

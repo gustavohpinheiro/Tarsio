@@ -50,8 +50,8 @@ struct Limiter {
 }
 
 impl Limiter {
-    fn new(rate: u32) -> Limiter {
-        let rate = f64::from(rate.max(1));
+    fn new(rate: f64) -> Limiter {
+        let rate = rate.max(0.01);
         Limiter {
             rate,
             burst: (rate / 4.0).max(1.0),
@@ -80,6 +80,7 @@ pub struct TmdbClient {
     base: String,
     key: String,
     bearer: bool,
+    relay: bool,
     limiter: Mutex<Limiter>,
     requests: AtomicU64,
     retries: AtomicU64,
@@ -118,12 +119,21 @@ impl TmdbClient {
             http,
             base: base.trim_end_matches('/').to_string(),
             bearer: is_bearer(&key),
+            relay: false,
             key,
-            limiter: Mutex::new(Limiter::new(rate)),
+            limiter: Mutex::new(Limiter::new(f64::from(rate))),
             requests: AtomicU64::new(0),
             retries: AtomicU64::new(0),
             cancel,
         }
+    }
+
+    /// Cliente sem chave: a autenticação fica no proxy do aplicativo.
+    pub fn with_relay(cfg: &NetConfig, cancel: std::sync::Arc<AtomicBool>, base: &str) -> TmdbClient {
+        let mut client = Self::with_base(cfg, "", cancel, base, 1);
+        client.relay = true;
+        client.limiter = Mutex::new(Limiter::new(0.4));
+        client
     }
 
     /// Requisições feitas (inclui as repetidas).
@@ -151,7 +161,7 @@ impl TmdbClient {
     }
 
     fn url(&self, path: &str) -> String {
-        if self.bearer {
+        if self.bearer || self.relay {
             format!("{}{path}", self.base)
         } else {
             let sep = if path.contains('?') { '&' } else { '?' };
@@ -365,6 +375,14 @@ mod tests {
             &f.base,
             rate,
         )
+    }
+
+    #[test]
+    fn proxy_nao_envia_chave() {
+        let f = serve(|_, _| (200, None, "{}".into()));
+        let c = TmdbClient::with_relay(&NetConfig::default(), Arc::new(AtomicBool::new(false)), &f.base);
+        assert_eq!(c.fetch("/configuration").unwrap().as_deref(), Some("{}"));
+        assert_eq!(f.keys_seen.lock().unwrap().as_slice(), &[String::new()]);
     }
 
     #[test]

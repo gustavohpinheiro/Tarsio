@@ -279,7 +279,7 @@
     <string name="aspect_zoom">Zoom</string>
     <string name="duration_seconds">%1$s s</string>
     <string name="duration_minutes">%1$s min</string>
-    <string name="tmdb_key_embedded">Clave integrada activa (opcional cambiar)</string>
+    <string name="tmdb_key_embedded">Automático por el servidor de Tarsio</string>
 
     <string name="brand_subtitle">OPEN IPTV PLAYER</string>
     <string name="boot_loading_core">Cargando el núcleo…</string>

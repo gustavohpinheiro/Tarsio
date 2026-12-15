@@ -34,8 +34,11 @@ class TarsioApp : Application(), ImageLoaderFactory {
         }
         EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
             applyAutoLightMode(it)
-            it.tmdbSetEmbeddedKey(BuildConfig.TMDB_EMBEDDED_KEY)
-            // A chave do TMDb do usuário (se houver) tem prioridade sobre a embutida.
+            val relay = BuildConfig.RELAY_URL.trim().trimEnd('/')
+            val parsed = runCatching { java.net.URI(relay) }.getOrNull()
+            val valid = parsed != null && parsed.scheme == "https" && parsed.host != null && parsed.userInfo == null && (parsed.path.isNullOrEmpty() || parsed.path == "/") && parsed.query == null && parsed.fragment == null
+            it.tmdbSetEmbeddedKey(if (valid) "relay:$relay/tmdb" else "")
+            // A chave pessoal tem prioridade sobre o servidor.
             runCatching { it.tmdbLoadStoredKey() }
         }
     }
