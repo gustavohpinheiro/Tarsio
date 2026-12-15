@@ -87,7 +87,8 @@ export async function tmdb(request, env) {
     const ip = ipKey(rawIp || 'unknown');
     const limiter = rawIp ? (kind === 'scan' ? env.TMDB_SCAN_LIMIT : env.TMDB_LIMIT) : env.TMDB_UNKNOWN_LIMIT;
     if (!(await limiter.limit({ key: ip })).success) return reply('{"error":"rate limit"}', 429, origin);
-    let pending = pendingRequests.get(query);
+    const pendingKey = kind + ':' + query;
+    let pending = pendingRequests.get(pendingKey);
     if (!pending) {
       pending = (async () => {
         const minute = Math.floor(now / 60);
@@ -115,8 +116,8 @@ export async function tmdb(request, env) {
         } catch { console.error('TMDB_CACHE_WRITE'); }
         return { body, status: upstream.status, ttl };
       })();
-      pendingRequests.set(query, pending);
-      pending.finally(() => { if (pendingRequests.get(query) === pending) pendingRequests.delete(query); }).catch(() => {});
+      pendingRequests.set(pendingKey, pending);
+      pending.finally(() => { if (pendingRequests.get(pendingKey) === pending) pendingRequests.delete(pendingKey); }).catch(() => {});
     }
     const result = await pending;
     return reply(result.body, result.status, origin, result.ttl);
