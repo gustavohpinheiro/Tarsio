@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
+import { ParsedBundleWorker, ParsedBundleWorkerPool, ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
 
 describe('cache agrupado', () => {
   it('verifica versão, tamanho e checksum antes de entregar páginas', async () => {
@@ -49,6 +49,24 @@ describe('cache agrupado', () => {
       expect(limits).toEqual([8, 8]);
       expect(yields).toBe(9);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('reutiliza leitores entre partes e isola a priorização aninhada', async () => {
+    const first = { close: vi.fn() } as unknown as ParsedBundleWorker;
+    const second = { close: vi.fn() } as unknown as ParsedBundleWorker;
+    const open = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const pool = new ParsedBundleWorkerPool(open);
+    expect(await pool.acquire()).toBe(first);
+    expect(await pool.acquire()).toBe(second);
+    pool.release(second, true);
+    expect(await pool.acquire()).toBe(second);
+    pool.release(second, false);
+    expect(second.close).toHaveBeenCalledOnce();
+    pool.release(first, true);
+    expect(await pool.acquire()).toBe(first);
+    pool.close();
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledTimes(2);
   });
 
   it('agrupa buffers sem alterar o formato ou perder quadros nas fronteiras', async () => {

@@ -134,6 +134,36 @@ export class ParsedBundleWorker {
   close(): void { this.worker.terminate(); }
 }
 
+/** Reutiliza leitores entre partes; leituras aninhadas usam instâncias independentes. */
+export class ParsedBundleWorkerPool {
+  private idle: ParsedBundleWorker[] = [];
+  private all = new Set<ParsedBundleWorker>();
+  private unavailable = false;
+  constructor(private readonly open: () => Promise<ParsedBundleWorker | null>) {}
+
+  async acquire(): Promise<ParsedBundleWorker | null> {
+    const reader = this.idle.pop();
+    if (reader) return reader;
+    if (this.unavailable) return null;
+    const created = await this.open();
+    if (!created) { this.unavailable = true; return null; }
+    this.all.add(created);
+    return created;
+  }
+
+  release(reader: ParsedBundleWorker, reusable: boolean): void {
+    if (!this.all.has(reader)) return;
+    if (reusable) this.idle.push(reader);
+    else { this.all.delete(reader); reader.close(); }
+  }
+
+  close(): void {
+    for (const reader of this.all) reader.close();
+    this.all.clear();
+    this.idle = [];
+  }
+}
+
 /** Valida antes de entregar qualquer página para que corrupção nunca seja publicada. */
 export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => unknown, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
   const decompress = new TimingSamples();

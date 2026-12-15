@@ -9,7 +9,7 @@ import { isPackedBlob, isPackedStore, packBytes, StreamPacker, tick, type Packed
 import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
-import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
+import { ParsedBundleWorker, ParsedBundleWorkerPool, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
 import { SourceFingerprint } from './source-fingerprint';
 import type { ImdbMeta, ImdbPlan } from './imdb';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
@@ -473,6 +473,7 @@ export class SourceLoader {
     let begun = false;
     const pushSamples = new TimingSamples();
     const indexSamples = new TimingSamples();
+    const readers = new ParsedBundleWorkerPool(() => timeAsync('cache.parsed.reader_open', () => ParsedBundleWorker.open(this.d.backgroundTestLegacy)));
     try {
       const m = JSON.parse(dec(data)) as { version: number; signature: string; generation?: string; template?: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
       if ((m.generation ?? '') !== generation) return false;
@@ -547,11 +548,13 @@ export class SourceLoader {
           if (index >= 0) await readPart(parts.splice(index, 1)[0]);
         };
         if (m.version >= 3) await timeAsync('cache.parsed.read.' + part.kind, async () => {
-          const partReader = await timeAsync('cache.parsed.reader_open', () => ParsedBundleWorker.open(this.d.backgroundTestLegacy));
+          const partReader = await readers.acquire();
+          let completed = false;
           try {
             if (partReader) await partReader.read(bytes, push, checkRead, m.version >= 5 ? prioritize : undefined);
             else await readParsedBundle(bytes, this.d.core.codec ?? null, push, checkRead, m.version >= 5 ? prioritize : undefined);
-          } finally { partReader?.close(); }
+            completed = true;
+          } finally { if (partReader) readers.release(partReader, completed); }
         });
         else push(part.kind, dec(bytes));
         if (part.kind === 'details') { this.detailsRequested = false; this.d.onDetailsReady?.(); }
@@ -632,6 +635,7 @@ export class SourceLoader {
       for (const kind of ['vod', 'live', 'series'] as const) this.d.onCacheProgress?.(kind, 0);
       return false;
     } finally {
+      readers.close();
       pushSamples.flush('cache.parsed.push');
       indexSamples.flush('cache.parsed.index');
     }
