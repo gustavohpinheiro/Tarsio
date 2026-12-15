@@ -507,11 +507,15 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const net = new Net();
     let prepared!: { generation: string; manifest: string; buffers?: Record<string, ArrayBuffer> };
     let notify!: () => void, release!: () => void, entered!: () => void;
+    let releasePart!: () => void, enteredPart!: () => void;
+    const partBlocked = new Promise<void>(resolve => { enteredPart = resolve; });
+    const partGate = new Promise<void>(resolve => { releasePart = resolve; });
     const ready = new Promise<void>(resolve => { notify = resolve; });
     const blocked = new Promise<void>(resolve => { entered = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
     const put = first.inner.put.bind(first.inner);
     vi.spyOn(first.inner, 'put').mockImplementation(async (key, bytes, signal) => {
+      if (key.startsWith('parsed:precoce:part:') && key.endsWith(':0')) { enteredPart(); await partGate; }
       if (key.includes('parsed-episodes:precoce:') && key.endsWith(':page:0')) { entered(); await gate; }
       return put(key, bytes, signal);
     });
@@ -520,7 +524,10 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     writer.beginGeneration(src.id);
     const write = (writer as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> }).queueParsedWrite(src);
     try {
-      await ready; await blocked;
+      await ready; await partBlocked;
+      expect(await first.inner.get(Object.keys(prepared.buffers!)[0])).toBeNull();
+      releasePart();
+      await blocked;
       expect(await first.inner.get('parsed-generation:precoce')).toBeNull();
       expect(Object.keys(prepared.buffers ?? {})).toHaveLength(5);
       const transferred = { ...prepared, buffers: Object.fromEntries(Object.entries(prepared.buffers ?? {}).map(([key, value]) => [key, value.slice(0)])) };
@@ -554,7 +561,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
       releaseEpisodes();
       await opening;
       expect(next.core.seriesInfo(firstSeries.id)).toEqual(first.core.seriesInfo(firstSeries.id));
-    } finally { release(); }
+    } finally { releasePart(); release(); }
   }, 15000);
 
   it('agrupa os episódios no worker e os restaura por série', async () => {
