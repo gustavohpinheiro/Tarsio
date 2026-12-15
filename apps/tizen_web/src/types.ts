@@ -442,6 +442,7 @@ export interface EngineApi {
   xtream_accept_shrink?(): void;
   xtream_stage_validate?(): void;
   xtream_stage_commit?(): void;
+  load_cached_series_episodes?(series_id: string, pages: string, template: string): number;
   load_series_info(series_id: string, info_json: string): number;
   load_vod_info?(vod_id: string, info_json: string, now: number): string;
   metadata_get?(id: string, now: number): string | undefined;

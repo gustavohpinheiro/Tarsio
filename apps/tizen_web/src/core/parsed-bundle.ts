@@ -103,7 +103,7 @@ export class ParsedBundleWorker {
     });
   }
 
-  async read(bytes: Uint8Array, push: (kind: string, json: string) => void, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
+  async read(bytes: Uint8Array, push: (kind: string, json: string) => unknown, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
     const transferable = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : await concatAsync([bytes]);
     await this.call('begin', { bytes: transferable.buffer }, [transferable.buffer as ArrayBuffer]);
     const samples = new TimingSamples();
@@ -112,7 +112,7 @@ export class ParsedBundleWorker {
       while (!done) {
         check?.();
         const batch = await this.call('next', { limit: 1 }) as { pages: { kind: string; json: string }[]; done: boolean };
-        samples.sample(() => { for (const page of batch.pages) push(page.kind, page.json); });
+        for (const page of batch.pages) await samples.sample(() => push(page.kind, page.json));
         done = batch.done;
         if (!done) { await tick(); check?.(); if (onYield) await onYield(); }
       }
@@ -123,7 +123,7 @@ export class ParsedBundleWorker {
 }
 
 /** Valida antes de entregar qualquer página para que corrupção nunca seja publicada. */
-export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => void, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
+export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | null, push: (kind: string, json: string) => unknown, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
   const decompress = new TimingSamples();
   const deserialize = new TimingSamples();
   if (bytes.length < 12) throw new Error('cache truncado');
@@ -145,7 +145,7 @@ export async function readParsedBundle(bytes: Uint8Array, codec: BlobCodec | nul
     const page = bytes.subarray(pos, pos + size); pos += size;
     if (isPackedBlob(page) && !codec) throw new Error('codec indisponível');
     const json = decompress.sample(() => decoder.decode(isPackedBlob(page) ? codec!.unpack(page) : page));
-    deserialize.sample(() => push(kind, json));
+    await deserialize.sample(() => push(kind, json));
     // Uma página pode envolver descompressão, cópia para wasm e desserialização.
     await tick();
     check?.();

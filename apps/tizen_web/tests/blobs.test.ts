@@ -90,7 +90,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     const indexed = vi.spyOn(next.engine, 'parsed_cache_commit_indexed');
     const read = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     expect(await read.loadFromCache(src)).toBe(true);
-    expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:cache:part:'))).toHaveLength(6);
+    expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:cache:part:'))).toHaveLength(5);
     expect(parse).not.toHaveBeenCalled();
     expect(indexed).toHaveBeenCalledOnce();
     expect(next.engine.counts()).toBe(first.engine.counts());
@@ -98,6 +98,8 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(next.core.channelByNumber(3)).toEqual(first.core.channelByNumber(3));
     expect(next.core.categories('vod')).toEqual(first.core.categories('vod'));
     const item = first.core.page('series', '', 0, 1).items[0];
+    expect(next.core.seriesInfo(item.id)?.loaded).toBe(false);
+    await read.ensureSeriesInfo(item.id);
     expect(next.core.seriesInfo(item.id)).toEqual(first.core.seriesInfo(item.id));
     const manifest = JSON.parse(new TextDecoder().decode((await blobs.get('parsed:cache:manifest'))!));
     manifest.version = 999; await blobs.put('parsed:cache:manifest', enc(JSON.stringify(manifest)));
@@ -497,33 +499,37 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(next.core.item(movie.id)?.plot).toBe('Sinopse guardada separadamente');
   });
 
-  it('abre episódios solicitados antes de concluir os outros tipos', async () => {
+  it('não restaura episódios no boot e carrega somente a série pedida', async () => {
     const first = stack(); const src: SourceRecord = { id: 'episodios-prioridade', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
     const net = new Net(); const store = new Store(new MemoryKV());
-    await first.blobs.put('playlist:episodios-prioridade', enc(playlist()));
+    const text = playlist() + '#EXTINF:-1,Outra Série S01E01\nhttp://srv.invalid/series/u/p/extra.mkv\n';
+    await first.blobs.put('playlist:episodios-prioridade', enc(text));
     const loader = new SourceLoader({ core: first.core, blobs: first.blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     await loader.loadFromCache(src); await loader.persistPendingParsed([src]);
+    // Simula um cache v7 gerado por versão anterior, sem o índice secundário.
+    for (const key of await first.inner.listKeys('parsed-episodes:episodios-prioridade:')) await first.inner.delete(key);
     const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
-    next.engine.cache_kind_order = () => '["series","vod","live"]';
-    let reader!: SourceLoader; let id = ''; let ready = 0; let beforeVod = false;
-    reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined,
-      onCacheProgress: (kind, percent) => {
-        if (kind === 'series' && percent > 0 && !id) { id = next.core.page('series', '', 0, 1).items[0].id; reader.prioritizeDetails(true); }
-      },
-      onDetailsReady: () => {
-        ready++;
-        if (ready === 2) {
-          const info = next.core.seriesInfo(id);
-          expect(info?.loaded).toBe(true);
-          const episode = info?.seasons?.[0].episodes[0];
-          expect(next.core.playbackRequest(episode!.id).url).toBe('http://srv.invalid/series/u/p/101.mkv');
-          beforeVod = JSON.parse(next.engine.counts()).vod === 0;
-        }
-      },
-    });
+    const pushed = vi.spyOn(next.engine as Required<EngineApi>, 'parsed_cache_push_compact');
+    const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
     await reader.loadAllFromCache([src], true);
-    expect(ready).toBe(2);
-    expect(beforeVod).toBe(true);
+    const series = next.core.page('series', '', 0, 10).items;
+    expect(series).toHaveLength(2);
+    expect(pushed.mock.calls.filter(([kind]) => kind === 'episodes')).toHaveLength(0);
+    expect(next.core.seriesInfo(series[0].id)?.loaded).toBe(false);
+    await reader.ensureSeriesInfo(series[0].id);
+    expect(next.core.seriesInfo(series[0].id)).toEqual(first.core.seriesInfo(series[0].id));
+    expect(next.core.seriesInfo(series[1].id)?.loaded).toBe(false);
+    const indexedKeys = await first.inner.listKeys('parsed-episodes:episodios-prioridade:');
+    expect(indexedKeys.some(key => key.endsWith(':index'))).toBe(true);
+    // Uma página desaparecida invalida o índice e é reconstruída a partir do cache original.
+    const page = indexedKeys.find(key => key.endsWith(':page:0'))!;
+    await first.inner.delete(page);
+    const third = stack(); const thirdBlobs = new PackedBlobStore(first.inner); thirdBlobs.setCodec(third.codec);
+    const retry = new SourceLoader({ core: third.core, blobs: thirdBlobs, net, store, nowSec: () => 1, onStatus: () => undefined });
+    await retry.loadFromCache(src);
+    await retry.ensureSeriesInfo(series[0].id);
+    expect(third.core.seriesInfo(series[0].id)).toEqual(first.core.seriesInfo(series[0].id));
+    expect(await first.inner.get(page)).not.toBeNull();
   });
 
   it('cai para o M3U quando uma parte publicada está corrompida e preserva o manifesto no upload', async () => {
@@ -829,6 +835,7 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     await loader2.loadAllFromCache([src]);
     expect(JSON.parse(other.engine.counts())).toMatchObject({ live: 400, vod: 1, series: 1 });
     const series = core.page('series', '', 0, 5).items[0];
+    await loader2.ensureSeriesInfo(series.id);
     const info = other.core.seriesInfo(series.id);
     expect(info?.loaded).toBe(true);
     expect(info?.seasons).toHaveLength(3);

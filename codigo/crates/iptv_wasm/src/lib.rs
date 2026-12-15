@@ -610,6 +610,9 @@ impl Engine {
             .map_err(js)
     }
 
+    pub fn load_cached_series_episodes(&mut self, series_id: &str, pages: &str, template: &str) -> Result<usize, JsError> {
+        self.inner.load_cached_series_episodes(series_id, pages, template).map_err(js)
+    }
     pub fn load_series_info(&mut self, series_id: &str, info_json: &str) -> Result<u32, JsError> {
         self.inner
             .load_series_info(series_id, info_json)

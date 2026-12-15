@@ -197,6 +197,24 @@ mod access_cache_tests {
     }
 
     #[test]
+    fn episodios_compactos_de_uma_serie_sao_publicados_atomicamente() {
+        let mut original = Engine::new();
+        original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Serie A S01E01\nhttp://x/series/a.mp4\n#EXTINF:-1,Serie A S01E02\nhttp://x/series/b.mp4\n#EXTINF:-1,Serie B S01E01\nhttp://x/series/c.mp4\n", None).unwrap();
+        let template = original.parsed_cache_template("s");
+        let page = original.parsed_cache_page_light("s", "episodes", 0, 128, &template).unwrap().to_string();
+        let id = original.store.series[0].id.clone();
+        let other = original.store.series[1].id.clone();
+        let expected = original.store.episodes_of(&id).unwrap();
+        original.store.m3u_eps.clear();
+        assert!(original.store.episodes_of(&id).is_none());
+        assert_eq!(original.load_cached_series_episodes(&id, &json!([page]).to_string(), &template).unwrap(), expected.len());
+        assert_eq!(original.store.episodes_of(&id).unwrap(), expected);
+        assert!(original.store.episodes_of(&other).is_none());
+        assert!(original.load_cached_series_episodes(&id, "[\"invalid\"]", &template).is_err());
+        assert_eq!(original.store.episodes_of(&id).unwrap(), expected);
+    }
+
+    #[test]
     fn detalhes_antecipados_reconstroem_sinopses_sem_alterar_o_catalogo() {
         let mut original = Engine::new();
         original.load_m3u("s", b"#EXTM3U\n#EXTINF:-1,Filme\nhttp://x/movie/a.mp4\n#EXTINF:-1,Serie S01E01\nhttp://x/series/a.mp4\n", None).unwrap();
@@ -2423,6 +2441,26 @@ impl Engine {
         self.store.reindex();
         self.store.prepare_search();
         Ok(())
+    }
+
+    /// Publica, atomicamente, as páginas compactas de uma única série M3U.
+    pub fn load_cached_series_episodes(&mut self, series_id: &str, pages_json: &str, template: &str) -> Result<usize, String> {
+        if !self.allowed_id(series_id) { return Err("série desconhecida".into()); }
+        let (_, pos) = *self.store.by_id.get(series_id).filter(|(kind, _)| *kind == Kind::Series).ok_or("série desconhecida")?;
+        let source = &self.store.series[pos as usize].source_id;
+        if !series_id.starts_with(&format!("{source}:")) { return Err("fonte inválida".into()); }
+        let pages: Vec<String> = serde_json::from_str(pages_json).map_err(|e| e.to_string())?;
+        let mut episodes = Vec::new();
+        for page in pages {
+            for ep in crate::cache_compact::expand_episodes(&page, template)? {
+                if ep.series_id == series_id { episodes.push(ep); }
+            }
+        }
+        episodes.sort_by(|a, b| (a.season, a.number, &a.title).cmp(&(b.season, b.number, &b.title)));
+        let count = episodes.len();
+        self.store.episodes.insert(series_id.to_string(), episodes.into());
+        self.store.epoch += 1;
+        Ok(count)
     }
 
     /// Episódios de uma série (resposta de `get_series_info`).

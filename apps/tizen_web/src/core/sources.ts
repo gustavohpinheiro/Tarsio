@@ -27,6 +27,9 @@ export interface StatusEvent {
 }
 
 interface NewsBatch { sourceId: string; at: number; keys: string[] }
+interface LazyEpisodeCache { anchor: string; part: string; template: string; count: number; generation: number; playlistGeneration: string }
+interface EpisodeIndex { anchor: string; count: number; pages: number; series: Record<string, number[]> }
+
 interface SourceHttpState { signature: string; etag: string; modified: string; fingerprint: string; counts: { live: number; vod: number; series: number } }
 
 export interface LoaderDeps {
@@ -88,6 +91,8 @@ export class SourceLoader {
   private homeTimer: ReturnType<typeof setTimeout> | null = null;
   private detailsRequested = false;
   private episodesRequested = false;
+  private lazyEpisodes = new Map<string, LazyEpisodeCache>();
+  private episodeIndexes = new Map<string, Promise<EpisodeIndex>>();
   private cacheLoading: Promise<void> | null = null;
   private epgSerial: Promise<void> = Promise.resolve();
   private backgroundWorkers = new Map<string, WorkerRpc>();
@@ -331,6 +336,8 @@ export class SourceLoader {
   /** Interrompe escritores antigos sem apagar a geração publicada. */
   private async cancelParsedWrite(id: string): Promise<void> {
     this.parsedGeneration.set(id, (this.parsedGeneration.get(id) ?? 0) + 1);
+    this.lazyEpisodes.delete(id);
+    this.episodeIndexes.delete(id);
     await this.parsedWrites.get(id);
   }
 
@@ -435,11 +442,13 @@ export class SourceLoader {
       const expectedKinds = m.version === 3 ? ['live', 'vod', 'series', 'metadata'] : m.version === 4 ? ['metadata', 'vod', 'live', 'episodes'] : m.version === 7 ? ['metadata', 'vod', 'live', 'series', 'details', 'episodes'] : ['metadata', 'vod', 'live', 'series', 'episodes'];
       if (!m.counts || ['live', 'vod', 'series', 'episodes'].some(k => !Number.isSafeInteger(m.counts[k]) || m.counts[k] < 0) || ![2, 3, 4, 5, 6, 7].includes(m.version) || (m.version >= 6 && (typeof m.template !== 'string' || !raw.parsed_cache_push_compact)) || (m.version === 7 && !raw.parsed_cache_push_plots) || m.signature !== this.parsedSignature(s) || !Array.isArray(m.parts) || !m.parts.length || m.parts.length > (m.version === 7 ? 6 : m.version >= 5 ? 5 : m.version >= 3 ? 4 : 100000) || m.parts.some(p => !p.key.startsWith(`parsed:${s.id}:part:`) || !['live', 'vod', 'series', 'episodes', 'metadata', 'details'].includes(p.kind)) || (m.version === 2 && m.parts.filter(p => p.kind === 'metadata').length !== 1) || (m.version >= 3 && (m.parts.length !== expectedKinds.length || expectedKinds.some(k => m.parts.filter(p => p.kind === k).length !== 1)))) return false;
       const gen = this.parsedGeneration.get(s.id) ?? 0;
+      const lazy = m.version === 7 && !!raw.load_cached_series_episodes;
+      const episodePart = lazy ? m.parts.find(p => p.kind === 'episodes') : undefined;
       timeSync('cache.parsed.begin', () => raw.parsed_cache_begin!(s.id)); begun = true;
       if (raw.parsed_cache_reserve) {
         for (const [kind, count] of [
           ['live', m.counts.live], ['vod', m.counts.vod], ['series', m.counts.series],
-          ['episodes', m.counts.episodes], ['episode_series', m.counts.series], ['episode_arena', m.counts.episodes],
+          ['episodes', lazy ? 0 : m.counts.episodes], ['episode_series', lazy ? 0 : m.counts.series], ['episode_arena', lazy ? 0 : m.counts.episodes],
         ] as [string, number][]) {
           this.checkCancelled();
           timeSync('cache.parsed.reserve.' + kind, () => raw.parsed_cache_reserve!(kind, count));
@@ -452,7 +461,7 @@ export class SourceLoader {
       const detailKinds = new Set<string>();
       let sliceStart = performance.now();
       const order = m.version >= 4 ? ['metadata', 'live', 'vod', 'series', 'details', 'episodes'] : ['vod', 'live', 'series', 'metadata'];
-      const parts = m.version >= 3 ? m.parts.slice().sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)) : m.parts;
+      const parts = m.version >= 3 ? m.parts.filter(p => !lazy || p.kind !== 'episodes').sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)) : m.parts;
       const requested = () => {
         if (raw.cache_requested_kind) {
           const kind = raw.cache_requested_kind();
@@ -525,7 +534,7 @@ export class SourceLoader {
         }
         await readPart(parts.shift()!);
       }
-      if ((m.version >= 4 ? metadataKinds.size !== 3 : metadata !== 1) || (m.version === 7 && detailKinds.size !== 2) || ['live', 'vod', 'series', 'episodes'].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
+      if ((m.version >= 4 ? metadataKinds.size !== 3 : metadata !== 1) || (m.version === 7 && detailKinds.size !== 2) || ['live', 'vod', 'series', ...(lazy ? [] : ['episodes'])].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
       if (raw.parsed_cache_index_begin && raw.parsed_cache_index_step && raw.parsed_cache_commit_indexed && raw.parsed_cache_index_begin()) {
         const indexStart = performance.now();
         let done = false;
@@ -544,6 +553,8 @@ export class SourceLoader {
       } else raw.parsed_cache_commit();
       const latest = raw.parsed_cache_template && raw.parsed_cache_page_compact && raw.parsed_cache_push_compact ? raw.parsed_cache_page_light && raw.parsed_cache_plot_page && raw.parsed_cache_push_plots ? 7 : 6 : 5;
       if (m.version < latest) this.pendingParsed.add(s.id);
+      if (lazy && episodePart) this.lazyEpisodes.set(s.id, { anchor: m.parts[0].key, part: episodePart.key, template: m.template!, count: m.counts.episodes, generation: gen, playlistGeneration: generation });
+      else this.lazyEpisodes.delete(s.id);
       this.loadedSources.add(s.id);
       return true;
     } catch (error) {
@@ -586,6 +597,9 @@ export class SourceLoader {
     const playlistGeneration = generation;
     const parts: { key: string; kind: string }[] = [];
     const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
+    const lazyCache: LazyEpisodeCache = { anchor: `parsed:${s.id}:part:${nonce}:0`, part: '', template, count: 0, generation: gen, playlistGeneration: generation };
+    const lazyIndex: EpisodeIndex = { anchor: lazyCache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> };
+    let writeEpisodeIndex = sidecar && !!raw.load_cached_series_episodes;
     const current = () => !this.d.cancelSignal?.()?.aborted && raw.parsed_cache_epoch?.() === epoch && (this.parsedGeneration.get(s.id) ?? 0) === gen && this.d.sourceExists?.(s.id) !== false;
     try {
       let bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
@@ -601,6 +615,16 @@ export class SourceLoader {
           const page = detail ? raw.parsed_cache_plot_page!(s.id, kind, offset, limit) : sidecar ? raw.parsed_cache_page_light!(s.id, kind, offset, limit, template) : compact ? raw.parsed_cache_page_compact!(s.id, kind, offset, limit, template) : raw.parsed_cache_page(s.id, kind, offset, limit);
           const info = JSON.parse(page) as { next: number; done: boolean; rows: unknown[] };
           if (['live', 'vod', 'series', 'episodes'].includes(kind)) counts[kind] += info.rows.length;
+          if (kind === 'episodes' && writeEpisodeIndex) {
+            try {
+              const compactPage = JSON.parse(page) as { series: string[]; rows: unknown[] };
+              if (!Array.isArray(compactPage.series) || compactPage.series.some(id => typeof id !== 'string' || !id.startsWith(s.id + ':'))) throw new Error('página inválida');
+              const number = lazyIndex.pages++;
+              for (const id of compactPage.series) (lazyIndex.series[id] ??= []).push(number);
+              lazyIndex.count += compactPage.rows.length;
+              await this.d.blobs.put(this.episodePageKey(s.id, lazyCache, number), enc(page), this.d.cancelSignal?.());
+            } catch { writeEpisodeIndex = false; }
+          }
           if (!detail || info.rows.length || (info.done && !emitted)) { await bundle.push(kind, enc(page)); emitted = true; }
           if (!Number.isInteger(info.next) || info.next < offset || (!info.done && info.next === offset)) throw new Error('página inválida');
           done = info.done; offset = info.next;
@@ -625,6 +649,9 @@ export class SourceLoader {
         const saved = await this.d.blobs.get(manifestKey);
         if (saved) { try { const m = JSON.parse(dec(saved)) as { parts?: { key: string }[] }; if (m.parts?.[0]?.key === parts[0]?.key) { if (previous) await this.d.blobs.put(manifestKey, previous); else await this.d.blobs.delete(manifestKey); } } catch { /* manifesto inválido */ } }
         throw new Error('geração alterada');
+      }
+      if (writeEpisodeIndex && lazyIndex.count === counts.episodes && parts[0]?.key === lazyCache.anchor) {
+        try { await this.d.blobs.put(this.episodePrefix(s.id, lazyCache) + 'index', enc(JSON.stringify(lazyIndex)), this.d.cancelSignal?.()); } catch { /* índice será refeito após o boot */ }
       }
       this.d.store.save(backoffKey, 0);
       if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) { await this.d.blobs.delete(p.key); await tick(); } } catch { /* manifesto antigo inválido */ } }
@@ -688,6 +715,8 @@ export class SourceLoader {
       await this.loadCachedEpg();
     }
     } finally { this.detailsRequested = false; this.episodesRequested = false; this.d.core.raw.cache_home_clear?.(); release(); this.cacheLoading = null; recordTiming('cache.restore', performance.now() - timingStart); }
+    for (const [source, cache] of this.lazyEpisodes) void this.episodeIndex(source, cache).catch(() => undefined);
+    for (const id of this.d.homeIds?.() ?? []) if (this.d.core.item(id)?.kind === 'series') void this.ensureSeriesInfo(id).catch(() => undefined);
   }
 
   async persistPendingParsed(sources: SourceRecord[]): Promise<void> {
@@ -715,6 +744,7 @@ export class SourceLoader {
   }
 
   async loadFromCache(s: SourceRecord): Promise<boolean> {
+    this.records.set(s.id, s);
     await this.cleanParsedOrphans(s.id);
     if (s.kind === 'xtream') {
       const acc = this.account(s);
@@ -1488,10 +1518,99 @@ export class SourceLoader {
     });
   }
 
+  private episodePrefix(source: string, cache: LazyEpisodeCache): string {
+    return `parsed-episodes:${source}:${cache.anchor.slice(`parsed:${source}:part:`.length)}:`;
+  }
+
+  private episodePageKey(source: string, cache: LazyEpisodeCache, page: number): string {
+    return this.episodePrefix(source, cache) + 'page:' + page;
+  }
+
+  /** Cria índice durável do cache anterior em segundo plano sem publicar episódios no núcleo. */
+  private episodeIndex(source: string, cache: LazyEpisodeCache): Promise<EpisodeIndex> {
+    const active = this.episodeIndexes.get(source);
+    if (active) return active;
+    const work = (async () => {
+      const prefix = this.episodePrefix(source, cache);
+      const key = prefix + 'index';
+      const stored = await this.d.blobs.get(key);
+      if (stored) {
+        try {
+          const index = JSON.parse(dec(stored)) as EpisodeIndex;
+          if (index.anchor === cache.anchor && index.count === cache.count && Number.isSafeInteger(index.pages) && index.pages >= 0 && index.series && typeof index.series === 'object' && Object.keys(index.series).every(id => id.startsWith(source + ':') && Array.isArray(index.series[id]) && index.series[id].every(n => Number.isSafeInteger(n) && n >= 0 && n < index.pages))) return index;
+        } catch { /* reconstrói índice danificado */ }
+      }
+      const ps = this.packedStore();
+      const bytes = ps ? await ps.getStored(cache.part) : await this.d.blobs.get(cache.part);
+      if (!bytes) throw new Error('cache de episódios ausente');
+      const index: EpisodeIndex = { anchor: cache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> };
+      const current = () => this.lazyEpisodes.get(source) === cache && (this.parsedGeneration.get(source) ?? 0) === cache.generation;
+      const reader = await ParsedBundleWorker.open(this.d.backgroundTestLegacy);
+      try {
+        const accept = async (kind: string, json: string) => {
+          if (!current()) throw new Error('fonte alterada');
+          if (kind !== 'episodes') throw new Error('tipo de episódio inválido');
+          const page = JSON.parse(json) as { series?: unknown; rows?: unknown };
+          if (!Array.isArray(page.series) || !Array.isArray(page.rows) || page.series.some(id => typeof id !== 'string' || !id.startsWith(source + ':'))) throw new Error('página de episódios inválida');
+          const pageNo = index.pages++;
+          for (const id of page.series as string[]) (index.series[id] ??= []).push(pageNo);
+          index.count += page.rows.length;
+          await this.d.blobs.put(this.episodePageKey(source, cache, pageNo), enc(json));
+        };
+        const check = () => { if (!current()) throw new Error('fonte alterada'); };
+        const yieldForPlayback = () => this.waitUntilIdleAfterCommit(current);
+        if (reader) await reader.read(bytes, accept, check, yieldForPlayback);
+        else await readParsedBundle(bytes, this.d.core.codec ?? null, accept, check, yieldForPlayback);
+        check();
+        if (index.count !== cache.count) throw new Error('cache de episódios incompleto');
+        await this.d.blobs.put(key, enc(JSON.stringify(index)));
+        check();
+        if (this.d.blobs.listKeys) {
+          for (const old of await this.d.blobs.listKeys(`parsed-episodes:${source}:`)) {
+            check();
+            if (!old.startsWith(prefix)) await this.d.blobs.delete(old);
+          }
+        }
+        return index;
+      } finally { reader?.close(); }
+    })();
+    this.episodeIndexes.set(source, work);
+    void work.catch(() => { if (this.episodeIndexes.get(source) === work) this.episodeIndexes.delete(source); });
+    return work;
+  }
+
   /** Busca temporadas/episódios e metadados de uma série Xtream sob demanda. */
   async ensureSeriesInfo(seriesId: string): Promise<void> {
     const info = this.d.core.seriesInfo(seriesId);
     if (!info || info.loaded) return;
+    const sep = seriesId.indexOf(':');
+    const sourceId = sep > 0 ? seriesId.slice(0, sep) : '';
+    const source = this.records.get(sourceId);
+    if (source && source.kind !== 'xtream') {
+      if (this.cacheLoading) await this.cacheLoading;
+      const cache = this.lazyEpisodes.get(sourceId);
+      if (!cache || !this.d.core.raw.load_cached_series_episodes) return;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const index = await this.episodeIndex(sourceId, cache);
+          const nums = index.series[seriesId] ?? [];
+          const pages: string[] = [];
+          for (const num of nums) {
+            const bytes = await this.d.blobs.get(this.episodePageKey(sourceId, cache, num));
+            if (!bytes) throw new Error('página de episódios ausente');
+            pages.push(dec(bytes));
+          }
+          if (this.lazyEpisodes.get(sourceId) !== cache || (this.parsedGeneration.get(sourceId) ?? 0) !== cache.generation || await this.playlistGeneration(sourceId) !== cache.playlistGeneration) throw new Error('fonte alterada');
+          this.d.core.raw.load_cached_series_episodes(seriesId, JSON.stringify(pages), cache.template);
+          return;
+        } catch (error) {
+          if (attempt || this.lazyEpisodes.get(sourceId) !== cache) throw error;
+          this.episodeIndexes.delete(sourceId);
+          await this.d.blobs.delete(this.episodePrefix(sourceId, cache) + 'index');
+        }
+      }
+      return;
+    }
     const json = await this.fetchXtreamDetail(seriesId, 'get_series_info', 'series_id');
     this.d.core.raw.load_series_info(seriesId, json);
   }
@@ -1587,6 +1706,9 @@ export class SourceLoader {
     this.d.core.raw.cache_home_clear?.();
     this.removed.set(sourceId, (this.removed.get(sourceId) ?? 0) + 1);
     this.records.delete(sourceId);
+    this.lazyEpisodes.delete(sourceId);
+    this.episodeIndexes.delete(sourceId);
+    void (async () => { for (const key of await this.d.blobs.listKeys?.(`parsed-episodes:${sourceId}:`) ?? []) await this.d.blobs.delete(key); })();
     const batches = this.d.store.load<NewsBatch[]>('source_news', []);
     const keep = batches.filter((batch) => batch.sourceId !== sourceId);
     if (keep.length !== batches.length && this.d.store.save('source_news', keep)) {
