@@ -15,6 +15,7 @@ const available = fs.existsSync(glue);
 interface Eng {
   profiles(): string;
   add_profile(id: string, name: string): void;
+  set_profile_avatar(id: string, gallery: number, path?: string): void;
   select_profile(id: string): void;
   toggle_favorite(id: string): boolean;
   user_json(): string;
@@ -56,6 +57,18 @@ function synthetic(n: number): Uint8Array {
 }
 
 describe.skipIf(!available)('ponte wasm (Node)', () => {
+  it('persiste a escolha de avatar e protege outro perfil com PIN', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const first = new Engine();
+    first.add_profile('ana', 'Ana');
+    first.set_profile_avatar('ana', 7, '/foto.jpg');
+    const second = new Engine();
+    second.load_user_json(first.user_json());
+    expect(JSON.parse(second.profiles()).profiles[1].avatar).toEqual({ gallery: 7, tmdb_path: '/foto.jpg' });
+    second.set_pin('1234', 'salt');
+    second.set_profile_pin('ana', '1234', '4321', true);
+    expect(() => second.set_profile_avatar('ana', 2)).toThrow();
+  });
   it('mantém espera de PIN entre reinicializações', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
     const first = new Engine();

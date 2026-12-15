@@ -286,7 +286,7 @@ export class SettingsScreen extends MainScreen {
                 if (profile.has_pin && profile.id !== state.active) { this.ctx.toast('Entre no perfil para alterar o avatar'); return; }
                 this.ctx.modal.choose('Alterar avatar', [
                   { label: 'Galeria', value: 'gallery' },
-                  { label: this.ctx.tmdb.hasKey() ? 'Foto de ator ou capa' : 'Foto de ator ou capa (configure a chave TMDb)', value: 'tmdb' },
+                  { label: this.ctx.tmdb.hasKey() ? 'Foto de ator ou capa' : 'Foto de ator ou capa (configure a chave TMDb)', value: 'tmdb', disabled: !this.ctx.tmdb.hasKey() },
                 ], choice => {
                   if (choice === 'gallery') this.ctx.modal.avatarGrid(profile.avatar?.gallery ?? 0, gallery => {
                     try { this.ctx.core.raw.set_profile_avatar(profile.id, gallery); this.ctx.persistUser(); this.refresh(); }

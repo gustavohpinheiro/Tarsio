@@ -14,7 +14,7 @@ impl Avatar {
     pub const GALLERY_SIZE: u8 = 24;
 
     pub fn valid(&self) -> bool {
-        self.gallery < Self::GALLERY_SIZE && self.tmdb_path.as_ref().map_or(true, |path| {
+        self.gallery < Self::GALLERY_SIZE && self.tmdb_path.as_ref().is_none_or(|path| {
             path.starts_with('/') && path.len() > 1 && path.len() <= 256 && !path[1..].starts_with('.')
                 && path[1..].bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
         })

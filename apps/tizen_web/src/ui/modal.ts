@@ -111,11 +111,12 @@ export class ModalHost {
   }
 
   /** Lista de opções (OK escolhe; clique também). */
-  choose<T>(title: string, options: { label: string; value: T; selected?: boolean; avatar?: Avatar | null }[], onPick: (v: T) => void, onCancel?: () => void): void {
+  choose<T>(title: string, options: { label: string; value: T; selected?: boolean; avatar?: Avatar | null; disabled?: boolean }[], onPick: (v: T) => void, onCancel?: () => void): void {
     let idx = Math.max(0, options.findIndex((o) => o.selected));
     const list = h('div', { class: 'choose-list' });
     const rows = options.map((o, i) => {
       const r = h('div', { class: 'setting focusable', text: (o.selected ? '● ' : '') + o.label });
+      if (o.disabled) { r.setAttribute('aria-disabled', 'true'); r.style.opacity = '0.5'; }
       if (o.avatar) r.insertBefore(avatarImage(o.avatar), r.firstChild);
       r.addEventListener('mouseenter', () => {
         if (idx !== i) {
@@ -136,6 +137,7 @@ export class ModalHost {
       if (cur) list.scrollTop = Math.max(0, cur.offsetTop - 160);
     };
     const pick = () => {
+      if (options[idx].disabled) return;
       this.closeTop();
       onPick(options[idx].value);
     };
