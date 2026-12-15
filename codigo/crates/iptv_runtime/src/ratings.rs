@@ -459,6 +459,7 @@ impl Runtime {
                 match result {
                     Ok(()) => resolved_first = true,
                     Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
+                    Err(error) if self.read(|s| s.tmdb_unapplied_count().unwrap_or(0)) > 0 => return Err(error),
                     Err(_) => {} // indisponível: conserva a reserva IMDb
                 }
             }

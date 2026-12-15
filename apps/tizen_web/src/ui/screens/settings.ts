@@ -216,12 +216,18 @@ export class SettingsScreen extends MainScreen {
         if (!redo && plan.full) {
           await this.ctx.tmdb.startBeforeImdb(true);
         }
-        if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return;
+        if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return false;
+        if (redoByServer && this.ctx.tmdb.state.error && this.ctx.tmdb.counts.unapplied > 0) {
+          this.ctx.toast(this.ctx.tmdb.state.error);
+          return false;
+        }
         const nextPlan = redoByServer && !this.ctx.tmdb.state.error
           ? { redo: false, full: false, ratings: false }
           : this.ctx.imdb.userPlan(redo && !redoByServer);
         await this.ctx.imdb.run(nextPlan);
-      })().then(() => {
+        return true;
+      })().then(completed => {
+        if (!completed) return;
         const s = this.ctx.imdb.state;
         if (s.error) this.ctx.toast(s.error);
         else this.ctx.toast(tr(s.upToDate ? 'imdb.up_to_date' : 'imdb.done'));
