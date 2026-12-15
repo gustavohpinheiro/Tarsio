@@ -1280,7 +1280,6 @@ body.light .rails-stack {
   justify-content: center;
   font-size: 22px;
 }
-.poster.focus .card-w,
 body.pointer .poster:hover .card-w {
   display: flex;
 }
@@ -1425,7 +1424,6 @@ body.light .player .q-hdr, body.light-mode .player .q-hdr { background: #57417d;
 .pc-fav {
   color: #f5c518;
 }
-.pcard.focus .card-w,
 body.pointer .pcard:hover .card-w {
   display: flex;
 }
