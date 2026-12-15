@@ -356,9 +356,11 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         core.events.collect { event ->
             if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged) {
                 val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
+                settingsVm.refreshImdb()
                 if (wasRunning && !running) refreshAllCatalogs()
                 wasRunning = running
             }
+            if (event is uniffi.iptv_ffi.EngineEvent.TmdbChanged) settingsVm.refreshTmdb()
         }
     }
 
@@ -618,6 +620,18 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                     }
                     }
                 }
+            }
+            if (route != Route.Player) {
+                val im = settingsUi.imdb
+                val tm = settingsUi.tmdb
+                val percent = when {
+                    im?.running == true -> (im.fraction * 100).toInt()
+                    tm?.running == true && tm.total > 0u -> (tm.done * 100u / tm.total).toInt()
+                    else -> null
+                }
+                if (percent != null) Text(stringResource(R.string.background_progress, percent),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = TarsioTheme.colors.muted, fontSize = 12.sp)
             }
             if (route.isRoot && usesPhoneNavigation(form)) {
                 PhoneNavigation(route, ::go, if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null)
