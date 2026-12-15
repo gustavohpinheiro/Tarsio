@@ -425,7 +425,7 @@ export interface ImdbDeps {
 const META_KEY = 'imdb';
 const BLOB_KEY = 'imdb-state';
 const RESUME_PLAN_KEY = 'imdb-resume-plan';
-const MANUAL_CANCEL_KEY = 'imdb-manual-cancel';
+const CANCEL_UNTIL_KEY = 'imdb-cancel-until';
 
 /** Orquestra os trabalhos de notas na casca. */
 export class ImdbManager {
@@ -482,7 +482,6 @@ export class ImdbManager {
   setAuto(on: boolean): void {
     this.meta.auto = on;
     this.d.store.save(META_KEY, this.meta);
-    if (on) this.d.store.save(MANUAL_CANCEL_KEY, false);
     if (!on) {
       this.discardCheckpoint = true;
       this.d.store.save(RESUME_PLAN_KEY, null);
@@ -499,7 +498,7 @@ export class ImdbManager {
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
-    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.store.load(MANUAL_CANCEL_KEY, false) || this.d.autoAllowed?.() === false) return false;
+    if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.autoAllowed?.() === false) return false;
     const resume = this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null);
     if (resume) { this.automatic = true; void this.run(resume); return true; }
     const now = this.d.nowSec();
@@ -575,7 +574,7 @@ export class ImdbManager {
   cancel(): void {
     this.discardCheckpoint = true;
     this.d.store.save(RESUME_PLAN_KEY, null);
-    this.d.store.save(MANUAL_CANCEL_KEY, true);
+    this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + AUTO_INTERVAL_SECS);
     this.ctl?.abort();
     void clearImdbTemporaryData(this.d.blobs).catch(() => {});
   }
@@ -602,7 +601,7 @@ export class ImdbManager {
   /** Executa um plano; os erros ficam em `state.error`. */
   async run(plan: ImdbPlan, queued?: number): Promise<void> {
     if (this.state.running) return;
-    if (!this.automatic) this.d.store.save(MANUAL_CANCEL_KEY, false);
+    if (!this.automatic) this.d.store.save(CANCEL_UNTIL_KEY, 0);
     this.discardCheckpoint = false;
     this.ctl = cancellation();
     this.lastEmit = { at: 0, f: -1, m: -1 };

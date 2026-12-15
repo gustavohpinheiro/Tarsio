@@ -372,13 +372,20 @@ describe('ImdbManager', () => {
     await vi.waitFor(async () => expect(await blobs.listKeys('imdb-')).toEqual([]));
   });
 
-  it('cancelamento explícito impede nova execução automática até o usuário reativar', () => {
-    const m = manager(fakeCore(1, 0), fakeNet());
-    m.cancel();
-    expect(m.autoCheck()).toBe(false);
-    m.setAuto(true);
+  it('cancelamento explícito adia o automático por um dia, inclusive após reabrir', () => {
+    let now = NOW;
+    const deps = { core: fakeCore(1, 0).core, net: fakeNet().net, store: new Store(new MemoryKV()),
+      blobs: new MemoryBlobStore(), nowSec: () => now, localDir: () => '' };
+    const m = new ImdbManager(deps);
     expect(m.autoCheck()).toBe(true);
     m.cancel();
+    expect(m.autoCheck()).toBe(false);
+    const reopened = new ImdbManager(deps);
+    now += AUTO_INTERVAL_SECS - 1;
+    expect(reopened.autoCheck()).toBe(false);
+    now++;
+    expect(reopened.autoCheck()).toBe(true);
+    reopened.cancel();
   });
 
   it('inicia a primeira passagem automaticamente para uma fila não vazia', async () => {

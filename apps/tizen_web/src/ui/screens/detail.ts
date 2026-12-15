@@ -537,11 +537,10 @@ export class DetailScreen implements Screen {
     const grid = new VirtualView<Item>({
       rowH: 424, cellW: 250, cols: 6, viewportH: 848,
       cellClass: 'poster focusable', showPosition: true,
-      focusRerender: () => this.ctx.isLight(),
-      render: (el, it, i) => {
+      render: (el, it) => {
         el.style.width = '226px'; el.style.height = '408px';
         if (!it) { el.textContent = ''; return; }
-        fillCard(el, cardOfItem(it, this.ctx.resume), { w: 226, imgH: 336, light: this.ctx.isLight() && i !== grid.focusIndex });
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: 226, imgH: 336 });
       },
       onHover: i => grid.setFocus(i, false),
       onPick: i => { grid.setFocus(i, false); this.openActorItem(i); },

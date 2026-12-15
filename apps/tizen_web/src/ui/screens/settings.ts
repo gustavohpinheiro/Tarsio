@@ -531,7 +531,7 @@ export class SettingsScreen extends MainScreen {
           rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
-          rows.push({ label: im.meta.auto && im.hasResume() ? tr('imdb.waiting') : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : im.meta.auto ? tr('imdb.waiting') : tr('imdb.status', known, im.queue()), note: true });
+          if (im.meta.auto || im.meta.updatedAt > 0) rows.push({ label: im.meta.auto && im.hasResume() ? tr('imdb.waiting') : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : tr('imdb.waiting'), note: true });
           rows.push({
             label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),
             value: this.imdbEstimate(false),
