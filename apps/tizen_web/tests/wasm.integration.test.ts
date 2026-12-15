@@ -13,6 +13,12 @@ const glue = path.join(here, 'wasm-node', 'iptv_wasm.js');
 const available = fs.existsSync(glue);
 
 interface Eng {
+  set_anonymous(enabled: boolean): void;
+  anonymous(): boolean;
+  set_progress(id: string, pos: number, dur: number, at: number): void;
+  remove_progress(id: string): void;
+  restore_progress(id: string, pos: number, dur: number, at: number): void;
+  clear_history(): void;
   profiles(): string;
   add_profile(id: string, name: string): void;
   set_profile_avatar(id: string, gallery: number, path?: string): void;
@@ -57,6 +63,25 @@ function synthetic(n: number): Uint8Array {
 }
 
 describe.skipIf(!available)('ponte wasm (Node)', () => {
+  it('não grava histórico anônimo, preserva favoritos e reinicia normalmente', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const first = new Engine();
+    first.set_progress('filme', 40, 100, 1);
+    first.set_anonymous(true);
+    first.set_progress('filme', 90, 100, 2);
+    first.set_progress('privado', 50, 100, 2);
+    first.remove_progress('filme');
+    first.clear_history();
+    first.toggle_favorite('favorito');
+    const saved = JSON.parse(first.user_json());
+    expect(saved.progress).toEqual({ filme: [40, 100, 1] });
+    expect(saved.favorites).toContain('favorito');
+    const second = new Engine();
+    second.load_user_json(first.user_json());
+    expect(second.anonymous()).toBe(false);
+    second.set_progress('privado', 50, 100, 3);
+    expect(JSON.parse(second.user_json()).progress.privado).toEqual([50, 100, 3]);
+  });
   it('persiste a escolha de avatar e protege outro perfil com PIN', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
     const first = new Engine();
