@@ -1686,6 +1686,7 @@ impl Engine {
 
     /// Reimporta o guia se a última importação for antiga. Chame ao abrir o app.
     pub fn refresh_epg_if_stale(&self) {
+        if self.rt.epg_maintenance_on_hold() { return; }
         let _ = self.ensure_legacy_epg_migrated();
         self.rt.retry_provider_epg();
         let now = unix_now();
@@ -1727,6 +1728,7 @@ impl Engine {
     }
 
     pub fn cancel_epg_refreshes(&self) {
+        self.rt.hold_epg_maintenance(5);
         let sources = self.rt.read(|st| st.epg_sources().unwrap_or_default());
         for source in sources { self.rt.cancel(&format!("epg-src:{}", source.id)); }
         let playlists = self.rt.read(|st| st.sources().unwrap_or_default());

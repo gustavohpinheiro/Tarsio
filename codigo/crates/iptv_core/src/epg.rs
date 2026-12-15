@@ -700,6 +700,9 @@ pub struct EpgSourceConfig {
     pub channel_count: u64,
     pub programme_count: u64,
     pub last_error: Option<String>,
+    /// Painel (host e usuário em hash) de onde veio um guia derivado; só ele pode casar por id de stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
 }
 
 impl Default for EpgSourceConfig {
@@ -715,6 +718,7 @@ impl Default for EpgSourceConfig {
             channel_count: 0,
             programme_count: 0,
             last_error: None,
+            panel: None,
         }
     }
 }
@@ -1016,6 +1020,12 @@ fn country_tags(s: &str) -> HashSet<&'static str> {
         "us" | "usa" | "america" => Some("us"),
         "uk" | "gb" | "britain" => Some("uk"),
         "es" | "esp" | "espanha" | "espana" => Some("es"),
+        "fr" | "france" | "franca" => Some("fr"),
+        "ger" | "germany" | "deutschland" | "alemanha" => Some("de"),
+        "italia" | "italy" => Some("it"),
+        "mx" | "mexico" => Some("mx"),
+        "latino" | "latam" | "latina" => Some("latam"),
+        "en" | "eng" | "english" | "ingles" => Some("en"),
         _ => None,
     }).collect()
 }
@@ -1034,6 +1044,8 @@ pub struct EpgIndex {
     by_name_compact: HashMap<String, Vec<NameTarget>>,
     entries: Vec<FuzzyEntry>,
     stem_postings: HashMap<String, Vec<u32>>,
+    /// Painel do guia derivado: o casamento por id de stream só vale para canais desse painel.
+    panel: Option<String>,
 }
 
 impl EpgIndex {
@@ -1057,7 +1069,12 @@ impl EpgIndex {
             by_name_compact: HashMap::with_capacity(capacity),
             entries: Vec::with_capacity(capacity * 2),
             stem_postings: HashMap::with_capacity(capacity * 2),
+            panel: None,
         }
+    }
+
+    pub fn set_panel(&mut self, panel: Option<String>) {
+        self.panel = panel;
     }
 
     /// Acrescenta canais em ordem, usando o conjunto completo para desempates.
@@ -1200,22 +1217,12 @@ impl EpgIndex {
             }
         }
 
-        // 3) identificador numérico de um stream no formato Xtream.
-        if ch.url.contains("/live/") {
-            if let Ok(url) = url::Url::parse(&ch.url) {
-                if matches!(url.scheme(), "http" | "https") {
-                    if let Some(parts) = url.path_segments() {
-                        let parts: Vec<_> = parts.collect();
-                        if parts.len() == 4 && parts[0] == "live" && !parts[1].is_empty() && !parts[2].is_empty() {
-                            let stream_id = parts[3].split('.').next().unwrap_or_default();
-                            if !stream_id.is_empty() && stream_id.bytes().all(|b| b.is_ascii_digit()) {
-                                if let Some(&i) = self.by_id_exact.get(stream_id) {
-                                    let ts = if self.epg_timeshift_secs[i] == 0 { ch_ts } else { 0 };
-                                    return Some(mk(i, MatchRule::XtreamStreamId, ts));
-                                }
-                            }
-                        }
-                    }
+        // 3) identificador numérico de um stream Xtream, só contra o guia derivado do MESMO painel.
+        if let (Some(panel), Some((channel_panel, stream_id))) = (self.panel.as_deref(), crate::m3u::xtream_stream_ref(&ch.url)) {
+            if panel == channel_panel {
+                if let Some(&i) = self.by_id_exact.get(&stream_id) {
+                    let ts = if self.epg_timeshift_secs[i] == 0 { ch_ts } else { 0 };
+                    return Some(mk(i, MatchRule::XtreamStreamId, ts));
                 }
             }
         }
@@ -1234,10 +1241,16 @@ impl EpgIndex {
                 exact_cands.push(f);
             }
         }
-        let choose = |candidates: Vec<(usize, i64)>| -> Result<Option<(usize, i64)>, ()> {
+        let choose = |mut candidates: Vec<(usize, i64)>| -> Result<Option<(usize, i64)>, ()> {
             let mut best: Option<(usize, i64)> = None;
             let mut ambiguous = false;
-            let group = ch.group.as_deref().map(country_tags).unwrap_or_default();
+            // Candidatos sem programação futura só participam se nenhum outro tiver guia.
+            if candidates.iter().any(|&(idx, _)| self.future_programs[idx] > 0) {
+                candidates.retain(|&(idx, _)| self.future_programs[idx] > 0);
+            }
+            let mut group = ch.group.as_deref().map(country_tags).unwrap_or_default();
+            group.extend(country_tags(&ch.name));
+            if let Some(name) = ch.tvg_name.as_deref() { group.extend(country_tags(name)); }
             let rank = |idx: usize, delta: i64| (delta == 0, !group.is_disjoint(&self.countries[idx]));
             for (idx, delta) in candidates {
                 match best {

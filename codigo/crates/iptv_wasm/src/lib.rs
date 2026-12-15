@@ -1047,8 +1047,8 @@ impl Engine {
         Ok(self.inner.epg_register_auto_sources(&urls))
     }
 
-    pub fn epg_register_provider_source(&mut self, url: &str) -> String {
-        self.inner.epg_register_provider_source(url)
+    pub fn epg_register_provider_source(&mut self, url: &str, panel_url: Option<String>) -> String {
+        self.inner.epg_register_provider_source(url, panel_url.as_deref())
     }
 
     pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {

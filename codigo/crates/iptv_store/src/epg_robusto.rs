@@ -75,6 +75,7 @@ fn source_from_row(r: &Row<'_>) -> rusqlite::Result<EpgSourceConfig> {
         channel_count: r.get::<_, i64>(7)?.max(0) as u64,
         programme_count: r.get::<_, i64>(8)?.max(0) as u64,
         last_error: r.get(9)?,
+                panel: None,
     })
 }
 
@@ -121,7 +122,9 @@ impl Store {
              ORDER BY priority ASC, name ASC",
         )?;
         let rows = st.query_map([], source_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut sources: Vec<EpgSourceConfig> = rows.collect::<rusqlite::Result<_>>()?;
+        for source in &mut sources { source.panel = self.get_setting(&format!("epg_panel:{}", source.id)).ok().flatten().filter(|p| !p.is_empty()); }
+        Ok(sources)
     }
 
     pub fn epg_source(&self, id: &str) -> Result<Option<EpgSourceConfig>> {
@@ -152,6 +155,34 @@ impl Store {
         Ok(max_p.map_or(0, |p| p + 1))
     }
 
+    /// Move credenciais em texto claro (fontes de guia e a lista pg_urls:*) para o cofre.
+    /// protect devolve a referência pg-secret:// de uma URL sensível. Devolve quantas linhas mudaram.
+    pub fn migrate_plain_epg_urls(&mut self, protect: &dyn Fn(&str) -> Option<String>) -> Result<usize> {
+        let is_plain_sensitive = |url: &str| !url.starts_with("epg-secret://") && iptv_core::m3u::is_sensitive_url(url);
+        let mut changed = 0;
+        for source in self.epg_sources()? {
+            if is_plain_sensitive(&source.url) {
+                if let Some(safe) = protect(&source.url) {
+                    self.conn.execute("UPDATE epg_sources SET url = ?2 WHERE id = ?1", params![source.id, safe])?;
+                    changed += 1;
+                }
+            }
+        }
+        let rows: Vec<(String, String)> = {
+            let mut st = self.conn.prepare("SELECT key, value FROM settings WHERE key LIKE 'epg_urls:%'")?;
+            let found = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            found
+        };
+        for (key, value) in rows {
+            let Ok(list) = serde_json::from_str::<Vec<String>>(&value) else { continue };
+            if !list.iter().any(|u| is_plain_sensitive(u)) { continue; }
+            let safe: Vec<String> = list.iter().filter_map(|u| if is_plain_sensitive(u) { protect(u) } else { Some(u.clone()) }).collect();
+            self.set_setting(&key, &serde_json::to_string(&safe).unwrap_or_else(|_| "[]".into()))?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
     pub fn register_auto_epg_sources(&mut self, urls: &[String]) -> Result<Vec<EpgSourceConfig>> {
         for raw in urls {
             let url = raw.trim();
@@ -167,6 +198,9 @@ impl Store {
                 continue;
             }
             let id = format!("epg:{}", stable_id(url));
+            if self.get_setting(&format!("epg_dismissed:{id}"))?.as_deref() == Some("1") {
+                continue;
+            }
             let prio = self.next_epg_priority()?;
             let host = url
                 .split("://")
@@ -189,13 +223,23 @@ impl Store {
         self.epg_sources()
     }
 
-    pub fn register_provider_epg_source(&mut self, secret_url: &str) -> Result<()> {
+    /// panel_url é a URL legível do mesmo painel (nunca gravada): dela sai só o identificador do painel.
+    pub fn register_provider_epg_source(&mut self, secret_url: &str, panel_url: Option<&str>) -> Result<()> {
         let exists = self.epg_sources()?.iter().any(|s| s.url == secret_url);
         self.register_auto_epg_sources(&[secret_url.to_string()])?;
         if !exists {
             self.conn.execute("UPDATE epg_sources SET name = 'Automático do provedor' WHERE url = ?1", [secret_url])?;
         }
+        if let (Some(panel), Some(source)) = (panel_url.and_then(iptv_core::m3u::panel_key), self.epg_sources()?.into_iter().find(|s| s.url == secret_url)) {
+            self.set_setting(&format!("epg_panel:{}", source.id), &panel)?;
+        }
         Ok(())
+    }
+
+    /// Fonte automática removida pela pessoa: não deve ser registrada nem sondada de novo.
+    pub fn epg_source_dismissed(&self, url: &str) -> Result<bool> {
+        let id = format!("epg:{}", stable_id(url));
+        Ok(self.get_setting(&format!("epg_dismissed:{id}"))?.as_deref() == Some("1"))
     }
 
     pub fn add_manual_epg_source(&mut self, name: &str, url: &str) -> Result<EpgSourceConfig> {
@@ -204,6 +248,7 @@ impl Store {
             return Err(StoreError::Invalid(epg_err::INVALID_URL.into()));
         }
         let id = format!("epg:{}", stable_id(url));
+        self.set_setting(&format!("epg_dismissed:{id}"), "0")?;
         let display = if name.trim().is_empty() {
             url.split("://")
                 .nth(1)
@@ -324,6 +369,9 @@ impl Store {
     }
 
     pub fn remove_epg_source(&mut self, id: &str) -> Result<()> {
+        if self.epg_source(id)?.is_some_and(|s| s.origin == EpgSourceOrigin::AutoPlaylist) {
+            self.set_setting(&format!("epg_dismissed:{id}"), "1")?;
+        }
         self.conn
             .execute("DELETE FROM epg_sources WHERE id = ?1", [id])?;
         self.rebuild_all_epg_bindings(now_unix())?;
@@ -397,7 +445,8 @@ impl Store {
                 future_programs: usize::from(with_progs.contains(c.id.as_str())),
             })
             .collect();
-        let index = EpgIndex::new(&epg_list);
+        let mut index = EpgIndex::new(&epg_list);
+        index.set_panel(all_sources[pos].panel.clone());
 
         let mut higher_indices: Vec<(String, EpgIndex, HashSet<String>)> = Vec::new();
         for hs in &higher_loaded {
@@ -407,7 +456,9 @@ impl Store {
                 .filter(|e| e.future_programs > 0)
                 .map(|e| e.id.clone())
                 .collect();
-            higher_indices.push((hs.id.clone(), EpgIndex::new(&list), ids_with_progs));
+            let mut higher = EpgIndex::new(&list);
+            higher.set_panel(hs.panel.clone());
+            higher_indices.push((hs.id.clone(), higher, ids_with_progs));
         }
 
         let mut has_any_live = false;
@@ -720,7 +771,8 @@ impl Store {
                 .iter()
                 .map(|e| (e.id.as_str(), e.future_programs))
                 .collect();
-            let index = EpgIndex::new(epg_list);
+            let mut index = EpgIndex::new(epg_list);
+            index.set_panel(src.panel.clone());
             let empty_ov = HashMap::new();
             for ch in unmatched {
                 if let Some(m) = index.match_one(ch, &empty_ov) {
@@ -814,7 +866,8 @@ impl Store {
                 if list.is_empty() {
                     continue;
                 }
-                let idx = EpgIndex::new(&list);
+                let mut idx = EpgIndex::new(&list);
+                idx.set_panel(src.panel.clone());
                 if let Some(m) = idx.match_one(&ch, &empty_ov) {
                     let has_progs = list
                         .iter()

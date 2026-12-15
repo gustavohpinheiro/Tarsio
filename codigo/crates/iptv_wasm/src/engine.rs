@@ -4260,6 +4260,7 @@ impl Engine {
             .ok_or(epg_err::IMPORT_NOT_STARTED)?;
         let (guide, st) = job.finish()?;
         self.guide = guide;
+        self.guide.apply_panels(&self.user.epg_sources);
         Ok(
             json!({"epg_channels": st.epg_channels, "programmes": st.programmes, "kept": st.kept, "matched": st.matched, "skipped_invalid": st.skipped_invalid}),
         )
@@ -4297,19 +4298,22 @@ impl Engine {
                 channel_count: 0,
                 programme_count: 0,
                 last_error: None,
+                panel: None,
             });
         }
         self.epg_sources_json()
     }
 
-    pub fn epg_register_provider_source(&mut self, url: &str) -> String {
+    /// `panel_url` é a URL legível do mesmo painel (nunca guardada): só dela sai o identificador do painel.
+    pub fn epg_register_provider_source(&mut self, url: &str, panel_url: Option<&str>) -> String {
         let existed = self.user.epg_sources.iter().any(|s| s.url == url.trim());
         self.epg_register_auto_sources(&[url.to_string()]);
-        if !existed {
-            if let Some(source) = self.user.epg_sources.iter_mut().find(|s| s.url == url.trim()) {
-                source.name = "Automático do provedor".to_string();
-            }
+        let panel = panel_url.and_then(iptv_core::m3u::panel_key);
+        if let Some(source) = self.user.epg_sources.iter_mut().find(|s| s.url == url.trim()) {
+            if !existed { source.name = "Automático do provedor".to_string(); }
+            if panel.is_some() { source.panel = panel; }
         }
+        self.guide.apply_panels(&self.user.epg_sources);
         self.epg_sources_json()
     }
 
@@ -4349,6 +4353,7 @@ impl Engine {
                 channel_count: 0,
                 programme_count: 0,
                 last_error: None,
+                panel: None,
             });
         }
         Ok(self.epg_sources_json())
@@ -4516,13 +4521,8 @@ impl Engine {
             .filter(|ch| !incremental || self.guide.cached_binding(&ch.id).is_none())
             .map(|ch| {
                 let mut item = ch.clone();
-                let id = Url::parse(&ch.url).ok().and_then(|u| {
-                    let parts: Vec<_> = u.path_segments()?.collect();
-                    if parts.len() != 4 || parts[0] != "live" { return None; }
-                    let id = parts[3].split('.').next().unwrap_or_default();
-                    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
-                });
-                item.url = id.map_or_else(String::new, |id| format!("http://provider.invalid/live/u/p/{id}"));
+                // Sem credenciais: só o painel (hash) e o id numérico do stream seguem para o worker.
+                item.url = iptv_core::m3u::xtream_ref_url(&ch.url).unwrap_or_default();
                 item.logo = None;
                 item.catchup = None;
                 item.options = Default::default();
@@ -4557,6 +4557,7 @@ impl Engine {
             src.last_error = stats.incomplete.then(|| "epg_incomplete".to_string());
         }
         self.guide.set_source_data(sid, sg);
+        self.guide.apply_panels(&self.user.epg_sources);
         Ok(json!({
             "epg_channels": stats.epg_channels,
             "programmes": stats.programmes,
@@ -4568,6 +4569,7 @@ impl Engine {
     }
 
     pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.guide.apply_panels(&self.user.epg_sources);
         let job = RematchJob::new(
             &self.guide,
             &self.user.epg_sources,
@@ -4580,6 +4582,7 @@ impl Engine {
     }
 
     pub fn epg_rematch_incremental_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.guide.apply_panels(&self.user.epg_sources);
         let job = RematchJob::new(&self.guide, &self.user.epg_sources, &self.user.epg_overrides, prune_shadowed).incremental();
         self.guide_rematch_job = Some(job);
         self.guide_job_epoch = self.store.epoch;
@@ -5505,6 +5508,7 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.guide.apply_panels(&self.user.epg_sources);
         self.history_seeded.clear();
         self.recommendation_ranker = None;
         self.recommendation_candidates.clear();

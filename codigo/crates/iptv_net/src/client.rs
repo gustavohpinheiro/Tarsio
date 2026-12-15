@@ -46,6 +46,8 @@ impl Default for NetConfig {
 pub struct RequestOpts {
     pub user_agent: Option<String>,
     pub referer: Option<String>,
+    /// Cabeçalho `Range` (ex.: `bytes=0-1023`) para sondagens leves.
+    pub range: Option<String>,
 }
 
 impl RequestOpts {
@@ -54,6 +56,7 @@ impl RequestOpts {
         Self {
             user_agent: source.user_agent.clone(),
             referer: None,
+            range: None,
         }
     }
 
@@ -184,6 +187,16 @@ impl HttpClient {
         }
     }
 
+    /// Sondagem leve: GET com `Range: bytes=0-1023` (aceita 200 ou 206) e corpo limitado a 1 KiB.
+    pub fn probe_range(&self, url: &str, opts: &RequestOpts) -> Result<RemoteMeta, NetError> {
+        let mut opts = opts.clone();
+        opts.range = Some("bytes=0-1023".into());
+        match self.send(url, &opts, false, None, 1024)? {
+            Fetched::Body { meta, .. } => Ok(meta),
+            Fetched::NotModified => Err(NetError::Http(304)),
+        }
+    }
+
     /// GET de arquivo grande (sem o limite de 512 MiB das listas), com requisição condicional:
     /// se `prior` tem `ETag`/`Last-Modified`, o servidor pode responder "não modificado".
     pub fn get_large(
@@ -215,6 +228,9 @@ impl HttpClient {
             }
             if let Some(r) = &opts.referer {
                 req = req.header("Referer", r);
+            }
+            if let Some(r) = &opts.range {
+                req = req.header("Range", r);
             }
             if let Some(p) = prior {
                 if let Some(e) = &p.etag {

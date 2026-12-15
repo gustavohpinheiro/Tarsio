@@ -576,6 +576,7 @@ impl GuideJob {
             channel_count: stats.epg_channels as u64,
             programme_count: stats.kept,
             last_error: None,
+                panel: None,
         };
         let srcs = [src_cfg];
         let ovs = HashMap::new();
@@ -616,6 +617,14 @@ impl Guide {
         self.matched_channels.insert(entry.channel_id.clone());
         if let Some(binding) = entry.binding { self.bindings.insert(entry.channel_id, binding); }
         Ok(())
+    }
+
+    /// Informa a cada índice o painel de origem do guia derivado (só ele casa por id de stream).
+    pub fn apply_panels(&mut self, sources: &[EpgSourceConfig]) {
+        for (id, sg) in &mut self.sources {
+            let panel = sources.iter().find(|s| &s.id == id).and_then(|s| s.panel.clone());
+            sg.index.set_panel(panel);
+        }
     }
 
     pub fn clear_bindings(&mut self) {

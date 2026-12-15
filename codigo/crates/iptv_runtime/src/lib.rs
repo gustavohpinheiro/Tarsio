@@ -19,7 +19,7 @@ pub mod tmdb;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -147,6 +147,8 @@ struct Inner {
     tmdb_embedded_key_rejected: AtomicBool,
     /// Índice local compacto do IMDb (ao lado do banco).
     index_path: PathBuf,
+    /// Até quando (unix) o guia fica em espera por haver reprodução.
+    epg_hold_until: AtomicI64,
 }
 
 /// Executor. Barato de clonar (contagem de referências).
@@ -205,6 +207,7 @@ impl Runtime {
             tmdb_user_key_rejected: AtomicBool::new(false),
             tmdb_embedded_key_rejected: AtomicBool::new(false),
             index_path: db_path.with_file_name("imdb_index.tsv.gz"),
+            epg_hold_until: AtomicI64::new(0),
         });
         // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.
         let weak = Arc::downgrade(&inner);
@@ -221,6 +224,8 @@ impl Runtime {
         let rt = Runtime { inner };
         rt.load_initial_state()?;
         rt.imdb_prepare_resume();
+        // Credenciais de guia gravadas em texto claro por versões antigas passam para o cofre.
+        let _ = lock(&rt.inner.writer).migrate_plain_epg_urls(&|url| rt.inner.protect_epg_url(url));
         rt.spawn_upgrades();
         Ok(rt)
     }
@@ -721,6 +726,7 @@ impl Runtime {
             let _ = writer.set_setting(&meta_key, &serde_json::to_string(&meta).unwrap_or_default());
             let _ = writer.set_setting(&format!("epg_checked:{epg_source_id}"), &now.to_string());
             let _ = writer.set_setting(&format!("epg_backoff:{epg_source_id}"), "0");
+            let _ = writer.set_setting(&format!("epg_fails:{epg_source_id}"), "0");
             if stats.incomplete {
                 writer.record_epg_source_error(epg_source_id, "epg_incomplete")?;
             }
@@ -734,7 +740,8 @@ impl Runtime {
                     _ => e.user_message(),
                 };
                 let _ = lock(&self.inner.writer).record_epg_source_error(epg_source_id, &code);
-                let _ = lock(&self.inner.writer).set_setting(&format!("epg_backoff:{epg_source_id}"), &(unix_now() + 86400).to_string());
+                let fails_key = format!("epg_fails:{epg_source_id}");
+                self.inner.record_epg_failure(&fails_key, &format!("epg_backoff:{epg_source_id}"));
             }
         }
         res
@@ -767,21 +774,15 @@ impl Runtime {
     }
 
     pub fn retry_provider_epg(&self) {
-        let work = self.read(|st| {
-            st.sources().unwrap_or_default().into_iter().filter_map(|source| {
-                let key = st.get_setting(&format!("epg_pending:{}", source.id)).ok().flatten()?;
-                if key.is_empty() { None } else { Some((source, key)) }
-            }).collect::<Vec<_>>()
-        });
-        for (source, key) in work {
-            let job_key = format!("epg-probe:{}", source.id);
-            if lock(&self.inner.jobs).contains_key(&job_key) { continue; }
-            let me = Arc::clone(&self.inner);
-            self.inner.spawn_job(job_key, move |cancel| {
-                if let Ok(Some(url)) = me.secrets.get(&key) { me.probe_provider_epg(&source, &url, cancel); }
-            });
-        }
+        self.inner.spawn_provider_probes();
     }
+
+    /// Chamado enquanto o usuário assiste: adia sondagens e atualizações automáticas do guia por `secs` segundos.
+    pub fn hold_epg_maintenance(&self, secs: i64) {
+        self.inner.epg_hold_until.store(unix_now() + secs, Ordering::Relaxed);
+    }
+
+    pub fn epg_maintenance_on_hold(&self) -> bool { self.inner.epg_on_hold() }
 
     /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
     pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
@@ -1023,6 +1024,29 @@ impl Inner {
     }
 
     /// Executa em uma thread própria, cancelando o trabalho anterior de mesma chave.
+    /// Mantém `epg-probe:*` cancelável e fora da reprodução: a sonda nunca roda dentro da atualização da lista.
+    fn spawn_provider_probes(self: &Arc<Self>) {
+        if self.epg_on_hold() { return; }
+        let work = {
+            let st = lock(&self.reader);
+            st.sources().unwrap_or_default().into_iter().filter_map(|source| {
+                let key = st.get_setting(&format!("epg_pending:{}", source.id)).ok().flatten()?;
+                if key.is_empty() { None } else { Some((source, key)) }
+            }).collect::<Vec<_>>()
+        };
+        for (source, key) in work {
+            let job_key = format!("epg-probe:{}", source.id);
+            if lock(&self.jobs).contains_key(&job_key) { continue; }
+            let me = Arc::clone(self);
+            self.spawn_job(job_key, move |cancel| {
+                if me.epg_on_hold() { return; }
+                if let Ok(Some(url)) = me.secrets.get(&key) { me.probe_provider_epg(&source, &url, cancel); }
+            });
+        }
+    }
+
+    fn epg_on_hold(&self) -> bool { self.epg_hold_until.load(Ordering::Relaxed) > unix_now() }
+
     fn spawn_job(self: &Arc<Self>, key: String, f: impl FnOnce(&Arc<AtomicBool>) + Send + 'static) {
         let id = self.next_job.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1066,6 +1090,7 @@ impl Inner {
                     while lock(&me.imdb).running && !cancel.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(250)); }
                     if !cancel.load(Ordering::Relaxed) { me.run_fetch(source, cancel); }
                     else { lock(&me.busy).remove(&source.id); }
+                    me.spawn_provider_probes();
                 });
             }
             Effect::ParseM3u { source_id, bytes } => {
@@ -1296,11 +1321,22 @@ impl Inner {
         let _ = w.register_auto_epg_sources(&epg_urls);
         if !fetched.epg_urls.is_empty() { let _ = w.set_setting(&format!("epg_pending:{}", source.id), ""); }
         let _ = w.update_epg_bindings(&source.id, unix_now());
+        if let Some(url) = candidate.as_deref() { self.stash_provider_candidate(&mut w, source, url); }
         drop(w);
-        if let Some(url) = candidate {
-            self.probe_provider_epg(source, &url, cancel);
-        }
+        let _ = cancel;
         Ok(stats)
+    }
+
+    /// Guarda a URL derivada no cofre e marca a fonte como pendente de sondagem (sem rede aqui).
+    fn stash_provider_candidate(&self, w: &mut Store, source: &Source, url: &str) {
+        let hash = iptv_core::m3u::stable_id(url);
+        let secret_key = format!("epg-provider:{hash}");
+        let stored_url = format!("epg-secret://{secret_key}");
+        if w.epg_sources().ok().is_some_and(|sources| sources.iter().any(|s| s.url == stored_url)) { return; }
+        // Guia automático que a pessoa removeu não volta a ser sondado.
+        if w.epg_source_dismissed(&stored_url).unwrap_or(false) { return; }
+        if self.secrets.set(&secret_key, url).is_err() { return; }
+        let _ = w.set_setting(&format!("epg_pending:{}", source.id), &secret_key);
     }
 
     fn protect_epg_url(&self, url: &str) -> Option<String> {
@@ -1315,36 +1351,57 @@ impl Inner {
     }
 
     fn probe_provider_epg(&self, source: &Source, url: &str, cancel: &Arc<AtomicBool>) {
-        if cancel.load(Ordering::Relaxed) { return; }
+        if cancel.load(Ordering::Relaxed) || self.epg_on_hold() { return; }
         let hash = iptv_core::m3u::stable_id(url);
         let secret_key = format!("epg-provider:{hash}");
         let stored_url = format!("epg-secret://{secret_key}");
         let backoff_key = format!("epg_probe:{hash}");
-        {
+        let fails_key = format!("epg_probe_fails:{hash}");
+        let pending_key = format!("epg_pending:{}", source.id);
+        let sources = {
             let reader = lock(&self.reader);
-            if reader.epg_sources().ok().is_some_and(|sources| sources.iter().any(|s| s.url == stored_url)) { return; }
+            let known = reader.epg_sources().unwrap_or_default();
+            if known.iter().any(|s| s.url == stored_url) || reader.epg_source_dismissed(&stored_url).unwrap_or(false) {
+                drop(reader);
+                let _ = lock(&self.writer).set_setting(&pending_key, "");
+                return;
+            }
             if reader.get_setting(&backoff_key).ok().flatten().and_then(|s| s.parse::<i64>().ok()).is_some_and(|until| until > unix_now()) { return; }
-        }
-        let mut http = sync::client_for(source, &self.net_cfg, &[]);
+            reader.sources().unwrap_or_default()
+        };
+        // Mesmo cliente, user agent e política de redirecionamento do download do guia.
+        let mut http = iptv_net::HttpClient::new(&sources, self.net_cfg.clone());
         if let Ok(parsed) = url::Url::parse(url) {
             if let Some(host) = parsed.host_str() { http.allow_host(host); }
         }
         if self.secrets.set(&secret_key, url).is_err() { return; }
-        let _ = lock(&self.writer).set_setting(&format!("epg_pending:{}", source.id), &secret_key);
-        if http.head_meta(url, &RequestOpts::default()).is_err() {
-            let _ = lock(&self.writer).set_setting(&backoff_key, &(unix_now() + 86400).to_string());
+        let _ = lock(&self.writer).set_setting(&pending_key, &secret_key);
+        if http.probe_range(url, &RequestOpts::default()).is_err() {
+            if cancel.load(Ordering::Relaxed) { return; }
+            self.record_epg_failure(&fails_key, &backoff_key);
             return;
         }
-        if cancel.load(Ordering::Relaxed) { return; }
+        if cancel.load(Ordering::Relaxed) || self.epg_on_hold() { return; }
         {
             let reader = lock(&self.reader);
             if reader.source(&source.id).ok().flatten().is_none()
-                || reader.get_setting(&format!("epg_pending:{}", source.id)).ok().flatten().as_deref() != Some(secret_key.as_str()) { return; }
+                || reader.get_setting(&pending_key).ok().flatten().as_deref() != Some(secret_key.as_str()) { return; }
         }
         let mut writer = lock(&self.writer);
-        if writer.register_provider_epg_source(&stored_url).is_ok() {
-            let _ = writer.set_setting(&format!("epg_pending:{}", source.id), "");
+        if writer.register_provider_epg_source(&stored_url, Some(url)).is_ok() {
+            let _ = writer.set_setting(&pending_key, "");
+            let _ = writer.set_setting(&fails_key, "0");
+            let _ = writer.set_setting(&backoff_key, "0");
         }
+    }
+
+    /// Recuo exponencial persistente: 15 min, 30 min, 1 h, 2 h, 4 h e no máximo 6 h.
+    fn record_epg_failure(&self, fails_key: &str, backoff_key: &str) {
+        let fails = lock(&self.reader).get_setting(fails_key).ok().flatten().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0).saturating_add(1).min(6);
+        let wait = (900i64 << (fails - 1)).min(6 * 3600);
+        let mut w = lock(&self.writer);
+        let _ = w.set_setting(fails_key, &fails.to_string());
+        let _ = w.set_setting(backoff_key, &(unix_now() + wait).to_string());
     }
 
     // --------------------------------------------------------------------- EPG
