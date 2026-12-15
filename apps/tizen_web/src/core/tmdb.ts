@@ -133,7 +133,7 @@ export class RateLimiter {
 /** A chave foi recusada (401): aborta a execução inteira. */
 class TmdbAuthError extends Error { constructor(message: string, readonly code = 'unknown') { super(message); } }
 /** Esgotou as tentativas deste item: ele é pulado (não é gravado, tenta de novo na próxima vez). */
-class TmdbSkip extends Error { constructor(message: string, readonly code = 'unknown') { super(message); } }
+class TmdbSkip extends Error { constructor(message: string, readonly code = 'unknown', readonly transient = false) { super(message); } }
 
 type Reply = { status: 'ok'; body: string } | { status: 'missing'; code: string };
 
@@ -162,6 +162,10 @@ const CANCEL_UNTIL_KEY = 'tmdb-cancel-until';
 const READY_KEY = 'tmdb-ready-at';
 const RETRY_KEY = 'tmdb-retry-at';
 const OUTAGE_KEY = 'tmdb-outage-since';
+const OUTAGE_COUNT_KEY = 'tmdb-outage-count';
+const OUTAGE_LAST_KEY = 'tmdb-outage-last';
+const RETRY_COUNT_KEY = 'tmdb-retry-count';
+const RETRY_STEPS = [900, 3600, 21600, 86400];
 const OUTAGE_FALLBACK_SECS = 3 * 86400;
 
 /** Tira URLs e a chave de um texto de erro (nada disso vai para a tela nem para o console). */
@@ -185,6 +189,8 @@ export class TmdbManager {
   private userAuthFailed = false;
   private embeddedAuthFailed = false;
   private readonly sleep: SleepFn;
+  private scanSuccess = 0;
+  private transientFailures = 0;
   private readonly embeddedKey: string;
   private readonly relayUrl: string;
   private readonly serverLimiter: RateLimiter;
@@ -368,7 +374,7 @@ export class TmdbManager {
   canUseImdbFallback(): boolean {
     if (!this.meta.auto || !this.hasKey()) return true;
     const since = this.d.store.load(OUTAGE_KEY, 0);
-    return !since || this.d.nowSec() - since >= OUTAGE_FALLBACK_SECS;
+    return since ? this.d.store.load(OUTAGE_COUNT_KEY, 0) >= 2 && this.d.store.load(OUTAGE_LAST_KEY, 0) - since >= OUTAGE_FALLBACK_SECS : !this.state.error;
   }
 
   private emit(): void {
@@ -401,7 +407,7 @@ export class TmdbManager {
   async redoForImdb(): Promise<boolean> {
     if (!this.supported || !this.hasKey() || this.state.running) return false;
     await this.run(true);
-    if (this.state.error && this.authFailed && this.relayUrl) await this.run(true, undefined, SERVER_KEY);
+    if (this.state.error && this.authFailed && this.relayUrl) await this.run(false, undefined, SERVER_KEY);
     return true;
   }
 
@@ -470,11 +476,12 @@ export class TmdbManager {
     const url = server ? this.relayUrl + '/tmdb' + path + (scan ? (path.indexOf('?') >= 0 ? '&' : '?') + 'tarsio_class=scan' : '') : TMDB_API + path + (bearer ? '' : (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
     const headers: Record<string, string> = bearer ? { Authorization: 'Bearer ' + key, Accept: 'application/json' } : { Accept: 'application/json' };
     let code = 'unknown';
+    let status = 0;
     for (let attempt = 0; attempt < tries; attempt++) {
       if (signal?.aborted) throw new Error('cancelado');
       if (scan) await this.serverLimiter.take(signal);
       else if (limiter) await limiter.take(signal);
-      let status = 0;
+      status = 0;
       let retryAfter: string | null = null;
       let body = '';
       try {
@@ -526,13 +533,13 @@ export class TmdbManager {
       if (status) code = diagnosticKey(this.raw, `HTTP ${status}`) ?? (status === 401 ? 'auth' : 'unknown');
       const decision = this.raw.tmdb_response(status, false, attempt, tries);
       if (decision === 'ok') return { status: 'ok', body };
-      if (decision === 'missing') return { status: 'missing', code };
+      if (decision === 'missing' || (server && (status === 400 || status === 422))) return { status: 'missing', code };
       if (decision === 'auth') throw new TmdbAuthError(tr('tmdb.key_rejected'), code);
       if (decision === 'skip') break;
       const secs = decision === 'throttle' ? retryDelaySecs(this.raw, retryAfter, attempt) : this.raw.tmdb_retry_secs(null, attempt, false);
       await this.sleep(secs * 1000, signal);
     }
-    throw new TmdbSkip('falha', code);
+    throw new TmdbSkip('falha', code, status === 0 || status === 429 || status >= 500);
   }
 
   // ------------------------------------------------------------------- run
@@ -550,6 +557,8 @@ export class TmdbManager {
     this.ctl = cancellation();
     this.state = { running: true, phase: 'checking', done: 0, total: 0, confirmed: 0, error: null };
     this.pending = [];
+    this.scanSuccess = 0;
+    this.transientFailures = 0;
     this.emit();
     let err: unknown = null;
     try {
@@ -569,6 +578,13 @@ export class TmdbManager {
     }
     if (!err && this.ctl.signal.aborted) err = new Error('cancelado');
     const cancelled = err instanceof Error && err.message === 'cancelado';
+    if (err && !cancelled && this.scanSuccess === 0 && this.transientFailures > 0) {
+      try {
+        const path = key === SERVER_KEY ? '/configuration?tarsio_probe=1' : '/configuration';
+        const probe = await this.request(path, key, this.ctl.signal, 1, this.serverLimiter);
+        if (probe.status === 'ok') this.scanSuccess++;
+      } catch { /* a indisponibilidade continua sem confirmação de serviço */ }
+    }
     if (!err || !this.paused) {
       try {
         await this.ratingsPhase(!!err);
@@ -585,13 +601,26 @@ export class TmdbManager {
         this.state.error = msg === 'cancelado' ? null : this.scrubSafe(msg, key);
       }
       if (!cancelled) {
-        this.d.store.save(RETRY_KEY, this.d.nowSec() + 900);
-        if (!this.d.store.load(OUTAGE_KEY, 0)) this.d.store.save(OUTAGE_KEY, this.d.nowSec());
+        const attempts = this.d.store.load(RETRY_COUNT_KEY, 0) + 1;
+        this.d.store.save(RETRY_COUNT_KEY, attempts);
+        this.d.store.save(RETRY_KEY, this.d.nowSec() + RETRY_STEPS[Math.min(attempts - 1, RETRY_STEPS.length - 1)]);
+        if (this.scanSuccess > 0) {
+          this.d.store.save(OUTAGE_KEY, 0);
+          this.d.store.save(OUTAGE_COUNT_KEY, 0);
+          this.d.store.save(OUTAGE_LAST_KEY, 0);
+        } else if (this.transientFailures > 0) {
+          if (!this.d.store.load(OUTAGE_KEY, 0)) this.d.store.save(OUTAGE_KEY, this.d.nowSec());
+          this.d.store.save(OUTAGE_COUNT_KEY, this.d.store.load(OUTAGE_COUNT_KEY, 0) + 1);
+          this.d.store.save(OUTAGE_LAST_KEY, this.d.nowSec());
+        }
       }
     }
     if (!err && !cancelled) {
       this.d.store.save(RETRY_KEY, 0);
       this.d.store.save(OUTAGE_KEY, 0);
+      this.d.store.save(OUTAGE_COUNT_KEY, 0);
+      this.d.store.save(OUTAGE_LAST_KEY, 0);
+      this.d.store.save(RETRY_COUNT_KEY, 0);
       this.d.store.save(RESUME_KEY, false);
       this.d.store.save(RESUME_FORCE_KEY, false);
       this.d.store.save(READY_KEY, this.d.nowSec());
@@ -623,12 +652,14 @@ export class TmdbManager {
           const rec = await this.checkOne(queue[i], key, signal, limiter);
           fails = 0;
           oks++;
+          this.scanSuccess++;
           this.pending.push(rec);
           if (/"tmdb_id":[1-9]/.test(rec) && /"imdb_id":"tt/.test(rec)) this.state.confirmed++;
           if (this.pending.length >= this.limits.flush) await this.flush();
         } catch (e) {
           if (e instanceof TmdbSkip) {
             skipped++;
+            if (e.transient) this.transientFailures++;
             // sem acesso nenhum depois de vários itens seguidos: não adianta insistir
             if (this.raw.tmdb_stop_failures(++fails, oks)) {
               stop = new Error(`${tr('tmdb.net_error')} [${e.code}]`);

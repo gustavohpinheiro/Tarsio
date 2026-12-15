@@ -59,6 +59,7 @@ impl From<RuntimeError> for FfiError {
             RuntimeError::AuthFailed => FfiError::AuthFailed,
             RuntimeError::Cancelled => FfiError::Cancelled,
             RuntimeError::Invalid(m) => FfiError::Invalid { detail: m },
+            other @ (RuntimeError::TmdbAuth | RuntimeError::TmdbUnavailable(_) | RuntimeError::TmdbPartial) => FfiError::Invalid { detail: other.user_message() },
             other @ RuntimeError::Net(_) => FfiError::Net {
                 detail: other.user_message(),
             },

@@ -18,6 +18,7 @@ use crate::error::NetError;
 pub const ERR_CANCELLED: &str = "cancelado";
 /// Mensagem de [`Fetcher::get`] quando a chave foi recusada (401).
 pub const ERR_KEY: &str = "chave_invalida";
+const ERR_REJECTED: &str = "consulta_recusada";
 
 /// Tentativas por requisição (429 e erros transitórios).
 const MAX_TRIES: u32 = 6;
@@ -31,6 +32,8 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 25;
 pub enum TmdbError {
     #[error("chave do TMDb recusada")]
     InvalidKey,
+    #[error("consulta TMDb recusada")]
+    Rejected,
     #[error("cancelado")]
     Cancelled,
     #[error("rede: {0}")]
@@ -183,6 +186,16 @@ impl TmdbClient {
 
     /// GET de `path` (com consulta, sem a chave). `Ok(None)` = 404.
     pub fn fetch(&self, path: &str) -> Result<Option<String>, TmdbError> {
+        self.fetch_attempts(path, MAX_TRIES)
+    }
+
+    /// Confirma se o serviço responde sem depender do cache de configuração do proxy.
+    pub fn probe(&self) -> bool {
+        let path = if self.relay { "/configuration?tarsio_probe=1" } else { "/configuration" };
+        matches!(self.fetch_attempts(path, 1), Ok(Some(_)))
+    }
+
+    fn fetch_attempts(&self, path: &str, max_tries: u32) -> Result<Option<String>, TmdbError> {
         let url = self.url(path);
         let auth = format!("Bearer {}", self.key);
         let headers: Vec<(&str, &str)> = if self.bearer {
@@ -194,7 +207,7 @@ impl TmdbClient {
             vec![("Accept", "application/json")]
         };
         let mut last = NetError::Http(0);
-        for attempt in 0..MAX_TRIES {
+        for attempt in 0..max_tries {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(TmdbError::Cancelled);
             }
@@ -207,21 +220,26 @@ impl TmdbClient {
                         return Ok(Some(String::from_utf8_lossy(&r.body).into_owned()));
                     }
                     404 => return Ok(None),
+                    400 | 422 if self.relay => return Ok(None),
                     401 => return Err(TmdbError::InvalidKey),
                     429 => {
+                        if attempt + 1 == max_tries { last = NetError::Http(429); break; }
                         self.retries.fetch_add(1, Ordering::Relaxed);
                         let secs = r.retry_after.unwrap_or(2u64 << attempt.min(4)).max(1);
                         self.sleep(Duration::from_secs(secs).min(MAX_RETRY_WAIT))?;
                         last = NetError::Http(429);
                     }
                     500..=599 => {
+                        if attempt + 1 == max_tries { last = NetError::Http(r.status); break; }
                         self.retries.fetch_add(1, Ordering::Relaxed);
                         self.sleep(Duration::from_secs(1u64 << attempt.min(4)))?;
                         last = NetError::Http(r.status);
                     }
+                    400..=499 => return Err(TmdbError::Rejected),
                     s => return Err(TmdbError::Net(NetError::Http(s).to_string())),
                 },
                 Err(e) => {
+                    if attempt + 1 == max_tries { last = e; break; }
                     self.retries.fetch_add(1, Ordering::Relaxed);
                     self.sleep(Duration::from_secs(1u64 << attempt.min(3)))?;
                     last = e;
@@ -244,6 +262,7 @@ impl Fetcher for TmdbClient {
         self.fetch(path).map_err(|e| match e {
             TmdbError::Cancelled => ERR_CANCELLED.to_string(),
             TmdbError::InvalidKey => ERR_KEY.to_string(),
+            TmdbError::Rejected => ERR_REJECTED.to_string(),
             TmdbError::Net(m) => m,
         })
     }
@@ -311,6 +330,8 @@ pub fn check_items(
                         fatal = Some(TmdbError::Cancelled);
                     } else if m == ERR_KEY {
                         fatal = Some(TmdbError::InvalidKey);
+                    } else if m == ERR_REJECTED {
+                        fatal = Some(TmdbError::Rejected);
                     } else {
                         summary.failed += 1;
                         streak += 1;
@@ -387,6 +408,19 @@ mod tests {
             &f.base,
             rate,
         )
+    }
+
+    #[test]
+    fn proxy_rejeicoes_permanentes_sao_negativas_e_sonda_nao_usa_cache() {
+        let f = serve(|p, _| {
+            if p.contains("configuration?tarsio_probe=1") { (200, None, "{}".into()) }
+            else if p.contains("movie/1") { (400, None, "{}".into()) }
+            else { (422, None, "{}".into()) }
+        });
+        let c = TmdbClient::with_relay(&NetConfig::default(), Arc::new(AtomicBool::new(false)), &f.base);
+        assert!(c.fetch("/movie/1").unwrap().is_none());
+        assert!(c.fetch("/movie/2").unwrap().is_none());
+        assert!(c.probe());
     }
 
     #[test]

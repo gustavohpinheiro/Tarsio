@@ -28,6 +28,11 @@ const SETTING_FORCE: &str = "tmdb.resume_force";
 const SETTING_CANCEL_UNTIL: &str = "tmdb.cancel_until";
 const SETTING_RETRY_UNTIL: &str = "tmdb.retry_until";
 const SETTING_OUTAGE_SINCE: &str = "tmdb.outage_since";
+const SETTING_OUTAGE_COUNT: &str = "tmdb.outage_count";
+const SETTING_OUTAGE_LAST: &str = "tmdb.outage_last";
+const SETTING_RETRY_COUNT: &str = "tmdb.retry_count";
+const SETTING_LAST_KIND: &str = "tmdb.last_failure_kind";
+const RETRY_STEPS: [i64; 4] = [900, 3600, 21600, 86400];
 const FALLBACK_OUTAGE_SECS: i64 = 3 * 86400;
 pub const SETTING_READY_AT: &str = "tmdb.ready_at";
 /// Base alternativa da API (testes; vazio = oficial).
@@ -90,6 +95,7 @@ fn user_error(e: &TmdbError) -> Option<String> {
         TmdbError::InvalidKey => {
             Some("Chave do TMDb recusada. Confira a chave nas configurações.".into())
         }
+        TmdbError::Rejected => Some("Consulta TMDb recusada".into()),
         TmdbError::Net(m) => Some(format!("TMDb: {m}")),
     }
 }
@@ -288,7 +294,6 @@ impl Runtime {
             s.get_setting(SETTING_PENDING).ok().flatten().as_deref() == Some("1"),
             [SETTING_CANCEL_UNTIL, SETTING_RETRY_UNTIL].iter().any(|key| s.get_setting(key).ok().flatten().and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| t > unix_now())),
         ));
-        // só depois de uma primeira passagem do IMDb (a conferência complementa o casamento)
         if !auto || deferred {
             return false;
         }
@@ -331,7 +336,7 @@ impl Runtime {
         self.inner.spawn_job("tmdb".into(), move |cancel| {
             let r = me.run_tmdb(&key, cancel, force);
             if r.is_ok() { me.tmdb_record_success(); me.write(|s| { let _ = s.set_setting(SETTING_PENDING, "0"); let _ = s.set_setting(SETTING_FORCE, "0"); let _ = s.set_setting(SETTING_READY_AT, &unix_now().to_string()); }); }
-            else if !matches!(r, Err(RuntimeError::Cancelled)) { me.tmdb_record_failure(); me.write(|s| { let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(900).to_string()); }); }
+            else if !matches!(r, Err(RuntimeError::Cancelled)) { me.tmdb_record_error(r.as_ref().err().unwrap()); }
             {
                 let mut s = lock(&me.inner.tmdb);
                 s.running = false;
@@ -359,7 +364,7 @@ impl Runtime {
             self.write(|s| s.tmdb_clear())?;
         }
         let queue = self.read(|s| s.tmdb_queue(all))?;
-        lock(&self.inner.tmdb).total = queue.len() as u32;
+        { let mut state = lock(&self.inner.tmdb); state.total = queue.len() as u32; state.done = 0; }
         self.inner.emit(RuntimeEvent::TmdbChanged);
 
         let mut result: Result<(), RuntimeError> = Ok(());
@@ -398,11 +403,15 @@ impl Runtime {
                 self.write(|s| { s.tmdb_save(&buf)?; s.tmdb_apply_known(now)?; Ok::<_, iptv_store::error::StoreError>(()) })?;
             }
             match out {
-                Ok(summary) if summary.failed > 0 => result = Err(RuntimeError::Invalid("TMDb indisponível; tente novamente mais tarde".into())),
+                Ok(summary) if summary.failed > 0 && summary.done > 0 => result = Err(RuntimeError::TmdbPartial),
+                Ok(summary) if summary.failed > 0 => result = Err(if client.probe() { RuntimeError::TmdbPartial } else { RuntimeError::TmdbUnavailable("tente novamente mais tarde".into()) }),
                 Ok(_) => {}
                 Err(e) => result = Err(match e {
                     TmdbError::Cancelled => RuntimeError::Cancelled,
-                    other => RuntimeError::Invalid(user_error(&other).unwrap_or_default()),
+                    TmdbError::InvalidKey => RuntimeError::TmdbAuth,
+                    TmdbError::Rejected => RuntimeError::Invalid("Consulta TMDb recusada".into()),
+                    TmdbError::Net(message) if lock(&self.inner.tmdb).done > 0 => { let _ = message; RuntimeError::TmdbPartial },
+                    TmdbError::Net(message) => if client.probe() { RuntimeError::TmdbPartial } else { RuntimeError::TmdbUnavailable(message) },
                 }),
             }
         }
@@ -421,21 +430,47 @@ impl Runtime {
         result
     }
 
-    pub(crate) fn tmdb_record_failure(&self) {
+    pub(crate) fn tmdb_record_error(&self, error: &RuntimeError) {
+        let has_success = lock(&self.inner.tmdb).done > 0;
         self.write(|s| {
-            let existing = s.get_setting(SETTING_OUTAGE_SINCE).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-            if existing <= 0 { let _ = s.set_setting(SETTING_OUTAGE_SINCE, &unix_now().to_string()); }
-            let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(900).to_string());
+            let read = |key| s.get_setting(key).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            let retry = read(SETTING_RETRY_COUNT).saturating_add(1);
+            let since = read(SETTING_OUTAGE_SINCE);
+            let count = read(SETTING_OUTAGE_COUNT).saturating_add(1);
+            let delay = RETRY_STEPS[(retry.saturating_sub(1) as usize).min(RETRY_STEPS.len() - 1)];
+            let kind = match error { RuntimeError::TmdbAuth => "auth", RuntimeError::TmdbPartial => "partial", RuntimeError::TmdbUnavailable(_) => "outage", _ => "other" };
+            let _ = s.set_setting(SETTING_LAST_KIND, kind);
+            let _ = s.set_setting(SETTING_RETRY_COUNT, &retry.to_string());
+            let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(delay).to_string());
+            if has_success || matches!(error, RuntimeError::TmdbPartial) {
+                let _ = s.set_setting(SETTING_OUTAGE_SINCE, "0");
+                let _ = s.set_setting(SETTING_OUTAGE_COUNT, "0");
+                let _ = s.set_setting(SETTING_OUTAGE_LAST, "0");
+            } else if matches!(error, RuntimeError::TmdbUnavailable(_)) {
+                if since <= 0 { let _ = s.set_setting(SETTING_OUTAGE_SINCE, &unix_now().to_string()); }
+                let _ = s.set_setting(SETTING_OUTAGE_COUNT, &count.to_string());
+                let _ = s.set_setting(SETTING_OUTAGE_LAST, &unix_now().to_string());
+            }
         });
     }
 
     pub(crate) fn tmdb_fallback_allowed(&self) -> bool {
-        let since = self.read(|s| s.get_setting(SETTING_OUTAGE_SINCE).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0));
-        since <= 0 || unix_now().saturating_sub(since) >= FALLBACK_OUTAGE_SECS
+        let (since, count, last, kind) = self.read(|s| {
+            let read = |key| s.get_setting(key).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            (read(SETTING_OUTAGE_SINCE), read(SETTING_OUTAGE_COUNT), read(SETTING_OUTAGE_LAST), s.get_setting(SETTING_LAST_KIND).ok().flatten().unwrap_or_default())
+        });
+        if since <= 0 { !matches!(kind.as_str(), "auth" | "other") }
+        else { count >= 2 && last.saturating_sub(since) >= FALLBACK_OUTAGE_SECS }
     }
 
     pub(crate) fn tmdb_record_success(&self) {
-        self.write(|s| { let _ = s.set_setting(SETTING_OUTAGE_SINCE, "0"); });
+        self.write(|s| {
+            let _ = s.set_setting(SETTING_OUTAGE_SINCE, "0");
+            let _ = s.set_setting(SETTING_OUTAGE_COUNT, "0");
+            let _ = s.set_setting(SETTING_OUTAGE_LAST, "0");
+            let _ = s.set_setting(SETTING_RETRY_COUNT, "0");
+            let _ = s.set_setting(SETTING_LAST_KIND, "");
+        });
     }
 
     pub fn tmdb_stop_until(&self) -> Option<i64> { self.read(|s| s.get_setting(SETTING_CANCEL_UNTIL).ok().flatten().and_then(|v| v.parse().ok())) }

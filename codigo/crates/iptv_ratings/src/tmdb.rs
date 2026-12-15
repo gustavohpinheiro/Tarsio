@@ -38,7 +38,7 @@ pub const TOP_CANDIDATES: usize = 5;
 /// Limite de requisições por segundo (gentil com a API; o limite deles é maior).
 pub const MAX_REQUESTS_PER_SEC: u32 = 20;
 /// Requisições médias por item na primeira passagem (estimativa de tempo).
-pub const AVG_REQUESTS_PER_ITEM: f64 = 2.6;
+pub const AVG_REQUESTS_PER_ITEM: f64 = 4.0;
 /// Valor de `Confidence` gravado quando a capa confirmou o título (`capa`).
 pub const CONFIDENCE_POSTER: u8 = 5;
 /// `by` gravado em [`TmdbRecord`]: confirmado pela capa.
@@ -567,8 +567,8 @@ impl Session {
     /// Passa para a próxima tentativa de busca (ou termina sem achar): sem resultado, alarga a
     /// busca; com resultados que não batem, só repete sem o ano (pode estar errado na lista).
     fn advance(&mut self, attempt: usize, had_hits: bool) {
-        let _ = had_hits;
-        if attempt + 1 < self.attempts.len() {
+        let stop_with_hits = !self.item.poster.is_empty() && had_hits && self.attempts[attempt].1.is_none();
+        if attempt + 1 < self.attempts.len() && !stop_with_hits {
             self.start_search(attempt + 1);
         } else {
             self.finish(Outcome::NotFound);
@@ -648,6 +648,7 @@ impl Session {
             let title_key = clean_title(&self.item.title).key;
             let matches: Vec<_> = hits.iter().filter(|h| {
                 h.id != 0 && [h.title.as_deref(), h.original_title.as_deref()].into_iter().flatten().any(|t| clean_title(t).key == title_key)
+                    && (self.item.kind != Kind::Series || self.item.year.is_some() || h.original_title.as_deref().is_some_and(|t| clean_title(t).key == title_key))
                     && self.item.year.is_none_or(|year| year_of(&h.release_date) == Some(year))
             }).collect();
             if matches.len() == 1 {
@@ -751,6 +752,24 @@ mod tests {
     const CHAO_SEARCH: &str = r#"{"page":1,"results":[
         {"id":1111,"title":"ChaO","release_date":"2025-04-02","poster_path":"/outra.jpg"},
         {"id":2222,"title":"Chão","release_date":"2019-08-01","poster_path":"/chao.jpg"}]}"#;
+
+    #[test]
+    fn serie_sem_ano_exige_titulo_original() {
+        let item = make_lookup_item(Kind::Series, "Casa", None, None).unwrap();
+        let mut s = Session::new(item.clone());
+        let translated = r#"{"results":[{"id":7,"name":"Casa","original_name":"Home"}]}"#;
+        s.feed(translated);
+        s.feed(translated);
+        assert!(matches!(s.step(), Step::Done(Outcome::NotFound)));
+        let mut original = Session::new(item);
+        original.feed(r#"{"results":[{"id":7,"name":"Casa","original_name":"Casa"}]}"#);
+        assert!(matches!(original.step(), Step::Fetch(ref p) if p.contains("/tv/7?")));
+        let item_with_year = make_lookup_item(Kind::Series, "Casa (2020)", None, None).unwrap();
+        assert_eq!(item_with_year.year, Some(2020));
+        let mut dated = Session::new(item_with_year);
+        dated.feed(r#"{"results":[{"id":7,"name":"Casa","original_name":"Home","first_air_date":"2020-01-01"}]}"#);
+        assert!(matches!(dated.step(), Step::Fetch(ref p) if p.contains("/tv/7?")));
+    }
 
     #[test]
     fn identidade_sem_capa_exige_titulo_unico_e_ano() {
@@ -1084,6 +1103,6 @@ mod tests {
     #[test]
     fn estimativa_de_tempo() {
         assert_eq!(estimate_secs(0), 0);
-        assert_eq!(estimate_secs(1000), 130);
+        assert_eq!(estimate_secs(1000), 200);
     }
 }

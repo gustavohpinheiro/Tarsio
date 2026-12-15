@@ -24,10 +24,10 @@ describe('regras puras', () => {
     }
   });
 
-  it('estimativa: ceil(n * 2,6 / 20)', () => {
+  it('estimativa: ceil(n * 4 / 20)', () => {
     expect(estimateSecs(rules, 0)).toBe(0);
-    expect(estimateSecs(rules, 100)).toBe(13);
-    expect(estimateSecs(rules, 20)).toBe(3);
+    expect(estimateSecs(rules, 100)).toBe(20);
+    expect(estimateSecs(rules, 20)).toBe(4);
   });
 
   it('Retry-After: segundos, padrão 2·2^tentativa, teto de 60 s', () => {
@@ -202,6 +202,46 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.n.calls).toHaveLength(0);
   });
 
+  it('usa recuo crescente e exige falhas repetidas durante três dias', async () => {
+    let now = NOW;
+    const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }), { nowSec: () => now });
+    s.tm.setKey(KEY);
+    for (const delay of [900, 3600, 21600, 86400]) {
+      await s.tm.run(false);
+      expect(s.store.load('tmdb-retry-at', 0) - now).toBe(delay);
+      now += delay;
+    }
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    now = NOW + 3 * 86400;
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    await s.tm.run(false);
+    expect(s.tm.canUseImdbFallback()).toBe(true);
+  });
+
+  it('erro persistente de um título não mantém indisponibilidade após serviço responder', async () => {
+    let now = NOW;
+    const s = setup((url, n) => {
+      if (url.pathname.endsWith('/configuration')) return { status: 200, body: '{}' };
+      if (url.searchParams.get('query')?.startsWith('Sem Registro')) return { status: 503 };
+      return goodTmdb(url, n);
+    }, { nowSec: () => now });
+    s.tm.setKey(KEY); s.tm.setAll(true);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.store.load('tmdb-outage-since', 0)).toBe(0);
+    now += 3 * 86400;
+    await s.tm.run(false);
+    expect(s.store.load('tmdb-outage-since', 0)).toBe(0);
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+  });
+
+  it('guarda 400 do relay como resultado negativo', async () => {
+    const s = setup(() => ({ status: 400 }), { relayUrl: 'https://relay.invalid', noImdb: true });
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.tm.counts.checked).toBeGreaterThan(0);
+  });
+
   it('fila pequena limitada pelo servidor mantém recuo e não vira sucesso', async () => {
     const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }));
     s.tm.setKey(KEY);
@@ -213,12 +253,14 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
 
   it('mantém a reserva adiada após erro transitório e libera após três dias', async () => {
     let now = NOW;
-    const s = setup(() => ({ status: 401 }), { nowSec: () => now });
+    const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }), { nowSec: () => now });
     s.tm.setKey(KEY);
     await s.tm.run(false);
     expect(s.tm.state.error).toBeTruthy();
     expect(s.tm.canUseImdbFallback()).toBe(false);
     now += 3 * 86400;
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    await s.tm.run(false);
     expect(s.tm.canUseImdbFallback()).toBe(true);
   });
 

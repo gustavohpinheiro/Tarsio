@@ -23,6 +23,12 @@ pub enum RuntimeError {
     Io(String),
     #[error("operação cancelada")]
     Cancelled,
+    #[error("Chave do TMDb recusada. Confira a chave nas configurações.")]
+    TmdbAuth,
+    #[error("TMDb: {0}")]
+    TmdbUnavailable(String),
+    #[error("TMDb parcialmente indisponível; tente novamente mais tarde")]
+    TmdbPartial,
 }
 
 impl From<SecretError> for RuntimeError {

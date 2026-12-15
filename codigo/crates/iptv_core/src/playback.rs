@@ -155,7 +155,7 @@ pub fn tmdb_auto_eligible(supported: bool, running: bool, auth_failed: bool, has
     supported && !running && !auth_failed && has_user_key && auto && imdb_updated && !imdb_running && (queue > 0 || unapplied > 0)
 }
 /// Estima a duração da conferência de itens TMDb em segundos. Política web; o runtime Android não a usa automaticamente.
-pub fn tmdb_estimate_secs(n: f64) -> f64 { (n * 2.6 / 20.0).ceil() }
+pub fn tmdb_estimate_secs(n: f64) -> f64 { (n * 4.0 / 20.0).ceil() }
 /// Retorna em JSON os limites padrão da conferência TMDb. Política web; o runtime Android não a usa automaticamente.
 pub fn tmdb_default_limits() -> &'static str { r#"{"workers":6,"rate":20,"detail_rate":10,"flush":200,"tries":6,"steps":40}"# }
 /// Classifica a resposta HTTP TMDb em uma ação lógica. Política web; o runtime Android não a usa automaticamente.
@@ -315,7 +315,7 @@ mod seek_tests {
         assert!(ratings_auto_plan(true, 1., now - 86400., now, 0, 10, now).ratings);
         assert!(!tmdb_auto_eligible(true, false, false, false, true, true, false, 5, 0));
         assert!(tmdb_auto_eligible(true, false, false, true, true, true, false, 5, 0));
-        assert_eq!(tmdb_estimate_secs(100.), 13.);
+        assert_eq!(tmdb_estimate_secs(100.), 20.);
         assert_eq!(tmdb_retry_secs(None, 2, true), 8.);
         assert_eq!(tmdb_retry_secs(Some(999.), 0, true), 60.);
         assert_eq!(tmdb_response(401, false, 0, 6), "auth");

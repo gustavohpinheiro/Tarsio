@@ -456,10 +456,10 @@ impl Runtime {
                 let first = self.run_tmdb(&key, cancel, fresh_redo);
                 let result = match first {
                     Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
-                    Err(error) if !key.starts_with("relay:") => {
+                    Err(RuntimeError::TmdbAuth) if !key.starts_with("relay:") => {
                         if let Some(relay) = self.embedded_tmdb_key().filter(|k| k.starts_with("relay:")) {
                             self.run_tmdb(&relay, cancel, false)
-                        } else { Err(error) }
+                        } else { Err(RuntimeError::TmdbAuth) }
                     }
                     other => other,
                 };
@@ -467,8 +467,8 @@ impl Runtime {
                     Ok(()) => { self.tmdb_record_success(); if plan.redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "0"); }); } resolved_first = true; }
                     Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
                     Err(error) => {
-                        self.tmdb_record_failure();
-                        if !self.tmdb_fallback_allowed() || self.read(|s| s.tmdb_unapplied_count().unwrap_or(0)) > 0 { return Err(error); }
+                        self.tmdb_record_error(&error);
+                        if !matches!(error, RuntimeError::TmdbUnavailable(_)) || !self.tmdb_fallback_allowed() || self.read(|s| s.tmdb_unapplied_count().unwrap_or(0)) > 0 { return Err(error); }
                     }
                 }
             }

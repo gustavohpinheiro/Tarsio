@@ -475,7 +475,8 @@ fn refazer_falhou_preserva_nota_anterior() {
     assert!(rt.wait_idle(Duration::from_secs(30)));
     assert!(rt.imdb_status().state.error.is_some());
     assert_eq!(rating_of(&rt, "Chão"), before);
-    assert!(rt.read(|s| s.get_setting("tmdb.outage_since").unwrap()).is_some());
+    assert_eq!(rt.read(|s| s.get_setting("tmdb.last_failure_kind").unwrap()).as_deref(), Some("auth"));
+    assert!(matches!(rt.read(|s| s.get_setting("tmdb.outage_since").unwrap()).as_deref(), None | Some("0")));
     assert!(!rt.imdb_auto_check());
 }
 
@@ -488,6 +489,8 @@ fn reserva_so_e_tentada_apos_tres_dias_de_indisponibilidade() {
     rt.tmdb_set_key(Some("ruim"));
     rt.write(|s| {
         s.set_setting("tmdb.outage_since", &(now - 3 * 86400 - 1).to_string()).unwrap();
+        s.set_setting("tmdb.outage_count", "2").unwrap();
+        s.set_setting("tmdb.outage_last", &now.to_string()).unwrap();
         s.set_setting("tmdb.retry_until", &(now + 900).to_string()).unwrap();
     });
     rt.imdb_start(true);
