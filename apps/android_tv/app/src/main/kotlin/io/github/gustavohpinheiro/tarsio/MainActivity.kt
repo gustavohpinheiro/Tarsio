@@ -437,9 +437,9 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         val departed = route
         when {
             route == Route.Player -> {
-                playerVm.close()
                 nav.pop()
                 route = nav.current
+                playerVm.close(keepLivePreview = route == Route.Live && snap.showPreview)
             }
             nav.pop() -> route = nav.current
             route != Route.Home -> go(Route.Home)
