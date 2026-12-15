@@ -20,7 +20,7 @@ import { PageCache, VirtualView } from '../virtual';
 import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
-let lastPlayedFocus: { id: string; category: string; index: number } | null = null;
+let lastPlayedFocus: { id: string; category: string; index: number; query: string; allCats: boolean } | null = null;
 
 interface CatRow {
   id: string;
@@ -171,6 +171,10 @@ export class LiveScreen extends MainScreen {
     const last = ctx.prefs().lastLiveCategory;
     const idx = Math.max(0, this.cats.findIndex((c) => c.id === last));
     this.catView.setFocus(idx);
+    if (lastPlayedFocus && this.ctx.playback.currentId === lastPlayedFocus.id) {
+      this.field.setValue(lastPlayedFocus.query, true);
+      this.allCats = lastPlayedFocus.allCats;
+    }
     this.selectCategory(this.cats[idx]?.id ?? '');
     if (lastPlayedFocus && lastPlayedFocus.category === this.catId && this.ctx.playback.currentId === lastPlayedFocus.id) {
       this.chView.setFocus(lastPlayedFocus.index);
@@ -571,7 +575,7 @@ export class LiveScreen extends MainScreen {
   private playFocused(): void {
     const it = this.focused();
     if (!it) return;
-    lastPlayedFocus = { id: it.id, category: this.catId, index: this.chView.focusIndex };
+    lastPlayedFocus = { id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
     this.ctx.playItem(it.id);
   }
 
