@@ -1847,7 +1847,6 @@ body.theme-light .card-i {
 }
 /* Opções de salto ancoradas ao botão focado do player. */
 .player .pbtn { position: relative; }
-.player .pbtn.focus[title]::after { content: '▼'; font-size: 10px; opacity: .7; }
 .player .seek-options { position: absolute; z-index: 5; bottom: 100%; left: 0; min-width: 90px; padding: 5px; background: #222; border-radius: 6px; text-align: center; }
 .player .seek-options > div { padding: 5px 10px; }
 .player .seek-options > .selected { background: #555; }
@@ -1890,7 +1889,6 @@ body.theme-light .hero-category { color: #0d1b30; }
 /* Rodada C: aviso de próximo episódio. */
 .next-episode-card { position: absolute; right: 4%; bottom: 20%; z-index: 30; padding: 18px 22px; background: rgba(0,0,0,.85); color: white; border-radius: 8px; }
 .next-episode-card .btn { margin: 10px 8px 0 0; padding: 8px 14px; color: white; background: #333; border: 2px solid transparent; }
-.next-episode-card .btn.focus { border-color: white; }
 
 .intro-skip-hint { position: absolute; right: 4%; bottom: 26%; z-index: 25; padding: 12px 18px; color: white; background: rgba(0,0,0,.85); border: 2px solid white; border-radius: 6px; cursor: pointer; }
 
@@ -2220,22 +2218,18 @@ body.light .osd::before { background: rgba(8, 10, 12, .92); }
 
 body.onboarding-active .status-bar.active { left: 48px; }
 .status-bar .loading-mark { display: none; }
-.onboarding-steps { display: inline-block; max-width: 100%; margin: 0 auto 20px; padding: 0; list-style: none; counter-reset: onboarding; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }
-.onboarding-steps li { display: flex; counter-increment: onboarding; }
-.onboarding-steps li::before { content: counter(onboarding) "."; flex: none; width: 2em; text-align: right; padding-right: .5em; }
+.onboarding-steps { display: inline-block; max-width: 100%; margin: 0 auto 20px; padding: 0; list-style: none; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }
 .onboarding-active .center-box .btns { align-items: center; }
 .onboarding-active .center-box .btn.focus { transform: none; }
-/* Borda real: Tizen 5.5 pode ignorar box-shadow, mesmo quando computado. */
-.focusable { position: relative; }
-.focusable.focus:not(.pbtn)::after, .focus:not(.focusable):not(.pbtn):not(input):not(select):not(textarea)::after,
-.pbtn.focus::before {
-  content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0;
-  box-sizing: border-box; border: 3px solid var(--accent); border-radius: inherit;
-  pointer-events: none; z-index: 9;
+/* A TV só pinta a borda do próprio elemento. A largura fica fixa com e sem foco. */
+.focusable, body.theme-light .focusable, .pbtn, .osd .bar, .field, .epg-pick-input, .next-episode-card .btn {
+  box-sizing: border-box; border: 3px solid transparent;
 }
-.pbtn.focus::before, .osd .bar.focus::after { border-color: white; }
-body.theme-light .focusable.focus:not(.pbtn)::after, body.theme-light .focus:not(.focusable):not(.pbtn):not(input):not(select):not(textarea)::after { border-color: var(--focus-ring); }
-body.theme-light .osd .bar.focus::after { border-color: white; }
-body.light .focusable.focus:not(.pbtn)::after, body.light .focus:not(.focusable):not(.pbtn)::after, body.light .pbtn.focus::before { border-width: 4px; }
-input.focus, select.focus, textarea.focus { border: 3px solid var(--accent); }
-body.theme-light input.focus, body.theme-light select.focus, body.theme-light textarea.focus { border-color: var(--focus-ring); }
+.field input, .field select { border-width: 3px; }
+.focusable.focus, .pbtn.focus, .osd .bar.focus, .field.focus, .epg-pick-input.focus,
+.field.focus input, .field.focus select { border-color: var(--accent); }
+body.theme-light .focusable.focus, body.theme-light .pbtn.focus, body.theme-light .osd .bar.focus,
+body.theme-light .field.focus, body.theme-light .epg-pick-input.focus,
+body.theme-light .field.focus input, body.theme-light .field.focus select { border-color: var(--focus-ring); }
+/* O preenchimento escuro deixa a borda azul visível no botão primário. */
+.primary.focus, body.theme-light .primary.focus { background: var(--accent-dim); color: white; }

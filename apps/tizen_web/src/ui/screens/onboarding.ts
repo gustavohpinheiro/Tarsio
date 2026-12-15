@@ -5,6 +5,11 @@ import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { setLang, tr, type Lang } from '../strings';
 
+/** Numeração como texto: TVs antigas podem não pintar marcadores ou pseudo-elementos. */
+export function onboardingSteps(text: string): string[] {
+  return text.split(/\s*[123]\.\s+/).filter(Boolean).map((step, i) => `${i + 1}. ${step.trim()}`);
+}
+
 export class OnboardingScreen implements Screen {
   readonly el = h('div', { class: 'screen', style: { flexDirection: 'column' } });
   private idx = 0;
@@ -73,7 +78,7 @@ export class OnboardingScreen implements Screen {
         h('div', { html: LOGO_SVG, style: { fontSize: '110px' } }),
         h('h1', { text: snap.onboarding.title }),
         snap.onboarding.step === 'welcome'
-          ? h('ol', { class: 'onboarding-steps' }, ...tr('onb.instructions').split(/\s*[123]\.\s+/).filter(Boolean).map(step => h('li', { text: step.trim() })))
+          ? h('ol', { class: 'onboarding-steps' }, ...onboardingSteps(tr('onb.instructions')).map(step => h('li', { text: step })))
           : h('p', { text: snap.onboarding.body }),
         h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...btns),
         h('div', { class: 'disclaimer', text: tr('onb.disclaimer') }),

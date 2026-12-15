@@ -25,6 +25,8 @@ export function incompatibleCss(text) {
   let rule;
   while ((rule = focusRule.exec(text))) {
     if (!/(?::focus\b|\.(?:focused|focus)\b)/i.test(rule[1])) continue;
+    // Pseudo-elementos não são pintados em algumas TVs Tizen 5.5.
+    if (/::?(?:before|after)\b/i.test(rule[1])) return 'pseudo-elemento de foco';
     for (const declaration of rule[2].split(';')) {
       const shadow = /^\s*box-shadow\s*:\s*(.*?)\s*$/i.exec(declaration);
       if (shadow && !/^(?:none|0)(?:\s*!important)?$/i.test(shadow[1])) return 'box-shadow de foco';
