@@ -291,9 +291,7 @@ export class HomeScreen extends MainScreen {
       watchToggleClick(view.el, (n) => view.indexOf(n), (i) => {
         const railItem = d.items[i];
         if (railItem?.item && railItem.item.kind !== 'live') {
-          toggleWatched(this.ctx, railItem.item);
-          this.sig = '';
-          this.build();
+          void toggleWatched(this.ctx, railItem.item).then(() => { this.sig = ''; this.build(); }).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
         }
       });
       if (d.id === 'continue') {
@@ -564,9 +562,7 @@ export class HomeScreen extends MainScreen {
       case 'yellow': {
         const it = this.current();
         if (it && it.item && it.item.kind !== 'live') {
-          toggleWatched(this.ctx, it.item);
-          this.sig = '';
-          this.build();
+          void toggleWatched(this.ctx, it.item).then(() => { this.sig = ''; this.build(); }).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
         }
         return true;
       }

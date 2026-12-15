@@ -11,7 +11,7 @@ import { Net } from '../core/net';
 import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
-import { ResumeStore } from '../core/resume';
+import { ResumeStore, seriesIdOfEpisode } from '../core/resume';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
 import { EpgManager } from '../core/epg';
@@ -331,6 +331,7 @@ export class App implements Ctx {
       core,
       net: this.net,
       adapter,
+      ensureSeriesInfo: id => this.loader.ensureSeriesInfo(id),
       initialAspect: this.prefs().aspect,
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
@@ -996,7 +997,18 @@ export class App implements Ctx {
     this.detailHistory = [];
   }
 
+  private playGeneration = 0;
+
   playItem(id: string, choice?: 'resume' | 'start'): void {
+    const generation = ++this.playGeneration;
+    const sid = this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null);
+    if (sid && !this.core.item(id)) {
+      void this.loader.ensureSeriesInfo(sid).then(() => {
+        if (generation === this.playGeneration && this.core.item(id)) this.playItem(id, choice);
+        else if (generation === this.playGeneration) this.toast('Episódio indisponível');
+      }).catch(() => { if (generation === this.playGeneration) this.toast('Não foi possível carregar os episódios'); });
+      return;
+    }
     if (this.detailPending) { this.detailPending = false; this.navigationGeneration++; }
     this.playback.choice = choice ?? null;
     if (this.core.snapshot().screen === 'guide' && this.prefs().closeGuideOnSelect !== false) this.dispatch({ type: 'navigate', screen: 'live' });

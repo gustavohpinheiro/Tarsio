@@ -2443,6 +2443,27 @@ impl Engine {
         Ok(())
     }
 
+    /// Séries cujos episódios já foram materializados na geração publicada.
+    pub fn cached_loaded_series(&self, source: &str) -> String {
+        let prefix = format!("{source}:");
+        let ids: Vec<&str> = self.store.episodes.keys().filter(|id| id.starts_with(&prefix)).map(String::as_str).collect();
+        json!(ids).to_string()
+    }
+
+    /// Insere as páginas da nova geração antes do merge, sem usar dados antigos.
+    pub fn parsed_cache_stage_series(&mut self, series_id: &str, pages_json: &str, template: &str) -> Result<(), String> {
+        let st = self.loading.as_mut().ok_or("cache não iniciado")?;
+        if !series_id.starts_with(&format!("{}:", st.source_id)) { return Err("fonte inválida".into()); }
+        let pages: Vec<String> = serde_json::from_str(pages_json).map_err(|e| e.to_string())?;
+        let mut episodes = Vec::new();
+        for page in pages {
+            episodes.extend(crate::cache_compact::expand_episodes(&page, template)?.into_iter().filter(|ep| ep.series_id == series_id));
+        }
+        episodes.sort_by(|a, b| (a.season, a.number, &a.title).cmp(&(b.season, b.number, &b.title)));
+        st.staging.episodes.insert(series_id.to_string(), episodes.into());
+        Ok(())
+    }
+
     /// Publica, atomicamente, as páginas compactas de uma única série M3U.
     pub fn load_cached_series_episodes(&mut self, series_id: &str, pages_json: &str, template: &str) -> Result<usize, String> {
         if !self.allowed_id(series_id) { return Err("série desconhecida".into()); }

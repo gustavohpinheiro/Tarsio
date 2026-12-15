@@ -329,8 +329,7 @@ export class DetailScreen implements Screen {
       b.push({
         label: this.ctx.resume.isWatched(this.item.id) ? tr('watched.unmark') : tr('watched.mark'),
         run: () => {
-          toggleWatched(this.ctx, this.item);
-          this.render();
+          void toggleWatched(this.ctx, this.item).then(() => this.render()).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
         },
       });
     }

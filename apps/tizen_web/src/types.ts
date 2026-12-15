@@ -443,6 +443,8 @@ export interface EngineApi {
   xtream_stage_validate?(): void;
   xtream_stage_commit?(): void;
   load_cached_series_episodes?(series_id: string, pages: string, template: string): number;
+  cached_loaded_series?(source: string): string;
+  parsed_cache_stage_series?(series_id: string, pages: string, template: string): void;
   load_series_info(series_id: string, info_json: string): number;
   load_vod_info?(vod_id: string, info_json: string, now: number): string;
   metadata_get?(id: string, now: number): string | undefined;

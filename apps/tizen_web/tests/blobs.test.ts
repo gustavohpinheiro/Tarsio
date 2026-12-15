@@ -711,6 +711,26 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await new SourceLoader({core:reloaded.core, blobs:again, net, store, nowSec:()=>1, onStatus:()=>{}}).loadFromCache(src)).toBe(true);
   });
 
+  it('preserva séries abertas durante a adoção usando episódios da geração nova', async () => {
+    const first = stack(); let text = enc(playlist());
+    const src: SourceRecord = { id:'adocao-series', name:'teste', kind:'m3u_url', url:'http://lista.invalid/p', username:null, secret_ref:null, user_agent:null, refresh_hours:null };
+    const store = new Store(new MemoryKV());
+    const net = new Net({ fetchImpl: async () => ({ ok:true, status:200, headers:{get:()=>null}, arrayBuffer:async()=>text.buffer as ArrayBuffer }) });
+    const writer = new SourceLoader({core:first.core, blobs:first.blobs, net, store, nowSec:()=>1, onStatus:()=>{}, offThread:true});
+    await first.blobs.put('playlist:adocao-series', text); await writer.loadFromCache(src); await writer.persistPendingParsed([src]);
+    const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
+    const reader = new SourceLoader({core:next.core, blobs, net, store, nowSec:()=>1, onStatus:()=>{}});
+    expect(await reader.loadFromCache(src)).toBe(true);
+    const series = next.core.page('series','',0,1).items[0];
+    await reader.ensureSeriesInfo(series.id);
+    expect(next.core.seriesInfo(series.id)?.loaded).toBe(true);
+    text = enc(playlist().replace('/series/u/p/101.mkv', '/series/u/p/991.mkv') + '#EXTINF:-1,Novo\nhttp://srv.invalid/live/u/p/novo.ts\n');
+    writer.beginGeneration(src.id); await writer.refresh(src); expect(await writer.waitForParsed(src.id)).toBe(true); await writer.finishGeneration(src.id, true);
+    expect(await reader.loadFromCache(src)).toBe(true);
+    expect(next.core.seriesInfo(series.id)).toEqual(first.core.seriesInfo(series.id));
+    expect(next.core.seriesInfo(series.id)?.loaded).toBe(true);
+  });
+
   it('descarta índices antigos de episódios após três atualizações adotadas', async () => {
     const first = stack(); let text = enc(playlist());
     const src: SourceRecord = { id:'limpeza-episodios', name:'teste', kind:'m3u_url', url:'http://lista.invalid/p', username:null, secret_ref:null, user_agent:null, refresh_hours:null };

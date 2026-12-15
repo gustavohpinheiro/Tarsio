@@ -133,8 +133,7 @@ export class ContinueScreen extends MainScreen {
     if (!e) return;
     const item = resolveContinueItem(this.ctx.core, e);
     if (!item || item.kind === 'live') return;
-    toggleWatched(this.ctx, item);
-    this.build();
+    void toggleWatched(this.ctx, item).then(() => this.build()).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
   }
 
   private removeAt(i: number): void {

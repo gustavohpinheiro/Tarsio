@@ -147,8 +147,7 @@ export class FavoritesScreen extends MainScreen {
   private toggleAt(i: number): void {
     const it = this.favs[i];
     if (!it || it.kind === 'live') return;
-    toggleWatched(this.ctx, it);
-    this.grid.rerender(i);
+    void toggleWatched(this.ctx, it).then(() => this.grid.rerender(i)).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
   }
 
   protected contentKey(k: LogicalKey): boolean {

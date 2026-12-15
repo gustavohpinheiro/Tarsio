@@ -26,6 +26,7 @@ import { tr } from './strings';
 
 export interface PlaybackDeps {
   core: Core;
+  ensureSeriesInfo?: (id: string) => Promise<void>;
   net: Net;
   adapter: PlayerAdapter;
   initialAspect?: AspectMode;
@@ -349,12 +350,18 @@ export class PlaybackController implements PlayerPort {
   }
 
   /** Próximo episódio da série do episódio em reprodução (ou `null`). */
-  nextEpisodeOf(id: string): Item | null {
+  nextEpisodeCached(id: string): Item | null {
     const e = this.d.resume.get(id);
     const sid = e?.seriesId ?? seriesIdOfEpisode(id, (s) => this.d.core.item(s) !== null);
     if (!sid) return null;
     const info = this.d.core.seriesInfo(sid);
     return info?.seasons ? nextEpisode(info.seasons, id, (x) => this.d.resume.isWatched(x)) : null;
+  }
+
+  async nextEpisodeOf(id: string): Promise<Item | null> {
+    const sid = this.d.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.d.core.item(s) !== null);
+    if (sid && !this.d.core.seriesInfo(sid)?.loaded) await this.d.ensureSeriesInfo?.(sid);
+    return this.nextEpisodeCached(id);
   }
 
   // ------------------------------------------------------------------ abertura

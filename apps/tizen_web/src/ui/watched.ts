@@ -14,7 +14,11 @@ export function filterLabel(f: WatchFilter): string {
 }
 
 /** Alterna o estado de um item; em série marca/desmarca também os episódios já conhecidos. */
-export function toggleWatched(ctx: Ctx, it: Item): boolean {
+export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
+  if (it.kind === 'series') {
+    await ctx.loader.ensureSeriesInfo(it.id);
+    if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
+  }
   const on = !ctx.resume.isWatched(it.id);
   const ids = [it.id];
   if (it.kind === 'series') {
@@ -32,7 +36,11 @@ export function toggleWatched(ctx: Ctx, it: Item): boolean {
 }
 
 /** Desmarca um item (ou todos os episódios vistos de uma série) na tela "Assistidos". */
-export function unmarkWatched(ctx: Ctx, it: Item): void {
+export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
+  if (it.kind === 'series') {
+    await ctx.loader.ensureSeriesInfo(it.id);
+    if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
+  }
   const ids = new Set<string>([it.id]);
   if (it.kind === 'series') {
     const info = ctx.core.seriesInfo(it.id);

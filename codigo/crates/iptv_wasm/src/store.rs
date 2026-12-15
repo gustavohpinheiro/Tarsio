@@ -218,6 +218,8 @@ impl Store {
             episodes: self.episodes.iter().filter(|(id, _)| !id.starts_with(&prefix)).map(|(id, eps)| (id.clone(), Rc::clone(eps))).collect(),
             m3u_eps: self.m3u_eps.iter().filter(|(id, _)| id.as_str() != source).map(|(id, eps)| (id.clone(), Rc::clone(eps))).collect(),
             ..Store::default() };
+        out.episodes.extend(incoming.episodes.iter().filter(|(id, _)| id.starts_with(&prefix))
+            .map(|(id, eps)| (id.clone(), Rc::clone(eps))));
         for k in 0..3 {
             out.cats[k] = self.cats[k].clone();
             let known: std::collections::HashSet<_> = self.cats[k].iter().map(|c| &c.id).collect();
@@ -239,8 +241,9 @@ impl Store {
     pub fn refresh_merge_aux(&mut self, old: &Store, source: &str) {
         let prefix = format!("{source}:");
         self.accounts = old.accounts.clone();
-        self.episodes = old.episodes.iter().filter(|(id, _)| !id.starts_with(&prefix))
-            .map(|(id, eps)| (id.clone(), Rc::clone(eps))).collect();
+        self.episodes.retain(|id, _| id.starts_with(&prefix));
+        self.episodes.extend(old.episodes.iter().filter(|(id, _)| !id.starts_with(&prefix))
+            .map(|(id, eps)| (id.clone(), Rc::clone(eps))));
         self.m3u_eps.retain(|id, _| id == source);
         self.m3u_eps.extend(old.m3u_eps.iter().filter(|(id, _)| id.as_str() != source)
             .map(|(id, eps)| (id.clone(), Rc::clone(eps))));

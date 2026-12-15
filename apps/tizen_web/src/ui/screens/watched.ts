@@ -109,8 +109,7 @@ export class WatchedScreen extends MainScreen {
     this.ctx.modal.confirm(
       msg,
       () => {
-        unmarkWatched(this.ctx, it);
-        this.build();
+        void unmarkWatched(this.ctx, it).then(() => this.build()).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
       },
       tr('watched.unmark_btn'),
     );

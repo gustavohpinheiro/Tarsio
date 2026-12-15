@@ -557,6 +557,31 @@ export class SourceLoader {
         await readPart(parts.shift()!);
       }
       if ((m.version >= 4 ? metadataKinds.size !== 3 : metadata !== 1) || (m.version === 7 && detailKinds.size !== 2) || ['live', 'vod', 'series', ...(lazy ? [] : ['episodes'])].some(k => counts[k] !== m.counts[k])) throw new Error('cache incompleto');
+      // Materializa apenas as séries já abertas a partir das páginas da nova geração.
+      // Assim o merge nunca publica episódios antigos quando a fonte mudou.
+      if (lazy && episodePart && raw.cached_loaded_series && raw.parsed_cache_stage_series) {
+        const ids = JSON.parse(raw.cached_loaded_series(s.id)) as string[];
+        if (ids.length) {
+          const nextCache: LazyEpisodeCache = { anchor: m.parts[0].key, part: episodePart.key, template: m.template!, count: m.counts.episodes, generation: gen, playlistGeneration: generation };
+          const bytes = await this.d.blobs.get(this.episodePrefix(s.id, nextCache) + 'index');
+          if (bytes) {
+            const index = JSON.parse(dec(bytes)) as EpisodeIndex;
+            if (index.anchor === nextCache.anchor && index.count === nextCache.count && index.series && Number.isSafeInteger(index.pages)) {
+              for (const id of ids) {
+                const nums = index.series[id];
+                if (!Array.isArray(nums) || nums.some(n => !Number.isSafeInteger(n) || n < 0 || n >= index.pages)) continue;
+                const pages: string[] = [];
+                for (const n of nums) {
+                  const page = await this.d.blobs.get(this.episodePageKey(s.id, nextCache, n));
+                  if (!page) throw new Error('página de episódios ausente');
+                  pages.push(dec(page));
+                }
+                raw.parsed_cache_stage_series(id, JSON.stringify(pages), m.template!);
+              }
+            }
+          }
+        }
+      }
       if (raw.parsed_cache_index_begin && raw.parsed_cache_index_step && raw.parsed_cache_commit_indexed && raw.parsed_cache_index_begin()) {
         const indexStart = performance.now();
         let done = false;
@@ -749,7 +774,7 @@ export class SourceLoader {
     }
     } finally { this.detailsRequested = false; this.episodesRequested = false; this.d.core.raw.cache_home_clear?.(); release(); this.cacheLoading = null; recordTiming('cache.restore', performance.now() - timingStart); }
     for (const [source, cache] of this.lazyEpisodes) void this.episodeIndex(source, cache).catch(() => undefined);
-    for (const id of this.d.homeIds?.() ?? []) if (this.d.core.item(id)?.kind === 'series') void this.ensureSeriesInfo(id).catch(() => undefined);
+    this.prefetchHomeEpisodes();
   }
 
   async persistPendingParsed(sources: SourceRecord[]): Promise<void> {
@@ -1115,6 +1140,7 @@ export class SourceLoader {
       try { await this.cleanParsedOrphans(source.id); } catch { /* limpeza posterior */ }
       this.pendingParsed.delete(source.id);
       this.loadedSources.add(source.id);
+      this.prefetchHomeEpisodes();
       if (output.http?.[source.id]) this.saveHttpState(source.id, output.http[source.id]);
       this.touch(`playlist:${source.id}`);
       const metadata = output.metadata;
@@ -1656,6 +1682,10 @@ export class SourceLoader {
     build.waiters.set(series, listeners);
     try { return await Promise.race([complete, partial]); }
     finally { listeners.delete(resolve); if (!listeners.size) build.waiters.delete(series); }
+  }
+
+  private prefetchHomeEpisodes(): void {
+    for (const id of this.d.homeIds?.() ?? []) if (this.d.core.item(id)?.kind === 'series') void this.ensureSeriesInfo(id).catch(() => undefined);
   }
 
   /** Busca temporadas/episódios e metadados de uma série Xtream sob demanda. */

@@ -76,6 +76,8 @@ export class PlayerScreen implements Screen {
   private nextNow = h('span', { class: 'btn focusable' });
   private nextCancel = h('span', { class: 'btn focusable' });
   private nextId: string | null = null;
+  private nextLoading: string | null = null;
+  private nextButtonLoading: string | null = null;
   private nextFor: string | null = null;
   private nextDismissed: string | null = null;
   private nextDeadline = 0;
@@ -127,7 +129,7 @@ export class PlayerScreen implements Screen {
     const btnAudio = mk(tr('player.audio'), 'audio', () => this.trackMenu('audio'));
     const btnSub = mk(tr('player.subtitles'), 'subtitles', () => this.trackMenu('subtitle'));
     const btnAspect = mk(tr('player.aspect'), 'aspect', () => this.aspectMenu());
-    const btnNext = mk(tr('player.next_button'), 'next', () => { const id = ctx.playback.currentId; const next = id && ctx.playback.nextEpisodeOf(id); if (next) ctx.playItem(next.id, 'start'); }, '', 'vod');
+    const btnNext = mk(tr('player.next_button'), 'next', () => { const id = ctx.playback.currentId; if (id) void ctx.playback.nextEpisodeOf(id).then(next => { if (next && ctx.playback.currentId === id) ctx.playItem(next.id, 'start'); }).catch(() => ctx.toast('Não foi possível carregar os episódios')); }, '', 'vod');
     btnNext.dataset.nextEpisode = '1';
     const btnCatchup = mk(tr('player.catchup'), 'catchup', () => this.catchupMenu(), '', 'live');
     btnCatchup.dataset.catchup = '1';
@@ -271,7 +273,15 @@ export class PlayerScreen implements Screen {
     const catchupButton = this.buttons.find(b => b.el.dataset.catchup === '1');
     if (catchupButton) catchupButton.el.style.display = live && ch.catchup_days > 0 ? '' : 'none';
     const nextButton = this.buttons.find(b => b.el.dataset.nextEpisode === '1');
-    if (nextButton) nextButton.el.style.display = !live && id && pb.nextEpisodeOf(id) ? '' : 'none';
+    if (nextButton) {
+      nextButton.el.style.display = !live && id && pb.nextEpisodeCached(id) ? '' : 'none';
+      if (!live && id && !pb.nextEpisodeCached(id) && this.nextButtonLoading !== id) {
+        this.nextButtonLoading = id;
+        void pb.nextEpisodeOf(id).then(next => {
+          if (pb.currentId === id) nextButton.el.style.display = next ? '' : 'none';
+        }).catch(() => undefined).then(() => { if (this.nextButtonLoading === id) this.nextButtonLoading = null; });
+      }
+    }
     this.paintFocus();
     this.set('num', this.chNum, ch.number ? String(ch.number) : '');
     const entry = pb.currentId ? this.ctx.resume.get(pb.currentId) : undefined;
@@ -409,8 +419,14 @@ export class PlayerScreen implements Screen {
     const automatic = this.ctx.prefs().autoNextEpisode !== false;
     const due = pb.state === 'ended' || rules.next_episode_due(pos, dur, credits);
     if (!this.nextId && rules.next_offer(automatic, pb.state === 'playing', pb.state === 'ended', due)) {
-      const next = pb.nextEpisodeOf(id);
-      if (next) { this.nextId = next.id; this.nextDeadline = rules.next_deadline(now, automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }
+      const cached = pb.nextEpisodeCached(id);
+      if (cached) { this.nextId = cached.id; this.nextDeadline = rules.next_deadline(now, automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }
+      else if (this.nextLoading !== id) {
+        this.nextLoading = id;
+        void pb.nextEpisodeOf(id).then(next => {
+          if (next && this.active && pb.currentId === id && this.nextDismissed !== id) { this.nextId = next.id; this.nextDeadline = rules.next_deadline(Date.now(), automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }
+        }).catch(() => undefined).then(() => { if (this.nextLoading === id) this.nextLoading = null; });
+      }
     }
     if (this.nextId) {
       const seconds = rules.next_seconds(this.nextDeadline, now);

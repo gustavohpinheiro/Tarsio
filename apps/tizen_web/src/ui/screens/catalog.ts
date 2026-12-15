@@ -269,9 +269,10 @@ export class CatalogScreen extends MainScreen {
   private toggleAt(i: number): void {
     const it = this.item(i);
     if (!it) return;
-    toggleWatched(this.ctx, it);
-    if (this.filter === 'all') this.grid.rerender(i);
-    else this.applyQuery(this.field.value(), true);
+    void toggleWatched(this.ctx, it).then(() => {
+      if (this.filter === 'all') this.grid.rerender(i);
+      else this.applyQuery(this.field.value(), true);
+    }).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
   }
 
   private updateToggle(): void {

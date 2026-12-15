@@ -174,8 +174,7 @@ export class SearchScreen extends MainScreen {
   private toggleAt(i: number): void {
     const it = this.results[i];
     if (!it || it.kind === 'live') return;
-    toggleWatched(this.ctx, it);
-    this.view.rerender(i);
+    void toggleWatched(this.ctx, it).then(() => this.view.rerender(i)).catch(() => this.ctx.toast('Não foi possível carregar os episódios'));
   }
 
   private open(i: number): void {
