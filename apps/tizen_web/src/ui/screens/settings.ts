@@ -152,8 +152,8 @@ export class SettingsScreen extends MainScreen {
   private rowIdx = 0;
   private area: 'sections' | 'rows' = 'sections';
   private secEls: HTMLElement[] = [];
-  private panel = h('div', { class: 'settings-scroll col', style: { flex: '1', minWidth: '0' } });
-  private list = h('div', { class: 'settings-scroll col', style: { width: '420px' } });
+  private panel = h('div', { class: 'settings-scroll', style: { flex: '1', minWidth: '0' } });
+  private list = h('div', { class: 'settings-scroll', style: { width: '420px' } });
   private sectionThumb = h('div', { class: 'settings-thumb' });
   private rowThumb = h('div', { class: 'settings-thumb' });
   private rows: Row[] = [];
@@ -395,7 +395,7 @@ export class SettingsScreen extends MainScreen {
             catch { this.ctx.toast(tr('profile.error')); }
           });
         } });
-        rows.push({ label: tr('profile.ask'), value: this.ctx.prefs().askProfileOnOpen ? '✓' : '—', run: () => {
+        rows.push({ label: tr('profile.ask'), value: tr(this.ctx.prefs().askProfileOnOpen ? 'common.on' : 'common.off'), run: () => {
           this.ctx.savePrefs({ askProfileOnOpen: !this.ctx.prefs().askProfileOnOpen }); this.refresh();
         } });
         break;

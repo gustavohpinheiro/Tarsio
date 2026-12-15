@@ -6,7 +6,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('troca foto indisponível pelo avatar local', () => {
   const image = { className: '', alt: '', src: '', onerror: null as null | (() => void) };
-  vi.stubGlobal('document', { createElement: () => image });
+  const frame = { className: '', appendChild: vi.fn() };
+  vi.stubGlobal('document', { createElement: (tag: string) => tag === 'img' ? image : frame });
   avatarImage({ gallery: 7, tmdb_path: '/foto.jpg' });
   expect(image.src).toBe('https://image.tmdb.org/t/p/w185/foto.jpg');
   image.onerror!();
@@ -37,4 +38,13 @@ it('seleciona uma célula da grade pelas teclas do controle', () => {
   host.onKey('right'); host.onKey('down'); host.onKey('ok');
   expect(picked).toHaveBeenCalledWith(7);
   expect(host.open).toBe(false);
+});
+
+it('a galeria empacota SVGs dimensionados e com recorte circular', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (let i = 0; i < 24; i++) {
+    const svg = readFileSync(new URL('../public/avatars/' + String(i).padStart(2, '0') + '.svg', import.meta.url), 'utf8');
+    expect(svg).toContain('width="96" height="96" viewBox="0 0 96 96"');
+    expect(svg).toContain('<clipPath id="c"><circle cx="48" cy="48" r="48"/></clipPath>');
+  }
 });

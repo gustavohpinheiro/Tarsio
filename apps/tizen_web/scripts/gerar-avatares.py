@@ -137,10 +137,10 @@ for index, (name, light, dark, fur, muzzle) in enumerate(personagens):
     if name == 'fantasma': path('M59 24 Q66 17 70 22 Q70 27 65 29 Z','#F2A9B7'); ellipse(59,26,3,3,'#F8CCD0')
     if name == 'alien': ellipse(48,33,4,4,'#E0F5C6')
 
-    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="{light}"/><stop offset="1" stop-color="{dark}"/></linearGradient></defs>', f'<path fill="url(#g)" d="{oval(48,48,48,48)}"/>']
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><defs><clipPath id="c"><circle cx="48" cy="48" r="48"/></clipPath><linearGradient id="g" x2="0" y2="1"><stop stop-color="{light}"/><stop offset="1" stop-color="{dark}"/></linearGradient></defs>', f'<path fill="url(#g)" d="{oval(48,48,48,48)}"/>']
     vector = ['<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="96dp" android:height="96dp" android:viewportWidth="96" android:viewportHeight="96">', f'<path android:pathData="{oval(48,48,48,48)}"><aapt:attr name="android:fillColor"><gradient android:startX="0" android:startY="0" android:endX="0" android:endY="96" android:startColor="{light}" android:endColor="{dark}" android:type="linear"/></aapt:attr></path>']
     for d, color, opacity in shapes:
-        svg.append(f'<path fill="{color}"{f" fill-opacity={chr(34)}{opacity}{chr(34)}" if opacity is not None else ""} d="{escape(d)}"/>')
+        svg.append(f'<path clip-path="url(#c)" fill="{color}"{f" fill-opacity={chr(34)}{opacity}{chr(34)}" if opacity is not None else ""} d="{escape(d)}"/>')
         vector.append(f'<path android:fillColor="{color}"{f" android:fillAlpha={chr(34)}{opacity}{chr(34)}" if opacity is not None else ""} android:pathData="{escape(d)}"/>')
     (web / f'{index:02}.svg').write_text(''.join(svg) + '</svg>\n', encoding='utf-8')
     (android / f'avatar_{index:02}.xml').write_text(''.join(vector) + '</vector>\n', encoding='utf-8')

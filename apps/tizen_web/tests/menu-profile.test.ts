@@ -21,6 +21,6 @@ it('abre o seletor pelo menu e apresenta o novo avatar após a seleção', () =>
   const second = new Screen(ctx, 'home');
   const menu = (second.el as unknown as Element).children[0];
   const profile = menu.children[menu.children.length - 1];
-  expect(profile.children[0].src).toContain('avatars/02.svg');
+  expect(profile.children[0].children[0].src).toContain('avatars/02.svg');
   expect(profile.children[1].textContent).toBe('Bia');
 });

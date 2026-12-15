@@ -2244,3 +2244,13 @@ body.theme-light .field.focus input, body.theme-light .field.focus select { bord
 .menu-profile .profile-avatar, .menu-profile-fallback { width: 32px; height: 32px; flex: 0 0 32px; margin: 0; border-radius: 50%; }
 .menu-profile-fallback { display: flex; align-items: center; justify-content: center; background: var(--accent); color: var(--panel); font-size: 20px; }
 .settings-scroll { background: var(--panel); }
+
+/* Recorte e superfícies reais: sem camadas promovidas dentro das listas. */
+.settings-column { overflow: hidden; border: 1px solid var(--surface-border); background: var(--panel); }
+.settings-scroll { position: relative; border-radius: 0; padding: 16px 22px 16px 12px; overflow-x: hidden; }
+.settings-scroll .focusable { transform: none; transition: none; }
+.menu-item svg { width: 30px; height: 30px; flex: 0 0 30px; }
+.profile-avatar-frame { display: inline-block; width: 44px; height: 44px; flex: 0 0 44px; overflow: hidden; border-radius: 50%; vertical-align: middle; margin-right: 12px; }
+.profile-avatar-frame .profile-avatar { display: block; width: 100%; height: 100%; margin: 0; border-radius: 0; }
+.menu-profile .profile-avatar-frame { width: 32px; height: 32px; flex-basis: 32px; margin: 0; }
+.avatar-choice .profile-avatar-frame { width: 54px; height: 54px; margin: 0; }
