@@ -43,3 +43,13 @@ namespace_id = "1003"
   [ratelimits.simple]
   limit = 30
   period = 60
+
+[[ratelimits]]
+name = "TMDB_SCAN_LIMIT"
+namespace_id = "1004"
+  [ratelimits.simple]
+  limit = 24
+  period = 60
+
+[triggers]
+crons = ["17 * * * *"]

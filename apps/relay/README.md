@@ -78,7 +78,7 @@ Monitore uso e cobrança no painel. Requisições, mensagens, alarmes e armazena
 
 ## Próximos serviços
 
-Planejado para perto do lançamento: proxy TMDb com cache D1 e casamento diferencial de notas no mesmo Worker. Ainda não estão implementados aqui. A futura chave deve ser guardada como segredo, usando `npx wrangler secret put <NOME_DO_SEGREDO>` quando o serviço e o nome estiverem definidos; não a coloque no repositório.
+O proxy TMDb usa cache D1 e mantém a chave como segredo do Worker; consulte a seção abaixo.
 
 ## Integridade da página do celular
 
@@ -86,6 +86,8 @@ A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone
 
 ## TMDb
 
-O proxy guarda respostas textuais no D1; imagens continuam no TMDb. Crie o banco com `npx wrangler d1 create tarsio-tmdb`, copie o identificador retornado para `database_id` em `wrangler.toml` localmente e aplique o esquema com `npx wrangler d1 migrations apply tarsio-tmdb --remote`. Configure a chave apenas como segredo com `npx wrangler secret put TMDB_API_KEY`. Não publique o identificador nem a chave no repositório.
+O proxy guarda respostas textuais no D1; imagens continuam no TMDb. Crie o banco com `npx wrangler d1 create tarsio-tmdb`, copie `wrangler.toml` para `wrangler.local.toml` (ignorado pelo Git), preencha nele o `database_id` retornado e aplique o esquema com `npx wrangler d1 migrations apply tarsio-tmdb --remote --config wrangler.local.toml`. Use `--config wrangler.local.toml` também nos comandos de publicação e segredo. Configure a chave apenas como segredo com `npx wrangler secret put TMDB_API_KEY`. Não publique o identificador nem a chave no repositório.
 
-O limite é 30 consultas por IP e minuto por localidade e 600 consultas não armazenadas por minuto globalmente; respostas têm no máximo 1 MiB. O D1 conserva buscas por 7 dias, detalhes por 30 dias e respostas 404 por 1 dia. Confira as [cotas e preços atuais do D1](https://developers.cloudflare.com/d1/platform/pricing/) e do plano Workers antes de ativar. Para desligar o serviço, remova o segredo com `npx wrangler secret delete TMDB_API_KEY`; ele responderá 503.
+Os limites por minuto são 30 consultas interativas por IP por localidade e 600 não armazenadas globalmente; varreduras usam limites separados de 24 por IP por localidade e 200 não armazenadas globalmente. Endereços IPv6 são agrupados por /64; respostas têm no máximo 1 MiB. O D1 conserva buscas por 7 dias, detalhes por 30 dias e respostas 404 por 1 dia. Confira as [cotas e preços atuais do D1](https://developers.cloudflare.com/d1/platform/pricing/) e do plano Workers antes de ativar. Para desligar o serviço, remova o segredo com `npx wrangler secret delete TMDB_API_KEY`; ele responderá 503.
+
+O cache é limitado a 100 mil entradas e 100 MiB e uma tarefa horária remove entradas expiradas. Prefira token v4 (Bearer): com chave v3 o parâmetro `api_key` integra a URL enviada ao TMDb, e ferramentas de observabilidade ou rastreamento podem registrar essa URL. Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB; verifique os termos de uso não comercial do TMDb.
