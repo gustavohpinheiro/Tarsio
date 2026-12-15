@@ -31,6 +31,31 @@ describe('TMDb proxy', () => {
     expect((await tmdb(request('/movie/2'), env)).status).toBe(429);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+  it('does not expose the secret in upstream failures, bodies, or logs', async () => {
+    const { env, fetch } = setup();
+    const log = vi.spyOn(console, 'log'); const error = vi.spyOn(console, 'error');
+    fetch.mockResolvedValueOnce(new Response('{"message":"fake-secret"}', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"message":"fake-secret"}', { status: 200 }));
+    for (const path of ['/movie/1', '/movie/2']) {
+      const result = await tmdb(request(path), env);
+      expect(await result.text()).not.toContain('fake-secret');
+    }
+    expect(JSON.stringify(log.mock.calls)).not.toContain('fake-secret');
+    expect(JSON.stringify(error.mock.calls)).not.toContain('fake-secret');
+  });
+  it('enforces the global limit before requesting TMDb', async () => {
+    const { env, fetch } = setup(); const original = env.TMDB_DB.prepare;
+    env.TMDB_DB.prepare = sql => sql.startsWith('INSERT INTO tmdb_rate')
+      ? { bind: () => ({ first: async () => ({ count: 601 }) }) } : original(sql);
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(429);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('uses bearer authorization for v4 without adding the token to the URL', async () => {
+    const { env, fetch } = setup(); env.TMDB_API_KEY = 'eyJfake-token';
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
+    expect(fetch.mock.calls[0][0]).not.toContain(env.TMDB_API_KEY);
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer ' + env.TMDB_API_KEY);
+  });
   it('fails closed without a secret or when limited', async () => {
     const { env, fetch } = setup(); env.TMDB_API_KEY = '';
     expect((await tmdb(request('/movie/1'), env)).status).toBe(503);
