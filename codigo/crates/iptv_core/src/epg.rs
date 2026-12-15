@@ -1009,14 +1009,26 @@ struct NameTarget {
     epg_ts: i64,
 }
 
+fn country_tags(s: &str) -> HashSet<&'static str> {
+    fold(s).split_whitespace().filter_map(|word| match word {
+        "br" | "bra" | "brasil" | "brazil" => Some("br"),
+        "pt" | "portugal" => Some("pt"),
+        "us" | "usa" | "america" => Some("us"),
+        "uk" | "gb" | "britain" => Some("uk"),
+        "es" | "esp" | "espanha" | "espana" => Some("es"),
+        _ => None,
+    }).collect()
+}
+
 /// Índice reutilizável sobre os canais de uma fonte de EPG.
 /// Permite casar lotes em fatias (≤ 16 ms) ou canais isolados em O(1)/O(log N) sem reconstruir o índice.
 pub struct EpgIndex {
     epg_ids: Vec<String>,
+    countries: Vec<HashSet<&'static str>>,
     future_programs: Vec<usize>,
     epg_timeshift_secs: Vec<i64>,
     by_id_exact: HashMap<String, usize>,
-    by_id_norm: HashMap<String, usize>,
+    by_id_norm: HashMap<String, Option<usize>>,
     by_name_exact: HashMap<String, Vec<(usize, i64)>>,
     by_name_stripped: HashMap<String, Vec<NameTarget>>,
     by_name_compact: HashMap<String, Vec<NameTarget>>,
@@ -1035,6 +1047,7 @@ impl EpgIndex {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             epg_ids: Vec::with_capacity(capacity),
+            countries: Vec::with_capacity(capacity),
             future_programs: Vec::with_capacity(capacity),
             epg_timeshift_secs: Vec::with_capacity(capacity),
             by_id_exact: HashMap::with_capacity(capacity),
@@ -1057,6 +1070,9 @@ impl EpgIndex {
             let i = start + offset;
             let mut seen_fuzzy: HashSet<(usize, String, i64)> = HashSet::new();
             self.epg_ids.push(e.id.clone());
+            let mut countries = country_tags(&e.id);
+            for name in &e.display_names { countries.extend(country_tags(name)); }
+            self.countries.push(countries);
             self.future_programs.push(e.future_programs);
             let epg_id_ts = std::iter::once(e.id.as_str())
                 .chain(e.display_names.iter().map(String::as_str))
@@ -1073,11 +1089,10 @@ impl EpgIndex {
             }
             let tid_norm = normalize_tvg_id(&e.id);
             if !tid_norm.is_empty() {
-                match self.by_id_norm.get(&tid_norm) {
-                    Some(&cur) if !better(epg, i, cur) => {}
-                    _ => {
-                        self.by_id_norm.insert(tid_norm, i);
-                    }
+                match self.by_id_norm.get_mut(&tid_norm) {
+                    Some(slot @ Some(_)) if slot.is_some_and(|cur| epg[cur].id != e.id) => *slot = None,
+                    Some(_) => {}
+                    None => { self.by_id_norm.insert(tid_norm, Some(i)); }
                 }
             }
 
@@ -1173,7 +1188,8 @@ impl EpgIndex {
             // 2) tvg-id normalizado
             let tid_norm = normalize_tvg_id(tid);
             if !tid_norm.is_empty() {
-                if let Some(&i) = self.by_id_norm.get(&tid_norm) {
+                if matches!(self.by_id_norm.get(&tid_norm), Some(None)) { return None; }
+                if let Some(Some(i)) = self.by_id_norm.get(&tid_norm).copied() {
                     let ts = if self.epg_timeshift_secs[i] == 0 {
                         ch_ts
                     } else {
@@ -1221,13 +1237,15 @@ impl EpgIndex {
         let choose = |candidates: Vec<(usize, i64)>| -> Result<Option<(usize, i64)>, ()> {
             let mut best: Option<(usize, i64)> = None;
             let mut ambiguous = false;
+            let group = ch.group.as_deref().map(country_tags).unwrap_or_default();
+            let rank = |idx: usize, delta: i64| (delta == 0, !group.is_disjoint(&self.countries[idx]));
             for (idx, delta) in candidates {
                 match best {
                     None => best = Some((idx, delta)),
-                    Some((_, old_delta)) if delta == 0 && old_delta != 0 => {
+                    Some((old_idx, old_delta)) if rank(idx, delta) > rank(old_idx, old_delta) => {
                         best = Some((idx, delta)); ambiguous = false;
                     }
-                    Some((old_idx, old_delta)) if (delta == 0) == (old_delta == 0)
+                    Some((old_idx, old_delta)) if rank(idx, delta) == rank(old_idx, old_delta)
                         && self.epg_ids[idx] != self.epg_ids[old_idx] => ambiguous = true,
                     _ => {}
                 }

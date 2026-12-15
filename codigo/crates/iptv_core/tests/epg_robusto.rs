@@ -61,6 +61,10 @@ fn nome_limpo_descarta_marcadores_e_recusa_duplicatas() {
     }
     let indice = EpgIndex::new(&[epg_ch("um", &["Canal Exemplo"], 9), epg_ch("dois", &["Canal Exemplo"], 1)]);
     assert!(indice.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).is_none());
+    let paises = EpgIndex::new(&[epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 1), epg_ch("Canal Exemplo.us", &["Canal Exemplo"], 1)]);
+    let mut brasileiro = chan("c", "Canal Exemplo FHD", None, None);
+    brasileiro.group = Some("BR | Abertos".into());
+    assert_eq!(paises.match_one(&brasileiro, &HashMap::new()).unwrap().epg_id, "Canal Exemplo.br");
 }
 
 #[test]
