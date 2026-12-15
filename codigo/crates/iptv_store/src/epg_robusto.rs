@@ -189,9 +189,18 @@ impl Store {
         self.epg_sources()
     }
 
+    pub fn register_provider_epg_source(&mut self, secret_url: &str) -> Result<()> {
+        let exists = self.epg_sources()?.iter().any(|s| s.url == secret_url);
+        self.register_auto_epg_sources(&[secret_url.to_string()])?;
+        if !exists {
+            self.conn.execute("UPDATE epg_sources SET name = 'Automático do provedor' WHERE url = ?1", [secret_url])?;
+        }
+        Ok(())
+    }
+
     pub fn add_manual_epg_source(&mut self, name: &str, url: &str) -> Result<EpgSourceConfig> {
         let url = url.trim();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("epg-secret://")) {
             return Err(StoreError::Invalid(epg_err::INVALID_URL.into()));
         }
         let id = format!("epg:{}", stable_id(url));
@@ -243,7 +252,7 @@ impl Store {
             }
             return Ok(None);
         };
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("epg-secret://")) {
             return Err(StoreError::Invalid(epg_err::INVALID_URL.into()));
         }
         let target_id = format!("epg:{}", stable_id(url));
@@ -629,6 +638,10 @@ impl Store {
         now: i64,
     ) -> Result<HashMap<String, ChannelBinding>> {
         let channels = self.all_live_channels(source_id)?;
+        self.compute_epg_bindings_for(source_id, now, &channels)
+    }
+
+    fn compute_epg_bindings_for(&self, source_id: &str, now: i64, channels: &[Channel]) -> Result<HashMap<String, ChannelBinding>> {
         if channels.is_empty() {
             return Ok(HashMap::new());
         }
@@ -649,7 +662,7 @@ impl Store {
 
         let mut out: HashMap<String, ChannelBinding> = HashMap::new();
         // 1) Manuais
-        for ch in &channels {
+        for ch in channels {
             let Some(ov) = overrides.get(&ch.id) else {
                 continue;
             };
@@ -864,6 +877,8 @@ impl Store {
             "DELETE FROM epg_channel_bindings WHERE source_id = ?1",
             [source_id],
         )?;
+        tx.execute("DELETE FROM epg_channel_scans WHERE source_id = ?1", [source_id])?;
+        tx.execute("INSERT INTO epg_channel_scans (source_id, channel_id) SELECT c.source_id, c.id FROM channels c JOIN sources s ON s.id = c.source_id AND s.generation = c.generation WHERE c.source_id = ?1", [source_id])?;
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO epg_channel_bindings
@@ -885,6 +900,28 @@ impl Store {
         Ok(bindings)
     }
 
+    /// Reaproveita também os resultados sem vínculo; apenas novos canais são comparados.
+    pub fn update_epg_bindings(&mut self, source_id: &str, now: i64) -> Result<()> {
+        let scanned: HashSet<String> = {
+            let mut stmt = self.conn.prepare("SELECT channel_id FROM epg_channel_scans WHERE source_id = ?1")?;
+            let rows = stmt.query_map([source_id], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let channels = self.all_live_channels(source_id)?;
+        let fresh: Vec<Channel> = channels.into_iter().filter(|ch| !scanned.contains(&ch.id)).collect();
+        let bindings = if fresh.is_empty() { HashMap::new() } else { self.compute_epg_bindings_for(source_id, now, &fresh)? };
+        let tx = self.conn.transaction()?;
+        for table in ["epg_channel_bindings", "epg_channel_scans"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE source_id = ?1 AND NOT EXISTS (SELECT 1 FROM channels c JOIN sources s ON s.id = c.source_id AND s.generation = c.generation WHERE c.source_id = ?1 AND c.id = {table}.channel_id)"), [source_id])?;
+        }
+        for ch in &fresh { tx.execute("INSERT OR IGNORE INTO epg_channel_scans (source_id, channel_id) VALUES (?1, ?2)", params![source_id, ch.id])?; }
+        for b in bindings.values() {
+            tx.execute("INSERT OR REPLACE INTO epg_channel_bindings (source_id, channel_id, epg_source_id, epg_channel_id, rule, timeshift_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![source_id, b.channel_id, b.epg_source_id, b.epg_channel_id, b.rule.as_str(), b.timeshift_secs])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn rebuild_all_epg_bindings(&mut self, now: i64) -> Result<()> {
         for src in self.sources()? {
             self.rebuild_epg_bindings(&src.id, now)?;
@@ -893,6 +930,11 @@ impl Store {
     }
 
     /// Lê todos os vínculos já em cache para a fonte (sem refazer casamento).
+    pub fn epg_binding_count(&self, source_id: &str) -> Result<u64> {
+        let count: i64 = self.conn.query_row("SELECT COUNT(*) FROM epg_channel_bindings b JOIN epg_sources s ON s.id = b.epg_source_id AND s.enabled = 1 WHERE b.source_id = ?1", [source_id], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
     pub fn cached_epg_bindings(&self, source_id: &str) -> Result<HashMap<String, ChannelBinding>> {
         let mut st = self.conn.prepare_cached(
             "SELECT b.channel_id, b.epg_source_id, b.epg_channel_id, b.rule, s.offset_minutes, b.timeshift_secs

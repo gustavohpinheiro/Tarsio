@@ -257,7 +257,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
     val watching = snap.screen == ScreenId.PLAYER || playbackStatus.active
     LaunchedEffect(watching) {
         while (watching) {
-            withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause() }
+            withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause(); core.cancelEpgRefreshes() }
             delay(1000)
         }
     }
@@ -287,6 +287,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
                 val playing = app.playback.status.value.active || core.state.value.screen == ScreenId.PLAYER
+                if (!playing) core.refreshEpgIfStale()
                 automaticImdb = runCatching { core.imdbMaintenanceCheckWithPlayback(playing) }.getOrDefault(false)
             }
             if (!automaticImdb) delay(60_000)

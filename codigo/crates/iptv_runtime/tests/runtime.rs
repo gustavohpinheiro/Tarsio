@@ -175,6 +175,25 @@ fn adicionar_fonte_m3u_baixa_grava_e_reinjeta_actions() {
 }
 
 #[test]
+fn painel_detecta_guia_e_guarda_url_no_cofre() {
+    let srv = serve(|url| if url.starts_with("/get.php") {
+        (200, "#EXTM3U\n#EXTINF:-1,Canal FHD\nhttp://127.0.0.1:9/live/u/p/123.ts\n".into())
+    } else if url.starts_with("/xmltv.php") { (200, "<tv></tv>".into()) } else { (404, String::new()) });
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), Arc::clone(&secrets));
+    let source = m3u_source("s", &format!("{}/get.php?username=user&password=secret", srv.base));
+    rt.dispatch(Action::AddSource(source)); idle(&rt);
+    let sources = rt.read(|st| st.epg_sources().unwrap());
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].name, "Automático do provedor");
+    assert!(!sources[0].url.contains("password="));
+    let key = sources[0].url.strip_prefix("epg-secret://").unwrap();
+    assert!(secrets.get(key).unwrap().unwrap().contains("password=secret"));
+    assert_eq!(srv.hits.lock().unwrap().iter().filter(|url| url.starts_with("/xmltv.php")).count(), 1);
+}
+
+#[test]
 fn configuracoes_persistem() {
     let dir = tempfile::tempdir().unwrap();
     let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));

@@ -407,6 +407,21 @@ impl HttpClient {
         let body = self.get(url, opts)?;
         maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))
     }
+
+    pub fn fetch_xmltv_conditional(&self, url: &str, opts: &RequestOpts, prior: Option<&RemoteMeta>) -> Result<Fetched, NetError> {
+        match self.get_large(url, opts, prior)? {
+            Fetched::NotModified => Ok(Fetched::NotModified),
+            Fetched::Body { reader, meta } => {
+                if prior.is_some_and(|old| (old.etag.is_some() && old.etag == meta.etag)
+                    || (old.last_modified.is_some() && old.last_modified == meta.last_modified
+                        && old.length.is_some() && old.length == meta.length)) {
+                    return Ok(Fetched::NotModified);
+                }
+                let decoded = maybe_gzip_send(BufReader::new(reader)).map_err(|e| map_io(&e))?;
+                Ok(Fetched::Body { reader: decoded, meta })
+            }
+        }
+    }
 }
 
 /// Leitor que falha assim que o sinalizador de cancelamento é acionado.

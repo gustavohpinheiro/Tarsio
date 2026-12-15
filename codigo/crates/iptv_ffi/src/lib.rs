@@ -1655,6 +1655,7 @@ impl Engine {
     /// caminho estruturado (Android).
     pub fn set_epg_url(&self, url: Option<String>) {
         let url = url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        let url = match url { Some(value) => match self.rt.protect_epg_url(&value) { Some(safe) => Some(safe), None => return }, None => None };
         let migrated = self.rt.write(|st| {
             st.set_setting(SETTING_EPG_URL, url.as_deref().unwrap_or(""))
                 .ok();
@@ -1686,6 +1687,7 @@ impl Engine {
     /// Reimporta o guia se a última importação for antiga. Chame ao abrir o app.
     pub fn refresh_epg_if_stale(&self) {
         let _ = self.ensure_legacy_epg_migrated();
+        self.rt.retry_provider_epg();
         let now = unix_now();
         let sources = self
             .rt
@@ -1694,7 +1696,12 @@ impl Engine {
             if !s.enabled {
                 continue;
             }
-            let last = s.last_loaded_at.unwrap_or(0);
+            let (checked, backoff) = self.rt.read(|st| {
+                let get = |key: &str| st.get_setting(key).ok().flatten().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+                (get(&format!("epg_checked:{}", s.id)), get(&format!("epg_backoff:{}", s.id)))
+            });
+            if now < backoff { continue; }
+            let last = s.last_loaded_at.unwrap_or(0).max(checked);
             if now - last > EPG_STALE_SECS {
                 self.rt.import_epg_source_async(s.id);
             }
@@ -1717,6 +1724,13 @@ impl Engine {
             st.set_setting(SETTING_EPG_LAST, &unix_now().to_string())
                 .ok()
         });
+    }
+
+    pub fn cancel_epg_refreshes(&self) {
+        let sources = self.rt.read(|st| st.epg_sources().unwrap_or_default());
+        for source in sources { self.rt.cancel(&format!("epg-src:{}", source.id)); }
+        let playlists = self.rt.read(|st| st.sources().unwrap_or_default());
+        for source in playlists { self.rt.cancel(&format!("epg-probe:{}", source.id)); }
     }
 
     /// Importa um XMLTV (texto ou gzip) enviado como bytes. Devolve os programas gravados.
@@ -1834,8 +1848,13 @@ impl Engine {
         })
     }
 
+    pub fn epg_binding_count(&self, source_id: String) -> Res<u64> {
+        self.rt.read(|st| Ok(st.epg_binding_count(&source_id)?))
+    }
+
     pub fn add_epg_source(&self, name: String, url: String) -> Res<EpgSourceInfo> {
-        let created = self.rt.write(|st| st.add_manual_epg_source(&name, &url))?;
+        let safe = self.rt.protect_epg_url(url.trim()).ok_or_else(|| iptv_store::StoreError::Invalid(iptv_core::epg::epg_err::INVALID_URL.into()))?;
+        let created = self.rt.write(|st| st.add_manual_epg_source(&name, &safe))?;
         self.invalidate_epg_bindings();
         Ok(epg_source_to_ffi(created))
     }
