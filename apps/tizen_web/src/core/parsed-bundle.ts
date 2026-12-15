@@ -115,7 +115,7 @@ export class ParsedBundleWorker {
       while (!done) {
         check?.();
         const start = performance.now();
-        const batch = await this.call('next', { limit: 8 }) as { pages: { kind: string; json: string }[]; done: boolean };
+        const batch = await this.call('next', { limit: batches === 0 ? 1 : 8 }) as { pages: { kind: string; json: string }[]; done: boolean };
         const elapsed = performance.now() - start;
         waitMs += elapsed; waitMax = Math.max(waitMax, elapsed); batches++;
         for (let i = 0; i < batch.pages.length; i++) {
@@ -138,29 +138,30 @@ export class ParsedBundleWorker {
 export class ParsedBundleWorkerPool {
   private idle: ParsedBundleWorker[] = [];
   private all = new Set<ParsedBundleWorker>();
-  private unavailable = false;
+  private primary: ParsedBundleWorker | null = null;
   constructor(private readonly open: () => Promise<ParsedBundleWorker | null>) {}
 
   async acquire(): Promise<ParsedBundleWorker | null> {
     const reader = this.idle.pop();
     if (reader) return reader;
-    if (this.unavailable) return null;
     const created = await this.open();
-    if (!created) { this.unavailable = true; return null; }
+    if (!created) return null;
     this.all.add(created);
+    if (!this.primary) this.primary = created;
     return created;
   }
 
   release(reader: ParsedBundleWorker, reusable: boolean): void {
     if (!this.all.has(reader)) return;
-    if (reusable) this.idle.push(reader);
-    else { this.all.delete(reader); reader.close(); }
+    if (reusable && reader === this.primary) this.idle.push(reader);
+    else { this.all.delete(reader); if (reader === this.primary) this.primary = null; reader.close(); }
   }
 
   close(): void {
     for (const reader of this.all) reader.close();
     this.all.clear();
     this.idle = [];
+    this.primary = null;
   }
 }
 

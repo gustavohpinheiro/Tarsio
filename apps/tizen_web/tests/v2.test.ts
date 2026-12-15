@@ -477,12 +477,12 @@ describe('agendador de imagens (TVs fracas)', () => {
 
   it('reaproveita pedido idêntico em andamento e na fila', () => {
     const s = new ImageScheduler(1, 8);
-    const a = fakeImg(), b = fakeImg();
-    s.request(a, 'u/a'); s.request(b, 'u/b');
+    const a = fakeImg(), b = fakeImg(), c = fakeImg();
+    s.request(a, 'u/a'); s.request(b, 'u/b'); s.request(c, 'u/c');
     s.request(a, 'u/a'); s.request(b, 'u/b');
     expect(s.started).toBe(1);
     expect(s.cancelled).toBe(0);
-    expect(s.pending()).toBe(1);
+    expect(s.pending()).toBe(2);
     a.loaded();
     expect(b.src).toBe('u/b');
     expect(s.started).toBe(2);

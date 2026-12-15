@@ -32,7 +32,9 @@ export class ImageScheduler {
 
   /** Pede a imagem; `onFail` roda se a URL falhar (ou já falhou antes). */
   request(img: ImgLike, url: string, onFail?: () => void): void {
-    if (this.inflight.get(img) === url || this.queue.some(entry => entry.img === img && entry.url === url)) {
+    const queued = this.queue.findIndex(entry => entry.img === img && entry.url === url);
+    if (this.inflight.get(img) === url || queued >= 0) {
+      if (queued >= 0) this.queue.push(this.queue.splice(queued, 1)[0]);
       (img as unknown as { __fail?: () => void }).__fail = onFail;
       return;
     }

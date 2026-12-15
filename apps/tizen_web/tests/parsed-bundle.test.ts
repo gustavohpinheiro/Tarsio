@@ -43,10 +43,10 @@ describe('cache agrupado', () => {
       expect(worker).not.toBeNull();
       const pages: string[] = [];
       let yields = 0;
-      await worker!.read(new Uint8Array([1]), (_kind, json) => { pages.push(json); }, undefined, async () => { yields++; });
+      await worker!.read(new Uint8Array([1]), (_kind, json) => { pages.push(json); }, undefined, async () => { if (yields === 0) expect(limits).toEqual([1]); yields++; });
       worker!.close();
       expect(pages).toEqual(Array.from({ length: 10 }, (_, i) => String(i)));
-      expect(limits).toEqual([8, 8]);
+      expect(limits).toEqual([1, 8, 8]);
       expect(yields).toBe(9);
     } finally { vi.unstubAllGlobals(); }
   });
@@ -59,14 +59,17 @@ describe('cache agrupado', () => {
     expect(await pool.acquire()).toBe(first);
     expect(await pool.acquire()).toBe(second);
     pool.release(second, true);
-    expect(await pool.acquire()).toBe(second);
-    pool.release(second, false);
     expect(second.close).toHaveBeenCalledOnce();
     pool.release(first, true);
     expect(await pool.acquire()).toBe(first);
     pool.close();
     expect(first.close).toHaveBeenCalledOnce();
     expect(open).toHaveBeenCalledTimes(2);
+    const retry = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(first);
+    const retryPool = new ParsedBundleWorkerPool(retry);
+    expect(await retryPool.acquire()).toBeNull();
+    expect(await retryPool.acquire()).toBe(first);
+    retryPool.close();
   });
 
   it('agrupa buffers sem alterar o formato ou perder quadros nas fronteiras', async () => {
