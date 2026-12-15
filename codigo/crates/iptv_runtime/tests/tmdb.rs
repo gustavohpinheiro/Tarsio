@@ -442,3 +442,24 @@ fn atualizacao_diaria_recupera_nota_para_id_antes_sem_nota() {
     assert_eq!(rt.imdb_status().state.error, None);
     assert_eq!(rating_of(&rt, "O Espelho").unwrap().0, "tt5035240");
 }
+
+#[test]
+fn falha_no_arquivo_diario_nao_inicia_bases_grandes() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    let big = Arc::new(AtomicUsize::new(0)); let count = Arc::clone(&big);
+    std::thread::spawn(move || for req in server.incoming_requests() {
+        let url = req.url().to_string();
+        let body = if url.starts_with("/title.ratings") { "invalid" }
+          else if url.starts_with("/title.") { count.fetch_add(1, Ordering::SeqCst); "invalid" }
+          else if url.starts_with("/3/search/movie") { r#"{"results":[{"id":2,"poster_path":"/chao.jpg"}]}"# }
+          else { r#"{"id":2,"external_ids":{"imdb_id":"tt9843402"}}"# };
+        let _ = req.respond(tiny_http::Response::from_string(body));
+    });
+    let fake = Fake { base, tmdb_hits: Arc::new(AtomicUsize::new(0)) };
+    let dir = tempfile::tempdir().unwrap(); let rt = open(dir.path(), &fake);
+    rt.tmdb_set_key(Some("boa")); rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert!(rt.imdb_status().state.error.is_some());
+    assert_eq!(big.load(Ordering::SeqCst), 0);
+}
