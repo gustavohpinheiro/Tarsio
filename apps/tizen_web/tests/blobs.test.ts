@@ -10,7 +10,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { isPackedBlob, packBytes, PackedBlobStore, type BlobCodec } from '../src/core/blobs';
 import { Core } from '../src/core/engine';
 import { Net, type FetchLike } from '../src/core/net';
-import { SourceLoader } from '../src/core/sources';
+import { postPrepared } from '../src/core/worker-publish';
+import { drainDeferredParts, SourceLoader } from '../src/core/sources';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
 import type { EngineApi, SourceRecord } from '../src/types';
@@ -505,13 +506,17 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     first.engine.load_m3u(src.id, enc(playlist()));
     const store = new Store(new MemoryKV());
     const net = new Net();
-    let prepared!: { generation: string; manifest: string };
+    let prepared!: { generation: string; manifest: string; buffers?: Record<string, ArrayBuffer> };
     let notify!: () => void, release!: () => void, entered!: () => void;
+    let releasePart!: () => void, enteredPart!: () => void;
+    const partBlocked = new Promise<void>(resolve => { enteredPart = resolve; });
+    const partGate = new Promise<void>(resolve => { releasePart = resolve; });
     const ready = new Promise<void>(resolve => { notify = resolve; });
     const blocked = new Promise<void>(resolve => { entered = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
     const put = first.inner.put.bind(first.inner);
     vi.spyOn(first.inner, 'put').mockImplementation(async (key, bytes, signal) => {
+      if (key.startsWith('parsed:precoce:part:') && key.endsWith(':0')) { enteredPart(); await partGate; }
       if (key.includes('parsed-episodes:precoce:') && key.endsWith(':page:0')) { entered(); await gate; }
       return put(key, bytes, signal);
     });
@@ -520,18 +525,26 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     writer.beginGeneration(src.id);
     const write = (writer as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> }).queueParsedWrite(src);
     try {
-      await ready; await blocked;
+      await ready; await partBlocked;
+      expect(await first.inner.get(Object.keys(prepared.buffers!)[0])).toBeNull();
+      releasePart();
+      await blocked;
       expect(await first.inner.get('parsed-generation:precoce')).toBeNull();
+      expect(Object.keys(prepared.buffers ?? {})).toHaveLength(5);
+      const transferred = { ...prepared, buffers: Object.fromEntries(Object.entries(prepared.buffers ?? {}).map(([key, value]) => [key, value.slice(0)])) };
       const cancelled = stack(); const cancelledBlobs = new PackedBlobStore(first.inner); cancelledBlobs.setCodec(cancelled.codec);
       const abort = new AbortController();
       const cancelledReader = new SourceLoader({ core: cancelled.core, blobs: cancelledBlobs, net, store, nowSec: () => 1, onStatus: () => undefined,
         onCacheProgress: (_kind, percent) => { if (percent > 0) abort.abort(); } });
-      expect(await (cancelledReader as unknown as { readParsed(s: SourceRecord, p: typeof prepared, epoch: undefined, signal: AbortSignal): Promise<boolean> }).readParsed(src, prepared, undefined, abort.signal)).toBe(false);
+      expect(await (cancelledReader as unknown as { readParsed(s: SourceRecord, p: typeof prepared, epoch: undefined, signal: AbortSignal): Promise<boolean> }).readParsed(src, transferred, undefined, abort.signal)).toBe(false);
       expect(cancelled.core.page('series', '', 0, 10).total).toBe(0);
       const next = stack(); const blobs = new PackedBlobStore(first.inner); blobs.setCodec(next.codec);
       const reader = new SourceLoader({ core: next.core, blobs, net, store, nowSec: () => 1, onStatus: () => undefined });
       (reader as unknown as { records: Map<string, SourceRecord> }).records.set(src.id, src);
+      const reads = vi.spyOn(first.inner, 'get');
       expect(await (reader as unknown as { readParsed(s: SourceRecord, p: typeof prepared): Promise<boolean> }).readParsed(src, prepared)).toBe(true);
+      expect(reads.mock.calls.filter(([key]) => key.startsWith('parsed:precoce:part:'))).toHaveLength(0);
+      reads.mockRestore();
       expect(next.core.page('series', '', 0, 10).items.length).toBeGreaterThan(0);
       const firstSeries = next.core.page('series', '', 0, 1).items[0];
       expect(next.core.seriesInfo(firstSeries.id)?.loaded).toBe(false);
@@ -549,8 +562,52 @@ describe.skipIf(!available)('blobs comprimidos', () => {
       releaseEpisodes();
       await opening;
       expect(next.core.seriesInfo(firstSeries.id)).toEqual(first.core.seriesInfo(firstSeries.id));
-    } finally { release(); }
+    } finally { releasePart(); release(); }
   }, 15000);
+
+  it('retira cada parte adiada antes de gravar a seguinte e preserva as restantes em erro', async () => {
+    const parts = [1, 2, 3];
+    const remaining: number[][] = [];
+    await expect(drainDeferredParts(parts, async part => {
+      remaining.push(parts.slice());
+      if (part === 2) throw new Error('falha');
+    })).rejects.toThrow('falha');
+    expect(remaining).toEqual([[2, 3], [3]]);
+    expect(parts).toEqual([3]);
+    await drainDeferredParts(parts, async () => {});
+    expect(parts).toEqual([]);
+  });
+
+  it('grava todas as partes mesmo quando a transferência falha', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 'falha-post', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    first.engine.load_m3u(src.id, enc(playlist()));
+    const put = vi.spyOn(first.inner, 'put');
+    const writer = new SourceLoader({ core: first.core, blobs: first.blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined,
+      offThread: true, onCatalogPrepared: prepared => { expect(postPrepared({ postMessage: () => { throw new Error('falha'); } }, prepared)).toBe(false); } });
+    writer.beginGeneration(src.id);
+    expect(await (writer as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> }).queueParsedWrite(src)).toBe(true);
+    const keys = put.mock.calls.map(([key]) => key);
+    const partPositions = keys.map((key, i) => key.startsWith('parsed:falha-post:part:') ? i : -1).filter(i => i >= 0);
+    expect(partPositions).toHaveLength(6);
+    expect(keys.findIndex(key => key.includes(':manifest:'))).toBeGreaterThan(Math.max(...partPositions));
+  });
+
+  it('grava por parte sem anunciar quando a interface não adota antecipadamente', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 'normal', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    first.engine.load_m3u(src.id, enc(playlist()));
+    const callback = vi.fn();
+    const put = vi.spyOn(first.inner, 'put');
+    const writer = new SourceLoader({ core: first.core, blobs: first.blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined,
+      offThread: true, onCatalogPrepared: callback, shouldPrepareCatalog: () => false });
+    writer.beginGeneration(src.id);
+    expect(await (writer as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> }).queueParsedWrite(src)).toBe(true);
+    expect(callback).not.toHaveBeenCalled();
+    const calls = put.mock.calls.map(([key]) => key);
+    expect(calls.filter(key => key.startsWith('parsed:normal:part:'))).toHaveLength(6);
+    expect(calls.findIndex(key => key.includes(':manifest:'))).toBeGreaterThan(calls.findIndex(key => key.startsWith('parsed:normal:part:')));
+  });
 
   it('agrupa os episódios no worker e os restaura por série', async () => {
     const first = stack();

@@ -17,7 +17,7 @@ import type { Core } from './engine';
 import type { EngineApi, MediaMetadata } from '../types';
 import { tr } from '../ui/strings';
 import { diagnosticKey } from './errors';
-import { timeSync, TimingSamples } from './timings';
+import { recordTiming, timeSync, TimingSamples } from './timings';
 import { yieldToUi } from './imdb';
 
 export const TMDB_API = 'https://api.themoviedb.org/3';
@@ -167,6 +167,7 @@ export class TmdbManager {
   private readonly embeddedKey: string;
   private readonly detailLimiter: RateLimiter;
   private readonly personCredits = new Map<string, string>();
+  private readonly pendingDetails = new Map<string, { controller: AbortController; promise: Promise<MediaMetadata | null>; users: number }>();
   private readonly limits: { workers: number; rate: number; detail_rate: number; flush: number; tries: number; steps: number };
 
   constructor(private readonly d: TmdbDeps) {
@@ -690,7 +691,48 @@ export class TmdbManager {
    * Busca metadados ricos sob demanda ao abrir Detalhes (1 requisição se já houver `tmdb_id`,
    * no máximo 2 se precisar buscar por título+ano). Nunca faz busca em massa. Tolerante a falhas.
    */
-  async fetchItemMetadata(id: string, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
+  fetchItemMetadata(id: string, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
+    return this.shareDetails(JSON.stringify(['item', id, lang, this.userKey(), this.embeddedKey]), signal, shared => this.loadItemMetadata(id, lang, shared));
+  }
+
+  private shareDetails(key: string, signal: AbortSignal | undefined, load: (signal: AbortSignal) => Promise<MediaMetadata | null>): Promise<MediaMetadata | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    let entry = this.pendingDetails.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = load(controller.signal);
+      entry = { controller, promise, users: 0 };
+      this.pendingDetails.set(key, entry);
+      const current = entry;
+      void promise.then(() => { if (this.pendingDetails.get(key) === current) this.pendingDetails.delete(key); },
+        () => { if (this.pendingDetails.get(key) === current) this.pendingDetails.delete(key); });
+    } else recordTiming('background.tmdb.inflight_reuse', 0);
+    const shared = entry;
+    shared.users++;
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return false;
+        finished = true;
+        signal?.removeEventListener('abort', cancel);
+        shared.users--;
+        return true;
+      };
+      const cancel = () => {
+        if (!finish()) return;
+        if (!shared.users) {
+          if (this.pendingDetails.get(key) === shared) this.pendingDetails.delete(key);
+          shared.controller.abort();
+        }
+        resolve(null);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) { cancel(); return; }
+      void shared.promise.then(value => { if (finish()) resolve(value); }, error => { if (finish()) reject(error); });
+    });
+  }
+
+  private async loadItemMetadata(id: string, lang: string, signal?: AbortSignal): Promise<MediaMetadata | null> {
     const now = this.d.nowSec();
     const current = () => this.d.core.metadataGet(id, now);
     if (!this.raw.metadata_tmdb_plan || !this.raw.metadata_apply_tmdb) return current();
@@ -741,7 +783,11 @@ export class TmdbManager {
   }
 
   /** Busca detalhes de uma temporada (`/tv/{id}/season/{n}`) sob demanda (1 requisição). */
-  async fetchSeasonMetadata(id: string, season: number, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
+  fetchSeasonMetadata(id: string, season: number, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
+    return this.shareDetails(JSON.stringify(['season', id, season, lang, this.userKey(), this.embeddedKey]), signal, shared => this.loadSeasonMetadata(id, season, lang, shared));
+  }
+
+  private async loadSeasonMetadata(id: string, season: number, lang: string, signal?: AbortSignal): Promise<MediaMetadata | null> {
     const now = this.d.nowSec();
     const current = () => this.d.core.metadataGet(id, now);
     if (!this.raw.metadata_season_plan || !this.raw.metadata_apply_tmdb_season) return current();

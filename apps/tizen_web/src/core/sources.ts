@@ -9,7 +9,7 @@ import { isPackedBlob, isPackedStore, packBytes, StreamPacker, tick, type Packed
 import { DEFAULT_PREFS, loadPrefs } from './storage';
 import type { Item, SourceRecord } from '../types';
 import { applyAltServer, playlistHosts } from './altserver';
-import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
+import { ParsedBundleWorker, ParsedBundleWorkerPool, ParsedBundleWriter, readParsedBundle } from './parsed-bundle';
 import { SourceFingerprint } from './source-fingerprint';
 import type { ImdbMeta, ImdbPlan } from './imdb';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
@@ -28,7 +28,10 @@ export interface StatusEvent {
 
 interface NewsBatch { sourceId: string; at: number; keys: string[] }
 interface LazyEpisodeCache { anchor: string; part: string; template: string; count: number; generation: number; playlistGeneration: string }
-interface PreparedCatalog { generation: string; manifest: string }
+export interface PreparedCatalog { generation: string; manifest: string; buffers?: Record<string, ArrayBuffer> }
+export async function drainDeferredParts<T>(parts: T[], write: (part: T) => Promise<void>): Promise<void> {
+  while (parts.length) await write(parts.shift()!);
+}
 interface EpisodeIndex { anchor: string; count: number; pages: number; series: Record<string, number[]> }
 interface EpisodeIndexBuild { cache: LazyEpisodeCache; index: EpisodeIndex; closed: Set<string>; waiters: Map<string, Set<(index: EpisodeIndex) => void>>; last: string | null }
 
@@ -69,6 +72,7 @@ export interface LoaderDeps {
   beforeNetworkChunk?: (bytes: number) => Promise<void>;
   requireNetworkStream?: () => boolean;
   onCatalogPrepared?: (prepared: PreparedCatalog) => void;
+  shouldPrepareCatalog?: () => boolean;
 }
 
 const XTREAM_PARTS: { kind: 'live' | 'vod' | 'series'; cats: string; items: string }[] = [
@@ -473,6 +477,7 @@ export class SourceLoader {
     let begun = false;
     const pushSamples = new TimingSamples();
     const indexSamples = new TimingSamples();
+    const readers = new ParsedBundleWorkerPool(() => timeAsync('cache.parsed.reader_open', () => ParsedBundleWorker.open(this.d.backgroundTestLegacy)));
     try {
       const m = JSON.parse(dec(data)) as { version: number; signature: string; generation?: string; template?: string; counts: Record<string, number>; parts: { key: string; kind: string }[] };
       if ((m.generation ?? '') !== generation) return false;
@@ -511,8 +516,10 @@ export class SourceLoader {
         checkRead();
         const ps = this.packedStore();
         const readStart = performance.now();
-        const bytes = m.version >= 3 && ps ? await ps.getStored(part.key) : await this.d.blobs.get(part.key);
-        recordTiming('cache.blob.read.' + part.kind, performance.now() - readStart, bytes?.length ?? 0);
+        const transferred = prepared?.buffers?.[part.key];
+        const bytes = transferred ? new Uint8Array(transferred) : m.version >= 3 && ps ? await ps.getStored(part.key) : await this.d.blobs.get(part.key);
+        if (transferred) { delete prepared!.buffers![part.key]; recordTiming('cache.parsed.transfer.' + part.kind, performance.now() - readStart, bytes!.length); }
+        else recordTiming('cache.blob.read.' + part.kind, performance.now() - readStart, bytes?.length ?? 0);
         if (!bytes || (this.parsedGeneration.get(s.id) ?? 0) !== gen) throw new Error('cache incompleto');
         const push = (kind: string, json: string) => {
           checkRead();
@@ -545,11 +552,13 @@ export class SourceLoader {
           if (index >= 0) await readPart(parts.splice(index, 1)[0]);
         };
         if (m.version >= 3) await timeAsync('cache.parsed.read.' + part.kind, async () => {
-          const partReader = await ParsedBundleWorker.open(this.d.backgroundTestLegacy);
+          const partReader = await readers.acquire();
+          let completed = false;
           try {
             if (partReader) await partReader.read(bytes, push, checkRead, m.version >= 5 ? prioritize : undefined);
             else await readParsedBundle(bytes, this.d.core.codec ?? null, push, checkRead, m.version >= 5 ? prioritize : undefined);
-          } finally { partReader?.close(); }
+            completed = true;
+          } finally { if (partReader) readers.release(partReader, completed); }
         });
         else push(part.kind, dec(bytes));
         if (part.kind === 'details') { this.detailsRequested = false; this.d.onDetailsReady?.(); }
@@ -630,6 +639,7 @@ export class SourceLoader {
       for (const kind of ['vod', 'live', 'series'] as const) this.d.onCacheProgress?.(kind, 0);
       return false;
     } finally {
+      readers.close();
       pushSamples.flush('cache.parsed.push');
       indexSamples.flush('cache.parsed.index');
     }
@@ -662,6 +672,9 @@ export class SourceLoader {
     const manifestKey = this.manifestKey(s.id, generation);
     const playlistGeneration = generation;
     const parts: { key: string; kind: string }[] = [];
+    const preparedBuffers: Record<string, ArrayBuffer> = Object.create(null) as Record<string, ArrayBuffer>;
+    const deferredParts: { key: string; kind: string; bytes: Uint8Array }[] = [];
+    const prepareEarly = sidecar && this.stagedGeneration?.id === s.id && !!this.d.onCatalogPrepared && (this.d.shouldPrepareCatalog?.() ?? true);
     const counts: Record<string, number> = { live: 0, vod: 0, series: 0, episodes: 0 };
     const lazyCache: LazyEpisodeCache = { anchor: `parsed:${s.id}:part:${nonce}:0`, part: '', template, count: 0, generation: gen, playlistGeneration: generation };
     const lazyIndex: EpisodeIndex = { anchor: lazyCache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> };
@@ -672,6 +685,13 @@ export class SourceLoader {
     const episodeBytesSamples = new TimingSamples();
     let episodeBundleMs = 0, episodeBundleCount = 0, episodeBundleMax = 0;
     let episodeStoreMs = 0, episodeStoreCount = 0, episodeStoreMax = 0;
+    const drainDeferred = async () => {
+      await drainDeferredParts(deferredParts, async pending => {
+        if (!current()) throw new Error('geração alterada');
+        const ps = this.packedStore();
+        await timeAsync('cache.parsed.store.' + pending.kind, () => ps ? ps.putStored(pending.key, pending.bytes, this.d.cancelSignal?.()) : this.d.blobs.put(pending.key, pending.bytes, this.d.cancelSignal?.()));
+      });
+    };
     try {
       let bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
       for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', ...(sidecar ? ['detail_vod', 'detail_series'] : []), 'episodes']) {
@@ -725,15 +745,25 @@ export class SourceLoader {
           const key = `parsed:${s.id}:part:${nonce}:${parts.length}`;
           const bytes = await timeAsync('cache.parsed.encode.' + kind, () => bundle.finish());
           const ps = this.packedStore();
-          await timeAsync('cache.parsed.store.' + kind, () => ps ? ps.putStored(key, bytes, this.d.cancelSignal?.()) : this.d.blobs.put(key, bytes, this.d.cancelSignal?.()));
+          const early = prepareEarly && kind !== 'episodes';
+          if (early) {
+            // A cópia preserva os bytes para persistência após a transferência de propriedade.
+            deferredParts.push({ key, kind, bytes: bytes.slice() });
+            preparedBuffers[key] = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer as ArrayBuffer : bytes.slice().buffer as ArrayBuffer;
+          } else {
+            await timeAsync('cache.parsed.store.' + kind, () => ps ? ps.putStored(key, bytes, this.d.cancelSignal?.()) : this.d.blobs.put(key, bytes, this.d.cancelSignal?.()));
+          }
           parts.push({ key, kind: kind === 'meta_series' ? 'metadata' : kind === 'detail_series' ? 'details' : kind });
           bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
-          if (kind === 'detail_series' && sidecar && this.stagedGeneration?.id === s.id && this.d.onCatalogPrepared) {
+          if (kind === 'detail_series' && early && this.d.onCatalogPrepared) {
             const provisional = { version: 7, template, signature: this.parsedSignature(s), generation: playlistGeneration, counts: { ...counts, episodes: 0 }, parts: [...parts, { key: `parsed:${s.id}:part:${nonce}:${parts.length}`, kind: 'episodes' }] };
-            this.d.onCatalogPrepared({ generation: playlistGeneration, manifest: JSON.stringify(provisional) });
+            this.d.onCatalogPrepared({ generation: playlistGeneration, manifest: JSON.stringify(provisional), buffers: { ...preparedBuffers } });
+            for (const key of Object.keys(preparedBuffers)) delete preparedBuffers[key];
+            await drainDeferred();
           }
         }
       }
+      await drainDeferred();
       if (!current() || await this.playlistGeneration(s.id) !== playlistGeneration) throw new Error('geração alterada');
       const previous = await this.d.blobs.get(manifestKey);
       if (!current() || await this.playlistGeneration(s.id) !== playlistGeneration) throw new Error('geração alterada');
@@ -1194,7 +1224,7 @@ export class SourceLoader {
         diff: SourceDiffCounts | null;
         metadata: { warnings: number; epg_urls: string[] } | null;
         news: NewsBatch[]; hosts?: string[]; unchanged?: boolean; http?: Record<string, SourceHttpState>;
-      }>('refresh', [source, manual], { signal: cancel.signal, waitForCancel: true }));
+      }>('refresh', [source, manual, mayPublishEarly], { signal: cancel.signal, waitForCancel: true }));
       checkCurrent();
       if (earlyAdoption) await earlyAdoption;
       if (!earlyPublished && baseline !== undefined && this.d.core.raw.parsed_cache_epoch?.() !== baseline) throw new Error('catálogo alterado durante atualização');

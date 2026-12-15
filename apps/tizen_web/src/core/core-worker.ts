@@ -4,6 +4,7 @@ import { loadCore } from './wasm';
 import { concatAsync, PackedBlobStore, tick } from './blobs';
 import { Net } from './net';
 import { SourceLoader } from './sources';
+import { postPrepared } from './worker-publish';
 import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './storage';
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
@@ -38,6 +39,7 @@ function confirmShrink(oldCount: number, newCount: number): Promise<boolean> {
   });
 }
 let refreshAutomatic = false;
+let refreshPublishEarly = false;
 let refreshPaused = false;
 let refreshRate = 0;
 let refreshDeadline = 0;
@@ -159,7 +161,8 @@ serveWorker(self as unknown as HostPort, {
         core: current, net: new Net(), blobs, store, nowSec: () => Math.floor(Date.now() / 1000),
         homeIds: () => input.homeIds ?? [],
         offThread: true,
-        onCatalogPrepared: prepared => self.postMessage({ type: 'catalog_prepared', prepared }),
+        shouldPrepareCatalog: () => refreshPublishEarly,
+        onCatalogPrepared: prepared => { postPrepared(self as unknown as { postMessage(message: unknown, transfer: Transferable[]): void }, prepared); },
         isPlaying: () => refreshPaused,
         beforeNetworkRead: waitRefreshReady,
         beforeNetworkChunk: limitRefreshChunk,
@@ -207,6 +210,7 @@ serveWorker(self as unknown as HostPort, {
     statusSink = progress;
     operationSignal = signal;
     refreshAutomatic = args[1] === false;
+    refreshPublishEarly = args[2] === true;
     if (!refreshAutomatic) { refreshPaused = false; refreshRate = 0; refreshDeadline = 0; }
     loader.beginGeneration(source.id);
     let published = false;
@@ -222,7 +226,7 @@ serveWorker(self as unknown as HostPort, {
     }
     finally {
       if (!published) await loader.finishGeneration(source.id, false).catch(() => {});
-      statusSink = null; operationSignal = null; refreshAutomatic = false;
+      statusSink = null; operationSignal = null; refreshAutomatic = false; refreshPublishEarly = false;
     }
   },
   ratings: async (args, signal, progress) => {

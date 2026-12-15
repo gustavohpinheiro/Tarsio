@@ -36,7 +36,9 @@ self.onmessage = async (event: MessageEvent<{ id: number; method: string; legacy
         if (isPackedBlob(page) && !codec) throw new Error('codec indisponível');
         pages.push({ kind, json: decoder.decode(isPackedBlob(page) ? codec!.unpack(page) : page) });
       }
-      self.postMessage({ id, value: { pages, done: pos >= bytes.length } });
+      const done = pos >= bytes.length;
+      if (done) { bytes = null; view = null; pos = 0; }
+      self.postMessage({ id, value: { pages, done } });
     } else throw new Error('operação inválida');
   } catch (error) {
     self.postMessage({ id, error: error instanceof Error ? error.message : 'cache inválido' });
