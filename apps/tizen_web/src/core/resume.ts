@@ -102,6 +102,8 @@ interface Data {
 }
 
 export class ResumeStore {
+  private anonymous = false;
+  setAnonymous(enabled: boolean): void { this.anonymous = enabled; }
   constructor(
     private readonly store: Store,
     private readonly nowSec: () => number,
@@ -206,6 +208,7 @@ export class ResumeStore {
   }
 
   setSeriesTotal(seriesId: string, total: number): void {
+    if (this.anonymous) return;
     const t = this.totalsMap();
     if (t[seriesId] === total) return;
     t[seriesId] = total;
@@ -266,6 +269,7 @@ export class ResumeStore {
 
   /** Marca/desmarca. Marcar tira o item de "Continuar assistindo"; desmarcar limpa o "concluído". */
   setWatched(id: string, on: boolean): void {
+    if (this.anonymous) return;
     this.revision++;
     const m = this.manualSet();
     const d = this.load();
@@ -293,6 +297,7 @@ export class ResumeStore {
 
   /** Marca/desmarca vários de uma vez (episódios de uma série), com uma única gravação. */
   setWatchedMany(ids: string[], on: boolean): void {
+    if (this.anonymous) return;
     this.revision++;
     const m = this.manualSet();
     const d = this.load();
@@ -330,6 +335,7 @@ export class ResumeStore {
 
   /** Grava a posição (síncrono). Devolve a entrada gravada ou `null` se ainda não há o que gravar. */
   save(meta: ResumeMeta, pos: number, dur: number): ResumeEntry | null {
+    if (this.anonymous) return null;
     if (!(dur > 0) || !(pos >= 0)) return null;
     const d = this.load();
     const prev = d.entries[meta.id];
@@ -361,6 +367,7 @@ export class ResumeStore {
   }
 
   remove(id: string): void {
+    if (this.anonymous) return;
     const d = this.load();
     if (!(id in d.entries)) return;
     delete d.entries[id];
@@ -385,6 +392,7 @@ export class ResumeStore {
   }
 
   setLastLive(id: string, name: string): void {
+    if (this.anonymous) return;
     const at = this.nowSec();
     this.store.save(this.key('lastlive'), { id, name, at });
     const rec = this.recentLive(MAX_RECENT).filter((r) => r.id !== id);
