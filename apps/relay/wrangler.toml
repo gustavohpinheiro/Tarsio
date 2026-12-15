@@ -53,3 +53,10 @@ namespace_id = "1004"
 
 [triggers]
 crons = ["17 * * * *"]
+
+[[ratelimits]]
+name = "TMDB_UNKNOWN_LIMIT"
+namespace_id = "1005"
+  [ratelimits.simple]
+  limit = 5
+  period = 60

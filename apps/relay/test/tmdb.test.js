@@ -3,7 +3,7 @@ import { tmdb, canonical, ipKey, cleanup } from '../src/tmdb.js';
 
 function setup() {
   const cache = new Map(); let count = 0;
-  const env = { TMDB_API_KEY: 'fake-secret', TMDB_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_SCAN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_DB: { prepare(sql) { return { bind(...args) { return { async first() { if (sql.startsWith('SELECT')) return cache.get(args[0]); return { count: ++count }; }, async run() { if (sql.startsWith('INSERT OR IGNORE')) cache.set(args[0], { body: args[1], status: args[2], expires: args[3] }); } }; } }; } } };
+  const env = { TMDB_API_KEY: 'fake-secret', TMDB_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_SCAN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_DB: { prepare(sql) { return { bind(...args) { return { async first() { if (sql.startsWith('SELECT')) return cache.get(args[0]); return { count: ++count }; }, async run() { if (sql.startsWith('INSERT OR IGNORE')) cache.set(args[0], { body: args[1], status: args[2], expires: args[3] }); } }; } }; } } };
   const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"id":42}', { status: 200 }));
   return { env, fetch, cache };
 }
@@ -16,8 +16,22 @@ describe('TMDb proxy', () => {
     expect(canonical(new URL('https://relay.invalid/tmdb/person/2/combined_credits?language=pt'))).toContain('language=pt-BR');
     expect(canonical(new URL('https://relay.invalid/tmdb/movie/2?append_to_response=account_states'))).toBeNull();
     expect(canonical(new URL('https://relay.invalid/tmdb/movie/2?include_video_language=evil'))).toBeNull();
+    expect(ipKey('::ffff:192.0.2.1')).toBe('192.0.2.1');
+    expect(ipKey('::ffff:c000:0201')).toBe('192.0.2.1');
     expect(ipKey('2001:db8::1')).toBe(ipKey('2001:db8::ffff'));
     expect(ipKey('2001:db8:0:1::1')).not.toBe(ipKey('2001:db8::1'));
+  });
+  it('does not consume per-IP quota for a cache hit', async () => {
+    const { env } = setup();
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
+    env.TMDB_LIMIT.limit.mockResolvedValue({ success: false });
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
+    expect(env.TMDB_LIMIT.limit).toHaveBeenCalledTimes(1);
+  });
+  it('uses a conservative limiter when the connecting IP is missing', async () => {
+    const { env } = setup(); env.TMDB_UNKNOWN_LIMIT.limit.mockResolvedValue({ success: false });
+    expect((await tmdb(new Request('https://relay.invalid/tmdb/movie/1'), env)).status).toBe(429);
+    expect(env.TMDB_UNKNOWN_LIMIT.limit).toHaveBeenCalledTimes(1);
   });
   it('routes scans to an independent budget', async () => {
     const { env } = setup(); env.TMDB_SCAN_LIMIT.limit.mockResolvedValue({ success: false });
@@ -110,12 +124,14 @@ describe('TMDb proxy', () => {
   });
   it('coalesces simultaneous requests for the same canonical query', async () => {
     const { env, fetch } = setup();
+    const prepare = vi.spyOn(env.TMDB_DB, 'prepare');
     let finish; fetch.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     const a = tmdb(request('/movie/1?language=en'), env);
     const b = tmdb(request('/movie/1?language=en-US'), env);
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     finish(new Response('{"id":1}', { status: 200 }));
     expect((await a).status).toBe(200); expect((await b).status).toBe(200);
+    expect(prepare.mock.calls.filter(([sql]) => sql.startsWith('INSERT INTO tmdb_rate'))).toHaveLength(1);
   });
   it('uses bearer authorization for v4 without adding the token to the URL', async () => {
     const { env, fetch } = setup(); env.TMDB_API_KEY = 'eyJfake-token';
