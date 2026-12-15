@@ -43,6 +43,14 @@ import uniffi.iptv_ffi.WatchedSummary
  * As funções são **bloqueantes** (SQLite/rede): chame-as fora da thread principal.
  */
 interface TvCore {
+    fun anonymous(): Boolean = false
+    fun setAnonymous(enabled: Boolean) {}
+    fun clearHistory(profile: Long) {}
+    fun takeProgress(item: MediaItem, profile: Long): String = ""
+    fun takeWatched(item: MediaItem, profile: Long): String = ""
+    fun restoreWatched(data: String) {}
+    fun takeRecentLive(item: String, profile: Long): String = ""
+    fun restoreRecentLive(data: String) {}
     /** Estado do aplicativo; atualizado pelo ouvinte do núcleo. */
     val state: StateFlow<AppSnapshot>
 
@@ -475,6 +483,14 @@ class EngineCore(
     override fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double) = engine.connectionWarning(shown, max, active, checkedAt, now)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
+    override fun anonymous(): Boolean = engine.anonymous()
+    override fun setAnonymous(enabled: Boolean) = engine.setAnonymous(enabled)
+    override fun clearHistory(profile: Long) = engine.clearHistory(profile)
+    override fun takeProgress(item: MediaItem, profile: Long): String = engine.takeProgress(item.kind, item.sourceId, item.id, profile)
+    override fun takeWatched(item: MediaItem, profile: Long): String = engine.takeWatched(item.kind, item.sourceId, item.id, profile)
+    override fun restoreWatched(data: String) = engine.restoreWatched(data)
+    override fun takeRecentLive(item: String, profile: Long): String = engine.takeRecentLive(item, profile)
+    override fun restoreRecentLive(data: String) = engine.restoreRecentLive(data)
 
     override fun actorCreditsMatch(personId: ULong, lang: String) = engine.actorCreditsMatch(engine.actorCreditsFetch(personId, lang))
     override fun tmdbStatus() = engine.tmdbStatus()

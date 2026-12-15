@@ -236,10 +236,12 @@ fun TarsioTheme(
     animations: Boolean = true,
     showImages: Boolean = true,
     themePref: ThemePref = ThemePref.DARK,
+    anonymous: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val isLight = resolveEffectiveLight(themePref, isSystemInDarkTheme())
-    val colors = if (isLight) LightTarsioColors else DarkTarsioColors
+    val base = if (isLight) LightTarsioColors else DarkTarsioColors
+    val colors = if (!anonymous) base else if (isLight) base.copy(accent = Color(0xFF6B4FA8), focusRing = Color(0xFF6B4FA8), onAccent = Color.White) else base.copy(accent = Color(0xFFB48CFF), focusRing = Color(0xFFB48CFF), onAccent = TN.Graphite)
     val scheme = if (isLight) {
         lightColorScheme(
             primary = colors.accent,

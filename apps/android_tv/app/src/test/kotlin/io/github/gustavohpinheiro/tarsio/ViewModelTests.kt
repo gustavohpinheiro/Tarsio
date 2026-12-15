@@ -217,6 +217,18 @@ class PlayerViewModelTest : VmTest() {
         assertEquals("http://x/c1", port.played.last().url)
     }
 
+    @Test fun canalAnteriorNaoMudaDuranteSessaoAnonima() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        vm.next(); advanceUntilIdle()
+        val last = core.prefGet("last_live")
+        core.setAnonymous(true)
+        vm.next(); advanceUntilIdle()
+        assertEquals(last, core.prefGet("last_live"))
+        vm.lastChannel(); advanceUntilIdle()
+        assertEquals("http://x/c1", port.played.last().url)
+    }
+
     @Test fun digitosConfirmamPorTempo() = runTest(dispatcher) {
         val (core, port, vm) = setup()
         vm.open(core.live[0], core.live); advanceUntilIdle()

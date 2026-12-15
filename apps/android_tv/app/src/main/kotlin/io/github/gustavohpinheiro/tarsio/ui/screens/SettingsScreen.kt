@@ -61,6 +61,7 @@ import io.github.gustavohpinheiro.tarsio.core.tmdbEstimateText
 import io.github.gustavohpinheiro.tarsio.core.tmdbMaskText
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
+import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
 import io.github.gustavohpinheiro.tarsio.ui.components.ScreenHeader
 import io.github.gustavohpinheiro.tarsio.ui.components.SectionTitle
 import io.github.gustavohpinheiro.tarsio.ui.components.TarsioLoadingIndicator
@@ -101,6 +102,7 @@ private sealed interface Form {
     data object ProfileAvatarLoading : Form
     data class ProfileAvatarResults(val profile: ProfileInfo, val results: List<Pair<String, String>>) : Form
     data object NewProfile : Form
+    data class ClearHistory(val profile: Long) : Form
     data class RenameProfile(val profile: ProfileInfo) : Form
     data class PinForProfileSelect(val profile: ProfileInfo) : Form
     data class ProfilePinAuth(val profile: ProfileInfo, val remove: Boolean) : Form
@@ -129,7 +131,7 @@ private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
 /** Configurações: perfis/infantil, fontes com saúde, categorias, EPG, IMDb/TMDb, temas, idioma e backup. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null, onBack: () -> Unit = {}) {
+fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null, onBack: () -> Unit = {}, anonymous: Boolean = false, onAnonymous: (Boolean) -> Unit = {}) {
     val colors = TarsioTheme.colors
     val snap by core.state.collectAsState()
     val ui by vm.ui.collectAsState()
@@ -185,6 +187,15 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
 
         // ---- perfis e modo infantil com PIN
         item { SectionTitle(stringResource(R.string.profiles_section)) }
+        if (snap.profileId != 0L) item {
+            Column {
+                Toggle(stringResource(R.string.anonymous_mode), anonymous, onAnonymous)
+                Text(stringResource(R.string.anonymous_description), color = colors.muted, fontSize = 14.sp)
+            }
+        }
+        if (snap.profileId != 0L && !anonymous) item {
+            ListRow(stringResource(R.string.history_clear), { form = Form.ClearHistory(snap.profileId) })
+        }
         items(ui.profiles, key = { "prof-${it.id}" }) { p ->
             val active = p.id == snap.profileId
             val label = if (p.child) "${p.name} (${stringResource(R.string.profile_child_badge)})" else p.name
@@ -515,7 +526,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                         .onSuccess { vmMessage(vm, ctx.getString(R.string.settings_exported, f.absolutePath)) }
                 }, primary = true)
                 TvButton(stringResource(R.string.settings_import), { form = Form.Import })
-                TvButton(stringResource(R.string.recommend_clear), {
+                if (!anonymous) TvButton(stringResource(R.string.recommend_clear), {
                     vm.clearRecommendationHistory(ctx.getString(R.string.recommend_cleared))
                 })
             }
@@ -564,6 +575,21 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
     LaunchedEffect(snap.child, visibleForm) { if (snap.child && visibleForm == Form.None && form != Form.None) form = Form.None }
     when (val f = visibleForm) {
         Form.None -> {}
+        is Form.ClearHistory -> ChoiceDialog(
+            title = stringResource(R.string.history_clear),
+            body = stringResource(R.string.history_clear_confirm),
+            primaryLabel = stringResource(R.string.history_clear),
+            onPrimary = {
+                form = Form.None
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { core.clearHistory(f.profile) } }
+                    if (result.isSuccess) onCatalogChanged()
+                }
+            },
+            secondaryLabel = stringResource(R.string.cancel),
+            onSecondary = { form = Form.None },
+            onDismiss = { form = Form.None },
+        )
         Form.NewProfile -> TextDialog(stringResource(R.string.profile_name), "", { form = Form.None }) { name ->
             if (name.isNotBlank()) vm.addProfile(name)
             form = Form.None

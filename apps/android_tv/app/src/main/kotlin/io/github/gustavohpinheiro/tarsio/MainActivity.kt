@@ -150,7 +150,10 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onDestroy() {
-        if (isFinishing) (application as TarsioApp).playback.stop()
+        if (isFinishing) {
+            (application as TarsioApp).core.setAnonymous(false)
+            (application as TarsioApp).playback.stop()
+        }
         super.onDestroy()
     }
 
@@ -227,6 +230,13 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
     val snap by core.state.collectAsState()
     val settingsVm: SettingsViewModel = viewModel(factory = factory { SettingsViewModel(core) })
     val settingsUi by settingsVm.ui.collectAsState()
+    var anonymous by remember { mutableStateOf(core.anonymous()) }
+    val setAnonymous: (Boolean) -> Unit = { enabled ->
+        if (core.state.value.profileId != 0L) {
+            core.setAnonymous(enabled)
+            anonymous = enabled
+        }
+    }
     var initialTheme by remember { mutableStateOf(ThemePref.DARK) }
 
     // Idioma automático na abertura (padrão "auto" = idioma da TV) + tema salvo
@@ -291,11 +301,12 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
             animations = !snap.lightMode,
             showImages = snap.showLogos,
             themePref = activeTheme,
+            anonymous = anonymous,
         ) {
             if (snap.screen == ScreenId.ONBOARDING) {
                 OnboardingScreen(core, snap)
             } else {
-                MainContent(app, settingsVm, homeLink, clearHomeLink, exitApp)
+                MainContent(app, settingsVm, homeLink, clearHomeLink, exitApp, anonymous, setAnonymous)
             }
         }
     }
@@ -303,7 +314,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit) {
+private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink: android.net.Uri?, clearHomeLink: () -> Unit, exitApp: () -> Unit, anonymous: Boolean, setAnonymous: (Boolean) -> Unit) {
     val core = app.core
     val snap by core.state.collectAsState()
     val settingsUi by settingsVm.ui.collectAsState()
@@ -581,7 +592,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         compact = route == Route.Movies || route == Route.Series || route == Route.Live,
                         onSelect = { focusCatalog = it == Route.Movies || it == Route.Series || it == Route.Live; go(it) },
                         activeProfile = activeProfile,
-                        onSwitchProfile = { if (settingsUi.profiles.size > 1) profilePickerOpen = true else go(Route.Settings) },
+                        onSwitchProfile = { profilePickerOpen = true },
+                        anonymous = anonymous,
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
@@ -594,7 +606,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                     Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusGroup()) {
                     when (r) {
                         Route.Home -> HomeScreen(
-                            core, homeVm,
+                            core, homeVm, continueVm,
                             onOpen = openDetail,
                             onPlay = { i, q, resume -> play(i, q, resume) },
                             onAddSource = { go(Route.Settings) },
@@ -618,7 +630,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
                         Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
                         Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
-                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient(), onBack = ::back)
+                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient(), onBack = ::back, anonymous = anonymous, onAnonymous = setAnonymous)
                         is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back, onOpen = openDetail)
                         is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back, onOpen = openDetail)
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },
@@ -674,6 +686,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         ProfilePickerDialog(
             profiles = settingsUi.profiles,
             activeId = snap.profileId,
+            anonymous = anonymous,
+            onAnonymous = setAnonymous,
             initialPinProfile = settingsUi.profiles.firstOrNull { it.id == settingsUi.pendingProfileId && it.askPinOnOpen },
             canRecoverParental = !settingsUi.hasPin && settingsUi.profiles.any { it.hasPin },
             onRecoverParental = { pin, proofsJson, onResult ->
@@ -709,6 +723,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
 private fun ProfilePickerDialog(
     profiles: List<ProfileInfo>,
     activeId: Long,
+    anonymous: Boolean,
+    onAnonymous: (Boolean) -> Unit,
     initialPinProfile: ProfileInfo?,
     canRecoverParental: Boolean,
     onRecoverParental: (String, String, (String?) -> Unit) -> Unit,
@@ -780,6 +796,10 @@ private fun ProfilePickerDialog(
                     }
                 }
                 error?.let { Text(resolveCoreText(it), color = colors.error, fontSize = 14.sp) }
+                if (activeId != 0L) {
+                    Text(stringResource(R.string.anonymous_description), color = colors.muted, fontSize = 14.sp)
+                    ListRow(stringResource(R.string.anonymous_mode), { onAnonymous(!anonymous) }, selected = anonymous)
+                }
                 if (canRecoverParental) TvButton(stringResource(R.string.profile_set_parental), { recoveryIndex = 0; recoveryProofs = emptyList(); pinInput = ""; error = null })
                 TvButton(stringResource(R.string.cancel), onDismiss)
             } else {

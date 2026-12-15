@@ -432,4 +432,12 @@
     <string name="avatar_pick_image">Elige una imagen</string>
     <string name="avatar_loading">Buscando imágenes...</string>
     <string name="avatar_pin">Entra en el perfil para cambiar su avatar</string>
+    <string name="anonymous_mode">Modo anónimo</string>
+    <string name="history_clear">Borrar historial</string>
+    <string name="history_removed_undo">Eliminado · Deshacer</string>
+    <string name="history_remove_confirm">¿Quitar del historial?</string>
+    <string name="history_hint">Mantén OK en una tarjeta para quitarla del historial.</string>
+    <string name="history_clear_confirm">¿Borrar el historial de este perfil?</string>
+    <string name="anonymous_badge">Anónimo</string>
+    <string name="anonymous_description">El historial no se guardará en esta sesión. Los cambios en favoritos y ajustes se seguirán guardando.</string>
 </resources>

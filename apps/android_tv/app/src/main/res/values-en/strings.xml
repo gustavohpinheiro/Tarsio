@@ -432,4 +432,12 @@
     <string name="avatar_pick_image">Choose an image</string>
     <string name="avatar_loading">Searching for images...</string>
     <string name="avatar_pin">Enter the profile to change its avatar</string>
+    <string name="anonymous_mode">Anonymous mode</string>
+    <string name="history_clear">Clear history</string>
+    <string name="history_removed_undo">Removed · Undo</string>
+    <string name="history_remove_confirm">Remove from history?</string>
+    <string name="history_hint">Hold OK on a card to remove it from history.</string>
+    <string name="history_clear_confirm">Clear this profile’s history?</string>
+    <string name="anonymous_badge">Anonymous</string>
+    <string name="anonymous_description">History will not be saved this session. Changes to favorites and settings are still saved.</string>
 </resources>

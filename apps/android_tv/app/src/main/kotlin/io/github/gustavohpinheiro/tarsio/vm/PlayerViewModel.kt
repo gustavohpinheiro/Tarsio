@@ -116,6 +116,7 @@ class PlayerViewModel(
     private var queue: List<MediaItem> = emptyList()
     private var index = 0
     private var previous: MediaItem? = null
+    private var currentWasAnonymous = false
     private val entry = ChannelEntry()
     private var catchupProgramme: ProgrammeItem? = null
     private var retryAttempt = 0
@@ -165,7 +166,11 @@ class PlayerViewModel(
         markers = SeriesMarkers()
         triedAlternate = false
         catchupProgramme = resumeCatchup
-        _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it }
+        val anonymous = core.anonymous()
+        if (!anonymous && !currentWasAnonymous) {
+            _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it }
+        }
+        currentWasAnonymous = anonymous
         val xtream = item.kind == MediaKind.LIVE && core.state.value.sources.any { it.id == item.sourceId && it.kind == uniffi.iptv_ffi.SourceType.XTREAM }
         currentAccountFormat = core.preferredLiveFormat(core.prefGet("live.format.account.${item.sourceId}"), null)
         val saved = core.prefGet("live.formats.${item.sourceId}") ?: "[]"
@@ -182,6 +187,7 @@ class PlayerViewModel(
             )
         }
         if (xtream) checkConnections(item.sourceId, includesCurrent)
+        val recordHistory = !core.anonymous()
         startJob = viewModelScope.launch {
             val result = withContext(io) {
                 runCatching {
@@ -192,7 +198,7 @@ class PlayerViewModel(
                         else core.playbackRequest(item.kind, item.sourceId, item.id)
                     }
                     val nn = if (item.kind == MediaKind.LIVE) core.nowNext(listOf(item.id)).firstOrNull() else null
-                    if (item.kind == MediaKind.LIVE && resumeCatchup == null) rememberLive(item)
+                    if (recordHistory && item.kind == MediaKind.LIVE && resumeCatchup == null) rememberLive(item)
                     val series = item.parentId
                     val marks = if (item.kind == MediaKind.EPISODE && series != null) SeriesMarkers(
                         core.prefGet("intro.$series.start")?.toDoubleOrNull(),
@@ -495,6 +501,8 @@ class PlayerViewModel(
     // ------------------------------------------------- progresso e reconexão
 
     private fun writeProgress(item: MediaItem, pos: Long, dur: Long?, blocking: Boolean) {
+        // Não coloque na fila uma gravação que poderia ser executada após desligar o modo.
+        if (core.anonymous()) return
         if (blocking) {
             // gravação curta (SQLite local) feita na hora, para valer mesmo se o app for encerrado
             runCatching { core.saveProgress(item.kind, item.sourceId, item.id, pos, dur) }

@@ -88,6 +88,7 @@ private fun itemKey(i: MediaItem) = "${i.kind.name}|${i.sourceId}|${i.id}"
 fun HomeScreen(
     core: TvCore,
     vm: HomeViewModel,
+    continueVm: ContinueViewModel,
     onOpen: (MediaItem) -> Unit,
     onPlay: (MediaItem, List<MediaItem>, ResumeChoice) -> Unit,
     onAddSource: () -> Unit,
@@ -95,6 +96,8 @@ fun HomeScreen(
     val colors = TarsioTheme.colors
     val snap by core.state.collectAsState()
     val st by vm.state.collectAsState()
+    val continueState by continueVm.state.collectAsState()
+    val canUndoRecent by vm.canUndoRecent.collectAsState()
     val ctx = LocalContext.current
     LaunchedEffect(snap.sources.size, snap.profileId) { vm.refresh() }
 
@@ -116,6 +119,7 @@ fun HomeScreen(
     var activeHeroItem by remember { mutableStateOf<MediaItem?>(null) }
     var activeRailId by remember { mutableStateOf<String?>(null) }
     var activeRailPos by remember { mutableIntStateOf(-1) }
+    var removeTarget by remember { mutableStateOf<Pair<MediaItem, Boolean>?>(null) }
 
     val heroItem = activeHeroItem ?: st.hero
 
@@ -145,6 +149,14 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (st.continueWatching.isNotEmpty() || st.recentLive.isNotEmpty()) item {
+            Text(stringResource(R.string.history_hint), color = colors.muted, fontSize = 13.sp)
+        }
+        if (continueState.removed != null || canUndoRecent) item {
+            TvButton(stringResource(R.string.history_removed_undo), {
+                if (canUndoRecent) vm.undoRecent() else continueVm.undo { vm.refresh() }
+            })
+        }
         item(key = "summary", contentType = "summary") {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -238,6 +250,7 @@ fun HomeScreen(
                         activeRailId = "continue"; activeRailPos = idx; activeHeroItem = item
                     },
                     onClick = open,
+                    onLongClick = { removeTarget = it to false },
                 )
             }
         }
@@ -269,6 +282,7 @@ fun HomeScreen(
                         activeRailId = "live"; activeRailPos = idx; activeHeroItem = item
                     },
                     onClick = open,
+                    onLongClick = { removeTarget = it to true },
                 )
             }
         }
@@ -302,6 +316,16 @@ fun HomeScreen(
                 onClick = open,
             )
         }
+    }
+    removeTarget?.let { (target, live) ->
+        ChoiceDialog(
+            title = stringResource(R.string.action_remove), body = stringResource(R.string.history_remove_confirm),
+            primaryLabel = stringResource(R.string.action_remove), onPrimary = {
+                removeTarget = null
+                if (live) vm.removeRecent(target) else continueVm.remove(target) { vm.refresh() }
+            }, secondaryLabel = stringResource(R.string.cancel), onSecondary = { removeTarget = null },
+            onDismiss = { removeTarget = null }, defaultSecondaryFocus = true,
+        )
     }
 }
 
@@ -409,6 +433,7 @@ private fun MediaRow(
     emptyText: String = "",
     focusedPos: Int = -1,
     showInfoBadge: Boolean = false,
+    onLongClick: ((MediaItem) -> Unit)? = null,
     onItemFocus: (Int, MediaItem) -> Unit = { _, _ -> },
     onClick: (MediaItem) -> Unit,
 ) {
@@ -443,6 +468,7 @@ private fun MediaRow(
                         item = item,
                         showImages = showImages,
                         onClick = { onClick(item) },
+                        onLongClick = onLongClick?.let { action -> { action(item) } },
                         width = 132,
                         onFocus = { onItemFocus(idx, item) },
                         showInfoBadge = showInfoBadge,
@@ -695,6 +721,7 @@ fun ContinueScreen(
     var focusedItem by remember { mutableStateOf<MediaItem?>(null) }
     var focusedIndex by remember { mutableIntStateOf(-1) }
     var actionTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var confirmRemove by remember { mutableStateOf<MediaItem?>(null) }
     val gridState = rememberLazyGridState()
 
     Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
@@ -702,10 +729,12 @@ fun ContinueScreen(
             focusedItem?.let { cur ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvButton(stringResource(R.string.home_hero_details), { onOpenDetail(cur) })
-                    TvButton(stringResource(R.string.action_remove), { vm.remove(cur) })
+                    TvButton(stringResource(R.string.action_remove), { confirmRemove = cur })
                 }
             }
         }
+        if (st.removed != null) TvButton(stringResource(R.string.history_removed_undo), { vm.undo() })
+        if (st.items.isNotEmpty()) Text(stringResource(R.string.history_hint), color = colors.muted, fontSize = 13.sp)
         when {
             !st.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 TarsioLoadingIndicator(stringResource(R.string.loading))
@@ -749,8 +778,16 @@ fun ContinueScreen(
             primaryLabel = stringResource(R.string.home_hero_details),
             onPrimary = { actionTarget = null; onOpenDetail(target) },
             secondaryLabel = stringResource(R.string.action_remove),
-            onSecondary = { actionTarget = null; vm.remove(target) },
+            onSecondary = { actionTarget = null; confirmRemove = target },
             onDismiss = { actionTarget = null },
+        )
+    }
+    confirmRemove?.let { target ->
+        ChoiceDialog(
+            title = stringResource(R.string.action_remove), body = stringResource(R.string.history_remove_confirm),
+            primaryLabel = stringResource(R.string.action_remove), onPrimary = { confirmRemove = null; vm.remove(target) },
+            secondaryLabel = stringResource(R.string.cancel), onSecondary = { confirmRemove = null },
+            onDismiss = { confirmRemove = null }, defaultSecondaryFocus = true,
         )
     }
 }
@@ -769,6 +806,7 @@ fun WatchedScreen(
     onOpen: (MediaItem) -> Unit,
 ) {
     val st by vm.state.collectAsState()
+    val canUndo by vm.canUndo.collectAsState()
     val parseQuality = LocalParseQuality.current
     LaunchedEffect(Unit) { vm.refresh() }
     var focusedItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -777,6 +815,8 @@ fun WatchedScreen(
     val gridState = rememberLazyGridState()
 
     Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
+        if (canUndo) TvButton(stringResource(R.string.history_removed_undo), vm::undoRemoval)
+        if (st.items.isNotEmpty()) Text(stringResource(R.string.history_hint), color = TarsioTheme.colors.muted, fontSize = 13.sp)
         ScreenHeader(stringResource(R.string.nav_watched)) {
             focusedItem?.let { cur ->
                 TvButton(stringResource(R.string.unmark_watched), { confirmUnmark = cur })
@@ -827,7 +867,7 @@ fun WatchedScreen(
             title = stringResource(R.string.unmark_watched),
             body = msg,
             primaryLabel = stringResource(R.string.watched_unmark_btn),
-            onPrimary = { confirmUnmark = null; vm.setWatched(target, false) },
+            onPrimary = { confirmUnmark = null; vm.removeWithUndo(target) },
             secondaryLabel = stringResource(R.string.cancel),
             onSecondary = { confirmUnmark = null },
             defaultSecondaryFocus = true,
