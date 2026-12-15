@@ -24,6 +24,16 @@ describe('TMDb proxy', () => {
     expect((await tmdb(request('/movie/1?tarsio_class=scan'), env)).status).toBe(429);
     expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
   });
+  it('returns upstream data when cache insertion fails or reaches its quota', async () => {
+    const { env } = setup(); const old = env.TMDB_DB.prepare;
+    env.TMDB_DB.prepare = sql => sql.startsWith('INSERT OR IGNORE INTO tmdb_cache')
+      ? { bind: () => ({ run: async () => { throw new Error('quota'); } }) } : old(sql);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const response = await tmdb(request('/movie/1'), env);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"id":42}');
+    expect(log).toHaveBeenCalledWith('TMDB_CACHE_WRITE');
+  });
   it('schedules expiration cleanup', async () => {
     const { env } = setup(); const prepare = vi.spyOn(env.TMDB_DB, 'prepare');
     await cleanup(env); expect(prepare.mock.calls[0][0]).toContain('expires < ?');
