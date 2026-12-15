@@ -103,7 +103,8 @@ export async function tmdb(request, env) {
         const headers = { Accept: 'application/json' };
         if (key.startsWith('eyJ')) headers.Authorization = 'Bearer ' + key;
         else target.searchParams.set('api_key', key);
-        const upstream = await fetch(target.toString(), { headers, redirect: 'error', signal: AbortSignal.timeout(12000) });
+        const upstream = await fetch(target.toString(), { headers, redirect: 'manual', signal: AbortSignal.timeout(12000) });
+        if (upstream.status >= 300 && upstream.status < 400) return { body: '{"error":"TMDb unavailable"}', status: 502, ttl: 0 };
         if (Number(upstream.headers.get('Content-Length')) > MAX_BODY) return { body: '{"error":"response too large"}', status: 502, ttl: 0 };
         if (upstream.status !== 200 && upstream.status !== 404) return { body: '{"error":"TMDb unavailable"}', status: upstream.status === 429 ? 429 : 502, ttl: 0 };
         const reader = upstream.body?.getReader();

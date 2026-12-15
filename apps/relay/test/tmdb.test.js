@@ -128,6 +128,14 @@ describe('TMDb proxy', () => {
     fetch.mockResolvedValueOnce(new Response(new Uint8Array(1048577)));
     expect((await tmdb(request('/movie/2'), env)).status).toBe(502);
   });
+  it('uses a redirect mode accepted by Workers and refuses upstream redirects', async () => {
+    const { env, fetch } = setup();
+    await tmdb(request('/movie/1'), env);
+    expect(fetch.mock.calls[0][1].redirect).toBe('manual');
+    fetch.mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: 'https://example.invalid/' } }));
+    const res = await tmdb(request('/movie/2'), env);
+    expect(res.status).toBe(502);
+  });
   it('sends v3 keys only to the fixed upstream host', async () => {
     const { env, fetch } = setup();
     await tmdb(request('/movie/1'), env);
