@@ -35,6 +35,53 @@ Testes do lado Rust: `cargo test -p iptv_store -p iptv_net -p iptv_runtime -p ip
 3. `adb install -r app/build/outputs/apk/debug/app-debug.apk`
 4. O app aparece na tela inicial pelo banner do Tarsio. Se a TV não aceitar o ABI, use o APK completo (as 4 ABIs já estão incluídas).
 
+## Release para a loja (assinatura, AAB e alinhamento de 16 KB)
+
+```
+./gradlew assembleRelease bundleRelease   # APK e AAB de release (só armeabi-v7a e arm64-v8a)
+```
+
+Saídas: `app/build/outputs/apk/release/` e `app/build/outputs/bundle/release/app-release.aab` (o AAB é o que a Google Play recebe). Depois de gerar, a tarefa `verificarAlinhamentoNativo` roda sozinha (veja abaixo).
+
+### Assinatura
+
+Sem nenhuma configuração o release **sai sem assinatura** (`app-release-unsigned.apk`; o Gradle avisa no log) e o AAB também não é assinado. Para assinar, informe o keystore por variáveis de ambiente **ou** por um arquivo `keystore.properties` na pasta `apps/android_tv` (ele e `*.jks`/`*.keystore` estão no `.gitignore`; **nunca** versione senhas nem o keystore). As variáveis têm prioridade:
+
+| Variável | Chave em `keystore.properties` | Conteúdo |
+|---|---|---|
+| `TARSIO_KEYSTORE_FILE` | `storeFile` | caminho do keystore (absoluto, ou relativo à pasta `android_tv`) |
+| `TARSIO_KEYSTORE_PASSWORD` | `storePassword` | senha do keystore |
+| `TARSIO_KEY_ALIAS` | `keyAlias` | alias da chave |
+| `TARSIO_KEY_PASSWORD` | `keyPassword` | senha da chave (opcional: usa a do keystore) |
+
+Exemplo de `keystore.properties` (arquivo local, fora do git):
+
+```
+storeFile=C:/chaves/tarsio-release.jks
+storePassword=...
+keyAlias=tarsio
+keyPassword=...
+```
+
+Gerar o keystore (uma única vez; validade de ~27 anos, a loja pede no mínimo até 2033):
+
+```
+keytool -genkeypair -v -keystore tarsio-release.jks -alias tarsio -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Guarde o `.jks` e as senhas **fora do repositório**, em pelo menos dois lugares seguros e independentes (gerenciador de senhas e uma cópia offline criptografada). Com o Play App Signing ativo, este keystore é só a chave de *upload* (a Play permite pedir a troca dela em caso de perda); para APKs distribuídos fora da loja ele é a chave definitiva do app.
+
+> **Atenção:** perder o keystore (ou a senha) impede publicar atualizações do app. O Android só instala uma atualização assinada com o mesmo certificado, então os usuários teriam de desinstalar o app e **perderiam os dados locais** (fontes, favoritos, histórico, perfis). Faça a cópia de segurança antes do primeiro lançamento.
+
+Só para testar um release instalado em aparelho local, `./gradlew assembleRelease -PassinarReleaseComDebug` assina com a chave de debug (o Gradle avisa; a loja recusa esse APK).
+
+### Alinhamento de 16 KB das bibliotecas nativas
+
+Desde 01/08/2026 a Google Play exige, para apps de TV, bibliotecas nativas de 64 bits com segmentos LOAD alinhados a páginas de 16 KB (`p_align` >= `0x4000`). As bibliotecas Rust (`libiptv_ffi.so`) já saem com `0x4000`. O `libjnidispatch.so` do JNA 5.14.0 (única versão no cache offline do Gradle) está alinhado a `0x10000` em `arm64-v8a`, mas a de **`x86_64` está a `0x1000` (4 KB)**, o que a loja reprova. Medido nos cabeçalhos ELF do artefato `jna-5.14.0.aar`: arm64-v8a `0x10000`, x86_64 `0x1000`, armeabi-v7a/x86 (32 bits, sem exigência) `0x1000`.
+
+Solução adotada: o build **debug** continua com as 4 ABIs (emulador x86/x86_64), e o **release** inclui só `armeabi-v7a` e `arm64-v8a` (aparelhos reais; ndk `abiFilters` no `buildTypes.release`). Quando uma versão mais nova do JNA, com as libs alinhadas a 16 KB, estiver no cache do Gradle (confirme lendo os cabeçalhos ELF do `.aar`, não pela descrição da versão), atualize a dependência e remova o filtro de ABI do release se quiser x86_64 na loja; a verificação abaixo confirma o resultado.
+
+A tarefa `./gradlew verificarAlinhamentoNativo` lê o cabeçalho ELF de **todas** as `.so` dos APKs/AABs de release em `app/build/outputs` e falha se algum segmento LOAD de 64 bits tiver `p_align` < 16 KB (ou se não houver `.so` de 64 bits). Ela é encadeada (`finalizedBy`) a `assembleRelease` e `bundleRelease`. Para conferir outro arquivo: `./gradlew verificarAlinhamentoNativo -PalvoNativo=caminho/app.aab` (vários separados por `;`).
 ## Telas
 
 Onboarding (aviso de que o app não fornece conteúdo, idioma, primeira fonte) · Início com menu lateral (continuar assistindo, favoritos) · Ao vivo em 3 colunas (categorias | canais com "agora" | prévia + agora/a seguir) · Player em tela cheia · Guia (grade tempo × canais) · Filmes e Séries (grade, detalhes, temporadas, episódios, retomar) · Favoritos · Busca com teclado de tela · Configurações (fontes M3U/Xtream, EPG, buffer, passthrough, parental com PIN, idioma pt-BR/en/es, modo leve, exportar/importar).

@@ -6,3 +6,9 @@ app/src/main/jniLibs/
 .idea/
 *.iml
 .kotlin/
+
+# assinatura de release: nunca versionar (veja o README)
+keystore.properties
+*.jks
+*.keystore
+*.p12
