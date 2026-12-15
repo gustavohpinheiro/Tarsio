@@ -75,6 +75,18 @@ describe('atualização em Worker', () => {
     expect(worker.setRefreshControl).toHaveBeenCalledWith(true, 0);
     expect(aborted).toBe(false);
   });
+  it('aguarda o fim da reprodução antes de tentar recuperar a fonte', async () => {
+    const worker = fake(vi.fn()); const loader = setup(worker) as unknown as SourceLoader;
+    let resume!: () => void;
+    const idle = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(loader as never, 'waitUntilIdleAfterCommit' as never).mockReturnValue(idle as never);
+    const refresh = vi.spyOn(loader, 'refresh').mockResolvedValue({ live: 0, vod: 0, series: 1 });
+    const work = (loader as unknown as { retryEarlyCatalog(s: SourceRecord): Promise<void> }).retryEarlyCatalog(source);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(refresh).not.toHaveBeenCalled();
+    resume(); await work;
+    expect(refresh).toHaveBeenCalledWith(source, true);
+  });
   it('limita a espera e oculta falhas internas da atualização', async () => {
     await expect(waitForPreparedEpisodes(Promise.reject(new Error('detalhe interno')), 20)).rejects.toThrow('Os episódios ainda estão sendo preparados');
     await expect(waitForPreparedEpisodes(new Promise<void>(() => {}), 5)).rejects.toThrow('Tente novamente em instantes');
