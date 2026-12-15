@@ -167,7 +167,7 @@ export class TmdbManager {
   private readonly embeddedKey: string;
   private readonly detailLimiter: RateLimiter;
   private readonly personCredits = new Map<string, string>();
-  private readonly pendingDetails = new Map<string, { signal?: AbortSignal; promise: Promise<MediaMetadata | null> }[]>();
+  private readonly pendingDetails = new Map<string, { controller: AbortController; promise: Promise<MediaMetadata | null>; users: number }>();
   private readonly limits: { workers: number; rate: number; detail_rate: number; flush: number; tries: number; steps: number };
 
   constructor(private readonly d: TmdbDeps) {
@@ -692,26 +692,44 @@ export class TmdbManager {
    * no máximo 2 se precisar buscar por título+ano). Nunca faz busca em massa. Tolerante a falhas.
    */
   fetchItemMetadata(id: string, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
-    return this.shareDetails(JSON.stringify(['item', id, lang]), signal, () => this.loadItemMetadata(id, lang, signal));
+    return this.shareDetails(JSON.stringify(['item', id, lang, this.userKey(), this.embeddedKey]), signal, shared => this.loadItemMetadata(id, lang, shared));
   }
 
-  private shareDetails(key: string, signal: AbortSignal | undefined, load: () => Promise<MediaMetadata | null>): Promise<MediaMetadata | null> {
-    const entries = this.pendingDetails.get(key) ?? [];
-    const pending = entries.find(entry => entry.signal === signal && !signal?.aborted);
-    if (pending) { recordTiming('background.tmdb.inflight_reuse', 0); return pending.promise; }
-    const promise = load();
-    const entry = { signal, promise };
-    entries.push(entry);
-    this.pendingDetails.set(key, entries);
-    const cleanup = () => {
-      const current = this.pendingDetails.get(key);
-      if (!current) return;
-      const index = current.indexOf(entry);
-      if (index >= 0) current.splice(index, 1);
-      if (!current.length) this.pendingDetails.delete(key);
-    };
-    void promise.then(cleanup, cleanup);
-    return promise;
+  private shareDetails(key: string, signal: AbortSignal | undefined, load: (signal: AbortSignal) => Promise<MediaMetadata | null>): Promise<MediaMetadata | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    let entry = this.pendingDetails.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = load(controller.signal);
+      entry = { controller, promise, users: 0 };
+      this.pendingDetails.set(key, entry);
+      const current = entry;
+      void promise.then(() => { if (this.pendingDetails.get(key) === current) this.pendingDetails.delete(key); },
+        () => { if (this.pendingDetails.get(key) === current) this.pendingDetails.delete(key); });
+    } else recordTiming('background.tmdb.inflight_reuse', 0);
+    const shared = entry;
+    shared.users++;
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return false;
+        finished = true;
+        signal?.removeEventListener('abort', cancel);
+        shared.users--;
+        return true;
+      };
+      const cancel = () => {
+        if (!finish()) return;
+        if (!shared.users) {
+          if (this.pendingDetails.get(key) === shared) this.pendingDetails.delete(key);
+          shared.controller.abort();
+        }
+        resolve(null);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) { cancel(); return; }
+      void shared.promise.then(value => { if (finish()) resolve(value); }, error => { if (finish()) reject(error); });
+    });
   }
 
   private async loadItemMetadata(id: string, lang: string, signal?: AbortSignal): Promise<MediaMetadata | null> {
@@ -766,7 +784,7 @@ export class TmdbManager {
 
   /** Busca detalhes de uma temporada (`/tv/{id}/season/{n}`) sob demanda (1 requisição). */
   fetchSeasonMetadata(id: string, season: number, lang = 'pt-BR', signal?: AbortSignal): Promise<MediaMetadata | null> {
-    return this.shareDetails(JSON.stringify(['season', id, season, lang]), signal, () => this.loadSeasonMetadata(id, season, lang, signal));
+    return this.shareDetails(JSON.stringify(['season', id, season, lang, this.userKey(), this.embeddedKey]), signal, shared => this.loadSeasonMetadata(id, season, lang, shared));
   }
 
   private async loadSeasonMetadata(id: string, season: number, lang: string, signal?: AbortSignal): Promise<MediaMetadata | null> {

@@ -188,6 +188,70 @@ function makeMockCore() {
 }
 
 describe('chave embutida TMDb, prioridade do usuário, cache e falha de rede', () => {
+  it('compartilha consultas entre sinais e cancela apenas quando todos saem', async () => {
+    const { core } = makeMockCore();
+    const tm = new TmdbManager({ core, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onChange: () => {},
+      imdb: { async ratingsFor() { return '[]'; }, async persist() {} } as unknown as ImdbManager, embeddedKey: 'embutida' });
+    let finish!: (value: MediaMetadata | null) => void;
+    let sharedSignal!: AbortSignal;
+    const internal = tm as unknown as { loadItemMetadata(id: string, lang: string, signal: AbortSignal): Promise<MediaMetadata | null> };
+    const load = vi.spyOn(internal, 'loadItemMetadata').mockImplementation((_id, _lang, signal) => {
+      sharedSignal = signal;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const a = new AbortController(), b = new AbortController();
+    const one = tm.fetchItemMetadata('item', 'pt-BR', a.signal);
+    const two = tm.fetchItemMetadata('item', 'pt-BR', b.signal);
+    expect(load).toHaveBeenCalledTimes(1);
+    a.abort();
+    expect(await one).toBeNull();
+    expect(sharedSignal.aborted).toBe(false);
+    const value = { title: 'Filme' } as MediaMetadata;
+    finish(value);
+    expect(await two).toEqual(value);
+    const c = new AbortController(), d = new AbortController();
+    const three = tm.fetchItemMetadata('outro', 'pt-BR', c.signal);
+    const four = tm.fetchItemMetadata('outro', 'pt-BR', d.signal);
+    expect(load).toHaveBeenCalledTimes(2);
+    c.abort(); expect(sharedSignal.aborted).toBe(false);
+    d.abort(); expect(sharedSignal.aborted).toBe(true);
+    expect(await Promise.all([three, four])).toEqual([null, null]);
+    const again = tm.fetchItemMetadata('outro', 'pt-BR');
+    expect(load).toHaveBeenCalledTimes(3);
+    finish(null); await again;
+  });
+
+  it('compartilha temporada apenas com o mesmo número e idioma', async () => {
+    const { core } = makeMockCore();
+    const tm = new TmdbManager({ core, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onChange: () => {},
+      imdb: { async ratingsFor() { return '[]'; }, async persist() {} } as unknown as ImdbManager, embeddedKey: 'embutida' });
+    const internal = tm as unknown as { loadSeasonMetadata(id: string, season: number, lang: string, signal: AbortSignal): Promise<MediaMetadata | null> };
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const load = vi.spyOn(internal, 'loadSeasonMetadata').mockImplementation(async () => { await gate; return null; });
+    const a = new AbortController(), b = new AbortController();
+    const calls = [tm.fetchSeasonMetadata('serie', 1, 'pt-BR', a.signal), tm.fetchSeasonMetadata('serie', 1, 'pt-BR', b.signal), tm.fetchSeasonMetadata('serie', 2, 'pt-BR')];
+    expect(load).toHaveBeenCalledTimes(2);
+    release();
+    await Promise.all(calls);
+  });
+
+  it('isola chave e idioma e não conserva falhas em andamento', async () => {
+    const { core } = makeMockCore();
+    const tm = new TmdbManager({ core, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onChange: () => {},
+      imdb: { async ratingsFor() { return '[]'; }, async persist() {} } as unknown as ImdbManager, embeddedKey: 'embutida' });
+    const internal = tm as unknown as { loadItemMetadata(id: string, lang: string, signal: AbortSignal): Promise<MediaMetadata | null> };
+    const load = vi.spyOn(internal, 'loadItemMetadata').mockRejectedValue(new Error('falha'));
+    const first = tm.fetchItemMetadata('item', 'pt-BR');
+    const second = tm.fetchItemMetadata('item', 'en');
+    tm.setKey('chave-nova');
+    const third = tm.fetchItemMetadata('item', 'pt-BR');
+    await Promise.all([expect(first).rejects.toThrow('falha'), expect(second).rejects.toThrow('falha'), expect(third).rejects.toThrow('falha')]);
+    expect(load).toHaveBeenCalledTimes(3);
+    await expect(tm.fetchItemMetadata('item', 'pt-BR')).rejects.toThrow('falha');
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
   it('prioriza chave do usuário sobre chave embutida e limpa segredos nos erros', async () => {
     const { core } = makeMockCore();
     const calls: string[] = [];
