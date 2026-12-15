@@ -2433,24 +2433,47 @@ impl Engine {
             .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?)
     }
 
-    pub fn clear_history(&self) -> Res<()> {
+    pub fn clear_history(&self, expected_profile: i64) -> Res<()> {
         let anonymous = lock(&self.anonymous);
         if *anonymous { return Ok(()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        if pid <= 0 { return Err(FfiError::Invalid { detail: "perfil não autenticado".into() }); }
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
         let last = self.preference_key("last_live");
         let recent = self.preference_key("recent_live");
         Ok(self.rt.write(|st| st.clear_profile_history(pid, &last, &recent))?)
     }
 
-    /// Remove progresso e devolve os dados necessários para desfazer.
-    pub fn take_progress(&self, kind: MediaKind, source: String, id: String) -> Res<String> {
+    pub fn take_recent_live(&self, item: String, expected_profile: i64) -> Res<String> {
         let anonymous = lock(&self.anonymous);
         if *anonymous { return Ok(String::new()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        if pid <= 0 { return Err(FfiError::Invalid { detail: "perfil não autenticado".into() }); }
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
+        let last = self.preference_key("last_live");
+        let recent = self.preference_key("recent_live");
+        let Some((index, was_last)) = self.rt.write(|st| st.take_recent_live(&last, &recent, &item))? else { return Ok(String::new()); };
+        serde_json::to_string(&(pid, item, index, was_last)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    pub fn restore_recent_live(&self, data: String) -> Res<()> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous || data.is_empty() { return Ok(()); }
+        let (pid, item, index, was_last): (i64, String, usize, bool) = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let _guard = self.rt.profile_guard();
+        if pid <= 0 || self.profile_id() != pid { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
+        let last = self.preference_key("last_live");
+        let recent = self.preference_key("recent_live");
+        Ok(self.rt.write(|st| st.restore_recent_live(&last, &recent, &item, index, was_last))?)
+    }
+
+    /// Remove progresso e devolve os dados necessários para desfazer.
+    pub fn take_progress(&self, kind: MediaKind, source: String, id: String, expected_profile: i64) -> Res<String> {
+        let anonymous = lock(&self.anonymous);
+        if *anonymous { return Ok(String::new()); }
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
         let series = match kind { MediaKind::Movie => false, MediaKind::Episode => true, _ => return Ok(String::new()) };
         let store_kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
         let rows = self.rt.write(|st| st.take_progress(pid, &source, store_kind, &id))?;
@@ -2459,12 +2482,12 @@ impl Engine {
     }
 
     /// Remove somente conclusões já carregadas e devolve os dados necessários para desfazer.
-    pub fn take_watched(&self, kind: MediaKind, source: String, id: String) -> Res<String> {
+    pub fn take_watched(&self, kind: MediaKind, source: String, id: String, expected_profile: i64) -> Res<String> {
         let anonymous = lock(&self.anonymous);
         if *anonymous { return Ok(String::new()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        if pid <= 0 { return Err(FfiError::Invalid { detail: "perfil não autenticado".into() }); }
+        if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
         let (store_kind, series) = match kind {
             MediaKind::Movie => (CategoryKind::Vod, false),
             MediaKind::Episode => (CategoryKind::Series, false),

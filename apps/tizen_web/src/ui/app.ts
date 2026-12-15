@@ -899,7 +899,7 @@ export class App implements Ctx {
     this.undoAction = undo;
     const el = this.toastEl;
     el?.addEventListener('click', () => this.undo());
-    window.setTimeout(() => { if (this.toastEl === el) this.undoAction = null; }, 5000);
+    window.setTimeout(() => { if (this.undoAction === undo) this.undoAction = null; }, 5000);
   }
 
   private undo(): void {

@@ -76,7 +76,7 @@ fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
     let e = engine(dir.path());
     e.save_progress(MediaKind::Movie, "s".into(), "f".into(), 40, Some(100)).unwrap();
     let at = e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap();
-    let undo = e.take_progress(MediaKind::Movie, "s".into(), "f".into()).unwrap();
+    let undo = e.take_progress(MediaKind::Movie, "s".into(), "f".into(), 1).unwrap();
     assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), None);
     e.restore_watched(undo).unwrap();
     assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), at);
@@ -109,20 +109,27 @@ fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
 fn canais_recentes_sao_isolados_por_perfil() {
     let dir = tempfile::tempdir().unwrap();
     let e = engine(dir.path());
-    e.pref_set("last_live".into(), Some("canal A".into())).unwrap();
+    e.pref_set("last_live".into(), Some("A".into())).unwrap();
     e.pref_set("recent_live".into(), Some("A".into())).unwrap();
+    let recent_undo = e.take_recent_live("A".into(), 1).unwrap();
+    assert_eq!(e.pref_get("recent_live".into()), None);
+    assert_eq!(e.pref_get("last_live".into()), None);
+    e.restore_recent_live(recent_undo).unwrap();
+    assert_eq!(e.pref_get("recent_live".into()).as_deref(), Some("A"));
+    assert_eq!(e.pref_get("last_live".into()).as_deref(), Some("A"));
     e.save_progress(MediaKind::Movie, "s".into(), "filme A".into(), 30, Some(100)).unwrap();
     let other = e.add_profile("Ana".into()).unwrap();
     e.select_profile_with_pin(other, "".into()).unwrap();
+    assert!(e.take_recent_live("A".into(), 1).is_err());
     assert_eq!(e.pref_get("last_live".into()), None);
     assert_eq!(e.pref_get("recent_live".into()), None);
     e.pref_set("last_live".into(), Some("canal B".into())).unwrap();
     e.save_progress(MediaKind::Movie, "s".into(), "filme B".into(), 40, Some(100)).unwrap();
-    e.clear_history().unwrap();
+    e.clear_history(other).unwrap();
     assert_eq!(e.pref_get("last_live".into()), None);
     assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "filme B".into()).unwrap(), None);
     e.select_profile_with_pin(1, "".into()).unwrap();
-    assert_eq!(e.pref_get("last_live".into()).as_deref(), Some("canal A"));
+    assert_eq!(e.pref_get("last_live".into()).as_deref(), Some("A"));
     assert_eq!(e.pref_get("recent_live".into()).as_deref(), Some("A"));
     assert!(e.progress_updated_at(MediaKind::Movie, "s".into(), "filme A".into()).unwrap().is_some());
 }
@@ -1049,7 +1056,7 @@ fn watched_summary_orders_by_real_timestamp_and_filters_by_profile() {
     assert_eq!((sum.series_counts[0].watched, sum.series_counts[0].total), (1, 2));
 
     let before = e.progress_updated_at(MediaKind::Episode, src.clone(), ep1.id.clone()).unwrap();
-    let undo = e.take_watched(MediaKind::Series, src.clone(), ser.id.clone()).unwrap();
+    let undo = e.take_watched(MediaKind::Series, src.clone(), ser.id.clone(), 1).unwrap();
     assert_eq!(e.progress_updated_at(MediaKind::Episode, src.clone(), ep1.id.clone()).unwrap(), None);
     assert_eq!(e.watched_summary().unwrap().items.len(), 2);
     e.restore_watched(undo).unwrap();

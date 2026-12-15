@@ -529,6 +529,33 @@ impl Store {
         Ok(())
     }
 
+    pub fn take_recent_live(&mut self, last_key: &str, recent_key: &str, item: &str) -> Result<Option<(usize, bool)>> {
+        let tx = self.conn.transaction()?;
+        let list: Option<String> = tx.query_row("SELECT value FROM settings WHERE key=?1", [recent_key], |r| r.get(0)).optional()?;
+        let Some(list) = list else { return Ok(None); };
+        let mut items: Vec<&str> = list.lines().filter(|s| !s.is_empty()).collect();
+        let Some(index) = items.iter().position(|s| *s == item) else { return Ok(None); };
+        items.remove(index);
+        let last: Option<String> = tx.query_row("SELECT value FROM settings WHERE key=?1", [last_key], |r| r.get(0)).optional()?;
+        let was_last = last.as_deref() == Some(item);
+        tx.execute("UPDATE settings SET value=?2 WHERE key=?1", params![recent_key, items.join("\n")])?;
+        if was_last { tx.execute("DELETE FROM settings WHERE key=?1", [last_key])?; }
+        tx.commit()?;
+        Ok(Some((index, was_last)))
+    }
+
+    pub fn restore_recent_live(&mut self, last_key: &str, recent_key: &str, item: &str, index: usize, was_last: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let list: String = tx.query_row("SELECT value FROM settings WHERE key=?1", [recent_key], |r| r.get(0)).optional()?.unwrap_or_default();
+        let mut items: Vec<&str> = list.lines().filter(|s| !s.is_empty()).collect();
+        if !items.contains(&item) { items.insert(index.min(items.len()), item); }
+        items.truncate(20);
+        tx.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![recent_key, items.join("\n")])?;
+        if was_last { tx.execute("INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value=''", params![last_key, item])?; }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn take_finished(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str, series: bool) -> Result<Vec<(String, i64, Option<i64>, i64)>> {
         let tx = self.conn.transaction()?;
         let rows = {
