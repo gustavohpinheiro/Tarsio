@@ -468,6 +468,42 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.state.error).toBeNull();
     expect(s.tm.counts.checked).toBe(1);
     expect(s.tm.queueItems(true)).toHaveLength(1);
+    expect(s.tm.hasResume()).toBe(true);
+    expect(s.tm.meta.auto).toBe(true);
+    expect(s.tm.autoCheck()).toBe(false);
+  });
+
+  it('pausar para assistir retoma os itens restantes sem adiar por um dia', async () => {
+    let release: (() => void) | null = null;
+    let held = false;
+    const s = setup(async (u, n) => {
+      if (!held && u.pathname === '/3/search/movie' && (u.searchParams.get('query') ?? '').startsWith('Sem')) {
+        held = true;
+        await new Promise<void>(r => { release = r; });
+      }
+      return goodTmdb(u, n);
+    });
+    s.tm.setKey(KEY); s.tm.setAll(true);
+    const work = s.tm.run();
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    s.tm.interrupt();
+    (release as unknown as () => void)();
+    await work;
+    expect(s.tm.hasResume()).toBe(true);
+    expect(s.tm.counts.checked).toBe(1);
+    expect(s.tm.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(s.tm.hasResume()).toBe(false));
+    expect(s.tm.counts.checked).toBe(2);
+  });
+
+  it('agendamento em segundo plano conserva a pendência até terminar', async () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY); s.tm.setAll(true);
+    s.tm.schedule();
+    expect(s.tm.hasResume()).toBe(true);
+    expect(s.tm.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(s.tm.hasResume()).toBe(false));
+    expect(s.tm.readyAt()).toBe(NOW);
   });
 
   it('refazer TMDb conserva itens confirmados antes da falha', async () => {

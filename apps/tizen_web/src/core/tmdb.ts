@@ -140,9 +140,14 @@ export interface TmdbDeps {
   sleep?: SleepFn;
   ratePerSec?: number;
   workers?: number;
+  autoAllowed?: () => boolean;
 }
 
 const META_KEY = 'tmdb';
+const RESUME_KEY = 'tmdb-resume';
+const CANCEL_UNTIL_KEY = 'tmdb-cancel-until';
+const READY_KEY = 'tmdb-ready-at';
+const RETRY_KEY = 'tmdb-retry-at';
 
 /** Tira URLs e a chave de um texto de erro (nada disso vai para a tela nem para o console). */
 export function scrub(msg: string, key: string): string {
@@ -156,6 +161,7 @@ export class TmdbManager {
   meta: TmdbMeta;
   private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
+  paused = false;
   private flushInFlight: Promise<void> = Promise.resolve();
   /** `rec` já em JSON (texto): o `ph` é um i64 de 64 bits e perderia precisão num JSON.parse/stringify. */
   private pending: string[] = [];
@@ -321,8 +327,19 @@ export class TmdbManager {
   }
 
   cancel(): void {
+    this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + 86400);
     this.ctl?.abort();
   }
+
+  interrupt(): void { if (this.state.running) { this.paused = true; this.ctl?.abort(); } }
+  schedule(): void {
+    if (this.meta.auto && this.hasUserKey() && !this.state.running) {
+      this.d.store.save(RESUME_KEY, true);
+      this.emit();
+    }
+  }
+  hasResume(): boolean { return this.d.store.load(RESUME_KEY, false); }
+  readyAt(): number { return this.d.store.load(READY_KEY, 0); }
 
   private emit(): void {
     this.d.onChange?.();
@@ -330,10 +347,11 @@ export class TmdbManager {
 
   /** Política automática (momentos ociosos): só com chave do usuário. Devolve `true` se iniciou. */
   autoCheck(): boolean {
+    if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec()) return false;
     const preflight = this.raw.tmdb_auto_eligible(this.supported, this.state.running || this.autoQueuePending, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, true, false, 1, 0);
     if (!preflight) return false;
     const im = this.d.imdb;
-    const eligible = (queue: number, unapplied: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue, unapplied);
+    const eligible = (queue: number, unapplied: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0 || this.hasResume(), im.state.running, queue, unapplied);
     // Não calcula fila nem contagens enquanto o IMDb impede a varredura.
     if (!eligible(1, 0)) return false;
     if (this.raw.tmdb_queue_begin && this.raw.tmdb_queue_step) {
@@ -344,7 +362,7 @@ export class TmdbManager {
     const queue = this.queueCount(this.meta.all);
     // A fila não vazia já basta: consultar contagens pode percorrer todo o catálogo.
     const unapplied = queue > 0 ? 0 : this.counts.unapplied;
-    if (!eligible(queue, unapplied)) return false;
+    if (!eligible(queue || (this.hasResume() ? 1 : 0), unapplied)) return false;
     void this.run(false);
     return true;
   }
@@ -379,7 +397,7 @@ export class TmdbManager {
       const queue = await this.queueItemsSliced(all);
       const im = this.d.imdb;
       const unapplied = queue.length > 0 ? 0 : this.counts.unapplied;
-      if (all !== this.meta.all || !this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0, im.state.running, queue.length, unapplied)) return;
+      if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec() || all !== this.meta.all || !this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasUserKey(), this.meta.auto, im.meta.updatedAt > 0 || this.hasResume(), im.state.running, queue.length || (this.hasResume() ? 1 : 0), unapplied)) return;
       void this.run(false, queue);
     } catch {
       // O catálogo ou as notas podem mudar durante a contagem; tenta no próximo ciclo.
@@ -469,6 +487,9 @@ export class TmdbManager {
     if (this.state.running) return;
     const key = this.userKey();
     if (!this.supported || !key) return;
+    this.paused = false;
+    this.d.store.save(CANCEL_UNTIL_KEY, 0);
+    this.d.store.save(RESUME_KEY, true);
     this.ctl = cancellation();
     this.state = { running: true, phase: 'checking', done: 0, total: 0, confirmed: 0, error: null };
     this.pending = [];
@@ -489,11 +510,11 @@ export class TmdbManager {
     } catch (e) {
       err = err ?? e;
     }
-    // cancelado também aplica o que já foi confirmado (a nota vem de um arquivo pequeno, ~9 MB)
+    if (!err && this.ctl.signal.aborted) err = new Error('cancelado');
     const cancelled = err instanceof Error && err.message === 'cancelado';
-    if (!err || cancelled) {
+    if (!err) {
       try {
-        await this.ratingsPhase(cancelled);
+        await this.ratingsPhase();
       } catch (e) {
         err = err ?? e;
       }
@@ -506,6 +527,12 @@ export class TmdbManager {
         const msg = err instanceof Error ? err.message : String(err);
         this.state.error = msg === 'cancelado' ? null : this.scrubSafe(msg, key);
       }
+      if (!cancelled) this.d.store.save(RETRY_KEY, this.d.nowSec() + 900);
+    }
+    if (!err && !cancelled) {
+      this.d.store.save(RETRY_KEY, 0);
+      this.d.store.save(RESUME_KEY, false);
+      this.d.store.save(READY_KEY, this.d.nowSec());
     }
     this.state.running = false;
     this.state.phase = 'idle';

@@ -434,6 +434,7 @@ export class ImdbManager {
   private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
   private automatic = false;
+  paused = false;
   private discardCheckpoint = false;
 
   constructor(private readonly d: ImdbDeps) {
@@ -494,7 +495,7 @@ export class ImdbManager {
   hasResume(): boolean { return this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null) !== null; }
 
   schedule(plan: ImdbPlan): void {
-    if (this.meta.auto) {
+    if (this.meta.auto && !this.hasResume()) {
       this.d.store.save(RESUME_PLAN_KEY, plan);
       this.emit();
     }
@@ -581,7 +582,7 @@ export class ImdbManager {
   }
 
   /** Interrupção da janela automática preserva o último arquivo processado. */
-  interrupt(): void { this.ctl?.abort(); }
+  interrupt(): void { if (this.state.running) { this.paused = true; this.ctl?.abort(); } }
 
   isAutomatic(): boolean { return this.automatic; }
 
@@ -602,6 +603,7 @@ export class ImdbManager {
   /** Executa um plano; os erros ficam em `state.error`. */
   async run(plan: ImdbPlan, queued?: number): Promise<void> {
     if (this.state.running) return;
+    this.paused = false;
     if (!this.automatic) this.d.store.save(CANCEL_UNTIL_KEY, 0);
     this.discardCheckpoint = false;
     this.ctl = cancellation();
