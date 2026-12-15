@@ -3,7 +3,7 @@ import { tmdb, canonical, ipKey, cleanup } from '../src/tmdb.js';
 
 function setup() {
   const cache = new Map(); let count = 0;
-  const env = { TMDB_API_KEY: 'fake-secret', TMDB_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_SCAN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_DB: { prepare(sql) { return { bind(...args) { return { async first() { if (sql.startsWith('SELECT')) return cache.get(args[0]); return { count: ++count }; }, async run() { if (sql.startsWith('INSERT OR IGNORE')) cache.set(args[0], { body: args[1], status: args[2], expires: args[3] }); } }; } }; } } };
+  const env = { TMDB_API_KEY: 'fake-secret', TMDB_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_SCAN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_CACHE_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_CACHE_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_DB: { prepare(sql) { return { bind(...args) { return { async first() { if (sql.startsWith('SELECT')) return cache.get(args[0]); return { count: ++count }; }, async run() { if (sql.startsWith('INSERT OR IGNORE')) cache.set(args[0], { body: args[1], status: args[2], expires: args[3] }); } }; } }; } } };
   const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"id":42}', { status: 200 }));
   return { env, fetch, cache };
 }
@@ -28,6 +28,29 @@ describe('TMDb proxy', () => {
     env.TMDB_LIMIT.limit.mockResolvedValue({ success: false });
     expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
     expect(env.TMDB_LIMIT.limit).toHaveBeenCalledTimes(1);
+    expect(env.TMDB_CACHE_LIMIT.limit).toHaveBeenCalledTimes(1);
+    env.TMDB_CACHE_LIMIT.limit.mockResolvedValue({ success: false });
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(429);
+  });
+  it('probes upstream even when configuration is cached', async () => {
+    const { env, fetch } = setup();
+    expect((await tmdb(request('/configuration'), env)).status).toBe(200);
+    fetch.mockResolvedValueOnce(new Response('{}', { status: 503 }));
+    expect((await tmdb(request('/configuration?tarsio_probe=1'), env)).status).toBe(502);
+    expect((await tmdb(request('/movie/1?tarsio_probe=1'), env)).status).toBe(400);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('allows a follower to retry if the leader fails', async () => {
+    const { env, fetch } = setup(); let rejectLeader;
+    fetch.mockImplementationOnce(() => new Promise((_, reject) => { rejectLeader = reject; }));
+    const leader = tmdb(request('/movie/999'), env);
+    await vi.waitFor(() => expect(rejectLeader).toBeTypeOf('function'));
+    const follower = tmdb(request('/movie/999'), env);
+    await vi.waitFor(() => expect(env.TMDB_LIMIT.limit).toHaveBeenCalledTimes(2));
+    rejectLeader(new Error('cancelled'));
+    expect((await leader).status).toBe(503);
+    expect((await follower).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
   it('uses a conservative limiter when the connecting IP is missing', async () => {
     const { env } = setup(); env.TMDB_UNKNOWN_LIMIT.limit.mockResolvedValue({ success: false });

@@ -11,7 +11,7 @@ export function canonical(url) {
   if (!paths.test(path)) return null;
   const search = path.startsWith('/search/');
   const allowed = new Set(search ? ['query', 'language', 'include_adult', 'page', 'year', 'first_air_date_year'] : ['language', 'append_to_response', 'include_image_language', 'include_video_language']);
-  const entries = [...url.searchParams.entries()].filter(([k]) => k !== 'tarsio_class');
+  const entries = [...url.searchParams.entries()].filter(([k]) => k !== 'tarsio_class' && k !== 'tarsio_probe');
   if (new Set(entries.map(([k]) => k)).size !== entries.length) return null;
   for (const [k, v] of entries) {
     if (!allowed.has(k)) return null;
@@ -75,22 +75,27 @@ export async function tmdb(request, env) {
   const classes = url.searchParams.getAll('tarsio_class');
   if (classes.length > 1 || (classes.length && classes[0] !== 'scan')) return reply('{"error":"invalid query"}', 400, origin);
   const kind = classes.length ? 'scan' : 'detail';
+  const probes = url.searchParams.getAll('tarsio_probe');
+  if (probes.length > 1 || (probes.length && (probes[0] !== '1' || url.pathname !== '/tmdb/configuration'))) return reply('{"error":"invalid query"}', 400, origin);
+  const probe = probes.length === 1;
   const query = canonical(url);
   if (!query) return reply('{"error":"invalid query"}', 400, origin);
   const key = (env.TMDB_API_KEY || '').trim();
   if (!key) return reply('{"error":"TMDb unavailable"}', 503, origin);
   try {
     const now = Math.floor(Date.now() / 1000);
-    const cached = await env.TMDB_DB.prepare('SELECT body, status, expires FROM tmdb_cache WHERE cache_key = ? AND expires > ?').bind(query, now).first();
-    if (cached) return reply(cached.body, cached.status, origin, Math.max(0, cached.expires - now));
+    const cached = probe ? null : await env.TMDB_DB.prepare('SELECT body, status, expires FROM tmdb_cache WHERE cache_key = ? AND expires > ?').bind(query, now).first();
     const rawIp = request.headers.get('CF-Connecting-IP');
     const ip = ipKey(rawIp || 'unknown');
+    if (cached) {
+      const cacheLimiter = rawIp ? env.TMDB_CACHE_LIMIT : env.TMDB_UNKNOWN_CACHE_LIMIT;
+      if (!(await cacheLimiter.limit({ key: ip })).success) return reply('{"error":"rate limit"}', 429, origin);
+      return reply(cached.body, cached.status, origin, Math.max(0, cached.expires - now));
+    }
     const limiter = rawIp ? (kind === 'scan' ? env.TMDB_SCAN_LIMIT : env.TMDB_LIMIT) : env.TMDB_UNKNOWN_LIMIT;
     if (!(await limiter.limit({ key: ip })).success) return reply('{"error":"rate limit"}', 429, origin);
-    const pendingKey = kind + ':' + query;
-    let pending = pendingRequests.get(pendingKey);
-    if (!pending) {
-      pending = (async () => {
+    const pendingKey = kind + ':' + query + (probe ? ':probe' : '');
+    const execute = async () => {
         const minute = Math.floor(now / 60);
         const rate = await env.TMDB_DB.prepare('INSERT INTO tmdb_rate (id, minute, count) VALUES (?, ?, 1) ON CONFLICT(id) DO UPDATE SET count = CASE WHEN minute = excluded.minute THEN count + 1 ELSE 1 END, minute = excluded.minute RETURNING count').bind(kind === 'scan' ? 2 : 1, minute).first();
         if (!rate || rate.count > GLOBAL_PER_MINUTE[kind]) return { body: '{"error":"rate limit"}', status: 429, ttl: 0 };
@@ -111,15 +116,26 @@ export async function tmdb(request, env) {
         try { JSON.parse(body); } catch { return { body: '{"error":"invalid response"}', status: 502, ttl: 0 }; }
         const ttl = upstream.status === 404 ? 86400 : query.startsWith('/search/') ? 604800 : 2592000;
         try {
-          await env.TMDB_DB.prepare('DELETE FROM tmdb_cache WHERE cache_key = ? AND expires <= ?').bind(query, now).run();
-          await env.TMDB_DB.prepare('INSERT OR IGNORE INTO tmdb_cache (cache_key, body, status, expires) SELECT ?, ?, ?, ? WHERE (SELECT rows FROM tmdb_cache_usage WHERE id = 1) < ? AND (SELECT bytes FROM tmdb_cache_usage WHERE id = 1) + ? <= ?').bind(query, body, upstream.status, now + ttl, MAX_ROWS, size + new TextEncoder().encode(query).byteLength, MAX_BYTES).run();
+          if (!probe) await env.TMDB_DB.prepare('DELETE FROM tmdb_cache WHERE cache_key = ? AND expires <= ?').bind(query, now).run();
+          if (!probe) await env.TMDB_DB.prepare('INSERT OR IGNORE INTO tmdb_cache (cache_key, body, status, expires) SELECT ?, ?, ?, ? WHERE (SELECT rows FROM tmdb_cache_usage WHERE id = 1) < ? AND (SELECT bytes FROM tmdb_cache_usage WHERE id = 1) + ? <= ?').bind(query, body, upstream.status, now + ttl, MAX_ROWS, size + new TextEncoder().encode(query).byteLength, MAX_BYTES).run();
         } catch { console.error('TMDB_CACHE_WRITE'); }
-        return { body, status: upstream.status, ttl };
-      })();
+        return { body, status: upstream.status, ttl: probe ? 0 : ttl };
+      };
+    let pending = pendingRequests.get(pendingKey);
+    const follower = !!pending;
+    if (!pending) {
+      pending = execute();
       pendingRequests.set(pendingKey, pending);
       pending.finally(() => { if (pendingRequests.get(pendingKey) === pending) pendingRequests.delete(pendingKey); }).catch(() => {});
     }
-    const result = await pending;
+    let result;
+    if (follower) {
+      let timer;
+      try {
+        result = await Promise.race([pending, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('leader timeout')), 13000); })]);
+      } catch { result = await execute(); }
+      finally { clearTimeout(timer); }
+    } else result = await pending;
     return reply(result.body, result.status, origin, result.ttl);
   } catch { console.error('TMDB_REQUEST_FAILED'); return reply('{"error":"TMDb unavailable"}', 503, origin); }
 }

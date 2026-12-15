@@ -60,3 +60,17 @@ namespace_id = "1005"
   [ratelimits.simple]
   limit = 5
   period = 60
+
+[[ratelimits]]
+name = "TMDB_CACHE_LIMIT"
+namespace_id = "1006"
+  [ratelimits.simple]
+  limit = 600
+  period = 60
+
+[[ratelimits]]
+name = "TMDB_UNKNOWN_CACHE_LIMIT"
+namespace_id = "1007"
+  [ratelimits.simple]
+  limit = 30
+  period = 60
