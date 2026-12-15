@@ -38,28 +38,6 @@ function readDevEnv(): Record<string, string> | null {
   return parseEnvFile(DEV_ENV_FILE);
 }
 
-/**
- * Lê a chave embutida do TMDb (`TARSIO_TMDB_KEY`) do ambiente de build ou de `.tarsio-local/*.env`.
- * Nunca imprime nem versiona o valor. Nos testes (Vitest), fica vazia por padrão.
- */
-function readEmbeddedTmdbKey(): string {
-  if (process.env.VITEST) return '';
-  const direct = (process.env.TARSIO_TMDB_KEY ?? '').trim();
-  if (direct) return direct;
-  const dir = path.join(REPO_ROOT, '.tarsio-local');
-  try {
-    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.env')).sort();
-    for (const f of files) {
-      const env = parseEnvFile(path.join(dir, f));
-      const v = (env?.TARSIO_TMDB_KEY ?? '').trim();
-      if (v) return v;
-    }
-  } catch {
-    /* sem .tarsio-local: segue sem chave embutida */
-  }
-  return '';
-}
-
 /** Só aceita pedidos vindos do próprio computador (socket local e cabeçalho Host local). */
 function isLocalRequest(req: http.IncomingMessage): boolean {
   const addr = req.socket.remoteAddress ?? '';
@@ -242,7 +220,6 @@ export default defineConfig(({ mode }) => ({
     // wasm-bindgen usa globalThis, ausente no Chromium 69; self existe também nos Workers.
     ...(mode === 'test' ? {} : { globalThis: 'self' }),
     __TN_TEST__: JSON.stringify(testConfig(mode)),
-    __TN_TMDB_KEY__: JSON.stringify(readEmbeddedTmdbKey()),
   },
   // Capturas incluem perfis Chrome e cópias de referência: observá-las sobrecarrega o Vite
   // e pode manter a transferência do wasm aberta indefinidamente durante o desenvolvimento.
