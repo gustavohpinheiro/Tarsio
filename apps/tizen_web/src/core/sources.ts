@@ -621,7 +621,7 @@ export class SourceLoader {
   private queueParsedWrite(s: SourceRecord, published = false): Promise<boolean> {
     if (this.backgroundPreparing.has(s.id)) { this.pendingParsed.add(s.id); return Promise.resolve(false); }
     const previous = this.parsedWrites.get(s.id) ?? Promise.resolve(false);
-    const work = previous.then(() => this.writeParsed(s, published)).then(success => {
+    const work = previous.then(() => timeAsync('cache.parsed.write', () => this.writeParsed(s, published))).then(success => {
       this.parsedWriteSucceeded.set(s.id, success);
       return success;
     });
@@ -683,9 +683,9 @@ export class SourceLoader {
           if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
           if (!current()) throw new Error('geração alterada');
           const key = `parsed:${s.id}:part:${nonce}:${parts.length}`;
-          const bytes = await bundle.finish();
+          const bytes = await timeAsync('cache.parsed.encode.' + kind, () => bundle.finish());
           const ps = this.packedStore();
-          if (ps) await ps.putStored(key, bytes, this.d.cancelSignal?.()); else await this.d.blobs.put(key, bytes, this.d.cancelSignal?.());
+          await timeAsync('cache.parsed.store.' + kind, () => ps ? ps.putStored(key, bytes, this.d.cancelSignal?.()) : this.d.blobs.put(key, bytes, this.d.cancelSignal?.()));
           parts.push({ key, kind: kind === 'meta_series' ? 'metadata' : kind === 'detail_series' ? 'details' : kind });
           bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
         }
@@ -704,7 +704,7 @@ export class SourceLoader {
       }
       this.d.store.save(backoffKey, 0);
       if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) { await this.d.blobs.delete(p.key); await tick(); } } catch { /* manifesto antigo inválido */ } }
-      if (current()) await this.queueHomeWrite(s);
+      if (current()) await timeAsync('cache.home.write', () => this.queueHomeWrite(s));
       if (current() && !this.stagedGeneration && !this.backgroundPreparing.has(s.id)) {
         try { await this.cleanParsedOrphans(s.id); } catch { /* limpeza posterior */ }
       }

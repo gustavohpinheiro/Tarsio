@@ -1083,6 +1083,7 @@ export class App implements Ctx {
   }
 
   private mount(key: string, snap: Snapshot): void {
+    document.body.classList.toggle('onboarding-active', key === 'onboarding');
     const previous = this.screen;
     const slide = !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
     previous?.onHide?.();

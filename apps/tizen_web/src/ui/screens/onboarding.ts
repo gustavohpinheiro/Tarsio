@@ -72,7 +72,9 @@ export class OnboardingScreen implements Screen {
         { class: 'center-box' },
         h('div', { html: LOGO_SVG, style: { fontSize: '110px' } }),
         h('h1', { text: snap.onboarding.title }),
-        h('p', { text: snap.onboarding.step === 'welcome' ? tr('onb.instructions') : snap.onboarding.body }),
+        snap.onboarding.step === 'welcome'
+          ? h('ol', { class: 'onboarding-steps' }, ...tr('onb.instructions').split(/\s*[123]\.\s+/).filter(Boolean).map(step => h('li', { text: step.trim() })))
+          : h('p', { text: snap.onboarding.body }),
         h('div', { class: 'btns', style: { justifyContent: 'center' } }, ...btns),
         h('div', { class: 'disclaimer', text: tr('onb.disclaimer') }),
       ),
