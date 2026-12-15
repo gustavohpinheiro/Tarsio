@@ -4,6 +4,7 @@ import type { LogicalKey } from '../input/keys';
 import type { Ctx, Route, Screen } from './ctx';
 import { h, ICONS, LOGO_SVG } from './dom';
 import { tr } from './strings';
+import { avatarImage, type Avatar } from './avatar';
 
 export const MENU: { route: Route; icon: string; key: string }[] = [
   { route: 'home', icon: 'home', key: 'nav.home' },
@@ -51,6 +52,16 @@ export abstract class MainScreen implements Screen {
       this.items.push(it);
       menu.appendChild(it);
     });
+    const state = JSON.parse(ctx.core.raw.profiles()) as { active: string; profiles: { id: string; name: string; has_pin: boolean; avatar?: Avatar }[] };
+    const profile = state.profiles.find(p => p.id === state.active);
+    if (profile) {
+      const index = this.items.length;
+      const item = h('div', { class: 'menu-item menu-profile focusable' }, profile.avatar ? avatarImage(profile.avatar, profile.name) : h('div', { class: 'menu-profile-fallback', text: profile.name.slice(0, 1).toUpperCase() }), h('span', { class: 'ell', text: profile.name }));
+      item.addEventListener('mouseenter', () => { this.menuIdx = index; this.setZone('menu'); });
+      item.addEventListener('click', () => this.openProfiles());
+      this.items.push(item);
+      menu.appendChild(item);
+    }
     if (route !== 'home') {
       const back = h('div', { class: 'menu-back', text: tr('nav.back_btn') });
       back.addEventListener('click', () => this.ctx.pressBack());
@@ -96,11 +107,17 @@ export abstract class MainScreen implements Screen {
     /* opcional */
   }
 
+  private openProfiles(): void {
+    const state = JSON.parse(this.ctx.core.raw.profiles()) as { active: string; profiles: { id: string; name: string; has_pin: boolean; avatar?: Avatar }[] };
+    if (state.profiles.length <= 1) { this.ctx.go('settings'); return; }
+    this.ctx.modal.choose(tr('profile.select'), state.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id, selected: p.id === state.active })), id => this.ctx.selectProfile(id));
+  }
+
   private paintMenu(): void {
     this.el?.classList.toggle('menu-open', this.zone === 'menu');
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
-      it.classList.toggle('current', MENU[i].route === this.route);
+      it.classList.toggle('current', i < MENU.length && MENU[i].route === this.route);
       it.classList.toggle('focus', this.zone === 'menu' && i === this.menuIdx);
     }
   }
@@ -116,12 +133,13 @@ export abstract class MainScreen implements Screen {
           this.menuIdx = Math.max(0, this.menuIdx - 1);
           break;
         case 'down':
-          this.menuIdx = Math.min(MENU.length - 1, this.menuIdx + 1);
+          this.menuIdx = Math.min(this.items.length - 1, this.menuIdx + 1);
           break;
         case 'right':
           this.setZone('content');
           return true;
         case 'ok': {
+          if (this.menuIdx >= MENU.length) { this.openProfiles(); return true; }
           const target = MENU[this.menuIdx].route;
           if (target === this.route) this.setZone('content');
           else this.ctx.go(target);
