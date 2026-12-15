@@ -1,5 +1,6 @@
 // Only the TMDb queries used by the clients are exposed here.
 const MAX_BODY = 1024 * 1024;
+const pendingRequests = new Map();
 const GLOBAL_PER_MINUTE = { detail: 600, scan: 200 };
 const MAX_ROWS = 100000, MAX_BYTES = 100 * 1024 * 1024;
 const languages = new Set(['pt-BR', 'pt-PT', 'en-US', 'en-GB', 'es-ES', 'es-MX', 'fr-FR', 'de-DE', 'it-IT']);
@@ -79,7 +80,13 @@ export async function tmdb(request, env) {
     const headers = { Accept: 'application/json' };
     if (key.startsWith('eyJ')) headers.Authorization = 'Bearer ' + key;
     else target.searchParams.set('api_key', key);
-    const upstream = await fetch(target.toString(), { headers, redirect: 'error', signal: AbortSignal.timeout(12000) });
+    let pending = pendingRequests.get(query);
+    if (!pending) {
+      pending = fetch(target.toString(), { headers, redirect: 'error', signal: AbortSignal.timeout(12000) });
+      pendingRequests.set(query, pending);
+      pending.finally(() => pendingRequests.delete(query)).catch(() => {});
+    }
+    const upstream = (await pending).clone();
     if (Number(upstream.headers.get('Content-Length')) > MAX_BODY) return reply('{"error":"response too large"}', 502, origin);
     if (upstream.status !== 200 && upstream.status !== 404) return reply('{"error":"TMDb unavailable"}', upstream.status === 429 ? 429 : 502, origin);
     const reader = upstream.body?.getReader();
