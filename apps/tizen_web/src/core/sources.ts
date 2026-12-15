@@ -307,6 +307,7 @@ export class SourceLoader {
         await this.d.blobs.delete(this.manifestKey(id, stage.generation));
         for (const key of await this.d.blobs.listKeys?.(`parsed:${id}:part:${stage.generation}:`) ?? []) await this.d.blobs.delete(key);
         for (const key of await this.d.blobs.listKeys?.(`parsed-home:${id}:${stage.generation}:`) ?? []) await this.d.blobs.delete(key);
+        for (const key of await this.d.blobs.listKeys?.(`parsed-episodes:${id}:${stage.generation}:`) ?? []) await this.d.blobs.delete(key);
       } finally { this.stagedGeneration = null; }
     }
   }
@@ -315,10 +316,10 @@ export class SourceLoader {
     await this.d.blobs.put(`parsed-generation:${id}`, enc(`${Date.now()}-${Math.random().toString(36).slice(2)}`));
   }
 
-  private async invalidateParsed(id: string, remove = false): Promise<void> {
+  private async invalidateParsed(id: string, remove = false, keepPointer = false): Promise<void> {
     await this.cancelParsedWrite(id);
     if (this.stagedGeneration?.id === id) return;
-    if (!remove) { await this.advancePlaylistGeneration(id); return; }
+    if (!remove) { if (!keepPointer) await this.advancePlaylistGeneration(id); return; }
     const prefix = `parsed:${id}:part:`;
     const generation = await this.playlistGeneration(id);
     if (generation) {
@@ -338,8 +339,8 @@ export class SourceLoader {
   /** Interrompe escritores antigos sem apagar a geração publicada. */
   private async cancelParsedWrite(id: string): Promise<void> {
     this.parsedGeneration.set(id, (this.parsedGeneration.get(id) ?? 0) + 1);
-    this.lazyEpisodes.delete(id);
-    this.episodeIndexes.delete(id);
+    const existing = this.lazyEpisodes.get(id);
+    if (existing) existing.generation = this.parsedGeneration.get(id)!;
     await this.parsedWrites.get(id);
   }
 
@@ -351,10 +352,15 @@ export class SourceLoader {
     const activeManifest = this.manifestKey(id, generation);
     const manifest = await this.readManifest(id, generation);
     const keep = new Set<string>();
+    let episodePrefix = '';
     if (manifest) {
       try {
         const parsed = JSON.parse(dec(manifest)) as { parts?: { key?: unknown }[] };
-        if (Array.isArray(parsed.parts)) for (const part of parsed.parts) if (typeof part.key === 'string' && part.key.startsWith(prefix)) keep.add(part.key);
+        if (Array.isArray(parsed.parts)) {
+          for (const part of parsed.parts) if (typeof part.key === 'string' && part.key.startsWith(prefix)) keep.add(part.key);
+          const anchor = parsed.parts[0]?.key;
+          if (typeof anchor === 'string' && anchor.startsWith(prefix)) episodePrefix = `parsed-episodes:${id}:${anchor.slice(prefix.length)}:`;
+        }
       } catch { /* manifesto danificado: nenhuma parte é publicada */ }
     }
     let started = performance.now();
@@ -364,6 +370,20 @@ export class SourceLoader {
     }
     for (const key of await this.d.blobs.listKeys(`parsed:${id}:manifest:`)) if (key !== activeManifest) await this.d.blobs.delete(key);
     for (const key of await this.d.blobs.listKeys(`playlist:${id}:generation:`)) if (key !== this.playlistKey(id, generation)) await this.d.blobs.delete(key);
+    // Só apaga índices após conferir novamente o manifesto publicado; uma geração
+    // em preparação pertence ao Worker e ainda não pode ser recolhida.
+    if (!this.stagedGeneration && !this.backgroundPreparing.has(id)) {
+      let checked = 0;
+      for (const key of await this.d.blobs.listKeys(`parsed-episodes:${id}:`)) {
+        if ((checked++ % 32) === 0) {
+          if (await this.playlistGeneration(id) !== generation) break;
+          const now = await this.readManifest(id, generation);
+          if (!!now !== !!manifest || (now && manifest && dec(now) !== dec(manifest))) break;
+        }
+        if (!episodePrefix || !key.startsWith(episodePrefix)) await this.d.blobs.delete(key);
+        if (performance.now() - started >= 8) { await tick(); started = performance.now(); }
+      }
+    }
   }
 
   /** Uma cópia pequena por fonte, vinculada ao manifesto publicado. */
@@ -660,6 +680,9 @@ export class SourceLoader {
       this.d.store.save(backoffKey, 0);
       if (previous) { try { const old = JSON.parse(dec(previous)) as { parts?: { key: string }[] }; for (const p of old.parts ?? []) if (p.key.startsWith(`parsed:${s.id}:part:`)) { await this.d.blobs.delete(p.key); await tick(); } } catch { /* manifesto antigo inválido */ } }
       if (current()) await this.queueHomeWrite(s);
+      if (current() && !this.stagedGeneration && !this.backgroundPreparing.has(s.id)) {
+        try { await this.cleanParsedOrphans(s.id); } catch { /* limpeza posterior */ }
+      }
       return true;
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'QuotaExceededError') this.d.store.save(backoffKey, this.d.nowSec() + 24 * 3600);
@@ -1087,6 +1110,9 @@ export class SourceLoader {
       try { adopted = await timeAsync('worker.publish_catalog', () => this.readParsed(source)); }
       catch { throw new Error('cache_adocao_falhou'); }
       if (!adopted) throw new Error('cache_adocao_falhou');
+      // A preparação terminou: agora é seguro remover os índices de gerações antigas.
+      this.backgroundPreparing.delete(source.id);
+      try { await this.cleanParsedOrphans(source.id); } catch { /* limpeza posterior */ }
       this.pendingParsed.delete(source.id);
       this.loadedSources.add(source.id);
       if (output.http?.[source.id]) this.saveHttpState(source.id, output.http[source.id]);
@@ -1198,6 +1224,8 @@ export class SourceLoader {
     const ua = source.user_agent || this.prefs().userAgent || undefined;
     const id = source.id;
     let pendingNews: string[] = [];
+    let provisionalGeneration = '';
+    let committed = false;
     const refreshStart = performance.now();
     recordTiming('update.total.start', 0);
     const pushes = new TimingSamples();
@@ -1208,7 +1236,6 @@ export class SourceLoader {
 
       const backgroundResult = await this.refreshInWorker(source, manual, checkCurrent);
       if (backgroundResult) return backgroundResult;
-
       this.status({ phase: 'download', sourceId: id, message: source.name });
       const engine = this.d.core.raw;
       if (!engine.load_m3u_prepare || !engine.load_m3u_commit) throw new Error('núcleo sem staging M3U');
@@ -1317,13 +1344,15 @@ export class SourceLoader {
           pendingNews = newsKeys;
           if (!packed) { packed = await timeAsync('update.packer_finish', () => packer.finishAsync()); finished = true; }
           checkCurrent();
-          await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
+          await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id, false, true));
+          provisionalGeneration = this.stagedGeneration?.id === id ? this.stagedGeneration.generation : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
           checkCurrent();
-          await timeAsync('update.put_stored', () => ps.putStored(this.playlistKey(id, this.stagedGeneration?.id === id ? this.stagedGeneration.generation : ''), packed!, this.d.cancelSignal?.()));
+          await timeAsync('update.put_stored', () => ps.putStored(this.playlistKey(id, provisionalGeneration), packed!, this.d.cancelSignal?.()));
           this.touch(`playlist:${id}`);
           await this.waitUntilIdle();
           checkCurrent();
           raw = await timeAsync('update.commit', () => this.commitPreparedM3u(checkCurrent, true));
+          committed = true;
           try { await this.rememberHosts(id, head.subarray(0, hn)); } catch { /* catálogo já publicado */ }
         } catch (err) {
           if (!finished) packer.abort();
@@ -1366,12 +1395,14 @@ export class SourceLoader {
         newsKeys = await timeAsync('update.news', () => this.prepareNews(id, diff, checkCurrent));
         pendingNews = newsKeys;
         checkCurrent();
-        await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id));
+        await timeAsync('update.invalidate_parsed', () => this.invalidateParsed(id, false, true));
+        provisionalGeneration = this.stagedGeneration?.id === id ? this.stagedGeneration.generation : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
         checkCurrent();
-        if (!fromUpload) await timeAsync('update.put_stored', () => this.d.blobs.put(this.playlistKey(id, this.stagedGeneration?.id === id ? this.stagedGeneration.generation : ''), bytes, this.d.cancelSignal?.()));
+        if (!fromUpload) await timeAsync('update.put_stored', () => this.d.blobs.put(this.playlistKey(id, provisionalGeneration), bytes, this.d.cancelSignal?.()));
         await this.waitUntilIdle();
         checkCurrent();
         raw = await timeAsync('update.commit', () => this.commitPreparedM3u(checkCurrent, true));
+        committed = true;
         if (fromUpload) void this.d.blobs.delete(`playlist:${id}`);
         try { await this.rememberHosts(id, bytes); } catch { /* catálogo já publicado */ }
       }
@@ -1382,6 +1413,11 @@ export class SourceLoader {
         warnings: number;
         epg_urls: string[];
       };
+      if (provisionalGeneration && !this.stagedGeneration) {
+        await this.d.blobs.put(`parsed-generation:${id}`, enc(provisionalGeneration));
+        this.lazyEpisodes.delete(id);
+        this.episodeIndexes.delete(id);
+      }
       if (source.kind === 'm3u_url') this.saveHttpState(id, {
         signature: this.parsedSignature(source), etag, modified, fingerprint: fingerprint.value(),
         counts: { live: res.live, vod: res.vod, series: res.series ?? 0 },
@@ -1400,6 +1436,9 @@ export class SourceLoader {
       if (!this.d.onEpgUrls) void this.autoEpg();
       return { live: res.live, vod: res.vod, series: res.series ?? 0 };
     } catch (e) {
+      if (!committed && provisionalGeneration && !this.stagedGeneration) {
+        try { await this.d.blobs.delete(this.playlistKey(id, provisionalGeneration)); } catch { /* limpeza posterior */ }
+      }
       for (const key of pendingNews) void this.d.blobs.delete(key);
       this.d.core.raw.abort_source_staging?.();
       if (!this.d.isCancelled?.() && !(e instanceof Error && e.message === 'source_removed')) await this.waitUntilIdle();
@@ -1644,7 +1683,7 @@ export class SourceLoader {
           this.d.core.raw.load_cached_series_episodes(seriesId, JSON.stringify(pages), cache.template);
           return;
         } catch (error) {
-          if (attempt || this.lazyEpisodes.get(sourceId) !== cache) throw error;
+          if (attempt || this.lazyEpisodes.get(sourceId) !== cache || (error instanceof Error && error.message !== 'página de episódios ausente') || await this.playlistGeneration(sourceId) !== cache.playlistGeneration) throw error;
           this.episodeIndexes.delete(sourceId);
           await this.d.blobs.delete(this.episodePrefix(sourceId, cache) + 'index');
         }
