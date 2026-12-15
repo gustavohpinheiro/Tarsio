@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
+import { ParsedBundleWorker, ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
 
 describe('cache agrupado', () => {
   it('verifica versão, tamanho e checksum antes de entregar páginas', async () => {
@@ -15,6 +15,40 @@ describe('cache agrupado', () => {
       await expect(readParsedBundle(bad, null, push)).rejects.toThrow();
       expect(push).not.toHaveBeenCalled();
     }
+  });
+
+  it('entrega páginas em ordem por lotes e mantém pausas para priorização', async () => {
+    const limits: number[] = [];
+    class FakeWorker {
+      listeners = new Map<string, Set<EventListener>>();
+      pos = 0;
+      addEventListener(type: string, fn: EventListener) { const set = this.listeners.get(type) ?? new Set<EventListener>(); set.add(fn); this.listeners.set(type, set); }
+      removeEventListener(type: string, fn: EventListener) { this.listeners.get(type)?.delete(fn); }
+      terminate() {}
+      postMessage(msg: { id: number; method: string; limit?: number }) {
+        let value: unknown = true;
+        if (msg.method === 'next') {
+          limits.push(msg.limit!);
+          const pages = [];
+          while (this.pos < 10 && pages.length < msg.limit!) pages.push({ kind: 'vod', json: String(this.pos++) });
+          value = { pages, done: this.pos === 10 };
+        }
+        queueMicrotask(() => { for (const fn of this.listeners.get('message') ?? []) fn({ data: { id: msg.id, value } } as MessageEvent); });
+      }
+    }
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const worker = await ParsedBundleWorker.open();
+      expect(worker).not.toBeNull();
+      const pages: string[] = [];
+      let yields = 0;
+      await worker!.read(new Uint8Array([1]), (_kind, json) => { pages.push(json); }, undefined, async () => { yields++; });
+      worker!.close();
+      expect(pages).toEqual(Array.from({ length: 10 }, (_, i) => String(i)));
+      expect(limits).toEqual([8, 8]);
+      expect(yields).toBe(9);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('agrupa buffers sem alterar o formato ou perder quadros nas fronteiras', async () => {

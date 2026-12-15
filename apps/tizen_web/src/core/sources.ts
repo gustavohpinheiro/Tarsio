@@ -547,7 +547,7 @@ export class SourceLoader {
           if (index >= 0) await readPart(parts.splice(index, 1)[0]);
         };
         if (m.version >= 3) await timeAsync('cache.parsed.read.' + part.kind, async () => {
-          const partReader = await ParsedBundleWorker.open(this.d.backgroundTestLegacy);
+          const partReader = await timeAsync('cache.parsed.reader_open', () => ParsedBundleWorker.open(this.d.backgroundTestLegacy));
           try {
             if (partReader) await partReader.read(bytes, push, checkRead, m.version >= 5 ? prioritize : undefined);
             else await readParsedBundle(bytes, this.d.core.codec ?? null, push, checkRead, m.version >= 5 ? prioritize : undefined);

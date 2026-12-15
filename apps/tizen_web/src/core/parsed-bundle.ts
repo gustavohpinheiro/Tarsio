@@ -1,7 +1,7 @@
 /** Agrupa páginas compactadas pelo núcleo em um blob, sem perder limites de fatia. */
 import parsedReadWorkerUrl from './parsed-read-worker.ts?worker&url';
 import { concatAsync, isPackedBlob, packBytes, tick, type BlobCodec } from './blobs';
-import { TimingSamples } from './timings';
+import { recordTiming, TimingSamples } from './timings';
 import { parsedBundleKinds as kinds } from './parsed-bundle-kinds';
 
 const MAGIC = 0x31424354; // TCB1
@@ -105,18 +105,30 @@ export class ParsedBundleWorker {
 
   async read(bytes: Uint8Array, push: (kind: string, json: string) => unknown, check?: () => void, onYield?: () => Promise<void>): Promise<void> {
     const transferable = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : await concatAsync([bytes]);
+    const validationStart = performance.now();
     await this.call('begin', { bytes: transferable.buffer }, [transferable.buffer as ArrayBuffer]);
+    recordTiming('cache.parsed.bundle_validate', performance.now() - validationStart);
     const samples = new TimingSamples();
+    let waitMs = 0, batches = 0, waitMax = 0;
     try {
       let done = false;
       while (!done) {
         check?.();
-        const batch = await this.call('next', { limit: 1 }) as { pages: { kind: string; json: string }[]; done: boolean };
-        for (const page of batch.pages) await samples.sample(() => push(page.kind, page.json));
+        const start = performance.now();
+        const batch = await this.call('next', { limit: 8 }) as { pages: { kind: string; json: string }[]; done: boolean };
+        const elapsed = performance.now() - start;
+        waitMs += elapsed; waitMax = Math.max(waitMax, elapsed); batches++;
+        for (let i = 0; i < batch.pages.length; i++) {
+          const page = batch.pages[i];
+          await samples.sample(() => push(page.kind, page.json));
+          if (i + 1 < batch.pages.length || !batch.done) { await tick(); check?.(); if (onYield) await onYield(); }
+        }
         done = batch.done;
-        if (!done) { await tick(); check?.(); if (onYield) await onYield(); }
       }
-    } finally { samples.flush('cache.parsed.worker_publish'); }
+    } finally {
+      samples.flush('cache.parsed.worker_publish');
+      if (batches) recordTiming('cache.parsed.worker_decode_wait', waitMs, batches, waitMax);
+    }
   }
 
   close(): void { this.worker.terminate(); }
