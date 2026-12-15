@@ -48,6 +48,32 @@ describe('atualização em Worker', () => {
     expect(worker.close).toHaveBeenCalledOnce();
   });
 
+  it('informa ao worker quando o catálogo vazio pode ser adotado antecipadamente', async () => {
+    const call = vi.fn(async (method: string, _args: unknown[]) => {
+      if (method === 'restore') return { counts: { live: 0, vod: 0, series: 0 } };
+      throw new Error('fim');
+    });
+    const worker = fake(call);
+    await expect(setup(worker).prepareInWorker(source, true, () => {})).rejects.toThrow('fim');
+    expect(call.mock.calls.find(([method]) => method === 'refresh')?.[1]).toEqual([source, true, true]);
+  });
+
+  it('não solicita buffers quando há várias fontes ou catálogo anterior', async () => {
+    for (const multiple of [true, false]) {
+      const counts = { live: multiple ? 0 : 1, vod: 0, series: 0 };
+      const call = vi.fn(async (method: string, _args: unknown[]) => {
+        if (method === 'restore') return { counts };
+        throw new Error('fim');
+      });
+      const worker = fake(call);
+      vi.mocked(openWorkerOrFallback).mockResolvedValue(worker as never);
+      const core = { raw: { user_json: () => '{}', parsed_cache_epoch: () => 1 }, snapshot: () => ({ counts, sources: multiple ? [source, { ...source, id: 's2' }] : [source] }), dispatch: () => [] };
+      const loader = new SourceLoader({ core: core as never, net: {} as never, blobs: new MemoryBlobStore(), store: new Store(new MemoryKV()), nowSec: () => 0, onStatus: () => {}, backgroundCore: true });
+      await expect((loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> }).prepareInWorker(source, true, () => {})).rejects.toThrow('fim');
+      expect(call.mock.calls.find(([method]) => method === 'refresh')?.[1]).toEqual([source, true, false]);
+    }
+  });
+
   it('reagenda pausa na restauração sem usar fallback local', async () => {
     const call = vi.fn(async (_method: string, _args: unknown[], options: {signal?: AbortSignal}) => {
       if (options?.signal?.aborted) throw new DOMException('Cancelado', 'AbortError');

@@ -10,7 +10,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { isPackedBlob, packBytes, PackedBlobStore, type BlobCodec } from '../src/core/blobs';
 import { Core } from '../src/core/engine';
 import { Net, type FetchLike } from '../src/core/net';
-import { SourceLoader } from '../src/core/sources';
+import { postPrepared } from '../src/core/worker-publish';
+import { drainDeferredParts, SourceLoader } from '../src/core/sources';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { ParsedBundleWriter, readParsedBundle } from '../src/core/parsed-bundle';
 import type { EngineApi, SourceRecord } from '../src/types';
@@ -563,6 +564,50 @@ describe.skipIf(!available)('blobs comprimidos', () => {
       expect(next.core.seriesInfo(firstSeries.id)).toEqual(first.core.seriesInfo(firstSeries.id));
     } finally { releasePart(); release(); }
   }, 15000);
+
+  it('retira cada parte adiada antes de gravar a seguinte e preserva as restantes em erro', async () => {
+    const parts = [1, 2, 3];
+    const remaining: number[][] = [];
+    await expect(drainDeferredParts(parts, async part => {
+      remaining.push(parts.slice());
+      if (part === 2) throw new Error('falha');
+    })).rejects.toThrow('falha');
+    expect(remaining).toEqual([[2, 3], [3]]);
+    expect(parts).toEqual([3]);
+    await drainDeferredParts(parts, async () => {});
+    expect(parts).toEqual([]);
+  });
+
+  it('grava todas as partes mesmo quando a transferência falha', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 'falha-post', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    first.engine.load_m3u(src.id, enc(playlist()));
+    const put = vi.spyOn(first.inner, 'put');
+    const writer = new SourceLoader({ core: first.core, blobs: first.blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined,
+      offThread: true, onCatalogPrepared: prepared => { expect(postPrepared({ postMessage: () => { throw new Error('falha'); } }, prepared)).toBe(false); } });
+    writer.beginGeneration(src.id);
+    expect(await (writer as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> }).queueParsedWrite(src)).toBe(true);
+    const keys = put.mock.calls.map(([key]) => key);
+    const partPositions = keys.map((key, i) => key.startsWith('parsed:falha-post:part:') ? i : -1).filter(i => i >= 0);
+    expect(partPositions).toHaveLength(6);
+    expect(keys.findIndex(key => key.includes(':manifest:'))).toBeGreaterThan(Math.max(...partPositions));
+  });
+
+  it('grava por parte sem anunciar quando a interface não adota antecipadamente', async () => {
+    const first = stack();
+    const src: SourceRecord = { id: 'normal', name: 'Teste', kind: 'm3u_url', url: 'http://lista.invalid/p.m3u', username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    first.engine.load_m3u(src.id, enc(playlist()));
+    const callback = vi.fn();
+    const put = vi.spyOn(first.inner, 'put');
+    const writer = new SourceLoader({ core: first.core, blobs: first.blobs, net: new Net(), store: new Store(new MemoryKV()), nowSec: () => 1, onStatus: () => undefined,
+      offThread: true, onCatalogPrepared: callback, shouldPrepareCatalog: () => false });
+    writer.beginGeneration(src.id);
+    expect(await (writer as unknown as { queueParsedWrite(s: SourceRecord): Promise<boolean> }).queueParsedWrite(src)).toBe(true);
+    expect(callback).not.toHaveBeenCalled();
+    const calls = put.mock.calls.map(([key]) => key);
+    expect(calls.filter(key => key.startsWith('parsed:normal:part:'))).toHaveLength(6);
+    expect(calls.findIndex(key => key.includes(':manifest:'))).toBeGreaterThan(calls.findIndex(key => key.startsWith('parsed:normal:part:')));
+  });
 
   it('agrupa os episódios no worker e os restaura por série', async () => {
     const first = stack();
