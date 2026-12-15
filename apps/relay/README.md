@@ -79,3 +79,7 @@ Monitore uso e cobrança no painel. Requisições, mensagens, alarmes e armazena
 ## Próximos serviços
 
 Planejado para perto do lançamento: proxy TMDb com cache D1 e casamento diferencial de notas no mesmo Worker. Ainda não estão implementados aqui. A futura chave deve ser guardada como segredo, usando `npx wrangler secret put <NOME_DO_SEGREDO>` quando o serviço e o nome estiverem definidos; não a coloque no repositório.
+
+## Pendência de verificação
+
+Nesta cópia em Windows, `npm test` encontrou divergência entre o hash SRI de `protocol.js` no HTML e o hash dos bytes locais. Verifique os finais de linha e os bytes efetivamente publicados, revise e corrija a integridade antes do deploy; não presuma que a página carregará o módulo corretamente. Os demais 18 testes passaram nesta execução.

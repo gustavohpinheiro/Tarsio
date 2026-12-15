@@ -79,3 +79,7 @@ Monitor usage and billing in the dashboard. Requests, messages, alarms and stora
 ## Next services
 
 Planned near launch: a TMDb proxy with D1 cache and differential ratings matching in the same Worker. These are not implemented here yet. The future key should be stored as a secret using `npx wrangler secret put <SECRET_NAME>` once the service and name are defined; do not put it in the repository.
+
+## Verification issue
+
+In this Windows checkout, `npm test` found a mismatch between the HTML's SRI hash for `protocol.js` and the hash of the local bytes. Check line endings and the actual deployed bytes, then review and correct integrity before deployment; do not assume the page will load the module correctly. The other 18 tests passed in this run.
