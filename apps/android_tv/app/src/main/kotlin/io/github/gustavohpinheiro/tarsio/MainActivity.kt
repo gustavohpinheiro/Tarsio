@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -311,6 +312,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     val scope = rememberCoroutineScope()
     val form = currentDeviceForm()
 
+    val routeStates = rememberSaveableStateHolder()
     val playerVm: PlayerViewModel = viewModel(factory = factory { PlayerViewModel(core, app.playback) })
     DisposableEffect(playerVm) {
         io.github.gustavohpinheiro.tarsio.home.HomePublisher.setPlaybackAccessHandler { failed ->
@@ -431,6 +433,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     }
 
     fun back() {
+        val departed = route
         when {
             route == Route.Player -> {
                 playerVm.close()
@@ -441,6 +444,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
             route != Route.Home -> go(Route.Home)
             else -> exitApp()
         }
+        if (departed != route) routeStates.removeState(departed.toString())
         host?.relaySettings = nav.current == Route.Settings
     }
 
@@ -567,7 +571,8 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                             (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { it / 12 }) togetherWith fadeOut(tween(180))
                         } else EnterTransition.None togetherWith ExitTransition.None
                     }, label = "navegacao") { r ->
-                    if (r == route) Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusGroup()) {
+                    if (r == route) routeStates.SaveableStateProvider(r.toString()) {
+                    Box(Modifier.fillMaxSize().focusRequester(contentFocus).focusGroup()) {
                     when (r) {
                         Route.Home -> HomeScreen(
                             core, homeVm,
@@ -600,6 +605,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },
                             mobile = form != DeviceForm.TV, inPip = host?.pipActive == true,
                             onPip = if (pipAllowed) ({ host?.requestPip?.invoke() }) else null)
+                    }
                     }
                     }
                     }

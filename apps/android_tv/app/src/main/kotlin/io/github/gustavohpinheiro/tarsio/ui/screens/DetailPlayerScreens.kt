@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -50,6 +51,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -162,6 +165,11 @@ fun openTrailer(context: Context, youtubeKey: String, isChild: Boolean = false) 
     }
 }
 
+internal val castSaver = listSaver<CastMemberInfo?, String>(
+    save = { actor -> if (actor == null) listOf("0") else listOf("1", actor.tmdbId?.toString().orEmpty(), actor.name, actor.character.orEmpty(), actor.photo.orEmpty()) },
+    restore = { if (it[0] == "0") null else CastMemberInfo(it[1].toULongOrNull(), it[2], it[3].ifEmpty { null }, it[4].ifEmpty { null }) },
+)
+
 // -------------------------------------------------------------------- filme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -219,8 +227,9 @@ fun MovieDetailScreen(
     val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
     var showVersions by remember { mutableStateOf(false) }
-    var selectedActor by remember { mutableStateOf<CastMemberInfo?>(null) }
-    var restoreActor by remember { mutableStateOf<CastMemberInfo?>(null) }
+    var selectedActor by rememberSaveable(stateSaver = castSaver) { mutableStateOf<CastMemberInfo?>(null) }
+    var restoreActor by rememberSaveable(stateSaver = castSaver) { mutableStateOf<CastMemberInfo?>(null) }
+    val listState = rememberLazyListState()
     selectedActor?.let { actor ->
         ActorCatalogScreen(core, snap.language, actor, showImages, { restoreActor = actor; selectedActor = null }, onOpen)
         return
@@ -234,6 +243,7 @@ fun MovieDetailScreen(
 
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 44.dp, vertical = if (compact) 12.dp else 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -438,14 +448,14 @@ fun SeriesDetailScreen(
     val quality = remember(item.title, item.group) { parseQuality(item.title, item.group) }
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
     var showVersions by remember { mutableStateOf(false) }
-    var selectedActor by remember { mutableStateOf<CastMemberInfo?>(null) }
-    var restoreActor by remember { mutableStateOf<CastMemberInfo?>(null) }
+    var selectedActor by rememberSaveable(stateSaver = castSaver) { mutableStateOf<CastMemberInfo?>(null) }
+    var restoreActor by rememberSaveable(stateSaver = castSaver) { mutableStateOf<CastMemberInfo?>(null) }
+    val listState = rememberLazyListState()
     selectedActor?.let { actor ->
         ActorCatalogScreen(core, snap.language, actor, showImages, { restoreActor = actor; selectedActor = null }, onOpen)
         return
     }
 
-    val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
     val titleOffset = with(LocalDensity.current) { 56.dp.roundToPx() }
     var inEpisodes by remember(item.id) { mutableStateOf(false) }
@@ -847,8 +857,18 @@ private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo
         val result = withContext(Dispatchers.IO) { runCatching { core.actorCreditsMatch(id, lang) } }
         if (result.isFailure) error = R.string.actor_network else items = result.getOrDefault(emptyList())
     }
-    val firstCard = remember { FocusRequester() }
-    LaunchedEffect(items) { if (!items.isNullOrEmpty()) { withFrameNanos { }; runCatching { firstCard.requestFocus() } } }
+    var focusedIndex by rememberSaveable(actor.tmdbId?.toString(), actor.name) { mutableIntStateOf(0) }
+    val gridState = rememberLazyGridState()
+    val focusedCard = remember { FocusRequester() }
+    LaunchedEffect(items) {
+        val count = items?.let(::actorCatalogItems)?.size ?: 0
+        if (count > 0) {
+            focusedIndex = focusedIndex.coerceIn(0, count - 1)
+            gridState.scrollToItem(focusedIndex)
+            withFrameNanos { }
+            runCatching { focusedCard.requestFocus() }
+        }
+    }
     BackHandler(onBack = onDismiss)
     Column(Modifier.fillMaxSize().background(colors.bg).padding(32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -861,12 +881,13 @@ private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo
             items == null -> TarsioLoadingIndicator(stringResource(R.string.actor_loading), compact = true)
             items!!.isEmpty() -> Text(stringResource(R.string.actor_empty), color = colors.muted)
             else -> LazyVerticalGrid(
-                GridCells.Adaptive(150.dp), Modifier.fillMaxSize(),
+                GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp),
             ) {
                 itemsIndexed(actorCatalogItems(items!!), key = { _, it -> "${it.kind.name}|${it.sourceId}|${it.id}" }) { index, item ->
-                    PosterCard(item, showImages, onClick = { onOpen(item) }, modifier = if (index == 0) Modifier.focusRequester(firstCard) else Modifier)
+                    PosterCard(item, showImages, onClick = { onOpen(item) }, onFocus = { focusedIndex = index },
+                        modifier = if (index == focusedIndex) Modifier.focusRequester(focusedCard) else Modifier)
                 }
             }
         }
