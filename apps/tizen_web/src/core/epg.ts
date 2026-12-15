@@ -476,24 +476,28 @@ export class EpgManager {
     raw.epg_stream_begin(id, now - EPG_RETENTION_PAST_SECS, now + EPG_RETENTION_FUTURE_SECS, now);
     try {
       const started = performance.now();
+      const adopts = new TimingSamples(); const steps = new TimingSamples();
       for (let i = 0; i < manifest.pages; i++) {
         if (signal?.aborted) throw new Error('cancelado');
         await pause?.();
         const bytes = await this.d.blobs.get(this.pageKey(id, manifest.generation, i));
         if (!bytes) throw new Error('cache de guia incompleto');
-        raw.epg_adopt_page(dec.decode(bytes));
+        const text = dec.decode(bytes);
+        adopts.sample(() => raw.epg_adopt_page!(text));
         await nextFrame();
       }
+      adopts.flush('background.epg.adopt_page');
       raw.epg_adopt_end();
       let more = true;
       while (more) {
         if (signal?.aborted) throw new Error('cancelado');
         await pause?.();
         const slice = performance.now();
-        do { more = raw.epg_import_source_step(8); } while (more && performance.now() - slice < SLICE_BUDGET_MS);
+        do { more = steps.sample(() => raw.epg_import_source_step!(8)); } while (more && performance.now() - slice < SLICE_BUDGET_MS);
         if (more) await nextFrame();
       }
-      raw.epg_import_source_finish(loadedAt);
+      steps.flush('background.epg.adopt_step');
+      timeSync('background.epg.adopt_finish', () => raw.epg_import_source_finish!(loadedAt));
       recordTiming('background.epg.publish', performance.now() - started);
     } catch (error) { raw.epg_import_source_abort?.(); throw error; }
   }
@@ -788,10 +792,16 @@ export class EpgManager {
       const last = Math.max(s.last_loaded_at ?? 0, checked ?? 0);
       const stale = !last || now - last > maxAgeSec;
       if (!force && !stale) continue;
+      const backoff = this.d.store.load<Record<string, { until: number; fails: number }>>('epg_refresh_backoff', {});
+      if (!force && (backoff[s.id]?.until ?? 0) > now) continue;
       try {
         await this.refreshSource(s.id, !force);
+        if (backoff[s.id]) { delete backoff[s.id]; this.d.store.save('epg_refresh_backoff', backoff); }
       } catch {
-        // O erro já foi gravado em `last_error` na própria fonte.
+        // O erro já foi gravado em `last_error` na própria fonte; o recuo evita insistir a cada abertura.
+        const fails = Math.min((backoff[s.id]?.fails ?? 0) + 1, 6);
+        backoff[s.id] = { fails, until: now + Math.min(15 * 60 * 2 ** (fails - 1), 6 * 3600) };
+        this.d.store.save('epg_refresh_backoff', backoff);
       }
     }
   }

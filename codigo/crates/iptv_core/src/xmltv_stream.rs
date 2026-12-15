@@ -10,6 +10,7 @@ const MAX_ELEMENT: usize = 8 * 1024 * 1024;
 
 /// Recebe blocos arbitrários de XML simples ou gzip e devolve itens completos.
 /// Um elemento individual é limitado para impedir crescimento ilimitado em resposta inválida.
+#[derive(Default)]
 pub struct XmltvStream {
     mode: Option<bool>,
     prefix: Vec<u8>,
@@ -20,13 +21,6 @@ pub struct XmltvStream {
     element: Option<usize>,
     root_seen: bool,
     root_closed: bool,
-}
-
-impl Default for XmltvStream {
-    fn default() -> Self {
-        Self { mode: None, prefix: Vec::new(), gzip: None, buf: Vec::new(), pos: 0,
-            depth: 0, element: None, root_seen: false, root_closed: false }
-    }
 }
 
 impl XmltvStream {

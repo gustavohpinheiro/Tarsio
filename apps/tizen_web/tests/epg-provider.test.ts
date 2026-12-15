@@ -87,3 +87,25 @@ it('guarda credenciais do cabeçalho no cofre em vez do estado de fontes', () =>
   expect(register.mock.calls[0][0]).not.toContain('password');
   expect(Object.values(store.load<Record<string, string>>('secrets', {}))).toContain(url);
 });
+
+it('recua após falha ao atualizar o guia e não insiste a cada abertura', async () => {
+  let now = 200_000;
+  const store = new Store(new MemoryKV());
+  const src = { id: 'epg:2', url: 'https://provider.invalid/xmltv', enabled: true, last_loaded_at: 1, name: 'Guia' };
+  const fetchStream = vi.fn(async () => { throw new Error('erro de rede'); });
+  const manager = new EpgManager({ core: { raw: { epg_sources_json: () => JSON.stringify([src]), epg_set_source_error: () => {} } } as never,
+    net: { fetchStream } as never, store, blobs: new MemoryBlobStore(), nowSec: () => now, isPlaying: () => false, onUserDataChanged: () => {},
+  } as never);
+  await manager.autoRefreshDue();
+  await manager.autoRefreshDue();
+  expect(fetchStream).toHaveBeenCalledTimes(1);
+  now += 15 * 60 + 1;
+  await manager.autoRefreshDue();
+  expect(fetchStream).toHaveBeenCalledTimes(2);
+  now += 15 * 60 + 1;
+  await manager.autoRefreshDue();
+  expect(fetchStream).toHaveBeenCalledTimes(2);
+  await manager.autoRefreshDue(true);
+  expect(fetchStream).toHaveBeenCalledTimes(3);
+  expect(JSON.stringify(store.load('epg_refresh_backoff', {}))).not.toContain('provider');
+});

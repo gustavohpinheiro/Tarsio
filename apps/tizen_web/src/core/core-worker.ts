@@ -46,6 +46,7 @@ let refreshPaused = false;
 let refreshRate = 0;
 let refreshDeadline = 0;
 let epgMaintenance = false;
+const matchSamples = new TimingSamples();
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
   const value = event.data as { type?: string; paused?: boolean; bytesPerSecond?: number };
   if (value?.type !== 'refresh_control') return;
@@ -240,13 +241,12 @@ serveWorker(self as unknown as HostPort, {
   },
   epgMatch: (args) => {
     if (!core?.raw.epg_match_channel_batch) throw new Error('Casamento indisponível');
-    const start = performance.now();
-    const value = core.raw.epg_match_channel_batch(String(args[0]));
-    recordTiming('epg.match', performance.now() - start);
+    const value = matchSamples.sample(() => core!.raw.epg_match_channel_batch!(String(args[0])));
     return value;
   },
   epgMemory: () => {
     if (!core) throw new Error('Núcleo não inicializado');
+    matchSamples.flush('epg.match');
     return { wasm: core.raw.epg_memory_bytes?.() ?? 0,
       js: (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize ?? null };
   },

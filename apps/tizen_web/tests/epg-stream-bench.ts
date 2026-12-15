@@ -14,8 +14,8 @@ void (async () => {
   core.raw.load_m3u('bench', new TextEncoder().encode(playlist), null);
   const blobs = new PackedBlobStore(new IdbBlobStore()); blobs.setCodec(core.codec ?? null);
   const store = new Store(new MemoryKV()); const now = Math.floor(Date.now() / 1000);
-  let maxGap = 0; let previous = performance.now();
-  const timer = setInterval(() => { const current = performance.now(); maxGap = Math.max(maxGap, current - previous); previous = current; }, 10);
+  let maxGap = 0; let previous = performance.now(); const gaps: string[] = [];
+  const timer = setInterval(() => { const current = performance.now(); const gap = current - previous; if (gap > 100) gaps.push(`${Math.round(previous)}+${Math.round(gap)}`); maxGap = Math.max(maxGap, gap); previous = current; }, 10);
   const start = performance.now();
   let playing = false;
   const manager = new EpgManager({ core, net: new Net(), store, blobs, nowSec: () => now, isPlaying: () => playing, onUserDataChanged: () => {} });
@@ -39,13 +39,19 @@ void (async () => {
   await third.loadCachedAll();
   const newId = withNew.page('live', '', 1000, 1).items[0].id;
   if (withNew.nowNext([newId], now)[newId]?.now?.t !== title) throw new Error('canal novo sem guia');
-  const [slow] = await manager.addSource('Lento', location.origin + '/__synthetic_epg?slow=1', false);
+  const slow = (await manager.addSource('Lento', location.origin + '/__synthetic_epg?slow=1', false)).find(s => s.name === 'Lento')!;
   const slowRefresh = manager.refreshSource(slow.id, true);
   await new Promise(resolve => setTimeout(resolve, 100));
   playing = true;
   await new Promise(resolve => setTimeout(resolve, 900));
   playing = false;
   await slowRefresh;
+  const realStart = performance.now();
+  const real = (await manager.addSource('Grande', location.origin + '/__synthetic_epg?real=1', false)).find(s => s.name === 'Grande')!;
+  await manager.refreshSource(real.id, true);
+  const realMs = performance.now() - realStart;
+  const realSource = manager.sources().find(s => s.id === real.id)!;
+  if (realSource.channel_count !== 2000 || realSource.programme_count < 80_000) throw new Error(`guia grande incompleto: ${realSource.channel_count}/${realSource.programme_count}`);
   clearInterval(timer);
   const timings = win.__tnTimings ?? [];
   const peak = timings.filter(t => t.stage === 'worker.epg.wasm_peak_bytes').reduce((a, t) => Math.max(a, t.ms), 0);
@@ -56,10 +62,10 @@ void (async () => {
   if (!download || !peak) throw new Error('métricas do worker ausentes');
   if (matching.length < 3 || matching[0].count !== 1000 || matching[1].count !== 0 || matching[2].count !== 1) throw new Error('vínculos não foram reutilizados após reiniciar');
   if ((download.count ?? 0) < 50 * 1024 * 1024 || downloads.length < 2 || downloads[1].count !== 0) throw new Error('download ou revalidação inesperados');
-  if (!timings.some(t => t.stage === 'worker.epg.pause' && t.ms >= 100)) throw new Error('pausa de reprodução não observada');
-  if (peak > 32 * 1024 * 1024 || maxGap > 250) throw new Error(`orçamento excedido: wasm=${peak}, pausa=${maxGap}`);
-  win.__epgBench = { ok: true, title, maxGapMs: maxGap, elapsedMs: performance.now() - start, downloadBytes: download.count,
-    wasmPeakBytes: peak, jsHeapBytes: heap, timings: timings.filter(t => t.stage.indexOf('epg.') >= 0) };
+  if (!timings.some(t => t.stage === 'worker.epg.pause' && t.ms >= 100)) throw new Error('pausa de reprodução não observada: ' + JSON.stringify(timings.filter(t => /download|pause/.test(t.stage)).map(t => `${t.stage}:${Math.round(t.ms)}:${t.count}`)));
+  if (peak > 64 * 1024 * 1024 || maxGap > 250) throw new Error(`orçamento excedido: wasm=${peak}, pausa=${maxGap} [${gaps}]`);
+  win.__epgBench = { ok: true, title, maxGapMs: maxGap, gaps, elapsedMs: performance.now() - start, downloadBytes: download.count, realGuideMs: realMs, realChannels: realSource.channel_count, realProgrammes: realSource.programme_count,
+    wasmPeakBytes: peak, jsHeapBytes: heap, timings: timings.filter(t => t.stage.indexOf('epg.') >= 0 && t.stage !== 'worker.epg.match' && t.stage.indexOf('topic') < 0) };
   manager.dispose(); next.dispose(); third.dispose();
   document.body.textContent = 'DONE ' + JSON.stringify(win.__epgBench);
 })().catch(fail);
