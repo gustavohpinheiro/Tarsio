@@ -222,6 +222,37 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.canUseImdbFallback()).toBe(true);
   });
 
+  it('retoma uma varredura de refazer sem esquecer o modo completo', async () => {
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let first = true;
+    const s = setup((url, n) => {
+      if (first) { first = false; started(); return new Promise<Reply>(() => {}); }
+      return goodTmdb(url, n);
+    });
+    s.tm.setKey(KEY);
+    const work = s.tm.redoForImdb(); await ready;
+    s.tm.interrupt(); await work;
+    expect(s.tm.hasResume()).toBe(true);
+    expect(s.tm.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(s.tm.hasResume()).toBe(false));
+    expect(s.tm.counts.confirmed).toBeGreaterThan(0);
+  });
+
+  it('mantém a nota visível durante um refazer demorado e cancelado', async () => {
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const s = setup(() => { started(); return new Promise<Reply>(() => {}); });
+    const before = s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id;
+    s.tm.setKey(KEY);
+    const work = s.tm.redoForImdb();
+    await ready;
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe(before);
+    s.tm.cancel();
+    await work;
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe(before);
+  });
+
   it('preserva notas existentes quando refazer falha', async () => {
     const s = setup(() => ({ status: 401 }));
     const before = s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id;

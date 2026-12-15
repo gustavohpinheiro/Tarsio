@@ -235,7 +235,7 @@ impl Runtime {
 
     /// Inicia o trabalho pedido pelo usuário. `redo` apaga o cache e refaz tudo.
     pub fn imdb_start(&self, redo: bool) {
-        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); });
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); if redo { let _ = s.set_setting("tmdb.resume_force", "0"); } });
         let plan = self.imdb_user_plan(redo);
         self.imdb_run(plan);
     }
@@ -451,18 +451,20 @@ impl Runtime {
         }
         if use_tmdb && !retry_deferred {
             if let Some(key) = self.tmdb_key() {
-                let first = self.run_tmdb(&key, cancel, plan.redo);
+                let fresh_redo = plan.redo && self.read(|s| s.get_setting("tmdb.resume_force").ok().flatten().as_deref() != Some("1"));
+                if fresh_redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "1"); }); }
+                let first = self.run_tmdb(&key, cancel, fresh_redo);
                 let result = match first {
                     Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
                     Err(error) if !key.starts_with("relay:") => {
                         if let Some(relay) = self.embedded_tmdb_key().filter(|k| k.starts_with("relay:")) {
-                            self.run_tmdb(&relay, cancel, plan.redo)
+                            self.run_tmdb(&relay, cancel, false)
                         } else { Err(error) }
                     }
                     other => other,
                 };
                 match result {
-                    Ok(()) => { self.tmdb_record_success(); resolved_first = true; }
+                    Ok(()) => { self.tmdb_record_success(); if plan.redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "0"); }); } resolved_first = true; }
                     Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
                     Err(error) => {
                         self.tmdb_record_failure();
@@ -531,6 +533,7 @@ impl Runtime {
             let old_enough = full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS);
             if (!resolved_first || (!plan.redo && queue.len() >= AUTO_NEW_ITEMS && old_enough)) && (plan.full || (dataset_at > 0 && !index.exists() && queue.len() >= AUTO_NEW_ITEMS && old_enough)) {
                 self.run_full(&client, &base, cancel, queue, now)?;
+                if plan.redo { self.write(|s| { let _ = s.set_setting("tmdb.resume_force", "0"); }); }
                 did_something = true;
             } else if !plan.redo && (plan.local || dataset_at > 0) && index.exists() {
                 self.set_progress(ImdbMode::Local);
