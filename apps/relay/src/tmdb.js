@@ -91,7 +91,7 @@ export async function tmdb(request, env) {
     if (upstream.status !== 200 && upstream.status !== 404) return reply('{"error":"TMDb unavailable"}', upstream.status === 429 ? 429 : 502, origin);
     const reader = upstream.body?.getReader();
     let size = 0, parts = [];
-    if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > MAX_BODY) { await reader.cancel(); return reply('{"error":"response too large"}', 502, origin); } parts.push(value); }
+    if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > MAX_BODY) { void reader.cancel().catch(() => {}); return reply('{"error":"response too large"}', 502, origin); } parts.push(value); }
     const bytes = new Uint8Array(size); let offset = 0;
     for (const part of parts) { bytes.set(part, offset); offset += part.length; }
     const body = new TextDecoder().decode(bytes);

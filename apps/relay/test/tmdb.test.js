@@ -33,6 +33,28 @@ describe('TMDb proxy', () => {
     for (const path of ['/account/1', '/movie/abc', '/movie/1?api_key=x', '/search/movie?query=', '/movie/1?language=xx', '/movie/1?language=pt-BR&language=en-US']) expect((await tmdb(request(path), env)).status).toBe(400);
     expect(fetch).not.toHaveBeenCalled();
   });
+  it('rejects forbidden origins, methods, unsafe paths and malformed responses', async () => {
+    const { env, fetch } = setup();
+    expect((await tmdb(new Request('https://relay.invalid/tmdb/movie/1', { headers: { Origin: 'https://evil.invalid' } }), env)).status).toBe(403);
+    expect((await tmdb(new Request('https://relay.invalid/tmdb/movie/1', { method: 'POST' }), env)).status).toBe(405);
+    expect(canonical(new URL('https://relay.invalid/tmdb/movie/%2e%2e/account'))).toBeNull();
+    fetch.mockResolvedValueOnce(new Response('not json', { status: 200 }));
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(502);
+  });
+  it('limits response sizes both by header and streamed bytes', async () => {
+    const { env, fetch } = setup();
+    fetch.mockResolvedValueOnce(new Response('{}', { headers: { 'Content-Length': '1048577' } }));
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(502);
+    fetch.mockResolvedValueOnce(new Response(new Uint8Array(1048577)));
+    expect((await tmdb(request('/movie/2'), env)).status).toBe(502);
+  });
+  it('sends v3 keys only to the fixed upstream host', async () => {
+    const { env, fetch } = setup();
+    await tmdb(request('/movie/1'), env);
+    const target = new URL(fetch.mock.calls[0][0]);
+    expect(target.host).toBe('api.themoviedb.org');
+    expect(target.searchParams.get('api_key')).toBe('fake-secret');
+  });
   it('caches canonical queries and does not expose the key', async () => {
     const { env, fetch } = setup();
     const a = await tmdb(request('/search/movie?query=Teste&language=pt-BR'), env);
