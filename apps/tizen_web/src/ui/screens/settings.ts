@@ -217,7 +217,7 @@ export class SettingsScreen extends MainScreen {
           await this.ctx.tmdb.startBeforeImdb(true);
         }
         if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return;
-        const nextPlan = redoByServer && !this.ctx.tmdb.state.error && this.ctx.imdb.queue() === 0
+        const nextPlan = redoByServer && !this.ctx.tmdb.state.error
           ? { redo: false, full: false, ratings: false }
           : this.ctx.imdb.userPlan(redo && !redoByServer);
         await this.ctx.imdb.run(nextPlan);

@@ -251,7 +251,8 @@ impl Runtime {
     pub fn imdb_auto_check(&self) -> bool {
         if lock(&self.inner.tmdb).running { return false; }
         if self.tmdb_auto_check() { return true; }
-        let plan = self.imdb_auto_plan();
+        let mut plan = self.imdb_auto_plan();
+        if self.tmdb_has_key() && lock(&self.inner.tmdb).error.is_none() { plan.full = false; }
         if plan.is_empty() {
             // nada do IMDb a fazer: ainda pode haver itens novos para conferir pela capa
             return self.tmdb_auto_check();
@@ -282,7 +283,8 @@ impl Runtime {
         let activity = if state.screen == iptv_app::state::Screen::Player {
             iptv_app::refresh::RefreshActivity::Live
         } else { iptv_app::refresh::RefreshActivity::Menu };
-        let plan = self.imdb_auto_plan();
+        let mut plan = self.imdb_auto_plan();
+        if self.tmdb_has_key() && lock(&self.inner.tmdb).error.is_none() { plan.full = false; }
         if plan.is_empty() {
             let quiet = iptv_app::refresh::maintenance_notes_due(true, 0, 0, unix_now().saturating_mul(1000), activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true);
             return quiet && self.tmdb_auto_check();
@@ -519,10 +521,10 @@ impl Runtime {
             let index = self.imdb_index_path();
             let full_age = self.read(|s| age(s.get_setting(SETTING_FULL_AT).ok().flatten(), now));
             let old_enough = full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS);
-            if plan.full || (dataset_at > 0 && !index.exists() && queue.len() >= AUTO_NEW_ITEMS && old_enough) {
+            if !resolved_first && (plan.full || (dataset_at > 0 && !index.exists() && queue.len() >= AUTO_NEW_ITEMS && old_enough)) {
                 self.run_full(&client, &base, cancel, queue, now)?;
                 did_something = true;
-            } else if (plan.local || dataset_at > 0) && index.exists() {
+            } else if !plan.redo && (plan.local || dataset_at > 0) && index.exists() {
                 self.set_progress(ImdbMode::Local);
                 let f = File::open(&index).map_err(|e| RuntimeError::Io(e.to_string()))?;
                 let res = match_index(std::io::BufReader::new(f), queue, current_year(), now)

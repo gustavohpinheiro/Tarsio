@@ -417,7 +417,7 @@ fn refazer_usa_tmdb_e_notas_sem_bases_grandes() {
     rt.write(|st| {
         st.refresh_source("s", &Catalog {
             categories: vec![Category { id: "d".into(), name: "FILMES | DRAMA".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false }],
-            vod: vec![vod("1", "Chão", "https://image.tmdb.org/t/p/w500/chao.jpg")], ..Catalog::default()
+            vod: vec![vod("1", "Chão", "https://image.tmdb.org/t/p/w500/chao.jpg"), vod("2", "Sem correspondência", "https://exemplo.invalid/capa.jpg")], ..Catalog::default()
         }).unwrap();
     });
     rt.tmdb_set_key(Some("boa"));
