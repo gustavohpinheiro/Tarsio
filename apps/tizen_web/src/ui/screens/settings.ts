@@ -274,7 +274,7 @@ export class SettingsScreen extends MainScreen {
             this.ctx.modal.choose(profile.name, [
               { label: tr('profile.select'), value: 'select' },
               { label: tr('profile.rename'), value: 'rename' },
-              { label: 'Alterar avatar', value: 'avatar' },
+              { label: tr('avatar.change'), value: 'avatar' },
               { label: tr(profile.has_pin ? 'profile.pin_change' : 'profile.pin_set'), value: 'pin' },
               ...(profile.has_pin ? [{ label: tr('profile.pin_remove'), value: 'pin_remove' }] : []),
               { label: tr(profile.child ? 'profile.child_off' : 'profile.child_on'), value: 'child' },
@@ -283,23 +283,23 @@ export class SettingsScreen extends MainScreen {
             ], action => {
               if (action === 'select') { this.ctx.selectProfile(profile.id); return; }
               if (action === 'avatar') {
-                if (profile.has_pin && profile.id !== state.active) { this.ctx.toast('Entre no perfil para alterar o avatar'); return; }
-                this.ctx.modal.choose('Alterar avatar', [
-                  { label: 'Galeria', value: 'gallery' },
-                  { label: this.ctx.tmdb.hasKey() ? 'Foto de ator ou capa' : 'Foto de ator ou capa (configure a chave TMDb)', value: 'tmdb', disabled: !this.ctx.tmdb.hasKey() },
+                if (profile.has_pin && profile.id !== state.active) { this.ctx.toast(tr('avatar.pin')); return; }
+                this.ctx.modal.choose(tr('avatar.change'), [
+                  { label: tr('avatar.gallery'), value: 'gallery' },
+                  { label: tr(this.ctx.tmdb.hasKey() ? 'avatar.photo' : 'avatar.no_key'), value: 'tmdb', disabled: !this.ctx.tmdb.hasKey() },
                 ], choice => {
                   if (choice === 'gallery') this.ctx.modal.avatarGrid(profile.avatar?.gallery ?? 0, gallery => {
                     try { this.ctx.core.raw.set_profile_avatar(profile.id, gallery); this.ctx.persistUser(); this.refresh(); }
                     catch { this.ctx.toast(tr('profile.error')); }
                   });
-                  else if (this.ctx.tmdb.hasKey()) this.ctx.modal.form('Buscar ator ou título', [{ key: 'query', label: 'Busca', required: true }], 'Buscar', values => {
+                  else if (this.ctx.tmdb.hasKey()) this.ctx.modal.form(tr('avatar.search'), [{ key: 'query', label: tr('avatar.query'), required: true }], tr('avatar.search_button'), values => {
                     void this.ctx.tmdb.searchAvatar(values.query).then(items => {
-                      if (!items.length) { this.ctx.toast('Nenhuma imagem encontrada'); return; }
-                      this.ctx.modal.choose('Escolha uma imagem', items.map(item => ({ label: item.label, value: item.path, avatar: { gallery: profile.avatar?.gallery ?? 0, tmdb_path: item.path } })), path => {
+                      if (!items.length) { this.ctx.toast(tr('avatar.empty')); return; }
+                      this.ctx.modal.choose(tr('avatar.pick_image'), items.map(item => ({ label: item.label, value: item.path, avatar: { gallery: profile.avatar?.gallery ?? 0, tmdb_path: item.path } })), path => {
                         try { this.ctx.core.raw.set_profile_avatar(profile.id, profile.avatar?.gallery ?? 0, path); this.ctx.persistUser(); this.refresh(); }
                         catch { this.ctx.toast(tr('profile.error')); }
                       });
-                    }).catch(() => this.ctx.toast('Não foi possível buscar imagens'));
+                    }).catch(() => this.ctx.toast(tr('avatar.error')));
                   });
                 });
                 return;

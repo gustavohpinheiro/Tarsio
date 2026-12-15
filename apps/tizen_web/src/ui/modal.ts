@@ -4,7 +4,7 @@ import type { LogicalKey } from '../input/keys';
 import { isDigit } from '../input/keys';
 import { h } from './dom';
 import { tr } from './strings';
-import { avatarImage, type Avatar } from './avatar';
+import { avatarImage, moveAvatarFocus, type Avatar } from './avatar';
 
 export interface FormField {
   key: string;
@@ -172,19 +172,16 @@ export class ModalHost {
     const paint = () => cells.forEach((cell, i) => cell.classList.toggle('focus', idx === i));
     const pick = () => { this.closeTop(); onPick(idx); };
     for (let i = 0; i < 24; i++) {
-      const cell = h('div', { class: 'avatar-choice focusable' }, avatarImage({ gallery: i }));
+      const cell = h('div', { class: 'avatar-choice' }, avatarImage({ gallery: i }));
       cell.addEventListener('mouseenter', () => { idx = i; paint(); });
       cell.addEventListener('click', () => { idx = i; pick(); });
       cells.push(cell); grid.appendChild(cell);
     }
     paint();
-    this.show({ el: h('div', { class: 'modal' }, h('h2', { text: 'Escolha um avatar' }), grid), onKey: k => {
-      if (k === 'left') idx = Math.max(0, idx - 1);
-      else if (k === 'right') idx = Math.min(23, idx + 1);
-      else if (k === 'up') idx = Math.max(0, idx - 6);
-      else if (k === 'down') idx = Math.min(23, idx + 6);
-      else if (k === 'ok') { pick(); return true; }
+    this.show({ el: h('div', { class: 'modal' }, h('h2', { text: tr('avatar.choose') }), grid), onKey: k => {
+      if (k === 'ok') { pick(); return true; }
       else if (k === 'back') { this.closeTop(); return true; }
+      idx = moveAvatarFocus(idx, k);
       paint(); return true;
     } });
   }

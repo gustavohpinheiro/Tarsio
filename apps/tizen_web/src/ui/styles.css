@@ -1132,8 +1132,8 @@ body.pointer .poster:hover .card-x {
 /* modais */
 .profile-avatar { width: 44px; height: 44px; object-fit: cover; border-radius: 50%; vertical-align: middle; margin-right: 12px; }
 .avatar-grid { display: grid; grid-template-columns: repeat(6, 68px); grid-gap: 8px; }
-.avatar-choice { padding: 4px; border: 3px solid transparent; border-radius: 8px; }
-.avatar-choice.focus { border-color: var(--accent, #fff); }
+.avatar-choice { position: relative; padding: 7px; border-radius: 50%; outline: none; box-shadow: none; transform: none; }
+.avatar-choice.focus::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border: 3px solid var(--accent, #fff); border-radius: 50%; pointer-events: none; }
 .avatar-choice .profile-avatar { width: 54px; height: 54px; margin: 0; }
 .choose-list {
   max-height: 720px;
