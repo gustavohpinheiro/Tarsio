@@ -80,6 +80,6 @@ Monitore uso e cobrança no painel. Requisições, mensagens, alarmes e armazena
 
 Planejado para perto do lançamento: proxy TMDb com cache D1 e casamento diferencial de notas no mesmo Worker. Ainda não estão implementados aqui. A futura chave deve ser guardada como segredo, usando `npx wrangler secret put <NOME_DO_SEGREDO>` quando o serviço e o nome estiverem definidos; não a coloque no repositório.
 
-## Pendência de verificação
+## Integridade da página do celular
 
-Nesta cópia em Windows, `npm test` encontrou divergência entre o hash SRI de `protocol.js` no HTML e o hash dos bytes locais. Verifique os finais de linha e os bytes efetivamente publicados, revise e corrija a integridade antes do deploy; não presuma que a página carregará o módulo corretamente. Os demais 18 testes passaram nesta execução.
+A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone.js`. Ao alterar um desses arquivos, recalcule o hash (por exemplo `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) e atualize o atributo `integrity`; `npm test` (`test/integrity.test.js`) falha enquanto houver divergência. Nunca publique com esse teste falhando: o navegador recusaria o módulo e a página do celular deixaria de funcionar.
