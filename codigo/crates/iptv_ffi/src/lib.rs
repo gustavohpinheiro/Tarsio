@@ -10,7 +10,7 @@ mod types;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use iptv_app::i18n::{self, Lang};
 use iptv_app::{Action, Screen};
@@ -56,7 +56,7 @@ type SourceBindingsCache = Arc<Mutex<HashMap<String, (i64, ChannelBindingsMap)>>
 /// Núcleo do aplicativo exposto ao Android.
 #[derive(uniffi::Object)]
 pub struct Engine {
-    anonymous: Mutex<bool>,
+    anonymous: AtomicBool,
     rt: Runtime,
     data_dir: PathBuf,
     active: Arc<Mutex<Option<String>>>,
@@ -504,7 +504,7 @@ impl Engine {
             let _ = rt.write(|st| st.migrate_legacy_epg_url(Some(u)));
         }
         Ok(Arc::new(Self {
-            anonymous: Mutex::new(false),
+            anonymous: AtomicBool::new(false),
             rt,
             data_dir: dir,
             active: Arc::new(Mutex::new(active)),
@@ -519,11 +519,16 @@ impl Engine {
     // ------------------------------------------------------------ estado e eventos
     /// Estado temporário da sessão; uma nova instância sempre começa desligada.
     pub fn set_anonymous(&self, enabled: bool) {
-        let mut anonymous = lock(&self.anonymous);
-        self.rt.set_anonymous(enabled);
-        *anonymous = enabled;
+        if enabled {
+            self.anonymous.store(true, Ordering::SeqCst);
+            self.rt.set_anonymous(true);
+            self.rt.write(|_| ());
+        } else {
+            self.rt.set_anonymous(false);
+            self.anonymous.store(false, Ordering::SeqCst);
+        }
     }
-    pub fn anonymous(&self) -> bool { *lock(&self.anonymous) }
+    pub fn anonymous(&self) -> bool { self.anonymous.load(Ordering::SeqCst) }
     /// Revisão das regras de acesso alteradas por esta instância do núcleo.
     pub fn access_revision(&self) -> u64 { self.access_revision.load(Ordering::SeqCst) }
 
@@ -2330,8 +2335,6 @@ impl Engine {
         item_id: String,
         vote: i8,
     ) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(()); }
         let pid = self.profile_id();
         Ok(self
             .rt
@@ -2346,8 +2349,6 @@ impl Engine {
     }
 
     pub fn clear_preferences(&self) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(()); }
         let pid = self.profile_id();
         Ok(self.rt.write(|st| st.clear_preferences(pid))?)
     }
@@ -2413,12 +2414,12 @@ impl Engine {
         position_secs: i64,
         duration_secs: Option<i64>,
     ) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous || matches!(kind, MediaKind::Live | MediaKind::Series) {
+        if self.anonymous() || matches!(kind, MediaKind::Live | MediaKind::Series) {
             return Ok(());
         }
         let pid = self.profile_id();
         Ok(self.rt.write(|st| {
+            if self.anonymous() { return Ok(()); }
             st.set_progress(
                 pid,
                 &source_id,
@@ -2431,8 +2432,6 @@ impl Engine {
     }
 
     pub fn clear_progress(&self, kind: MediaKind, source_id: String, item_id: String) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(()); }
         let pid = self.profile_id();
         Ok(self
             .rt
@@ -2440,8 +2439,6 @@ impl Engine {
     }
 
     pub fn clear_history(&self, expected_profile: i64) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
         if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
@@ -2453,8 +2450,6 @@ impl Engine {
     }
 
     pub fn take_recent_live(&self, item: String, expected_profile: i64) -> Res<String> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(String::new()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
         if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
@@ -2466,8 +2461,7 @@ impl Engine {
     }
 
     pub fn restore_recent_live(&self, data: String) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous || data.is_empty() { return Ok(()); }
+        if data.is_empty() { return Ok(()); }
         let (pid, item, index, was_last, previous): RecentLiveUndo = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let _guard = self.rt.profile_guard();
         if pid <= 0 || self.profile_id() != pid { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
@@ -2480,8 +2474,6 @@ impl Engine {
 
     /// Remove progresso e devolve os dados necessários para desfazer.
     pub fn take_progress(&self, kind: MediaKind, source: String, id: String, expected_profile: i64) -> Res<String> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(String::new()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
         if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
@@ -2494,8 +2486,6 @@ impl Engine {
 
     /// Remove somente conclusões já carregadas e devolve os dados necessários para desfazer.
     pub fn take_watched(&self, kind: MediaKind, source: String, id: String, expected_profile: i64) -> Res<String> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous { return Ok(String::new()); }
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
         if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
@@ -2511,8 +2501,7 @@ impl Engine {
     }
 
     pub fn restore_watched(&self, data: String) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous || data.is_empty() { return Ok(()); }
+        if data.is_empty() { return Ok(()); }
         let (profile, source, series, rows): HistoryUndo = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let _guard = self.rt.profile_guard();
         if profile <= 0 || self.profile_id() != profile { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
@@ -2529,8 +2518,7 @@ impl Engine {
         watched: bool,
         duration_secs: Option<i64>,
     ) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous || matches!(kind, MediaKind::Live | MediaKind::Series) {
+        if matches!(kind, MediaKind::Live | MediaKind::Series) {
             return Ok(());
         }
         let pid = self.profile_id();
@@ -2957,15 +2945,17 @@ impl Engine {
     }
 
     pub fn pref_set(&self, key: String, value: Option<String>) -> Res<()> {
-        let anonymous = lock(&self.anonymous);
-        if *anonymous && (key == "last_live" || key == "recent_live" || key.starts_with("live.formats.")) {
+        if self.anonymous() && (key == "last_live" || key == "recent_live" || key.starts_with("live.formats.")) {
             return Ok(());
         }
         let v = value.unwrap_or_default();
         let storage_key = self.preference_key(&key);
         Ok(self
             .rt
-            .write(|st| st.set_setting(&storage_key, &v))?)
+            .write(|st| {
+                if self.anonymous() && (key == "last_live" || key == "recent_live" || key.starts_with("live.formats.")) { return Ok(()); }
+                st.set_setting(&storage_key, &v)
+            })?)
     }
 
     /// Preferência alterada deliberadamente pelo usuário no menu do player.

@@ -304,7 +304,9 @@ fn sessao_anonima_preserva_ultimo_canal_ao_entrar_e_sair() {
     assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");
     core.set_anonymous(true);
     core.dispatch(Action::Key(Key::ChUp));
-    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");
+    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c2");
+    core.dispatch(Action::Key(Key::LastChannel));
+    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c3");
     core.set_anonymous(false);
     core.dispatch(Action::Key(Key::ChUp));
     assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");

@@ -84,13 +84,7 @@ fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
     e.set_preference(MediaKind::Movie, "s".into(), "f".into(), 1).unwrap();
     e.set_anonymous(true);
     e.save_progress(MediaKind::Movie, "s".into(), "f".into(), 80, Some(100)).unwrap();
-    e.clear_progress(MediaKind::Movie, "s".into(), "f".into()).unwrap();
-    e.clear_history(1).unwrap();
     e.save_progress(MediaKind::Movie, "s".into(), "novo".into(), 50, Some(100)).unwrap();
-    e.set_watched(MediaKind::Movie, "s".into(), "outro".into(), true, Some(100)).unwrap();
-    e.set_preference(MediaKind::Movie, "s".into(), "f".into(), -1).unwrap();
-    e.clear_preferences().unwrap();
-    assert_eq!(e.preference(MediaKind::Movie, "s".into(), "f".into()).unwrap(), 1);
     e.pref_set("last_live".into(), Some("novo".into())).unwrap();
     e.pref_set("theme_pref".into(), Some("light".into())).unwrap();
     e.set_explicit_channel_formats("s".into(), "explicit".into()).unwrap();
@@ -101,7 +95,12 @@ fn sessao_anonima_nao_grava_progresso_e_reinicia_desligada() {
     assert_eq!(e.pref_get("live.formats.s".into()).as_deref(), Some("explicit"));
     assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), at);
     assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "novo".into()).unwrap(), None);
-    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "outro".into()).unwrap(), None);
+    e.set_watched(MediaKind::Movie, "s".into(), "outro".into(), true, Some(100)).unwrap();
+    e.set_preference(MediaKind::Movie, "s".into(), "f".into(), -1).unwrap();
+    assert_eq!(e.preference(MediaKind::Movie, "s".into(), "f".into()).unwrap(), -1);
+    assert!(e.progress_updated_at(MediaKind::Movie, "s".into(), "outro".into()).unwrap().is_some());
+    e.clear_progress(MediaKind::Movie, "s".into(), "f".into()).unwrap();
+    assert_eq!(e.progress_updated_at(MediaKind::Movie, "s".into(), "f".into()).unwrap(), None);
     drop(e);
     let restored = engine(dir.path());
     assert!(!restored.anonymous());

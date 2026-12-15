@@ -4917,7 +4917,6 @@ impl Engine {
     }
 
     pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
-        if self.anonymous { return self.vote(id); }
         if self.user.profile_auth_pending { return 0; }
         if !matches!(vote, -1 | 1)
             || (self.preview_pos(id).is_none() && !self
@@ -4939,7 +4938,7 @@ impl Engine {
     }
 
     pub fn clear_recommendation_history(&mut self, now: i64) {
-        if self.anonymous || self.user.profile_auth_pending { return; }
+        if self.user.profile_auth_pending { return; }
         self.user.votes.clear();
         self.recommendation_revision += 1;
         self.user.recommendation_cleared_at = now;
@@ -5211,7 +5210,7 @@ impl Engine {
     }
 
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
-        if self.anonymous || self.user.profile_auth_pending { return; }
+        if self.user.profile_auth_pending { return; }
         if self.preview_pos(id).is_none() && !self
             .store
             .by_id
@@ -5261,24 +5260,24 @@ impl Engine {
     }
 
     pub fn remove_progress(&mut self, id: &str) {
-        if self.anonymous || self.user.profile_auth_pending { return; }
+        if self.user.profile_auth_pending { return; }
         if self.user.progress.remove(id).is_some() { self.recommendation_revision += 1; }
     }
 
     pub fn restore_progress(&mut self, id: &str, pos: i64, dur: i64, at: i64) {
-        if self.anonymous || self.user.profile_auth_pending || self.user.progress.contains_key(id) { return; }
+        if self.user.profile_auth_pending || self.user.progress.contains_key(id) { return; }
         self.user.progress.insert(id.to_string(), Progress { pos, dur, at });
         self.recommendation_revision += 1;
     }
 
     pub fn restore_recommendation_history(&mut self, id: &str, pos: i64, dur: i64, at: i64) {
-        if self.anonymous || self.user.profile_auth_pending || self.user.recommendation_history.contains_key(id) { return; }
+        if self.user.profile_auth_pending || self.user.recommendation_history.contains_key(id) { return; }
         self.user.recommendation_history.insert(id.to_string(), Progress { pos, dur, at });
         self.recommendation_revision += 1;
     }
 
     pub fn clear_history(&mut self) {
-        if self.anonymous || self.user.profile_auth_pending { return; }
+        if self.user.profile_auth_pending { return; }
         self.core.take_last_channel("", "");
         self.user.progress.clear();
         self.user.recommendation_history.clear();
@@ -5289,14 +5288,14 @@ impl Engine {
     }
 
     pub fn take_last_channel(&mut self, id: &str) -> String {
-        if self.anonymous || self.user.profile_auth_pending { return String::new(); }
+        if self.user.profile_auth_pending { return String::new(); }
         self.core.take_last_channel("", id)
             .and_then(|channel| serde_json::to_string(&(self.user.active_profile.clone(), channel)).ok())
             .unwrap_or_default()
     }
 
     pub fn restore_last_channel(&mut self, data: &str) {
-        if self.anonymous || self.user.profile_auth_pending { return; }
+        if self.user.profile_auth_pending { return; }
         if let Ok((profile, channel)) = serde_json::from_str::<(String, iptv_core::model::Channel)>(data) {
             if profile == self.user.active_profile && self.allowed_id(&channel.id) { self.core.restore_last_channel(channel); }
         }
