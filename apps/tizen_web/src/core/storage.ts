@@ -159,7 +159,7 @@ export interface Prefs {
   srcHosts: Record<string, string[]>;
   /** O Modo leve automático já foi avaliado neste aparelho. */
   lightChecked: boolean;
-  /** Revisão da regra do Modo leve automático aplicada (2 = build legado sozinho não liga mais). */
+  /** Revisão da regra do Modo leve automático aplicada (4 = apenas memória de até 1 GB). */
   lightRule?: number;
   /** Dica "reabrir último canal" já recusada nesta sessão não é persistida; guarda só o ligar/desligar. */
   reopenLastLive: boolean;

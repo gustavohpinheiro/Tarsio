@@ -15,17 +15,23 @@ export function tizenVersion(ua: string | undefined): number | null {
   return m ? parseFloat(m[1]) : null;
 }
 
-/**
- * TVs Tizen 5.x ou anteriores, Chromium anterior ao 80, ou até 1 GB de RAM: Modo leve ligado de início.
- * O build wasm legado sozinho não liga: o Chromium 85 da Tizen 6.5 (TVs de 2021, 2 GB) também cai
- * no build legado e perdia as capas sem precisar.
- */
+/** Apenas aparelhos que informam até 1 GB entram automaticamente no Modo leve. */
 export function shouldAutoLight(env: PerfEnv): boolean {
-  if (env.deviceMemory !== undefined && env.deviceMemory <= 1) return true;
-  const v = tizenVersion(env.userAgent);
-  if (v !== null && v < 6) return true;
+  return env.deviceMemory !== undefined && env.deviceMemory <= 1;
+}
+
+/** Aplica uma única vez a regra 4, preservando escolhas feitas depois da migração. */
+export function lightModeAfterMigration(env: PerfEnv, checked: boolean, rule: number | undefined, enabled: boolean): boolean {
+  if (!checked) return enabled || shouldAutoLight(env);
+  const revision = rule ?? 1;
+  if (revision >= 4 || !enabled || shouldAutoLight(env)) return enabled;
+  const tizen = tizenVersion(env.userAgent);
   const chrome = /(?:Chrome|Chromium)\/(\d+)/i.exec(env.userAgent ?? '');
-  return chrome !== null && Number(chrome[1]) < 80;
+  const legacyRule = revision < 2 && !!env.legacyWasm;
+  const tizenRule = tizen !== null && tizen < (revision >= 3 ? 6 : 5);
+  const chromeRule = revision >= 3 && chrome !== null && Number(chrome[1]) < 80;
+  // A regra antiga não gravava a origem da escolha: nesses aparelhos desfaz uma vez.
+  return !(legacyRule || tizenRule || chromeRule);
 }
 
 export interface PerfProfile {

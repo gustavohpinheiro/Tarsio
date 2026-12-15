@@ -429,7 +429,6 @@ body.native-video .preview {
   right: 0;
   bottom: 0;
   padding: 80px 64px 48px;
-  background: linear-gradient(to top, rgba(8, 10, 12, 0.92), rgba(8, 10, 12, 0));
   transition: opacity 0.2s;
 }
 .osd.hidden {
@@ -1217,7 +1216,7 @@ body.light .hero-bg {
 body.light .hero-info {
   width: 90%;
 }
-body.light .osd {
+body.light .osd::before {
   background: rgba(8, 10, 12, 0.92);
 }
 body.light .skel-card,
@@ -1751,6 +1750,7 @@ body.light .hrail-thumb {
 body:not(.has-player) .screen:not(.screen-live) {
   background: var(--bg);
 }
+body:not(.native-video):not(.has-player) .screen:not(.screen-live) { background: transparent; }
 .screen-live {
   background: transparent;
 }
@@ -2223,3 +2223,11 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 /* Células virtuais deslocam-se por composição e não animam o foco. */
 .vview-inner > .focusable, .hrail-track > .focusable { transition: none; }
 .vview-inner > .focusable.focus, .hrail-track > .focusable.focus { box-shadow: none; filter: none; }
+
+/* Superfícies grandes ficam em camadas próprias, sem repintar o gradiente ao mudar foco. */
+.detail-screen::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: var(--app-gradient); pointer-events: none; will-change: transform; transform: translateZ(0); }
+.detail-backdrop { z-index: 1; will-change: transform; transform: translateZ(0); }
+.col, .detail .info { position: relative; z-index: 0; background: transparent; box-shadow: none; }
+.col:not(.col-preview)::before, .detail .info::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; background: var(--surface-gradient); box-shadow: var(--surface-shadow); pointer-events: none; will-change: transform; transform: translateZ(0); }
+.osd::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; pointer-events: none; background: linear-gradient(to top, rgba(8, 10, 12, .92), rgba(8, 10, 12, 0)); will-change: transform; transform: translateZ(0); }
+body.light .osd::before { background: rgba(8, 10, 12, .92); }

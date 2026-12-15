@@ -113,7 +113,7 @@ export class DetailScreen implements Screen {
     this.item = item;
     this.el = h(
       'div',
-      { class: 'screen detail-screen', style: { background: 'var(--app-gradient)', zIndex: '21' } },
+      { class: 'screen detail-screen', style: { zIndex: '21' } },
       this.backdropEl,
       this.scrollEl,
       this.episodeTitle,
