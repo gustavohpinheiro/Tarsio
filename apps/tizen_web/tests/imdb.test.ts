@@ -374,7 +374,7 @@ describe('ImdbManager', () => {
     expect(m.state.error).toContain('guardar as notas');
   });
 
-  it('desligar automático remove os dados temporários antigos', async () => {
+  it('desligar automático conserva os dados temporários', async () => {
     const blobs = new MemoryBlobStore();
     await blobs.put('imdb-download-v1:0:0', new Uint8Array([1]));
     await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([2]));
@@ -382,7 +382,7 @@ describe('ImdbManager', () => {
     const m = new ImdbManager({ core: fakeCore(1, 0).core, net: fakeNet().net, store: new Store(new MemoryKV()),
       blobs, nowSec: () => NOW, localDir: () => '' });
     m.setAuto(false);
-    await vi.waitFor(async () => expect(await blobs.listKeys('imdb-')).toEqual([]));
+    expect((await blobs.listKeys('imdb-')).length).toBe(3);
   });
 
   it('cancelamento explícito adia o automático por um dia, inclusive após reabrir', () => {

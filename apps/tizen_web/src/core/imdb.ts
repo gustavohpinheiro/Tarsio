@@ -483,10 +483,7 @@ export class ImdbManager {
     this.meta.auto = on;
     this.d.store.save(META_KEY, this.meta);
     if (!on) {
-      this.discardCheckpoint = true;
-      this.d.store.save(RESUME_PLAN_KEY, null);
       this.cancelAutomatic();
-      void clearImdbTemporaryData(this.d.blobs).catch(() => {});
     }
   }
 
