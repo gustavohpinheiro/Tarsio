@@ -83,3 +83,9 @@ Planned near launch: a TMDb proxy with D1 cache and differential ratings matchin
 ## Phone page integrity
 
 `public/index.html` pins the SRI hash (sha384) of `protocol.js` and `phone.js`. When you change either file, recompute the hash (for example `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) and update the `integrity` attribute; `npm test` (`test/integrity.test.js`) fails while they differ. Never deploy with that test failing: the browser would refuse the module and the phone page would stop working.
+
+## TMDb
+
+The proxy stores text responses in D1; images remain on TMDb. Create the database with `npx wrangler d1 create tarsio-tmdb`, copy its identifier into `database_id` in your local `wrangler.toml`, and apply the schema with `npx wrangler d1 migrations apply tarsio-tmdb --remote`. Configure the key only as a secret with `npx wrangler secret put TMDB_API_KEY`. Do not commit the identifier or key.
+
+The limit is 30 requests per IP per minute per location and 600 uncached requests per minute globally; responses are limited to 1 MiB. D1 retains searches for 7 days, details for 30 days and 404 responses for 1 day. Check current [D1 quotas and pricing](https://developers.cloudflare.com/d1/platform/pricing/) and Workers plan limits before enabling it. To disable the service, run `npx wrangler secret delete TMDB_API_KEY`; it will return 503.

@@ -83,3 +83,9 @@ Planejado para perto do lançamento: proxy TMDb com cache D1 e casamento diferen
 ## Integridade da página do celular
 
 A página `public/index.html` fixa o hash SRI (sha384) de `protocol.js` e `phone.js`. Ao alterar um desses arquivos, recalcule o hash (por exemplo `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) e atualize o atributo `integrity`; `npm test` (`test/integrity.test.js`) falha enquanto houver divergência. Nunca publique com esse teste falhando: o navegador recusaria o módulo e a página do celular deixaria de funcionar.
+
+## TMDb
+
+O proxy guarda respostas textuais no D1; imagens continuam no TMDb. Crie o banco com `npx wrangler d1 create tarsio-tmdb`, copie o identificador retornado para `database_id` em `wrangler.toml` localmente e aplique o esquema com `npx wrangler d1 migrations apply tarsio-tmdb --remote`. Configure a chave apenas como segredo com `npx wrangler secret put TMDB_API_KEY`. Não publique o identificador nem a chave no repositório.
+
+O limite é 30 consultas por IP e minuto por localidade e 600 consultas não armazenadas por minuto globalmente; respostas têm no máximo 1 MiB. O D1 conserva buscas por 7 dias, detalhes por 30 dias e respostas 404 por 1 dia. Confira as [cotas e preços atuais do D1](https://developers.cloudflare.com/d1/platform/pricing/) e do plano Workers antes de ativar. Para desligar o serviço, remova o segredo com `npx wrangler secret delete TMDB_API_KEY`; ele responderá 503.

@@ -31,3 +31,15 @@ namespace_id = "1002"
   [ratelimits.simple]
   limit = 10
   period = 60
+
+[[d1_databases]]
+binding = "TMDB_DB"
+database_name = "tarsio-tmdb"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[ratelimits]]
+name = "TMDB_LIMIT"
+namespace_id = "1003"
+  [ratelimits.simple]
+  limit = 30
+  period = 60
