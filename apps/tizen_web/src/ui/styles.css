@@ -17,6 +17,7 @@
   --accent-dim: #006887;
   --badge-bg: #00c2ff;
   --badge-text: #0d1b30;
+  --accent-rgb: 0,194,255;
   --danger: #e0645c;
   --warn: #f5a623;
   --radius: 12px;
@@ -1907,7 +1908,7 @@ body.light .subtitle-layer.subtitle-shadow { text-shadow: 2px 2px 4px #000, -1px
 :root {
   --surface-gradient: linear-gradient(155deg, #223b5e, #162a46);
   --menu-gradient: linear-gradient(to bottom, #192f4e, #101f35);
-  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(0,194,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
+  --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(var(--accent-rgb),.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d);
   --surface-border: rgba(255,255,255,.08);
   --surface-shadow: 0 10px 26px rgba(0,0,0,.22);
   --radius: 15px;
@@ -1924,7 +1925,7 @@ body.theme-light {
    ~40 ms once moved to a layer). */
 .splash { background: var(--app-gradient); }
 body:not(.native-video-visible):not(.has-player) #stage::before { content: ""; position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: var(--app-gradient); pointer-events: none; will-change: transform; transform: translateZ(0); }
-.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); box-shadow: 1px 0 0 rgba(0,194,255,.10); }
+.menu { background: var(--menu-gradient); border-right: 1px solid var(--surface-border); box-shadow: 1px 0 0 rgba(var(--accent-rgb),.10); }
 .col, .modal, .setting, .pcard, .poster, .rcard, .search-box { background: var(--surface-gradient); border: 1px solid var(--surface-border); box-shadow: var(--surface-shadow); }
 .detail .info { padding: 30px; background: var(--surface-gradient); border: 1px solid var(--surface-border); border-radius: var(--radius); box-shadow: var(--surface-shadow); }
 .detail .cover { box-shadow: var(--surface-shadow); }
@@ -2258,8 +2259,8 @@ body.theme-light .field.focus input, body.theme-light .field.focus select { bord
 .profile-avatar-frame .profile-avatar { display: block; width: 100%; height: 100%; margin: 0; border-radius: 0; }
 .menu-profile .profile-avatar-frame { width: 32px; height: 32px; flex-basis: 32px; margin: 0; }
 
-body.anonymous { --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; --badge-bg: #b48cff; }
-body.theme-light.anonymous { --accent: #6b4fa8; --accent-dim: #533a89; --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; }
+body.anonymous { --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; --badge-bg: #b48cff; --accent-rgb: 180,140,255; }
+body.theme-light.anonymous { --accent: #6b4fa8; --accent-dim: #533a89; --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168; }
 .anonymous-badge { display: none; }
 body.anonymous .anonymous-badge { display: inline; font-size: 13px; color: var(--accent); }
 .avatar-choice .profile-avatar-frame { width: 54px; height: 54px; margin: 0; }

@@ -129,7 +129,7 @@ export class ResumeStore {
   }
 
   removeProfile(id: string): void {
-    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive'];
+    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive', 'lastlivecategory'];
     for (const key of keys) this.store.remove(id === 'default' ? key : 'profile:' + id + ':' + key);
     if (id === this.profile) {
       this.cache = null;
@@ -409,8 +409,9 @@ export class ResumeStore {
   restoreWatched(snapshot: WatchedSnapshot): boolean {
     if (this.anonymous || snapshot.profile !== this.profile) return false;
     for (const id of Object.keys(snapshot.entries)) {
+      if (this.get(id) || this.manualSet().has(id) || id in this.watchedAtMap()) continue;
       const entry = snapshot.entries[id];
-      if (entry && !this.get(id)) this.load().entries[id] = { ...entry };
+      if (entry) this.load().entries[id] = { ...entry };
       if (snapshot.manual.includes(id)) this.manualSet().add(id);
       if (id in snapshot.watchedAt) this.watchedAtMap()[id] = snapshot.watchedAt[id];
     }
@@ -447,6 +448,11 @@ export class ResumeStore {
   clearHistory(): void {
     if (this.anonymous) return;
     for (const key of ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive']) this.store.remove(this.key(key));
+    this.store.save(this.key('lastlivecategory'), '');
+    if (this.profile === 'default') {
+      const prefs = this.store.load<Record<string, unknown>>('prefs', {});
+      if (prefs && typeof prefs === 'object' && 'lastLiveCategory' in prefs) { delete prefs.lastLiveCategory; this.store.save('prefs', prefs); }
+    }
     this.cache = null; this.manual = null; this.watchedAt = null; this.totals = null;
     this.revision++;
   }
@@ -460,6 +466,16 @@ export class ResumeStore {
 
   lastLive(): LastLive | null {
     return this.store.load<LastLive | null>(this.key('lastlive'), null);
+  }
+
+  lastLiveCategory(): string {
+    const saved = this.store.load<string | null>(this.key('lastlivecategory'), null);
+    if (saved !== null) return saved;
+    return this.profile === 'default' ? (this.store.load<{ lastLiveCategory?: string } | null>('prefs', {})?.lastLiveCategory ?? '') : '';
+  }
+
+  setLastLiveCategory(id: string): void {
+    if (!this.anonymous) this.store.save(this.key('lastlivecategory'), id);
   }
 
   setLastLive(id: string, name: string): void {

@@ -35,7 +35,13 @@ export function removeRecentLive(ctx: Ctx, id: string, refresh: () => void): voi
     if (!canChangeHistory(ctx) || ctx.resume.activeProfile() !== profile) return;
     const removed = ctx.resume.removeRecentLive(id);
     if (!removed) return;
+    const last = ctx.core.raw.take_last_channel?.(id) ?? '';
     refresh();
-    ctx.offerUndo?.(() => { if (canChangeHistory(ctx) && ctx.resume.restoreRecentLive(removed)) refresh(); });
+    ctx.offerUndo?.(() => {
+      if (canChangeHistory(ctx) && ctx.resume.restoreRecentLive(removed)) {
+        if (last) ctx.core.raw.restore_last_channel?.(last);
+        refresh();
+      }
+    });
   });
 }

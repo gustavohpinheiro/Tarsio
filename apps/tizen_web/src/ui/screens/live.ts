@@ -168,7 +168,7 @@ export class LiveScreen extends MainScreen {
       h('div', { class: 'cols' }, left, h('div', { class: 'col-gap' }), mid, h('div', { class: 'col-gap' }), right),
     );
     this.buildCats();
-    const last = ctx.prefs().lastLiveCategory;
+    const last = ctx.resume.lastLiveCategory();
     const idx = Math.max(0, this.cats.findIndex((c) => c.id === last));
     this.catView.setFocus(idx);
     if (lastPlayedFocus && this.ctx.playback.currentId === lastPlayedFocus.id) {
@@ -218,7 +218,7 @@ export class LiveScreen extends MainScreen {
 
   private selectCategory(id: string, keepFocus = false): void {
     this.catId = id;
-    if (!this.ctx.core.raw.anonymous?.()) this.ctx.savePrefs({ lastLiveCategory: id });
+    this.ctx.resume.setLastLiveCategory(id);
     this.ctx.core.raw.set_live_context(id === FAV ? '' : id);
     const cache = new PageCache<Item>((o, l) => this.ctx.core.page('live', id, o, l));
     cache.reset();

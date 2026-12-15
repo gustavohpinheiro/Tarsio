@@ -60,3 +60,15 @@ it('não restaura canal após trocar de perfil', () => {
   resume.setProfile('default');
   expect(resume.recentLive()).toEqual([]);
 });
+
+it('remove e restaura também o último canal da sessão', () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  resume.setLastLive('a', 'Canal');
+  let undo: (() => void) | undefined;
+  const raw = { anonymous: () => false, profiles: () => '{"auth_pending":false}', take_last_channel: vi.fn(() => 'token'), restore_last_channel: vi.fn() };
+  const ctx = { resume, core: { raw }, modal: { confirm: (_: string, yes: () => void) => yes() }, offerUndo: (fn: () => void) => { undo = fn; } } as unknown as Ctx;
+  removeRecentLive(ctx, 'a', () => {});
+  expect(raw.take_last_channel).toHaveBeenCalledWith('a');
+  undo?.();
+  expect(raw.restore_last_channel).toHaveBeenCalledWith('token');
+});

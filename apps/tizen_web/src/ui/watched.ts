@@ -55,13 +55,14 @@ export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
   ctx.persistUser();
   ctx.offerUndo?.(() => {
     if ((JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean }).auth_pending) return;
+    const untouched = new Set(keys.filter(id => !ctx.resume.get(id) && !ctx.resume.isWatched(id)));
     if (!ctx.resume.restoreWatched(snapshot)) return;
     for (const id of keys) {
       const p = user.progress?.[id];
-      if (p) ctx.core.raw.restore_progress?.(id, p[0], p[1], p[2]);
+      if (p && untouched.has(id)) ctx.core.raw.restore_progress?.(id, p[0], p[1], p[2]);
     }
     const rec = user.recommendation_history?.[it.id];
-    if (rec) ctx.core.raw.restore_recommendation_history?.(it.id, rec[0], rec[1], rec[2]);
+    if (rec && untouched.has(it.id)) ctx.core.raw.restore_recommendation_history?.(it.id, rec[0], rec[1], rec[2]);
     ctx.persistUser();
     ctx.refresh();
   });

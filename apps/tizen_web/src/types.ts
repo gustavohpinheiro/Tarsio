@@ -584,6 +584,8 @@ export interface EngineApi {
   restore_progress?(id: string, pos: number, dur: number, at: number): void;
   restore_recommendation_history?(id: string, pos: number, dur: number, at: number): void;
   clear_history?(): void;
+  take_last_channel?(id: string): string;
+  restore_last_channel?(data: string): void;
   continue_watching(limit: number): string;
   favorites(limit: number): string;
   user_json(): string;

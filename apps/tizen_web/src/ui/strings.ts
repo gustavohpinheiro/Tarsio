@@ -87,7 +87,7 @@ const S: Record<string, Row> = {
   'home.favorites': ['Favoritos', 'Favorites', 'Favoritos'],
   'home.sources': ['Suas fontes', 'Your sources', 'Tus fuentes'],
   'home.counts': ['{live} canais · {vod} filmes · {series} séries', '{live} channels · {vod} movies · {series} series', '{live} canales · {vod} películas · {series} series'],
-  'home.hint': ['Setas navegam · OK abre · Vermelho remove do histórico · Azul desfaz', 'Arrows navigate · OK opens · Red removes from history · Blue undoes', 'Flechas navegan · OK abre · Rojo elimina del historial · Azul deshace'],
+  'home.hint': ['Setas navegam · OK abre · Vermelho remove do histórico ou favorita · Azul desfaz', 'Arrows navigate · OK opens · Red removes history or toggles favorites · Blue undoes', 'Flechas navegan · OK abre · Rojo elimina historial o cambia favoritos · Azul deshace'],
   'empty.cta': ['Adicionar fonte', 'Add source', 'Añadir fuente'],
   'live.now': ['Agora', 'Now', 'Ahora'],
   'live.next': ['A seguir', 'Next', 'A continuación'],

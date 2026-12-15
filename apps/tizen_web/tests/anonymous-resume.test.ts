@@ -59,5 +59,31 @@ describe('sessão anônima da retomada', () => {
     expect(resume.isWatched('f')).toBe(true);
     expect(resume.isWatched('manual')).toBe(true);
     expect(resume.watchedTimestamp('manual')).toBe(100);
+    const beforeNewPlayback = resume.snapshotWatched(['f']);
+    resume.setWatched('f', false);
+    resume.save(entry, 50, 100);
+    resume.restoreWatched(beforeNewPlayback);
+    expect(resume.get('f')?.pos).toBe(50);
+    expect(resume.isWatched('f')).toBe(false);
+  });
+
+  it('isola e limpa a última categoria de canais por perfil', () => {
+    const store = new Store(new MemoryKV());
+    store.save('prefs', { lastLiveCategory: 'legado' });
+    const resume = new ResumeStore(store, () => 100);
+    expect(resume.lastLiveCategory()).toBe('legado');
+    resume.setAnonymous(true);
+    resume.setLastLiveCategory('privado');
+    expect(resume.lastLiveCategory()).toBe('legado');
+    resume.setAnonymous(false);
+    resume.setProfile('outro');
+    expect(resume.lastLiveCategory()).toBe('');
+    resume.setLastLiveCategory('outro');
+    resume.clearHistory();
+    expect(resume.lastLiveCategory()).toBe('');
+    resume.setProfile('default');
+    expect(resume.lastLiveCategory()).toBe('legado');
+    resume.clearHistory();
+    expect(resume.lastLiveCategory()).toBe('');
   });
 });
