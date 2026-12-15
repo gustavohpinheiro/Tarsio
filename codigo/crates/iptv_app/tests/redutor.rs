@@ -297,6 +297,24 @@ fn ultimo_canal_e_troca_por_chup_chdown() {
 }
 
 #[test]
+fn sessao_anonima_preserva_ultimo_canal_ao_entrar_e_sair() {
+    let mut core = iptv_app::Core::new(pronto(3, 3));
+    core.dispatch(Action::Key(Key::Ok));
+    core.dispatch(Action::Key(Key::ChUp));
+    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");
+    core.set_anonymous(true);
+    core.dispatch(Action::Key(Key::ChUp));
+    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");
+    core.set_anonymous(false);
+    core.dispatch(Action::Key(Key::ChUp));
+    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");
+    let removed = core.take_last_channel("s1", "c1").unwrap();
+    assert!(core.snapshot().last_channel.is_none());
+    core.restore_last_channel(removed);
+    assert_eq!(core.snapshot().last_channel.as_ref().unwrap().id, "c1");
+}
+
+#[test]
 fn t_quinta_sessao_recusada_no_redutor() {
     let mut s = pronto(5, 5);
     for n in 1..=4 {

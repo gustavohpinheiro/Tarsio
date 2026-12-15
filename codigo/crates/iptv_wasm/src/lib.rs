@@ -1316,6 +1316,8 @@ impl Engine {
     pub fn restore_progress(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_progress(id, pos as i64, dur as i64, at as i64); }
     pub fn restore_recommendation_history(&mut self, id: &str, pos: f64, dur: f64, at: f64) { self.inner.restore_recommendation_history(id, pos as i64, dur as i64, at as i64); }
     pub fn clear_history(&mut self) { self.inner.clear_history(); }
+    pub fn take_last_channel(&mut self, id: &str) -> String { self.inner.take_last_channel(id) }
+    pub fn restore_last_channel(&mut self, data: &str) { self.inner.restore_last_channel(data); }
 
     pub fn continue_watching(&self, limit: u32) -> String {
         self.inner.continue_watching(limit as usize).to_string()

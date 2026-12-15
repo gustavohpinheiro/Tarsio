@@ -308,6 +308,16 @@ impl Runtime {
         lock(&self.inner.core).snapshot()
     }
 
+    pub fn set_anonymous(&self, enabled: bool) { lock(&self.inner.core).set_anonymous(enabled); }
+
+    pub fn take_last_channel(&self, source: &str, id: &str) -> Option<iptv_core::model::Channel> {
+        lock(&self.inner.core).take_last_channel(source, id)
+    }
+
+    pub fn restore_last_channel(&self, channel: iptv_core::model::Channel) {
+        lock(&self.inner.core).restore_last_channel(channel);
+    }
+
     /// Perfil aguardando autenticação após a abertura, se houver.
     pub fn pending_profile_id(&self) -> Option<i64> { *lock(&self.inner.locked_previous_profile) }
 

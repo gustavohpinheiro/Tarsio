@@ -48,6 +48,8 @@ fn unix_now() -> i64 {
 }
 
 type Res<T> = Result<T, FfiError>;
+type HistoryUndo = (i64, String, bool, Vec<iptv_store::HistoryProgressRow>);
+type RecentLiveUndo = (i64, String, usize, bool, Option<iptv_core::model::Channel>);
 type ChannelBindingsMap = Arc<HashMap<String, iptv_store::ChannelBinding>>;
 type SourceBindingsCache = Arc<Mutex<HashMap<String, (i64, ChannelBindingsMap)>>>;
 
@@ -516,7 +518,11 @@ impl Engine {
 
     // ------------------------------------------------------------ estado e eventos
     /// Estado temporário da sessão; uma nova instância sempre começa desligada.
-    pub fn set_anonymous(&self, enabled: bool) { *lock(&self.anonymous) = enabled; }
+    pub fn set_anonymous(&self, enabled: bool) {
+        let mut anonymous = lock(&self.anonymous);
+        self.rt.set_anonymous(enabled);
+        *anonymous = enabled;
+    }
     pub fn anonymous(&self) -> bool { *lock(&self.anonymous) }
     /// Revisão das regras de acesso alteradas por esta instância do núcleo.
     pub fn access_revision(&self) -> u64 { self.access_revision.load(Ordering::SeqCst) }
@@ -2441,7 +2447,9 @@ impl Engine {
         if pid <= 0 || pid != expected_profile { return Err(FfiError::Invalid { detail: "perfil diferente ou não autenticado".into() }); }
         let last = self.preference_key("last_live");
         let recent = self.preference_key("recent_live");
-        Ok(self.rt.write(|st| st.clear_profile_history(pid, &last, &recent))?)
+        self.rt.write(|st| st.clear_profile_history(pid, &last, &recent))?;
+        self.rt.take_last_channel("", "");
+        Ok(())
     }
 
     pub fn take_recent_live(&self, item: String, expected_profile: i64) -> Res<String> {
@@ -2453,18 +2461,21 @@ impl Engine {
         let last = self.preference_key("last_live");
         let recent = self.preference_key("recent_live");
         let Some((index, was_last)) = self.rt.write(|st| st.take_recent_live(&last, &recent, &item))? else { return Ok(String::new()); };
-        serde_json::to_string(&(pid, item, index, was_last)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+        let previous = item.split_once('|').and_then(|(source, id)| self.rt.take_last_channel(source, id));
+        serde_json::to_string(&(pid, item, index, was_last, previous)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
     }
 
     pub fn restore_recent_live(&self, data: String) -> Res<()> {
         let anonymous = lock(&self.anonymous);
         if *anonymous || data.is_empty() { return Ok(()); }
-        let (pid, item, index, was_last): (i64, String, usize, bool) = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let (pid, item, index, was_last, previous): RecentLiveUndo = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let _guard = self.rt.profile_guard();
         if pid <= 0 || self.profile_id() != pid { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
         let last = self.preference_key("last_live");
         let recent = self.preference_key("recent_live");
-        Ok(self.rt.write(|st| st.restore_recent_live(&last, &recent, &item, index, was_last))?)
+        self.rt.write(|st| st.restore_recent_live(&last, &recent, &item, index, was_last))?;
+        if let Some(channel) = previous { self.rt.restore_last_channel(channel); }
+        Ok(())
     }
 
     /// Remove progresso e devolve os dados necessários para desfazer.
@@ -2502,7 +2513,7 @@ impl Engine {
     pub fn restore_watched(&self, data: String) -> Res<()> {
         let anonymous = lock(&self.anonymous);
         if *anonymous || data.is_empty() { return Ok(()); }
-        let (profile, source, series, rows): (i64, String, bool, Vec<(String, i64, Option<i64>, i64)>) = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let (profile, source, series, rows): HistoryUndo = serde_json::from_str(&data).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
         let _guard = self.rt.profile_guard();
         if profile <= 0 || self.profile_id() != profile { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
         let kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
@@ -2955,6 +2966,12 @@ impl Engine {
         Ok(self
             .rt
             .write(|st| st.set_setting(&storage_key, &v))?)
+    }
+
+    /// Preferência alterada deliberadamente pelo usuário no menu do player.
+    pub fn set_explicit_channel_formats(&self, source_id: String, value: String) -> Res<()> {
+        let key = format!("pref:live.formats.{source_id}");
+        Ok(self.rt.write(|st| st.set_setting(&key, &value))?)
     }
 
     pub fn set_language(&self, tag: String) {

@@ -12,6 +12,8 @@ use crate::state::AppState;
 pub struct Core {
     state: Arc<AppState>,
     subscribers: Vec<Sender<Arc<AppState>>>,
+    anonymous: bool,
+    active_was_anonymous: bool,
 }
 
 impl Default for Core {
@@ -25,12 +27,32 @@ impl Core {
         Self {
             state: Arc::new(state),
             subscribers: Vec::new(),
+            anonymous: false,
+            active_was_anonymous: false,
         }
     }
 
     /// Snapshot atual (barato: só incrementa a contagem de referências).
     pub fn snapshot(&self) -> Arc<AppState> {
         Arc::clone(&self.state)
+    }
+
+    pub fn set_anonymous(&mut self, enabled: bool) {
+        self.anonymous = enabled;
+        if enabled && self.state.sessions.active().is_some() { self.active_was_anonymous = true; }
+    }
+
+    pub fn take_last_channel(&mut self, source: &str, id: &str) -> Option<iptv_core::model::Channel> {
+        if self.anonymous { return None; }
+        let last = self.state.last_channel.as_ref()?;
+        if (!source.is_empty() && last.source_id != source) || (!id.is_empty() && last.id != id) { return None; }
+        Arc::make_mut(&mut self.state).last_channel.take()
+    }
+
+    pub fn restore_last_channel(&mut self, channel: iptv_core::model::Channel) {
+        if !self.anonymous && self.state.last_channel.is_none() {
+            Arc::make_mut(&mut self.state).last_channel = Some(channel);
+        }
     }
 
     /// Assina as mudanças; o assinante já recebe o snapshot atual.
@@ -44,7 +66,19 @@ impl Core {
     /// Aplica a ação, publica o novo snapshot e devolve os efeitos para o executor.
     /// Assinantes desconectados são descartados.
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
+        let before_channel = self.state.sessions.active().map(|s| s.channel.id.clone());
+        let before_last = self.state.last_channel.clone();
+        let before_profile = self.state.profile.id.clone();
         let effects = reduce(Arc::make_mut(&mut self.state), action);
+        let after_channel = self.state.sessions.active().map(|s| s.channel.id.clone());
+        if before_profile != self.state.profile.id {
+            self.active_was_anonymous = after_channel.is_some() && (self.anonymous || self.active_was_anonymous);
+        } else if before_channel != after_channel {
+            if after_channel.is_some() && (self.anonymous || self.active_was_anonymous) {
+                Arc::make_mut(&mut self.state).last_channel = before_last;
+            }
+            self.active_was_anonymous = after_channel.is_some() && self.anonymous;
+        }
         let snap = Arc::clone(&self.state);
         self.subscribers
             .retain(|tx| tx.send(Arc::clone(&snap)).is_ok());

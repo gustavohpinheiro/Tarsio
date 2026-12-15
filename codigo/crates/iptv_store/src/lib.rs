@@ -35,7 +35,7 @@ pub use ratings::ImdbRating;
 pub use reclass::ReclassStats;
 pub use recommendations::{RecommendedCatalogItem, RecommendationMatch};
 pub use tmdb::TmdbApplied;
-pub use user::{Profile, Progress, DEFAULT_PROFILE_ID};
+pub use user::{HistoryProgressRow, Profile, Progress, DEFAULT_PROFILE_ID};
 
 /// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).
 pub struct Store {

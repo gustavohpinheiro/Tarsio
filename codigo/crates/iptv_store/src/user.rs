@@ -36,6 +36,9 @@ pub struct Progress {
     pub updated_at: i64,
 }
 
+/// Item, posição, duração e data de um progresso removido.
+pub type HistoryProgressRow = (String, i64, Option<i64>, i64);
+
 fn derive(pin: &str, salt: &[u8], iterations: u32) -> [u8; HASH_LEN] {
     let mut out = [0u8; HASH_LEN];
     pbkdf2::pbkdf2_hmac::<Sha256>(pin.as_bytes(), salt, iterations, &mut out);
@@ -556,7 +559,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn take_finished(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str, series: bool) -> Result<Vec<(String, i64, Option<i64>, i64)>> {
+    pub fn take_finished(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str, series: bool) -> Result<Vec<HistoryProgressRow>> {
         let tx = self.conn.transaction()?;
         let rows = {
             let sql = if series {
@@ -575,7 +578,7 @@ impl Store {
         Ok(rows)
     }
 
-    pub fn take_progress(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str) -> Result<Vec<(String, i64, Option<i64>, i64)>> {
+    pub fn take_progress(&mut self, profile: i64, source: &str, kind: CategoryKind, id: &str) -> Result<Vec<HistoryProgressRow>> {
         let tx = self.conn.transaction()?;
         let row = tx.query_row("SELECT item_key, position_secs, duration_secs, updated_at FROM progress WHERE profile_id=?1 AND source_id=?2 AND kind=?3 AND item_key=?4", params![profile, source, cat_kind_str(kind), id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
         tx.execute("DELETE FROM progress WHERE profile_id=?1 AND source_id=?2 AND kind=?3 AND item_key=?4", params![profile, source, cat_kind_str(kind), id])?;
@@ -583,7 +586,7 @@ impl Store {
         Ok(row.into_iter().collect())
     }
 
-    pub fn restore_history_rows(&mut self, profile: i64, source: &str, kind: CategoryKind, rows: &[(String, i64, Option<i64>, i64)]) -> Result<()> {
+    pub fn restore_history_rows(&mut self, profile: i64, source: &str, kind: CategoryKind, rows: &[HistoryProgressRow]) -> Result<()> {
         let tx = self.conn.transaction()?;
         for (key, pos, dur, at) in rows {
             tx.execute("INSERT OR IGNORE INTO progress (profile_id, source_id, kind, item_key, position_secs, duration_secs, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)", params![profile, source, cat_kind_str(kind), key, pos, dur, at])?;

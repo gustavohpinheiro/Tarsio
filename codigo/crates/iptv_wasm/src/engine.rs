@@ -1020,7 +1020,7 @@ pub(crate) fn extension_of(url: &str) -> Option<String> {
 
 impl Engine {
     /// Modo de sessão, nunca serializado junto aos dados do usuário.
-    pub fn set_anonymous(&mut self, enabled: bool) { self.anonymous = enabled; }
+    pub fn set_anonymous(&mut self, enabled: bool) { self.anonymous = enabled; self.core.set_anonymous(enabled); }
     pub fn anonymous(&self) -> bool { self.anonymous }
 
     pub fn new() -> Self {
@@ -5279,12 +5279,27 @@ impl Engine {
 
     pub fn clear_history(&mut self) {
         if self.anonymous || self.user.profile_auth_pending { return; }
+        self.core.take_last_channel("", "");
         self.user.progress.clear();
         self.user.recommendation_history.clear();
         self.user.cache_uses.clear();
         self.user.cache_recommendations.clear();
         self.user.cache_history_migrated = true;
         self.recommendation_revision += 1;
+    }
+
+    pub fn take_last_channel(&mut self, id: &str) -> String {
+        if self.anonymous || self.user.profile_auth_pending { return String::new(); }
+        self.core.take_last_channel("", id)
+            .and_then(|channel| serde_json::to_string(&(self.user.active_profile.clone(), channel)).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn restore_last_channel(&mut self, data: &str) {
+        if self.anonymous || self.user.profile_auth_pending { return; }
+        if let Ok((profile, channel)) = serde_json::from_str::<(String, iptv_core::model::Channel)>(data) {
+            if profile == self.user.active_profile && self.allowed_id(&channel.id) { self.core.restore_last_channel(channel); }
+        }
     }
 
     pub fn continue_watching(&self, limit: usize) -> Value {
