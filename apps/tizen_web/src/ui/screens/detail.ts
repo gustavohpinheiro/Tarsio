@@ -13,7 +13,8 @@ import { parseQuality } from '../../core/quality';
 import { toggleWatched } from '../watched';
 import { ratingText, votesText } from '../../core/imdb';
 import { fmtDuration, getLang, tr } from '../strings';
-import { VirtualView } from '../virtual';
+import { moveInGrid, VirtualView } from '../virtual';
+import { cardOfItem, fillCard } from '../cards';
 import { verticalElement } from '../spatial';
 
 const PLOT_COLLAPSE_THRESHOLD = 210;
@@ -80,6 +81,9 @@ export class DetailScreen implements Screen {
   private btnIdx = 0;
   private castIdx = 0;
   private actorPending = false;
+  private actorView: VirtualView<Item> | null = null;
+  private actorItems: Item[] = [];
+  private actorScreen: HTMLElement | null = null;
   private zone: 'plot' | 'buttons' | 'cast' | 'seasons' | 'episodes' = 'buttons';
   private plotExpanded = false;
   private seasonIdx = 0;
@@ -124,6 +128,7 @@ export class DetailScreen implements Screen {
   onShow(): void {
     this.alive = true;
     if (!this.ctl || this.ctl.signal.aborted) this.ctl = new AbortController();
+    this.actorView?.setData(this.actorItems.length, i => this.actorItems[i]);
   }
 
   onHide(): void {
@@ -507,16 +512,48 @@ export class DetailScreen implements Screen {
       const credits = await this.ctx.tmdb.fetchPersonCredits(member.tmdb_id, getLang(), this.ctl?.signal);
       if (!this.alive) return;
       const items = JSON.parse(this.ctx.core.raw.actor_credits_match(credits, this.ctx.nowSec())) as Item[];
-      if (!items.length) { this.ctx.toast(tr('actor.empty')); return; }
-      this.ctx.modal.choose(member.name, items.map(item => ({ label: `${item.name}${item.year ? ' (' + item.year + ')' : ''} · ${tr(item.kind === 'series' ? 'nav.series' : 'nav.movies')}`, value: item.id })), id => {
-        const item = this.ctx.core.item(id);
-        if (item) this.ctx.openDetail(item);
-      });
+      this.showActor(member.name, member.photo, items);
     } catch {
       if (this.alive) this.ctx.toast(tr('actor.network'));
     } finally {
       this.actorPending = false;
     }
+  }
+
+  private showActor(name: string, photo: string | null | undefined, items: Item[]): void {
+    const seen = new Set<string>();
+    this.actorItems = items.filter(item => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+    const grid = new VirtualView<Item>({
+      rowH: 424, cellW: 250, cols: 6, viewportH: 848,
+      cellClass: 'poster focusable', showPosition: true,
+      focusRerender: () => this.ctx.isLight(),
+      render: (el, it, i) => {
+        el.style.width = '226px'; el.style.height = '408px';
+        if (!it) { el.textContent = ''; return; }
+        fillCard(el, cardOfItem(it, this.ctx.resume), { w: 226, imgH: 336, light: this.ctx.isLight() && i !== grid.focusIndex });
+      },
+      onHover: i => grid.setFocus(i, false),
+      onPick: i => { grid.setFocus(i, false); this.openActorItem(i); },
+    });
+    this.actorView = grid;
+    grid.setData(this.actorItems.length, i => this.actorItems[i]);
+    if (this.actorItems.length) grid.setFocus(0);
+    grid.setActive(true);
+    const photoUrl = this.ctx.snap().settings.logos && !this.ctx.isLight() ? tmdbImgUrl(photo, 'w185') : '';
+    const heading = h('div', { style: { display: 'flex', alignItems: 'center', gap: '20px' } },
+      photoUrl ? lazyImg(photoUrl, 72, 72) : null, h('h1', { text: name }));
+    this.actorScreen = h('div', { class: 'screen', style: { position: 'absolute', top: '0', right: '0', bottom: '0', left: '0', zIndex: '25', background: 'var(--bg, #101018)', padding: '48px 64px' } },
+      heading, this.actorItems.length ? grid.el : h('p', { class: 'muted', text: tr('actor.empty') }));
+    this.el.appendChild(this.actorScreen);
+  }
+
+  private openActorItem(index: number): void {
+    const item = this.actorItems[index];
+    if (item) this.ctx.openDetail(this.ctx.core.item(item.id) ?? item);
   }
 
   private render(): void {
@@ -775,6 +812,18 @@ export class DetailScreen implements Screen {
   }
 
   onKey(k: LogicalKey): boolean {
+    if (this.actorScreen) {
+      if (k === 'back') {
+        releaseImages(this.actorScreen); this.actorScreen.remove(); this.actorScreen = null; this.actorView = null;
+        this.zone = 'cast'; this.syncFocus(); return true;
+      }
+      const grid = this.actorView;
+      if (grid && (k === 'up' || k === 'down' || k === 'left' || k === 'right')) {
+        const next = moveInGrid(grid.focusIndex, k, 6, grid.itemCount);
+        if (next !== null) grid.setFocus(next);
+      } else if (grid && k === 'ok') this.openActorItem(grid.focusIndex);
+      return true;
+    }
     if (k === 'back') {
       if (this.zone !== 'buttons') {
         this.zone = 'buttons';
@@ -890,6 +939,10 @@ export class DetailScreen implements Screen {
   }
 
   refresh(): void {
+    if (this.actorView) {
+      this.actorItems = this.actorItems.map(item => this.ctx.core.item(item.id) ?? item);
+      this.actorView.setData(this.actorItems.length, i => this.actorItems[i]);
+    }
     if (this.item.kind === 'vod') this.item = this.ctx.core.vodInfo(this.item.id) ?? this.ctx.core.item(this.item.id) ?? this.item;
     else {
       this.item = this.ctx.core.item(this.item.id) ?? this.item;

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -28,6 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -97,6 +101,7 @@ import io.github.gustavohpinheiro.tarsio.ui.components.EmptyMessage
 import io.github.gustavohpinheiro.tarsio.ui.components.ImdbLine
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
 import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
+import io.github.gustavohpinheiro.tarsio.ui.components.PosterCard
 import io.github.gustavohpinheiro.tarsio.ui.components.ProgressLine
 import io.github.gustavohpinheiro.tarsio.ui.components.QualityPill
 import io.github.gustavohpinheiro.tarsio.ui.components.RemoteImage
@@ -204,6 +209,11 @@ fun MovieDetailScreen(
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
     var showVersions by remember { mutableStateOf(false) }
     var selectedActor by remember { mutableStateOf<CastMemberInfo?>(null) }
+    var restoreActor by remember { mutableStateOf<CastMemberInfo?>(null) }
+    selectedActor?.let { actor ->
+        ActorCatalogScreen(core, snap.language, actor, showImages, { restoreActor = actor; selectedActor = null }, onOpen)
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         DetailBackdrop(
@@ -337,7 +347,7 @@ fun MovieDetailScreen(
 
             val cast = rich?.cast.orEmpty().take(MAX_CAST_SHOWN)
             if (cast.isNotEmpty()) {
-                item(key = "cast") { CastSection(cast, showPhotos = showImages && animated, onSelect = { selectedActor = it }) }
+                item(key = "cast") { CastSection(cast, showPhotos = showImages && animated, restoreActor = restoreActor, onRestored = { restoreActor = null }, onSelect = { selectedActor = it }) }
             }
 
             if (rich?.usesTmdb == true) {
@@ -348,7 +358,6 @@ fun MovieDetailScreen(
         }
     }
 
-    selectedActor?.let { actor -> ActorCatalogDialog(core, snap.language, actor, { selectedActor = null }, onOpen) }
 
     if (showVersions) {
         VersionPickerDialog(
@@ -409,6 +418,11 @@ fun SeriesDetailScreen(
     var plotExpanded by remember(item.id) { mutableStateOf(false) }
     var showVersions by remember { mutableStateOf(false) }
     var selectedActor by remember { mutableStateOf<CastMemberInfo?>(null) }
+    var restoreActor by remember { mutableStateOf<CastMemberInfo?>(null) }
+    selectedActor?.let { actor ->
+        ActorCatalogScreen(core, snap.language, actor, showImages, { restoreActor = actor; selectedActor = null }, onOpen)
+        return
+    }
 
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
@@ -543,7 +557,7 @@ fun SeriesDetailScreen(
 
             val cast = rich?.cast.orEmpty().take(MAX_CAST_SHOWN)
             if (cast.isNotEmpty()) {
-                item(key = "cast") { Box(Modifier.onFocusChanged { if (it.hasFocus) showTop() }) { CastSection(cast, showPhotos = showImages && animated, onSelect = { selectedActor = it }) } }
+                item(key = "cast") { Box(Modifier.onFocusChanged { if (it.hasFocus) showTop() }) { CastSection(cast, showPhotos = showImages && animated, restoreActor = restoreActor, onRestored = { restoreActor = null }, onSelect = { selectedActor = it }) } }
             }
 
             item(key = "seasons-bar") {
@@ -619,7 +633,6 @@ fun SeriesDetailScreen(
         }
     }
 
-    selectedActor?.let { actor -> ActorCatalogDialog(core, snap.language, actor, { selectedActor = null }, onOpen) }
 
     if (showVersions) {
         VersionPickerDialog(
@@ -724,13 +737,20 @@ private fun ExpandablePlot(plotText: String, expanded: Boolean, onToggle: () -> 
 }
 
 @Composable
-private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean, onSelect: (CastMemberInfo) -> Unit) {
+private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean, restoreActor: CastMemberInfo?, onRestored: () -> Unit, onSelect: (CastMemberInfo) -> Unit) {
     val colors = TarsioTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle(stringResource(R.string.detail_cast))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(cast, key = { "${it.name}|${it.character.orEmpty()}" }) { member ->
-                FocusBox(onClick = { onSelect(member) }, modifier = Modifier.width(120.dp), shape = RoundedCornerShape(12.dp)) {
+                val focusRequester = remember { FocusRequester() }
+                LaunchedEffect(restoreActor) {
+                    if (restoreActor == member) {
+                        runCatching { focusRequester.requestFocus() }
+                        onRestored()
+                    }
+                }
+                FocusBox(onClick = { onSelect(member) }, modifier = Modifier.width(120.dp).focusRequester(focusRequester), shape = RoundedCornerShape(12.dp)) {
                     Column(
                         Modifier.fillMaxWidth().padding(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -787,7 +807,7 @@ private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean, onSelec
 }
 
 @Composable
-private fun ActorCatalogDialog(core: TvCore, lang: String, actor: CastMemberInfo, onDismiss: () -> Unit, onOpen: (MediaItem) -> Unit) {
+private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo, showImages: Boolean, onDismiss: () -> Unit, onOpen: (MediaItem) -> Unit) {
     val colors = TarsioTheme.colors
     var items by remember(actor) { mutableStateOf<List<MediaItem>?>(null) }
     var error by remember(actor) { mutableIntStateOf(0) }
@@ -798,20 +818,24 @@ private fun ActorCatalogDialog(core: TvCore, lang: String, actor: CastMemberInfo
         val result = withContext(Dispatchers.IO) { runCatching { core.actorCreditsMatch(id, lang) } }
         if (result.isFailure) error = R.string.actor_network else items = result.getOrDefault(emptyList())
     }
-    Dialog(onDismissRequest = onDismiss) {
-        Column(Modifier.width(560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(actor.name, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            when {
-                error != 0 -> Text(stringResource(error), color = colors.muted)
-                items == null -> TarsioLoadingIndicator(stringResource(R.string.actor_loading), compact = true)
-                items!!.isEmpty() -> Text(stringResource(R.string.actor_empty), color = colors.muted)
-                else -> LazyColumn(Modifier.height(420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(items!!, key = { "${it.sourceId}|${it.kind}|${it.id}" }) { item ->
-                        ListRow(item.title, { onDismiss(); onOpen(item) }, trailing = item.year?.toString())
-                    }
+    val firstCard = remember { FocusRequester() }
+    LaunchedEffect(items) { if (!items.isNullOrEmpty()) runCatching { firstCard.requestFocus() } }
+    BackHandler(onBack = onDismiss)
+    Column(Modifier.fillMaxSize().background(colors.bg).padding(32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(actor.name, color = colors.onSurface, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        when {
+            error != 0 -> Text(stringResource(error), color = colors.muted)
+            items == null -> TarsioLoadingIndicator(stringResource(R.string.actor_loading), compact = true)
+            items!!.isEmpty() -> Text(stringResource(R.string.actor_empty), color = colors.muted)
+            else -> LazyVerticalGrid(
+                GridCells.Adaptive(150.dp), Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp),
+            ) {
+                itemsIndexed(items!!.distinctBy { it.id }, key = { _, it -> "${it.kind.name}|${it.sourceId}|${it.id}" }) { index, item ->
+                    PosterCard(item, showImages, onClick = { onOpen(item) }, modifier = if (index == 0) Modifier.focusRequester(firstCard) else Modifier)
                 }
             }
-            TvButton(stringResource(R.string.back), onDismiss)
         }
     }
 }
