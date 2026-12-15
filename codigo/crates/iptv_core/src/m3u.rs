@@ -6,6 +6,64 @@ use url::Url;
 
 use crate::model::{CatchupConfig, CatchupMode, Channel, StreamOptions};
 
+/// Propõe o XMLTV do mesmo painel, sem efetuar acesso à rede.
+pub fn provider_epg_url(input: &str) -> Option<String> {
+    let source = Url::parse(input).ok()?;
+    if !matches!(source.scheme(), "http" | "https") || source.host_str().is_none()
+        || !source.username().is_empty() || source.password().is_some() {
+        return None;
+    }
+    let parts: Vec<_> = source.path_segments()?.collect();
+    let (user, pass) = if parts.len() == 1 && parts[0] == "get.php" {
+        let mut user = None;
+        let mut pass = None;
+        for (key, value) in source.query_pairs() {
+            match key.as_ref() {
+                "username" if user.is_none() => user = Some(value.into_owned()),
+                "password" if pass.is_none() => pass = Some(value.into_owned()),
+                "username" | "password" => return None,
+                _ => {}
+            }
+        }
+        (user?, pass?)
+    } else if parts.len() == 4 && parts[0] == "live"
+        && !parts[3].split('.').next().unwrap_or_default().is_empty()
+        && parts[3].split('.').next().unwrap_or_default().bytes().all(|b| b.is_ascii_digit()) {
+        let decode = |s: &str| {
+            let encoded = format!("v={}", s.replace('+', "%2B"));
+            url::form_urlencoded::parse(encoded.as_bytes()).next().map(|(_, v)| v.into_owned())
+        };
+        (decode(parts[1])?, decode(parts[2])?)
+    } else {
+        return None;
+    };
+    if user.is_empty() || pass.is_empty() { return None; }
+    let mut result = source;
+    result.set_path("/xmltv.php");
+    result.set_query(None);
+    result.set_fragment(None);
+    result.query_pairs_mut().append_pair("username", &user).append_pair("password", &pass);
+    Some(result.into())
+}
+
+#[cfg(test)]
+mod provider_epg_tests {
+    use super::provider_epg_url;
+
+    #[test]
+    fn derives_only_supported_panel_urls() {
+        assert_eq!(provider_epg_url("https://example.com/live/user/p%40ss/123.ts").as_deref(),
+            Some("https://example.com/xmltv.php?username=user&password=p%40ss"));
+        assert_eq!(provider_epg_url("http://example.com:8080/get.php?username=u&password=p%2Bq&type=m3u").as_deref(),
+            Some("http://example.com:8080/xmltv.php?username=u&password=p%2Bq"));
+        assert_eq!(provider_epg_url("http://example.com:8080/live/u/p/123.ts").as_deref(),
+            Some("http://example.com:8080/xmltv.php?username=u&password=p"));
+        assert!(provider_epg_url("http://example.com/movie/u/p/123.ts").is_none());
+        assert!(provider_epg_url("http://example.com/get.php?username=u&password=p&password=q").is_none());
+        assert!(provider_epg_url("ftp://example.com/live/u/p/1.ts").is_none());
+    }
+}
+
 /// Avisos não fatais emitidos durante o parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {
