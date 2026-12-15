@@ -171,6 +171,44 @@ fn open(dir: &std::path::Path, f: &Fake) -> Runtime {
     rt
 }
 
+#[test]
+fn parar_adia_sem_apagar_pendencia_e_pausa_nao_adia() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.tmdb_set_key(Some("boa"));
+    rt.write(|s| { s.set_setting("tmdb.resume_pending", "1").unwrap(); });
+    rt.tmdb_pause();
+    assert!(rt.read(|s| s.get_setting("tmdb.cancel_until").unwrap()).is_none());
+    rt.tmdb_cancel();
+    assert_eq!(rt.read(|s| s.get_setting("tmdb.resume_pending").unwrap()).as_deref(), Some("1"));
+    assert!(!rt.tmdb_auto_check());
+    assert!(rt.tmdb_status().auto_enabled);
+    rt.write(|s| { s.set_setting("tmdb.cancel_until", "0").unwrap(); });
+    let future = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 900;
+    rt.write(|s| { s.set_setting("tmdb.retry_until", &future.to_string()).unwrap(); });
+    assert!(!rt.tmdb_auto_check());
+    rt.write(|s| { s.set_setting("tmdb.retry_until", "0").unwrap(); });
+    assert!(rt.tmdb_auto_check());
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+}
+
+#[test]
+fn pausa_do_player_retoma_conferencia_pendente() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.tmdb_set_key(Some("boa"));
+    rt.tmdb_start(false);
+    rt.tmdb_pause();
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.read(|s| s.get_setting("tmdb.resume_pending").unwrap()).as_deref(), Some("1"));
+    assert!(rt.tmdb_auto_check());
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.read(|s| s.get_setting("tmdb.resume_pending").unwrap()).as_deref(), Some("0"));
+    assert!(rt.tmdb_status().checked > 0);
+}
+
 fn rating_of(rt: &Runtime, title: &str) -> Option<(String, u16, u8)> {
     rt.read(|s| s.imdb_for(Kind::Movie, title, None))
         .unwrap()

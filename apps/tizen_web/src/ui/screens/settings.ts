@@ -218,7 +218,10 @@ export class SettingsScreen extends MainScreen {
       });
       this.refresh();
     };
-    if (estimateMb(this.ctx.core.raw, plan) >= 100) this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
+    if (estimateMb(this.ctx.core.raw, plan) >= 100) {
+      this.ctx.imdb.schedule(plan);
+      this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
+    }
     else go();
   }
 
@@ -548,11 +551,13 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
+          rows.push({ label: tr('background.progress', Math.round(st.fraction * 100)), note: true });
           imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
-          rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
+          rows.push({ label: tr('background.continue'), run: () => { this.area = 'sections'; this.paint(); } });
+          rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => im.cancel(), tr('background.stop')) });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
-          if (im.meta.auto || im.meta.updatedAt > 0) rows.push({ label: im.meta.auto && im.hasResume() ? tr('imdb.waiting') : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : tr('imdb.waiting'), note: true });
+          if (im.meta.auto || im.meta.updatedAt > 0) rows.push({ label: im.meta.auto && im.hasResume() ? (im.stopUntil() > Date.now() / 1000 ? tr('background.resume_at', new Date(im.stopUntil() * 1000).toLocaleString()) : tr(im.pausedByPlayer() ? 'background.paused' : 'imdb.waiting')) : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : tr('imdb.waiting'), note: true });
           rows.push({
             label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),
             value: this.imdbEstimate(false),
@@ -601,11 +606,13 @@ export class SettingsScreen extends MainScreen {
         if (!tm.supported) {
           rows.push({ label: tr('tmdb.unsupported'), note: true });
         } else if (st.running) {
+          if (st.total) rows.push({ label: tr('background.progress', Math.round(st.done * 100 / st.total)), note: true });
           rows.push({
             label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
             note: true, loading: true,
           });
-          rows.push({ label: tr('tmdb.cancel'), run: () => tm.cancel() });
+          rows.push({ label: tr('background.continue'), run: () => { this.area = 'sections'; this.paint(); } });
+          rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => tm.cancel(), tr('background.stop')) });
         } else {
           const hasUser = tm.hasUserKey();
           const hasDetail = tm.hasDetailKey();
@@ -620,10 +627,13 @@ export class SettingsScreen extends MainScreen {
             if (this.tmdbTest) rows.push({ label: this.tmdbTest, note: true, loading: this.tmdbTest === tr('tmdb.testing') });
           }
           if (hasUser) {
+            const q = tm.queueCount(tm.meta.all);
+            if (tm.meta.auto && tm.hasResume()) rows.push({ label: tm.stopUntil() > Date.now() / 1000 ? tr('background.resume_at', new Date(tm.stopUntil() * 1000).toLocaleString()) : tr(tm.pausedByPlayer() ? 'background.paused' : 'imdb.waiting'), note: true });
+            else if (tm.readyAt() && (!tm.meta.auto || q === 0)) rows.push({ label: tr('imdb.ready', new Date(tm.readyAt() * 1000).toLocaleDateString()), note: true });
             rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
             const c = tm.counts;
             rows.push({ label: tr('tmdb.confirmed', c.confirmed), note: true });
-            const q = tm.queueCount(tm.meta.all);
+            if (tm.meta.auto && !tm.hasResume() && q > 0) rows.push({ label: tr('imdb.waiting'), note: true });
             if (q > 0) {
               const mins = Math.max(1, Math.ceil(tm.estimateSecs(q) / 60));
               rows.push({ label: tr('tmdb.estimate', q, mins), note: true });

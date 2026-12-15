@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="background_continue">Continue in background</string>
+    <string name="background_stop">Stop</string>
+    <string name="background_stop_hint">Saved progress will be kept. If automatic updates are enabled, the task resumes at the next quiet moment.</string>
+    <string name="background_progress">In background: %1$d%%</string>
+    <string name="background_paused">Paused while watching</string>
+    <string name="background_resume_at">Resumes after %1$s</string>
+    <string name="background_stop_source">Stop update</string>
+    <string name="background_stop_source_hint">Stop this update? The previous list remains available.</string>
     <string name="relay_title">Paired devices</string>
     <string name="relay_pair">Pair phone</string>
     <string name="relay_revoke">Revoke pairing</string>

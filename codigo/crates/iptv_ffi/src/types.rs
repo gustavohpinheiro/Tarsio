@@ -496,6 +496,8 @@ pub struct ImdbStatus {
     pub index_enabled: bool,
     /// Há download interrompido aguardando retomada.
     pub resume_pending: bool,
+    pub paused_by_player: bool,
+    pub stop_until: Option<i64>,
 }
 
 /// Situação da confirmação pela capa (TMDb).
@@ -523,6 +525,10 @@ pub struct TmdbStatus {
     pub queue: u32,
     /// Tempo estimado dessa execução, em segundos.
     pub estimate_secs: u32,
+    pub resume_pending: bool,
+    pub ready_at: Option<i64>,
+    pub paused_by_player: bool,
+    pub stop_until: Option<i64>,
 }
 
 /// Configuração de DNS (`mode`: `system|google|cloudflare|custom`).

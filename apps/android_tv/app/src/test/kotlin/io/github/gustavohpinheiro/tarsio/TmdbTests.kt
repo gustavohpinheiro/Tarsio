@@ -35,7 +35,7 @@ class TmdbFormatTest {
 class TmdbSettingsViewModelTest : VmTest() {
 
     @Test fun acoesChamamONucleo() = runTest(dispatcher) {
-        val c = StubCore().apply { tmdb = TmdbStatus(false, 0u, 0u, 0u, null, true, true, false, 5u, 9u, 40u, 120u) }
+        val c = StubCore().apply { tmdb = TmdbStatus(false, 0u, 0u, 0u, null, true, true, false, 5u, 9u, 40u, 120u, false, null, false, null) }
         val vm = SettingsViewModel(c, dispatcher)
         vm.load(); advanceUntilIdle()
         assertEquals(40u, vm.ui.value.tmdb?.queue)

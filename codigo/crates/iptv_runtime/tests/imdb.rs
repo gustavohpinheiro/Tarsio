@@ -320,13 +320,65 @@ fn pausa_preserva_plano_e_cancelamento_adianta_proxima_janela() {
     assert!(rt.imdb_status().resume_pending);
     assert!(rt.imdb_auto_plan().full);
     rt.imdb_cancel();
-    assert!(!rt.imdb_status().resume_pending);
+    assert!(rt.imdb_status().resume_pending);
     assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default());
     drop(rt);
     let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
     assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default());
     rt.write(|s| s.set_setting("imdb.cancel_until", "1").unwrap());
     assert!(rt.imdb_auto_plan().full);
+}
+
+#[test]
+fn pular_download_reserva_plano_sem_desligar_automatico() {
+    let state = Arc::new(Srv::default());
+    let base = serve(state);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    rt.imdb_schedule(true);
+    rt.imdb_schedule(false);
+    assert!(rt.imdb_status().auto_enabled);
+    assert!(rt.imdb_status().resume_pending);
+    assert!(rt.imdb_auto_plan().redo);
+    drop(rt);
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    assert!(rt.imdb_auto_plan().redo);
+}
+
+#[test]
+fn falha_com_plano_salvo_respeita_recuo_e_pausa_nao_incrementa() {
+    let base = serve(Arc::new(Srv::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    rt.dispatch(iptv_app::action::Action::Tick { now_ms: 200_000 });
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    rt.write(|s| {
+        s.set_setting("imdb.resume_plan", "full").unwrap();
+        s.set_setting("imdb.attempt_at", &now_ms.to_string()).unwrap();
+        s.set_setting("imdb.attempt_failures", "1").unwrap();
+    });
+    assert!(!rt.imdb_maintenance_check());
+    let old = now_ms - 901_000;
+    rt.write(|s| { s.set_setting("imdb.attempt_at", &old.to_string()).unwrap(); });
+    assert!(!rt.imdb_maintenance_check_with_playback(true));
+    assert!(rt.imdb_maintenance_check());
+    rt.imdb_pause();
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.read(|s| s.get_setting("imdb.attempt_failures").unwrap()).as_deref(), Some("1"));
+    assert_eq!(rt.read(|s| s.get_setting("imdb.attempt_at").unwrap()).as_deref(), Some(old.to_string().as_str()));
+    assert!(rt.imdb_status().state.paused_by_player);
+}
+
+#[test]
+fn desligar_automatico_interrompe_trabalho_automatico_sem_apagar_plano() {
+    let base = serve(Arc::new(Srv::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    assert!(rt.imdb_auto_check());
+    rt.imdb_set_auto(false);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert!(!rt.imdb_status().auto_enabled);
+    assert!(rt.imdb_status().resume_pending);
 }
 
 #[test]
@@ -408,6 +460,11 @@ fn erro_de_rede_vira_mensagem() {
     assert!(st.state.error.is_some());
     assert_eq!(st.state.mode, ImdbMode::Idle);
     assert_eq!(st.ratings, 0);
+    assert!(st.resume_pending);
+    assert_eq!(rt.read(|s| s.get_setting("imdb.attempt_failures").unwrap()).as_deref(), Some("1"));
+    rt.dispatch(iptv_app::action::Action::Tick { now_ms: 200_000 });
+    assert!(!rt.imdb_maintenance_check());
+    assert!(!rt.imdb_auto_check());
 }
 
 #[test]

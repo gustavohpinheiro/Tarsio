@@ -75,6 +75,7 @@ class SettingsViewModel(
             val s = withContext(io) {
                 runCatching {
                     val sources = core.state.value.sources
+                    val imdbStatus = runCatching { core.imdbStatus() }.getOrNull()
                     SettingsUi(
                         epgUrl = core.epgUrl().orEmpty(),
                         hasPin = core.hasPin(),
@@ -92,8 +93,8 @@ class SettingsViewModel(
                         }.toMap(),
                         themePref = core.readThemePref(),
                         langMode = core.prefGet(PrefKeys.LANG_MODE)?.takeIf { it.isNotBlank() } ?: LangMode.AUTO,
-                        imdb = runCatching { core.imdbStatus() }.getOrNull(),
-                        imdbEstimateMb = runCatching { core.imdbEstimateMb(false) }.getOrDefault(0),
+                        imdb = imdbStatus,
+                        imdbEstimateMb = if (imdbStatus?.running == true) _ui.value.imdbEstimateMb else runCatching { core.imdbEstimateMb(false) }.getOrDefault(0),
                         tmdb = runCatching { core.tmdbStatus() }.getOrNull(),
                         tmdbEmbeddedActive = core.tmdbHasEmbeddedKey(),
                     )
@@ -112,9 +113,13 @@ class SettingsViewModel(
     fun refreshImdb() {
         viewModelScope.launch {
             val (st, mb) = withContext(io) {
-                runCatching { core.imdbStatus() to core.imdbEstimateMb(false) }.getOrNull()
+                runCatching { val status = core.imdbStatus(); status to if (status.running) _ui.value.imdbEstimateMb else core.imdbEstimateMb(false) }.getOrNull()
             } ?: return@launch
-            _ui.update { it.copy(imdb = st, imdbEstimateMb = mb) }
+            _ui.update { ui ->
+                val previous = ui.imdb
+                val visible = if (st.running && previous != null) st.copy(ratings = previous.ratings, queue = previous.queue) else st
+                ui.copy(imdb = visible, imdbEstimateMb = mb)
+            }
         }
     }
 
@@ -122,7 +127,11 @@ class SettingsViewModel(
     fun refreshTmdb() {
         viewModelScope.launch {
             val st = withContext(io) { runCatching { core.tmdbStatus() }.getOrNull() } ?: return@launch
-            _ui.update { it.copy(tmdb = st, tmdbEmbeddedActive = core.tmdbHasEmbeddedKey()) }
+            _ui.update { ui ->
+                val previous = ui.tmdb
+                val visible = if (st.running && previous != null) st.copy(confirmed = previous.confirmed, checked = previous.checked) else st
+                ui.copy(tmdb = visible, tmdbEmbeddedActive = core.tmdbHasEmbeddedKey())
+            }
         }
     }
 
@@ -173,6 +182,7 @@ class SettingsViewModel(
     // ---- notas do IMDb
     fun imdbStart(redo: Boolean) = run { core.imdbStart(redo) }.also { refreshImdb() }
     fun imdbCancel() = run { core.imdbCancel() }
+    fun imdbSchedule(redo: Boolean) = run { core.imdbSchedule(redo) }.also { refreshImdb() }
     fun imdbSetAuto(on: Boolean) = run(reload = true) { core.imdbSetAuto(on) }
     fun imdbSetIndexEnabled(on: Boolean) = run(reload = true) { core.imdbSetIndexEnabled(on) }
 

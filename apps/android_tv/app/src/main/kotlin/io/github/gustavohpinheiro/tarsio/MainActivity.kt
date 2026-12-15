@@ -242,6 +242,15 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         settingsVm.load()
     }
 
+    val playbackStatus by app.playback.status.collectAsState()
+    val watching = snap.screen == ScreenId.PLAYER || playbackStatus.active
+    LaunchedEffect(watching) {
+        while (watching) {
+            withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause() }
+            delay(1000)
+        }
+    }
+
     val activeTheme = settingsUi.themePref.takeIf { settingsUi.profiles.isNotEmpty() || settingsUi.langMode != LangMode.AUTO || settingsUi.themePref != ThemePref.DARK } ?: initialTheme
 
     // Idioma do app (pt-BR/en/es) independente do sistema: contexto localizado para stringResource.
@@ -258,7 +267,6 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         var automaticImdb = false
         while (true) {
             while (withContext(Dispatchers.IO) { core.imdbStatus().running }) {
-                if (automaticImdb && core.state.value.screen == ScreenId.PLAYER) withContext(Dispatchers.IO) { core.imdbPause() }
                 delay(1000)
             }
             automaticImdb = false
@@ -267,7 +275,8 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
             while (core.state.value.sources.any { it.busy }) delay(500)
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
-                automaticImdb = runCatching { core.imdbMaintenanceCheck() }.getOrDefault(false)
+                val playing = app.playback.status.value.active || core.state.value.screen == ScreenId.PLAYER
+                automaticImdb = runCatching { core.imdbMaintenanceCheckWithPlayback(playing) }.getOrDefault(false)
             }
             if (!automaticImdb) delay(60_000)
         }
@@ -346,11 +355,20 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
 
     LaunchedEffect(core) {
         var wasRunning = false
+        var imdbUpdate: kotlinx.coroutines.Job? = null
+        var tmdbUpdate: kotlinx.coroutines.Job? = null
         core.events.collect { event ->
-            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged) {
-                val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
-                if (wasRunning && !running) refreshAllCatalogs()
-                wasRunning = running
+            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged && imdbUpdate?.isActive != true) {
+                imdbUpdate = launch {
+                    delay(1000)
+                    val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
+                    settingsVm.refreshImdb()
+                    if (wasRunning && !running) refreshAllCatalogs()
+                    wasRunning = running
+                }
+            }
+            if (event is uniffi.iptv_ffi.EngineEvent.TmdbChanged && tmdbUpdate?.isActive != true) {
+                tmdbUpdate = launch { delay(1000); settingsVm.refreshTmdb() }
             }
         }
     }
@@ -600,7 +618,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
                         Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
                         Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
-                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient())
+                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient(), onBack = ::back)
                         is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back, onOpen = openDetail)
                         is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back, onOpen = openDetail)
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },
@@ -611,6 +629,18 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                     }
                     }
                 }
+            }
+            if (route != Route.Player) {
+                val im = settingsUi.imdb
+                val tm = settingsUi.tmdb
+                val percent = when {
+                    im?.running == true -> (im.fraction * 100).toInt()
+                    tm?.running == true && tm.total > 0u -> (tm.done * 100u / tm.total).toInt()
+                    else -> null
+                }
+                if (percent != null) Text(stringResource(R.string.background_progress, percent),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = TarsioTheme.colors.muted, fontSize = 12.sp)
             }
             if (route.isRoot && usesPhoneNavigation(form)) {
                 PhoneNavigation(route, ::go, if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null)

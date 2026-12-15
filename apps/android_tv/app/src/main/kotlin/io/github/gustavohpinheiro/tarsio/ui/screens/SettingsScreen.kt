@@ -118,6 +118,9 @@ private sealed interface Form {
     data object Import : Form
     data object DnsCustom : Form
     data class ImdbConfirm(val redo: Boolean) : Form
+    data object StopImdb : Form
+    data object StopTmdb : Form
+    data class StopSource(val id: String) : Form
     data object TmdbKey : Form
 }
 
@@ -126,7 +129,7 @@ private val BUFFERS = listOf(1_000, 2_500, 5_000, 10_000, 20_000, 50_000)
 /** Configurações: perfis/infantil, fontes com saúde, categorias, EPG, IMDb/TMDb, temas, idioma e backup. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null) {
+fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> Unit = {}, relay: RelayClient? = null, onBack: () -> Unit = {}) {
     val colors = TarsioTheme.colors
     val snap by core.state.collectAsState()
     val ui by vm.ui.collectAsState()
@@ -148,8 +151,6 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
 
     LaunchedEffect(Unit) {
         core.events.collect {
-            if (it is EngineEvent.ImdbChanged) vm.refreshImdb()
-            if (it is EngineEvent.TmdbChanged) vm.refreshTmdb()
             if (it is EngineEvent.SourceRefreshed || it is EngineEvent.SourceRefreshFailed) vm.load()
         }
     }
@@ -256,8 +257,8 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 )
                 TvButton(stringResource(R.string.select_source), { vm.selectSource(s.id); onCatalogChanged() }, selected = snap.activeSourceId == s.id)
                 TvButton(
-                    stringResource(if (s.busy) R.string.source_cancel else R.string.settings_refresh),
-                    { if (s.busy) vm.cancelRefresh(s.id) else vm.refreshSource(s.id) },
+                    stringResource(if (s.busy) R.string.background_continue else R.string.settings_refresh),
+                    { if (s.busy) onBack() else vm.refreshSource(s.id) },
                 )
             }
         }
@@ -291,13 +292,18 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                     }
                     TarsioLoadingIndicator(stringResource(label, pct), compact = true, horizontal = true)
                 }
-                item { TvButton(stringResource(R.string.cancel), vm::imdbCancel) }
+                item { Text(stringResource(R.string.background_progress, (im.fraction * 100).toInt()), color = colors.muted, fontSize = 14.sp) }
+                item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvButton(stringResource(R.string.background_continue), onBack, primary = true)
+                    TvButton(stringResource(R.string.background_stop), { form = Form.StopImdb })
+                } }
             } else {
                 item { Text(stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt()), color = colors.muted, fontSize = 14.sp) }
                 if (im.autoEnabled || im.updatedAt != null) {
                 item {
                     val status = when {
-                        im.autoEnabled && im.resumePending -> stringResource(R.string.imdb_waiting)
+                        im.autoEnabled && im.resumePending && (im.stopUntil ?: 0) > System.currentTimeMillis() / 1000 -> stringResource(R.string.background_resume_at, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(im.stopUntil!! * 1000)))
+                        im.autoEnabled && im.resumePending -> stringResource(if (im.pausedByPlayer) R.string.background_paused else R.string.imdb_waiting)
                         im.updatedAt != null -> stringResource(R.string.imdb_ready, java.text.DateFormat.getDateInstance().format(java.util.Date(im.updatedAt!! * 1000)))
                         im.autoEnabled -> stringResource(R.string.imdb_waiting)
                         else -> ""
@@ -390,8 +396,14 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                         else stringResource(R.string.tmdb_running, tm.done.toInt(), tm.total.toInt())
                         TarsioLoadingIndicator(txt, compact = true, horizontal = true)
                     }
-                    item { TvButton(stringResource(R.string.cancel), vm::tmdbCancel) }
+                    if (tm.total > 0u) item { Text(stringResource(R.string.background_progress, (tm.done * 100u / tm.total).toInt()), color = colors.muted, fontSize = 14.sp) }
+                    item { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvButton(stringResource(R.string.background_continue), onBack, primary = true)
+                        TvButton(stringResource(R.string.background_stop), { form = Form.StopTmdb })
+                    } }
                 } else {
+                    if (tm.autoEnabled && (tm.resumePending || tm.queue > 0u)) item { Text(if ((tm.stopUntil ?: 0) > System.currentTimeMillis() / 1000) stringResource(R.string.background_resume_at, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(tm.stopUntil!! * 1000))) else stringResource(if (tm.pausedByPlayer && tm.resumePending) R.string.background_paused else R.string.imdb_waiting), color = colors.muted, fontSize = 14.sp) }
+                    else tm.readyAt?.let { ready -> item { Text(stringResource(R.string.imdb_ready, java.text.DateFormat.getDateInstance().format(java.util.Date(ready * 1000))), color = colors.muted, fontSize = 14.sp) } }
                     if (tm.queue > 0u) {
                         item {
                             Text(
@@ -765,9 +777,10 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             enabled = ui.sourceEnabled[f.source.id] ?: true,
             onDismiss = { form = Form.None },
             onRefresh = {
-                if (f.source.busy) vm.cancelRefresh(f.source.id) else vm.refreshSource(f.source.id)
+                if (!f.source.busy) vm.refreshSource(f.source.id)
                 form = Form.None
             },
+            onStop = { form = Form.StopSource(f.source.id) },
             onEdit = { form = Form.Edit(f.source) },
             onToggleEnabled = {
                 val cur = ui.sourceEnabled[f.source.id] ?: true
@@ -826,8 +839,11 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         )
         is Form.ImdbConfirm -> ImdbConfirmDialog(
             redo = f.redo, mb = if (f.redo) 770 else ui.imdbEstimateMb,
-            onDismiss = { form = Form.None },
+            onDismiss = { vm.imdbSchedule(f.redo); form = Form.None },
         ) { vm.imdbStart(f.redo); form = Form.None }
+        Form.StopImdb -> BackgroundStopDialog({ form = Form.None }) { vm.imdbCancel(); form = Form.None }
+        Form.StopTmdb -> BackgroundStopDialog({ form = Form.None }) { vm.tmdbCancel(); form = Form.None }
+        is Form.StopSource -> BackgroundStopDialog({ form = Form.None }, R.string.background_stop_source_hint) { vm.cancelRefresh(f.id); form = Form.None }
         Form.DnsCustom -> TextDialog(stringResource(R.string.dns_custom_label), ui.dns.custom, { form = Form.None }) { v ->
             vm.setDns(DnsChoice(if (v.isBlank()) "system" else "custom", v), ctx.getString(R.string.dns_saved)); form = Form.None
         }
@@ -1034,6 +1050,7 @@ private fun SourceActionsDialog(
     enabled: Boolean,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
+    onStop: () -> Unit,
     onEdit: () -> Unit,
     onToggleEnabled: () -> Unit,
     onUseOnly: () -> Unit,
@@ -1048,13 +1065,30 @@ private fun SourceActionsDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(source.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            ListRow(stringResource(if (source.busy) R.string.source_cancel else R.string.settings_refresh), onRefresh)
+            ListRow(stringResource(if (source.busy) R.string.background_continue else R.string.settings_refresh), onRefresh)
+            if (source.busy) ListRow(stringResource(R.string.background_stop_source), onStop)
             ListRow(stringResource(R.string.source_edit), onEdit)
             ListRow(stringResource(if (enabled) R.string.source_disable else R.string.source_enable), onToggleEnabled)
             ListRow(stringResource(R.string.source_only), onUseOnly)
             ListRow(stringResource(R.string.categories_organize), onOrganizeCategories)
             ListRow(stringResource(R.string.settings_remove), onRemove)
             TvButton(stringResource(R.string.cancel), onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun BackgroundStopDialog(onDismiss: () -> Unit, hint: Int = R.string.background_stop_hint, onStop: () -> Unit) {
+    val colors = TarsioTheme.colors
+    Dialog(onDismissRequest = onDismiss) {
+        Column(Modifier.width(520.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
+            .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius)).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(stringResource(hint))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton(stringResource(R.string.background_continue), onDismiss, primary = true)
+                TvButton(stringResource(R.string.background_stop), onStop)
+            }
         }
     }
 }

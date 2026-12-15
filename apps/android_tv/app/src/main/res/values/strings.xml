@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="background_continue">Continuar em segundo plano</string>
+    <string name="background_stop">Parar</string>
+    <string name="background_stop_hint">O progresso salvo será mantido. Com o automático ligado, a tarefa volta sozinha no próximo momento tranquilo.</string>
+    <string name="background_progress">Em segundo plano: %1$d%%</string>
+    <string name="background_paused">Pausado enquanto assiste</string>
+    <string name="background_resume_at">Retoma após %1$s</string>
+    <string name="background_stop_source">Parar atualização</string>
+    <string name="background_stop_source_hint">Parar esta atualização? A lista anterior continuará disponível.</string>
     <string name="relay_title">Aparelhos pareados</string>
     <string name="relay_pair">Parear celular</string>
     <string name="relay_revoke">Revogar pareamento</string>

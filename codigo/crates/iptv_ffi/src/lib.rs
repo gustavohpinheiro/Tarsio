@@ -1242,6 +1242,8 @@ impl Engine {
             index_bytes: s.index_bytes,
             index_enabled: s.index_enabled,
             resume_pending: s.resume_pending,
+            paused_by_player: s.state.paused_by_player,
+            stop_until: self.rt.imdb_stop_until(),
         }
     }
 
@@ -1286,6 +1288,8 @@ impl Engine {
         self.rt.imdb_pause();
     }
 
+    pub fn imdb_schedule(&self, redo: bool) { self.rt.imdb_schedule(redo); }
+
     /// Liga/desliga a atualização diária automática.
     pub fn imdb_set_auto(&self, on: bool) {
         self.rt.imdb_set_auto(on);
@@ -1298,6 +1302,7 @@ impl Engine {
     }
 
     pub fn imdb_maintenance_check(&self) -> bool { self.rt.imdb_maintenance_check() }
+    pub fn imdb_maintenance_check_with_playback(&self, playing: bool) -> bool { self.rt.imdb_maintenance_check_with_playback(playing) }
 
     /// Troca a base das URLs das bases do IMDb (espelho local/testes). Vazio volta ao oficial.
     pub fn imdb_set_mirror(&self, base_url: String) -> Res<()> {
@@ -1339,6 +1344,10 @@ impl Engine {
             checked: s.checked,
             queue: s.queue,
             estimate_secs: s.estimate_secs,
+            resume_pending: self.rt.read(|st| st.get_setting("tmdb.resume_pending").ok().flatten().as_deref() == Some("1")),
+            ready_at: self.rt.read(|st| st.get_setting(iptv_runtime::tmdb::SETTING_READY_AT).ok().flatten().and_then(|v| v.parse::<i64>().ok())),
+            paused_by_player: s.state.paused_by_player,
+            stop_until: self.rt.tmdb_stop_until(),
         }
     }
 
@@ -1351,6 +1360,8 @@ impl Engine {
     pub fn tmdb_cancel(&self) {
         self.rt.tmdb_cancel();
     }
+
+    pub fn tmdb_pause(&self) { self.rt.tmdb_pause(); }
 
     pub fn tmdb_set_auto(&self, on: bool) {
         self.rt.tmdb_set_auto(on);

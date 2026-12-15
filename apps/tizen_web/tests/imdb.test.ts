@@ -9,6 +9,7 @@ import {
   AUTO_INTERVAL_SECS,
   DEFAULT_META,
   estimateMb,
+  finishImdbAttempt,
   ImdbManager,
   planIsEmpty,
   pumpRanges,
@@ -312,6 +313,21 @@ function manager(c: ReturnType<typeof fakeCore>, n: ReturnType<typeof fakeNet>, 
 }
 
 describe('ImdbManager', () => {
+  it('mantém o plano agendado e o checkpoint ao parar', async () => {
+    const blobs = new MemoryBlobStore();
+    const store = new Store(new MemoryKV());
+    const m = new ImdbManager({ core: fakeCore(1, 0).core, net: fakeNet().net, store, blobs, nowSec: () => NOW, localDir: () => '' });
+    const plan = { redo: false, full: true, ratings: true };
+    await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([1]));
+    m.schedule(plan);
+    expect(m.hasResume()).toBe(true);
+    m.schedule({ redo: true, full: true, ratings: true });
+    expect(store.load('imdb-resume-plan', null)).toEqual(plan);
+    m.cancel();
+    expect(m.hasResume()).toBe(true);
+    expect(await blobs.get('imdb-job-checkpoint-v1')).toEqual(new Uint8Array([1]));
+    expect(m.autoCheck()).toBe(false);
+  });
   it('sinaliza cota cheia e remove os blocos legados sem gravar nova meta', async () => {
     const c = fakeCore(1, 0), net = fakeNet(), store = new Store(new MemoryKV());
     const blobs = new MemoryBlobStore();
@@ -361,7 +377,7 @@ describe('ImdbManager', () => {
     expect(m.state.error).toContain('guardar as notas');
   });
 
-  it('desligar automático remove os dados temporários antigos', async () => {
+  it('desligar automático conserva os dados temporários', async () => {
     const blobs = new MemoryBlobStore();
     await blobs.put('imdb-download-v1:0:0', new Uint8Array([1]));
     await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([2]));
@@ -369,10 +385,10 @@ describe('ImdbManager', () => {
     const m = new ImdbManager({ core: fakeCore(1, 0).core, net: fakeNet().net, store: new Store(new MemoryKV()),
       blobs, nowSec: () => NOW, localDir: () => '' });
     m.setAuto(false);
-    await vi.waitFor(async () => expect(await blobs.listKeys('imdb-')).toEqual([]));
+    expect((await blobs.listKeys('imdb-')).length).toBe(3);
   });
 
-  it('cancelamento explícito adia o automático por um dia, inclusive após reabrir', () => {
+  it('cancelamento explícito adia o automático por uma hora, inclusive após reabrir', () => {
     let now = NOW;
     const deps = { core: fakeCore(1, 0).core, net: fakeNet().net, store: new Store(new MemoryKV()),
       blobs: new MemoryBlobStore(), nowSec: () => now, localDir: () => '' };
@@ -381,11 +397,31 @@ describe('ImdbManager', () => {
     m.cancel();
     expect(m.autoCheck()).toBe(false);
     const reopened = new ImdbManager(deps);
-    now += AUTO_INTERVAL_SECS - 1;
+    now += 3600 - 1;
     expect(reopened.autoCheck()).toBe(false);
     now++;
     expect(reopened.autoCheck()).toBe(true);
     reopened.cancel();
+  });
+
+  it('plano salvo respeita o recuo depois de uma falha', () => {
+    let now = NOW;
+    const c = fakeCore(1, 0), store = new Store(new MemoryKV());
+    c.core.raw.refresh_retry_due = (_hours, last, failures, current) => failures === 0 || !last || current - last >= 900_000;
+    store.save('imdb-resume-plan', { redo: false, full: true, ratings: false });
+    store.save('imdb_attempt', { last: now * 1000, failures: 1 });
+    const m = new ImdbManager({ core: c.core, net: fakeNet().net, store, blobs: new MemoryBlobStore(), nowSec: () => now, localDir: () => '' });
+    expect(m.autoCheck()).toBe(false);
+    now += 899; expect(m.autoCheck()).toBe(false);
+    now++; expect(m.autoCheck()).toBe(true);
+    m.cancel();
+  });
+
+  it('pausa restaura a tentativa anterior e só sucesso limpa as falhas', () => {
+    const previous = { last: 100, failures: 2 }, current = { last: 200, failures: 3 };
+    expect(finishImdbAttempt(previous, current, true, false, 300)).toEqual(previous);
+    expect(finishImdbAttempt(previous, current, false, false, 300)).toEqual(current);
+    expect(finishImdbAttempt(previous, current, false, true, 300)).toEqual({ last: 300, failures: 0 });
   });
 
   it('inicia a primeira passagem automaticamente para uma fila não vazia', async () => {

@@ -426,6 +426,13 @@ const META_KEY = 'imdb';
 const BLOB_KEY = 'imdb-state';
 const RESUME_PLAN_KEY = 'imdb-resume-plan';
 const CANCEL_UNTIL_KEY = 'imdb-cancel-until';
+const STOP_DELAY_SECS = 3600;
+
+export interface ImdbAttempt { last: number; failures: number }
+export function finishImdbAttempt(previous: ImdbAttempt, current: ImdbAttempt, paused: boolean, completed: boolean, now: number): ImdbAttempt {
+  if (paused && !completed) return previous;
+  return completed ? { last: now, failures: 0 } : current;
+}
 
 /** Orquestra os trabalhos de notas na casca. */
 export class ImdbManager {
@@ -434,7 +441,7 @@ export class ImdbManager {
   private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
   private automatic = false;
-  private discardCheckpoint = false;
+  private paused = false;
 
   constructor(private readonly d: ImdbDeps) {
     this.meta = { ...DEFAULT_META, ...d.store.load<Partial<ImdbMeta>>(META_KEY, {}) };
@@ -483,10 +490,7 @@ export class ImdbManager {
     this.meta.auto = on;
     this.d.store.save(META_KEY, this.meta);
     if (!on) {
-      this.discardCheckpoint = true;
-      this.d.store.save(RESUME_PLAN_KEY, null);
       this.cancelAutomatic();
-      void clearImdbTemporaryData(this.d.blobs).catch(() => {});
     }
   }
 
@@ -495,10 +499,24 @@ export class ImdbManager {
   }
 
   hasResume(): boolean { return this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null) !== null; }
+  pausedByPlayer(): boolean { return this.paused; }
+  stopUntil(): number { return this.d.store.load(CANCEL_UNTIL_KEY, 0); }
+  private retryAllowed(): boolean {
+    const attempt = this.d.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
+    return !this.raw.refresh_retry_due || this.raw.refresh_retry_due(24, attempt.last || undefined, attempt.failures, this.d.nowSec() * 1000);
+  }
+
+  schedule(plan: ImdbPlan): void {
+    if (this.meta.auto && !this.hasResume()) {
+      this.d.store.save(RESUME_PLAN_KEY, plan);
+      this.emit();
+    }
+  }
 
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
     if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.autoAllowed?.() === false) return false;
+    if (!this.retryAllowed()) return false;
     const resume = this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null);
     if (resume) { this.automatic = true; void this.run(resume); return true; }
     const now = this.d.nowSec();
@@ -541,7 +559,7 @@ export class ImdbManager {
   private async checkAutoQueue(): Promise<void> {
     try {
       const queue = await this.countQueueSliced();
-      if (this.state.running || !this.meta.auto || this.d.autoAllowed?.() === false) return;
+      if (this.state.running || !this.meta.auto || this.stopUntil() > this.d.nowSec() || !this.retryAllowed() || this.d.autoAllowed?.() === false) return;
       const p = autoPlan(this.raw, this.meta, queue, this.known(), this.d.nowSec());
       if (!planIsEmpty(this.raw, p)) { this.automatic = true; void this.run(p, queue); }
     } catch {
@@ -572,15 +590,13 @@ export class ImdbManager {
   }
 
   cancel(): void {
-    this.discardCheckpoint = true;
-    this.d.store.save(RESUME_PLAN_KEY, null);
-    this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + AUTO_INTERVAL_SECS);
+    this.paused = false;
+    this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + STOP_DELAY_SECS);
     this.ctl?.abort();
-    void clearImdbTemporaryData(this.d.blobs).catch(() => {});
   }
 
   /** Interrupção da janela automática preserva o último arquivo processado. */
-  interrupt(): void { this.ctl?.abort(); }
+  interrupt(): void { if (this.state.running && this.stopUntil() <= this.d.nowSec()) { this.paused = true; this.ctl?.abort(); } }
 
   isAutomatic(): boolean { return this.automatic; }
 
@@ -601,8 +617,8 @@ export class ImdbManager {
   /** Executa um plano; os erros ficam em `state.error`. */
   async run(plan: ImdbPlan, queued?: number): Promise<void> {
     if (this.state.running) return;
+    this.paused = false;
     if (!this.automatic) this.d.store.save(CANCEL_UNTIL_KEY, 0);
-    this.discardCheckpoint = false;
     this.ctl = cancellation();
     this.lastEmit = { at: 0, f: -1, m: -1 };
     this.state = { running: true, mode: plan.full ? 'full' : 'ratings', fraction: 0, matched: null, needed: 0, error: null, upToDate: false };
@@ -640,7 +656,6 @@ export class ImdbManager {
       if (/guardar as notas|quota|cota/i.test(msg)) await clearImdbTemporaryData(this.d.blobs).catch(() => {});
       else await clearLegacyImdbDownloads(this.d.blobs).catch(() => {});
     } finally {
-      if (this.discardCheckpoint) await clearImdbTemporaryData(this.d.blobs).catch(() => {});
       this.state.running = false;
       this.state.mode = 'idle';
       this.ctl = null;

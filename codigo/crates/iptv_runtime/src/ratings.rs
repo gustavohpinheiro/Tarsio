@@ -41,6 +41,7 @@ const SETTING_INDEX_ON: &str = "imdb.index_on";
 pub const SETTING_BASE: &str = "imdb.base_url";
 /// Intervalo da atualização automática das notas (só `title.ratings`).
 pub const AUTO_INTERVAL_SECS: i64 = 24 * 3600;
+pub const STOP_DELAY_SECS: i64 = 3600;
 /// Itens novos mínimos para a passagem completa automática.
 pub const AUTO_NEW_ITEMS: usize = 25;
 /// Intervalo mínimo entre passagens completas automáticas.
@@ -66,6 +67,9 @@ pub enum ImdbMode {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImdbRuntimeState {
     pub running: bool,
+    pub automatic: bool,
+    pub paused_by_player: bool,
+    pub stopped_explicitly: bool,
     pub mode: ImdbMode,
     /// Posição do arquivo atual na ordem da passagem.
     pub file: u8,
@@ -146,10 +150,10 @@ impl Runtime {
         let state = lock(&self.inner.imdb).clone();
         let (ratings, updated_at, auto, queue, on) = self.read(|st| {
             (
-                st.imdb_rating_count().unwrap_or(0) as u32,
+                if state.running { 0 } else { st.imdb_rating_count().unwrap_or(0) as u32 },
                 st.imdb_updated_at().ok().flatten().or_else(|| st.get_setting(SETTING_FULL_AT).ok().flatten().and_then(|s| s.parse().ok())),
                 st.get_setting(SETTING_AUTO).ok().flatten(),
-                st.imdb_new_item_count().unwrap_or(0) as u32,
+                if state.running { 0 } else { st.imdb_new_item_count().unwrap_or(0) as u32 },
                 st.get_setting(SETTING_INDEX_ON).ok().flatten(),
             )
         });
@@ -171,6 +175,7 @@ impl Runtime {
             st.set_setting(SETTING_AUTO, if on { "1" } else { "0" })
                 .ok()
         });
+        if !on && lock(&self.inner.imdb).automatic { self.cancel("imdb"); }
     }
 
     /// Liga/desliga o índice local ("Índice local do IMDb"). Desligar apaga o arquivo.
@@ -208,6 +213,7 @@ impl Runtime {
         if let Some(saved) = self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten()) {
             if saved == "redo" { return ImdbPlan { redo: true, full: true, ..ImdbPlan::default() }; }
             if saved == "full" { return ImdbPlan { full: true, ..ImdbPlan::default() }; }
+            if saved == "local" { return ImdbPlan { local: true, ratings: true, ..ImdbPlan::default() }; }
             if saved == "ratings" { return ImdbPlan { ratings: true, ..ImdbPlan::default() }; }
         }
         let now = unix_now();
@@ -230,6 +236,16 @@ impl Runtime {
         self.imdb_run(plan);
     }
 
+    /// Reserva o plano escolhido para a próxima janela tranquila.
+    pub fn imdb_schedule(&self, redo: bool) {
+        let status = self.imdb_status();
+        if !status.auto_enabled || status.resume_pending { return; }
+        let plan = self.imdb_user_plan(redo);
+        let saved = if plan.redo { "redo" } else if plan.full { "full" } else if plan.local { "local" } else { "ratings" };
+        self.write(|s| { let _ = s.set_setting(SETTING_RESUME, saved); });
+        self.inner.emit(RuntimeEvent::ImdbChanged);
+    }
+
     /// Política automática (chamar só em momentos ociosos: app aberto, nada tocando).
     /// Devolve `true` se iniciou algo.
     pub fn imdb_auto_check(&self) -> bool {
@@ -238,12 +254,23 @@ impl Runtime {
             // nada do IMDb a fazer: ainda pode haver itens novos para conferir pela capa
             return self.tmdb_auto_check();
         }
-        self.imdb_run(plan);
+        let due = self.read(|s| {
+            let last = s.get_setting(SETTING_ATTEMPT).ok().flatten().and_then(|v| v.parse::<i64>().ok());
+            let failures = s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000))
+        });
+        if !due { return false; }
+        self.imdb_run_inner(plan, true);
         true
     }
 
     /// Verifica notas depois das fontes, respeitando a janela de manutenção.
     pub fn imdb_maintenance_check(&self) -> bool {
+        self.imdb_maintenance_check_with_playback(false)
+    }
+
+    pub fn imdb_maintenance_check_with_playback(&self, playing: bool) -> bool {
+        if playing { return false; }
         if !self.busy_sources().is_empty() { return false; }
         let state = self.snapshot();
         let status = self.imdb_status();
@@ -254,7 +281,10 @@ impl Runtime {
             iptv_app::refresh::RefreshActivity::Live
         } else { iptv_app::refresh::RefreshActivity::Menu };
         let plan = self.imdb_auto_plan();
-        if plan.is_empty() { return false; }
+        if plan.is_empty() {
+            let quiet = iptv_app::refresh::maintenance_notes_due(true, 0, 0, unix_now().saturating_mul(1000), activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true);
+            return quiet && self.tmdb_auto_check();
+        }
         // A fila elegível usa a janela tranquila mesmo antes do prazo diário das notas.
         let window_updated = if status.resume_pending || plan.full || plan.local { 0 } else { updated };
         if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, window_updated, checked, unix_now().saturating_mul(1000),
@@ -264,16 +294,16 @@ impl Runtime {
             s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
         ));
         if !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
-        self.write(|s| {
-            let _ = s.set_setting(SETTING_ATTEMPT, &unix_now().saturating_mul(1000).to_string());
-            let _ = s.set_setting(SETTING_FAILURES, &failures.saturating_add(1).to_string());
-        });
-        self.imdb_run(plan);
+        self.imdb_run_inner(plan, true);
         true
     }
 
     /// Executa um plano em segundo plano (ignorado se já há um trabalho).
     pub fn imdb_run(&self, plan: ImdbPlan) {
+        self.imdb_run_inner(plan, false);
+    }
+
+    fn imdb_run_inner(&self, plan: ImdbPlan, automatic: bool) {
         {
             let mut s = lock(&self.inner.imdb);
             if s.running {
@@ -281,21 +311,33 @@ impl Runtime {
             }
             *s = ImdbRuntimeState {
                 running: true,
+                automatic,
                 ..ImdbRuntimeState::default()
             };
         }
-        if plan.full || plan.ratings { self.write(|s| { let _ = s.set_setting(SETTING_RESUME, if plan.redo { "redo" } else if plan.full { "full" } else { "ratings" }); }); }
+        let previous = self.write(|s| {
+            let last = s.get_setting(SETTING_ATTEMPT).ok().flatten().unwrap_or_default();
+            let failures = s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let _ = s.set_setting(SETTING_ATTEMPT, &unix_now().saturating_mul(1000).to_string());
+            let _ = s.set_setting(SETTING_FAILURES, &failures.saturating_add(1).to_string());
+            (last, failures)
+        });
+        if plan.full || plan.local || plan.ratings { self.write(|s| { let _ = s.set_setting(SETTING_RESUME, if plan.redo { "redo" } else if plan.full { "full" } else if plan.local { "local" } else { "ratings" }); }); }
         self.inner.emit(RuntimeEvent::ImdbChanged);
         let me = self.clone();
         self.inner.spawn_job("imdb".into(), move |cancel| {
             let r = me.run_imdb(cancel, plan);
             let ok = r.is_ok();
+            if matches!(r, Err(RuntimeError::Cancelled)) && lock(&me.inner.imdb).paused_by_player {
+                me.write(|s| { let _ = s.set_setting(SETTING_ATTEMPT, &previous.0); let _ = s.set_setting(SETTING_FAILURES, &previous.1.to_string()); });
+            }
             // Publica o fim apenas depois de atualizar o plano persistido, para o agendador
             // não iniciar outra execução entre os dois estados.
             if ok { me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); let _ = s.set_setting(SETTING_RESUME, ""); }); }
             {
                 let mut s = lock(&me.inner.imdb);
                 s.running = false;
+                s.automatic = false;
                 s.mode = ImdbMode::Idle;
                 match r {
                     Ok(up_to_date) => {
@@ -325,19 +367,23 @@ impl Runtime {
         });
     }
 
-    /// Cancela a pedido do usuário e adia o automático por um dia.
+    /// Cancela a pedido do usuário e adia o automático por uma hora.
     pub fn imdb_cancel(&self) {
+        { let mut state = lock(&self.inner.imdb); state.paused_by_player = false; state.stopped_explicitly = true; }
         self.write(|s| {
-            let _ = s.set_setting(SETTING_RESUME, "");
-            let _ = s.set_setting(SETTING_CANCEL_UNTIL, &unix_now().saturating_add(AUTO_INTERVAL_SECS).to_string());
+            let _ = s.set_setting(SETTING_CANCEL_UNTIL, &unix_now().saturating_add(STOP_DELAY_SECS).to_string());
         });
         self.cancel("imdb");
     }
 
     /// Interrompe para reprodução, preservando o plano e o recuo existentes.
     pub fn imdb_pause(&self) {
-        self.cancel("imdb");
+        if self.imdb_stop_until().is_some_and(|until| until > unix_now()) { return; }
+        let running = { let mut state = lock(&self.inner.imdb); if state.running && !state.stopped_explicitly { state.paused_by_player = true; true } else { false } };
+        if running { self.cancel("imdb"); }
     }
+
+    pub fn imdb_stop_until(&self) -> Option<i64> { self.read(|s| s.get_setting(SETTING_CANCEL_UNTIL).ok().flatten().and_then(|v| v.parse().ok())) }
 
     /// Casa já os itens indicados (os que o usuário está vendo) com o índice local, se existir.
     /// Só processa chaves ainda na fila. Devolve quantas notas novas entraram.

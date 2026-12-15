@@ -87,7 +87,7 @@ class ImdbViewModelTest : VmTest() {
     @Test fun configuracoesIniciamCancelamEMostramEstimativa() = runTest(dispatcher) {
         val c = StubCore().apply {
             imdbEstimate = 770
-            imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 12u, 1_700_000_000L, true, 3u, 6_000_000uL, true, false)
+            imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 12u, 1_700_000_000L, true, 3u, 6_000_000uL, true, false, false, null)
         }
         val vm = SettingsViewModel(c, dispatcher)
         vm.load(); advanceUntilIdle()
@@ -95,11 +95,12 @@ class ImdbViewModelTest : VmTest() {
         assertEquals(3u, vm.ui.value.imdb?.queue)
         vm.imdbStart(false); advanceUntilIdle()
         vm.imdbCancel(); advanceUntilIdle()
+        vm.imdbSchedule(false); advanceUntilIdle()
         vm.imdbStart(true); advanceUntilIdle()
         vm.imdbSetIndexEnabled(false); advanceUntilIdle()
         vm.imdbSetAuto(false); advanceUntilIdle()
         assertEquals(
-            listOf("imdbStart:false", "imdbCancel", "imdbStart:true", "imdbIndex:false", "imdbAuto:false"),
+            listOf("imdbStart:false", "imdbCancel", "imdbSchedule:false", "imdbStart:true", "imdbIndex:false", "imdbAuto:false"),
             c.calls.filter { it.startsWith("imdb") },
         )
         assertNotNull(vm.ui.value.imdb)

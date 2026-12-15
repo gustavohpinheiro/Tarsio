@@ -18,11 +18,15 @@ use iptv_ratings::tmdb::{estimate_secs, Outcome, TmdbRecord};
 use iptv_ratings::DEFAULT_BASE;
 
 use crate::error::RuntimeError;
-use crate::ratings::SETTING_BASE;
+use crate::ratings::{SETTING_BASE, STOP_DELAY_SECS};
 use crate::{lock, unix_now, Runtime, RuntimeEvent};
 
 const SETTING_AUTO: &str = "tmdb.auto";
 const SETTING_ALL: &str = "tmdb.all";
+const SETTING_PENDING: &str = "tmdb.resume_pending";
+const SETTING_CANCEL_UNTIL: &str = "tmdb.cancel_until";
+const SETTING_RETRY_UNTIL: &str = "tmdb.retry_until";
+pub const SETTING_READY_AT: &str = "tmdb.ready_at";
 /// Base alternativa da API (testes; vazio = oficial).
 pub const SETTING_API_BASE: &str = "tmdb.base_url";
 /// Trabalhadores em paralelo (o limite de 20 requisições/s vale para todos juntos).
@@ -46,6 +50,8 @@ pub enum TmdbPhase {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TmdbRuntimeState {
     pub running: bool,
+    pub paused_by_player: bool,
+    pub stopped_explicitly: bool,
     pub phase: TmdbPhase,
     /// Itens conferidos nesta execução e total da fila.
     pub done: u32,
@@ -225,8 +231,8 @@ impl Runtime {
         let (auto, all) = self.tmdb_flags();
         let (confirmed, checked) = self.read(|s| {
             (
-                s.tmdb_confirmed_count().unwrap_or(0) as u32,
-                s.tmdb_checked_count().unwrap_or(0) as u32,
+                if state.running { 0 } else { s.tmdb_confirmed_count().unwrap_or(0) as u32 },
+                if state.running { 0 } else { s.tmdb_checked_count().unwrap_or(0) as u32 },
             )
         });
         let queue = if state.running {
@@ -248,11 +254,20 @@ impl Runtime {
 
     /// Pedido do usuário. `force` ("Conferir de novo") esquece as conferências e refaz tudo.
     pub fn tmdb_start(&self, force: bool) {
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); });
         self.tmdb_run(force);
     }
 
     pub fn tmdb_cancel(&self) {
+        { let mut state = lock(&self.inner.tmdb); state.paused_by_player = false; state.stopped_explicitly = true; }
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, &unix_now().saturating_add(STOP_DELAY_SECS).to_string()); });
         self.cancel("tmdb");
+    }
+
+    pub fn tmdb_pause(&self) {
+        if self.tmdb_stop_until().is_some_and(|until| until > unix_now()) { return; }
+        let running = { let mut state = lock(&self.inner.tmdb); if state.running && !state.stopped_explicitly { state.paused_by_player = true; true } else { false } };
+        if running { self.cancel("tmdb"); }
     }
 
     /// Política automática (momentos ociosos): há chave, a conferência automática está ligada,
@@ -263,23 +278,27 @@ impl Runtime {
             return false;
         }
         let (auto, all) = self.tmdb_flags();
+        let (pending, deferred) = self.read(|s| (
+            s.get_setting(SETTING_PENDING).ok().flatten().as_deref() == Some("1"),
+            [SETTING_CANCEL_UNTIL, SETTING_RETRY_UNTIL].iter().any(|key| s.get_setting(key).ok().flatten().and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| t > unix_now())),
+        ));
         // só depois de uma primeira passagem do IMDb (a conferência complementa o casamento)
-        if !auto || self.read(|s| s.imdb_updated_at().ok().flatten()).is_none() {
+        if !auto || deferred || (!pending && self.read(|s| s.imdb_updated_at().ok().flatten()).is_none()) {
             return false;
         }
         let work = self.read(|s| {
             s.tmdb_unapplied_count().unwrap_or(0) > 0
                 || s.tmdb_queue(all).map(|q| !q.is_empty()).unwrap_or(false)
         });
-        if work {
+        if work || pending {
             self.tmdb_run(false);
         }
-        work
+        work || pending
     }
 
     /// Chamado ao fim de cada trabalho do IMDb bem-sucedido.
     pub(crate) fn tmdb_after_imdb(&self) {
-        self.tmdb_auto_check();
+        if self.snapshot().screen != iptv_app::state::Screen::Player { self.tmdb_auto_check(); }
     }
 
     fn tmdb_run(&self, force: bool) {
@@ -300,10 +319,13 @@ impl Runtime {
                 ..TmdbRuntimeState::default()
             };
         }
+        self.write(|s| { let _ = s.set_setting(SETTING_PENDING, "1"); let _ = s.set_setting(SETTING_RETRY_UNTIL, "0"); });
         self.inner.emit(RuntimeEvent::TmdbChanged);
         let me = self.clone();
         self.inner.spawn_job("tmdb".into(), move |cancel| {
             let r = me.run_tmdb(&key, cancel, force);
+            if r.is_ok() { me.write(|s| { let _ = s.set_setting(SETTING_PENDING, "0"); let _ = s.set_setting(SETTING_READY_AT, &unix_now().to_string()); }); }
+            else if !matches!(r, Err(RuntimeError::Cancelled)) { me.write(|s| { let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(900).to_string()); }); }
             {
                 let mut s = lock(&me.inner.tmdb);
                 s.running = false;
@@ -371,17 +393,22 @@ impl Runtime {
                 });
             }
         }
-        // aplica as confirmações pendentes (inclusive de execuções anteriores); cancelado também
-        // aplica o que já foi confirmado (a nota vem de um arquivo pequeno, ~9 MB)
-        if self.read(|s| s.tmdb_unapplied_count())? > 0 {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) && result.is_ok() {
+            result = Err(RuntimeError::Cancelled);
+        }
+        // Em pausa, preserva as confirmações e retoma a aplicação quando for tranquilo.
+        let paused_by_player = lock(&self.inner.tmdb).paused_by_player;
+        if (result.is_ok() || !paused_by_player) && self.read(|s| s.tmdb_unapplied_count())? > 0 {
             let fresh = Arc::new(AtomicBool::new(false));
-            let applied = self.apply_tmdb(if result.is_err() { &fresh } else { cancel });
+            let applied = self.apply_tmdb(if result.is_ok() { cancel } else { &fresh });
             if result.is_ok() {
                 result = applied;
             }
         }
         result
     }
+
+    pub fn tmdb_stop_until(&self) -> Option<i64> { self.read(|s| s.get_setting(SETTING_CANCEL_UNTIL).ok().flatten().and_then(|v| v.parse().ok())) }
 
     /// Pede a nota dos títulos confirmados que o banco não conhece e aplica as confirmações.
     fn apply_tmdb(&self, cancel: &Arc<AtomicBool>) -> Result<(), RuntimeError> {
