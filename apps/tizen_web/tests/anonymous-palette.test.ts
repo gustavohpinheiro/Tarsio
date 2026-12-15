@@ -21,7 +21,7 @@ describe('paleta anônima', () => {
   for (const selector of ['body.anonymous', 'body.theme-light.anonymous']) {
     it(`${selector} redefine superfícies e mantém contraste AA`, () => {
       const palette = block(selector);
-      for (const key of ['--bg', '--panel', '--raised', '--line', '--text', '--muted', '--app-gradient', '--surface-gradient', '--menu-gradient', '--surface-border', '--hero-fade', '--detail-fade', '--media-placeholder', '--preview-background', '--overlay-bg']) expect(palette[key], key).toBeTruthy();
+      for (const key of ['--bg', '--panel', '--raised', '--line', '--text', '--muted', '--app-gradient', '--surface-gradient', '--menu-gradient', '--surface-border', '--hero-fade', '--detail-fade', '--media-placeholder', '--preview-background', '--overlay-bg', '--quality-surface']) expect(palette[key], key).toBeTruthy();
       for (const key of Object.keys(block(':root')).filter(k => k.startsWith('--palette-'))) expect(palette[key], key).toBeTruthy();
       const backgrounds = ['--bg', '--panel', '--raised'].map(k => palette[k]);
       for (const key of ['--surface-gradient', '--menu-gradient', '--app-gradient']) backgrounds.push(...(palette[key].match(/#[0-9a-fA-F]{6}\b/g) || []));
