@@ -551,9 +551,9 @@ export class DetailScreen implements Screen {
     if (this.actorItems.length) grid.setFocus(0);
     grid.setActive(true);
     const photoUrl = this.ctx.snap().settings.logos && !this.ctx.isLight() ? tmdbImgUrl(photo, 'w185') : '';
-    const heading = h('div', { style: { display: 'flex', alignItems: 'center', gap: '20px' } },
+    const heading = h('div', { class: 'actor-heading' },
       photoUrl ? lazyImg(photoUrl, 72, 72) : null, h('h1', { text: name }));
-    this.actorScreen = h('div', { class: 'screen', style: { position: 'absolute', top: '0', right: '0', bottom: '0', left: '0', zIndex: '25', background: 'var(--bg, #101018)', padding: '48px 64px' } },
+    this.actorScreen = h('div', { class: 'screen actor-results', style: { position: 'absolute', top: '0', right: '0', bottom: '0', left: '0', zIndex: '25', background: 'var(--bg, #101018)', padding: '48px 64px' } },
       heading, this.actorItems.length ? grid.el : h('p', { class: 'muted', text: tr('actor.empty') }));
     this.el.appendChild(this.actorScreen);
   }

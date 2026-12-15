@@ -2174,7 +2174,12 @@ body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom
 .detail-cast-section { margin-top: 24px; }
 .detail-cast-list { position: relative; display: flex; overflow-x: auto; padding: 18px 18px 22px; }
 .detail-cast-list > * + * { margin-left: 16px; }
-.detail-cast-card { width: 120px; flex: none; padding: 8px; border-radius: 12px; background: var(--panel); border: 2px solid transparent; text-align: center; }
+.detail-cast-card { width: 120px; flex: none; padding: 8px; border-radius: var(--radius); background: var(--panel); border: 3px solid transparent; text-align: center; }
+.detail-cast-card.focus { border-color: var(--accent); outline: none; box-shadow: none; }
+.actor-heading { display: flex; align-items: center; }
+.actor-heading > * + * { margin-left: 20px; }
+.actor-results .poster { border: 3px solid transparent; }
+.actor-results .poster.focus { border-color: var(--accent); outline: none; box-shadow: none; }
 .detail-cast-avatar { position: relative; width: 88px; height: 88px; margin: 0 auto 8px; border-radius: 50%; overflow: hidden; background: var(--raised); display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); }
 .detail-cast-initials { font-size: 26px; font-weight: 700; color: var(--muted); }
 .detail-cast-img { position: absolute; top: 0; left: 0; width: 88px; height: 88px; object-fit: cover; border-radius: 50%; }

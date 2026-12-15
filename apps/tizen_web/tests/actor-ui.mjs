@@ -47,6 +47,7 @@ try {
       const list = screen.el.querySelector('.detail-cast-list'), card = list.querySelector('.detail-cast-card.focus');
       const a = list.getBoundingClientRect(), b = card.getBoundingClientRect();
       const s = getComputedStyle(card), extra = parseFloat(s.outlineWidth) + parseFloat(s.outlineOffset);
+      if (s.borderTopWidth !== '3px' || s.borderTopColor !== getComputedStyle(document.body).getPropertyValue('--accent').trim() && s.borderTopColor !== 'rgb(0, 194, 255)') throw Error('foco do ator não usa borda azul');
       if (b.left - extra < a.left - 1 || b.right + extra > a.right + 1 || b.top - extra < a.top - 1 || b.bottom + extra > a.bottom + 1) throw Error('foco cortado ' + JSON.stringify({a:a.toJSON(), b:b.toJSON(), extra}));
     };
     await frame(); check();
@@ -55,6 +56,8 @@ try {
     screen.onKey('ok'); await frame();
     if (screen.el.querySelectorAll('.poster').length !== 2) throw Error('a grade não tem dois cartões');
     if (screen.el.querySelectorAll('.poster img').length !== 2) throw Error('faltam capas');
+    const focusStyle = getComputedStyle(screen.el.querySelector('.actor-results .poster.focus'));
+    if (focusStyle.borderTopWidth !== '3px' || focusStyle.borderTopColor !== 'rgb(0, 194, 255)') throw Error('foco da grade não usa borda azul');
     screen.refresh(); await frame();
     screen.onKey('ok');
     if (opened.length !== 1 || opened[0].name !== 'Filme') throw Error('OK não abriu o filme');

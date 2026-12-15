@@ -24,6 +24,8 @@ export function incompatibleCss(text) {
 }
 
 export function incompatibleBundle(text) {
+  // Evita `gap` em objetos de estilo JavaScript, inclusive depois da minificação.
+  if (/["']?style["']?\s*:\s*\{\s*(?:[^{}]{0,500},\s*)?["']?(?:gap|rowGap|columnGap)["']?\s*:/.test(text)) return 'propriedade CSS';
   // Sintaxe de objeto JS pode parecer uma declaração CSS; cheque CSS só nos literais do Vite.
   const jsMatch = forbidden.find(([name, pattern]) => !name.endsWith(' CSS') && pattern.test(text));
   if (jsMatch) return jsMatch[0];

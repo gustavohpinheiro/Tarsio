@@ -22,6 +22,10 @@ describe('guarda Chromium 69', () => {
   });
   it('separa seletores CSS de objetos JavaScript minificados', () => {
     expect(incompatibleBundle('({base:is(x),x:Math.min(1,2),y:user.at(1)})')).toBeNull();
+    expect(incompatibleBundle("h('div',{style:{display:'flex', gap:'20px'}})")).toBe('propriedade CSS');
+    expect(incompatibleBundle('h("div",{style:{display:"flex",gap:"20px"}})')).toBe('propriedade CSS');
+    expect(incompatibleBundle('h("div",{style:{gap:"2px"}})')).toBe('propriedade CSS');
+    expect(incompatibleBundle('const rail={gap:22}')).toBeNull();
     expect(incompatibleCss('a:is(.x){}')).toBe('seletor CSS');
     expect(incompatibleBundle('const css=`a:where(.x){}/*$vite$:1*/`')).toBe('seletor CSS');
   });
