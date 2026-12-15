@@ -35,6 +35,8 @@ export interface EpgManagerDeps {
   nowSec: () => number;
   isPlaying: () => boolean;
   onUserDataChanged: () => void;
+  /** Falso desativa o Worker de guia (testes e medi\u00e7\u00f5es da thread principal); o padr\u00e3o usa Worker quando existe. */
+  useWorker?: boolean;
   onUpdated?: (reason: 'sources' | 'bindings' | 'topics') => void;
   status?: (ev: { phase: 'epg' | 'done' | 'error'; sourceId: string; message: string }) => void;
 }
@@ -534,7 +536,7 @@ export class EpgManager {
 
   private async refreshInWorker(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
     signal: AbortSignal, background: boolean, pause: () => Promise<void>): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
-    if (typeof Worker === 'undefined' || !this.raw().epg_stream_begin || !this.raw().epg_adopt_page) return null;
+    if (typeof Worker === 'undefined' || this.d.useWorker === false || !this.raw().epg_stream_begin || !this.raw().epg_adopt_page) return null;
     const worker = await openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled() }], signal);
     if (!worker) return null;
     const control = () => worker.setRefreshControl(background && this.d.isPlaying(), 0);
@@ -632,7 +634,7 @@ export class EpgManager {
 
   private async matchExistingInWorker(incremental: boolean, pause?: () => Promise<void>): Promise<boolean> {
     const raw = this.raw();
-    if (typeof Worker === 'undefined' || !raw.epg_channels_for_match || !raw.epg_restore_binding_page || !raw.epg_clear_bindings || !raw.epg_source_page) return false;
+    if (typeof Worker === 'undefined' || this.d.useWorker === false || !raw.epg_channels_for_match || !raw.epg_restore_binding_page || !raw.epg_clear_bindings || !raw.epg_source_page) return false;
     const worker = await openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled() }]);
     if (!worker) return false;
     const control = () => worker.setRefreshControl(this.d.isPlaying(), 0);
