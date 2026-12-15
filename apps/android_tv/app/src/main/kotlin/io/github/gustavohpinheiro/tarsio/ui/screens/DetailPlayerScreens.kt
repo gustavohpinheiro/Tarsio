@@ -739,9 +739,14 @@ private fun ExpandablePlot(plotText: String, expanded: Boolean, onToggle: () -> 
 @Composable
 private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean, restoreActor: CastMemberInfo?, onRestored: () -> Unit, onSelect: (CastMemberInfo) -> Unit) {
     val colors = TarsioTheme.colors
+    val castListState = rememberLazyListState()
+    LaunchedEffect(restoreActor) {
+        val index = cast.indexOf(restoreActor)
+        if (index >= 0) castListState.scrollToItem(index)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle(stringResource(R.string.detail_cast))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(state = castListState, horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
             items(cast, key = { "${it.name}|${it.character.orEmpty()}" }) { member ->
                 val focusRequester = remember { FocusRequester() }
                 LaunchedEffect(restoreActor) {

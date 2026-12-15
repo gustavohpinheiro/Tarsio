@@ -446,9 +446,10 @@ export class DetailScreen implements Screen {
       el.classList.toggle('focus', focused);
       if (focused && el.parentElement) {
         const list = el.parentElement;
-        if (el.offsetLeft < list.scrollLeft) list.scrollLeft = el.offsetLeft;
-        else if (el.offsetLeft + el.offsetWidth > list.scrollLeft + list.clientWidth) {
-          list.scrollLeft = el.offsetLeft + el.offsetWidth - list.clientWidth;
+        const margin = 16; // folga para escala e contorno do foco
+        if (el.offsetLeft - margin < list.scrollLeft) list.scrollLeft = Math.max(0, el.offsetLeft - margin);
+        else if (el.offsetLeft + el.offsetWidth + margin > list.scrollLeft + list.clientWidth) {
+          list.scrollLeft = el.offsetLeft + el.offsetWidth + margin - list.clientWidth;
         }
       }
     });

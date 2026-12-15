@@ -2172,7 +2172,7 @@ body.theme-light .detail-backdrop::after { background: linear-gradient(to bottom
 .detail .plot.detail-plot-clamped > span:first-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .detail-plot-more { display: block; margin-top: 6px; font-size: 18px; color: var(--accent); font-weight: 600; }
 .detail-cast-section { margin-top: 24px; }
-.detail-cast-list { display: flex; overflow-x: auto; padding: 6px 2px 10px; }
+.detail-cast-list { position: relative; display: flex; overflow-x: auto; padding: 18px 18px 22px; }
 .detail-cast-list > * + * { margin-left: 16px; }
 .detail-cast-card { width: 120px; flex: none; padding: 8px; border-radius: 12px; background: var(--panel); border: 2px solid transparent; text-align: center; }
 .detail-cast-avatar { position: relative; width: 88px; height: 88px; margin: 0 auto 8px; border-radius: 50%; overflow: hidden; background: var(--raised); display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); }
