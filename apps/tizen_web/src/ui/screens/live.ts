@@ -85,17 +85,14 @@ export class LiveScreen extends MainScreen {
     this.chView = new VirtualView<Item>({
       rowH: 76,
       viewportH: 748,
-      focusRerender: () => this.ctx.isLight(),
       showPosition: true,
-      render: (el, it, i) => {
+      render: (el, it) => {
         el.className = 'vcell row focusable';
         el.textContent = '';
         if (!it) return;
         el.appendChild(h('span', { class: 'num', text: it.n ? String(it.n) : '' }));
-        const light = this.ctx.isLight();
-        const showLogo =
-          this.ctx.snap().settings.logos || (light && i === this.chView?.focusIndex && this.sub === 'channels');
-        if (showLogo || !light) el.appendChild(lazyImg(showLogo ? it.logo : null, 56, 56, 'logo'));
+        const showLogo = this.ctx.snap().settings.logos;
+        if (showLogo) el.appendChild(lazyImg(it.logo, 56, 56, 'logo'));
         const nn = this.nowNextOf(it);
         el.appendChild(
           h(
