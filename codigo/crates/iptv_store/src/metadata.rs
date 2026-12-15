@@ -5,6 +5,7 @@ use iptv_ratings::{item_key, Kind as RatingKind};
 use rusqlite::{params, OptionalExtension};
 
 use crate::error::Result;
+use crate::taste::{self, ItemTaste};
 use crate::{now_unix, Store};
 
 fn kind_key(kind: MetadataKind) -> &'static str {
@@ -70,12 +71,13 @@ impl Store {
         if total as usize > METADATA_MAX_ENTRIES {
             let excess = total - METADATA_MAX_ENTRIES as i64;
             tx.execute(
-                "DELETE FROM media_metadata WHERE rowid IN (
-                    SELECT rowid FROM media_metadata ORDER BY accessed_at ASC LIMIT ?1
+                "DELETE FROM media_metadata WHERE (kind, source_id, item_id) IN (
+                    SELECT kind, source_id, item_id FROM media_metadata ORDER BY accessed_at ASC LIMIT ?1
                 )",
                 params![excess],
             )?;
         }
+        taste::upsert(&tx, kind, source_id, item_id, &ItemTaste::from_metadata(meta), now)?;
         tx.commit()?;
         Ok(())
     }
@@ -114,6 +116,7 @@ impl Store {
 
     pub fn clear_media_metadata(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM media_metadata", [])?;
+        self.conn.execute("DELETE FROM item_taste", [])?;
         Ok(())
     }
 }

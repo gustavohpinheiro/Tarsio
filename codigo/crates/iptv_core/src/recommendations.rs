@@ -264,12 +264,18 @@ impl CategoryNormalizer {
 /// Uma reprodução completa vale 3; parcial vale até 1,5; favorito e voto positivo somam 1 e 3.
 /// O voto negativo subtrai 4. A contribuição decai pela metade a cada 30 dias.
 pub fn signal_weight(signal: &Signal, now: i64) -> f64 {
-    let fraction = signal.fraction.clamp(0.0, 1.0);
+    weight_of(signal.fraction, signal.favorite, signal.vote, signal.at, now)
+}
+
+/// Mesma conta de [`signal_weight`] a partir dos dados soltos, para estimar o peso de um sinal
+/// antes de montar seus atributos (perfis grandes só precisam resolver os mais fortes).
+pub fn weight_of(fraction: f64, favorite: bool, vote: i8, at: i64, now: i64) -> f64 {
+    let fraction = fraction.clamp(0.0, 1.0);
     let watched = if fraction >= 0.9 { 3.0 } else { 1.5 * fraction };
     let raw = watched
-        + if signal.favorite { 1.0 } else { 0.0 }
-        + f64::from(signal.vote.clamp(-1, 1)) * if signal.vote < 0 { 4.0 } else { 3.0 };
-    raw * 2f64.powf(-((now.saturating_sub(signal.at).max(0) as f64) / (30.0 * 86400.0)))
+        + if favorite { 1.0 } else { 0.0 }
+        + f64::from(vote.clamp(-1, 1)) * if vote < 0 { 4.0 } else { 3.0 };
+    raw * 2f64.powf(-((now.saturating_sub(at).max(0) as f64) / (30.0 * 86400.0)))
 }
 
 fn similarity(a: &Attributes, ac: &Credits, b: &Attributes, bc: &Credits) -> f64 {

@@ -18,6 +18,7 @@ mod prefix;
 mod ratings;
 mod reclass;
 mod recommendations;
+mod taste;
 mod tmdb;
 mod user;
 
@@ -34,6 +35,7 @@ pub use extras::RecentItem;
 pub use ratings::ImdbRating;
 pub use reclass::ReclassStats;
 pub use recommendations::{RecommendedCatalogItem, RecommendationMatch};
+pub use taste::ItemTaste;
 pub use tmdb::TmdbApplied;
 pub use user::{HistoryProgressRow, Profile, Progress, DEFAULT_PROFILE_ID};
 
