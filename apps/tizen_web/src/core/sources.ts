@@ -650,34 +650,55 @@ export class SourceLoader {
     const lazyIndex: EpisodeIndex = { anchor: lazyCache.anchor, count: 0, pages: 0, series: Object.create(null) as Record<string, number[]> };
     let writeEpisodeIndex = sidecar && !!raw.load_cached_series_episodes;
     const current = () => !this.d.cancelSignal?.()?.aborted && raw.parsed_cache_epoch?.() === epoch && (this.parsedGeneration.get(s.id) ?? 0) === gen && this.d.sourceExists?.(s.id) !== false;
+    const episodePageSamples = new TimingSamples();
+    const episodeParseSamples = new TimingSamples();
+    let episodeBundleMs = 0, episodeBundleCount = 0, episodeBundleMax = 0;
+    let episodeStoreMs = 0, episodeStoreCount = 0, episodeStoreMax = 0;
     try {
       let bundle = new ParsedBundleWriter(this.d.core.codec ?? null, !this.d.offThread);
       for (const kind of ['meta_live', 'meta_vod', 'meta_series', 'live', 'vod', 'series', ...(sidecar ? ['detail_vod', 'detail_series'] : []), 'episodes']) {
-        let offset = 0, done = false, emitted = false;
+        let offset = 0, done = false, emitted = false, sliceStart = performance.now();
         while (!done) {
-          if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
+          if (!this.d.offThread || offset === 0 || performance.now() - sliceStart >= 24) {
+            if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
+            sliceStart = performance.now();
+          }
           if (!published) this.checkCancelled();
           if (!current()) throw new Error('geração alterada');
           // Episódios têm representação tipada compacta; índices visíveis usam fatias menores.
           const detail = kind.startsWith('detail_');
-          const limit = compact && (kind === 'episodes' || kind === 'vod' || detail) ? 128 : 64;
-          const page = detail ? raw.parsed_cache_plot_page!(s.id, kind, offset, limit) : sidecar ? raw.parsed_cache_page_light!(s.id, kind, offset, limit, template) : compact ? raw.parsed_cache_page_compact!(s.id, kind, offset, limit, template) : raw.parsed_cache_page(s.id, kind, offset, limit);
-          const info = JSON.parse(page) as { next: number; done: boolean; rows: unknown[] };
+          const limit = kind === 'episodes' && this.d.offThread ? 2048 : compact && (kind === 'episodes' || kind === 'vod' || detail) ? 128 : 64;
+          const getPage = () => detail ? raw.parsed_cache_plot_page!(s.id, kind, offset, limit) : sidecar ? raw.parsed_cache_page_light!(s.id, kind, offset, limit, template) : compact ? raw.parsed_cache_page_compact!(s.id, kind, offset, limit, template) : raw.parsed_cache_page!(s.id, kind, offset, limit);
+          const page = kind === 'episodes' ? episodePageSamples.sample(getPage) : getPage();
+          const parse = () => JSON.parse(page) as { next: number; done: boolean; rows: unknown[]; series?: string[] };
+          const info = kind === 'episodes' ? episodeParseSamples.sample(parse) : parse();
           if (['live', 'vod', 'series', 'episodes'].includes(kind)) counts[kind] += info.rows.length;
           if (kind === 'episodes' && writeEpisodeIndex) {
             try {
-              const compactPage = JSON.parse(page) as { series: string[]; rows: unknown[] };
-              if (!Array.isArray(compactPage.series) || compactPage.series.some(id => typeof id !== 'string' || !id.startsWith(s.id + ':'))) throw new Error('página inválida');
+              if (!Array.isArray(info.series) || info.series.some(id => typeof id !== 'string' || !id.startsWith(s.id + ':'))) throw new Error('página inválida');
               const number = lazyIndex.pages++;
-              for (const id of compactPage.series) (lazyIndex.series[id] ??= []).push(number);
-              lazyIndex.count += compactPage.rows.length;
-              await this.d.blobs.put(this.episodePageKey(s.id, lazyCache, number), enc(page), this.d.cancelSignal?.());
+              for (const id of info.series) (lazyIndex.series[id] ??= []).push(number);
+              lazyIndex.count += info.rows.length;
+              const started = performance.now();
+              try { await this.d.blobs.put(this.episodePageKey(s.id, lazyCache, number), enc(page), this.d.cancelSignal?.()); }
+              finally { const ms = performance.now() - started; episodeStoreMs += ms; episodeStoreCount++; episodeStoreMax = Math.max(episodeStoreMax, ms); }
             } catch { writeEpisodeIndex = false; }
           }
-          if (!detail || info.rows.length || (info.done && !emitted)) { await bundle.push(kind, enc(page)); emitted = true; }
+          if (!detail || info.rows.length || (info.done && !emitted)) {
+            if (kind === 'episodes') {
+              const started = performance.now();
+              try { await bundle.push(kind, enc(page)); }
+              finally { const ms = performance.now() - started; episodeBundleMs += ms; episodeBundleCount++; episodeBundleMax = Math.max(episodeBundleMax, ms); }
+            } else await bundle.push(kind, enc(page));
+            emitted = true;
+          }
           if (!Number.isInteger(info.next) || info.next < offset || (!info.done && info.next === offset)) throw new Error('página inválida');
           done = info.done; offset = info.next;
-          await tick();
+          if (!this.d.offThread || performance.now() - sliceStart >= 24) {
+            await tick();
+            if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
+            sliceStart = performance.now();
+          }
         }
         if (kind === 'meta_series' || kind === 'vod' || kind === 'live' || kind === 'series' || kind === 'detail_series' || kind === 'episodes') {
           if (published) await this.waitUntilIdleAfterCommit(current); else await this.waitUntilIdle(current);
@@ -713,6 +734,11 @@ export class SourceLoader {
       if ((error as { name?: string } | null)?.name === 'QuotaExceededError') this.d.store.save(backoffKey, this.d.nowSec() + 24 * 3600);
       for (const p of parts) { try { await this.d.blobs.delete(p.key); } catch { /* limpeza posterior */ } await tick(); }
       return false;
+    } finally {
+      episodePageSamples.flush('cache.episodes.page');
+      episodeParseSamples.flush('cache.episodes.parse');
+      if (episodeBundleCount) recordTiming('cache.episodes.bundle', episodeBundleMs, episodeBundleCount, episodeBundleMax);
+      if (episodeStoreCount) recordTiming('cache.episodes.sidecar', episodeStoreMs, episodeStoreCount, episodeStoreMax);
     }
   }
 
@@ -1844,3 +1870,4 @@ export class SourceLoader {
 function nextFrame(): Promise<void> {
   return new Promise((r) => setTimeout(r, 16));
 }
+
