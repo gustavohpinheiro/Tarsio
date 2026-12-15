@@ -13,7 +13,7 @@
 
 import ratingsImportWorkerUrl from './ratings-import-worker.ts?worker&url';
 import type { BlobStore, Store } from './storage';
-import { timeSync, TimingSamples } from './timings';
+import { recordTiming, timeSync, TimingSamples } from './timings';
 import { concatAsync } from './blobs';
 import { abortable, cancellation, type Net, type ResponseLike } from './net';
 import type { EngineApi, ImdbJobApi } from '../types';
@@ -114,6 +114,9 @@ export interface RangeResult {
   status: number;
   start?: number;
   validator?: string;
+  /** Cabeçalhos originais (o fluxo segmentado os repassa como se fosse a resposta única). */
+  etag?: string;
+  lastModified?: string;
 }
 
 export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal) => Promise<RangeResult>;
@@ -169,7 +172,7 @@ export const xhrRange: RangeFn = (url, from, to, signal) =>
       const bytes = new Uint8Array(xhr.response as ArrayBuffer);
       const etag = xhr.getResponseHeader('etag');
       const validator = etag && !/^W\//i.test(etag) ? etag : xhr.getResponseHeader('last-modified');
-      resolve({ bytes, total: m ? Number(m[2]) : xhr.status === 200 ? bytes.length : 0, status: xhr.status, start: m ? Number(m[1]) : undefined, validator: validator || undefined });
+      resolve({ bytes, total: m ? Number(m[2]) : xhr.status === 200 ? bytes.length : 0, status: xhr.status, start: m ? Number(m[1]) : undefined, validator: validator || undefined, etag: etag || undefined, lastModified: xhr.getResponseHeader('last-modified') || undefined });
     };
     xhr.onerror = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('falha de rede')); };
     xhr.onabort = () => { signal?.removeEventListener('abort', onAbort); if (!rejectedWhole) reject(new Error('cancelado')); };
@@ -247,6 +250,140 @@ export async function pumpRanges(
     o.onBytes?.(from, total);
     if (total > 0 && from >= total) return;
     if (r.bytes.length < chunk && total === 0) return;
+  }
+}
+
+/** Faixas simultâneas por arquivo grande (CDN do IMDb). 1 desliga; a TV antiga usa 2. */
+export const DEFAULT_SEGMENTS = 2;
+export const MAX_SEGMENTS = 3;
+const SEGMENTS_KEY = 'imdb-segments';
+
+export function clampSegments(n: unknown): number {
+  const v = Math.floor(Number(n));
+  return Number.isFinite(v) ? Math.max(1, Math.min(MAX_SEGMENTS, v)) : DEFAULT_SEGMENTS;
+}
+
+/** A primeira faixa não serviu para segmentar: quem chamou volta ao fluxo único. */
+export class SegmentedFallbackError extends Error {
+  /** `true` = o servidor não entende Range (não adianta tentar de novo); `false` = falha de rede passageira. */
+  constructor(readonly definitive: boolean, message: string) { super(message); this.name = 'SegmentedFallbackError'; }
+}
+
+/** O arquivo mudou no meio do download: não adianta repetir a faixa. */
+export class RangeChangedError extends Error {
+  constructor() { super('arquivo do IMDb mudou durante o download'); this.name = 'RangeChangedError'; }
+}
+
+export interface SegmentHead { total: number; etag: string; lastModified: string; validator: string }
+
+/** Cabeçalhos da primeira faixa no formato de uma resposta única (para assinatura e validação por arquivo). */
+function headResponse(h: SegmentHead): ResponseLike {
+  const etag = h.etag || (h.lastModified ? '' : h.validator);
+  const values: Record<string, string> = { etag, 'last-modified': h.lastModified, 'content-length': String(h.total) };
+  return { ok: true, status: 200, headers: { get: (n: string) => values[n.toLowerCase()] || null }, arrayBuffer: async () => new ArrayBuffer(0) };
+}
+
+/**
+ * Download segmentado (ideia dos gerenciadores de download): o arquivo é cortado em faixas de `chunk`
+ * bytes, até `concurrency` faixas vêm ao mesmo tempo, e os bytes chegam ao `sink` sempre em ordem.
+ *
+ * - Memória limitada: faixas em voo + faixas prontas esperando a vez nunca passam de `concurrency + 1`
+ *   (a faixa que o consumidor está processando conta; com 2 faixas e 8 MB são ~24 MB no máximo).
+ * - Cada faixa tem a própria retomada (3 tentativas) e é validada: 206, início, tamanho do arquivo,
+ *   ETag/Last-Modified iguais ao da primeira e quantidade de bytes esperada.
+ * - A primeira faixa é a sondagem: se o servidor ignorar Range, limitar a resposta ou falhar, lança
+ *   `SegmentedFallbackError` antes de entregar qualquer byte e o chamador usa o fluxo único.
+ *
+ * Só para CDNs públicas (IMDb). Nunca use com o servidor do provedor de IPTV.
+ */
+export async function pumpSegmented(
+  url: string,
+  sink: (c: Uint8Array) => void,
+  o: {
+    range: RangeFn; chunk?: number; concurrency?: number; signal?: AbortSignal;
+    onBytes?: (n: number, total: number) => void; onHead?: (h: SegmentHead) => void;
+  },
+): Promise<void> {
+  const chunk = o.chunk ?? RANGE_CHUNK;
+  const concurrency = clampSegments(o.concurrency ?? DEFAULT_SEGMENTS);
+  const scope = networkScope(o.signal);
+  const feed = slicedFeeder(sink);
+  let total = 0;
+  let validator: string | undefined;
+  let inFlight = 0;
+  let started = 1;
+  let consumed = 0;
+  let pieces = 1;
+  const promises = new Map<number, Promise<RangeResult>>();
+
+  const fetchPiece = async (idx: number): Promise<RangeResult> => {
+    const from = idx * chunk;
+    for (let attempt = 0; ; attempt++) {
+      const piece = networkScope(scope.signal);
+      try {
+        const r = await networkWait(o.range(url, from, from + chunk - 1, piece.signal), piece.abort, piece.signal);
+        if (r.status !== 206 || r.start !== from || !r.total) throw new RangeUnsupportedError();
+        if (idx > 0 && (r.total !== total || validator !== r.validator)) throw new RangeChangedError();
+        const expected = Math.min(chunk, r.total - from);
+        if (r.bytes.length !== expected) throw new Error('faixa incompleta');
+        return r;
+      } catch (error) {
+        if (scope.signal.aborted || error instanceof RangeUnsupportedError || error instanceof RangeChangedError || attempt >= 2) throw error;
+        await abortable(new Promise<void>(resolve => setTimeout(resolve, 250 * (attempt + 1))), scope.signal);
+      } finally { piece.close(); }
+    }
+  };
+
+  const launch = (): void => {
+    while (started < pieces && inFlight < concurrency && started - consumed < concurrency + 1) {
+      const idx = started++;
+      inFlight++;
+      const p = fetchPiece(idx);
+      const done = (): void => { inFlight--; launch(); };
+      p.then(done, done);
+      p.catch(() => {});
+      promises.set(idx, p);
+    }
+  };
+
+  const t0 = nowMs();
+  let waited = 0;
+  let fed = 0;
+  let from = 0;
+  try {
+    let first: RangeResult;
+    try {
+      first = await fetchPiece(0);
+    } catch (error) {
+      if (scope.signal.aborted) throw new Error('cancelado');
+      throw new SegmentedFallbackError(error instanceof RangeUnsupportedError || (error instanceof Error && error.message === 'faixa incompleta'), error instanceof Error ? error.message : 'falha de rede');
+    }
+    total = first.total;
+    validator = first.validator;
+    pieces = Math.max(1, Math.ceil(total / chunk));
+    o.onHead?.({ total, etag: first.etag ?? '', lastModified: first.lastModified ?? '', validator: first.validator ?? '' });
+    promises.set(0, Promise.resolve(first));
+    launch();
+    for (let i = 0; i < pieces; i++) {
+      if (scope.signal.aborted) throw new Error('cancelado');
+      const w0 = nowMs();
+      const r = await promises.get(i)!;
+      waited += nowMs() - w0;
+      promises.delete(i);
+      const f0 = nowMs();
+      await feed(r.bytes);
+      fed += nowMs() - f0;
+      from += r.bytes.length;
+      consumed++;
+      o.onBytes?.(from, total);
+      launch();
+    }
+  } finally {
+    scope.abort();
+    scope.close();
+    recordTiming('background.imdb.range.wait', waited, pieces, 0);
+    recordTiming('background.imdb.range.feed', fed, pieces, 0);
+    recordTiming('background.imdb.range.total', nowMs() - t0, concurrency, 0);
   }
 }
 
@@ -689,17 +826,54 @@ export class ImdbManager {
     this.emit();
   }
 
-  /** Entrega o recurso `url` ao `sink`: por fluxo quando a TV tem; senão por faixas de 8 MB. */
+  /** Faixas simultâneas (chave `imdb-segments` do armazenamento; padrão 2, máximo 3, 1 desliga). */
+  private segments(): number {
+    return clampSegments(this.d.store.load<number>(SEGMENTS_KEY, DEFAULT_SEGMENTS));
+  }
+
+  /** `false` depois que o servidor mostrou não aceitar Range: não repete a sondagem a cada arquivo. */
+  private segmentsOk: boolean | undefined;
+
+  /**
+   * Tenta o download segmentado só para o IMDb (nunca provedor de IPTV). Devolve `true` se baixou tudo;
+   * `false` se o servidor não serve (nada foi entregue) e o fluxo único deve assumir.
+   */
+  private async pumpSegments(
+    url: string,
+    sink: (c: Uint8Array) => void,
+    onBytes: (n: number, total: number) => void,
+    onRes: ((r: ResponseLike) => void) | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const concurrency = this.segments();
+    if (concurrency < 2 || this.segmentsOk === false || this.d.localDir().trim() || !(this.d.range || typeof XMLHttpRequest !== 'undefined')) return false;
+    try {
+      await pumpSegmented(this.d.net.resolve(url), sink, {
+        range: this.d.range ?? xhrRange, concurrency, signal, onBytes,
+        onHead: h => onRes?.(headResponse(h)),
+      });
+      this.segmentsOk = true;
+      return true;
+    } catch (error) {
+      if (!(error instanceof SegmentedFallbackError)) throw error;
+      if (error.definitive) this.segmentsOk = false;
+      return false;
+    }
+  }
+
+  /** Entrega o recurso `url` ao `sink`: por faixas simultâneas quando a CDN deixa; senão por fluxo ou faixas de 8 MB. */
   private async pump(
     url: string,
     sink: (c: Uint8Array) => void,
     onBytes: (n: number, total: number) => void,
     onRes?: (r: ResponseLike) => void,
     sig?: AbortSignal,
+    allowSegments = true,
   ): Promise<void> {
     const scope = networkScope(sig ?? this.ctl?.signal);
     const { signal, abort } = scope;
     try {
+      if (allowSegments && await this.pumpSegments(url, sink, onBytes, onRes, signal)) return;
       const res = await networkWait(this.d.net.open(url, { signal }), abort, signal);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       onRes?.(res);
@@ -723,6 +897,7 @@ export class ImdbManager {
         (n, total) => o.onFraction?.(Math.min(1, n / (total || IMDB_APPROX[2]))),
         undefined,
         o.signal,
+        false, // ~9 MB: uma sondagem a mais não compensa
       );
       job.end();
       return job.finish();
