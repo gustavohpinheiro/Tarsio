@@ -1,5 +1,85 @@
-# Retransmissor
+# Hospede seu retransmissor
 
-O Worker encaminha quadros binários opacos; a cifra é feita pelos clientes.
-Consulte `../referência interna38_relatorio_retransmissor.md` antes de publicar. A
-implantação depende de auditoria e é feita pelo responsável pela conta.
+[English version](README.en.md)
+
+Este Worker serve a página do celular e retransmite quadros cifrados ponta a ponta entre celular e TV por WebSocket. Ele não baixa fontes nem guarda playlists; com os clientes oficiais, não vê seu conteúdo. O QR leva uma semente secreta no fragmento da URL, que não é enviado nas requisições; os clientes derivam as chaves e cifram os dados. O servidor não consegue exigir que clientes não oficiais cifrem seus quadros.
+
+## Segurança
+
+A TV registra a sala antes de mostrar o QR. O token de entrada, derivado separadamente da chave de cifra, é enviado no subprotocolo WebSocket; a sala guarda seu hash SHA-256. A TV pode revogar com outro segredo: o servidor encerra as conexões e impede reabertura da sala. Se a TV estiver offline, a chave antiga deixa de valer nela imediatamente, mas o encerramento remoto pode esperar a desconexão ou expiração. A sala expira após 90 dias; renovar exige outro QR.
+
+O servidor vê metadados, token de entrada e tamanhos, não a semente; quem o controla pode interromper a sala ou ocupar um papel. Quem controla a publicação também pode alterar a página do celular e roubar o segredo: confie no publicador e verifique a integridade antes de abrir o QR. A página fixa hashes SRI dos scripts, mas isso não protege contra alteração do próprio HTML. O [relatório de segurança](../referência interna38_relatorio_retransmissor.md) explica a verificação independente do HTML, riscos de repetição e demais limites. Proteja também o QR e os dispositivos pareados.
+
+Os limites do código incluem 60 conexões e 10 criações por minuto por IP e localidade, 100 novas salas por minuto globalmente, quadros de até 64 KiB e 120 mensagens por minuto por conexão. Cada sala aceita uma conexão por papel. Respostas incluem CSP restritiva, HSTS, `no-store` e outras proteções; a página exige origem compatível.
+
+## Pré-requisitos
+
+- Conta Cloudflare, inclusive plano gratuito, e acesso ao painel para ativar Workers.
+- Node.js e npm compatíveis com o Wrangler instalado pelo projeto; `npx` acompanha o npm. Não é preciso instalar Wrangler globalmente.
+- Git e uma cópia deste repositório.
+
+O projeto usa Durable Objects com armazenamento SQLite e bindings Rate Limiting. Verifique disponibilidade no plano gratuito, cotas diárias de requisições, limites de Durable Objects, WebSockets, armazenamento e preços atuais na documentação oficial de [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) e [Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). As cotas da plataforma são independentes dos limites de abuso acima e podem mudar.
+
+## Publicar do zero
+
+1. Clone o repositório usando a URL disponibilizada para ele e entre no diretório:
+
+   ```sh
+   git clone <URL-DO-REPOSITORIO>
+   cd <DIRETORIO-CLONADO>/apps/relay
+   npm ci
+   ```
+
+2. Execute `npx wrangler login` e autorize a sua conta no navegador. Edite `name` em `wrangler.toml` para um nome adequado à sua implantação. Confira os `namespace_id` conforme a seção de configuração.
+3. Execute `npm test` para testar e `npm run build` para verificar o pacote sem publicá-lo. Publique com `npx wrangler deploy`.
+4. No painel Cloudflare, ative o subdomínio `workers.dev` da sua conta se necessário, ou configure um domínio próprio e a rota apropriada conforme a [documentação de rotas](https://developers.cloudflare.com/workers/configuration/routing/). Use HTTPS. Um endereço de exemplo fictício é `https://meu-servidor.exemplo.workers.dev`.
+5. Abra a origem HTTPS no navegador: `GET /` deve mostrar a página do celular. Não há rota de saúde dedicada. Uma página acessível confirma a publicação dos arquivos, não o pareamento: teste também com uma TV e um celular.
+
+## Configuração do Wrangler
+
+| Item | Função |
+| --- | --- |
+| `name` | Nome do Worker; escolha antes de publicar. Renomear depois pode criar outro Worker e outra origem: atualize os apps e confira o estado e as rotas na conta. |
+| `main` | Ponto de entrada `src/index.js`. |
+| `compatibility_date` | Fixa o comportamento de compatibilidade do runtime; atualize conscientemente e teste. |
+| `rules` | Importa HTML, `phone.js` e `protocol.js` como texto; `fallthrough` permite aplicar regras seguintes. |
+| `durable_objects.bindings` | `ROOMS` aponta para a classe `Room`, uma sala por identificador; `ADMISSION` aponta para `Admission`, contador global de novas salas. Os nomes são usados pelo código. |
+| `migrations` | `v1` cria `Room` e `v2` cria `Admission` como classes SQLite. Preserve tags e histórico de migração já publicados; alterações de classes exigem migração apropriada. |
+| `ratelimits` | `CONNECTION_LIMIT` e `CREATION_LIMIT` são bindings usados pelo código; seus limites e períodos estão em `simple`. Cada `namespace_id` identifica contadores: escolha IDs distintos dos usados por outros bindings na conta para evitar compartilhamento acidental. |
+
+Renomear bindings ou classes exige mudanças correspondentes no código e, para classes implantadas, migração apropriada; não basta editar o TOML. Alterar IDs de rate limit muda os contadores usados. O `name` não é uma senha, e não há credenciais neste arquivo.
+
+## Conectar os aplicativos
+
+Use a origem HTTPS pública, sem caminho nem barra final, por exemplo `https://meu-servidor.exemplo.workers.dev`. É configuração pública, não coloque segredos nela. Sem URL válida o recurso fica desligado; gere e instale novo build após mudar a origem.
+
+No diretório `apps/tizen_web`, depois dos pré-requisitos e preparação descritos no [README do Tizen](../tizen_web/README.md), em shell POSIX:
+
+```sh
+export VITE_RELAY_URL=https://meu-servidor.exemplo.workers.dev
+npm run build
+npm run package:tizen
+```
+
+No diretório `apps/android_tv`, após preparar o ambiente conforme o [README do Android](../android_tv/README.md):
+
+```sh
+export TARSIO_RELAY_URL=https://meu-servidor.exemplo.workers.dev
+./gradlew assembleDebug
+```
+
+O Android lê `TARSIO_RELAY_URL` do ambiente no build, não de propriedade Gradle. No PowerShell, defina as variáveis com `$env:VITE_RELAY_URL = 'https://meu-servidor.exemplo.workers.dev'` ou `$env:TARSIO_RELAY_URL = 'https://meu-servidor.exemplo.workers.dev'`; no Windows use `./gradlew.bat assembleDebug`.
+
+## Operação e custos
+
+Para atualizar, obtenha a revisão desejada do repositório, execute `npm ci`, `npm test` e `npx wrangler deploy` em `apps/relay`. Para acompanhar logs, use `npx wrangler tail` no mesmo diretório; trate logs e metadados como sensíveis. Para remover a implantação, use `npx wrangler delete` e confirme as instruções apresentadas; confira também rotas, domínio e dados de Durable Objects no painel e na documentação Cloudflare. Remover o serviço interrompe os pareamentos.
+
+Monitore uso e cobrança no painel. Requisições, mensagens, alarmes e armazenamento podem consumir cotas; hibernação não elimina todos os custos. Se atingir um limite, confira o tipo de cota, aguarde sua renovação ou avalie o plano pago e seus preços, e investigue tráfego abusivo. Respostas HTTP 429 também podem indicar os limites próprios acima; reduzir tentativas e aguardar ajuda nesses casos.
+
+## Próximos serviços
+
+Planejado para perto do lançamento: proxy TMDb com cache D1 e casamento diferencial de notas no mesmo Worker. Ainda não estão implementados aqui. A futura chave deve ser guardada como segredo, usando `npx wrangler secret put <NOME_DO_SEGREDO>` quando o serviço e o nome estiverem definidos; não a coloque no repositório.
+
+## Pendência de verificação
+
+Nesta cópia em Windows, `npm test` encontrou divergência entre o hash SRI de `protocol.js` no HTML e o hash dos bytes locais. Verifique os finais de linha e os bytes efetivamente publicados, revise e corrija a integridade antes do deploy; não presuma que a página carregará o módulo corretamente. Os demais 18 testes passaram nesta execução.

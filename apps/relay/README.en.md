@@ -1,0 +1,85 @@
+# Host your own relay
+
+[Versão em português](README.md)
+
+This Worker serves the phone page and relays end-to-end encrypted frames between phone and TV over WebSockets. It does not fetch sources or store playlists; with the official clients it cannot see their contents. The QR carries a secret seed in the URL fragment, which is not sent in requests; clients derive keys and encrypt the data. The server cannot enforce encryption by unofficial clients.
+
+## Security
+
+The TV registers the room before displaying the QR. The admission token, derived separately from the encryption key, travels in the WebSocket subprotocol; the room stores its SHA-256 hash. The TV can revoke the room using a separate secret: the server closes the connections and prevents reopening. If the TV is offline, the old key immediately stops working on the TV, but remote closure may wait for disconnection or expiry. Rooms expire after 90 days; renewal requires another QR.
+
+The server sees metadata, admission token and sizes, but not the seed; its operator can interrupt the room or occupy a role. Whoever controls deployment can also change the phone page and steal the secret: trust the publisher and verify integrity before opening the QR. The page pins SRI hashes for scripts, but that does not protect against changes to the HTML itself. The [security report](../referência interna38_relatorio_retransmissor.md) explains independent HTML verification, replay limitations and other risks. Protect the QR and paired devices too.
+
+Code limits include 60 connections and 10 creation requests per minute per IP and location, 100 new rooms per minute globally, frames up to 64 KiB and 120 messages per minute per connection. Each room accepts one connection per role. Responses include a restrictive CSP, HSTS, `no-store` and other protections; the phone page requires a compatible origin.
+
+## Requirements
+
+- A Cloudflare account, including the free plan, and dashboard access to enable Workers.
+- Node.js and npm compatible with the project's Wrangler; `npx` comes with npm. A global Wrangler installation is unnecessary.
+- Git and a copy of this repository.
+
+The project uses SQLite-backed Durable Objects and Rate Limiting bindings. Check free-plan availability, daily request quotas, Durable Object, WebSocket and storage limits, and current prices in the official [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) documentation. Platform quotas are separate from the abuse limits above and may change.
+
+## Deploy from scratch
+
+1. Clone the repository using its provided URL and enter the directory:
+
+   ```sh
+   git clone <REPOSITORY-URL>
+   cd <CLONED-DIRECTORY>/apps/relay
+   npm ci
+   ```
+
+2. Run `npx wrangler login` and authorize your account in the browser. Set `name` in `wrangler.toml` to a suitable deployment name. Check the `namespace_id` values as described below.
+3. Run `npm test` and `npm run build` to test and check the bundle without publishing. Deploy with `npx wrangler deploy`.
+4. In the Cloudflare dashboard, enable your account's `workers.dev` subdomain if needed, or configure a custom domain and appropriate route following the [routing documentation](https://developers.cloudflare.com/workers/configuration/routing/). Use HTTPS. A fictional example is `https://meu-servidor.exemplo.workers.dev`.
+5. Open the HTTPS origin in a browser: `GET /` should show the phone page. There is no dedicated health endpoint. Loading the page confirms the files were deployed, not that pairing works: also test with a TV and phone.
+
+## Wrangler configuration
+
+| Item | Purpose |
+| --- | --- |
+| `name` | Worker name; choose it before deployment. Renaming later can create another Worker and origin: update the apps and check state and routes in the account. |
+| `main` | Entry point, `src/index.js`. |
+| `compatibility_date` | Pins runtime compatibility behavior; update deliberately and test. |
+| `rules` | Imports HTML, `phone.js` and `protocol.js` as text; `fallthrough` allows subsequent rules to apply. |
+| `durable_objects.bindings` | `ROOMS` points to `Room`, one room per identifier; `ADMISSION` points to `Admission`, the global new-room counter. These names are used by the code. |
+| `migrations` | `v1` creates `Room` and `v2` creates `Admission` as SQLite classes. Preserve deployed tags and migration history; class changes require an appropriate migration. |
+| `ratelimits` | `CONNECTION_LIMIT` and `CREATION_LIMIT` are bindings used by the code; limits and periods are in `simple`. Each `namespace_id` identifies counters: choose IDs distinct from other bindings in the account to avoid accidental sharing. |
+
+Renaming bindings or classes requires corresponding code changes and, for deployed classes, an appropriate migration; editing TOML alone is insufficient. Changing rate-limit IDs changes which counters are used. `name` is not a secret, and this file contains no credentials.
+
+## Connect the apps
+
+Use the public HTTPS origin, without a path or trailing slash, for example `https://meu-servidor.exemplo.workers.dev`. This is public configuration; do not put secrets in it. Without a valid URL the feature is disabled; rebuild and reinstall after changing the origin.
+
+In `apps/tizen_web`, after the prerequisites and preparation in the [Tizen README](../tizen_web/README.md), in a POSIX shell:
+
+```sh
+export VITE_RELAY_URL=https://meu-servidor.exemplo.workers.dev
+npm run build
+npm run package:tizen
+```
+
+In `apps/android_tv`, after preparing the environment as described in the [Android README](../android_tv/README.md):
+
+```sh
+export TARSIO_RELAY_URL=https://meu-servidor.exemplo.workers.dev
+./gradlew assembleDebug
+```
+
+Android reads `TARSIO_RELAY_URL` from the build environment, not a Gradle property. In PowerShell set `$env:VITE_RELAY_URL = 'https://meu-servidor.exemplo.workers.dev'` or `$env:TARSIO_RELAY_URL = 'https://meu-servidor.exemplo.workers.dev'`; on Windows use `./gradlew.bat assembleDebug`.
+
+## Operations and costs
+
+To update, obtain the desired repository revision and run `npm ci`, `npm test` and `npx wrangler deploy` in `apps/relay`. To follow logs, run `npx wrangler tail` there; treat logs and metadata as sensitive. To remove the deployment, run `npx wrangler delete` and follow its confirmation prompts; also check routes, domain and Durable Object data in the dashboard and Cloudflare documentation. Removing the service interrupts pairing.
+
+Monitor usage and billing in the dashboard. Requests, messages, alarms and storage may consume quotas; hibernation does not eliminate all costs. If a quota is exhausted, identify it, wait for its reset or consider the paid plan and its prices, and investigate abusive traffic. HTTP 429 responses may also indicate the application limits above; reduce attempts and wait in that case.
+
+## Next services
+
+Planned near launch: a TMDb proxy with D1 cache and differential ratings matching in the same Worker. These are not implemented here yet. The future key should be stored as a secret using `npx wrangler secret put <SECRET_NAME>` once the service and name are defined; do not put it in the repository.
+
+## Verification issue
+
+In this Windows checkout, `npm test` found a mismatch between the HTML's SRI hash for `protocol.js` and the hash of the local bytes. Check line endings and the actual deployed bytes, then review and correct integrity before deployment; do not assume the page will load the module correctly. The other 18 tests passed in this run.

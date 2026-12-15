@@ -141,3 +141,6 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 Testado em AVD `tv33` (Android TV API 33, x86, 1080p): instala, abre o onboarding, adiciona uma M3U por URL (campo de texto + D-pad), lista em Ao vivo e reproduz HLS (stream de teste público `test-streams.mux.dev`). Capturas em `capturas/` (`tela_inicio.png`, `tela_aovivo.png`, `tela_player.png`). Para testar de novo: `adb install -r app/build/outputs/apk/debug/app-debug.apk`. O emulador alcança o PC em `10.0.2.2`.
 
 M3U classificada (lista sintética servida do PC em `http://10.0.2.2:8099/lista.m3u`, com 5 canais, 36 filmes e 3 séries; os streams `/live/`, `/movie/` e `/series/` redirecionam para o HLS público de demonstração): Filmes e Séries populados, série com 3 temporadas e episódios, busca sem acento ("amelie" acha "Amélie Poulain"), reprodução de um episódio e Continuar assistindo. Capturas `capturas/m3u_*.png`.
+
+
+Servidor próprio: consulte o [guia do retransmissor](../relay/README.md).
