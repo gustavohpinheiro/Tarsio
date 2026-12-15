@@ -191,6 +191,13 @@ class PlaybackController(
             stop()
             return false
         }
+        val previous = currentInfo
+        if (previous != null && previous.kind == info.kind && previous.sourceId == info.sourceId &&
+            previous.itemId == info.itemId && previous.url == info.url && previous.headers == info.headers &&
+            previous.bufferMs == info.bufferMs && exo?.playerError == null && exo?.playbackState != Player.STATE_ENDED) {
+            currentInfo = info
+            return true
+        }
         // Recria o player se o buffer configurado mudou.
         val wanted = info.bufferMs.toInt()
         if (exo != null && wanted != currentBufferMs) release()

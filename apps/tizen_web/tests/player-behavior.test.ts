@@ -8,9 +8,65 @@ import type { TrackInfo } from '../src/player/adapter';
 import { AvPlayAdapter, type AvPlayApi } from '../src/player/avplay';
 import { Html5Adapter } from '../src/player/html5';
 import { defaultBindings, mapKey, remapKey } from '../src/input/keys';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { hasKey } from '../src/ui/strings';
 
 const { Engine: VideoEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 const videoCore = new VideoEngine();
+
+it('cadastra todas as chaves literais usadas pela interface', () => {
+  const scan = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? scan(join(dir, e.name)) : e.name.endsWith('.ts') ? [join(dir, e.name)] : []);
+  const missing: string[] = [];
+  for (const file of scan('src/ui')) {
+    const source = readFileSync(file, 'utf8');
+    const re = /\btr\(\s*(['"])([^'"]+)\1\s*[,)]/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(source))) if (!hasKey(match[2])) missing.push(`${file}: ${match[2]}`);
+  }
+  expect(missing).toEqual([]);
+});
+
+it('mantém transparente a raiz da página sobre o vídeo nativo', () => {
+  const css = readFileSync('src/ui/styles.css', 'utf8');
+  expect(css).toMatch(/html\s*\{\s*background:\s*transparent/);
+  expect(css).toMatch(/body\s*\{\s*background:\s*var\(--bg\)/);
+  expect(css).toMatch(/body\.native-video\s*,\s*body\.native-video #stage\s*\{\s*background:\s*transparent/);
+  expect(css).toContain('body:not(.native-video-visible):not(.has-player) #stage::before');
+  expect(css).toContain('body.native-video-visible .detail-screen::before { display: none; }');
+  expect(css).toContain('.col:not(.col-preview)::before');
+});
+
+it.each([false, true])('promove e devolve a prévia AVPlay sem fechar (já tocando: %s)', (alreadyPlaying) => {
+  let ready = () => {};
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => { ready = ok; }, getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  let screen = 'player';
+  const req = { url: 'http://example.invalid/a', headers: {}, access_ticket: 1 };
+  const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: { confirm_playback: (_id: string, ticket: number) => ticket === 1 || ticket === 2 }, playbackRequest: () => req, snapshot: () => ({ screen, session: { channel: { id: 'a', name: 'A', live: true } }, settings: { preview: true, buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+  const p = new PlaybackController(deps);
+  p.preview('a', { x: 10, y: 20, w: 300, h: 200 });
+  if (alreadyPlaying) ready();
+  p.play(1, req.url, {}, 'a', 2);
+  p.stopPreview();
+  expect(api.open).toHaveBeenCalledTimes(1); expect(api.stop).not.toHaveBeenCalled(); expect(api.close).not.toHaveBeenCalled();
+  if (!alreadyPlaying) ready(); expect(api.play).toHaveBeenCalledTimes(1);
+  screen = 'live'; p.stop(1); p.preview('a', { x: 10, y: 20, w: 300, h: 200 });
+  expect(api.open).toHaveBeenCalledTimes(1); expect(api.stop).not.toHaveBeenCalled();
+  p.stopAll();
+});
+
+it('expira prévia sem resposta e tenta novamente em tela cheia', () => {
+  vi.useFakeTimers();
+  try {
+    const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(), prepareAsync: vi.fn(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+    const req = { url: 'http://example.invalid/a', headers: {} };
+    const deps = { adapter: new AvPlayAdapter(api, videoCore), core: { raw: {}, playbackRequest: () => req, snapshot: () => ({ session: { channel: { id: 'a', name: 'A', live: true } }, settings: { buffer_ms: 1000 } }) }, net: { playbackUrl: (url: string) => url }, toScreen: (r: unknown) => r, nowSec: () => 0, resume: { setLastLive: vi.fn() }, altServers: () => ({ servers: {}, hosts: {} }) } as unknown as PlaybackDeps;
+    const p = new PlaybackController(deps); p.preview('a', { x: 0, y: 0, w: 300, h: 200 });
+    vi.advanceTimersByTime(15_000); expect(p.state).toBe('error');
+    p.play(1, req.url, {}, 'a'); expect(api.open).toHaveBeenCalledTimes(2);
+    p.stopAll();
+  } finally { vi.useRealTimers(); }
+});
 
 class FakeElement {
   children: FakeElement[] = [];

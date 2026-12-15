@@ -20,6 +20,7 @@ import { PageCache, VirtualView } from '../virtual';
 import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
+let lastPlayedFocus: { id: string; category: string; index: number; query: string; allCats: boolean } | null = null;
 
 interface CatRow {
   id: string;
@@ -41,6 +42,7 @@ export class LiveScreen extends MainScreen {
   private epgBox: HTMLElement;
   private epgPickBtn: HTMLElement;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private offPlayback: (() => void) | undefined;
   private epgCache = new Map<string, { at: number; v: NowNext | undefined }>();
   private field: SearchField;
   private toggle: HTMLElement;
@@ -169,7 +171,15 @@ export class LiveScreen extends MainScreen {
     const last = ctx.prefs().lastLiveCategory;
     const idx = Math.max(0, this.cats.findIndex((c) => c.id === last));
     this.catView.setFocus(idx);
+    if (lastPlayedFocus && this.ctx.playback.currentId === lastPlayedFocus.id) {
+      this.field.setValue(lastPlayedFocus.query, true);
+      this.allCats = lastPlayedFocus.allCats;
+    }
     this.selectCategory(this.cats[idx]?.id ?? '');
+    if (lastPlayedFocus && lastPlayedFocus.category === this.catId && this.ctx.playback.currentId === lastPlayedFocus.id) {
+      this.chView.setFocus(lastPlayedFocus.index);
+      this.updateSide();
+    }
     this.updateToggle();
     this.catView.setActive(false);
   }
@@ -268,11 +278,15 @@ export class LiveScreen extends MainScreen {
 
   onShow(): void {
     super.onShow();
+    this.offPlayback = this.ctx.playback.onChange(() => this.paintPreview());
+    this.paintPreview();
     this.paintFocus();
     this.schedulePreview();
   }
 
   onHide(): void {
+    this.offPlayback?.();
+    this.offPlayback = undefined;
     this.loading.dispose();
     if (this.timer) clearTimeout(this.timer);
     this.field.stopEdit();
@@ -537,6 +551,7 @@ export class LiveScreen extends MainScreen {
     if (this.zone !== 'content' || this.sub !== 'channels') return;
     const it = this.focused();
     if (!it) return;
+    this.paintPreview();
     this.timer = setTimeout(() => {
       const nowIt = this.focused();
       if (!nowIt || nowIt.id !== it.id) return;
@@ -547,9 +562,20 @@ export class LiveScreen extends MainScreen {
     }, 350);
   }
 
+  private paintPreview(): void {
+    const player = this.ctx.playback;
+    const current = this.focused()?.id === player.currentId;
+    const message = current && player.state === 'error' ? tr('live.preview_unavailable')
+      : current && (player.state === 'loading' || player.state === 'buffering') ? tr('live.preview_loading')
+      : current && player.state === 'playing' ? '' : tr('live.press_ok');
+    const placeholder = this.previewBox.querySelector('.ph');
+    if (placeholder) placeholder.textContent = message;
+  }
+
   private playFocused(): void {
     const it = this.focused();
     if (!it) return;
+    lastPlayedFocus = { id: it.id, category: this.catId, index: this.chView.focusIndex, query: this.field.value(), allCats: this.allCats };
     this.ctx.playItem(it.id);
   }
 

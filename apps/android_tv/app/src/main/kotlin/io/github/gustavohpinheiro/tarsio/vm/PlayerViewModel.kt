@@ -639,7 +639,7 @@ class PlayerViewModel(
     }
 
     /** Fecha o player: grava o progresso e para a reprodução. */
-    fun close() {
+    fun close(keepLivePreview: Boolean = false) {
         retryJob?.cancel()
         startJob?.cancel()
         formatJob?.cancel()
@@ -652,7 +652,7 @@ class PlayerViewModel(
         seekTarget = null
         seekRepeats = 0
         saveProgress(blocking = true)
-        port.stop()
+        if (!keepLivePreview || _state.value.item?.kind != MediaKind.LIVE) port.stop()
         _state.value = PlayerUiState(reconnectMax = core.playbackRetryCount())
         queue = emptyList()
         retryAttempt = 0
