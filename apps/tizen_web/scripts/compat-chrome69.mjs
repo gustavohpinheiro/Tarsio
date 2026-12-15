@@ -26,6 +26,8 @@ export function incompatibleCss(text) {
   while ((rule = focusRule.exec(text))) {
     if (!/(?::focus\b|\.(?:focused|focus)\b)/i.test(rule[1])) continue;
     for (const declaration of rule[2].split(';')) {
+      const shadow = /^\s*box-shadow\s*:\s*(.*?)\s*$/i.exec(declaration);
+      if (shadow && !/^(?:none|0)(?:\s*!important)?$/i.test(shadow[1])) return 'box-shadow de foco';
       const outline = /^\s*outline(?:-color)?\s*:\s*(.*?)\s*$/i.exec(declaration);
       if (outline && !/^(?:none|0|transparent)(?:\s*!important)?$/i.test(outline[1])) return 'outline de foco';
     }

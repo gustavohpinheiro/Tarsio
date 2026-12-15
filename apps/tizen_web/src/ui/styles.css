@@ -85,7 +85,6 @@ body:not(.native-video) #av-player {
 }
 .focus,
 .focusable.focus {
-  box-shadow: inset 0 0 0 3px var(--accent);
   transform: scale(1.06);
   z-index: 3;
 }
@@ -1202,7 +1201,6 @@ body.light *::after {
 body.light .focus,
 body.light .focusable.focus {
   transform: none;
-  box-shadow: inset 0 0 0 4px var(--accent) !important;
 }
 body.light .hero {
   background: var(--panel);
@@ -1376,8 +1374,8 @@ body.pointer .poster:hover .card-w {
   word-break: break-word;
 }
 
-.pbtn.focus { box-shadow: inset 0 0 0 3px white; background: #365780; }
-.osd .bar.focus { box-shadow: inset 0 0 0 3px white; }
+.pbtn.focus { background: #365780; }
+
 
 .pbtn .pbtn-icon { display: inline-block; font-size: 30px; line-height: 1; }
 .pbtn .pbtn-label { display: none; margin-left: 8px; }
@@ -1443,10 +1441,6 @@ body.theme-light {
   --danger: #b91c1c;
   --warn: #92400e;
   --focus-ring: #00a9db;
-}
-body.theme-light .focus,
-body.theme-light .focusable.focus {
-  box-shadow: inset 0 0 0 3px var(--focus-ring);
 }
 body.theme-light .field.focus input,
 body.theme-light .field.focus select,
@@ -1872,7 +1866,6 @@ body.theme-light .card-i {
 .menu > .menu-back { margin-top: 8px; }
 .screen.compact-menu:not(.menu-open) .brand-words { display: none; }
 .screen.compact-menu:not(.menu-open) .brand-mascot { width: 56px; height: 56px; }
-.focusable.focus { box-shadow: 0 0 14px rgba(0, 194, 255, .42); }
 .menu-item.focus { transform: none; }
 .hero { background: #1a2e4c; border: 1px solid var(--line); }
 .hero-bg::after { background: linear-gradient(to right, #1a2e4c 0%, rgba(26, 46, 76, 0) 72%); }
@@ -1932,7 +1925,6 @@ body:not(.native-video-visible):not(.has-player) #stage::before { content: ""; p
 .col, .modal, .setting, .pcard, .poster, .rcard, .search-box { background: var(--surface-gradient); border: 1px solid var(--surface-border); box-shadow: var(--surface-shadow); }
 .detail .info { padding: 30px; background: var(--surface-gradient); border: 1px solid var(--surface-border); border-radius: var(--radius); box-shadow: var(--surface-shadow); }
 .detail .cover { box-shadow: var(--surface-shadow); }
-.focusable.focus { box-shadow: var(--focus-shadow); }
 .pcard.focus .pc-cap, .poster.focus .pc-cap { color: var(--accent); font-weight: 800; }
 h1, h2, .hero-title, .rail-title { font-weight: 800; }
 body { font-weight: 600; }
@@ -2215,7 +2207,7 @@ body.light .detail-backdrop, body.light .detail-cast-img, body.light .detail-ep-
 
 /* Células virtuais deslocam-se por composição e não animam o foco. */
 .vview-inner > .focusable, .hrail-track > .focusable { transition: none; }
-.vview-inner > .focusable.focus, .hrail-track > .focusable.focus { box-shadow: none; filter: none; }
+.vview-inner > .focusable.focus, .hrail-track > .focusable.focus { filter: none; }
 
 /* Superfícies grandes ficam em camadas próprias, sem repintar o gradiente ao mudar foco. */
 .detail-screen::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: var(--app-gradient); pointer-events: none; will-change: transform; transform: translateZ(0); }
@@ -2226,19 +2218,24 @@ body.native-video-visible .detail-screen::before { display: none; }
 .osd::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; pointer-events: none; background: linear-gradient(to top, rgba(8, 10, 12, .92), rgba(8, 10, 12, 0)); will-change: transform; transform: translateZ(0); }
 body.light .osd::before { background: rgba(8, 10, 12, .92); }
 
-/* O anel interno acompanha o raio e não é cortado pelas listas. */
-body.light.theme-light .focus { box-shadow: inset 0 0 0 4px var(--focus-ring) !important; }
-body.light .pbtn.focus, body.light .osd .bar.focus { box-shadow: inset 0 0 0 4px white !important; }
-
 body.onboarding-active .status-bar.active { left: 48px; }
 .status-bar .loading-mark { display: none; }
-.onboarding-steps { display: inline-block; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }
-/* Anel acima da imagem do cartão, inclusive quando o trilho recorta sombras. */
-.pcard.focus::after, .poster.focus::after {
+.onboarding-steps { display: inline-block; max-width: 100%; margin: 0 auto 20px; padding: 0; list-style: none; counter-reset: onboarding; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }
+.onboarding-steps li { display: flex; counter-increment: onboarding; }
+.onboarding-steps li::before { content: counter(onboarding) "."; flex: none; width: 2em; text-align: right; padding-right: .5em; }
+.onboarding-active .center-box .btns { align-items: center; }
+.onboarding-active .center-box .btn.focus { transform: none; }
+/* Borda real: Tizen 5.5 pode ignorar box-shadow, mesmo quando computado. */
+.focusable { position: relative; }
+.focusable.focus:not(.pbtn)::after, .focus:not(.focusable):not(.pbtn):not(input):not(select):not(textarea)::after,
+.pbtn.focus::before {
   content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0;
-  border: 3px solid var(--accent); border-radius: inherit; pointer-events: none; z-index: 9;
+  box-sizing: border-box; border: 3px solid var(--accent); border-radius: inherit;
+  pointer-events: none; z-index: 9;
 }
-body.theme-light .pcard.focus::after, body.theme-light .poster.focus::after { border-color: var(--focus-ring); }
-body.light .pcard.focus::after, body.light .poster.focus::after { border-width: 4px; }
-.focusable.focus { box-shadow: 0 0 0 3px var(--accent), var(--focus-shadow); }
-body.theme-light .focusable.focus { box-shadow: 0 0 0 3px var(--focus-ring), var(--focus-shadow); }
+.pbtn.focus::before, .osd .bar.focus::after { border-color: white; }
+body.theme-light .focusable.focus:not(.pbtn)::after, body.theme-light .focus:not(.focusable):not(.pbtn):not(input):not(select):not(textarea)::after { border-color: var(--focus-ring); }
+body.theme-light .osd .bar.focus::after { border-color: white; }
+body.light .focusable.focus:not(.pbtn)::after, body.light .focus:not(.focusable):not(.pbtn)::after, body.light .pbtn.focus::before { border-width: 4px; }
+input.focus, select.focus, textarea.focus { border: 3px solid var(--accent); }
+body.theme-light input.focus, body.theme-light select.focus, body.theme-light textarea.focus { border-color: var(--focus-ring); }
