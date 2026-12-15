@@ -311,7 +311,7 @@ export class SettingsScreen extends MainScreen {
       case 'profiles': {
         if (this.ctx.core.raw.anonymous && this.ctx.core.raw.set_anonymous) rows.push({ label: tr('anonymous.mode'), value: tr(this.ctx.core.raw.anonymous() ? 'common.on' : 'common.off'), run: () => {
           const enabled = !this.ctx.core.raw.anonymous?.();
-          if (enabled) this.ctx.modal.confirm(tr('anonymous.description'), () => { this.ctx.setAnonymous?.(true); this.refresh(); });
+          if (enabled) this.ctx.modal.confirm(tr('anonymous.description'), () => { this.ctx.setAnonymous?.(true); this.refresh(); }, undefined, true);
           else { this.ctx.setAnonymous?.(false); this.refresh(); }
         } });
         if (this.ctx.core.raw.clear_history) rows.push({ label: tr('history.clear'), run: () => {
