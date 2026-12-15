@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -1264,23 +1266,60 @@ private fun Osd(vm: PlayerViewModel, controller: PlaybackController, onExit: () 
             SeekBar(progressFraction(0, duration, position), { f -> vm.seekTo((f * duration).toLong()) }, Modifier.padding(vertical = 4.dp))
             Text(formatDuration(position / 1000) + " / " + formatDuration(duration / 1000), color = TarsioTheme.colors.muted, fontSize = 14.sp)
         }
+        var dialog by remember { mutableStateOf<String?>(null) }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (st.isLive || st.queueSize > 1) TvButton("⏮", vm::previous, Modifier.focusRequester(firstControl))
+            if (st.isLive || st.queueSize > 1) TvButton(stringResource(R.string.player_previous), vm::previous, Modifier.focusRequester(firstControl), iconPath = PlayerIcons.previous)
             if (!st.isLive) {
-                TvButton("−" + stringResource(R.string.duration_seconds, st.jumpSeconds.toString()), { vm.seek(-st.jumpSeconds * 1000L) }, if (st.queueSize <= 1) Modifier.focusRequester(firstControl) else Modifier)
-                TvButton("⏯", vm::togglePause)
-                TvButton("+" + stringResource(R.string.duration_seconds, st.jumpSeconds.toString()), { vm.seek(st.jumpSeconds * 1000L) })
+                TvButton(stringResource(R.string.player_rewind) + " " + stringResource(R.string.duration_seconds, st.jumpSeconds.toString()), { vm.seek(-st.jumpSeconds * 1000L) }, if (st.queueSize <= 1) Modifier.focusRequester(firstControl) else Modifier, iconPath = PlayerIcons.rewind)
+                TvButton(stringResource(R.string.player_play_pause), vm::togglePause, iconPath = PlayerIcons.playPause)
+                TvButton(stringResource(R.string.player_forward) + " " + stringResource(R.string.duration_seconds, st.jumpSeconds.toString()), { vm.seek(st.jumpSeconds * 1000L) }, iconPath = PlayerIcons.forward)
             }
-            if (st.isLive || st.queueSize > 1) TvButton("⏭", vm::next)
-            if (st.isLive) TvButton("↩", vm::lastChannel)
-            TvButton(stringResource(R.string.player_options), vm::toggleOptions, primary = true)
-            TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite)
-            TvButton(stringResource(R.string.player_aspect) + ": " + listOf(stringResource(R.string.aspect_auto), "16:9", "4:3", "21:9", stringResource(R.string.aspect_zoom), stringResource(R.string.aspect_fill))[aspect], controller::cycleAspect)
-            if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode) + " ▶", vm::playNextEpisode, primary = true)
-            st.introTargetMs?.let { TvButton(stringResource(R.string.skip_intro), vm::skipIntro) }
-            if (onPip != null) TvButton(stringResource(R.string.pip_enter), onPip)
-            if (onLock != null) TvButton(stringResource(R.string.player_lock), onLock)
-            TvButton(stringResource(R.string.player_close), onExit)
+            if (st.isLive || st.queueSize > 1) TvButton(stringResource(R.string.player_next), vm::next, iconPath = PlayerIcons.next)
+            if (st.isLive) TvButton(stringResource(R.string.player_last_channel), vm::lastChannel, iconPath = PlayerIcons.last)
+            TvButton(stringResource(R.string.player_options), vm::toggleOptions, primary = true, iconPath = PlayerIcons.options)
+            TvButton(stringResource(R.string.player_audio), { dialog = "audio" }, iconPath = PlayerIcons.audio)
+            TvButton(stringResource(R.string.player_subtitles), { dialog = "subtitles" }, iconPath = PlayerIcons.subtitles)
+            TvButton(stringResource(if (item.favorite) R.string.fav_remove else R.string.fav_add), vm::toggleFavorite, iconPath = PlayerIcons.favorite)
+            TvButton(stringResource(R.string.player_aspect) + ": " + listOf(stringResource(R.string.aspect_auto), "16:9", "4:3", "21:9", stringResource(R.string.aspect_zoom), stringResource(R.string.aspect_fill))[aspect], controller::cycleAspect, iconPath = PlayerIcons.aspect)
+            if (st.nextEpisode != null) TvButton(stringResource(R.string.player_next_episode), vm::playNextEpisode, primary = true, iconPath = PlayerIcons.episode)
+            st.introTargetMs?.let { TvButton(stringResource(R.string.skip_intro), vm::skipIntro, iconPath = PlayerIcons.intro) }
+            if (st.isLive && st.liveFormat.isNotBlank()) TvButton(stringResource(R.string.player_switch_format), vm::switchLiveFormat, iconPath = PlayerIcons.format)
+            if (item.parentId != null) {
+                TvButton(stringResource(R.string.mark_intro_start), { vm.markSeriesPoint("intro_start") }, iconPath = PlayerIcons.introStart)
+                TvButton(stringResource(R.string.mark_intro_end), { vm.markSeriesPoint("intro_end") }, iconPath = PlayerIcons.introEnd)
+                TvButton(stringResource(R.string.mark_credits), { vm.markSeriesPoint("credits") }, iconPath = PlayerIcons.credits)
+            }
+            if (st.fault != null) TvButton(stringResource(R.string.player_retry), vm::retry, iconPath = PlayerIcons.retry)
+            if (onPip != null) TvButton(stringResource(R.string.pip_enter), onPip, iconPath = PlayerIcons.pip)
+            if (onLock != null) TvButton(stringResource(R.string.player_lock), onLock, iconPath = PlayerIcons.lock)
+            TvButton(stringResource(R.string.sleep_timer), { dialog = "sleep" }, iconPath = PlayerIcons.sleep)
+            TvButton(stringResource(R.string.player_statistics), { dialog = "stats" }, iconPath = PlayerIcons.stats)
+            TvButton(stringResource(R.string.player_close), onExit, iconPath = PlayerIcons.back)
+        }
+        if (dialog != null) Dialog(onDismissRequest = { dialog = null }) {
+            Column(Modifier.width(400.dp).heightIn(max = 650.dp).background(TarsioTheme.colors.surface, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState()).padding(24.dp)) {
+                val title = when (dialog) {
+                    "sleep" -> R.string.sleep_timer
+                    "audio" -> R.string.player_audio
+                    "subtitles" -> R.string.player_subtitles
+                    else -> R.string.player_statistics
+                }
+                Text(stringResource(title), color = TarsioTheme.colors.onSurface, fontSize = 22.sp)
+                if (dialog == "stats") {
+                    Text(status.statistics, color = TarsioTheme.colors.onSurface, modifier = Modifier.padding(vertical = 16.dp))
+                    TvButton(stringResource(R.string.player_close), { dialog = null })
+                } else if (dialog == "audio") {
+                    if (status.audio.isEmpty()) Text("—", color = TarsioTheme.colors.muted)
+                    status.audio.forEach { track -> ListRow(track.label, { controller.selectAudio(track); dialog = null }, selected = track.selected) }
+                } else if (dialog == "subtitles") {
+                    ListRow(stringResource(R.string.player_off), { controller.selectText(null); dialog = null }, selected = !status.textEnabled)
+                    status.text.forEach { track -> ListRow(track.label, { controller.selectText(track); dialog = null }, selected = track.selected) }
+                } else {
+                    listOf(0, 15, 30, 60, 120).forEach { minutes ->
+                        ListRow(if (minutes == 0) stringResource(R.string.player_off) else stringResource(R.string.duration_minutes, minutes.toString()), { vm.setSleep(minutes); dialog = null }, selected = st.sleepMinutes == minutes)
+                    }
+                }
+            }
         }
     }
 }

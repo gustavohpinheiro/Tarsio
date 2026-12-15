@@ -66,7 +66,7 @@
     <string name="guide_title">Guía de programación</string>
     <string name="guide_no_epg">Sin datos de EPG. Configure la URL de la guía en Ajustes &gt; EPG.</string>
     <string name="guide_no_info">Sin información</string>
-    <string name="player_options">Audio y subtítulos</string>
+    <string name="player_options">Opciones de reproducción</string>
     <string name="player_audio">Audio</string>
     <string name="player_subtitles">Subtítulos</string>
     <string name="player_off">Desactivado</string>
@@ -440,4 +440,10 @@
     <string name="history_clear_confirm">¿Borrar el historial de este perfil?</string>
     <string name="anonymous_badge">Anónimo</string>
     <string name="anonymous_description">El historial no se guardará en esta sesión. Los cambios en favoritos y ajustes se seguirán guardando.</string>
+    <string name="player_previous">Anterior</string>
+    <string name="player_rewind">Retroceder</string>
+    <string name="player_forward">Avanzar</string>
+    <string name="player_next">Siguiente</string>
+    <string name="player_last_channel">Último canal</string>
+    <string name="player_statistics">Estadísticas</string>
 </resources>

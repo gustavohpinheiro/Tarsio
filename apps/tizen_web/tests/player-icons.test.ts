@@ -12,4 +12,13 @@ describe('ícones do player', () => {
     expect(new Set(drawings).size).toBe(drawings.length);
     expect(source).toMatch(/this\.btnRetry, btnStats, btnBack\)/);
   });
+  it('mantém desenhos diferentes nos controles Android e estatísticas antes de fechar', () => {
+    const source = readFileSync(new URL('../../android_tv/app/src/main/kotlin/io/github/gustavohpinheiro/tarsio/ui/screens/DetailPlayerScreens.kt', import.meta.url), 'utf8');
+    const osd = source.slice(source.indexOf('private fun Osd('), source.indexOf('private fun OptionsPanel('));
+    const paths = Array.from(osd.matchAll(/iconPath = PlayerIcons\.(\w+)/g), m => m[1]);
+    expect(paths.length).toBeGreaterThan(15);
+    expect(new Set(paths).size).toBe(paths.length);
+    expect(paths.slice(-2)).toEqual(['stats', 'back']);
+  });
+
 });

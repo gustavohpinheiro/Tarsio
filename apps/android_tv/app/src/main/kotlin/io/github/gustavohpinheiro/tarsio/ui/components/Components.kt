@@ -3,6 +3,7 @@ package io.github.gustavohpinheiro.tarsio.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -48,6 +49,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -109,6 +113,7 @@ fun TvButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     selected: Boolean = false,
+    iconPath: String? = null,
 ) {
     val colors = TarsioTheme.colors
     FocusBox(onClick, modifier, shape = RoundedCornerShape(10.dp), selected = selected) { focused ->
@@ -122,11 +127,20 @@ fun TvButton(
             focused || selected -> colors.accent
             else -> colors.onSurface
         }
-        Box(
+        Row(
             Modifier
                 .background(bg)
                 .padding(horizontal = 20.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (iconPath != null) {
+                val path = remember(iconPath) { PathParser().parsePathString(iconPath).toPath() }
+                Canvas(Modifier.size(22.dp).padding(end = 4.dp)) {
+                    scale(size.width / 24f, size.height / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+                        drawPath(path, fg, style = Stroke(width = 2f))
+                    }
+                }
+            }
             Text(
                 text,
                 color = fg,
