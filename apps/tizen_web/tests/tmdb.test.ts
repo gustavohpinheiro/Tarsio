@@ -153,23 +153,23 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
   };
 
   /** Núcleo com a lista carregada e o IMDb já casado (Filme Bom -> tt0000001, por título/ano). */
-  function setup(tmdb: Handler, o: { ratePerSec?: number; relayUrl?: string } = {}) {
+  function setup(tmdb: Handler, o: { ratePerSec?: number; relayUrl?: string; playlist?: string; noImdb?: boolean } = {}) {
     const e = new wasm.Engine();
-    e.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
+    e.load_m3u('s1', new TextEncoder().encode(o.playlist ?? M3U), undefined);
     const job = e.imdb_job(2026);
-    [AKAS, BASICS, RATINGS].forEach((t, i) => {
+    if (!o.noImdb) [AKAS, BASICS, RATINGS].forEach((t, i) => {
       job.begin(i);
       job.push(gz(t));
       job.end();
     });
-    e.imdb_merge(job.finish(NOW));
+    if (!o.noImdb) e.imdb_merge(job.finish(NOW));
     const core = new Core(e, (() => '') as never, undefined, (j) => wasm.tmdb_session(j));
     const n = fakeNet(tmdb);
     const kv = new MemoryKV();
     const store = new Store(kv);
     const blobs = new MemoryBlobStore();
     const imdb = new ImdbManager({ core, net: n.net, store, blobs, nowSec: () => NOW, localDir: () => '' });
-    imdb.meta.updatedAt = NOW - 10;
+    imdb.meta.updatedAt = o.noImdb ? 0 : NOW - 10;
     const sleeps: number[] = [];
     const tm = new TmdbManager({
       core,
@@ -187,6 +187,22 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const items = () => (JSON.parse(e.items_page('vod', '', 0, 20)) as { items: { name: string; imdb?: { r: number; id: string } }[] }).items;
     return { e, core, tm, imdb, n, kv, store, blobs, sleeps, items };
   }
+
+  it('identifica item sem capa antes da primeira importação IMDb', async () => {
+    const playlist = '#EXTM3U\n#EXTINF:-1 group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n';
+    const s = setup(u => {
+      if (u.pathname === '/tmdb/search/movie') return { status: 200, body: '{"results":[{"id":100,"title":"Filme Bom","release_date":"2020-01-01"}]}' };
+      if (u.pathname === '/tmdb/movie/100') return { status: 200, body: '{"id":100,"external_ids":{"imdb_id":"tt0000002"}}' };
+      return { status: 404 };
+    }, { relayUrl: 'https://relay.invalid', playlist, noImdb: true });
+    expect(await s.tm.startBeforeImdb()).toBe(true);
+    while (s.tm.state.running) await new Promise(resolve => setTimeout(resolve, 1));
+    expect(s.tm.state.error).toBeNull();
+    expect(s.items()[0].imdb?.id).toBe('tt0000002');
+    expect(s.n.calls.some(c => c.url.includes('tarsio_class=scan'))).toBe(true);
+    expect(s.n.calls.some(c => c.url.includes('title.ratings.tsv.gz'))).toBe(true);
+    expect(s.n.calls.some(c => /title\.(akas|basics)\.tsv/.test(c.url))).toBe(false);
+  });
 
   it('usa o servidor sem chave e a chave pessoal tem prioridade', async () => {
     const s = setup(() => ({ status: 200, body: '{"images":{}}' }), { relayUrl: 'https://relay.invalid' });
@@ -559,13 +575,10 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('autoCheck: exige chave, "automático", notas do IMDb já buscadas e algo a conferir', async () => {
+  it('autoCheck: exige chave, automático e algo a conferir', async () => {
     const s = setup(goodTmdb);
     expect(s.tm.autoCheck()).toBe(false); // sem chave
     s.tm.setKey(KEY);
-    s.imdb.meta.updatedAt = 0;
-    expect(s.tm.autoCheck()).toBe(false); // IMDb nunca rodou
-    s.imdb.meta.updatedAt = NOW;
     s.tm.setAuto(false);
     expect(s.tm.autoCheck()).toBe(false);
     s.tm.setAuto(true);
@@ -596,11 +609,6 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const counts = vi.spyOn(s.tm, 'counts', 'get').mockReturnValue({ confirmed: 0, checked: 0, unapplied: 1 });
     const queue = vi.spyOn(s.tm, 'queueCount').mockReturnValue(2);
     vi.spyOn(s.tm, 'run').mockResolvedValue(undefined);
-    s.imdb.meta.updatedAt = 0;
-    expect(s.tm.autoCheck()).toBe(false);
-    expect(queue).not.toHaveBeenCalled();
-    expect(counts).not.toHaveBeenCalled();
-    s.imdb.meta.updatedAt = NOW;
     expect(s.tm.autoCheck()).toBe(true);
     expect(counts).not.toHaveBeenCalled();
     queue.mockReturnValue(0);

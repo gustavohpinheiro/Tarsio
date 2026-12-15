@@ -685,6 +685,11 @@ export class App implements Ctx {
     try {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
+      if ((notesDue || queueDue) && this.imdb.meta.auto && await this.tmdb.startBeforeImdb()) return;
+      if ((notesDue || queueDue) && this.imdb.meta.auto && this.tmdb.meta.auto && this.tmdb.hasKey() && this.imdb.queue() > 0) {
+        void this.imdb.run(this.imdb.userPlan(false));
+        return;
+      }
       const startingNotes = (notesDue || queueDue) && this.imdb.meta.auto && this.imdb.autoCheck();
       if (!startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
     } catch {
@@ -804,7 +809,7 @@ export class App implements Ctx {
     } else this.backgroundStages.end('tmdb');
     if (!s.running && this.tmdb.meta.auto && this.tmdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
-    else if (this.lastTmdbRunning) this.refresh();
+    else if (this.lastTmdbRunning) { this.refresh(); this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])); }
     this.lastTmdbRunning = s.running;
   }
 

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use iptv_ratings::tmdb::{make_item, needs_check, poster_hash, CONFIDENCE_POSTER};
+use iptv_ratings::tmdb::{make_lookup_item, needs_check, poster_hash, CONFIDENCE_POSTER};
 use iptv_ratings::{is_skipped_category, Kind, RatingUpdate, TmdbItem, TmdbRecord};
 use rusqlite::params;
 
@@ -71,7 +71,6 @@ impl Store {
                  LEFT JOIN categories c ON c.source_id = ch.source_id AND c.kind = '{ck}'
                                        AND c.id = ch.category_id
                  WHERE ch.generation = (SELECT generation FROM sources WHERE id = ch.source_id)
-                   AND ch.cover IS NOT NULL
                  ORDER BY ch.source_id, ch.position"
             ))?;
             let rows = st.query_map([], |r| {
@@ -84,11 +83,10 @@ impl Store {
             })?;
             for r in rows {
                 let (title, year, cover, group) = r?;
-                let Some(cover) = cover else { continue };
                 if is_skipped_category(&group) {
                     continue;
                 }
-                let Some(item) = make_item(kind, &title, year, &cover) else {
+                let Some(item) = make_lookup_item(kind, &title, year, cover.as_deref()) else {
                     continue;
                 };
                 let id = (kind_str(kind).to_string(), item.key.clone());
@@ -98,6 +96,7 @@ impl Store {
                 // já conferido com outra capa (a lista trocou a imagem): confere de novo
                 let changed = done.contains_key(&id);
                 let c = conf.get(&id).copied();
+                if item.poster.is_empty() && c.is_some() { continue; }
                 // nota `capa` sem registro: as conferências foram esquecidas ("conferir de novo")
                 let orphan = c == Some(CONFIDENCE_POSTER);
                 if !changed && !orphan && !needs_check(c, all) {
@@ -219,7 +218,9 @@ impl Store {
                         del.execute(params![kind, key])?;
                         stats.removed += 1;
                     }
-                    (None, None) => {}
+                    (None, None) => {
+                        tx.execute("INSERT OR REPLACE INTO imdb_seen (kind, k, at) VALUES (?1, ?2, ?3)", params![kind, key, now])?;
+                    }
                 }
                 mark.execute(params![kind, key])?;
             }

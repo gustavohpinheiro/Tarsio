@@ -234,7 +234,7 @@ export class TmdbManager {
     return this.embeddedKey !== '';
   }
 
-  /** Varredura em massa (confirmação pela capa) exige estritamente chave do usuário. */
+  /** A varredura usa a chave pessoal ou o servidor configurado. */
   hasKey(): boolean {
     return this.hasUserKey() || !!this.relayUrl;
   }
@@ -369,7 +369,7 @@ export class TmdbManager {
     const preflight = this.raw.tmdb_auto_eligible(this.supported, this.state.running || this.autoQueuePending, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, true, false, 1, 0);
     if (!preflight) return false;
     const im = this.d.imdb;
-    const eligible = (queue: number, unapplied: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, im.meta.updatedAt > 0 || this.hasResume(), im.state.running, queue, unapplied);
+    const eligible = (queue: number, unapplied: number) => this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, true, im.state.running, queue, unapplied);
     // Não calcula fila nem contagens enquanto o IMDb impede a varredura.
     if (!eligible(1, 0)) return false;
     if (this.raw.tmdb_queue_begin && this.raw.tmdb_queue_step) {
@@ -383,6 +383,20 @@ export class TmdbManager {
     if (!eligible(queue || (this.hasResume() ? 1 : 0), unapplied)) return false;
     void this.run(false);
     return true;
+  }
+
+  /** Tenta identificar primeiro os itens novos, antes de baixar as bases grandes do IMDb. */
+  async startBeforeImdb(wait = false): Promise<boolean> {
+    if (!this.supported || !this.hasKey() || !this.meta.auto || this.state.running || this.autoQueuePending || this.d.imdb.state.running || this.authFailed || this.userAuthFailed || this.d.autoAllowed?.() === false || this.stopUntil() > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec()) return false;
+    this.autoQueuePending = true;
+    try {
+      const queue = await this.queueItemsSliced(this.meta.all);
+      if (!queue.length && !this.counts.unapplied) return false;
+      if (this.d.autoAllowed?.() === false) return false;
+      if (wait) await this.run(false, queue);
+      else void this.run(false, queue);
+      return true;
+    } finally { this.autoQueuePending = false; }
   }
 
   private async queueItemsSliced(all: boolean): Promise<TmdbQueueItem[]> {
@@ -415,7 +429,7 @@ export class TmdbManager {
       const queue = await this.queueItemsSliced(all);
       const im = this.d.imdb;
       const unapplied = queue.length > 0 ? 0 : this.counts.unapplied;
-      if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec() || all !== this.meta.all || !this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, im.meta.updatedAt > 0 || this.hasResume(), im.state.running, queue.length || (this.hasResume() ? 1 : 0), unapplied)) return;
+      if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec() || all !== this.meta.all || !this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, true, im.state.running, queue.length || (this.hasResume() ? 1 : 0), unapplied)) return;
       void this.run(false, queue);
     } catch {
       // O catálogo ou as notas podem mudar durante a contagem; tenta no próximo ciclo.
@@ -432,12 +446,13 @@ export class TmdbManager {
   private async request(path: string, key: string, signal: AbortSignal | undefined, tries: number = this.limits.tries, limiter?: RateLimiter): Promise<Reply> {
     const server = key === SERVER_KEY;
     const bearer = key.startsWith('eyJ');
-    const url = server ? this.relayUrl + '/tmdb' + path : TMDB_API + path + (bearer ? '' : (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
+    const scan = server && !!limiter && limiter !== this.detailLimiter;
+    const url = server ? this.relayUrl + '/tmdb' + path + (scan ? (path.indexOf('?') >= 0 ? '&' : '?') + 'tarsio_class=scan' : '') : TMDB_API + path + (bearer ? '' : (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
     const headers: Record<string, string> = bearer ? { Authorization: 'Bearer ' + key, Accept: 'application/json' } : { Accept: 'application/json' };
     let code = 'unknown';
     for (let attempt = 0; attempt < tries; attempt++) {
       if (signal?.aborted) throw new Error('cancelado');
-      if (server) await this.serverLimiter.take(signal);
+      if (scan) await this.serverLimiter.take(signal);
       else if (limiter) await limiter.take(signal);
       let status = 0;
       let retryAfter: string | null = null;
@@ -655,6 +670,7 @@ export class TmdbManager {
     let updates = '[]';
     if (ids.length > 0) updates = await this.d.imdb.ratingsFor(ids, { signal });
     timeSync('background.tmdb.apply', () => this.raw.tmdb_apply(updates, this.d.nowSec()));
+    if (ids.length && !this.d.imdb.meta.updatedAt) this.d.imdb.meta.updatedAt = this.d.nowSec();
     await this.d.imdb.persist();
   }
 
@@ -692,6 +708,7 @@ export class TmdbManager {
           this.authFailed = true;
           this.state.error = `${tr('tmdb.key_rejected')} [${e.code}]`;
           this.emit();
+          if (this.relayUrl) return this.request(path, SERVER_KEY, signal, 2, this.detailLimiter);
           if (this.embeddedKey && !this.embeddedAuthFailed) {
             try {
               return await this.request(path, this.embeddedKey, signal, 2, this.detailLimiter);

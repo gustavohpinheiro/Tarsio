@@ -263,14 +263,14 @@ fn confirma_pela_capa_troca_a_nota_errada_e_nao_repete() {
     let rt = open(dir.path(), &f);
     rt.tmdb_set_key(Some("boa"));
     let st = rt.tmdb_status();
-    assert_eq!((st.queue, st.confirmed), (2, 0));
+    assert_eq!((st.queue, st.confirmed), (3, 0));
     assert!(st.estimate_secs <= 1);
 
     rt.tmdb_start(false);
     assert!(rt.wait_idle(Duration::from_secs(60)));
     let s = rt.tmdb_status();
     assert_eq!(s.state.error, None);
-    assert_eq!((s.confirmed, s.checked, s.queue), (2, 2, 0));
+    assert_eq!((s.confirmed, s.checked, s.queue), (2, 3, 0));
 
     // sobreposto: era tt0000002 (popular, 5.0); a capa diz tt9843402 (7.1)
     assert_eq!(
@@ -375,4 +375,36 @@ fn servidor_automatico_e_chave_pessoal_tem_prioridade() {
     assert_eq!(rt.effective_tmdb_key().as_deref(), Some("chave-de-teste"));
     rt.tmdb_set_key(None);
     assert_eq!(rt.effective_tmdb_key().as_deref(), Some(relay));
+}
+
+#[test]
+fn servidor_identifica_sem_capa_antes_da_primeira_importacao() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let scan_hits = Arc::clone(&hits);
+    std::thread::spawn(move || for req in server.incoming_requests() {
+        let path = req.url().to_string();
+        if path.starts_with("/title.ratings") { let _ = req.respond(tiny_http::Response::from_data(gz(RATINGS))); continue; }
+        if path.contains("tarsio_class=scan") { scan_hits.fetch_add(1, Ordering::SeqCst); }
+        let body = if path.starts_with("/3/search/movie") {
+            r#"{"results":[{"id":42,"title":"Novo Filme","release_date":"2020-01-01"}]}"#
+        } else { r#"{"id":42,"external_ids":{"imdb_id":"tt9843402"}}"# };
+        let _ = req.respond(tiny_http::Response::from_string(body));
+    });
+    let fake = Fake { base: base.clone(), tmdb_hits: hits.clone() };
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.write(|st| {
+        st.refresh_source("s", &Catalog {
+            categories: vec![Category { id: "d".into(), name: "FILMES | DRAMA".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false }],
+            vod: vec![vod("novo", "Novo Filme (2020)", "https://exemplo.invalid/capa.jpg")], ..Catalog::default()
+        }).unwrap();
+    });
+    rt.tmdb_set_embedded_key(Some(&format!("relay:{base}/3")));
+    assert!(rt.tmdb_auto_check());
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.tmdb_status().state.error, None);
+    assert_eq!(rating_of(&rt, "Novo Filme (2020)").unwrap().0, "tt9843402");
+    assert!(hits.load(Ordering::SeqCst) >= 2);
 }

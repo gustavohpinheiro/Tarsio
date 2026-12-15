@@ -154,6 +154,15 @@ pub fn make_item(
     })
 }
 
+/// Item para identificação por título quando não há uma capa reconhecível.
+pub fn make_lookup_item(kind: Kind, raw_title: &str, explicit_year: Option<i32>, cover: Option<&str>) -> Option<TmdbItem> {
+    if let Some(item) = cover.and_then(|url| make_item(kind, raw_title, explicit_year, url)) { return Some(item); }
+    let cleaned = clean_title(raw_title);
+    if cleaned.key.is_empty() { return None; }
+    let year = cleaned.year.or(explicit_year);
+    Some(TmdbItem { kind, key: storage_key(&cleaned.key, year), title: search_title(raw_title), year, poster: String::new() })
+}
+
 /// O item (com a confiança do casamento do IMDb, se houver) entra na fila da capa?
 /// Sem casamento, `dica` e `popular` sempre; com `all`, qualquer um ainda não confirmado.
 pub fn needs_check(imdb_confidence: Option<u8>, all: bool) -> bool {
@@ -323,6 +332,10 @@ struct Hit {
     id: u64,
     #[serde(default)]
     poster_path: Option<String>,
+    #[serde(default, alias = "name")]
+    title: Option<String>,
+    #[serde(default, alias = "first_air_date")]
+    release_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -620,6 +633,20 @@ impl Session {
         if hits.is_empty() {
             return self.advance(attempt, false);
         }
+        if self.item.poster.is_empty() {
+            let title_key = clean_title(&self.item.title).key;
+            let matches: Vec<_> = hits.iter().filter(|h| {
+                h.id != 0 && h.title.as_deref().is_some_and(|t| clean_title(t).key == title_key)
+                    && self.item.year.is_none_or(|year| year_of(&h.release_date) == Some(year))
+            }).collect();
+            if matches.len() == 1 {
+                self.pending = details_path(self.item.kind, matches[0].id, false);
+                self.stage = Stage::Verify { id: matches[0].id };
+            } else {
+                self.advance(attempt, true);
+            }
+            return;
+        }
         // 1) de graça: o pôster principal de algum resultado é o da lista
         if let Some(h) = hits
             .iter()
@@ -711,6 +738,22 @@ mod tests {
     const CHAO_SEARCH: &str = r#"{"page":1,"results":[
         {"id":1111,"title":"ChaO","release_date":"2025-04-02","poster_path":"/outra.jpg"},
         {"id":2222,"title":"Chão","release_date":"2019-08-01","poster_path":"/chao.jpg"}]}"#;
+
+    #[test]
+    fn identidade_sem_capa_exige_titulo_unico_e_ano() {
+        let item = make_lookup_item(Kind::Movie, "Filme Bom (2020)", None, None).unwrap();
+        assert!(item.poster.is_empty());
+        let mut s = Session::new(item);
+        s.feed(r#"{"results":[{"id":7,"title":"Filme Bom","release_date":"2020-01-01"}]}"#);
+        assert!(matches!(s.step(), Step::Fetch(ref p) if p.contains("/movie/7?")));
+        s.feed(r#"{"id":7,"external_ids":{"imdb_id":"tt0000007"}}"#);
+        assert!(matches!(s.step(), Step::Done(Outcome::Confirmed(ref c)) if c.imdb_id.as_deref() == Some("tt0000007")));
+        let mut ambiguous = Session::new(make_lookup_item(Kind::Movie, "Filme Bom (2020)", None, None).unwrap());
+        let body = r#"{"results":[{"id":7,"title":"Filme Bom","release_date":"2020-01-01"},{"id":8,"title":"Filme Bom","release_date":"2020-02-01"}]}"#;
+        ambiguous.feed(body);
+        ambiguous.feed(body);
+        assert!(matches!(ambiguous.step(), Step::Done(Outcome::NotFound)));
+    }
 
     #[test]
     fn extrai_arquivo_da_capa() {

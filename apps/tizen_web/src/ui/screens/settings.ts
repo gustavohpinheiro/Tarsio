@@ -210,7 +210,13 @@ export class SettingsScreen extends MainScreen {
   private runImdb(redo: boolean): void {
     const plan = this.ctx.imdb.userPlan(redo);
     const go = () => {
-      void this.ctx.imdb.run(plan).then(() => {
+      void (async () => {
+        if (!redo && plan.full) {
+          await this.ctx.tmdb.startBeforeImdb(true);
+          if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return;
+        }
+        await this.ctx.imdb.run(this.ctx.imdb.userPlan(redo));
+      })().then(() => {
         const s = this.ctx.imdb.state;
         if (s.error) this.ctx.toast(s.error);
         else this.ctx.toast(tr(s.upToDate ? 'imdb.up_to_date' : 'imdb.done'));

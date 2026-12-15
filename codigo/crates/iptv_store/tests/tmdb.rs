@@ -70,7 +70,7 @@ fn rec(key: &str, id: &str, conf: u8) -> RatingRecord {
 }
 
 #[test]
-fn fila_so_com_capa_do_tmdb_e_baixa_confianca() {
+fn fila_inclui_itens_novos_sem_capa_e_baixa_confianca() {
     let mut st = store(vec![
         vod("1", "Sem nota", Some(&tm("a.jpg"))),
         vod("2", "Dica", Some(&tm("b.jpg"))),
@@ -87,11 +87,11 @@ fn fila_so_com_capa_do_tmdb_e_baixa_confianca() {
     .unwrap();
     let q = st.tmdb_queue(false).unwrap();
     let keys: Vec<_> = q.iter().map(|i| i.key.as_str()).collect();
-    assert_eq!(keys, ["sem nota|0", "dica|0"]);
+    assert_eq!(keys, ["sem nota|0", "dica|0", "outra capa|0", "sem capa|0"]);
     assert_eq!(q[0].poster, "/a.jpg");
     // "verificar todos" inclui os de confiança alta
     let all = st.tmdb_queue(true).unwrap();
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 5);
 }
 
 #[test]

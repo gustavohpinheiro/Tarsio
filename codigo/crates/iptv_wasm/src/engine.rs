@@ -3476,7 +3476,7 @@ impl Engine {
     /// Itens com capa do TMDb a conferir (JSON `[{k,key,title,year,poster}]`): sem nota, `dica` e
     /// `popular` (com `all`, também `ano`/`único`), ainda não conferidos com esta capa.
     pub fn tmdb_queue_json(&self, all: bool) -> String {
-        use iptv_ratings::tmdb::{make_item, needs_check, poster_hash, CONFIDENCE_POSTER};
+        use iptv_ratings::tmdb::{make_lookup_item, needs_check, poster_hash, CONFIDENCE_POSTER};
         use iptv_ratings::{is_skipped_category, Kind as RK, TmdbItem};
         let mut seen: HashSet<(char, String)> = HashSet::new();
         let mut out: Vec<iptv_ratings::tmdb::TmdbItemJson> = Vec::new();
@@ -3489,6 +3489,7 @@ impl Engine {
                 return;
             }
             let conf = ratings.confidence(c, &it.key);
+            if it.poster.is_empty() && conf.is_some() { return; }
             let orphan = conf == Some(CONFIDENCE_POSTER);
             if done.is_none() && !orphan && !needs_check(conf, all) {
                 return;
@@ -3510,10 +3511,7 @@ impl Engine {
                         if is_skipped_category(group_of(v.category_id.as_deref())) {
                             continue;
                         }
-                        let it = v
-                            .cover
-                            .as_deref()
-                            .and_then(|c| make_item(rk, &v.title, v.year, c));
+                        let it = make_lookup_item(rk, &v.title, v.year, v.cover.as_deref());
                         consider(rk, it, &self.ratings);
                     }
                 }
@@ -3522,10 +3520,7 @@ impl Engine {
                         if is_skipped_category(group_of(s.category_id.as_deref())) {
                             continue;
                         }
-                        let it = s
-                            .cover
-                            .as_deref()
-                            .and_then(|c| make_item(rk, &s.title, None, c));
+                        let it = make_lookup_item(rk, &s.title, None, s.cover.as_deref());
                         consider(rk, it, &self.ratings);
                     }
                 }
@@ -3544,7 +3539,7 @@ impl Engine {
 
     /// Cada lote contém no máximo `limit` itens de entrada e é serializado separadamente.
     pub fn tmdb_queue_step(&mut self, limit: usize) -> Result<String, String> {
-        use iptv_ratings::tmdb::{make_item, needs_check, poster_hash, CONFIDENCE_POSTER};
+        use iptv_ratings::tmdb::{make_lookup_item, needs_check, poster_hash, CONFIDENCE_POSTER};
         let job = self.tmdb_queue_job.as_mut().ok_or("fila TMDb não iniciada")?;
         if job.epoch != self.store.epoch || job.revision != self.recommendation_revision {
             return Err("catálogo ou notas alterados durante a contagem TMDb".into());
@@ -3567,11 +3562,11 @@ impl Engine {
             };
             let group = cat.and_then(|id| job.names[usize::from(job.series)].get(id)).map_or("", String::as_str);
             if !iptv_ratings::is_skipped_category(group) {
-                if let Some(item) = cover.and_then(|c| make_item(kind, title, year, c)) {
+                if let Some(item) = make_lookup_item(kind, title, year, cover) {
                     let k = kind.as_char();
                     let done = self.ratings.tmdb_done(k, &item.key, poster_hash(&item.poster));
                     let conf = self.ratings.confidence(k, &item.key);
-                    if done != Some(true) && (done.is_some() || conf == Some(CONFIDENCE_POSTER) || needs_check(conf, job.all))
+                    if !(item.poster.is_empty() && conf.is_some()) && done != Some(true) && (done.is_some() || conf == Some(CONFIDENCE_POSTER) || needs_check(conf, job.all))
                         && job.seen.insert((k, item.key.clone())) {
                         out.push((&item).into());
                     }

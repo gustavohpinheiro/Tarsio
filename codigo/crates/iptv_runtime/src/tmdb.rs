@@ -142,7 +142,7 @@ impl Runtime {
         lock(&self.inner.tmdb_embedded_key).clone()
     }
 
-    /// A conferência em massa pela capa usa estritamente a chave informada pelo usuário.
+    /// A conferência usa a chave pessoal ou o servidor configurado.
     pub fn tmdb_has_key(&self) -> bool {
         self.tmdb_key().is_some()
     }
@@ -167,7 +167,7 @@ impl Runtime {
         None
     }
 
-    fn tmdb_key(&self) -> Option<String> {
+    pub(crate) fn tmdb_key(&self) -> Option<String> {
         self.user_tmdb_key().or_else(|| self.embedded_tmdb_key().filter(|k| k.starts_with("relay:")))
     }
 
@@ -286,7 +286,7 @@ impl Runtime {
             [SETTING_CANCEL_UNTIL, SETTING_RETRY_UNTIL].iter().any(|key| s.get_setting(key).ok().flatten().and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| t > unix_now())),
         ));
         // só depois de uma primeira passagem do IMDb (a conferência complementa o casamento)
-        if !auto || deferred || (!pending && self.read(|s| s.imdb_updated_at().ok().flatten()).is_none()) {
+        if !auto || deferred {
             return false;
         }
         let work = self.read(|s| {
@@ -344,7 +344,7 @@ impl Runtime {
         });
     }
 
-    fn run_tmdb(
+    pub(crate) fn run_tmdb(
         &self,
         key: &str,
         cancel: &Arc<AtomicBool>,
@@ -360,7 +360,11 @@ impl Runtime {
 
         let mut result: Result<(), RuntimeError> = Ok(());
         if !queue.is_empty() {
-            let client = self.tmdb_client(key, Arc::clone(cancel));
+            let client = if let Some(base) = key.strip_prefix("relay:") {
+                TmdbClient::with_relay_scan(self.net_config(), Arc::clone(cancel), base)
+            } else {
+                self.tmdb_client(key, Arc::clone(cancel))
+            };
             let mut buf: Vec<TmdbRecord> = Vec::new();
             let mut last_pct = -1i32;
             let total = queue.len().max(1);
@@ -443,7 +447,13 @@ impl Runtime {
                 updates = u;
             }
         }
-        let stats = self.write(|s| s.tmdb_apply(&updates, now))?;
+        let stats = self.write(|s| {
+            let stats = s.tmdb_apply(&updates, now)?;
+            if !ids.is_empty() && s.imdb_updated_at()?.is_none() {
+                s.set_setting("imdb.updated_at", &now.to_string())?;
+            }
+            Ok::<_, iptv_store::error::StoreError>(stats)
+        })?;
         lock(&self.inner.tmdb).overridden = stats.overridden + stats.added;
         Ok(())
     }

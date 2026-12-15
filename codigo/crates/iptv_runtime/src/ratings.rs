@@ -224,7 +224,7 @@ impl Runtime {
         ImdbPlan {
             redo: false,
             local: has_index && queue > 0,
-            full: !has_index && queue > 0 && (st.updated_at.is_none() || (queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS))),
+            full: !has_index && queue > 0 && (self.tmdb_has_key() || st.updated_at.is_none() || (queue >= AUTO_NEW_ITEMS && full_age.is_none_or(|a| a >= AUTO_FULL_GAP_SECS))),
             ratings: st.updated_at.is_some() && checked.is_none_or(|a| a >= AUTO_INTERVAL_SECS),
         }
     }
@@ -249,6 +249,8 @@ impl Runtime {
     /// Política automática (chamar só em momentos ociosos: app aberto, nada tocando).
     /// Devolve `true` se iniciou algo.
     pub fn imdb_auto_check(&self) -> bool {
+        if lock(&self.inner.tmdb).running { return false; }
+        if self.tmdb_auto_check() { return true; }
         let plan = self.imdb_auto_plan();
         if plan.is_empty() {
             // nada do IMDb a fazer: ainda pode haver itens novos para conferir pela capa
@@ -294,6 +296,8 @@ impl Runtime {
             s.get_setting(SETTING_FAILURES).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
         ));
         if !iptv_app::refresh::retry_due(Some(24), last, failures, unix_now().saturating_mul(1000)) { return false; }
+        if lock(&self.inner.tmdb).running { return false; }
+        if self.tmdb_auto_check() { return true; }
         self.imdb_run_inner(plan, true);
         true
     }
@@ -437,6 +441,16 @@ impl Runtime {
             self.write(|s| s.clear_imdb_matches())?;
             let _ = std::fs::remove_file(self.imdb_index_path());
         }
+        let mut resolved_first = false;
+        if plan.full && !plan.redo {
+            if let Some(key) = self.tmdb_key() {
+                match self.run_tmdb(&key, cancel, false) {
+                    Ok(()) => resolved_first = true,
+                    Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
+                    Err(_) => {} // indisponível: conserva a reserva IMDb
+                }
+            }
+        }
         let queue = self.read(|s| s.imdb_queue())?;
         if self.read(|s| s.ratings_needed())?.is_empty() {
             return Err(RuntimeError::Invalid(
@@ -454,7 +468,7 @@ impl Runtime {
         {
             client.allow_host(&h);
         }
-        let mut did_something = false;
+        let mut did_something = resolved_first;
 
         if plan.ratings && !plan.full {
             let ids = self.read(|s| s.imdb_known_ids())?;

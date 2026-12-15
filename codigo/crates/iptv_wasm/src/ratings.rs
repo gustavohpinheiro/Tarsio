@@ -434,7 +434,7 @@ impl Ratings {
                 ApplyOp::Delete => {
                     self.map.remove(&(c, key.clone()));
                 }
-                ApplyOp::Nothing => {}
+                ApplyOp::Nothing => { self.mark_seen_at((c, key.clone()), now); }
             }
             match effect {
                 ApplyEffect::Overridden => over += 1,

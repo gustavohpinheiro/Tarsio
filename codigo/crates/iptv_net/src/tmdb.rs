@@ -81,6 +81,7 @@ pub struct TmdbClient {
     key: String,
     bearer: bool,
     relay: bool,
+    scan: bool,
     limiter: Mutex<Limiter>,
     requests: AtomicU64,
     retries: AtomicU64,
@@ -120,6 +121,7 @@ impl TmdbClient {
             base: base.trim_end_matches('/').to_string(),
             bearer: is_bearer(&key),
             relay: false,
+            scan: false,
             key,
             limiter: Mutex::new(Limiter::new(f64::from(rate))),
             requests: AtomicU64::new(0),
@@ -133,6 +135,13 @@ impl TmdbClient {
         let mut client = Self::with_base(cfg, "", cancel, base, 1);
         client.relay = true;
         client.limiter = Mutex::new(Limiter::new(0.4));
+        client
+    }
+
+    /// Consulta de segundo plano sujeita ao orçamento separado do servidor.
+    pub fn with_relay_scan(cfg: &NetConfig, cancel: std::sync::Arc<AtomicBool>, base: &str) -> TmdbClient {
+        let mut client = Self::with_relay(cfg, cancel, base);
+        client.scan = true;
         client
     }
 
@@ -161,7 +170,10 @@ impl TmdbClient {
     }
 
     fn url(&self, path: &str) -> String {
-        if self.bearer || self.relay {
+        if self.scan {
+            let sep = if path.contains('?') { '&' } else { '?' };
+            format!("{}{path}{sep}tarsio_class=scan", self.base)
+        } else if self.bearer || self.relay {
             format!("{}{path}", self.base)
         } else {
             let sep = if path.contains('?') { '&' } else { '?' };
