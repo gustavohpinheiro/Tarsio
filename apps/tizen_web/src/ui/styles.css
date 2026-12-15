@@ -1575,7 +1575,7 @@ body.theme-light.native-video #stage {
   font-weight: 700;
   letter-spacing: 0.4px;
   line-height: 1.25;
-  background: rgba(15, 18, 22, 0.84);
+  background: var(--quality-surface, rgba(15, 18, 22, 0.84));
   color: #e8edf2;
   border: 1px solid rgba(255, 255, 255, 0.22);
 }
@@ -1585,17 +1585,17 @@ body.theme-light.native-video #stage {
   border-color: rgba(246, 207, 101, 0.6);
 }
 .q-pill.q-res_fhd {
-  background: rgba(18, 26, 36, 0.86);
+  background: var(--quality-surface, rgba(18, 26, 36, 0.86));
   color: #e2ecf6;
   border-color: rgba(226, 236, 246, 0.36);
 }
 .q-pill.q-res_hd {
-  background: rgba(18, 26, 36, 0.84);
+  background: var(--quality-surface, rgba(18, 26, 36, 0.84));
   color: #bfd0e0;
   border-color: rgba(191, 208, 224, 0.3);
 }
 .q-pill.q-res_sd {
-  background: rgba(18, 24, 30, 0.8);
+  background: var(--quality-surface, rgba(18, 24, 30, 0.8));
   color: #a3b1bf;
   border-color: rgba(163, 177, 191, 0.26);
 }
@@ -1681,7 +1681,7 @@ body.theme-light.light .detail-badges .q-pill.q-hdr {
   z-index: 6;
   padding: 5px 14px;
   border-radius: 16px;
-  background: rgba(13, 15, 18, 0.86);
+  background: var(--panel);
   border: 1px solid var(--line);
   color: var(--text);
   font-size: 19px;
@@ -2271,7 +2271,7 @@ body.anonymous {
   --bg: #1a1228; --panel: #251a3a; --raised: #30224a; --line: #66527f;
   --text: #f1eaf9; --muted: #c8bad9; --accent: #b48cff; --accent-dim: #6b4fa8;
   --focus-ring: #b48cff; --badge-bg: #b48cff; --badge-text: #1a1228; --accent-rgb: 180,140,255;
-  --preview-background: #211630; --media-placeholder: #211630; --overlay-bg: rgba(26,18,40,.94);
+  --quality-surface: #30224a; --preview-background: #211630; --media-placeholder: #211630; --overlay-bg: rgba(26,18,40,.94);
   --surface-gradient: linear-gradient(155deg, #30224a, #251a3a);
   --menu-gradient: linear-gradient(to bottom, #281b3d, #1a1228);
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), linear-gradient(135deg, #160e22, #1a1228 52%, #241733);
@@ -2283,7 +2283,7 @@ body.theme-light.anonymous {
   --bg: #f3eef9; --panel: #faf7ff; --raised: #e6dcf1; --line: #b8a6cc;
   --text: #281a3a; --muted: #59496c; --accent: #6b4fa8; --accent-dim: #533a89;
   --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168;
-  --preview-background: #e6dcf1; --media-placeholder: #e6dcf1; --overlay-bg: rgba(40,26,58,.94);
+  --quality-surface: #30224a; --preview-background: #e6dcf1; --media-placeholder: #e6dcf1; --overlay-bg: rgba(40,26,58,.94);
   --surface-gradient: linear-gradient(155deg, #faf7ff, #eee5f7);
   --menu-gradient: linear-gradient(to bottom, #faf7ff, #eae0f4);
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(107,79,168,.09), transparent 42%), linear-gradient(135deg, #faf7ff, #f3eef9 52%, #e9dff3);
