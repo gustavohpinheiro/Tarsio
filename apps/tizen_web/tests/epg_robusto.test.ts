@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { EpgManager } from '../src/core/epg';
 import { Core } from '../src/core/engine';
@@ -32,6 +32,26 @@ function xmltvTs(sec: number): string {
 }
 
 describe('EPG robusto v2 (wasm + EpgManager)', () => {
+  it('descobre guia do painel e associa XMLTV sintético sem tvg-id', async () => {
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    const now = 1_750_000_000;
+    const parsed = JSON.parse(raw.load_m3u('painel', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1,Canal Exemplo FHD [L]\nhttps://painel.invalid/live/usuario/senha/123.ts\n'), null)) as { epg_urls: string[]; provider_epg_url: string };
+    expect(parsed.epg_urls).toEqual([]);
+    expect(parsed.provider_epg_url).toBe('https://painel.invalid/xmltv.php?username=usuario&password=senha');
+    const xml = `<tv><channel id="guia"><display-name>Canal Exemplo</display-name></channel><programme channel="guia" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Jornal</title></programme></tv>`;
+    const store = new Store(new MemoryKV());
+    const mgr = new EpgManager({ core, store, blobs: new MemBlobs(), nowSec: () => now, isPlaying: () => false,
+      onUserDataChanged: () => {}, net: { open: async () => ({ ok: true, body: { getReader: () => ({ cancel: async () => {} }) } }), fetchBytes: async () => new TextEncoder().encode(xml) } as unknown as Net });
+    vi.spyOn(mgr, 'autoRefreshDue').mockResolvedValue();
+    await mgr.registerProviderSource(parsed.provider_epg_url);
+    const source = mgr.sources()[0];
+    expect(source.name).toBe('Automático do provedor');
+    expect(source.url).not.toContain('senha');
+    await mgr.refreshSource(source.id);
+    const id = core.page('live', '', 0, 1).items[0].id;
+    expect(core.nowNext([id], now)[id]?.now?.t).toBe('Jornal');
+    mgr.dispose(); raw.free();
+  });
   it('importa itens completos de XMLTV sem fechamento e conserva aviso', async () => {
     const raw = new wasm.Engine(); const core = new Core(raw, () => '');
     const store = new Store(new MemoryKV()); const blobs = new MemBlobs(); const now = 1_750_000_000;

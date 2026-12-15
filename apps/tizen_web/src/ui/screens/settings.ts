@@ -514,6 +514,8 @@ export class SettingsScreen extends MainScreen {
         });
         const epgSources = this.ctx.epg.sources();
         if (epgSources.length > 0) {
+          const guideCounts = this.ctx.core.snapshot().counts;
+          rows.push({ label: tr('epg.matched_count', guideCounts.epg_matched, guideCounts.live), note: true });
           rows.push({
             label: tr('epg.refresh_all'),
             value: this.ctx.epg.isRefreshing() ? '…' : undefined,
@@ -530,7 +532,7 @@ export class SettingsScreen extends MainScreen {
             rows.push({
               label: `${i + 1}. ${src.name} [${originTag}${stateTag}]`,
               value: tr('epg.source_stats', src.channel_count, src.programme_count, this.fmtEpgOffset(src.offset_minutes)),
-              hint: src.url,
+              hint: src.last_loaded_at ? tr('epg.last_update', new Date(src.last_loaded_at * 1000).toLocaleString()) : undefined,
               run: () => this.openEpgSourceMenu(src, i, epgSources.length),
             });
             if (src.last_error) {

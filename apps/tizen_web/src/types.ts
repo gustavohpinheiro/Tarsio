@@ -535,6 +535,8 @@ export interface EngineApi {
   epg_sources_json?(): string;
   epg_pruned_sources_json?(): string;
   epg_register_auto_sources?(urls_json: string): string;
+  epg_register_provider_source?(url: string): string;
+  epg_rematch_incremental_begin?(prune_shadowed: boolean): boolean;
   epg_add_source?(name: string, url: string): string;
   epg_set_source_enabled?(id: string, enabled: boolean): string;
   epg_move_source?(id: string, delta: number): string;

@@ -872,6 +872,7 @@ struct M3uLoad {
     series_slots: HashMap<String, u32>,
     header: BTreeMap<String, String>,
     epg_urls: Vec<String>,
+    provider_epg_url: Option<String>,
     eps: EpBlock,
     reserve_job: Option<M3uReserveJob>,
     reserved_old_count: Option<(u64, usize)>,
@@ -1165,7 +1166,7 @@ impl Engine {
             preview_ids: HashMap::new(),
             preview_access: RefCell::new(PreviewAccess::default()),
             pending_plots: HashMap::new(),
-            base: base_url,
+            base: base_url.clone(),
             chunk: chunk.max(64),
             carry: Vec::new(),
             first: true,
@@ -1177,6 +1178,7 @@ impl Engine {
             series_slots: HashMap::new(),
             header: Default::default(),
             epg_urls: Vec::new(),
+            provider_epg_url: base_url.as_ref().and_then(|u| m3u::provider_epg_url(u.as_str())),
             eps: EpBlock::new(),
             reserve_job: None,
             reserved_old_count: None,
@@ -1742,7 +1744,7 @@ impl Engine {
             self.loading = Some(st);
             return Err("catálogo alterado durante restauração".into());
         }
-        let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls});
+        let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls, "provider_epg_url": if st.epg_urls.is_empty() { st.provider_epg_url.as_deref() } else { None }});
         st.staging.refresh_merge_aux(&self.store, &st.source_id);
         self.rebind_favorites(&st.source_id, &mut st.staging);
         let versions = st.version_job.take().map_or([None, None, None], |job| job.ready);
@@ -1940,7 +1942,8 @@ impl Engine {
         self.store.prepare_search();
         Ok(json!({
             "live": st.n_live, "vod": st.n_vod, "series": n_series, "episodes": st.n_eps,
-            "warnings": st.warnings, "epg_urls": st.epg_urls
+            "warnings": st.warnings, "epg_urls": st.epg_urls,
+            "provider_epg_url": if st.epg_urls.is_empty() { st.provider_epg_url.as_deref() } else { None }
         }))
     }
 
@@ -1998,6 +2001,9 @@ impl Engine {
     }
 
     fn ingest_entry(&mut self, st: &mut M3uLoad, source_id: &str, e: &m3u::M3uEntry) {
+        if st.epg_urls.is_empty() && st.provider_epg_url.is_none() {
+            st.provider_epg_url = m3u::provider_epg_url(&e.url);
+        }
         let (class, parsed) = classify(&e.url, &e.title);
         let kind = match class {
             EntryClass::Live => Kind::Live,
@@ -4296,16 +4302,28 @@ impl Engine {
         self.epg_sources_json()
     }
 
+    pub fn epg_register_provider_source(&mut self, url: &str) -> String {
+        let existed = self.user.epg_sources.iter().any(|s| s.url == url.trim());
+        self.epg_register_auto_sources(&[url.to_string()]);
+        if !existed {
+            if let Some(source) = self.user.epg_sources.iter_mut().find(|s| s.url == url.trim()) {
+                source.name = "Automático do provedor".to_string();
+            }
+        }
+        self.epg_sources_json()
+    }
+
     pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, String> {
         let url = url.trim();
-        let parsed = Url::parse(url).map_err(|_| epg_err::INVALID_URL.to_string())?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(epg_err::INVALID_URL.into());
-        }
+        let host = if url.starts_with("epg-secret://") { "EPG".to_string() } else {
+            let parsed = Url::parse(url).map_err(|_| epg_err::INVALID_URL.to_string())?;
+            if !matches!(parsed.scheme(), "http" | "https") { return Err(epg_err::INVALID_URL.into()); }
+            parsed.host_str().unwrap_or("EPG").to_string()
+        };
         self.user.epg_dismissed_auto.retain(|u| u != url);
         let id = format!("epg:{}", stable_id(url));
         let display = if name.trim().is_empty() {
-            parsed.host_str().unwrap_or("EPG").to_string()
+            host
         } else {
             name.trim().to_string()
         };
@@ -4479,6 +4497,13 @@ impl Engine {
             &self.user.epg_overrides,
             prune_shadowed,
         );
+        self.guide_rematch_job = Some(job);
+        self.guide_job_epoch = self.store.epoch;
+        !self.store.live.is_empty()
+    }
+
+    pub fn epg_rematch_incremental_begin(&mut self, prune_shadowed: bool) -> bool {
+        let job = RematchJob::new(&self.guide, &self.user.epg_sources, &self.user.epg_overrides, prune_shadowed).incremental();
         self.guide_rematch_job = Some(job);
         self.guide_job_epoch = self.store.epoch;
         !self.store.live.is_empty()

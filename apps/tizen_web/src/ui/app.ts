@@ -292,10 +292,13 @@ export class App implements Ctx {
         else if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) { this.detailsAwaitingId = null; this.refresh(); }
       },
       onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
-      onEpgUrls: (urls) => {
+      onEpgUrls: (urls, sourceId) => {
+        this.epg.forgetProviderCandidate(sourceId);
         this.epg.registerAutoSources(urls);
         if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
       },
+      onProviderEpgUrl: (url, sourceId) => { void this.epg.registerProviderSource(url, sourceId); },
+      onProviderEpgRemoved: (sourceId) => this.epg.forgetProviderCandidate(sourceId),
       isPlaying: isPlayingNow,
       refreshControl: () => {
         const playing = isPlayingNow();

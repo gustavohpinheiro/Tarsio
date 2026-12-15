@@ -1047,6 +1047,10 @@ impl Engine {
         Ok(self.inner.epg_register_auto_sources(&urls))
     }
 
+    pub fn epg_register_provider_source(&mut self, url: &str) -> String {
+        self.inner.epg_register_provider_source(url)
+    }
+
     pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {
         self.inner.epg_add_source(name, url).map_err(js)
     }
@@ -1113,6 +1117,10 @@ impl Engine {
 
     pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
         self.inner.epg_rematch_begin(prune_shadowed)
+    }
+
+    pub fn epg_rematch_incremental_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.inner.epg_rematch_incremental_begin(prune_shadowed)
     }
 
     pub fn epg_rematch_step(&mut self, limit: usize) -> Result<bool, JsError> {

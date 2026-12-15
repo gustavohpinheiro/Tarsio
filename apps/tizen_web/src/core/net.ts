@@ -1,6 +1,6 @@
 /** Rede: `fetch` com tempo-limite, progresso e (somente em DEV no navegador) proxy anti-CORS. */
 
-export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<ResponseLike>;
+export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' }) => Promise<ResponseLike>;
 const MAX_BODY_BYTES = 512 * 1024 * 1024;
 
 export interface ResponseLike {
@@ -27,6 +27,7 @@ export interface FetchOpts {
   userAgent?: string;
   headers?: Record<string, string>;
   onResponse?: (response: ResponseLike) => void;
+  skipBody?: (response: ResponseLike) => boolean;
   allowNotModified?: boolean;
   beforeRead?: () => Promise<void>;
   requireStream?: () => boolean;
@@ -117,8 +118,8 @@ export class Net {
   }
 
   /** Abre uma resposta em fluxo (sem ler o corpo), com cabeçalhos extras (ex.: `If-None-Match`). */
-  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<ResponseLike> {
-    return abortable(transport(() => this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers }), o.signal), o.signal);
+  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' } = {}): Promise<ResponseLike> {
+    return abortable(transport(() => this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers, redirect: o.redirect }), o.signal), o.signal);
   }
 
   async fetchBytes(url: string, o: FetchOpts = {}): Promise<Uint8Array> {
@@ -206,6 +207,10 @@ export class Net {
       o.onResponse?.(res);
       if (res.status === 304 && o.allowNotModified) return 0;
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
+      if (o.skipBody?.(res)) {
+        const reader = res.body?.getReader?.();
+        if (reader?.cancel) { await reader.cancel(); return 0; }
+      }
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
       if (total > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
       const reader = res.body?.getReader ? res.body.getReader() : null;

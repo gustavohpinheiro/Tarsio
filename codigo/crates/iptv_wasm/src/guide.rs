@@ -313,6 +313,8 @@ pub struct RematchJob {
     overrides_by_source: HashMap<String, HashMap<String, String>>,
     all_overrides: HashMap<String, ManualEpgBinding>,
     bindings: HashMap<String, ChannelBinding>,
+    scanned: HashSet<String>,
+    incremental: bool,
     prune_shadowed: bool,
 }
 
@@ -354,8 +356,15 @@ impl RematchJob {
             overrides_by_source,
             all_overrides: overrides.clone(),
             bindings: HashMap::new(),
+            scanned: HashSet::new(),
+            incremental: false,
             prune_shadowed,
         }
+    }
+
+    pub fn incremental(mut self) -> Self {
+        self.incremental = true;
+        self
     }
 
     pub fn step(&mut self, limit: usize, guide: &Guide, live: &[Channel]) -> bool {
@@ -363,6 +372,13 @@ impl RematchJob {
         let end = (self.pos + limit).min(live.len());
         let empty_map = HashMap::new();
         for ch in &live[self.pos..end] {
+            self.scanned.insert(ch.id.clone());
+            if self.incremental && guide.matched_channels.contains(&ch.id) {
+                if let Some(binding) = guide.bindings.get(&ch.id) {
+                    self.bindings.insert(ch.id.clone(), binding.clone());
+                }
+                continue;
+            }
             if let Some(binding) = bind_channel_with_precomputed(
                 ch,
                 guide,
@@ -380,6 +396,7 @@ impl RematchJob {
 
     pub fn finish(self, guide: &mut Guide, sources: &[EpgSourceConfig]) -> usize {
         guide.bindings = self.bindings;
+        guide.matched_channels = self.scanned;
         guide.topic_ready = false;
         guide.topic_items.clear();
         if self.prune_shadowed {
@@ -527,6 +544,7 @@ impl GuideJob {
 pub struct Guide {
     pub sources: HashMap<String, SourceGuide>,
     pub bindings: HashMap<String, ChannelBinding>,
+    matched_channels: HashSet<String>,
     topic_items: Vec<TopicIndexedItem>,
     topic_pos: usize,
     topic_window_now: i64,
@@ -541,6 +559,7 @@ impl Guide {
     pub fn clear(&mut self) {
         self.sources.clear();
         self.bindings.clear();
+        self.matched_channels.clear();
         self.topic_items.clear();
         self.topic_pos = 0;
         self.topic_ready = false;
@@ -548,12 +567,14 @@ impl Guide {
 
     pub fn clear_source(&mut self, source_id: &str) {
         self.sources.remove(source_id);
+        self.matched_channels.clear();
         self.topic_ready = false;
         self.topic_items.clear();
     }
 
     pub fn set_source_data(&mut self, source_id: String, data: SourceGuide) {
         self.sources.insert(source_id, data);
+        self.matched_channels.clear();
         self.topic_ready = false;
         self.topic_items.clear();
     }

@@ -607,6 +607,8 @@ const S: Record<string, Row> = {
   'epg.manual_badge': ['Manual', 'Manual', 'Manual'],
   'epg.disabled_badge': ['Desativada', 'Disabled', 'Desactivada'],
   'epg.source_stats': ['{0} canais · {1} programas · Fuso {2}', '{0} channels · {1} programmes · Offset {2}', '{0} canales · {1} programas · Desfase {2}'],
+  'epg.matched_count': ['Canais com guia: {0} de {1}', 'Channels with guide: {0} of {1}', 'Canales con guía: {0} de {1}'],
+  'epg.last_update': ['Última atualização: {0}', 'Last updated: {0}', 'Última actualización: {0}'],
   'epg.source_empty': ['Nenhuma fonte de programação cadastrada.', 'No guide source configured.', 'Ninguna fuente de programación configurada.'],
   'epg.enable': ['Ativar', 'Enable', 'Activar'],
   'epg.disable': ['Desativar', 'Disable', 'Desactivar'],

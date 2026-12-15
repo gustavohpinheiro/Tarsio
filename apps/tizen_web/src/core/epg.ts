@@ -6,10 +6,11 @@ import type {
   TopicGuideResult,
   WishlistMatch,
 } from '../types';
-import { loadPrefs, type BlobStore, type Prefs, type Store } from './storage';
+import { loadPrefs, type BlobStore, type Prefs, type Secrets, type Store } from './storage';
 import type { Core } from './engine';
 import { cancellation, type Net } from './net';
 import { timeSync, TimingSamples } from './timings';
+import { concatAsync } from './blobs';
 
 const EPG_RETENTION_PAST_SECS = 6 * 3600;
 const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
@@ -38,6 +39,8 @@ export class EpgManager {
   private serial: Promise<void> = Promise.resolve();
   private refreshing = new Set<string>();
   private readonly cancels = new Map<string, { signal: AbortSignal; abort(): void }>();
+  private readonly probing = new Set<string>();
+  private readonly pendingProvider = new Set<string>();
   private topicReady = false;
   private topicTimer: ReturnType<typeof setTimeout> | null = null;
   private topicEpoch = 0;
@@ -94,8 +97,28 @@ export class EpgManager {
     return this.refreshing.size > 0;
   }
 
+  private secretKey(url: string): string {
+    let hash = 2166136261; let hash2 = 2246822519;
+    for (let i = 0; i < url.length; i++) { hash = Math.imul(hash ^ url.charCodeAt(i), 16777619); hash2 = Math.imul(hash2 ^ url.charCodeAt(i), 3266489917); }
+    return 'epg-provider:' + (hash >>> 0).toString(16) + (hash2 >>> 0).toString(16);
+  }
+
+  private protectUrl(url: string): string {
+    let sensitive = false;
+    try {
+      const parsed = new URL(url);
+      sensitive = !!parsed.username || !!parsed.password;
+      parsed.searchParams.forEach((_value, key) => { if (/^(username|password|token|auth|key)$/i.test(key)) sensitive = true; });
+    } catch { return url; }
+    if (!sensitive) return url;
+    const key = this.secretKey(url);
+    const secrets = this.d.store.load<Secrets>('secrets', {});
+    secrets[key] = url; this.d.store.save('secrets', secrets);
+    return 'epg-secret://' + key;
+  }
+
   registerAutoSources(urls: string[]): EpgSourceConfig[] {
-    const clean = urls.map((u) => u.trim()).filter(Boolean);
+    const clean = urls.map((u) => u.trim()).filter(Boolean).map(url => this.protectUrl(url));
     if (clean.length === 0) return this.sources();
     const fn = this.raw().epg_register_auto_sources;
     if (!fn) return [];
@@ -105,15 +128,80 @@ export class EpgManager {
     return out;
   }
 
+  /** Só registra o guia inferido após uma resposta limitada do mesmo servidor. */
+  forgetProviderCandidate(sourceId: string): void {
+    const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
+    const key = pending[sourceId];
+    if (!key) return;
+    delete pending[sourceId];
+    this.d.store.save('epg_pending_providers', pending);
+    const secrets = this.d.store.load<Secrets>('secrets', {});
+    if (!this.sources().some(s => s.url === 'epg-secret://' + key)) { delete secrets[key]; this.d.store.save('secrets', secrets); }
+  }
+
+  async registerProviderSource(url: string, sourceId?: string): Promise<void> {
+    const secretKey = this.secretKey(url);
+    const key = secretKey.slice('epg-provider:'.length);
+    const storedUrl = 'epg-secret://' + secretKey;
+    if (this.sources().some(s => s.url === url || s.url === storedUrl)) {
+      if (sourceId) this.forgetProviderCandidate(sourceId);
+      return;
+    }
+    if (this.probing.has(url)) return;
+    const register = this.raw().epg_register_provider_source;
+    if (!register) return;
+    if (sourceId) {
+      const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
+      const secrets = this.d.store.load<Secrets>('secrets', {});
+      pending[sourceId] = secretKey;
+      secrets[secretKey] = url;
+      this.d.store.save('secrets', secrets);
+      this.d.store.save('epg_pending_providers', pending);
+    }
+    const failures = this.d.store.load<Record<string, number>>('epg_probe_backoff', {});
+    if ((failures[key] ?? 0) > this.d.nowSec()) return;
+    if (this.d.isPlaying()) { this.pendingProvider.add(url); return; }
+    this.pendingProvider.delete(url);
+    this.probing.add(url);
+    const ctl = cancellation();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, redirect: 'error' });
+      if (!response.ok) throw new Error('sondagem indisponível');
+      const reader = response.body?.getReader?.();
+      if (!reader?.cancel) throw new Error('sondagem em fluxo indisponível');
+      await reader.cancel();
+      if (sourceId && this.d.store.load<Record<string, string>>('epg_pending_providers', {})[sourceId] !== secretKey) return;
+      delete failures[key];
+      this.d.store.save('epg_probe_backoff', failures);
+      const secrets = this.d.store.load<Secrets>('secrets', {});
+      secrets[secretKey] = url;
+      this.d.store.save('secrets', secrets);
+      register.call(this.raw(), storedUrl);
+      if (sourceId) this.forgetProviderCandidate(sourceId);
+      this.d.onUserDataChanged();
+      this.d.onUpdated?.('sources');
+      if (!this.d.isPlaying()) void this.autoRefreshDue(false);
+    } catch {
+      failures[key] = this.d.nowSec() + 24 * 3600;
+      this.d.store.save('epg_probe_backoff', failures);
+    } finally {
+      clearTimeout(timer);
+      ctl.abort();
+      this.probing.delete(url);
+    }
+  }
+
   async addSource(name: string, url: string, autoLoad = true): Promise<EpgSourceConfig[]> {
     const fn = this.raw().epg_add_source;
     if (!fn) return [];
     const before = new Set(this.sources().map((s) => s.id));
-    const list = JSON.parse(fn.call(this.raw(), name, url)) as EpgSourceConfig[];
+    const storedUrl = this.protectUrl(url.trim());
+    const list = JSON.parse(fn.call(this.raw(), name, storedUrl)) as EpgSourceConfig[];
     this.d.onUserDataChanged();
     this.d.onUpdated?.('sources');
     if (autoLoad) {
-      const target = list.find((s) => s.url === url.trim() || !before.has(s.id));
+      const target = list.find((s) => s.url === storedUrl || !before.has(s.id));
       if (target) {
         await this.refreshSource(target.id);
       }
@@ -171,7 +259,13 @@ export class EpgManager {
   async removeSource(id: string): Promise<EpgSourceConfig[]> {
     const fn = this.raw().epg_remove_source;
     if (!fn) return [];
+    const removed = this.sources().find(s => s.id === id);
     fn.call(this.raw(), id);
+    if (removed?.url.indexOf('epg-secret://') === 0) {
+      const secrets = this.d.store.load<Secrets>('secrets', {});
+      delete secrets[removed.url.slice('epg-secret://'.length)];
+      this.d.store.save('secrets', secrets);
+    }
     await this.d.blobs.delete(`epg:${id}`);
     this.d.onUserDataChanged();
     return this.enqueue(async () => {
@@ -266,25 +360,69 @@ export class EpgManager {
   cancelRefresh(id: string): void { this.cancels.get(id)?.abort(); }
 
   /** Baixa e importa uma fonte específica em fatias, sem travar a UI/vídeo. */
-  async refreshSource(id: string): Promise<void> {
+  async refreshSource(id: string, background = false): Promise<void> {
     const src = this.sources().find((s) => s.id === id);
     if (!src || !src.enabled) return;
+    const url = src.url.indexOf('epg-secret://') === 0 ? this.d.store.load<Secrets>('secrets', {})[src.url.slice('epg-secret://'.length)] : src.url;
+    if (!url) return;
     if (this.refreshing.has(id)) return;
     const ctl = cancellation();
     this.cancels.set(id, ctl);
     this.refreshing.add(id);
     this.d.status?.({ phase: 'epg', sourceId: id, message: `EPG: ${src.name}` });
     try {
-      const bytes = await this.d.net.fetchBytes(src.url, {
-        timeoutMs: 120_000,
-        signal: ctl.signal,
-        userAgent: this.prefs().userAgent || undefined,
-      });
+      type HttpState = { etag?: string; modified?: string; size?: number; checkedAt?: number };
+      const states = this.d.store.load<Record<string, HttpState>>('epg_http', {});
+      const prior = states[id];
+      const cacheKey = `epg:${id}`;
+      const cached = !!prior && (this.d.blobs.listKeys ? (await this.d.blobs.listKeys(cacheKey)).includes(cacheKey) : !!(await this.d.blobs.get(cacheKey)));
+      const headers: Record<string, string> = {};
+      if (cached && prior?.etag) headers['If-None-Match'] = prior.etag;
+      else if (cached && prior?.modified) headers['If-Modified-Since'] = prior.modified;
+      let status = 0; let next: HttpState = {}; let unchanged = false;
+      const opts = { timeoutMs: 120_000, signal: ctl.signal, userAgent: this.prefs().userAgent || undefined,
+        headers, allowNotModified: !!cached,
+        onResponse: (res: import('./net').ResponseLike) => {
+          status = res.status;
+          next = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined,
+            size: Number(res.headers.get('content-length')) || undefined };
+        },
+        skipBody: () => {
+          unchanged = !!cached && !!prior && ((!!prior.etag && prior.etag === next.etag) ||
+            (!!prior.modified && prior.modified === next.modified && !!prior.size && prior.size === next.size));
+          return unchanged;
+        },
+        beforeRead: async () => {
+          while (background && this.d.isPlaying()) {
+            if (ctl.signal.aborted) throw new Error('cancelado');
+            await new Promise(resolve => setTimeout(resolve, 250));
+          }
+        }, requireStream: () => background };
+      let bytes: Uint8Array;
+      if (this.d.net.fetchStream) {
+        const chunks: Uint8Array[] = [];
+        await this.d.net.fetchStream(url, opts, chunk => { chunks.push(chunk); });
+        if ((status === 304 || unchanged) && cached) {
+          states[id] = { ...prior, checkedAt: this.d.nowSec() };
+          this.d.store.save('epg_http', states);
+          return;
+        }
+        bytes = await concatAsync(chunks);
+      } else {
+        bytes = await this.d.net.fetchBytes(url, opts);
+        if (status === 304 && cached) {
+          states[id] = { ...prior, checkedAt: this.d.nowSec() };
+          this.d.store.save('epg_http', states);
+          return;
+        }
+      }
       await this.enqueue(async () => {
-        await this.importSourceBytesSliced(id, bytes, ctl.signal);
-        await this.rematchSliced();
+        await this.importSourceBytesSliced(id, bytes, ctl.signal, opts.beforeRead);
+        await this.rematchSliced(false, opts.beforeRead);
       });
       await this.d.blobs.put(`epg:${id}`, bytes);
+      states[id] = { ...next, size: bytes.length, checkedAt: this.d.nowSec() };
+      this.d.store.save('epg_http', states);
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
       const updated = this.sources().find((s) => s.id === id);
@@ -295,7 +433,8 @@ export class EpgManager {
       });
     } catch (err) {
       if (ctl.signal.aborted) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const msg = /https?:|username|password/i.test(rawMessage) ? 'erro ao atualizar guia' : rawMessage;
       this.raw().epg_set_source_error?.(id, msg);
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
@@ -310,15 +449,27 @@ export class EpgManager {
   /** Baixa as fontes vencidas (nunca durante reprodução ativa, a menos que `force = true`). */
   async autoRefreshDue(force = false): Promise<void> {
     if (!force && this.d.isPlaying()) return;
+    const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
+    const secrets = this.d.store.load<Secrets>('secrets', {});
+    for (const sourceId of Object.keys(pending)) {
+      const url = secrets[pending[sourceId]];
+      if (url) await this.registerProviderSource(url, sourceId);
+    }
+    for (const url of this.pendingProvider) {
+      this.pendingProvider.delete(url);
+      await this.registerProviderSource(url);
+    }
     const p = this.prefs();
     const maxAgeSec = Math.max(1, p.epgRefreshHours) * 3600;
     const now = this.d.nowSec();
     for (const s of this.sources()) {
       if (!s.enabled) continue;
-      const stale = !s.last_loaded_at || now - s.last_loaded_at > maxAgeSec;
+      const checked = this.d.store.load<Record<string, { checkedAt?: number }>>('epg_http', {})[s.id]?.checkedAt;
+      const last = Math.max(s.last_loaded_at ?? 0, checked ?? 0);
+      const stale = !last || now - last > maxAgeSec;
       if (!force && !stale) continue;
       try {
-        await this.refreshSource(s.id);
+        await this.refreshSource(s.id, !force);
       } catch {
         // O erro já foi gravado em `last_error` na própria fonte.
       }
@@ -338,7 +489,7 @@ export class EpgManager {
           await this.rehydrateFromBlob(s.id);
         }
       }
-      await this.rematchSliced();
+      await this.rematchSliced(true);
     });
   }
 
@@ -353,18 +504,20 @@ export class EpgManager {
     await this.importSourceBytesSliced(id, bytes);
   }
 
-  private async importSourceBytesSliced(id: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
+  private async importSourceBytesSliced(id: string, bytes: Uint8Array, signal?: AbortSignal, pause?: () => Promise<void>): Promise<void> {
     const raw = this.raw();
     const now = this.d.nowSec();
     const from = now - EPG_RETENTION_PAST_SECS;
     const to = now + EPG_RETENTION_FUTURE_SECS;
 
     if (raw.epg_import_source_begin && raw.epg_import_source_step && raw.epg_import_source_finish) {
+      await pause?.();
       timeSync('background.epg.import.begin', () => raw.epg_import_source_begin!(id, bytes, from, to, now));
       let more = true;
       const samples = new TimingSamples();
       try {
       while (more) {
+        await pause?.();
         if (signal?.aborted) throw new Error('cancelado');
         const t0 = perfNow();
         do {
@@ -384,13 +537,15 @@ export class EpgManager {
     }
   }
 
-  private async rematchSliced(): Promise<void> {
+  private async rematchSliced(incremental = false, pause?: () => Promise<void>): Promise<void> {
     const raw = this.raw();
+    await pause?.();
     if (raw.epg_rematch_begin && raw.epg_rematch_step && raw.epg_rematch_finish) {
-      const moreStart = timeSync('background.epg.rematch.begin', () => raw.epg_rematch_begin!(true));
+      const moreStart = timeSync('background.epg.rematch.begin', () => incremental && raw.epg_rematch_incremental_begin ? raw.epg_rematch_incremental_begin(true) : raw.epg_rematch_begin!(true));
       let more = moreStart;
       const samples = new TimingSamples();
       while (more) {
+        await pause?.();
         const t0 = perfNow();
         do {
           more = samples.sample(() => raw.epg_rematch_step!(REMATCH_STEP_LIMIT));

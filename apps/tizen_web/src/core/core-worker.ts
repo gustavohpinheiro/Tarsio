@@ -20,8 +20,9 @@ let statusSink: ((stage: string, percent: number) => void) | null = null;
 let operationSignal: AbortSignal | null = null;
 let workerStore: Store | null = null;
 let lastDiff: unknown = null;
-let lastM3u: { warnings: number; epg_urls: string[] } | null = null;
+let lastM3u: { warnings: number; epg_urls: string[]; provider_epg_url?: string | null } | null = null;
 let refreshEpgUrls: string[] = [];
+let refreshProviderEpgUrl: string | null = null;
 let shrinkId = 0;
 const shrinkPending = new Map<number, (allowed: boolean) => void>();
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
@@ -170,6 +171,7 @@ serveWorker(self as unknown as HostPort, {
         requireNetworkStream: () => refreshAutomatic,
         onStatus: event => { if (event.diff) lastDiff = event.diff; statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : 0); },
         ...(input.backgroundRefresh ? { onEpgUrls: (urls: string[]) => { refreshEpgUrls.push(...urls); } } : {}),
+        ...(input.backgroundRefresh ? { onProviderEpgUrl: (url: string) => { refreshProviderEpgUrl = url; } } : {}),
         onM3uResult: result => { lastM3u = result; },
         confirmShrink: (_source, oldCount, newCount) => confirmShrink(oldCount, newCount),
         isCancelled: () => operationSignal?.aborted ?? false,
@@ -216,16 +218,17 @@ serveWorker(self as unknown as HostPort, {
     loader.beginGeneration(source.id);
     let published = false;
     try {
-      lastDiff = null; lastM3u = null; refreshEpgUrls = [];
+      lastDiff = null; lastM3u = null; refreshEpgUrls = []; refreshProviderEpgUrl = null;
       const result = await loader.refresh(source, args[1] !== false);
       const unchanged = loader.wasUnchanged(source.id);
       if (!unchanged && !await timeAsync('worker.cache.wait', () => loader!.waitForParsed(source.id))) throw new Error('cache_gravacao_falhou');
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       await timeAsync('worker.generation.commit', () => loader!.finishGeneration(source.id, !unchanged));
       published = true;
-      const metadata = lastM3u as { warnings: number; epg_urls: string[] } | null;
+      const metadata = lastM3u as { warnings: number; epg_urls: string[]; provider_epg_url?: string | null } | null;
       const epgUrls = Array.from(new Set([...(metadata?.epg_urls ?? []), ...refreshEpgUrls]));
-      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: metadata || epgUrls.length ? { warnings: metadata?.warnings ?? 0, epg_urls: epgUrls } : null, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
+      const provider = metadata?.provider_epg_url ?? refreshProviderEpgUrl;
+      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: metadata || epgUrls.length || provider ? { warnings: metadata?.warnings ?? 0, epg_urls: epgUrls, ...(provider ? { provider_epg_url: provider } : {}) } : null, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
     }
     finally {
       if (!published) await loader.finishGeneration(source.id, false).catch(() => {});
