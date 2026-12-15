@@ -378,6 +378,7 @@ const S: Record<string, Row> = {
   'imdb.sort.rating7': ['nota 7+', 'rating 7+', 'nota 7+'],
   'tmdb.title': ['TMDb (opcional)', 'TMDb (optional)', 'TMDb (opcional)'],
   'tmdb.key': ['Chave do TMDb (opcional)', 'TMDb key (optional)', 'Clave de TMDb (opcional)'],
+  'tmdb.server_automatic': ['Automático pelo servidor do Tarsio', 'Automatic via the Tarsio server', 'Automático por el servidor de Tarsio'],
   'tmdb.key_embedded': ['Chave embutida ativa (opcional trocar)', 'Embedded key active (optional override)', 'Clave integrada activa (opcional cambiar)'],
   'tmdb.key_set': ['Informar a chave do TMDb', 'Enter the TMDb key', 'Introducir la clave de TMDb'],
   'tmdb.key_replace': ['Trocar a chave do TMDb', 'Replace the TMDb key', 'Cambiar la clave de TMDb'],

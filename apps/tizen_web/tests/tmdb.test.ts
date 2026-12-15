@@ -153,7 +153,7 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
   };
 
   /** Núcleo com a lista carregada e o IMDb já casado (Filme Bom -> tt0000001, por título/ano). */
-  function setup(tmdb: Handler, o: { ratePerSec?: number } = {}) {
+  function setup(tmdb: Handler, o: { ratePerSec?: number; relayUrl?: string } = {}) {
     const e = new wasm.Engine();
     e.load_m3u('s1', new TextEncoder().encode(M3U), undefined);
     const job = e.imdb_job(2026);
@@ -173,6 +173,7 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const sleeps: number[] = [];
     const tm = new TmdbManager({
       core,
+      relayUrl: o.relayUrl,
       net: n.net,
       store,
       imdb,
@@ -186,6 +187,17 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const items = () => (JSON.parse(e.items_page('vod', '', 0, 20)) as { items: { name: string; imdb?: { r: number; id: string } }[] }).items;
     return { e, core, tm, imdb, n, kv, store, blobs, sleeps, items };
   }
+
+  it('usa o servidor sem chave e a chave pessoal tem prioridade', async () => {
+    const s = setup(() => ({ status: 200, body: '{"images":{}}' }), { relayUrl: 'https://relay.invalid' });
+    expect(s.tm.hasKey()).toBe(true);
+    expect((await s.tm.testKey()).ok).toBe(true);
+    expect(s.n.calls[0].url).toBe('https://relay.invalid/tmdb/configuration');
+    expect(s.n.calls[0].headers?.Authorization).toBeUndefined();
+    s.tm.setKey(KEY);
+    expect((await s.tm.testKey()).ok).toBe(true);
+    expect(s.n.calls[1].url).toContain('api.themoviedb.org/3/configuration?api_key=');
+  });
 
   it('sem chave nada muda: não consulta nada e a fila não dispara', async () => {
     const s = setup(goodTmdb);
