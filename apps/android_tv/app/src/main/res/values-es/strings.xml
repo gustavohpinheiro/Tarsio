@@ -5,6 +5,9 @@
     <string name="background_stop_hint">Se conservará el progreso guardado. Con la actualización automática activada, la tarea volverá en el próximo momento tranquilo.</string>
     <string name="background_progress">En segundo plano: %1$d%%</string>
     <string name="background_paused">Pausado mientras ves</string>
+    <string name="background_resume_at">Se reanuda después de %1$s</string>
+    <string name="background_stop_source">Detener actualización</string>
+    <string name="background_stop_source_hint">¿Detener esta actualización? La lista anterior seguirá disponible.</string>
     <string name="relay_title">Dispositivos vinculados</string>
     <string name="relay_pair">Vincular teléfono</string>
     <string name="relay_revoke">Revocar vínculo</string>

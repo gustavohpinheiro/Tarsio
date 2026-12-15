@@ -87,7 +87,7 @@ class ImdbViewModelTest : VmTest() {
     @Test fun configuracoesIniciamCancelamEMostramEstimativa() = runTest(dispatcher) {
         val c = StubCore().apply {
             imdbEstimate = 770
-            imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 12u, 1_700_000_000L, true, 3u, 6_000_000uL, true, false)
+            imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 12u, 1_700_000_000L, true, 3u, 6_000_000uL, true, false, false, null)
         }
         val vm = SettingsViewModel(c, dispatcher)
         vm.load(); advanceUntilIdle()

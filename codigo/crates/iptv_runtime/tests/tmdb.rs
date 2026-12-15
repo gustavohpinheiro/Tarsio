@@ -185,6 +185,10 @@ fn parar_adia_sem_apagar_pendencia_e_pausa_nao_adia() {
     assert!(!rt.tmdb_auto_check());
     assert!(rt.tmdb_status().auto_enabled);
     rt.write(|s| { s.set_setting("tmdb.cancel_until", "0").unwrap(); });
+    let future = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 900;
+    rt.write(|s| { s.set_setting("tmdb.retry_until", &future.to_string()).unwrap(); });
+    assert!(!rt.tmdb_auto_check());
+    rt.write(|s| { s.set_setting("tmdb.retry_until", "0").unwrap(); });
     assert!(rt.tmdb_auto_check());
     assert!(rt.wait_idle(Duration::from_secs(30)));
 }

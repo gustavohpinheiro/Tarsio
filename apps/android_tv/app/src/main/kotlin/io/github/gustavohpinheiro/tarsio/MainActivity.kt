@@ -242,8 +242,10 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         settingsVm.load()
     }
 
-    LaunchedEffect(snap.screen) {
-        while (snap.screen == ScreenId.PLAYER) {
+    val playbackStatus by app.playback.status.collectAsState()
+    val watching = snap.screen == ScreenId.PLAYER || playbackStatus.active
+    LaunchedEffect(watching) {
+        while (watching) {
             withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause() }
             delay(1000)
         }
@@ -265,7 +267,6 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         var automaticImdb = false
         while (true) {
             while (withContext(Dispatchers.IO) { core.imdbStatus().running }) {
-                if (core.state.value.screen == ScreenId.PLAYER) withContext(Dispatchers.IO) { core.imdbPause() }
                 delay(1000)
             }
             automaticImdb = false
@@ -274,7 +275,8 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
             while (core.state.value.sources.any { it.busy }) delay(500)
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
-                automaticImdb = runCatching { core.imdbMaintenanceCheck() }.getOrDefault(false)
+                val playing = app.playback.status.value.active || core.state.value.screen == ScreenId.PLAYER
+                automaticImdb = runCatching { core.imdbMaintenanceCheckWithPlayback(playing) }.getOrDefault(false)
             }
             if (!automaticImdb) delay(60_000)
         }
@@ -353,14 +355,21 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
 
     LaunchedEffect(core) {
         var wasRunning = false
+        var imdbUpdate: kotlinx.coroutines.Job? = null
+        var tmdbUpdate: kotlinx.coroutines.Job? = null
         core.events.collect { event ->
-            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged) {
-                val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
-                settingsVm.refreshImdb()
-                if (wasRunning && !running) refreshAllCatalogs()
-                wasRunning = running
+            if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged && imdbUpdate?.isActive != true) {
+                imdbUpdate = launch {
+                    delay(1000)
+                    val running = withContext(Dispatchers.IO) { core.imdbStatus().running }
+                    settingsVm.refreshImdb()
+                    if (wasRunning && !running) refreshAllCatalogs()
+                    wasRunning = running
+                }
             }
-            if (event is uniffi.iptv_ffi.EngineEvent.TmdbChanged) settingsVm.refreshTmdb()
+            if (event is uniffi.iptv_ffi.EngineEvent.TmdbChanged && tmdbUpdate?.isActive != true) {
+                tmdbUpdate = launch { delay(1000); settingsVm.refreshTmdb() }
+            }
         }
     }
 

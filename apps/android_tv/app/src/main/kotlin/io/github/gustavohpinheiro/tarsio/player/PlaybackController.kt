@@ -31,6 +31,7 @@ internal fun classifyMedia3Error(error: PlaybackException): PlayerFault {
 data class TrackOption(val label: String, val selected: Boolean, val group: Int, val index: Int)
 
 data class PlayerStatus(
+    val active: Boolean = false,
     val playing: Boolean = false,
     val buffering: Boolean = false,
     val ended: Boolean = false,
@@ -169,6 +170,7 @@ class PlaybackController(
         val hdr = if (core.videoHdr("{\"transfer\":\"$transfer\"}")) "HDR" else ""
         val quality = listOf(resolution, codec, hdr).filter { it.isNotBlank() }.joinToString(" · ")
         _status.value = PlayerStatus(
+            active = currentInfo != null,
             quality = quality,
             statistics = listOf("${size.width} × ${size.height}", format?.sampleMimeType ?: "", "${format?.bitrate ?: 0} bit/s").joinToString(" · "),
             playing = p.isPlaying,
@@ -199,13 +201,14 @@ class PlaybackController(
             .setDefaultRequestProperties(extra)
             .apply { if (ua != null) setUserAgent(ua) }
         p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(info.url)))
-        _status.value = PlayerStatus(buffering = true)
+        _status.value = PlayerStatus(active = true, buffering = true)
         if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.prepare()
         if (info.resumeSecs > 0) p.seekTo(info.resumeSecs * 1000)
         if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.playWhenReady = true
         currentInfo = info
+        publish()
         return true
     }
 

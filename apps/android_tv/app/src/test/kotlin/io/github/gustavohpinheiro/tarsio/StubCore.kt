@@ -150,7 +150,7 @@ open class StubCore : TvCore {
     override fun preferredVersion(item: FavoriteRef) = preferredVer
 
     // ---- IMDb
-    var imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 0u, null, true, 0u, 0uL, true, false)
+    var imdb = ImdbStatus(false, 0u, 0.0, 0u, null, false, 0u, null, true, 0u, 0uL, true, false, false, null)
     var imdbEstimate = 0
     var matchVisibleResult = 0
     var sortedImpl: (ItemSort, Int) -> ItemsPage = { _, _ -> ItemsPage(emptyList(), 0u, null) }
@@ -159,7 +159,7 @@ open class StubCore : TvCore {
         return sortedImpl(sort, minRating10)
     }
 
-    var tmdb = TmdbStatus(false, 0u, 0u, 0u, null, false, false, false, 0u, 0u, 0u, 0u, false, null)
+    var tmdb = TmdbStatus(false, 0u, 0u, 0u, null, false, false, false, 0u, 0u, 0u, 0u, false, null, false, null)
     var tmdbTestError: String? = null
     var embeddedKey: String = ""
     override fun tmdbStatus() = tmdb
