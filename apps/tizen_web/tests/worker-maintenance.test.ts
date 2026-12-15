@@ -13,14 +13,14 @@ const source: SourceRecord = { id:'s', name:'teste', kind:'m3u_url', url:'http:/
 function setup(worker: object, paused = false) {
   vi.mocked(openWorkerOrFallback).mockResolvedValue(worker as never);
   const core = { raw: { user_json: () => '{}', parsed_cache_epoch: () => 1 },
-    snapshot: () => ({ counts: { live: 0, vod: 0, series: 0 } }) };
+    snapshot: () => ({ counts: { live: 0, vod: 0, series: 0 }, sources: [source] }) };
   const loader = new SourceLoader({ core: core as never, net: {} as never, blobs: new MemoryBlobStore(),
     store: new Store(new MemoryKV()), nowSec: () => 0, onStatus: () => {}, backgroundCore: true,
     refreshControl: () => ({ paused, bytesPerSecond: 0, allowDuringPlayback: true }) });
   return loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> };
 }
 const fake = (call: ReturnType<typeof vi.fn>) => ({ call, close: vi.fn(), confirmShrink: vi.fn(),
-  subscribeProgress: vi.fn(), setRefreshControl: vi.fn() });
+  subscribeProgress: vi.fn(), onCatalogPrepared: vi.fn(), setRefreshControl: vi.fn() });
 
 describe('atualização em Worker', () => {
   beforeEach(() => vi.clearAllMocks());
