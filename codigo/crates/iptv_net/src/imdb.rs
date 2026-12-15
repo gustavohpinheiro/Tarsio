@@ -1,9 +1,8 @@
 //! Leitura em fluxo das bases públicas do IMDb (`https://datasets.imdbws.com/`) para o
 //! [`RatingsJob`]: da rede (com o DNS escolhido pelo usuário) ou de uma pasta local.
-//! Os downloads retomáveis usam arquivos comprimidos temporários, apagados após a importação.
+//! Nada é gravado em disco: os bytes passam pelo decodificador e são descartados.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -94,7 +93,8 @@ pub fn run_job(
     origin: Origin<'_>,
     cancel: &AtomicBool,
     on_progress: &mut dyn FnMut(ImdbProgress),
-) -> Result<(), ImdbError> {
+) -> Result<Option<RemoteMeta>, ImdbError> {
+    let mut ratings_meta = None;
     let mut totals = [
         DataFile::Akas.approx_size(),
         DataFile::Basics.approx_size(),
@@ -108,6 +108,7 @@ pub fn run_job(
             Origin::Network(c, base) => {
                 match c.get_large(&file.url_in(base), &RequestOpts::default(), None)? {
                     Fetched::Body { reader, meta } => {
+                        if file == DataFile::Ratings { ratings_meta = Some(meta.clone()); }
                         if let Some(l) = meta.length {
                             totals[idx] = l;
                         }
@@ -148,67 +149,7 @@ pub fn run_job(
         file_total: totals[2],
         fraction: 1.0,
     });
-    Ok(())
-}
-
-/// Baixa em arquivo temporário, conservando os bytes sincronizados após cancelamento ou queda.
-/// Só anexa se o servidor confirmar a mesma versão e o início exato da faixa.
-pub fn download_resumable(
-    client: &HttpClient, url: &str, path: &Path, cancel: &AtomicBool, prior_remote: Option<&RemoteMeta>,
-    on_bytes: &mut dyn FnMut(u64, u64),
-) -> Result<bool, ImdbError> {
-    let meta_path = path.with_extension("resume.json");
-    let prior = std::fs::read(&meta_path).ok().and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok());
-    let version = prior.as_ref().and_then(|v| v["validator"].as_str()).map(str::to_owned);
-    let prior_url = prior.as_ref().and_then(|v| v["url"].as_str());
-    let prior_total = prior.as_ref().and_then(|v| v["total"].as_u64());
-    let mut offset = if version.is_some() && prior_url == Some(url) { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) } else { 0 };
-    if prior_total.is_some_and(|n| offset > n) { offset = 0; }
-    if cancel.load(Ordering::Relaxed) { return Err(ImdbError::Cancelled); }
-    // Um arquivo já completo também precisa validar a versão antes de ser reutilizado.
-    if offset > 0 && prior_total == Some(offset) {
-        let probe = client.get_range(url, 0, Some(0), version.as_deref(), None)?;
-        if probe.status == 206 && probe.start == Some(0) && probe.total == prior_total && probe.validator == version {
-            on_bytes(offset, offset);
-            return Ok(false);
-        }
-        offset = 0;
-    }
-    let mut response = client.get_range(url, offset, None, if offset > 0 { version.as_deref() } else { None }, if offset == 0 { prior_remote } else { None })?;
-    if response.status == 304 { return Ok(true); }
-    if offset > 0 && (response.status != 206 || response.start != Some(offset) || response.validator != version || response.total != prior_total) {
-        offset = 0;
-        response = client.get_range(url, 0, None, None, None)?;
-    }
-    if response.status == 206 && response.start != Some(offset) { return Err(ImdbError::Data("faixa incorreta".into())); }
-    let total = response.total.unwrap_or(0);
-    // Primeiro trunca e sincroniza o arquivo anterior; só depois publica a nova versão.
-    let mut output = OpenOptions::new().create(true).write(true).truncate(offset == 0).append(offset > 0).open(path)
-        .map_err(|e| ImdbError::Data(e.to_string()))?;
-    if offset == 0 { output.sync_data().map_err(|e| ImdbError::Data(e.to_string()))?; }
-    if let (Some(v), Some(n)) = (&response.validator, response.total) {
-        let encoded = serde_json::to_vec(&serde_json::json!({"url":url,"validator":v,"total":n})).map_err(|e| ImdbError::Data(e.to_string()))?;
-        std::fs::write(&meta_path, encoded).map_err(|e| ImdbError::Data(e.to_string()))?;
-    } else { let _ = std::fs::remove_file(&meta_path); }
-    let mut buf = vec![0u8; 1024 * 1024];
-    loop {
-        if cancel.load(Ordering::Relaxed) { return Err(ImdbError::Cancelled); }
-        let mut n = 0;
-        while n < buf.len() {
-            if cancel.load(Ordering::Relaxed) { return Err(ImdbError::Cancelled); }
-            let read = response.reader.read(&mut buf[n..]).map_err(|e| ImdbError::Data(e.to_string()))?;
-            if read == 0 { break; }
-            n += read;
-        }
-        if n == 0 { break; }
-        if total > 0 && offset + n as u64 > total { return Err(ImdbError::Data("faixa excede o tamanho".into())); }
-        output.write_all(&buf[..n]).map_err(|e| ImdbError::Data(e.to_string()))?;
-        output.sync_data().map_err(|e| ImdbError::Data(e.to_string()))?;
-        offset += n as u64;
-        on_bytes(offset, total);
-    }
-    if total > 0 && offset != total { return Err(ImdbError::Data("download truncado".into())); }
-    Ok(false)
+    Ok(ratings_meta)
 }
 
 /// Resultado do download diferencial das notas.

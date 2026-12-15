@@ -18,8 +18,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use iptv_net::imdb::{
-    dataset_client, download_resumable, parse_signature, remote_signature, run_job, signature_text,
-    ImdbError, ImdbProgress, Origin,
+    dataset_client, fetch_ratings_only, parse_signature, run_job, signature_text,
+    ImdbError, ImdbProgress, Origin, RatingsFetch,
 };
 use iptv_ratings::{match_index, DataFile, NeededSet, RatingsJob, DEFAULT_BASE};
 
@@ -122,6 +122,15 @@ impl Runtime {
     /// Uma execução interrompida pode ser retomada na primeira janela após a abertura;
     /// falhas seguintes voltam a obedecer ao atraso exponencial normal.
     pub(crate) fn imdb_prepare_resume(&self) {
+        let root = self.imdb_index_path();
+        for dir in [root.with_file_name("imdb-download"), root.with_file_name("imdb-download-ratings")] {
+            for file in DataFile::ALL {
+                let path = dir.join(file.file_name());
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(path.with_extension("resume.json"));
+            }
+            let _ = std::fs::remove_dir(dir);
+        }
         if self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten().is_some_and(|v| !v.is_empty())) {
             self.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); });
         }
@@ -401,27 +410,21 @@ impl Runtime {
             {
                 self.set_progress(ImdbMode::Ratings);
                 let mut cb = self.progress_cb();
-                let dir = self.imdb_index_path().with_file_name("imdb-download-ratings");
-                std::fs::create_dir_all(&dir).map_err(|e| RuntimeError::Io(e.to_string()))?;
-                let path = dir.join(DataFile::Ratings.file_name());
-                let unchanged = download_resumable(&client, &DataFile::Ratings.url_in(&base), &path, cancel, prior.as_ref(), &mut |done, size| {
-                    cb(ImdbProgress { file: 2, file_bytes: done, file_total: size,
-                        fraction: (done as f64 / size.max(1) as f64).min(1.0) });
-                }).map_err(|e| map_imdb(e, cancel))?;
-                if !unchanged {
-                    let mut job = iptv_ratings::RatingsOnlyJob::new(ids.iter().map(String::as_str));
-                    let input = File::open(&path).map_err(|e| RuntimeError::Io(e.to_string()))?;
-                    job.feed_reader(input, &mut |_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
-                        .map_err(|e| if cancel.load(std::sync::atomic::Ordering::Relaxed) { RuntimeError::Cancelled } else { RuntimeError::Io(e) })?;
-                    let updates = job.finish().map_err(RuntimeError::Io)?;
-                    let signature = remote_signature(&client, &base).map(|m| signature_text(&m)).unwrap_or_default();
-                    self.write(|s| -> Result<(), RuntimeError> {
-                        s.apply_imdb_updates(&updates, now)?;
-                        s.set_setting(SETTING_SIGNATURE, &signature)?;
-                        s.set_setting(SETTING_DATASET_AT, &now.to_string())?;
-                        Ok(())
-                    })?;
-                    did_something = true;
+                let r = fetch_ratings_only(&client, &base, &ids, prior.as_ref(), cancel, &mut cb)
+                    .map_err(|e| map_imdb(e, cancel))?;
+                match r {
+                    RatingsFetch::NotModified => {}
+                    RatingsFetch::Updated {
+                        updates, signature, ..
+                    } => {
+                        self.write(|s| -> Result<(), RuntimeError> {
+                            s.apply_imdb_updates(&updates, now)?;
+                            s.set_setting(SETTING_SIGNATURE, &signature)?;
+                            s.set_setting(SETTING_DATASET_AT, &now.to_string())?;
+                            Ok(())
+                        })?;
+                        did_something = true;
+                    }
                 }
                 self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
             }
@@ -473,21 +476,11 @@ impl Runtime {
         let path = self.imdb_index_path();
         let build_index = index_on.as_deref() != Some("0")
             && (!path.exists() || index_age.is_none_or(|a| a >= INDEX_REBUILD_SECS));
-        let dir = path.with_file_name("imdb-download");
-        std::fs::create_dir_all(&dir).map_err(|e| RuntimeError::Io(e.to_string()))?;
         let mut cb = self.progress_cb();
-        let totals = [DataFile::Akas.approx_size(), DataFile::Basics.approx_size(), DataFile::Ratings.approx_size()];
-        let total: u64 = totals.iter().sum();
-        for (index, file) in DataFile::ALL.into_iter().enumerate() {
-            let before: u64 = totals[..index].iter().sum();
-            download_resumable(client, &file.url_in(base), &dir.join(file.file_name()), cancel, None, &mut |done, size| {
-                cb(ImdbProgress { file: index as u8, file_bytes: done, file_total: size,
-                    fraction: ((before + done.min(totals[index])) as f64 / total as f64).min(1.0) });
-            }).map_err(|e| map_imdb(e, cancel))?;
-        }
+        let ratings_meta;
         let result = if build_index {
             let mut job = RatingsJob::with_index(queue, current_year());
-            run_job(&mut job, Origin::Dir(&dir), cancel, &mut cb)
+            ratings_meta = run_job(&mut job, Origin::Network(client, base), cancel, &mut cb)
                 .map_err(|e| map_imdb(e, cancel))?;
             let tmp = path.with_extension("tmp");
             let file = File::create(&tmp).map_err(|e| RuntimeError::Io(e.to_string()))?;
@@ -507,7 +500,7 @@ impl Runtime {
             }
         } else {
             let mut job = RatingsJob::new(queue, current_year());
-            run_job(&mut job, Origin::Dir(&dir), cancel, &mut cb)
+            ratings_meta = run_job(&mut job, Origin::Network(client, base), cancel, &mut cb)
                 .map_err(|e| map_imdb(e, cancel))?;
             job.finish(now).map_err(RuntimeError::Io)?
         };
@@ -520,7 +513,7 @@ impl Runtime {
             Ok(())
         })?;
         // assinatura do arquivo de notas (para o diferencial saber de onde partir)
-        if let Ok(meta) = remote_signature(client, base) {
+        if let Some(meta) = ratings_meta {
             let sig = signature_text(&meta);
             self.write(|s| s.set_setting(SETTING_SIGNATURE, &sig).ok());
         }
