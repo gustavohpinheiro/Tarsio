@@ -12,6 +12,8 @@ import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
 import { ResumeStore, seriesIdOfEpisode } from '../core/resume';
+import { buildNextUpPlan, NextUpPrefetcher } from '../core/nextup';
+import { images } from './img';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
 import { EpgManager } from '../core/epg';
@@ -132,6 +134,8 @@ export class App implements Ctx {
   private detailPending = false;
   private detailsAwaitingId: string | null = null;
   private bootContinue: (() => void) | null = null;
+  /** Pré-busca ociosa do próximo episódio e de "Continuar assistindo" (nunca toca no provedor com algo tocando). */
+  private nextUp: NextUpPrefetcher | null = null;
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -379,6 +383,29 @@ export class App implements Ctx {
       },
       tizen: isTizen(),
     });
+    images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);
+    const metaNow = (id: string) => this.core.metadataGet(id, this.nowSec());
+    this.nextUp = new NextUpPrefetcher({
+      isPlaying: isPlayingNow,
+      isBusy: () => performance.now() - this.lastInteraction < 1200,
+      now: () => Date.now(),
+      signature: () => [this.playback.live ? '' : this.playback.currentId ?? '', this.resume.continueList(4).map(e => e.id).join(','), this.stateRevision()].join('|'),
+      plan: () => buildNextUpPlan({
+        current: this.playback.live ? null : this.playback.currentId,
+        entries: this.resume.continueList(4).map(e => ({ id: e.id, kind: e.kind === 'episode' ? 'episode' as const : 'vod' as const, seriesId: e.seriesId, img: e.img })),
+        seriesIdOf: id => this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null),
+        seriesLoaded: sid => !!this.core.seriesInfo(sid)?.loaded,
+        nextOf: id => { const n = this.playback.nextEpisodeCached(id); return n ? { id: n.id, cover: n.cover || n.logo, season: n.season } : null; },
+        tmdbEnabled: this.tmdb.hasDetailKey(),
+        hasMeta: id => { const m = metaNow(id); return !!m && m.origin !== 'provider'; },
+        hasSeasonMeta: (sid, season) => !!metaNow(sid)?.seasons?.find(s => s.season === season)?.tmdb_loaded,
+        loadSeries: id => this.loader.ensureSeriesInfo(id),
+        loadMeta: async id => { await this.tmdb.fetchItemMetadata(id, getLang()); },
+        loadSeason: async (sid, season) => { await this.tmdb.fetchSeasonMetadata(sid, season, getLang()); },
+        warmImages: urls => images.prefetch(urls),
+      }),
+    });
+    this.playback.onChange(() => this.nextUp?.poke());
     this.exec = new EffectExecutor({
       core,
       store: this.store,
@@ -1088,6 +1115,7 @@ export class App implements Ctx {
   isBootLoading(): boolean { return !this.bootCatalogReady; }
 
   refresh(): void {
+    this.nextUp?.poke();
     this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();

@@ -367,9 +367,22 @@ export class PlaybackController implements PlayerPort {
     return info?.seasons ? nextEpisode(info.seasons, id, (x) => this.d.resume.isWatched(x)) : null;
   }
 
+  /** Há vídeo aberto no player (tocando, pausado, carregando): o servidor do provedor já está ocupado com ele. */
+  providerBusy(): boolean {
+    return this.state === 'playing' || this.state === 'paused' || this.state === 'buffering' || this.state === 'loading';
+  }
+
+  /**
+   * Próximo episódio. A lista de episódios de uma série Xtream vem do provedor: com algo tocando não se pede
+   * (provedores limitam conexões por conta); devolve só o que já se sabe e a busca fica para quando o episódio
+   * termina ou o player para (ou para a pré-busca ociosa em `core/nextup.ts`).
+   */
   async nextEpisodeOf(id: string): Promise<Item | null> {
     const sid = this.d.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.d.core.item(s) !== null);
-    if (sid && !this.d.core.seriesInfo(sid)?.loaded) await this.d.ensureSeriesInfo?.(sid);
+    if (sid && !this.d.core.seriesInfo(sid)?.loaded) {
+      if (this.providerBusy()) return null;
+      await this.d.ensureSeriesInfo?.(sid);
+    }
     return this.nextEpisodeCached(id);
   }
 
