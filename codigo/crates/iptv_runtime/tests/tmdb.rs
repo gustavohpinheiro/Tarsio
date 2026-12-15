@@ -361,3 +361,18 @@ fn chave_embutida_nao_varre_catalogo_e_detalhes_fazem_fallback_de_401() {
     assert!(meta.origin.uses_tmdb());
     assert!(f.tmdb_hits.load(Ordering::SeqCst) >= 2);
 }
+
+#[test]
+fn servidor_automatico_e_chave_pessoal_tem_prioridade() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = serve(false);
+    let rt = open(dir.path(), &fake);
+    let relay = "relay:https://relay.invalid/tmdb";
+    rt.tmdb_set_embedded_key(Some(relay));
+    assert!(rt.tmdb_has_key());
+    assert_eq!(rt.effective_tmdb_key().as_deref(), Some(relay));
+    rt.tmdb_set_key(Some("chave-de-teste"));
+    assert_eq!(rt.effective_tmdb_key().as_deref(), Some("chave-de-teste"));
+    rt.tmdb_set_key(None);
+    assert_eq!(rt.effective_tmdb_key().as_deref(), Some(relay));
+}
