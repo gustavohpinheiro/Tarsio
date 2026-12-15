@@ -443,6 +443,7 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     await s.tm.run(false);
     expect(s.tm.counts.checked).toBe(1);
     expect(s.tm.queueItems(true)).toHaveLength(1);
+    expect(s.tm.counts.unapplied).toBe(0);
     expect(s.tm.queueItems(true)[0].title).toMatch(/^Sem/);
     expect(await s.blobs.get('imdb-state')).not.toBeNull();
   });
@@ -468,6 +469,7 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     expect(s.tm.state.error).toBeNull();
     expect(s.tm.counts.checked).toBe(1);
     expect(s.tm.queueItems(true)).toHaveLength(1);
+    expect(s.tm.counts.unapplied).toBe(0);
     expect(s.tm.hasResume()).toBe(true);
     expect(s.tm.meta.auto).toBe(true);
     expect(s.tm.autoCheck()).toBe(false);
@@ -501,6 +503,9 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     s.tm.setKey(KEY); s.tm.setAll(true);
     s.tm.schedule();
     expect(s.tm.hasResume()).toBe(true);
+    s.store.save('tmdb-retry-at', NOW + 900);
+    expect(s.tm.autoCheck()).toBe(false);
+    s.store.save('tmdb-retry-at', 0);
     expect(s.tm.autoCheck()).toBe(true);
     await vi.waitFor(() => expect(s.tm.hasResume()).toBe(false));
     expect(s.tm.readyAt()).toBe(NOW);

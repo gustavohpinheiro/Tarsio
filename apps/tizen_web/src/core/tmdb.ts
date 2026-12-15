@@ -161,7 +161,7 @@ export class TmdbManager {
   meta: TmdbMeta;
   private ctl: { signal: AbortSignal; abort(): void } | null = null;
   private autoQueuePending = false;
-  paused = false;
+  private paused = false;
   private flushInFlight: Promise<void> = Promise.resolve();
   /** `rec` já em JSON (texto): o `ph` é um i64 de 64 bits e perderia precisão num JSON.parse/stringify. */
   private pending: string[] = [];
@@ -327,11 +327,12 @@ export class TmdbManager {
   }
 
   cancel(): void {
-    this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + 86400);
+    this.paused = false;
+    this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + 3600);
     this.ctl?.abort();
   }
 
-  interrupt(): void { if (this.state.running) { this.paused = true; this.ctl?.abort(); } }
+  interrupt(): void { if (this.state.running && this.stopUntil() <= this.d.nowSec()) { this.paused = true; this.ctl?.abort(); } }
   schedule(): void {
     if (this.meta.auto && this.hasUserKey() && !this.state.running) {
       this.d.store.save(RESUME_KEY, true);
@@ -339,6 +340,8 @@ export class TmdbManager {
     }
   }
   hasResume(): boolean { return this.d.store.load(RESUME_KEY, false); }
+  pausedByPlayer(): boolean { return this.paused; }
+  stopUntil(): number { return this.d.store.load(CANCEL_UNTIL_KEY, 0); }
   readyAt(): number { return this.d.store.load(READY_KEY, 0); }
 
   private emit(): void {
@@ -513,9 +516,9 @@ export class TmdbManager {
     }
     if (!err && this.ctl.signal.aborted) err = new Error('cancelado');
     const cancelled = err instanceof Error && err.message === 'cancelado';
-    if (!err) {
+    if (!err || !this.paused) {
       try {
-        await this.ratingsPhase();
+        await this.ratingsPhase(!!err);
       } catch (e) {
         err = err ?? e;
       }

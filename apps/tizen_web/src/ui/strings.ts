@@ -355,6 +355,7 @@ const S: Record<string, Row> = {
   'background.continue': ['Continuar em segundo plano', 'Continue in background', 'Continuar en segundo plano'],
   'background.progress': ['Em segundo plano: {0}%', 'In background: {0}%', 'En segundo plano: {0}%'],
   'background.paused': ['Pausado enquanto assiste', 'Paused while watching', 'Pausado mientras ves'],
+  'background.resume_at': ['Retoma após {0}', 'Resumes after {0}', 'Se reanuda después de {0}'],
   'background.stop': ['Parar', 'Stop', 'Detener'],
   'background.stop_hint': ['O progresso salvo será mantido. Com o automático ligado, a tarefa volta sozinha no próximo momento tranquilo.', 'Saved progress will be kept. If automatic updates are enabled, the task will resume at the next quiet moment.', 'Se conservará el progreso guardado. Con la actualización automática activada, la tarea volverá en el próximo momento tranquilo.'],
   'imdb.ready': ['Pronto em {0}', 'Ready on {0}', 'Listo el {0}'],

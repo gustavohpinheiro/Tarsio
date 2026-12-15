@@ -9,6 +9,7 @@ import {
   AUTO_INTERVAL_SECS,
   DEFAULT_META,
   estimateMb,
+  finishImdbAttempt,
   ImdbManager,
   planIsEmpty,
   pumpRanges,
@@ -387,7 +388,7 @@ describe('ImdbManager', () => {
     expect((await blobs.listKeys('imdb-')).length).toBe(3);
   });
 
-  it('cancelamento explícito adia o automático por um dia, inclusive após reabrir', () => {
+  it('cancelamento explícito adia o automático por uma hora, inclusive após reabrir', () => {
     let now = NOW;
     const deps = { core: fakeCore(1, 0).core, net: fakeNet().net, store: new Store(new MemoryKV()),
       blobs: new MemoryBlobStore(), nowSec: () => now, localDir: () => '' };
@@ -396,11 +397,31 @@ describe('ImdbManager', () => {
     m.cancel();
     expect(m.autoCheck()).toBe(false);
     const reopened = new ImdbManager(deps);
-    now += AUTO_INTERVAL_SECS - 1;
+    now += 3600 - 1;
     expect(reopened.autoCheck()).toBe(false);
     now++;
     expect(reopened.autoCheck()).toBe(true);
     reopened.cancel();
+  });
+
+  it('plano salvo respeita o recuo depois de uma falha', () => {
+    let now = NOW;
+    const c = fakeCore(1, 0), store = new Store(new MemoryKV());
+    c.core.raw.refresh_retry_due = (_hours, last, failures, current) => failures === 0 || !last || current - last >= 900_000;
+    store.save('imdb-resume-plan', { redo: false, full: true, ratings: false });
+    store.save('imdb_attempt', { last: now * 1000, failures: 1 });
+    const m = new ImdbManager({ core: c.core, net: fakeNet().net, store, blobs: new MemoryBlobStore(), nowSec: () => now, localDir: () => '' });
+    expect(m.autoCheck()).toBe(false);
+    now += 899; expect(m.autoCheck()).toBe(false);
+    now++; expect(m.autoCheck()).toBe(true);
+    m.cancel();
+  });
+
+  it('pausa restaura a tentativa anterior e só sucesso limpa as falhas', () => {
+    const previous = { last: 100, failures: 2 }, current = { last: 200, failures: 3 };
+    expect(finishImdbAttempt(previous, current, true, false, 300)).toEqual(previous);
+    expect(finishImdbAttempt(previous, current, false, false, 300)).toEqual(current);
+    expect(finishImdbAttempt(previous, current, false, true, 300)).toEqual({ last: 300, failures: 0 });
   });
 
   it('inicia a primeira passagem automaticamente para uma fila não vazia', async () => {

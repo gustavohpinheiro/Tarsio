@@ -557,7 +557,7 @@ export class SettingsScreen extends MainScreen {
           rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => im.cancel(), tr('background.stop')) });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
-          if (im.meta.auto || im.meta.updatedAt > 0) rows.push({ label: im.meta.auto && im.hasResume() ? tr(im.paused && (snap.screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.ctx.playback?.state ?? 'idle')) ? 'background.paused' : 'imdb.waiting') : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : tr('imdb.waiting'), note: true });
+          if (im.meta.auto || im.meta.updatedAt > 0) rows.push({ label: im.meta.auto && im.hasResume() ? (im.stopUntil() > Date.now() / 1000 ? tr('background.resume_at', new Date(im.stopUntil() * 1000).toLocaleString()) : tr(im.pausedByPlayer() ? 'background.paused' : 'imdb.waiting')) : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : tr('imdb.waiting'), note: true });
           rows.push({
             label: tr(im.meta.updatedAt > 0 ? 'imdb.update' : 'imdb.fetch'),
             value: this.imdbEstimate(false),
@@ -628,7 +628,7 @@ export class SettingsScreen extends MainScreen {
           }
           if (hasUser) {
             const q = tm.queueCount(tm.meta.all);
-            if (tm.meta.auto && tm.hasResume()) rows.push({ label: tr(tm.paused && (snap.screen === 'player' || ['loading', 'buffering', 'playing', 'paused'].includes(this.ctx.playback?.state ?? 'idle')) ? 'background.paused' : 'imdb.waiting'), note: true });
+            if (tm.meta.auto && tm.hasResume()) rows.push({ label: tm.stopUntil() > Date.now() / 1000 ? tr('background.resume_at', new Date(tm.stopUntil() * 1000).toLocaleString()) : tr(tm.pausedByPlayer() ? 'background.paused' : 'imdb.waiting'), note: true });
             else if (tm.readyAt() && (!tm.meta.auto || q === 0)) rows.push({ label: tr('imdb.ready', new Date(tm.readyAt() * 1000).toLocaleDateString()), note: true });
             rows.push({ label: tr('tmdb.key_remove'), run: () => this.removeTmdbKey(), color: { yellow: () => this.removeTmdbKey() } });
             const c = tm.counts;
