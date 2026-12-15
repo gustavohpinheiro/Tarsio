@@ -305,6 +305,20 @@ describe('AVPlay aspecto automático e consultas nativas', () => {
 });
 
 
+it('em TV Tizen 5.x deixa o LETTER_BOX centralizar ultrawide em tela cheia sem mexer na prévia', async () => {
+  const getCurrentStreamInfo = vi.fn(() => [{ index: 0, type: 'VIDEO', extra_info: JSON.stringify({ Width: 1920, Height: 800 }) }]);
+  const setDisplayRect = vi.fn(); const setDisplayMethod = vi.fn();
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect, setDisplayMethod, prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [], getCurrentStreamInfo, getDuration: () => 0 } as unknown as AvPlayApi;
+  const a = new AvPlayAdapter(api, videoCore); a.setVideoPosition('compat'); a.setRect({ x: 0, y: 0, w: 1920, h: 1080 });
+  await a.open('video', { live: false, bufferMs: 1000 });
+  expect(setDisplayRect).toHaveBeenLastCalledWith(0, 0, 1920, 1080);
+  expect(setDisplayMethod).toHaveBeenLastCalledWith('PLAYER_DISPLAY_MODE_LETTER_BOX');
+  a.setRect({ x: 1313, y: 53, w: 546, h: 307 });
+  const last = setDisplayRect.mock.calls[setDisplayRect.mock.calls.length - 1];
+  expect(last[0]).toBe(657); expect(last[2]).toBe(546);
+  a.stop();
+});
+
 it('localiza códigos de idiomas das faixas', async () => { const { trackLanguage, setLang } = await import('../src/ui/strings'); setLang('pt-BR'); expect(trackLanguage('por')).toBe('Português'); expect(trackLanguage('eng')).toBe('Inglês'); setLang('en'); expect(trackLanguage('eng')).toBe('English'); expect(trackLanguage('xyz')).toBe('XYZ'); setLang('pt-BR'); });
 
 

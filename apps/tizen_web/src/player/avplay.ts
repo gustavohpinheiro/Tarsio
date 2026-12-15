@@ -26,6 +26,11 @@ export function avplayFixFor(mode: AvplayPositionMode, ua: string | undefined): 
   return { posScale: compat ? 0.5 : 1, sizeScale: 1 };
 }
 
+/** Retângulo que cobre a tela inteira (a origem é 0 e não muda com a correção de posição). */
+export function isFullScreenRect(rect: Rect): boolean {
+  return rect.x <= 0 && rect.y <= 0 && rect.w >= 1920 && rect.h >= 1080;
+}
+
 export function avplayRectFix(rect: Rect, fix: AvplayRectFix): Rect {
   return { x: Math.round(rect.x * fix.posScale), y: Math.round(rect.y * fix.posScale), w: Math.round(rect.w * fix.sizeScale), h: Math.round(rect.h * fix.sizeScale) };
 }
@@ -321,8 +326,13 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   private applyAspect(): void {
     const q = this.quality;
-    const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
-    const r = avplayRectFix(layout.rect, avplayFixFor(this.positionMode, typeof navigator === 'undefined' ? undefined : navigator.userAgent));
+    const fix = avplayFixFor(this.positionMode, typeof navigator === 'undefined' ? undefined : navigator.userAgent);
+    // Nas TVs com correção de posição (Tizen 5.x), um filme ultrawide em tela cheia ficava acima do
+    // centro: as tarjas calculadas aqui passavam pela escala de posição. Em tela cheia no modo
+    // automático, entregue a tela inteira ao LETTER_BOX do próprio AVPlay, que centraliza sozinho.
+    const fullAuto = fix.posScale !== 1 && this.aspect === 'auto' && isFullScreenRect(this.rect);
+    const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, !fullAuto);
+    const r = avplayRectFix(layout.rect, fix);
     this.api.setDisplayRect(r.x, r.y, r.w, r.h);
     const methods: Record<string, string> = { letterbox: 'PLAYER_DISPLAY_MODE_LETTER_BOX', auto_aspect: 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO', fullscreen: 'PLAYER_DISPLAY_MODE_FULL_SCREEN' };
     this.api.setDisplayMethod(methods[layout.avplay_method]);
