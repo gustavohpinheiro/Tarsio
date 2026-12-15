@@ -202,6 +202,7 @@ export class SettingsScreen extends MainScreen {
 
   /** Texto do download estimado do que o botão faria agora. */
   private imdbEstimate(redo: boolean): string {
+    if (redo && this.ctx.tmdb.hasKey()) return tr('imdb.estimate_ratings');
     const mb = estimateMb(this.ctx.core.raw, this.ctx.imdb.userPlan(redo));
     return mb >= 700 ? tr('imdb.estimate_full') : mb > 0 ? tr('imdb.estimate_ratings') : tr('imdb.estimate_none');
   }
@@ -211,11 +212,15 @@ export class SettingsScreen extends MainScreen {
     const plan = this.ctx.imdb.userPlan(redo);
     const go = () => {
       void (async () => {
+        const redoByServer = redo && await this.ctx.tmdb.redoForImdb();
         if (!redo && plan.full) {
           await this.ctx.tmdb.startBeforeImdb(true);
-          if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return;
         }
-        await this.ctx.imdb.run(this.ctx.imdb.userPlan(redo));
+        if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return;
+        const nextPlan = redoByServer && !this.ctx.tmdb.state.error && this.ctx.imdb.queue() === 0
+          ? { redo: false, full: false, ratings: false }
+          : this.ctx.imdb.userPlan(redo && !redoByServer);
+        await this.ctx.imdb.run(nextPlan);
       })().then(() => {
         const s = this.ctx.imdb.state;
         if (s.error) this.ctx.toast(s.error);

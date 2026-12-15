@@ -442,9 +442,19 @@ impl Runtime {
             let _ = std::fs::remove_file(self.imdb_index_path());
         }
         let mut resolved_first = false;
-        if plan.full && !plan.redo {
+        if plan.full {
             if let Some(key) = self.tmdb_key() {
-                match self.run_tmdb(&key, cancel, false) {
+                let first = self.run_tmdb(&key, cancel, plan.redo);
+                let result = match first {
+                    Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
+                    Err(error) if !key.starts_with("relay:") => {
+                        if let Some(relay) = self.embedded_tmdb_key().filter(|k| k.starts_with("relay:")) {
+                            self.run_tmdb(&relay, cancel, plan.redo)
+                        } else { Err(error) }
+                    }
+                    other => other,
+                };
+                match result {
                     Ok(()) => resolved_first = true,
                     Err(RuntimeError::Cancelled) => return Err(RuntimeError::Cancelled),
                     Err(_) => {} // indisponível: conserva a reserva IMDb

@@ -385,6 +385,15 @@ export class TmdbManager {
     return true;
   }
 
+  /** Refaz a identificação pelo TMDb quando há acesso configurado. */
+  async redoForImdb(): Promise<boolean> {
+    if (!this.supported || !this.hasKey() || this.state.running) return false;
+    this.raw.imdb_clear();
+    await this.run(true);
+    if (this.state.error && this.authFailed && this.relayUrl) await this.run(true, undefined, SERVER_KEY);
+    return true;
+  }
+
   /** Tenta identificar primeiro os itens novos, antes de baixar as bases grandes do IMDb. */
   async startBeforeImdb(wait = false): Promise<boolean> {
     if (!this.supported || !this.hasKey() || !this.meta.auto || this.state.running || this.autoQueuePending || this.d.imdb.state.running || this.authFailed || this.userAuthFailed || this.d.autoAllowed?.() === false || this.stopUntil() > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec()) return false;
@@ -518,9 +527,9 @@ export class TmdbManager {
   // ------------------------------------------------------------------- run
 
   /** Confere os itens da fila (somente chave do usuário; `force` esquece as conferências antes). */
-  async run(force = false, preparedQueue?: TmdbQueueItem[]): Promise<void> {
+  async run(force = false, preparedQueue?: TmdbQueueItem[], keyOverride?: string): Promise<void> {
     if (this.state.running) return;
-    const key = this.userKey() || (this.relayUrl ? SERVER_KEY : '');
+    const key = keyOverride ?? (this.userKey() || (this.relayUrl ? SERVER_KEY : ''));
     if (!this.supported || !key) return;
     this.paused = false;
     this.d.store.save(CANCEL_UNTIL_KEY, 0);

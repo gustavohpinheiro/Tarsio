@@ -408,3 +408,37 @@ fn servidor_identifica_sem_capa_antes_da_primeira_importacao() {
     assert_eq!(rating_of(&rt, "Novo Filme (2020)"), Some(("tt9843402".into(), 71, 2)));
     assert!(hits.load(Ordering::SeqCst) >= 2);
 }
+
+#[test]
+fn refazer_usa_tmdb_e_notas_sem_bases_grandes() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.write(|st| {
+        st.refresh_source("s", &Catalog {
+            categories: vec![Category { id: "d".into(), name: "FILMES | DRAMA".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false }],
+            vod: vec![vod("1", "Chão", "https://image.tmdb.org/t/p/w500/chao.jpg")], ..Catalog::default()
+        }).unwrap();
+    });
+    rt.tmdb_set_key(Some("boa"));
+    rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.imdb_status().state.error, None);
+    assert_eq!(rating_of(&rt, "Chão").unwrap().0, "tt9843402");
+}
+
+#[test]
+fn atualizacao_diaria_recupera_nota_para_id_antes_sem_nota() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.write(|st| {
+        st.tmdb_save(&[iptv_ratings::TmdbRecord { k: "m".into(), key: "o espelho|0".into(), tmdb_id: 4, imdb_id: "tt5035240".into(), ph: 0, at: 1, by: 2 }]).unwrap();
+        st.tmdb_apply(&[], 1).unwrap();
+    });
+    assert!(rating_of(&rt, "O Espelho").is_none());
+    rt.imdb_run(iptv_runtime::ratings::ImdbPlan { ratings: true, ..Default::default() });
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert_eq!(rt.imdb_status().state.error, None);
+    assert_eq!(rating_of(&rt, "O Espelho").unwrap().0, "tt5035240");
+}

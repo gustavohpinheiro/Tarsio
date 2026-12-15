@@ -260,3 +260,13 @@ fn nota_surje_depois_para_imdb_id_ja_conhecido() {
     let rating = st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap();
     assert_eq!((rating.imdb_id.as_str(), rating.rating10), ("tt5035240", 64));
 }
+
+#[test]
+fn atualizacao_tardia_nao_troca_outro_casamento_existente() {
+    let mut st = store(vec![vod("1", "Novo", None)]);
+    st.tmdb_save(&[confirmed("novo|0", "tt5035240")]).unwrap();
+    st.tmdb_apply(&[], 10).unwrap();
+    st.merge_imdb_matches(&[rec("novo|0", "tt0000001", 2)], &[], 11).unwrap();
+    st.apply_imdb_updates(&[RatingUpdate { imdb_id: "tt5035240".into(), rating10: 64, votes: 120 }], 20).unwrap();
+    assert_eq!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap().imdb_id, "tt0000001");
+}

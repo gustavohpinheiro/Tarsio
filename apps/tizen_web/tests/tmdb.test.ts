@@ -188,6 +188,29 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     return { e, core, tm, imdb, n, kv, store, blobs, sleeps, items };
   }
 
+  it('refaz casamento pelo TMDb e arquivo diário sem bases grandes', async () => {
+    const playlist = '#EXTM3U\n#EXTINF:-1 tvg-logo="https://image.tmdb.org/t/p/w300/abc.jpg" group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n';
+    const s = setup(goodTmdb, { playlist });
+    s.tm.setKey(KEY);
+    expect(await s.tm.redoForImdb()).toBe(true);
+    expect(s.tm.state.error).toBeNull();
+    expect(s.items()[0].imdb?.id).toBe('tt0000002');
+    expect(s.n.calls.some(c => c.url.includes('title.ratings.tsv.gz'))).toBe(true);
+    expect(s.n.calls.some(c => /title\.(akas|basics)\.tsv/.test(c.url))).toBe(false);
+  });
+
+  it('adiciona nota diária que passou a existir para ID já identificado', async () => {
+    const s = setup(goodTmdb, { noImdb: true });
+    s.e.tmdb_merge(JSON.stringify([{ k: 'm', key: 'filme bom|2020', tmdb_id: 100, imdb_id: 'tt0000002', ph: 1, at: NOW, by: 2 }]));
+    s.e.tmdb_apply('[]', NOW);
+    expect(s.items()[0].imdb).toBeUndefined();
+    s.imdb.meta.updatedAt = NOW - 86401;
+    expect(s.imdb.known()).toBeGreaterThan(0);
+    await s.imdb.run({ redo: false, full: false, ratings: true });
+    expect(s.imdb.state.error).toBeNull();
+    expect(s.items()[0].imdb?.id).toBe('tt0000002');
+  });
+
   it('identifica item sem capa antes da primeira importação IMDb', async () => {
     const playlist = '#EXTM3U\n#EXTINF:-1 group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n';
     const s = setup(u => {

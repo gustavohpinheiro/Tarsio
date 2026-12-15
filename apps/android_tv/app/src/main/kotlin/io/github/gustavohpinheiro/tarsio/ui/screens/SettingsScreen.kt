@@ -838,7 +838,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             onTest = { k -> vm.tmdbTestKey(k, testOkMsg); form = Form.None },
         )
         is Form.ImdbConfirm -> ImdbConfirmDialog(
-            redo = f.redo, mb = if (f.redo) 770 else ui.imdbEstimateMb,
+            redo = f.redo, mb = if (f.redo && (ui.tmdbEmbeddedActive || ui.tmdb?.hasKey == true)) 9 else if (f.redo) 770 else ui.imdbEstimateMb,
             onDismiss = { vm.imdbSchedule(f.redo); form = Form.None },
         ) { vm.imdbStart(f.redo); form = Form.None }
         Form.StopImdb -> BackgroundStopDialog({ form = Form.None }) { vm.imdbCancel(); form = Form.None }
