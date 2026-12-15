@@ -20,6 +20,16 @@ export function incompatible(text) {
 
 /** Examina seletores com contexto inequívoco de CSS, inclusive dentro do bundle do Vite. */
 export function incompatibleCss(text) {
+  // Chromium 69 desenha outline retangular, mesmo com border-radius.
+  const focusRule = /([^{}]+)\{([^{}]*)\}/g;
+  let rule;
+  while ((rule = focusRule.exec(text))) {
+    if (!/(?::focus\b|\.(?:focused|focus)\b)/i.test(rule[1])) continue;
+    for (const declaration of rule[2].split(';')) {
+      const outline = /^\s*outline(?:-color)?\s*:\s*(.*?)\s*$/i.exec(declaration);
+      if (outline && !/^(?:none|0|transparent)(?:\s*!important)?$/i.test(outline[1])) return 'outline de foco';
+    }
+  }
   return incompatible(text) || (/:(?:is|where)\s*\(/.test(text) ? 'seletor CSS' : null);
 }
 

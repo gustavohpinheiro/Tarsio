@@ -81,13 +81,11 @@ body:not(.native-video) #av-player {
 
 /* foco: contorno + escala 1,06 (animação desligada no modo leve) */
 .focusable {
-  outline: 3px solid transparent;
-  outline-offset: 2px;
   transition: transform 0.12s ease;
 }
 .focus,
 .focusable.focus {
-  outline-color: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--accent);
   transform: scale(1.06);
   z-index: 3;
 }
@@ -98,7 +96,6 @@ body.light .focus {
 .row.focus,
 .vcell.focus {
   transform: none;
-  outline-offset: -3px;
   background: var(--raised);
 }
 
@@ -1205,7 +1202,7 @@ body.light *::after {
 body.light .focus,
 body.light .focusable.focus {
   transform: none;
-  outline-width: 4px;
+  box-shadow: inset 0 0 0 4px var(--accent) !important;
 }
 body.light .hero {
   background: var(--panel);
@@ -1379,8 +1376,8 @@ body.pointer .poster:hover .card-w {
   word-break: break-word;
 }
 
-.pbtn.focus { outline: 3px solid white; background: #365780; }
-.osd .bar.focus { outline: 3px solid white; }
+.pbtn.focus { box-shadow: inset 0 0 0 3px white; background: #365780; }
+.osd .bar.focus { box-shadow: inset 0 0 0 3px white; }
 
 .pbtn .pbtn-icon { display: inline-block; font-size: 30px; line-height: 1; }
 .pbtn .pbtn-label { display: none; margin-left: 8px; }
@@ -1449,7 +1446,7 @@ body.theme-light {
 }
 body.theme-light .focus,
 body.theme-light .focusable.focus {
-  outline-color: var(--focus-ring);
+  box-shadow: inset 0 0 0 3px var(--focus-ring);
 }
 body.theme-light .field.focus input,
 body.theme-light .field.focus select,
@@ -2228,3 +2225,11 @@ body.native-video-visible .detail-screen::before { display: none; }
 .col:not(.col-preview)::before, .detail .info::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; border-radius: inherit; background: var(--surface-gradient); box-shadow: var(--surface-shadow); pointer-events: none; will-change: transform; transform: translateZ(0); }
 .osd::before { content: ''; position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -1; pointer-events: none; background: linear-gradient(to top, rgba(8, 10, 12, .92), rgba(8, 10, 12, 0)); will-change: transform; transform: translateZ(0); }
 body.light .osd::before { background: rgba(8, 10, 12, .92); }
+
+/* O anel interno acompanha o raio e não é cortado pelas listas. */
+body.light.theme-light .focus { box-shadow: inset 0 0 0 4px var(--focus-ring) !important; }
+body.light .pbtn.focus, body.light .osd .bar.focus { box-shadow: inset 0 0 0 4px white !important; }
+
+body.onboarding-active .status-bar.active { left: 48px; }
+.status-bar .loading-mark { display: none; }
+.onboarding-steps { display: inline-block; text-align: left; color: var(--muted); font-size: 24px; line-height: 1.5; }

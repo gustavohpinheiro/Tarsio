@@ -23,6 +23,8 @@ describe('guarda Chromium 69', () => {
   it('separa seletores CSS de objetos JavaScript minificados', () => {
     expect(incompatibleBundle('({base:is(x),x:Math.min(1,2),y:user.at(1)})')).toBeNull();
     expect(incompatibleCss('a:is(.x){}')).toBe('seletor CSS');
+    expect(incompatibleCss('.botao.focus { outline: 3px solid red; }')).toBe('outline de foco');
+    expect(incompatibleCss('input:focus { outline: none; }')).toBe(null);
     expect(incompatibleBundle('const css=`a:where(.x){}/*$vite$:1*/`')).toBe('seletor CSS');
   });
   it('identifica métodos de Blob pelo tipo, preservando métodos de Response', () => {
