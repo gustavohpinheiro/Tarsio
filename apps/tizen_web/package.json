@@ -19,6 +19,7 @@
     "test:worker-url": "node tests/worker-url-build.mjs",
     "test:worker-install": "node tests/worker-clean-install.mjs",
     "test:foco": "node tests/focus-bench.mjs",
+    "test:ator-ui": "node tests/actor-ui.mjs",
     "typecheck": "tsc --noEmit",
     "package:tizen": "node tests/worker-url-build.mjs && node scripts/package-tizen.mjs",
     "teste:tv": "node scripts/teste-tv.mjs",

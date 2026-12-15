@@ -17,6 +17,17 @@ import { moveInGrid, VirtualView } from '../virtual';
 import { cardOfItem, fillCard } from '../cards';
 import { verticalElement } from '../spatial';
 
+/** Preserva a ordem do núcleo e distingue filme e série com o mesmo identificador. */
+export function uniqueActorItems(items: Item[]): Item[] {
+  const seen = new Set<string>();
+  return items.filter(item => {
+    const key = JSON.stringify([item.kind, item.id]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 const PLOT_COLLAPSE_THRESHOLD = 210;
 const MAX_CAST = 15;
 const SEASON_FETCH_DEBOUNCE_MS = 300;
@@ -522,12 +533,7 @@ export class DetailScreen implements Screen {
   }
 
   private showActor(name: string, photo: string | null | undefined, items: Item[]): void {
-    const seen = new Set<string>();
-    this.actorItems = items.filter(item => {
-      if (seen.has(item.id)) return false;
-      seen.add(item.id);
-      return true;
-    });
+    this.actorItems = uniqueActorItems(items);
     const grid = new VirtualView<Item>({
       rowH: 424, cellW: 250, cols: 6, viewportH: 848,
       cellClass: 'poster focusable', showPosition: true,
@@ -554,7 +560,7 @@ export class DetailScreen implements Screen {
 
   private openActorItem(index: number): void {
     const item = this.actorItems[index];
-    if (item) this.ctx.openDetail(this.ctx.core.item(item.id) ?? item);
+    if (item) this.ctx.openDetail(item);
   }
 
   private render(): void {
@@ -941,7 +947,10 @@ export class DetailScreen implements Screen {
 
   refresh(): void {
     if (this.actorView) {
-      this.actorItems = this.actorItems.map(item => this.ctx.core.item(item.id) ?? item);
+      this.actorItems = this.actorItems.map(item => {
+        const fresh = this.ctx.core.item(item.id);
+        return fresh && fresh.kind === item.kind ? fresh : item;
+      });
       this.actorView.refreshVisible();
     }
     if (this.item.kind === 'vod') this.item = this.ctx.core.vodInfo(this.item.id) ?? this.ctx.core.item(this.item.id) ?? this.item;

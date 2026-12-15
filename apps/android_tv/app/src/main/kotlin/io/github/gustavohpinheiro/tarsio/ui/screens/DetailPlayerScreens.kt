@@ -49,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -831,6 +832,9 @@ private fun CastSection(cast: List<CastMemberInfo>, showPhotos: Boolean, restore
     }
 }
 
+internal fun actorCatalogItems(items: List<MediaItem>): List<MediaItem> =
+    items.distinctBy { Triple(it.kind, it.sourceId, it.id) }
+
 @Composable
 private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo, showImages: Boolean, onDismiss: () -> Unit, onOpen: (MediaItem) -> Unit) {
     val colors = TarsioTheme.colors
@@ -844,7 +848,7 @@ private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo
         if (result.isFailure) error = R.string.actor_network else items = result.getOrDefault(emptyList())
     }
     val firstCard = remember { FocusRequester() }
-    LaunchedEffect(items) { if (!items.isNullOrEmpty()) runCatching { firstCard.requestFocus() } }
+    LaunchedEffect(items) { if (!items.isNullOrEmpty()) { withFrameNanos { }; runCatching { firstCard.requestFocus() } } }
     BackHandler(onBack = onDismiss)
     Column(Modifier.fillMaxSize().background(colors.bg).padding(32.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -861,7 +865,7 @@ private fun ActorCatalogScreen(core: TvCore, lang: String, actor: CastMemberInfo
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(8.dp),
             ) {
-                itemsIndexed(items!!.distinctBy { it.id }, key = { _, it -> "${it.kind.name}|${it.sourceId}|${it.id}" }) { index, item ->
+                itemsIndexed(actorCatalogItems(items!!), key = { _, it -> "${it.kind.name}|${it.sourceId}|${it.id}" }) { index, item ->
                     PosterCard(item, showImages, onClick = { onOpen(item) }, modifier = if (index == 0) Modifier.focusRequester(firstCard) else Modifier)
                 }
             }

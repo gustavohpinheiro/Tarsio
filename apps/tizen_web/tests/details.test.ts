@@ -6,7 +6,7 @@ import { Net, type ResponseLike } from '../src/core/net';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { SAMSUNG_YOUTUBE_APP_ID, openTrailer, normalizeYoutubeKey } from '../src/core/trailer';
 import { metaOf } from '../src/ui/screens/home';
-import { formatDetailMeta, formatRuntimeLabel, initialsOf, shouldShowTmdbAttribution, tmdbImgUrl } from '../src/ui/screens/detail';
+import { formatDetailMeta, formatRuntimeLabel, initialsOf, shouldShowTmdbAttribution, tmdbImgUrl, uniqueActorItems } from '../src/ui/screens/detail';
 import { setLang } from '../src/ui/strings';
 import type { EngineApi, MediaMetadata } from '../src/types';
 import type { ImdbManager } from '../src/core/imdb';
@@ -512,5 +512,14 @@ describe('formatação de detalhes e linha da Início', () => {
     expect(shouldShowTmdbAttribution({ kind: 'vod', origin: 'provider' })).toBe(false);
     expect(shouldShowTmdbAttribution({ kind: 'vod', origin: 'tmdb' })).toBe(true);
     expect(shouldShowTmdbAttribution({ kind: 'vod', origin: 'merged' })).toBe(true);
+  });
+});
+
+
+describe('resultados do ator', () => {
+  it('mantém a ordem e distingue filme e série com o mesmo id', () => {
+    const movie = { id: '42', kind: 'vod' as const, name: 'Filme' };
+    const series = { id: '42', kind: 'series' as const, name: 'Série' };
+    expect(uniqueActorItems([movie, series, movie, series])).toEqual([movie, series]);
   });
 });
