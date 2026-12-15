@@ -43,6 +43,8 @@ pub const AVG_REQUESTS_PER_ITEM: f64 = 2.6;
 pub const CONFIDENCE_POSTER: u8 = 5;
 /// `by` gravado em [`TmdbRecord`]: confirmado pela capa.
 pub const BY_POSTER: u8 = 1;
+/// Identidade escolhida por título e ano, sem confirmação pela capa.
+pub const BY_TITLE: u8 = 2;
 
 /// Item a conferir: um filme/série com capa do TMDb.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +213,7 @@ impl TmdbRecord {
 
     pub fn from_outcome(item: &TmdbItem, outcome: &Outcome, at: i64) -> TmdbRecord {
         let (tmdb_id, imdb_id, by) = match outcome {
-            Outcome::Confirmed(c) => (c.tmdb_id, c.imdb_id.clone().unwrap_or_default(), BY_POSTER),
+            Outcome::Confirmed(c) => (c.tmdb_id, c.imdb_id.clone().unwrap_or_default(), if item.poster.is_empty() { BY_TITLE } else { BY_POSTER }),
             Outcome::NotFound => (0, String::new(), 0),
         };
         TmdbRecord {

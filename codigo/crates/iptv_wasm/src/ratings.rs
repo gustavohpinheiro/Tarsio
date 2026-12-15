@@ -398,14 +398,15 @@ impl Ratings {
             .values()
             .map(|r| (r.id.clone(), (r.rating10, r.votes)))
             .collect();
-        let pending: Vec<(char, String, String)> = self
+        let pending: Vec<(char, String, String, u8)> = self
             .tmdb
             .iter()
             .filter(|(_, (r, ap))| !*ap && !r.imdb_id.is_empty())
-            .map(|((c, k), (r, _))| (*c, k.clone(), r.imdb_id.clone()))
+            .map(|((c, k), (r, _))| (*c, k.clone(), r.imdb_id.clone(), r.by))
             .collect();
         let (mut over, mut added, mut removed, mut conf) = (0, 0, 0, 0);
-        for (c, key, imdb) in pending {
+        for (c, key, imdb, by) in pending {
+            let confidence = if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER };
             let rating = fresh
                 .get(imdb.as_str())
                 .copied()
@@ -421,14 +422,14 @@ impl Ratings {
                             rating10: r,
                             votes: v,
                             id: imdb.clone(),
-                            confidence: CONFIDENCE_POSTER,
+                            confidence,
                             matched_at: now,
                         },
                     );
                 }
                 ApplyOp::Mark => {
                     if let Some(r) = self.map.get_mut(&(c, key.clone())) {
-                        r.confidence = CONFIDENCE_POSTER;
+                        r.confidence = confidence;
                     }
                 }
                 ApplyOp::Delete => {

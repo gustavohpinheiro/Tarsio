@@ -405,6 +405,6 @@ fn servidor_identifica_sem_capa_antes_da_primeira_importacao() {
     assert!(rt.tmdb_auto_check());
     assert!(rt.wait_idle(Duration::from_secs(30)));
     assert_eq!(rt.tmdb_status().state.error, None);
-    assert_eq!(rating_of(&rt, "Novo Filme (2020)").unwrap().0, "tt9843402");
+    assert_eq!(rating_of(&rt, "Novo Filme (2020)"), Some(("tt9843402".into(), 71, 2)));
     assert!(hits.load(Ordering::SeqCst) >= 2);
 }

@@ -169,11 +169,11 @@ impl Store {
         let mut stats = TmdbApplied::default();
         let tx = self.conn.transaction()?;
         {
-            let pending: Vec<(String, String, String)> = {
+            let pending: Vec<(String, String, String, u8)> = {
                 let mut st = tx.prepare(
-                    "SELECT kind, k, imdb_id FROM tmdb_matches WHERE applied = 0 AND imdb_id <> ''",
+                    "SELECT kind, k, imdb_id, by FROM tmdb_matches WHERE applied = 0 AND imdb_id <> ''",
                 )?;
-                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut cur =
@@ -189,7 +189,8 @@ impl Store {
             let mut del = tx.prepare("DELETE FROM imdb_ratings WHERE kind = ?1 AND k = ?2")?;
             let mut mark =
                 tx.prepare("UPDATE tmdb_matches SET applied = 1 WHERE kind = ?1 AND k = ?2")?;
-            for (kind, key, imdb) in pending {
+            for (kind, key, imdb, by) in pending {
+                let confidence = if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER };
                 let current: Option<String> = cur.query_row(params![kind, key], |r| r.get(0)).ok();
                 let rating: Option<(u16, u32)> = fresh.get(imdb.as_str()).copied().or_else(|| {
                     known
@@ -198,7 +199,7 @@ impl Store {
                 });
                 match (rating, &current) {
                     (Some((r, v)), cur_id) => {
-                        put.execute(params![kind, key, imdb, r, v, CONFIDENCE_POSTER, now])?;
+                        put.execute(params![kind, key, imdb, r, v, confidence, now])?;
                         unseen.execute(params![kind, key])?;
                         match cur_id {
                             Some(c) if *c == imdb => stats.confirmed += 1,
@@ -210,7 +211,7 @@ impl Store {
                         // mesmo título e sem nota nova: só marca como confirmado pela capa
                         tx.execute(
                             "UPDATE imdb_ratings SET confidence = ?3 WHERE kind = ?1 AND k = ?2",
-                            params![kind, key, CONFIDENCE_POSTER],
+                            params![kind, key, confidence],
                         )?;
                         stats.confirmed += 1;
                     }
