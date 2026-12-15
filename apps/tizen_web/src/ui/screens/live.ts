@@ -300,9 +300,9 @@ export class LiveScreen extends MainScreen {
   private setSub(s: Sub, edit = true): void {
     if (this.sub === s) return;
     if (this.sub === 'search') this.field.stopEdit();
-    const wasCh = this.sub === 'channels';
+    const wasPreview = this.sub === 'channels' || this.sub === 'epg_pick';
     this.sub = s;
-    if (wasCh && s !== 'channels') this.ctx.playback.stopPreview();
+    if (wasPreview && s !== 'channels' && s !== 'epg_pick') this.ctx.playback.stopPreview();
     this.paintFocus();
     if (s === 'search' && edit && !isTizen()) this.field.edit();
     if (s === 'channels') this.schedulePreview();
@@ -555,7 +555,7 @@ export class LiveScreen extends MainScreen {
     this.timer = setTimeout(() => {
       const nowIt = this.focused();
       if (!nowIt || nowIt.id !== it.id) return;
-      if (this.zone !== 'content' || this.sub !== 'channels') return;
+      if (this.zone !== 'content' || (this.sub !== 'channels' && this.sub !== 'epg_pick')) return;
       const r = baseRectOf(this.previewBox);
       if (r.w === 0) return;
       this.ctx.playback.preview(it.id, r);
