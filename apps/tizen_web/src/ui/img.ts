@@ -32,6 +32,10 @@ export class ImageScheduler {
 
   /** Pede a imagem; `onFail` roda se a URL falhar (ou já falhou antes). */
   request(img: ImgLike, url: string, onFail?: () => void): void {
+    if (this.inflight.get(img) === url || this.queue.some(entry => entry.img === img && entry.url === url)) {
+      (img as unknown as { __fail?: () => void }).__fail = onFail;
+      return;
+    }
     this.cancel(img);
     if (this.failed.has(url)) {
       onFail?.();

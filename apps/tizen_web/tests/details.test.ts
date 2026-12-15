@@ -244,7 +244,8 @@ describe('chave embutida TMDb, prioridade do usuário, cache e falha de rede', (
     tm.setKey('user-key-abc12345');
     expect(tm.hasUserKey()).toBe(true);
     expect(tm.hasKey()).toBe(true);
-    const meta = await tm.fetchItemMetadata('vod:1', 'pt-BR');
+    const [meta, concurrent] = await Promise.all([tm.fetchItemMetadata('vod:1', 'pt-BR'), tm.fetchItemMetadata('vod:1', 'pt-BR')]);
+    expect(concurrent).toEqual(meta);
     expect(meta?.tmdb_id).toBe(603);
     expect(meta?.cast?.[0]?.name).toBe('Keanu Reeves');
     expect(calls).toHaveLength(2);
