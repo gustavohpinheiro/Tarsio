@@ -1087,6 +1087,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
             "playlist_invalid" -> R.string.fault_playlist_invalid
             "removed" -> R.string.fault_http_4xx
             "provider_down" -> R.string.fault_http_5xx
+            "rate_limited" -> R.string.fault_rate_limited
             "unsupported" -> R.string.fault_codec
             else -> fault?.messageRes()
         }

@@ -4,6 +4,7 @@ import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.parseRecents
 import io.github.gustavohpinheiro.tarsio.core.pushRecent
 import io.github.gustavohpinheiro.tarsio.core.splitItemKey
+import io.github.gustavohpinheiro.tarsio.core.sourceFailureResource
 import io.github.gustavohpinheiro.tarsio.net.CachingDns
 import io.github.gustavohpinheiro.tarsio.net.DnsChoice
 import io.github.gustavohpinheiro.tarsio.net.DnsFactory
@@ -13,7 +14,10 @@ import io.github.gustavohpinheiro.tarsio.net.SwitchableDns
 import io.github.gustavohpinheiro.tarsio.net.UdpDns
 import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import io.github.gustavohpinheiro.tarsio.player.PlayerFaults
+import io.github.gustavohpinheiro.tarsio.player.classifyMedia3Error
 import io.github.gustavohpinheiro.tarsio.player.messageRes
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
 import io.github.gustavohpinheiro.tarsio.vm.ContinueViewModel
 import io.github.gustavohpinheiro.tarsio.vm.HomeViewModel
 import io.github.gustavohpinheiro.tarsio.vm.LiveViewModel
@@ -44,6 +48,25 @@ import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.MediaKind
 
 // ----------------------------------------------------------------------------- DNS
+
+class SourceFailureResourceTest {
+    @Test fun atualizacaoTraduzCodigosDoNucleo() {
+        val expected = mapOf("dns" to R.string.fault_dns, "timeout" to R.string.fault_timeout,
+            "network" to R.string.fault_network, "auth" to R.string.source_access_denied,
+            "forbidden" to R.string.source_access_denied, "removed" to R.string.source_removed,
+            "provider_down" to R.string.source_provider_down, "rate_limited" to R.string.fault_rate_limited,
+            "playlist_invalid" to R.string.fault_playlist_invalid, "unknown" to R.string.err_generic)
+        expected.forEach { (code, resource) -> assertEquals(resource, sourceFailureResource(code)) }
+        assertNull(sourceFailureResource(null))
+        assertNull(sourceFailureResource("desconhecido"))
+    }
+
+    @Test fun eventoDaAtualizacaoMantemCodigoEstruturado() {
+        val event = uniffi.iptv_ffi.EngineEvent.SourceRefreshFailed("fonte", "mensagem segura", "timeout")
+        assertEquals("timeout", event.code)
+        assertEquals(R.string.fault_timeout, sourceFailureResource(event.code))
+    }
+}
 
 private fun dnsOf(f: (String) -> List<InetAddress>) = object : Dns {
     override fun lookup(hostname: String) = f(hostname)
@@ -139,6 +162,32 @@ class DnsTests {
 // ------------------------------------------------------------------ falhas do player
 
 class PlayerFaultTest {
+    @Test fun excecoesMedia3ReaisSaoMapeadas() {
+        // O DataSpec não é lido pelo classificador; a reflexão evita exigir Uri do Android na JVM.
+        val httpCtor = HttpDataSource.InvalidResponseCodeException::class.java.constructors.single()
+        for (code in listOf(401, 403, 404, 429, 500, 503)) {
+            val http = httpCtor.newInstance(code, null, null, emptyMap<String, List<String>>(), null, byteArrayOf()) as Throwable
+            val error = PlaybackException("falha", http, PlayerFaults.BAD_HTTP_STATUS)
+            assertEquals(PlayerFault.Http(code), classifyMedia3Error(error))
+        }
+        val httpTimeout = HttpDataSource.HttpDataSourceException::class.java.getConstructor(
+            java.io.IOException::class.java, androidx.media3.datasource.DataSpec::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+        ).newInstance(SocketTimeoutException(), null, PlayerFaults.NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_READ) as Throwable
+        val error = PlaybackException("falha", httpTimeout, PlayerFaults.NETWORK_CONNECTION_FAILED)
+        assertEquals(PlayerFault.Timeout, classifyMedia3Error(error))
+    }
+
+    @Test fun codigosHttpERetentabilidadeNaReproducao() {
+        for ((code, retry) in listOf(401 to false, 403 to false, 404 to false, 429 to true, 500 to true, 503 to true)) {
+            val fault = PlayerFaults.classify(PlayerFaults.BAD_HTTP_STATUS, code, emptyList())
+            assertEquals(PlayerFault.Http(code), fault)
+            assertEquals(retry, fault.retryable)
+        }
+        assertEquals(PlayerFault.Http(404), PlayerFaults.classify(PlayerFaults.FILE_NOT_FOUND, null, emptyList()))
+        assertEquals(PlayerFault.Timeout, PlayerFaults.classify(PlayerFaults.NETWORK_CONNECTION_FAILED, null, listOf(SocketTimeoutException("segredo"))))
+        assertEquals(PlayerFault.Network, PlayerFaults.classify(PlayerFaults.NETWORK_CONNECTION_FAILED, null, listOf(java.net.ConnectException())))
+    }
+
     @Test fun classificaCausas() {
         val dns = PlayerFaults.classify(2001, null, listOf(RuntimeException(), UnknownHostException("x")))
         assertEquals(PlayerFault.Dns, dns)

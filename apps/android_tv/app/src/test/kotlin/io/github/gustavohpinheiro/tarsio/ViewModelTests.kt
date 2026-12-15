@@ -301,7 +301,7 @@ class PlayerViewModelTest : VmTest() {
 
     @Test fun conexaoPropriaNaoAcionaLimiteDeUmaConexao() = runTest(dispatcher) {
         var now = 100000L
-        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null, null)
         val core = object : StubCore() {
             override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
             override fun xtreamConnections(sourceId: String) = 1L to 1L
@@ -348,7 +348,7 @@ class PlayerViewModelTest : VmTest() {
             val finished = java.util.concurrent.CountDownLatch(1)
             val io = java.util.concurrent.Executors.newSingleThreadExecutor().let { it.asCoroutineDispatcher() }
             try {
-                val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+                val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null, null)
                 val core = object : StubCore() {
                     override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
                     override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
@@ -375,7 +375,7 @@ class PlayerViewModelTest : VmTest() {
 
     @Test fun falhaConsultaNucleoEAlternaFormatoUmaVez() = runTest(dispatcher) {
         val requests = mutableListOf<String>()
-        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null, null)
         val core = object : StubCore() {
             override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
             override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
@@ -396,7 +396,7 @@ class PlayerViewModelTest : VmTest() {
     }
 
     @Test fun falhaAoTrocarFormatoUsaDiagnosticoDoNucleo() = runTest(dispatcher) {
-        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null, null)
         val core = object : StubCore() {
             override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
             override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {
@@ -414,7 +414,7 @@ class PlayerViewModelTest : VmTest() {
     @Test fun avisoDeConexoesAcompanhaZappingSemNovaAutenticacao() = runTest(dispatcher) {
         var calls = 0
         var now = 100_000L
-        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null, null)
         val core = object : StubCore() {
             override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
             override fun xtreamConnections(sourceId: String): Pair<Long, Long> { calls++; return 1L to 1L }
@@ -433,7 +433,7 @@ class PlayerViewModelTest : VmTest() {
 
     @Test fun formatoEAlertaSaoDelegadosAoNucleoSemBloquear() = runTest(dispatcher) {
         val calls = mutableListOf<String>()
-        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null)
+        val source = uniffi.iptv_ffi.SourceInfo("s1", "conta", uniffi.iptv_ffi.SourceType.XTREAM, "http://example.test", null, null, null, false, null, null)
         val core = object : StubCore() {
             override val state = kotlinx.coroutines.flow.MutableStateFlow(snapshot().copy(sources = listOf(source)))
             override fun playbackLiveFormat(sourceId: String, itemId: String, format: String): PlaybackInfo {

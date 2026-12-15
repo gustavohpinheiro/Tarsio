@@ -132,6 +132,10 @@
     <string name="fault_http_auth" formatted="true">O servidor negou o acesso (erro %1$d). Confira usuário, senha e a validade da assinatura.</string>
     <string name="fault_http_4xx" formatted="true">O servidor não encontrou este conteúdo (erro %1$d).</string>
     <string name="fault_http_5xx" formatted="true">O servidor está com problemas (erro %1$d). Tente de novo em instantes.</string>
+    <string name="fault_rate_limited">O servidor recebeu pedidos demais. Aguarde antes de tentar novamente.</string>
+    <string name="source_provider_down">O servidor está com problemas. Tente novamente em instantes.</string>
+    <string name="source_access_denied">O servidor negou o acesso. Confira os dados e a assinatura.</string>
+    <string name="source_removed">O servidor não encontrou a fonte.</string>
     <string name="fault_http_other">O servidor respondeu com erro.</string>
     <string name="fault_codec">Este aparelho não reproduz o formato (codec) deste vídeo ou áudio.</string>
     <string name="fault_network">Falha de conexão com o servidor. Verifique a internet.</string>
@@ -407,4 +411,5 @@
     <string name="profile_yes">Sim</string>
     <string name="profile_no">Não</string>
     <string name="profile_set_parental_first">Defina o PIN parental antes de criar um PIN de perfil.</string>
+    <string name="epg_incomplete_warning">O XMLTV terminou sem fechamento; os dados completos foram importados.</string>
 </resources>
