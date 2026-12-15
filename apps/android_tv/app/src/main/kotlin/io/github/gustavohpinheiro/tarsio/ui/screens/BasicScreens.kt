@@ -198,7 +198,7 @@ fun SideRail(
                 }
             }
 
-            if (expanded && activeProfile != null && onSwitchProfile != null) {
+            if (activeProfile != null && onSwitchProfile != null) {
                 FocusBox(
                     onClick = onSwitchProfile,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -210,7 +210,7 @@ fun SideRail(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ProfileAvatar(activeProfile, Modifier.size(24.dp))
-                        Text(
+                        if (expanded) Text(
                             activeProfile.name,
                             fontSize = 13.sp,
                             color = colors.muted,

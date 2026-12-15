@@ -563,7 +563,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         compact = route == Route.Movies || route == Route.Series || route == Route.Live,
                         onSelect = { focusCatalog = it == Route.Movies || it == Route.Series || it == Route.Live; go(it) },
                         activeProfile = activeProfile,
-                        onSwitchProfile = if (settingsUi.profiles.size > 1) ({ profilePickerOpen = true }) else null,
+                        onSwitchProfile = { if (settingsUi.profiles.size > 1) profilePickerOpen = true else go(Route.Settings) },
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {

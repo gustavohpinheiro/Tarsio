@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -150,8 +154,20 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         }
     }
 
+    val settingsListState = rememberLazyListState()
     LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp),
+        Modifier.fillMaxSize().padding(horizontal = 40.dp, vertical = 24.dp).drawWithContent {
+            drawContent()
+            val info = settingsListState.layoutInfo
+            val total = info.totalItemsCount
+            val visible = info.visibleItemsInfo
+            if (total > visible.size && visible.isNotEmpty()) {
+                val height = size.height * visible.size.toFloat() / total
+                val top = (size.height - height) * settingsListState.firstVisibleItemIndex.toFloat() / (total - visible.size).coerceAtLeast(1)
+                drawRect(colors.muted, topLeft = Offset(size.width - 6.dp.toPx(), top.coerceIn(0f, size.height - height)), size = Size(6.dp.toPx(), height))
+            }
+        },
+        state = settingsListState,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item(key = "title") { ScreenHeader(stringResource(R.string.nav_settings)) }
