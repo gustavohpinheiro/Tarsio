@@ -24,6 +24,14 @@ describe('TMDb proxy', () => {
     expect((await tmdb(request('/movie/1?tarsio_class=scan'), env)).status).toBe(429);
     expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
   });
+  it('keeps the scan and interactive global budgets independent', async () => {
+    const { env, fetch } = setup(); const old = env.TMDB_DB.prepare;
+    env.TMDB_DB.prepare = sql => sql.startsWith('INSERT INTO tmdb_rate')
+      ? { bind: () => ({ first: async () => ({ count: 201 }) }) } : old(sql);
+    expect((await tmdb(request('/movie/1?tarsio_class=scan'), env)).status).toBe(429);
+    expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it('returns upstream data when cache insertion fails or reaches its quota', async () => {
     const { env } = setup(); const old = env.TMDB_DB.prepare;
     env.TMDB_DB.prepare = sql => sql.startsWith('INSERT OR IGNORE INTO tmdb_cache')
