@@ -47,11 +47,10 @@ class WatchedViewModel(
     private var undoSequence = 0
 
     fun removeWithUndo(item: MediaItem) {
-        if (core.anonymous()) return
         val profile = core.state.value.profileId
         viewModelScope.launch {
             val data = withContext(io) {
-                if (core.anonymous() || core.state.value.profileId != profile) ""
+                if (core.state.value.profileId != profile) ""
                 else runCatching { core.takeWatched(item, profile) }.getOrDefault("")
             }
             if (data.isEmpty()) return@launch
@@ -100,7 +99,7 @@ class WatchedViewModel(
     }
 
     fun setWatched(item: MediaItem, watched: Boolean) {
-        if (item.kind == MediaKind.LIVE || core.anonymous()) return
+        if (item.kind == MediaKind.LIVE) return
         when (item.kind) {
             MediaKind.MOVIE -> _state.value = _state.value.copy(
                 movies = if (watched) _state.value.movies + item.id else _state.value.movies - item.id,

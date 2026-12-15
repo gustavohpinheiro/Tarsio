@@ -58,8 +58,10 @@ fun snapshot() = AppSnapshot(
 /** Núcleo de mentira para testes de ViewModel: só o que cada teste configura responde. */
 open class StubCore : TvCore {
     private var anonymousSession = false
+    private val anonymousFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+    override val anonymousState: kotlinx.coroutines.flow.StateFlow<Boolean> get() = anonymousFlow
     override fun anonymous() = anonymousSession
-    override fun setAnonymous(enabled: Boolean) { anonymousSession = enabled }
+    override fun setAnonymous(enabled: Boolean) { anonymousSession = enabled; anonymousFlow.value = enabled }
     override fun playerErrorKind(message: String, played: Boolean) = when {
         message == "http 404" || message == "http 403" -> "http_client"
         message.contains("dns") -> "dns"

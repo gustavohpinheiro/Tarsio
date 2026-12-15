@@ -151,8 +151,9 @@ class MainActivity : ComponentActivity() {
     }
     override fun onDestroy() {
         if (isFinishing) {
-            (application as TarsioApp).core.setAnonymous(false)
-            (application as TarsioApp).playback.stop()
+            val app = application as TarsioApp
+            app.playback.stop()
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { app.core.setAnonymous(false) }
         }
         super.onDestroy()
     }
@@ -230,11 +231,11 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
     val snap by core.state.collectAsState()
     val settingsVm: SettingsViewModel = viewModel(factory = factory { SettingsViewModel(core) })
     val settingsUi by settingsVm.ui.collectAsState()
-    var anonymous by remember { mutableStateOf(core.anonymous()) }
+    val anonymous by core.anonymousState.collectAsState()
+    val anonymousScope = rememberCoroutineScope()
     val setAnonymous: (Boolean) -> Unit = { enabled ->
         if (core.state.value.profileId != 0L) {
-            core.setAnonymous(enabled)
-            anonymous = enabled
+            anonymousScope.launch { withContext(Dispatchers.IO) { core.setAnonymous(enabled) } }
         }
     }
     var initialTheme by remember { mutableStateOf(ThemePref.DARK) }

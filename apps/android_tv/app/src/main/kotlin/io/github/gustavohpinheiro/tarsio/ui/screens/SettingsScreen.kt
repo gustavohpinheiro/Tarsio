@@ -193,7 +193,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 Text(stringResource(R.string.anonymous_description), color = colors.muted, fontSize = 14.sp)
             }
         }
-        if (snap.profileId != 0L && !anonymous) item {
+        if (snap.profileId != 0L) item {
             ListRow(stringResource(R.string.history_clear), { form = Form.ClearHistory(snap.profileId) })
         }
         items(ui.profiles, key = { "prof-${it.id}" }) { p ->
@@ -526,7 +526,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                         .onSuccess { vmMessage(vm, ctx.getString(R.string.settings_exported, f.absolutePath)) }
                 }, primary = true)
                 TvButton(stringResource(R.string.settings_import), { form = Form.Import })
-                if (!anonymous) TvButton(stringResource(R.string.recommend_clear), {
+                TvButton(stringResource(R.string.recommend_clear), {
                     vm.clearRecommendationHistory(ctx.getString(R.string.recommend_cleared))
                 })
             }
@@ -583,7 +583,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 form = Form.None
                 scope.launch {
                     val result = withContext(Dispatchers.IO) { runCatching { core.clearHistory(f.profile) } }
-                    if (result.isSuccess && !core.anonymous() && core.state.value.profileId == f.profile) { onHistoryCleared(); onCatalogChanged() }
+                    if (result.isSuccess && core.state.value.profileId == f.profile) { onHistoryCleared(); onCatalogChanged() }
                 }
             },
             secondaryLabel = stringResource(R.string.cancel),

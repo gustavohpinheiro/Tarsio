@@ -226,6 +226,11 @@ class PlayerViewModelTest : VmTest() {
         vm.next(); advanceUntilIdle()
         assertEquals(last, core.prefGet("last_live"))
         vm.lastChannel(); advanceUntilIdle()
+        assertEquals("http://x/c2", port.played.last().url)
+        vm.lastChannel(); advanceUntilIdle()
+        assertEquals("http://x/c3", port.played.last().url)
+        core.setAnonymous(false)
+        vm.lastChannel(); advanceUntilIdle()
         assertEquals("http://x/c1", port.played.last().url)
     }
 
@@ -273,6 +278,24 @@ class PlayerViewModelTest : VmTest() {
         vm.open(core.live[0], core.live); advanceUntilIdle()
         vm.saveProgress(); advanceUntilIdle()
         assertTrue(core.calls.none { it.startsWith("progress:c1") })
+    }
+
+    @Test fun fluxoDoPlayerAnonimoNaoGravaHistorico() = runTest(dispatcher) {
+        val (core, port, vm) = setup()
+        vm.open(core.live[0], core.live); advanceUntilIdle()
+        val before = core.prefs.toMap()
+        core.calls.clear()
+        core.setAnonymous(true)
+        port.position = 90_000; port.duration = 600_000
+        vm.open(item("m1", MediaKind.MOVIE)); advanceUntilIdle()
+        vm.saveProgress(); advanceUntilIdle()
+        vm.open(core.live[1], core.live); advanceUntilIdle()
+        assertTrue(core.calls.none { it.startsWith("progress:") })
+        assertEquals(before, core.prefs)
+        core.setAnonymous(false)
+        vm.open(item("m1", MediaKind.MOVIE)); advanceUntilIdle()
+        vm.saveProgress(); advanceUntilIdle()
+        assertTrue(core.calls.contains("progress:m1:90"))
     }
 
     @Test fun proximoEpisodioAutomaticoPodeSerDesligadoEPersistido() = runTest(dispatcher) {

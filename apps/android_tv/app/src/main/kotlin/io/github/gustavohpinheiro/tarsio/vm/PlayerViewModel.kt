@@ -116,8 +116,11 @@ class PlayerViewModel(
     private var queue: List<MediaItem> = emptyList()
     private var index = 0
     private var previous: MediaItem? = null
+    private var anonymousPrevious: MediaItem? = null
+    private var anonymousPreviousProfile: Long = 0
     private var previousProfile: Long = 0
     private var removedPrevious: Pair<Long, MediaItem>? = null
+    private var removedAnonymousPrevious: Pair<Long, MediaItem>? = null
     private var currentWasAnonymous = false
     private var explicitFormatPending = false
     private val entry = ChannelEntry()
@@ -170,7 +173,12 @@ class PlayerViewModel(
         explicitFormatPending = false
         triedAlternate = false
         catchupProgramme = resumeCatchup
-        val anonymous = core.anonymous()
+        val anonymous = core.anonymousState.value
+        if (anonymous && (!currentWasAnonymous || anonymousPreviousProfile != core.state.value.profileId)) {
+            anonymousPrevious = previous.takeIf { previousProfile == core.state.value.profileId }
+            anonymousPreviousProfile = core.state.value.profileId
+        }
+        if (anonymous) _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id && anonymousPreviousProfile == core.state.value.profileId }?.let { anonymousPrevious = it }
         if (!anonymous && !currentWasAnonymous) {
             _state.value.item?.takeIf { it.kind == MediaKind.LIVE && it.id != item.id }?.let { previous = it; previousProfile = core.state.value.profileId }
         }
@@ -191,7 +199,7 @@ class PlayerViewModel(
             )
         }
         if (xtream) checkConnections(item.sourceId, includesCurrent)
-        val recordHistory = !core.anonymous()
+        val recordHistory = !core.anonymousState.value
         startJob = viewModelScope.launch {
             val result = withContext(io) {
                 runCatching {
@@ -350,34 +358,45 @@ class PlayerViewModel(
 
     /** Volta ao canal visto antes do atual (tecla "último canal"). */
     fun lastChannel() {
-        if (previousProfile != core.state.value.profileId) return
-        val p = previous ?: return
+        if (core.anonymousState.value && (!currentWasAnonymous || anonymousPreviousProfile != core.state.value.profileId)) {
+            anonymousPrevious = previous.takeIf { previousProfile == core.state.value.profileId }
+            anonymousPreviousProfile = core.state.value.profileId
+            currentWasAnonymous = true
+        }
+        val p = if (core.anonymousState.value) anonymousPrevious else {
+            if (previousProfile != core.state.value.profileId) return
+            previous
+        } ?: return
         index = queue.indexOfFirst { it.id == p.id }.let { if (it >= 0) it else index }
         start(p, null)
     }
 
     fun takePrevious(item: MediaItem): MediaItem? {
         removedPrevious = null
-        val old = previous ?: return null
-        if (core.anonymous() || previousProfile != core.state.value.profileId || old.id != item.id || old.sourceId != item.sourceId) return null
-        previous = null
-        removedPrevious = previousProfile to old
-        return old
+        removedAnonymousPrevious = null
+        val old = previous?.takeIf { previousProfile == core.state.value.profileId && it.id == item.id && it.sourceId == item.sourceId }
+        val privateOld = anonymousPrevious?.takeIf { anonymousPreviousProfile == core.state.value.profileId && it.id == item.id && it.sourceId == item.sourceId }
+        if (old != null) { previous = null; removedPrevious = previousProfile to old }
+        if (privateOld != null) { anonymousPrevious = null; removedAnonymousPrevious = anonymousPreviousProfile to privateOld }
+        return old ?: privateOld
     }
 
     fun restorePrevious(item: MediaItem, profile: Long) {
-        if (!core.anonymous() && core.state.value.profileId == profile && previous == null) {
+        if (core.state.value.profileId == profile && previous == null) {
             previous = item; previousProfile = profile
         }
     }
 
     fun restoreTakenPrevious() {
-        val (profile, item) = removedPrevious ?: return
+        val saved = removedPrevious
         removedPrevious = null
-        restorePrevious(item, profile)
+        if (saved != null) restorePrevious(saved.second, saved.first)
+        val privateSaved = removedAnonymousPrevious
+        if (core.anonymousState.value && anonymousPrevious == null && privateSaved != null && privateSaved.first == core.state.value.profileId) { anonymousPrevious = privateSaved.second; anonymousPreviousProfile = privateSaved.first }
+        removedAnonymousPrevious = null
     }
 
-    fun clearPrevious() { previous = null; previousProfile = 0; removedPrevious = null }
+    fun clearPrevious() { previous = null; anonymousPrevious = null; anonymousPreviousProfile = 0; previousProfile = 0; removedPrevious = null; removedAnonymousPrevious = null }
 
     // ---------------------------------------------------- entrada por dígitos
 
@@ -530,7 +549,7 @@ class PlayerViewModel(
 
     private fun writeProgress(item: MediaItem, pos: Long, dur: Long?, blocking: Boolean) {
         // Não coloque na fila uma gravação que poderia ser executada após desligar o modo.
-        if (core.anonymous()) return
+        if (core.anonymousState.value) return
         if (blocking) {
             // gravação curta (SQLite local) feita na hora, para valer mesmo se o app for encerrado
             runCatching { core.saveProgress(item.kind, item.sourceId, item.id, pos, dur) }
@@ -567,7 +586,7 @@ class PlayerViewModel(
                 val updated = core.rememberLiveFormat(old, item.id, format, currentAccountFormat)
                 if (updated != "null") {
                     if (explicitFormatPending) core.setExplicitChannelFormats(item.sourceId, updated)
-                    else if (!core.anonymous() && !currentWasAnonymous) core.prefSet(key, updated)
+                    else if (!core.anonymousState.value && !currentWasAnonymous) core.prefSet(key, updated)
                 }
                 explicitFormatPending = false
             }

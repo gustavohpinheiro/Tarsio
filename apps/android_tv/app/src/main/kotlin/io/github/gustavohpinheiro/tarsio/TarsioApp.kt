@@ -32,7 +32,10 @@ class TarsioApp : Application(), ImageLoaderFactory {
                 if (failed) playback.stop() else playback.revalidateAccess()
             }
         }
-        EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets).also {
+        EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets, onHistoryChanged = {
+            runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.refresh(this, explicit = true) }
+                .onFailure { android.util.Log.w("TarsioHome", "Falha ao atualizar histórico", it) }
+        }).also {
             applyAutoLightMode(it)
             it.tmdbSetEmbeddedKey(BuildConfig.TMDB_EMBEDDED_KEY)
             // A chave do TMDb do usuário (se houver) tem prioridade sobre a embutida.

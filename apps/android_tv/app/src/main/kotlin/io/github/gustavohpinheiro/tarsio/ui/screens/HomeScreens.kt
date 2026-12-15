@@ -146,6 +146,7 @@ fun HomeScreen(
         )
     }
 
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 16.dp, bottom = 28.dp),
@@ -153,13 +154,6 @@ fun HomeScreen(
     ) {
         if (st.continueWatching.isNotEmpty() || st.recentLive.isNotEmpty()) item {
             Text(stringResource(R.string.history_hint), color = colors.muted, fontSize = 13.sp)
-        }
-        if (continueState.removed != null || canUndoRecent) item {
-            TvButton(stringResource(R.string.history_removed_undo), {
-                if (canUndoRecent) {
-                    vm.undoRecent(onRestorePrevious)
-                } else continueVm.undo { vm.refresh() }
-            })
         }
         item(key = "summary", contentType = "summary") {
             Row(
@@ -320,6 +314,10 @@ fun HomeScreen(
                 onClick = open,
             )
         }
+    }
+    if (continueState.removed != null || canUndoRecent) TvButton(stringResource(R.string.history_removed_undo), {
+        if (canUndoRecent) vm.undoRecent(onRestorePrevious) else continueVm.undo { vm.refresh() }
+    }, Modifier.align(Alignment.BottomEnd).padding(24.dp))
     }
     removeTarget?.let { (target, live) ->
         ChoiceDialog(
@@ -729,6 +727,7 @@ fun ContinueScreen(
     var confirmRemove by remember { mutableStateOf<MediaItem?>(null) }
     val gridState = rememberLazyGridState()
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
         ScreenHeader(stringResource(R.string.home_continue)) {
             focusedItem?.let { cur ->
@@ -738,7 +737,6 @@ fun ContinueScreen(
                 }
             }
         }
-        if (st.removed != null) TvButton(stringResource(R.string.history_removed_undo), { vm.undo() })
         if (st.items.isNotEmpty()) Text(stringResource(R.string.history_hint), color = colors.muted, fontSize = 13.sp)
         when {
             !st.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -776,6 +774,8 @@ fun ContinueScreen(
         }
     }
 
+    if (st.removed != null) TvButton(stringResource(R.string.history_removed_undo), { vm.undo() }, Modifier.align(Alignment.BottomEnd).padding(24.dp))
+    }
     actionTarget?.let { target ->
         ChoiceDialog(
             title = target.title,
@@ -819,8 +819,8 @@ fun WatchedScreen(
     var confirmUnmark by remember { mutableStateOf<MediaItem?>(null) }
     val gridState = rememberLazyGridState()
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 20.dp)) {
-        if (canUndo) TvButton(stringResource(R.string.history_removed_undo), vm::undoRemoval)
         if (st.items.isNotEmpty()) Text(stringResource(R.string.history_hint), color = TarsioTheme.colors.muted, fontSize = 13.sp)
         ScreenHeader(stringResource(R.string.nav_watched)) {
             focusedItem?.let { cur ->
@@ -862,6 +862,8 @@ fun WatchedScreen(
         }
     }
 
+    if (canUndo) TvButton(stringResource(R.string.history_removed_undo), vm::undoRemoval, Modifier.align(Alignment.BottomEnd).padding(24.dp))
+    }
     confirmUnmark?.let { target ->
         val clean = parseQuality(target.title, target.group).title
         val msg = stringResource(

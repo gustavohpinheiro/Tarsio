@@ -70,12 +70,11 @@ class HomeViewModel(
     private var recentSequence = 0
 
     fun removeRecent(item: MediaItem, onComplete: () -> Unit = {}) {
-        if (core.anonymous()) return
         val profile = core.state.value.profileId
         val key = itemKey(item.sourceId, item.id)
         viewModelScope.launch {
             val previous = withContext(io) {
-                if (core.anonymous() || core.state.value.profileId != profile) return@withContext null
+                if (core.state.value.profileId != profile) return@withContext null
                 runCatching { core.takeRecentLive(key, profile) }.getOrNull()?.takeIf { it.isNotEmpty() }
             } ?: return@launch
             recentUndo = previous
@@ -92,7 +91,7 @@ class HomeViewModel(
         val token = recentUndo ?: return
         recentUndo = null; ++recentSequence; _canUndoRecent.value = false
         viewModelScope.launch {
-            val restored = withContext(io) { if (core.anonymous()) false else runCatching { core.restoreRecentLive(token); true }.getOrDefault(false) }
+            val restored = withContext(io) { runCatching { core.restoreRecentLive(token); true }.getOrDefault(false) }
             if (restored) onComplete()
             refresh()
         }
@@ -193,11 +192,10 @@ class ContinueViewModel(
 
     /** Tira o item da lista (apaga a posição salva). */
     fun remove(item: MediaItem, onComplete: () -> Unit = {}) {
-        if (core.anonymous()) return
         val profile = core.state.value.profileId
         viewModelScope.launch {
             val data = withContext(io) { runCatching {
-                if (core.anonymous() || core.state.value.profileId != profile) ""
+                if (core.state.value.profileId != profile) ""
                 else core.takeProgress(item, profile)
             }.getOrDefault("") }
             if (data.isEmpty()) return@launch
@@ -220,7 +218,7 @@ class ContinueViewModel(
         _state.update { it.copy(removed = null) }
         viewModelScope.launch {
             withContext(io) {
-                if (!core.anonymous() && core.state.value.profileId == profile)
+                if (core.state.value.profileId == profile)
                     runCatching { core.restoreWatched(data) }
             }
             refresh()
@@ -320,7 +318,6 @@ class MovieDetailViewModel(
     }
 
     fun toggleVote(target: Int) {
-        if (core.anonymous()) return
         val item = _state.value.item ?: return
         val normalized = target.coerceIn(-1, 1)
         val next = if (_state.value.vote == normalized) 0 else normalized
@@ -470,7 +467,6 @@ class SeriesDetailViewModel(
     }
 
     fun toggleVote(target: Int) {
-        if (core.anonymous()) return
         val d = _state.value.details ?: return
         val normalized = target.coerceIn(-1, 1)
         val next = if (_state.value.vote == normalized) 0 else normalized

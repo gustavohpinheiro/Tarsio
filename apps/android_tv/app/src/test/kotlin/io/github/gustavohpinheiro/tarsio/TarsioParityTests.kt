@@ -205,7 +205,7 @@ class Part1To4ViewModelTests : VmTest() {
         assertTrue(c.calls.contains("clear:e1"))
     }
 
-    @Test fun sessaoAnonimaImpedeDesmarcarAssistido() = runTest(dispatcher) {
+    @Test fun sessaoAnonimaPermiteDesmarcarAssistido() = runTest(dispatcher) {
         val movie = item("m1", MediaKind.MOVIE, "Filme")
         val c = StubCore()
         c.watched.add("m1")
@@ -213,11 +213,7 @@ class Part1To4ViewModelTests : VmTest() {
         val vm = WatchedViewModel(c, dispatcher)
         vm.setWatched(movie, false)
         advanceUntilIdle()
-        assertTrue("m1" in c.watched)
-        assertFalse(c.calls.any { it.startsWith("clear:") || it.startsWith("watched:") })
-        c.setAnonymous(false)
-        vm.setWatched(movie, false)
-        advanceUntilIdle()
+        assertFalse("m1" in c.watched)
         assertTrue(c.calls.contains("clear:m1"))
     }
 

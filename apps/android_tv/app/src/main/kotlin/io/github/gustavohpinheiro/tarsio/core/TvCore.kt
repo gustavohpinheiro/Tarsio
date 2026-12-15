@@ -43,6 +43,7 @@ import uniffi.iptv_ffi.WatchedSummary
  * As funções são **bloqueantes** (SQLite/rede): chame-as fora da thread principal.
  */
 interface TvCore {
+    val anonymousState: StateFlow<Boolean> get() = MutableStateFlow(false)
     fun anonymous(): Boolean = false
     fun setAnonymous(enabled: Boolean) {}
     fun clearHistory(profile: Long) {}
@@ -299,9 +300,12 @@ class EngineCore(
     private val onDnsChanged: (DnsChoice) -> Unit = {},
     /** Cofre (Keystore) onde fica a chave do TMDb; `null` = sem cofre (a chave não é guardada). */
     private val secrets: SecretStore? = null,
+    private val onHistoryChanged: () -> Unit = {},
 ) : TvCore {
     private val _state = MutableStateFlow(engine.snapshot())
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
+    private val _anonymousState = MutableStateFlow(false)
+    override val anonymousState: StateFlow<Boolean> get() = _anonymousState
     private var embeddedTmdbKey: String = ""
 
     override val state: StateFlow<AppSnapshot> get() = _state
@@ -405,8 +409,9 @@ class EngineCore(
         durationSecs: Long?,
     ) = engine.saveProgress(kind, sourceId, itemId, positionSecs, durationSecs)
 
-    override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) =
-        engine.clearProgress(kind, sourceId, itemId)
+    override fun clearProgress(kind: MediaKind, sourceId: String, itemId: String) {
+        engine.clearProgress(kind, sourceId, itemId); onHistoryChanged()
+    }
 
     override fun preference(kind: MediaKind, sourceId: String, itemId: String): Int =
         engine.preference(kind, sourceId, itemId).toInt()
@@ -423,6 +428,7 @@ class EngineCore(
     override fun watchedIds(kind: MediaKind) = engine.watchedIds(kind).toSet()
     override fun setWatched(item: MediaItem, watched: Boolean) {
         engine.setWatched(item.kind, item.sourceId, item.id, watched, item.durationSecs)
+        onHistoryChanged()
     }
 
     override fun seriesWatchCounts() =
@@ -484,14 +490,14 @@ class EngineCore(
     override fun connectionWarning(shown: Boolean, max: Double, active: Double, checkedAt: Double, now: Double) = engine.connectionWarning(shown, max, active, checkedAt, now)
     override fun prefGet(key: String) = engine.prefGet(key)
     override fun prefSet(key: String, value: String?) = engine.prefSet(key, value)
-    override fun anonymous(): Boolean = engine.anonymous()
-    override fun setAnonymous(enabled: Boolean) = engine.setAnonymous(enabled)
-    override fun clearHistory(profile: Long) = engine.clearHistory(profile)
-    override fun takeProgress(item: MediaItem, profile: Long): String = engine.takeProgress(item.kind, item.sourceId, item.id, profile)
-    override fun takeWatched(item: MediaItem, profile: Long): String = engine.takeWatched(item.kind, item.sourceId, item.id, profile)
-    override fun restoreWatched(data: String) = engine.restoreWatched(data)
-    override fun takeRecentLive(item: String, profile: Long): String = engine.takeRecentLive(item, profile)
-    override fun restoreRecentLive(data: String) = engine.restoreRecentLive(data)
+    override fun anonymous(): Boolean = _anonymousState.value
+    override fun setAnonymous(enabled: Boolean) { engine.setAnonymous(enabled); _anonymousState.value = enabled }
+    override fun clearHistory(profile: Long) { engine.clearHistory(profile); onHistoryChanged() }
+    override fun takeProgress(item: MediaItem, profile: Long): String = engine.takeProgress(item.kind, item.sourceId, item.id, profile).also { if (it.isNotEmpty()) onHistoryChanged() }
+    override fun takeWatched(item: MediaItem, profile: Long): String = engine.takeWatched(item.kind, item.sourceId, item.id, profile).also { if (it.isNotEmpty()) onHistoryChanged() }
+    override fun restoreWatched(data: String) { engine.restoreWatched(data); onHistoryChanged() }
+    override fun takeRecentLive(item: String, profile: Long): String = engine.takeRecentLive(item, profile).also { if (it.isNotEmpty()) onHistoryChanged() }
+    override fun restoreRecentLive(data: String) { engine.restoreRecentLive(data); onHistoryChanged() }
     override fun setExplicitChannelFormats(sourceId: String, value: String) = engine.setExplicitChannelFormats(sourceId, value)
 
     override fun actorCreditsMatch(personId: ULong, lang: String) = engine.actorCreditsMatch(engine.actorCreditsFetch(personId, lang))
