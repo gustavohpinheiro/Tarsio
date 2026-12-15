@@ -31,8 +31,8 @@ try {
     document.body.innerHTML='';document.body.className='light';setLight(true);
     const css=document.createElement('link');css.rel='stylesheet';css.href='/src/ui/styles.css';document.head.appendChild(css);
     const items=Array.from({length:600},(_,i)=>({id:'item:'+i,name:'Série de exemplo '+i,img:'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='}));
-    let grid;grid=new VirtualView({rowH:420,cellW:220,cols:6,viewportH:848,overscan:0,cellClass:'poster focusable',showPosition:true,focusRerender:true,render:(el,item,i)=>fillCard(el,item,{w:196,imgH:336,light:i!==grid.focusIndex})});
-    const rail=new HRail({cardW:220,cardH:360,gap:22,viewportW:1450,render:(el,item)=>fillCard(el,item,{w:220,imgH:300,light:true})});
+    let grid;grid=new VirtualView({rowH:420,cellW:220,cols:6,viewportH:848,overscan:0,cellClass:'poster focusable',showPosition:true,render:(el,item)=>fillCard(el,item,{w:196,imgH:336})});
+    const rail=new HRail({cardW:220,cardH:360,gap:22,viewportW:1450,render:(el,item)=>fillCard(el,item,{w:220,imgH:300})});
     const stage=document.createElement('div');stage.id='stage';const screen=document.createElement('div');screen.className='screen';stage.appendChild(screen);screen.append(grid.el,rail.el);document.body.appendChild(stage);await new Promise(resolve=>{if(css.sheet)resolve();else css.onload=resolve;});grid.setData(items.length,i=>items[i]);rail.setItems(items);
     const bg=getComputedStyle(stage,'::before').backgroundImage, screenBg=getComputedStyle(screen).backgroundColor;if(!bg.includes('gradient')||screenBg!=='rgba(0, 0, 0, 0)')throw Error('Degradê encoberto: '+bg+' '+screenBg);
     document.body.classList.add('native-video');if(!getComputedStyle(stage,'::before').backgroundImage.includes('gradient'))throw Error('Degradê ausente no Tizen sem vídeo');
