@@ -478,3 +478,32 @@ fn refazer_falhou_preserva_nota_anterior() {
     assert!(rt.read(|s| s.get_setting("tmdb.outage_since").unwrap()).is_some());
     assert!(!rt.imdb_auto_check());
 }
+
+#[test]
+fn reserva_so_e_tentada_apos_tres_dias_de_indisponibilidade() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    rt.tmdb_set_key(Some("ruim"));
+    rt.write(|s| {
+        s.set_setting("tmdb.outage_since", &(now - 3 * 86400 - 1).to_string()).unwrap();
+        s.set_setting("tmdb.retry_until", &(now + 900).to_string()).unwrap();
+    });
+    rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    let error = rt.imdb_status().state.error.unwrap();
+    assert!(!error.contains("Chave do TMDb recusada"));
+    assert!(fake.tmdb_hits.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn desligar_tmdb_automatico_preserva_plano_imdb_original() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    rt.tmdb_set_key(Some("boa"));
+    rt.tmdb_set_auto(false);
+    rt.write(|s| s.set_setting("imdb.updated_at", "").unwrap());
+    assert!(rt.imdb_auto_plan().full);
+}
