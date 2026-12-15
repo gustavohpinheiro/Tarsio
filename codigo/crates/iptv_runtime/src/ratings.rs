@@ -18,14 +18,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use iptv_net::imdb::{
-    dataset_client, fetch_ratings_only, parse_signature, remote_signature, run_job, signature_text,
-    ImdbError, ImdbProgress, Origin, RatingsFetch,
+    dataset_client, download_resumable, parse_signature, remote_signature, run_job, signature_text,
+    ImdbError, ImdbProgress, Origin,
 };
-use iptv_ratings::{match_index, NeededSet, RatingsJob, DEFAULT_BASE};
+use iptv_ratings::{match_index, DataFile, NeededSet, RatingsJob, DEFAULT_BASE};
 
 use crate::error::RuntimeError;
 use crate::{lock, unix_now, Runtime, RuntimeEvent};
 
+const SETTING_RESUME: &str = "imdb.resume_plan";
 const SETTING_SIGNATURE: &str = "imdb.signature";
 const SETTING_CHECKED: &str = "imdb.checked_at";
 const SETTING_AUTO: &str = "imdb.auto";
@@ -87,6 +88,7 @@ pub struct ImdbStatus {
     /// Tamanho do índice local em disco (0 = não existe).
     pub index_bytes: u64,
     pub index_enabled: bool,
+    pub resume_pending: bool,
 }
 
 /// Plano de um trabalho.
@@ -117,6 +119,14 @@ fn age(setting: Option<String>, now: i64) -> Option<i64> {
 }
 
 impl Runtime {
+    /// Uma execução interrompida pode ser retomada na primeira janela após a abertura;
+    /// falhas seguintes voltam a obedecer ao atraso exponencial normal.
+    pub(crate) fn imdb_prepare_resume(&self) {
+        if self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten().is_some_and(|v| !v.is_empty())) {
+            self.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); });
+        }
+    }
+
     fn imdb_index_path(&self) -> PathBuf {
         self.inner.index_path.clone()
     }
@@ -145,6 +155,7 @@ impl Runtime {
             queue,
             index_bytes: self.imdb_index_size(),
             index_enabled: on.as_deref() != Some("0"),
+            resume_pending: self.read(|st| st.get_setting(SETTING_RESUME).ok().flatten().is_some_and(|v| !v.is_empty())),
         }
     }
 
@@ -184,6 +195,11 @@ impl Runtime {
         let st = self.imdb_status();
         if st.state.running || !st.auto_enabled {
             return ImdbPlan::default();
+        }
+        if let Some(saved) = self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten()) {
+            if saved == "redo" { return ImdbPlan { redo: true, full: true, ..ImdbPlan::default() }; }
+            if saved == "full" { return ImdbPlan { full: true, ..ImdbPlan::default() }; }
+            if saved == "ratings" { return ImdbPlan { ratings: true, ..ImdbPlan::default() }; }
         }
         let now = unix_now();
         let checked = self.read(|s| age(s.get_setting(SETTING_CHECKED).ok().flatten(), now));
@@ -230,7 +246,7 @@ impl Runtime {
         let plan = self.imdb_auto_plan();
         if plan.is_empty() { return false; }
         // A fila elegível usa a janela tranquila mesmo antes do prazo diário das notas.
-        let window_updated = if plan.full || plan.local { 0 } else { updated };
+        let window_updated = if status.resume_pending || plan.full || plan.local { 0 } else { updated };
         if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, window_updated, checked, unix_now().saturating_mul(1000),
             activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true) { return false; }
         let (last, failures) = self.read(|s| (
@@ -258,11 +274,17 @@ impl Runtime {
                 ..ImdbRuntimeState::default()
             };
         }
+        if plan.full || plan.ratings { self.write(|s| { let _ = s.set_setting(SETTING_RESUME, if plan.redo { "redo" } else if plan.full { "full" } else { "ratings" }); }); }
         self.inner.emit(RuntimeEvent::ImdbChanged);
         let me = self.clone();
         self.inner.spawn_job("imdb".into(), move |cancel| {
             let r = me.run_imdb(cancel, plan);
-            let mut ok = false;
+            let ok = r.is_ok();
+            let cancelled = matches!(&r, Err(RuntimeError::Cancelled));
+            // Publica o fim apenas depois de atualizar o plano persistido, para o agendador
+            // não iniciar outra execução entre os dois estados.
+            if cancelled { me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); }); }
+            if ok { me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); let _ = s.set_setting(SETTING_RESUME, ""); }); }
             {
                 let mut s = lock(&me.inner.imdb);
                 s.running = false;
@@ -272,7 +294,6 @@ impl Runtime {
                         s.error = None;
                         s.up_to_date = up_to_date;
                         s.fraction = 1.0;
-                        ok = true;
                     }
                     Err(RuntimeError::Cancelled) => s.error = None,
                     Err(e) => s.error = Some(e.user_message()),
@@ -282,7 +303,15 @@ impl Runtime {
             // depois de uma passagem do IMDb (completa, local ou diferencial) vem a conferência
             // pela capa, se houver chave
             if ok {
-                me.write(|s| { let _ = s.set_setting(SETTING_FAILURES, "0"); });
+                let root = me.imdb_index_path();
+                for dir in [root.with_file_name("imdb-download"), root.with_file_name("imdb-download-ratings")] {
+                    for file in DataFile::ALL {
+                        let path = dir.join(file.file_name());
+                        let _ = std::fs::remove_file(&path);
+                        let _ = std::fs::remove_file(path.with_extension("resume.json"));
+                    }
+                    let _ = std::fs::remove_dir(dir);
+                }
                 me.tmdb_after_imdb();
             }
         });
@@ -372,21 +401,27 @@ impl Runtime {
             {
                 self.set_progress(ImdbMode::Ratings);
                 let mut cb = self.progress_cb();
-                let r = fetch_ratings_only(&client, &base, &ids, prior.as_ref(), cancel, &mut cb)
-                    .map_err(|e| map_imdb(e, cancel))?;
-                match r {
-                    RatingsFetch::NotModified => {}
-                    RatingsFetch::Updated {
-                        updates, signature, ..
-                    } => {
-                        self.write(|s| -> Result<(), RuntimeError> {
-                            s.apply_imdb_updates(&updates, now)?;
-                            s.set_setting(SETTING_SIGNATURE, &signature)?;
-                            s.set_setting(SETTING_DATASET_AT, &now.to_string())?;
-                            Ok(())
-                        })?;
-                        did_something = true;
-                    }
+                let dir = self.imdb_index_path().with_file_name("imdb-download-ratings");
+                std::fs::create_dir_all(&dir).map_err(|e| RuntimeError::Io(e.to_string()))?;
+                let path = dir.join(DataFile::Ratings.file_name());
+                let unchanged = download_resumable(&client, &DataFile::Ratings.url_in(&base), &path, cancel, prior.as_ref(), &mut |done, size| {
+                    cb(ImdbProgress { file: 2, file_bytes: done, file_total: size,
+                        fraction: (done as f64 / size.max(1) as f64).min(1.0) });
+                }).map_err(|e| map_imdb(e, cancel))?;
+                if !unchanged {
+                    let mut job = iptv_ratings::RatingsOnlyJob::new(ids.iter().map(String::as_str));
+                    let input = File::open(&path).map_err(|e| RuntimeError::Io(e.to_string()))?;
+                    job.feed_reader(input, &mut |_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
+                        .map_err(|e| if cancel.load(std::sync::atomic::Ordering::Relaxed) { RuntimeError::Cancelled } else { RuntimeError::Io(e) })?;
+                    let updates = job.finish().map_err(RuntimeError::Io)?;
+                    let signature = remote_signature(&client, &base).map(|m| signature_text(&m)).unwrap_or_default();
+                    self.write(|s| -> Result<(), RuntimeError> {
+                        s.apply_imdb_updates(&updates, now)?;
+                        s.set_setting(SETTING_SIGNATURE, &signature)?;
+                        s.set_setting(SETTING_DATASET_AT, &now.to_string())?;
+                        Ok(())
+                    })?;
+                    did_something = true;
                 }
                 self.write(|s| s.set_setting(SETTING_CHECKED, &now.to_string()).ok());
             }
@@ -438,10 +473,21 @@ impl Runtime {
         let path = self.imdb_index_path();
         let build_index = index_on.as_deref() != Some("0")
             && (!path.exists() || index_age.is_none_or(|a| a >= INDEX_REBUILD_SECS));
+        let dir = path.with_file_name("imdb-download");
+        std::fs::create_dir_all(&dir).map_err(|e| RuntimeError::Io(e.to_string()))?;
         let mut cb = self.progress_cb();
+        let totals = [DataFile::Akas.approx_size(), DataFile::Basics.approx_size(), DataFile::Ratings.approx_size()];
+        let total: u64 = totals.iter().sum();
+        for (index, file) in DataFile::ALL.into_iter().enumerate() {
+            let before: u64 = totals[..index].iter().sum();
+            download_resumable(client, &file.url_in(base), &dir.join(file.file_name()), cancel, None, &mut |done, size| {
+                cb(ImdbProgress { file: index as u8, file_bytes: done, file_total: size,
+                    fraction: ((before + done.min(totals[index])) as f64 / total as f64).min(1.0) });
+            }).map_err(|e| map_imdb(e, cancel))?;
+        }
         let result = if build_index {
             let mut job = RatingsJob::with_index(queue, current_year());
-            run_job(&mut job, Origin::Network(client, base), cancel, &mut cb)
+            run_job(&mut job, Origin::Dir(&dir), cancel, &mut cb)
                 .map_err(|e| map_imdb(e, cancel))?;
             let tmp = path.with_extension("tmp");
             let file = File::create(&tmp).map_err(|e| RuntimeError::Io(e.to_string()))?;
@@ -461,7 +507,7 @@ impl Runtime {
             }
         } else {
             let mut job = RatingsJob::new(queue, current_year());
-            run_job(&mut job, Origin::Network(client, base), cancel, &mut cb)
+            run_job(&mut job, Origin::Dir(&dir), cancel, &mut cb)
                 .map_err(|e| map_imdb(e, cancel))?;
             job.finish(now).map_err(RuntimeError::Io)?
         };

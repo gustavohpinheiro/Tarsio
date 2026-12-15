@@ -1241,11 +1241,12 @@ impl Engine {
             queue: s.queue,
             index_bytes: s.index_bytes,
             index_enabled: s.index_enabled,
+            resume_pending: s.resume_pending,
         }
     }
 
     /// Pedido do usuário: casa os itens novos (pelo índice local, sem rede, ou com a passagem
-    /// completa de ~770 MB em fluxo, que não fica guardada) e atualiza as notas (só
+    /// completa de ~770 MB, guardada temporariamente para permitir retomada) e atualiza as notas (só
     /// `title.ratings`, ~9 MB). `redo` = "Refazer casamento": apaga o cache e refaz tudo.
     pub fn imdb_start(&self, redo: bool) {
         self.rt.imdb_start(redo);

@@ -268,6 +268,13 @@ fn politica_automatica() {
     wait(&rt);
     assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default(), "recém atualizado");
     assert!(!rt.imdb_auto_check());
+    rt.write(|s| s.set_setting("imdb.resume_plan", "full").unwrap());
+    assert!(rt.imdb_status().resume_pending);
+    assert!(rt.imdb_auto_plan().full, "retoma mesmo antes do prazo de 30 dias");
+    rt.write(|s| s.set_setting("imdb.resume_plan", "redo").unwrap());
+    assert!(rt.imdb_auto_plan().redo, "retoma também o pedido de refazer");
+    rt.write(|s| s.set_setting("imdb.resume_plan", "").unwrap());
+    assert!(!rt.imdb_status().resume_pending);
 
     // passou uma semana: só o diferencial (nunca a passagem completa)
     rt.write(|s| s.set_setting("imdb.checked_at", "1000").unwrap());
@@ -283,6 +290,23 @@ fn politica_automatica() {
     rt.imdb_set_auto(false);
     rt.write(|s| s.set_setting("imdb.checked_at", "1000").unwrap());
     assert_eq!(rt.imdb_auto_plan(), ImdbPlan::default());
+}
+
+#[test]
+fn reabrir_reinicia_atraso_para_retomar_na_primeira_janela() {
+    let state = Arc::new(Srv::default());
+    let base = serve(state);
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let rt = open_with_catalog(dir.path(), &base);
+        rt.write(|s| {
+            s.set_setting("imdb.resume_plan", "full").unwrap();
+            s.set_setting("imdb.attempt_failures", "3").unwrap();
+        });
+    }
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    assert!(rt.imdb_status().resume_pending);
+    assert_eq!(rt.read(|s| s.get_setting("imdb.attempt_failures").unwrap()), Some("0".to_owned()));
 }
 
 #[test]

@@ -226,8 +226,9 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       localDir: () => this.prefs().imdbDir ?? '',
       onChange: () => this.onImdbChange(),
-      autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading(),
+      autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && performance.now() - this.lastInteraction >= 180_000,
     });
+    if (this.imdb.hasResume()) this.store.save('imdb_attempt', { last: 0, failures: 0 });
     this.tmdb = new TmdbManager({
       core,
       net: this.net,
@@ -661,6 +662,7 @@ export class App implements Ctx {
     const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
     if (activity === 'vod' && buffering && worker && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, now, activity, idleMs, false, true, worker)) nextCheckMs = Math.min(nextCheckMs, 5000);
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
+    if (meta.auto && this.imdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     const queueDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
     if (dueSources.length || notesDue || queueDue) void this.runMaintenance(dueSources, notesDue, queueDue);
     if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
@@ -677,28 +679,8 @@ export class App implements Ctx {
     try {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
-      if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt <= 0) {
-        this.imdb.autoCheck();
-      } else if (notesDue && this.imdb.meta.auto && this.imdb.meta.updatedAt > 0) {
-        const attempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
-        this.store.save('imdb_attempt', { last: Date.now(), failures: attempt.failures + 1 });
-        let success = false;
-        if (isTizen()) {
-          const original = { ...this.imdb.meta };
-          const updated = await this.loader.refreshDailyRatings(original, async meta => {
-            if (this.imdb.meta.updatedAt !== original.updatedAt || this.imdb.meta.checkedAt !== original.checkedAt) return;
-            this.imdb.meta = { ...meta, auto: this.imdb.meta.auto };
-            await this.imdb.persist(); this.refresh();
-          });
-          success = updated !== null;
-        } else if (this.core.snapshot().screen !== 'player') {
-          await this.imdb.run({ redo: false, full: false, ratings: true });
-          success = !this.imdb.state.error;
-        }
-        if (success) this.store.save('imdb_attempt', { last: Date.now(), failures: 0 });
-      }
-      if (queueDue && !notesDue && !this.imdb.state.running && this.core.snapshot().screen !== 'player') this.imdb.autoCheck();
-      if (!this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
+      const startingNotes = (notesDue || queueDue) && this.imdb.meta.auto && this.imdb.autoCheck();
+      if (!startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
     } catch {
       // Uma próxima janela tenta novamente; o último estado válido continua guardado.
     } finally { this.maintenanceRunning = false; }
@@ -778,6 +760,15 @@ export class App implements Ctx {
     if (s.running) this.backgroundStages.begin('imdb', tr('loading.imdb', Math.round(s.fraction * 100)), Math.round(s.fraction * 100));
     else this.backgroundStages.end('imdb');
     const justFinished = this.lastImdbRunning && !s.running;
+    if (s.running && !this.lastImdbRunning && this.imdb.isAutomatic()) {
+      this.autoImdbRunning = true;
+      const previous = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
+      this.store.save('imdb_attempt', { last: Date.now(), failures: previous.failures + 1 });
+    }
+    if (justFinished && this.autoImdbRunning) {
+      if (!s.error) this.store.save('imdb_attempt', { last: Date.now(), failures: 0 });
+      this.autoImdbRunning = false;
+    }
     if (justFinished) { this.userRev++; this.refresh(); }
     this.lastImdbRunning = s.running;
     if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
@@ -801,6 +792,7 @@ export class App implements Ctx {
   private lastTmdbRunning = false;
 
   private lastImdbRunning = false;
+  private autoImdbRunning = false;
 
   // ----------------------------------------------------------------------- Ctx
 

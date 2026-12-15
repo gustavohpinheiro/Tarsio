@@ -214,6 +214,7 @@ impl Runtime {
             .map_err(|e| RuntimeError::Io(e.to_string()))?;
         let rt = Runtime { inner };
         rt.load_initial_state()?;
+        rt.imdb_prepare_resume();
         rt.spawn_upgrades();
         Ok(rt)
     }

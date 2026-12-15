@@ -267,7 +267,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
                 runCatching { core.tmdbLoadStoredKey() }
                 automaticImdb = runCatching { core.imdbMaintenanceCheck() }.getOrDefault(false)
             }
-            delay(60_000)
+            if (!automaticImdb) delay(60_000)
         }
     }
 

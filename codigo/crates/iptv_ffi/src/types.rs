@@ -494,6 +494,8 @@ pub struct ImdbStatus {
     pub index_bytes: u64,
     /// "Índice local do IMDb" ligado.
     pub index_enabled: bool,
+    /// Há download interrompido aguardando retomada.
+    pub resume_pending: bool,
 }
 
 /// Situação da confirmação pela capa (TMDb).

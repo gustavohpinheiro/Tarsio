@@ -267,6 +267,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             } else {
                 item {
                     val status = when {
+                        im.autoEnabled && im.resumePending -> stringResource(R.string.imdb_waiting)
                         im.updatedAt != null -> stringResource(R.string.imdb_ready, java.text.DateFormat.getDateInstance().format(java.util.Date(im.updatedAt!! * 1000)))
                         im.autoEnabled -> stringResource(R.string.imdb_waiting)
                         else -> stringResource(R.string.imdb_status, im.ratings.toInt(), im.queue.toInt())

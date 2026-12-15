@@ -89,6 +89,15 @@ pub enum Fetched {
     },
 }
 
+/// Resposta de uma faixa de arquivo grande.
+pub struct RangeResponse {
+    pub status: u16,
+    pub start: Option<u64>,
+    pub total: Option<u64>,
+    pub validator: Option<String>,
+    pub reader: Box<dyn Read + Send>,
+}
+
 /// Resultado condicional de uma lista, com resumo dos bytes descomprimidos.
 pub enum ConditionalM3u {
     NotModified,
@@ -261,6 +270,45 @@ impl HttpClient {
                 Box::new(resp.into_body().into_with_config().limit(max_body).reader())
             };
             return Ok(Fetched::Body { reader, meta });
+        }
+        Err(NetError::TooManyRedirects)
+    }
+
+    /// Abre uma faixa, validando redirecionamentos e preservando a versão do recurso.
+    pub fn get_range(&self, url: &str, from: u64, to: Option<u64>, validator: Option<&str>, prior: Option<&RemoteMeta>) -> Result<RangeResponse, NetError> {
+        let mut current = self.check_url(url)?;
+        for _ in 0..=MAX_REDIRECTS {
+            let range = to.map_or_else(|| format!("bytes={from}-"), |end| format!("bytes={from}-{end}"));
+            let mut req = self.agent.get(current.as_str()).header("Range", range);
+            if let Some(v) = validator { req = req.header("If-Range", v); }
+            if let Some(p) = prior {
+                if let Some(e) = &p.etag { req = req.header("If-None-Match", e); }
+                else if let Some(m) = &p.last_modified { req = req.header("If-Modified-Since", m); }
+            }
+            let resp = req.call().map_err(map_ureq)?;
+            let status = resp.status().as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let loc = resp.headers().get("location").and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| NetError::Parse("redirecionamento sem Location".into()))?;
+                current = self.check_url(current.join(loc).map_err(|e| NetError::Parse(e.to_string()))?.as_str())?;
+                continue;
+            }
+            if status == 304 { return Ok(RangeResponse { status, start: None, total: None, validator: None, reader: Box::new(std::io::empty()) }); }
+            if status != 200 && status != 206 { return Err(NetError::Http(status)); }
+            let h = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let etag = h("etag");
+            let version = etag.filter(|v| !v.starts_with("W/" )).or_else(|| h("last-modified"));
+            let range = h("content-range");
+            let (start, total) = if status == 206 {
+                let raw = range.as_deref().and_then(|r| r.strip_prefix("bytes "))
+                    .ok_or_else(|| NetError::Parse("Content-Range ausente".into()))?;
+                let (part, total) = raw.split_once('/').ok_or_else(|| NetError::Parse("Content-Range inválido".into()))?;
+                let (start, _) = part.split_once('-').ok_or_else(|| NetError::Parse("Content-Range inválido".into()))?;
+                (Some(start.parse().map_err(|_| NetError::Parse("faixa inválida".into()))?),
+                 total.parse().ok())
+            } else { (None, h("content-length").and_then(|v| v.parse().ok())) };
+            let reader = Box::new(resp.into_body().into_with_config().limit(u64::MAX / 2).reader());
+            return Ok(RangeResponse { status, start, total, validator: version, reader });
         }
         Err(NetError::TooManyRedirects)
     }

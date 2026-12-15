@@ -12,6 +12,7 @@ import {
   ImdbManager,
   planIsEmpty,
   pumpRanges,
+  pumpResumableRanges,
   pumpStream,
   ratingText,
   signatureOf,
@@ -88,6 +89,59 @@ describe('plano de atualização', () => {
 });
 
 describe('entrega em fluxo e por faixas', () => {
+  it('retoma após interrupção reconstruindo o processamento sem baixar os blocos anteriores', async () => {
+    const store = new MemoryBlobStore();
+    const source = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const calls: number[] = [];
+    let fail = true;
+    const range: RangeFn = async (_url, from, to, _signal, validator) => {
+      calls.push(from);
+      if (from === 2 && fail) throw new Error('queda');
+      expect(validator === undefined || validator === 'versão').toBe(true);
+      return { status: 206, start: from, total: source.length, validator: 'versão', bytes: source.slice(from, to + 1) };
+    };
+    const first: number[] = [];
+    await expect(pumpResumableRanges(store, '0', 'fixture', b => first.push(...b), { range, chunk: 2 })).rejects.toThrow('queda');
+    expect(first).toEqual([1, 2]);
+    fail = false; calls.length = 0;
+    const resumed: number[] = [];
+    await pumpResumableRanges(store, '0', 'fixture', b => resumed.push(...b), { range, chunk: 2 });
+    expect(calls).toEqual([0, 2, 4]); // sonda de um byte, depois a próxima faixa
+    expect(resumed).toEqual(Array.from(source));
+  });
+
+  it('preserva o último bloco gravado ao cancelar', async () => {
+    const store = new MemoryBlobStore(), controller = new AbortController();
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const calls: number[] = [];
+    const range: RangeFn = async (_url, from, to) => {
+      calls.push(from);
+      return { status: 206, start: from, total: bytes.length, validator: 'v1', bytes: bytes.slice(from, to + 1) };
+    };
+    await expect(pumpResumableRanges(store, '0', 'fixture', () => {}, {
+      range, chunk: 2, signal: controller.signal, onBytes: () => controller.abort(),
+    })).rejects.toThrow('cancelado');
+    calls.length = 0;
+    const replay: number[] = [];
+    await pumpResumableRanges(store, '0', 'fixture', b => replay.push(...b), { range, chunk: 2 });
+    expect(calls).toEqual([0, 2]);
+    expect(replay).toEqual([1, 2, 3, 4]);
+  });
+
+  it('descarta blocos se o arquivo remoto mudou', async () => {
+    const store = new MemoryBlobStore();
+    let version = 'v1', broken = true;
+    const range: RangeFn = async (_u, from, to) => {
+      if (from === 2 && broken) throw new Error('queda');
+      return { status: 206, start: from, total: 4, validator: version, bytes: new Uint8Array([1, 2, 3, 4]).slice(from, to + 1) };
+    };
+    await expect(pumpResumableRanges(store, '0', 'fixture', () => {}, { range, chunk: 2 })).rejects.toThrow();
+    version = 'v2'; broken = false;
+    const received: number[] = [];
+    await pumpResumableRanges(store, '0', 'fixture', b => received.push(...b), { range, chunk: 2 });
+    expect(received).toEqual([1, 2, 3, 4]);
+  });
+
   it('retoma a faixa que falhou sem repetir os bytes já entregues', async () => {
     const offsets: number[] = [];
     const received: number[] = [];
@@ -278,6 +332,32 @@ function manager(c: ReturnType<typeof fakeCore>, n: ReturnType<typeof fakeNet>, 
 }
 
 describe('ImdbManager', () => {
+  it('reabre e retoma o plano interrompido no próximo momento permitido', async () => {
+    const c = fakeCore(1, 0), n = fakeNet(), store = new Store(new MemoryKV()), blobs = new MemoryBlobStore();
+    let fail = true;
+    const seen: { url: string; from: number }[] = [];
+    const range: RangeFn = async (url, from, to) => {
+      seen.push({ url, from });
+      if (from === 2 && fail) throw new Error('queda');
+      return { status: 206, start: from, total: 4, validator: 'v1', bytes: new Uint8Array([1, 2, 3, 4]).slice(from, Math.min(to + 1, 4)) };
+    };
+    // Cada pedido recebe apenas dois bytes, simulando uma conexão interrompida.
+    const shortRange: RangeFn = (url, from, to, signal, validator) => range(url, from, Math.min(to, from + 1), signal, validator);
+    const deps = { core: c.core, net: n.net, store, blobs, nowSec: () => NOW, localDir: () => '', range: shortRange };
+    const first = new ImdbManager(deps);
+    await first.run({ redo: false, full: true, ratings: false });
+    expect(first.state.error).not.toBeNull();
+    expect(first.hasResume()).toBe(true);
+    fail = false; seen.length = 0;
+    const resumed = new ImdbManager(deps);
+    expect(resumed.autoCheck()).toBe(true);
+    await vi.waitFor(() => expect(resumed.state.running).toBe(false));
+    expect(resumed.state.error).toBeNull();
+    expect(resumed.hasResume()).toBe(false);
+    expect(seen.slice(0, 2).map(x => x.from)).toEqual([0, 2]);
+    expect(c.log).toContain('merge');
+  });
+
   it('inicia a primeira passagem automaticamente para uma fila não vazia', async () => {
     const c = fakeCore(1, 0);
     const n = fakeNet();
