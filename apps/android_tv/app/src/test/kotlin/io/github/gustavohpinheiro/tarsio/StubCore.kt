@@ -384,14 +384,14 @@ open class StubCore : TvCore {
     override fun lockCategory(kind: MediaKind, categoryId: String) {}
     override fun unlockCategory(kind: MediaKind, categoryId: String, pin: String) {}
 
-    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão", false, false, false))
+    val profilesList = mutableListOf(ProfileInfo(1L, "Padrão", false, false, false, null, null))
     val childPolicies = mutableMapOf<Long, ChildProfilePolicy>()
     val profilePins = mutableMapOf<Long, String>()
     override fun pendingProfileId(): Long? = null
     override fun profiles() = profilesList.map { p -> p.copy(child = childPolicies[p.id]?.child ?: p.child) }
     override fun addProfile(name: String): Long {
         val id = (profilesList.maxOfOrNull { it.id } ?: 0L) + 1L
-        profilesList += ProfileInfo(id, name, false, false, false)
+        profilesList += ProfileInfo(id, name, false, false, false, null, null)
         return id
     }
     override fun renameProfile(id: Long, name: String) {
@@ -399,6 +399,11 @@ open class StubCore : TvCore {
         val i = profilesList.indexOfFirst { it.id == id }
         if (i >= 0) profilesList[i] = profilesList[i].copy(name = name)
     }
+    override fun setProfileAvatar(id: Long, gallery: UByte, tmdbPath: String?) {
+        val i = profilesList.indexOfFirst { it.id == id }
+        if (i >= 0) profilesList[i] = profilesList[i].copy(avatarGallery = gallery, avatarTmdbPath = tmdbPath)
+    }
+    override fun searchProfileAvatar(query: String): List<Pair<String, String>> = emptyList()
     override fun removeProfile(id: Long) {
         calls += "removeProfile:$id"
         profilesList.removeAll { it.id == id }

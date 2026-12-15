@@ -256,6 +256,8 @@ interface TvCore {
     fun profiles(): List<ProfileInfo>
     fun addProfile(name: String): Long
     fun renameProfile(id: Long, name: String)
+    fun setProfileAvatar(id: Long, gallery: UByte, tmdbPath: String?)
+    fun searchProfileAvatar(query: String): List<Pair<String, String>>
     fun removeProfile(id: Long)
     fun selectProfile(id: Long)
     fun selectProfileWithPin(id: Long, pin: String)
@@ -588,6 +590,42 @@ class EngineCore(
     override fun profiles() = engine.profiles()
     override fun addProfile(name: String) = engine.addProfile(name)
     override fun renameProfile(id: Long, name: String) = engine.renameProfile(id, name)
+    override fun setProfileAvatar(id: Long, gallery: UByte, tmdbPath: String?) = engine.setProfileAvatar(id, gallery, tmdbPath)
+    override fun searchProfileAvatar(query: String): List<Pair<String, String>> {
+        val key = secrets?.get(PrefKeys.TMDB_KEY)?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val bearer = key.startsWith("eyJ")
+        val queryPart = java.net.URLEncoder.encode(query, "UTF-8")
+        val url = "https://api.themoviedb.org/3/search/multi?query=$queryPart" +
+            if (bearer) "" else "&api_key=" + java.net.URLEncoder.encode(key, "UTF-8")
+        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        try {
+            connection.connectTimeout = 8000
+            connection.readTimeout = 8000
+            connection.instanceFollowRedirects = false
+            if (bearer) connection.setRequestProperty("Authorization", "Bearer $key")
+            if (connection.responseCode != 200) return emptyList()
+            val body = connection.inputStream.bufferedReader().use { reader ->
+                val buffer = CharArray(4096)
+                val content = StringBuilder()
+                while (true) {
+                    val n = reader.read(buffer)
+                    if (n < 0) break
+                    if (content.length + n > 1024 * 1024) throw IllegalStateException("Resposta grande demais")
+                    content.append(buffer, 0, n)
+                }
+                content.toString()
+            }
+            val results = org.json.JSONObject(body).optJSONArray("results") ?: return emptyList()
+            val out = mutableListOf<Pair<String, String>>()
+            for (i in 0 until minOf(results.length(), 20)) {
+                val item = results.optJSONObject(i) ?: continue
+                val label = item.optString("name").ifBlank { item.optString("title") }
+                val path = item.optString(if (item.optString("media_type") == "person") "profile_path" else "poster_path")
+                if (label.isNotBlank() && path.matches(Regex("/[A-Za-z0-9_-][A-Za-z0-9_.-]*"))) out += label to path
+            }
+            return out
+        } finally { connection.disconnect() }
+    }
     override fun removeProfile(id: Long) = engine.removeProfile(id)
     override fun selectProfile(id: Long) = engine.selectProfile(id)
     override fun selectProfileWithPin(id: Long, pin: String) = engine.selectProfileWithPin(id, pin)

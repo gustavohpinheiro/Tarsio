@@ -79,6 +79,7 @@ import io.github.gustavohpinheiro.tarsio.relay.allowRemoteAction
 import io.github.gustavohpinheiro.tarsio.relay.focusedRemoteText
 import io.github.gustavohpinheiro.tarsio.ui.components.ChoiceDialog
 import io.github.gustavohpinheiro.tarsio.ui.components.ListRow
+import io.github.gustavohpinheiro.tarsio.ui.components.ProfileAvatar
 import io.github.gustavohpinheiro.tarsio.ui.components.LocalParseQuality
 import io.github.gustavohpinheiro.tarsio.ui.components.TarsioBootOverlay
 import io.github.gustavohpinheiro.tarsio.ui.components.TvButton
@@ -711,12 +712,7 @@ private fun ProfilePickerDialog(
                 Text(stringResource(R.string.profile_pick_title), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 profiles.forEach { p ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier.size(34.dp).clip(CircleShape).background(colors.accent.copy(alpha = 0.2f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(p.name.take(1).uppercase(), fontWeight = FontWeight.Bold, color = colors.accent)
-                        }
+                        ProfileAvatar(p, Modifier.size(34.dp))
                         ListRow(
                             (if (p.hasPin) "🔒 " else "") + p.name,
                             onClick = {

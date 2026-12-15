@@ -76,6 +76,10 @@ import uniffi.iptv_ffi.ChildCategoryOption
 import uniffi.iptv_ffi.EngineEvent
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.ProfileInfo
+import io.github.gustavohpinheiro.tarsio.ui.components.ProfileAvatar
+import io.github.gustavohpinheiro.tarsio.ui.theme.FocusBox
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.iptv_ffi.SourceInfo
 import uniffi.iptv_ffi.SourceType
 
@@ -88,6 +92,9 @@ private sealed interface Form {
     data class OrganizeCategoriesKind(val source: SourceInfo) : Form
     data class OrganizeCategories(val source: SourceInfo, val kind: MediaKind) : Form
     data class ProfileMenu(val profile: ProfileInfo) : Form
+    data class ProfileAvatarPicker(val profile: ProfileInfo) : Form
+    data class ProfileAvatarSearch(val profile: ProfileInfo) : Form
+    data class ProfileAvatarResults(val profile: ProfileInfo, val results: List<Pair<String, String>>) : Form
     data object NewProfile : Form
     data class RenameProfile(val profile: ProfileInfo) : Form
     data class PinForProfileSelect(val profile: ProfileInfo) : Form
@@ -162,13 +169,17 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         item { SectionTitle(stringResource(R.string.profiles_section)) }
         items(ui.profiles, key = { "prof-${it.id}" }) { p ->
             val active = p.id == snap.profileId
-            val label = if (p.child) "${p.name.take(1).uppercase()} · ${p.name} (${stringResource(R.string.profile_child_badge)})" else "${p.name.take(1).uppercase()} · ${p.name}"
-            ListRow(
-                (if (p.hasPin) "🔒 " else "") + label,
-                onClick = { form = Form.ProfileMenu(p) },
-                selected = active,
-                trailing = if (active) "●" else null,
-            )
+            val label = if (p.child) "${p.name} (${stringResource(R.string.profile_child_badge)})" else p.name
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ProfileAvatar(p, Modifier.size(36.dp))
+                ListRow(
+                    (if (p.hasPin) "🔒 " else "") + label,
+                    onClick = { form = Form.ProfileMenu(p) },
+                    modifier = Modifier.weight(1f),
+                    selected = active,
+                    trailing = if (active) "●" else null,
+                )
+            }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -520,6 +531,41 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             if (name.isNotBlank()) vm.renameProfile(f.profile.id, name)
             form = Form.None
         }
+        is Form.ProfileAvatarPicker -> Dialog(onDismissRequest = { form = Form.None }) {
+            Column(Modifier.width(520.dp).background(colors.bg).padding(24.dp)) {
+                Text("Escolha um avatar", fontSize = 20.sp)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (0 until 24).forEach { index ->
+                        FocusBox(onClick = { vm.setProfileAvatar(f.profile.id, index.toUByte()); form = Form.None }, modifier = Modifier.size(68.dp)) {
+                            ProfileAvatar(f.profile.copy(avatarGallery = index.toUByte(), avatarTmdbPath = null), Modifier.size(60.dp))
+                        }
+                    }
+                }
+                if (ui.tmdb?.hasKey == true) TvButton("Foto de ator ou capa", { form = Form.ProfileAvatarSearch(f.profile) })
+                else Text("Configure a chave TMDb para buscar fotos", color = colors.muted)
+                TvButton(stringResource(R.string.cancel), { form = Form.None })
+            }
+        }
+        is Form.ProfileAvatarSearch -> TextDialog("Buscar ator ou título", "", { form = Form.ProfileAvatarPicker(f.profile) }) { query ->
+            form = Form.None
+            scope.launch {
+                val results = withContext(Dispatchers.IO) { runCatching { core.searchProfileAvatar(query) }.getOrDefault(emptyList()) }
+                if (results.isEmpty()) vm.showMessage("Nenhuma imagem encontrada")
+                else form = Form.ProfileAvatarResults(f.profile, results)
+            }
+        }
+        is Form.ProfileAvatarResults -> Dialog(onDismissRequest = { form = Form.None }) {
+            Column(Modifier.width(460.dp).background(colors.bg).padding(24.dp).verticalScroll(rememberScrollState())) {
+                Text("Escolha uma imagem", fontSize = 20.sp)
+                f.results.forEach { (label, path) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ProfileAvatar(f.profile.copy(avatarGallery = f.profile.avatarGallery ?: 0u, avatarTmdbPath = path), Modifier.size(44.dp))
+                        ListRow(label, { vm.setProfileAvatar(f.profile.id, f.profile.avatarGallery ?: 0u, path); form = Form.None }, Modifier.weight(1f))
+                    }
+                }
+                TvButton(stringResource(R.string.cancel), { form = Form.None })
+            }
+        }
         is Form.ProfileMenu -> ProfileActionsDialog(
             profile = f.profile,
             canRemove = ui.profiles.size > 1,
@@ -536,6 +582,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 }
             },
             onRename = { form = Form.RenameProfile(f.profile) },
+            onAvatar = { form = Form.ProfileAvatarPicker(f.profile) },
             onPin = {
                 form = if (!ui.hasPin && (!f.profile.hasPin || f.profile.id != snap.profileId)) Form.ProfileNeedsParental
                 else Form.ProfilePinAuth(f.profile, false)
@@ -798,6 +845,7 @@ private fun ProfileActionsDialog(
     onDismiss: () -> Unit,
     onSelect: () -> Unit,
     onRename: () -> Unit,
+    onAvatar: () -> Unit,
     onPin: () -> Unit,
     onRemovePin: () -> Unit,
     onToggleChild: () -> Unit,
@@ -812,16 +860,12 @@ private fun ProfileActionsDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape).background(colors.accent.copy(alpha = 0.2f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(profile.name.take(1).uppercase(), fontWeight = FontWeight.Bold, color = colors.accent)
-                }
+                ProfileAvatar(profile, Modifier.size(36.dp))
                 Text(profile.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
             ListRow(stringResource(R.string.profile_select), onSelect)
             ListRow(stringResource(R.string.profile_rename), onRename)
+            ListRow("Alterar avatar", onAvatar)
             ListRow(stringResource(if (profile.hasPin) R.string.profile_pin_change else R.string.profile_pin_set), onPin)
             if (profile.hasPin) ListRow(stringResource(R.string.profile_pin_remove), onRemovePin)
             ListRow("${stringResource(R.string.profile_child_on)} / ${stringResource(R.string.profile_child_off)}", onToggleChild)
