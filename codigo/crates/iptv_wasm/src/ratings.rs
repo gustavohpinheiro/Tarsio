@@ -467,6 +467,7 @@ impl Ratings {
     /// `imdb_id` de todos os itens casados (para a atualização diferencial).
     pub fn known_ids(&self) -> Vec<String> {
         let mut v: Vec<String> = self.map.values().map(|r| r.id.clone()).collect();
+        v.extend(self.tmdb.values().filter(|(r, _)| !r.imdb_id.is_empty()).map(|(r, _)| r.imdb_id.clone()));
         v.sort();
         v.dedup();
         v
@@ -485,6 +486,16 @@ impl Ratings {
                     n += 1;
                 }
             }
+        }
+        let missing: Vec<_> = self.tmdb.iter().filter_map(|(key, (rec, _))| {
+            if self.map.contains_key(key) { return None; }
+            let update = by_id.get(rec.imdb_id.as_str())?;
+            Some((key.clone(), rec.imdb_id.clone(), rec.by, rec.at, update.rating10, update.votes))
+        }).collect();
+        for (key, id, by, at, rating10, votes) in missing {
+            self.mark_seen(key.clone());
+            self.map.insert(key, Rated { rating10, votes, id, confidence: if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER }, matched_at: at });
+            n += 1;
         }
         if n > 0 {
             self.version += 1;

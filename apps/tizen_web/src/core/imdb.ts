@@ -483,7 +483,10 @@ export class ImdbManager {
   }
 
   known(): number {
-    return this.raw.imdb_rating_count();
+    const count = this.raw.imdb_rating_count();
+    if (count > 0 || !this.raw.tmdb_counts_json) return count;
+    try { return (JSON.parse(this.raw.tmdb_counts_json()) as { confirmed: number }).confirmed; }
+    catch { return count; }
   }
 
   setAuto(on: boolean): void {

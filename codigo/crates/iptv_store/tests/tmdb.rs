@@ -248,3 +248,15 @@ fn mesmo_titulo_so_confirma_e_refazer_casamento_reaplica() {
         "tt1"
     );
 }
+
+#[test]
+fn nota_surje_depois_para_imdb_id_ja_conhecido() {
+    let mut st = store(vec![vod("1", "Novo", None)]);
+    st.tmdb_save(&[confirmed("novo|0", "tt5035240")]).unwrap();
+    st.tmdb_apply(&[], 10).unwrap();
+    assert!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().is_none());
+    assert!(st.imdb_known_ids().unwrap().contains(&"tt5035240".to_string()));
+    assert_eq!(st.apply_imdb_updates(&[RatingUpdate { imdb_id: "tt5035240".into(), rating10: 64, votes: 120 }], 20).unwrap(), 1);
+    let rating = st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap();
+    assert_eq!((rating.imdb_id.as_str(), rating.rating10), ("tt5035240", 64));
+}

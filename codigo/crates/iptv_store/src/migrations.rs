@@ -367,6 +367,12 @@ CREATE TABLE media_metadata (
 CREATE INDEX idx_media_metadata_lru ON media_metadata (accessed_at);
 ";
 
+/// Índices para reaplicar o arquivo diário aos IDs conhecidos, com e sem nota.
+const V11_IMDB_IDS: &str = "
+CREATE INDEX idx_tmdb_matches_imdb ON tmdb_matches (imdb_id);
+CREATE INDEX idx_imdb_ratings_imdb ON imdb_ratings (imdb_id);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -379,6 +385,7 @@ pub const MIGRATIONS: &[&str] = &[
     V8_PREFERENCIAS,
     V9_EPG_ROBUSTO,
     V10_METADADOS,
+    V11_IMDB_IDS,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
