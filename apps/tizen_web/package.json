@@ -17,6 +17,7 @@
     "test:responsividade:fundo": "node tests/refresh-bench-local.mjs --synthetic --background",
     "test:responsividade:fallback": "node tests/refresh-bench-local.mjs --synthetic --fallback --assert-latency",
     "test:worker-url": "node tests/worker-url-build.mjs",
+    "test:worker-install": "node tests/worker-clean-install.mjs",
     "typecheck": "tsc --noEmit",
     "package:tizen": "node tests/worker-url-build.mjs && node scripts/package-tizen.mjs",
     "teste:tv": "node scripts/teste-tv.mjs",

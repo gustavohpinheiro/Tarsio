@@ -697,11 +697,17 @@ export class SourceLoader {
       this.checkCancelled();
       onStage?.('catalog', loaded, sources.length);
       this.records.set(s.id, s);
-      try {
-        await this.loadFromCache(s);
-      } catch {
-        this.checkCancelled();
-        /* sem cache: a primeira atualização cuida disso */
+      let restored = false;
+      try { restored = await this.loadFromCache(s); }
+      catch { this.checkCancelled(); }
+      if (!restored) {
+        // Um sucesso antigo sem cache não pode adiar a recuperação por 24 horas.
+        const fetched = this.d.store.load<Record<string, number>>('fetched', {});
+        if (fetched[s.id] !== undefined) {
+          delete fetched[s.id];
+          this.d.store.save('fetched', fetched);
+          this.status({ phase: 'error', sourceId: s.id, message: 'cache_ausente' });
+        }
       }
       loaded++;
     }
@@ -1068,13 +1074,15 @@ export class SourceLoader {
         this.status({ phase: 'done', sourceId: source.id, message: `${output.result.live}/${output.result.vod}/${output.result.series}` });
         return output.result;
       }
-      if (!output.metadata || !output.diff || !Array.isArray(output.news)) throw new Error('resultado incompleto do Worker');
+      if (!output.metadata || !output.diff || !Array.isArray(output.news)) throw new Error('cache_adocao_falhou');
       // Libera o núcleo do Worker antes de criar a nova geração na interface.
       this.backgroundWorkers.delete(source.id);
       worker.close();
       await this.waitUntilIdle();
-      const adopted = await timeAsync('worker.publish_catalog', () => this.readParsed(source));
-      if (!adopted) throw new Error('cache analisado indisponível');
+      let adopted = false;
+      try { adopted = await timeAsync('worker.publish_catalog', () => this.readParsed(source)); }
+      catch { throw new Error('cache_adocao_falhou'); }
+      if (!adopted) throw new Error('cache_adocao_falhou');
       this.pendingParsed.delete(source.id);
       this.loadedSources.add(source.id);
       if (output.http?.[source.id]) this.saveHttpState(source.id, output.http[source.id]);

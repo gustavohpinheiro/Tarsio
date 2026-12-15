@@ -7,7 +7,7 @@ import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
-import { randomSalt, type Secrets } from '../../core/storage';
+import { randomSalt, readBlobArrayBuffer, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
@@ -1044,7 +1044,7 @@ export class SettingsScreen extends MainScreen {
       const f = input.files?.[0];
       if (!f) return;
       void withLoading(tr('loading.read_file'), async () => {
-        const buf = await f.arrayBuffer();
+        const buf = await readBlobArrayBuffer(f);
         await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
         this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 24 });
       }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));

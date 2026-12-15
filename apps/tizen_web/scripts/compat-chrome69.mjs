@@ -1,7 +1,7 @@
 export const forbidden = [
   ['propriedade CSS', /[{;]\s*(?:inset(?:-block|-inline)?(?:-start|-end)?|aspect-ratio|backdrop-filter|gap|row-gap|column-gap)\s*:/],
   ['função CSS', /(?:^|[;{])\s*[-\w]+\s*:[^;{}]*(?<![.\w])(?:clamp|min|max)\s*\(/],
-  ['seletor CSS', /:focus-visible\b|:(?:is|where)\s*\(/],
+  ['seletor CSS', /:focus-visible\b|(?<![\w$\]\)]):(?:is|where)\s*\(/],
   ['Object.fromEntries', /\bObject\s*\.\s*fromEntries\b/],
   ['String.matchAll', /\.\s*matchAll\s*\(/],
   ['globalThis', /\bglobalThis\b/],
@@ -10,9 +10,27 @@ export const forbidden = [
   ['Array.at', /\.\s*at\s*\(/],
   ['structuredClone', /\bstructuredClone\b/],
   ['String.replaceAll', /\.\s*replaceAll\s*\(/],
+  ['método de Blob', /\b(?:Blob|File)\s*\.\s*prototype\s*\.\s*(?:arrayBuffer|text|stream)\b|\b(?:blob|file)\s*\.\s*(?:arrayBuffer|text|stream)\s*\(|\.slice\([^;{}]{0,160}\)\s*\.\s*(?:arrayBuffer|text|stream)\s*\(/i],
 ];
 
 export function incompatible(text) {
   const match = forbidden.find(([, pattern]) => pattern.test(text));
   return match ? match[0] : null;
+}
+
+/** Examina seletores com contexto inequívoco de CSS, inclusive dentro do bundle do Vite. */
+export function incompatibleCss(text) {
+  return incompatible(text) || (/:(?:is|where)\s*\(/.test(text) ? 'seletor CSS' : null);
+}
+
+export function incompatibleBundle(text) {
+  const bad = incompatible(text);
+  if (bad) return bad;
+  const css = /`([^`]*\/\*\$vite\$:\d+\*\/)`/g;
+  let match;
+  while ((match = css.exec(text))) {
+    const found = incompatibleCss(match[1]);
+    if (found) return found;
+  }
+  return null;
 }

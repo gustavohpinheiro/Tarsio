@@ -1,7 +1,18 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdbBlobStore } from '../src/core/storage';
 
 describe('armazenamento IndexedDB de blobs', () => {
+  beforeEach(() => {
+    class FakeFileReader {
+      result: ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsArrayBuffer(blob: Blob) {
+        void blob.arrayBuffer().then(result => { this.result = result; this.onload?.(); }, () => this.onerror?.());
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+  });
   afterEach(() => vi.unstubAllGlobals());
   it('aborta a transação de gravação quando recebe cancelamento', async () => {
     const store = new IdbBlobStore();

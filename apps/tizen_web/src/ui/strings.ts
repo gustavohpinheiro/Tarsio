@@ -528,6 +528,9 @@ const S: Record<string, Row> = {
   'source.truncated': ['Lista truncada: falta a URL da última entrada.', 'Truncated list: the last entry has no URL.', 'Lista truncada: falta la URL de la última entrada.'],
   'source.invalid_ratio': ['Muitas entradas inválidas na lista.', 'Too many invalid entries in the list.', 'Demasiadas entradas inválidas en la lista.'],
   'source.empty': ['Lista vazia.', 'Empty list.', 'Lista vacía.'],
+  'source.cache_adocao_falhou': ['Falha ao abrir o catálogo atualizado (cache_adocao_falhou). A atualização será tentada novamente.', 'Could not open the updated catalog (cache_adocao_falhou). The update will be retried.', 'No se pudo abrir el catálogo actualizado (cache_adocao_falhou). Se volverá a intentar.'],
+  'source.cache_gravacao_falhou': ['Falha ao salvar o catálogo (cache_gravacao_falhou). A atualização será tentada novamente.', 'Could not save the catalog (cache_gravacao_falhou). The update will be retried.', 'No se pudo guardar el catálogo (cache_gravacao_falhou). Se volverá a intentar.'],
+  'source.cache_ausente': ['Catálogo em cache ausente (cache_ausente). A atualização será tentada novamente.', 'Cached catalog missing (cache_ausente). The update will be retried.', 'Falta el catálogo en caché (cache_ausente). Se volverá a intentar.'],
   'source.shrink_rejected': ['Lista anterior mantida.', 'Previous list kept.', 'Se mantuvo la lista anterior.'],
   'source.shrink_accept': ['Aceitar', 'Accept', 'Aceptar'],
   'source.shrink_keep': ['Manter a anterior', 'Keep previous', 'Mantener la anterior'],
@@ -811,6 +814,7 @@ export function sourceErrorText(error: string): string {
   const keys: Record<string, string> = {
     source_invalid: 'source.invalid', source_truncated: 'source.truncated',
     source_invalid_ratio: 'source.invalid_ratio', source_empty: 'source.empty',
+    cache_adocao_falhou: 'source.cache_adocao_falhou', cache_gravacao_falhou: 'source.cache_gravacao_falhou', cache_ausente: 'source.cache_ausente',
     source_shrink_rejected: 'source.shrink_rejected', account_expired: 'diagnosis.account_expired',
     account_disabled: 'diagnosis.account_disabled', account_auth: 'diagnosis.auth',
   };

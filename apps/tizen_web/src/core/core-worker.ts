@@ -207,7 +207,7 @@ serveWorker(self as unknown as HostPort, {
       lastDiff = null; lastM3u = null;
       const result = await loader.refresh(source, args[1] !== false);
       const unchanged = loader.wasUnchanged(source.id);
-      if (!unchanged && !await loader.waitForParsed(source.id)) throw new Error('cache analisado indisponível');
+      if (!unchanged && !await loader.waitForParsed(source.id)) throw new Error('cache_gravacao_falhou');
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       await loader.finishGeneration(source.id, !unchanged);
       published = true;

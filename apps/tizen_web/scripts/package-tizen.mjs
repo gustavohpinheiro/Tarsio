@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { incompatible } from './compat-chrome69.mjs';
+import { incompatibleBundle, incompatibleCss } from './compat-chrome69.mjs';
+import { findBlobMethods } from './compat-blob-source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -17,11 +18,16 @@ if (!fs.existsSync(path.join(dist, 'index.html'))) {
 for (const f of fs.readdirSync(path.join(dist, 'assets'))) {
   if (!/\.(css|js)$/.test(f)) continue;
   const txt = fs.readFileSync(path.join(dist, 'assets', f), 'utf8');
-  const name = incompatible(txt);
+  const name = f.endsWith('.css') ? incompatibleCss(txt) : incompatibleBundle(txt);
   if (name) {
     console.error(`dist/assets/${f}: recurso incompatível com Chromium 69: ${name}.`);
     process.exit(1);
   }
+}
+const blobMethods = findBlobMethods(root);
+if (blobMethods.length) {
+  console.error(`Métodos Blob ausentes no Chromium 69:\n${blobMethods.join('\n')}`);
+  process.exit(1);
 }
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });

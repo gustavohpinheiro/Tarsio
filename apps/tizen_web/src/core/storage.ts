@@ -215,6 +215,17 @@ export function randomSalt(): string {
 
 // ---------------------------------------------------------------- blobs (IndexedDB)
 
+/** FileReader existe no Chromium 69, inclusive em Workers; Blob.arrayBuffer só existe a partir do 76. */
+export function readBlobArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => reader.result instanceof ArrayBuffer ? resolve(reader.result) : reject(new Error('leitura de Blob inválida'));
+    reader.onerror = () => reject(reader.error ?? new Error('falha ao ler Blob'));
+    reader.onabort = () => reject(new DOMException('Cancelado', 'AbortError'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 export interface BlobStore {
   put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
   get(key: string, onProgress?: (done: number, total: number) => void): Promise<Uint8Array | null>;
@@ -387,7 +398,7 @@ onmessage = function(e) {
     const out = new Uint8Array(v.size);
     let started = performance.now();
     for (let offset = 0; offset < v.size; offset += 64 * 1024) {
-      const chunk = await v.slice(offset, offset + 64 * 1024).arrayBuffer();
+      const chunk = await readBlobArrayBuffer(v.slice(offset, offset + 64 * 1024));
       out.set(new Uint8Array(chunk), offset);
       onProgress?.(Math.min(offset + chunk.byteLength, v.size), v.size);
       if (performance.now() - started >= 8) { await storageTick(); started = performance.now(); }
