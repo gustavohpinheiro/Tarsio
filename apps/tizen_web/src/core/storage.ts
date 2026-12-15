@@ -126,6 +126,7 @@ export class Store {
 
 /** Preferências da casca que não pertencem ao núcleo. */
 export interface Prefs {
+  videoPosition?: import('../player/avplay').AvplayPositionMode;
   askProfileOnOpen?: boolean;
   aspect?: import('../player/adapter').AspectMode;
   xtreamFormats?: Record<string, 'ts' | 'hls'>;
@@ -172,6 +173,7 @@ export interface Prefs {
 }
 
 export const DEFAULT_PREFS: Prefs = {
+  videoPosition: 'auto',
   epgUrl: '',
   epgAutoUrl: '',
   epgRefreshHours: 12,

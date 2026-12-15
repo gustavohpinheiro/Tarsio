@@ -509,3 +509,24 @@ describe('auditoria das conveniências', () => {
   });
 });
 
+
+
+it('corrige apenas a posição AVPlay nas TVs Tizen 5 e permite troca imediata', async () => {
+  const { avplayFixFor, avplayRectFix } = await import('../src/player/avplay');
+  const fix = avplayFixFor('auto', 'Mozilla/5.0 Tizen 5.5 Chrome/69');
+  expect(fix).toEqual({ posScale: 0.5, sizeScale: 1 });
+  expect(avplayRectFix({ x: 0, y: 0, w: 1920, h: 1080 }, fix)).toEqual({ x: 0, y: 0, w: 1920, h: 1080 });
+  expect(avplayRectFix({ x: 1313, y: 53, w: 546, h: 307 }, fix)).toEqual({ x: 657, y: 27, w: 546, h: 307 });
+  for (const ua of ['Tizen 6.5 Chrome/85', 'Tizen 4.0', '']) expect(avplayFixFor('auto', ua)).toEqual({ posScale: 1, sizeScale: 1 });
+  expect(avplayFixFor('normal', 'Tizen 5.5').posScale).toBe(1);
+  expect(avplayFixFor('compat', 'Tizen 6.5').posScale).toBe(0.5);
+  const setDisplayRect = vi.fn();
+  const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), setDisplayRect, setDisplayMethod: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+  const a = new AvPlayAdapter(api, videoCore);
+  a.setRect({ x: 1313, y: 53, w: 546, h: 307 });
+  await a.open('http://example.invalid/live', { bufferMs: 1000, live: true });
+  a.setVideoPosition('compat');
+  expect(setDisplayRect).toHaveBeenLastCalledWith(657, 27, 546, 307);
+  a.setVideoPosition('normal');
+  expect(setDisplayRect).toHaveBeenLastCalledWith(1313, 53, 546, 307);
+});

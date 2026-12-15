@@ -679,6 +679,13 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'player': {
+        const position = this.ctx.prefs().videoPosition ?? 'auto';
+        const positions = ['auto', 'normal', 'compat'] as const;
+        rows.push({ label: tr('set.video_position'), value: tr('set.video_position_' + position), hint: tr('set.video_position_hint'), run: () => {
+          this.ctx.modal.choose(tr('set.video_position'), positions.map(value => ({ label: tr('set.video_position_' + value), value, selected: value === position })), value => {
+            this.ctx.savePrefs({ videoPosition: value }); this.ctx.playback.setVideoPosition(value); this.refresh();
+          });
+        } });
         rows.push({ label: tr('set.auto_next'), value: this.ctx.prefs().autoNextEpisode !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ autoNextEpisode: this.ctx.prefs().autoNextEpisode === false }); this.refresh(); } });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });

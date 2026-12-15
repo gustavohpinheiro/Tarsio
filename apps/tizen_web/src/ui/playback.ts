@@ -569,6 +569,10 @@ export class PlaybackController implements PlayerPort {
     this.d.adapter.setRect(this.d.toScreen(r));
   }
 
+  setVideoPosition(mode: import('../player/avplay').AvplayPositionMode): void {
+    this.d.adapter.setVideoPosition?.(mode);
+  }
+
   setAspect(m: AspectMode): void {
     this.aspect = m;
     this.d.onAspectChanged?.(m);

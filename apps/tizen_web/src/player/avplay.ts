@@ -15,6 +15,21 @@ import {
   type VideoQuality,
 } from './adapter';
 
+import { tizenVersion } from '../core/perf';
+
+export type AvplayPositionMode = 'auto' | 'normal' | 'compat';
+export interface AvplayRectFix { posScale: number; sizeScale: number }
+
+export function avplayFixFor(mode: AvplayPositionMode, ua: string | undefined): AvplayRectFix {
+  const version = tizenVersion(ua);
+  const compat = mode === 'compat' || (mode !== 'normal' && version !== null && version >= 5 && version < 6);
+  return { posScale: compat ? 0.5 : 1, sizeScale: 1 };
+}
+
+export function avplayRectFix(rect: Rect, fix: AvplayRectFix): Rect {
+  return { x: Math.round(rect.x * fix.posScale), y: Math.round(rect.y * fix.posScale), w: Math.round(rect.w * fix.sizeScale), h: Math.round(rect.h * fix.sizeScale) };
+}
+
 interface AvPlayListener {
   onbufferingstart?: () => void;
   onbufferingprogress?: (percent: number) => void;
@@ -66,6 +81,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   private state: PlayerState = 'idle';
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
   private aspect: AspectMode = 'auto';
+  private positionMode: AvplayPositionMode = 'auto';
   private aspectSignature = '';
   private cached: TrackInfo[] = [];
   private opened = false;
@@ -306,11 +322,16 @@ export class AvPlayAdapter implements PlayerAdapter {
   private applyAspect(): void {
     const q = this.quality;
     const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
-    const r = layout.rect;
+    const r = avplayRectFix(layout.rect, avplayFixFor(this.positionMode, typeof navigator === 'undefined' ? undefined : navigator.userAgent));
     this.api.setDisplayRect(r.x, r.y, r.w, r.h);
     const methods: Record<string, string> = { letterbox: 'PLAYER_DISPLAY_MODE_LETTER_BOX', auto_aspect: 'PLAYER_DISPLAY_MODE_AUTO_ASPECT_RATIO', fullscreen: 'PLAYER_DISPLAY_MODE_FULL_SCREEN' };
     this.api.setDisplayMethod(methods[layout.avplay_method]);
     this.aspectSignature = q ? `${q.width}:${q.height}:${q.sar}` : '';
+  }
+
+  setVideoPosition(mode: AvplayPositionMode): void {
+    this.positionMode = mode;
+    try { if (this.opened) this.applyAspect(); } catch { console.warn('AVPlay: não foi possível atualizar a posição.'); }
   }
 
   setAspect(mode: AspectMode): void {

@@ -59,6 +59,7 @@ export interface PlayerAdapter {
   /** Define o retângulo de vídeo na tela (coordenadas da resolução base 1920x1080). */
   setRect(r: Rect): void;
   setAspect(mode: AspectMode): void;
+  setVideoPosition?(mode: import('./avplay').AvplayPositionMode): void;
   on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void;
   destroy(): void;
 }

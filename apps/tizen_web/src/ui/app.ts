@@ -334,6 +334,7 @@ export class App implements Ctx {
     const adapter = createPlayer(core.raw);
     const host = document.getElementById('video-host') as HTMLElement;
     adapter.init(host);
+    adapter.setVideoPosition?.(this.prefs().videoPosition ?? 'auto');
     document.body.classList.toggle('native-video', adapter.name === 'avplay');
     this.playback = new PlaybackController({
       core,
