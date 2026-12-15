@@ -496,6 +496,13 @@ export class ImdbManager {
 
   hasResume(): boolean { return this.d.store.load<ImdbPlan | null>(RESUME_PLAN_KEY, null) !== null; }
 
+  schedule(plan: ImdbPlan): void {
+    if (this.meta.auto) {
+      this.d.store.save(RESUME_PLAN_KEY, plan);
+      this.emit();
+    }
+  }
+
   /** Política automática (chamar em momentos ociosos). Devolve `true` se iniciou. */
   autoCheck(): boolean {
     if (this.state.running || this.autoQueuePending || !this.meta.auto || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.autoAllowed?.() === false) return false;
@@ -572,11 +579,8 @@ export class ImdbManager {
   }
 
   cancel(): void {
-    this.discardCheckpoint = true;
-    this.d.store.save(RESUME_PLAN_KEY, null);
     this.d.store.save(CANCEL_UNTIL_KEY, this.d.nowSec() + AUTO_INTERVAL_SECS);
     this.ctl?.abort();
-    void clearImdbTemporaryData(this.d.blobs).catch(() => {});
   }
 
   /** Interrupção da janela automática preserva o último arquivo processado. */

@@ -218,7 +218,10 @@ export class SettingsScreen extends MainScreen {
       });
       this.refresh();
     };
-    if (estimateMb(this.ctx.core.raw, plan) >= 100) this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
+    if (estimateMb(this.ctx.core.raw, plan) >= 100) {
+      this.ctx.imdb.schedule(plan);
+      this.ctx.modal.confirm(this.imdbEstimate(redo) + '. ' + tr('imdb.attribution'), go, tr('common.ok'), true);
+    }
     else go();
   }
 
@@ -548,8 +551,10 @@ export class SettingsScreen extends MainScreen {
         const st = im.state;
         const known = im.known();
         if (st.running) {
+          rows.push({ label: tr('background.progress', Math.round(st.fraction * 100)), note: true });
           imdbProgressLines(st).forEach((label, i) => rows.push({ label, note: true, loading: i === 0 }));
-          rows.push({ label: tr('imdb.cancel'), run: () => im.cancel() });
+          rows.push({ label: tr('background.continue'), run: () => { this.area = 'sections'; this.paint(); } });
+          rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => im.cancel(), tr('background.stop')) });
         } else {
           rows.push({ label: tr('imdb.status', known, im.queue()), note: true });
           if (im.meta.auto || im.meta.updatedAt > 0) rows.push({ label: im.meta.auto && im.hasResume() ? tr('imdb.waiting') : im.meta.updatedAt > 0 ? tr('imdb.ready', new Date(im.meta.updatedAt * 1000).toLocaleDateString()) : tr('imdb.waiting'), note: true });
@@ -601,11 +606,13 @@ export class SettingsScreen extends MainScreen {
         if (!tm.supported) {
           rows.push({ label: tr('tmdb.unsupported'), note: true });
         } else if (st.running) {
+          if (st.total) rows.push({ label: tr('background.progress', Math.round(st.done * 100 / st.total)), note: true });
           rows.push({
             label: st.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', st.done, st.total),
             note: true, loading: true,
           });
-          rows.push({ label: tr('tmdb.cancel'), run: () => tm.cancel() });
+          rows.push({ label: tr('background.continue'), run: () => { this.area = 'sections'; this.paint(); } });
+          rows.push({ label: tr('background.stop'), run: () => this.ctx.modal.confirm(tr('background.stop_hint'), () => tm.cancel(), tr('background.stop')) });
         } else {
           const hasUser = tm.hasUserKey();
           const hasDetail = tm.hasDetailKey();

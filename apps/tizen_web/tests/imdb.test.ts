@@ -312,6 +312,19 @@ function manager(c: ReturnType<typeof fakeCore>, n: ReturnType<typeof fakeNet>, 
 }
 
 describe('ImdbManager', () => {
+  it('mantém o plano agendado e o checkpoint ao parar', async () => {
+    const blobs = new MemoryBlobStore();
+    const store = new Store(new MemoryKV());
+    const m = new ImdbManager({ core: fakeCore(1, 0).core, net: fakeNet().net, store, blobs, nowSec: () => NOW, localDir: () => '' });
+    const plan = { redo: false, full: true, ratings: true };
+    await blobs.put('imdb-job-checkpoint-v1', new Uint8Array([1]));
+    m.schedule(plan);
+    expect(m.hasResume()).toBe(true);
+    m.cancel();
+    expect(m.hasResume()).toBe(true);
+    expect(await blobs.get('imdb-job-checkpoint-v1')).toEqual(new Uint8Array([1]));
+    expect(m.autoCheck()).toBe(false);
+  });
   it('sinaliza cota cheia e remove os blocos legados sem gravar nova meta', async () => {
     const c = fakeCore(1, 0), net = fakeNet(), store = new Store(new MemoryKV());
     const blobs = new MemoryBlobStore();

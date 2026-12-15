@@ -664,7 +664,7 @@ export class App implements Ctx {
     }
     const notesAttempt = this.store.load<{ last: number; failures: number }>('imdb_attempt', { last: 0, failures: 0 });
     const notesRetry = this.core.raw.refresh_retry_due?.(24, notesAttempt.last || undefined, notesAttempt.failures, now) ?? false;
-    const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
+    const notesDue = (notesRetry || this.imdb.hasResume()) && (this.core.raw.maintenance_notes_due?.(meta.auto, this.imdb.hasResume() ? 0 : meta.updatedAt * 1000, this.imdb.hasResume() ? 0 : meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
     if (activity === 'vod' && buffering && worker && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, now, activity, idleMs, false, true, worker)) nextCheckMs = Math.min(nextCheckMs, 5000);
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
     if (meta.auto && this.imdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
@@ -700,7 +700,8 @@ export class App implements Ctx {
     const snap = this.core.snapshot();
     const playing = snap.screen === 'player';
     if (playing) {
-      this.imdb.cancelAutomatic();
+      this.imdb.interrupt();
+      if (this.tmdb.state.running) this.tmdb.cancel();
       this.wishlist?.dismiss();
     } else {
       if (this.wasPlaying) {
@@ -776,10 +777,11 @@ export class App implements Ctx {
     }
     if (justFinished) { this.userRev++; this.refresh(); }
     this.lastImdbRunning = s.running;
+    if (!s.running && this.imdb.meta.auto && this.imdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
     else if (!s.error) this.refresh();
     // terminou sem erro (nem cancelamento): confere pelas capas o que ficou incerto
-    if (justFinished && !s.error) this.tmdb.autoCheck();
+    if (justFinished && !s.error && !this.imdb.hasResume() && this.core.snapshot().screen !== 'player') this.tmdb.autoCheck();
   }
 
   /** A conferência pelas capas mudou: progresso na tela de configurações; ao terminar, redesenha as listas. */
