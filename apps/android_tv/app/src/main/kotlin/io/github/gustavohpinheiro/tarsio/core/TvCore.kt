@@ -171,6 +171,7 @@ interface TvCore {
     fun imdbStart(redo: Boolean)
     fun imdbCancel()
     fun imdbPause()
+    fun imdbSchedule(redo: Boolean) {}
 
     /** Download estimado (MB) do que [imdbStart] faria agora. */
     fun imdbEstimateMb(redo: Boolean): Int
@@ -189,6 +190,7 @@ interface TvCore {
     fun tmdbStatus(): TmdbStatus
     fun tmdbStart(force: Boolean)
     fun tmdbCancel()
+    fun tmdbPause() {}
     fun tmdbSetAuto(on: Boolean)
     fun tmdbSetVerifyAll(on: Boolean)
     fun tmdbAttribution(): String
@@ -477,6 +479,7 @@ class EngineCore(
     override fun tmdbStatus() = engine.tmdbStatus()
     override fun tmdbStart(force: Boolean) = engine.tmdbStart(force)
     override fun tmdbCancel() = engine.tmdbCancel()
+    override fun tmdbPause() = engine.tmdbPause()
     override fun tmdbSetAuto(on: Boolean) = engine.tmdbSetAuto(on)
     override fun tmdbSetVerifyAll(on: Boolean) = engine.tmdbSetVerifyAll(on)
     override fun tmdbAttribution() = engine.tmdbAttribution()
@@ -518,6 +521,7 @@ class EngineCore(
     override fun imdbStart(redo: Boolean) = engine.imdbStart(redo)
     override fun imdbCancel() = engine.imdbCancel()
     override fun imdbPause() = engine.imdbPause()
+    override fun imdbSchedule(redo: Boolean) = engine.imdbSchedule(redo)
     override fun imdbEstimateMb(redo: Boolean) = engine.imdbEstimateMb(redo).toInt()
     override fun imdbSetAuto(on: Boolean) = engine.imdbSetAuto(on)
     override fun imdbSetIndexEnabled(on: Boolean) = engine.imdbSetIndexEnabled(on)

@@ -242,6 +242,13 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         settingsVm.load()
     }
 
+    LaunchedEffect(snap.screen) {
+        while (snap.screen == ScreenId.PLAYER) {
+            withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause() }
+            delay(1000)
+        }
+    }
+
     val activeTheme = settingsUi.themePref.takeIf { settingsUi.profiles.isNotEmpty() || settingsUi.langMode != LangMode.AUTO || settingsUi.themePref != ThemePref.DARK } ?: initialTheme
 
     // Idioma do app (pt-BR/en/es) independente do sistema: contexto localizado para stringResource.
@@ -600,7 +607,7 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
                         Route.Series -> CatalogScreen(seriesVm, stringResource(R.string.nav_series), snap.language, onOpen = openDetail, onAddSource = { go(Route.Settings) })
                         Route.Favorites -> FavoritesScreen(favoritesVm, snap.language, snap.showLogos, onOpen = openDetail, onPlay = { i, q -> play(i, q) })
                         Route.Search -> SearchScreen(searchVm, snap.language, onOpen = openDetail, onPlay = { i -> play(i, listOf(i)) })
-                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient())
+                        Route.Settings -> SettingsScreen(core, settingsVm, onCatalogChanged = refreshAllCatalogs, relay = host?.relayClient(), onBack = ::back)
                         is Route.MovieDetail -> MovieDetailScreen(core, r.sourceId, r.id, onPlay = { i, c -> play(i, listOf(i), c) }, onBack = ::back, onOpen = openDetail)
                         is Route.SeriesDetail -> SeriesDetailScreen(core, r.sourceId, r.id, onPlay = { i, q -> play(i, q) }, onBack = ::back, onOpen = openDetail)
                         Route.Player -> PlayerScreen(playerVm, app.playback, onExit = { back(); if (host?.pipActive == true) host.finish() },

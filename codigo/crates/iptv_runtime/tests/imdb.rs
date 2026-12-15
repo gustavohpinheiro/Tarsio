@@ -330,6 +330,21 @@ fn pausa_preserva_plano_e_cancelamento_adianta_proxima_janela() {
 }
 
 #[test]
+fn pular_download_reserva_plano_sem_desligar_automatico() {
+    let state = Arc::new(Srv::default());
+    let base = serve(state);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open_with_catalog(dir.path(), &base);
+    rt.imdb_schedule(true);
+    assert!(rt.imdb_status().auto_enabled);
+    assert!(rt.imdb_status().resume_pending);
+    assert!(rt.imdb_auto_plan().redo);
+    drop(rt);
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    assert!(rt.imdb_auto_plan().redo);
+}
+
+#[test]
 fn sem_indice_itens_novos_disparam_passagem_completa() {
     let state = Arc::new(Srv::default());
     let base = serve(Arc::clone(&state));

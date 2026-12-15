@@ -159,7 +159,7 @@ open class StubCore : TvCore {
         return sortedImpl(sort, minRating10)
     }
 
-    var tmdb = TmdbStatus(false, 0u, 0u, 0u, null, false, false, false, 0u, 0u, 0u, 0u)
+    var tmdb = TmdbStatus(false, 0u, 0u, 0u, null, false, false, false, 0u, 0u, 0u, 0u, false, null)
     var tmdbTestError: String? = null
     var embeddedKey: String = ""
     override fun tmdbStatus() = tmdb
@@ -181,6 +181,7 @@ open class StubCore : TvCore {
     override fun imdbStatus() = imdb
     override fun imdbStart(redo: Boolean) { calls += "imdbStart:$redo" }
     override fun imdbCancel() { calls += "imdbCancel" }
+    override fun imdbSchedule(redo: Boolean) { calls += "imdbSchedule:$redo" }
     override fun imdbPause() { calls += "imdbPause" }
     override fun imdbEstimateMb(redo: Boolean) = if (redo) 770 else imdbEstimate
     override fun imdbSetAuto(on: Boolean) { calls += "imdbAuto:$on" }

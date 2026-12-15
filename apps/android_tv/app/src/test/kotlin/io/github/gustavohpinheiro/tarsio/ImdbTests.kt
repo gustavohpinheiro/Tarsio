@@ -95,11 +95,12 @@ class ImdbViewModelTest : VmTest() {
         assertEquals(3u, vm.ui.value.imdb?.queue)
         vm.imdbStart(false); advanceUntilIdle()
         vm.imdbCancel(); advanceUntilIdle()
+        vm.imdbSchedule(false); advanceUntilIdle()
         vm.imdbStart(true); advanceUntilIdle()
         vm.imdbSetIndexEnabled(false); advanceUntilIdle()
         vm.imdbSetAuto(false); advanceUntilIdle()
         assertEquals(
-            listOf("imdbStart:false", "imdbCancel", "imdbStart:true", "imdbIndex:false", "imdbAuto:false"),
+            listOf("imdbStart:false", "imdbCancel", "imdbSchedule:false", "imdbStart:true", "imdbIndex:false", "imdbAuto:false"),
             c.calls.filter { it.startsWith("imdb") },
         )
         assertNotNull(vm.ui.value.imdb)

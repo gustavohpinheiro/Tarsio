@@ -208,6 +208,7 @@ impl Runtime {
         if let Some(saved) = self.read(|s| s.get_setting(SETTING_RESUME).ok().flatten()) {
             if saved == "redo" { return ImdbPlan { redo: true, full: true, ..ImdbPlan::default() }; }
             if saved == "full" { return ImdbPlan { full: true, ..ImdbPlan::default() }; }
+            if saved == "local" { return ImdbPlan { local: true, ratings: true, ..ImdbPlan::default() }; }
             if saved == "ratings" { return ImdbPlan { ratings: true, ..ImdbPlan::default() }; }
         }
         let now = unix_now();
@@ -228,6 +229,16 @@ impl Runtime {
         self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); });
         let plan = self.imdb_user_plan(redo);
         self.imdb_run(plan);
+    }
+
+    /// Reserva o plano escolhido para a próxima janela tranquila.
+    pub fn imdb_schedule(&self, redo: bool) {
+        let status = self.imdb_status();
+        if !status.auto_enabled || status.resume_pending { return; }
+        let plan = self.imdb_user_plan(redo);
+        let saved = if plan.redo { "redo" } else if plan.full { "full" } else if plan.local { "local" } else { "ratings" };
+        self.write(|s| { let _ = s.set_setting(SETTING_RESUME, saved); });
+        self.inner.emit(RuntimeEvent::ImdbChanged);
     }
 
     /// Política automática (chamar só em momentos ociosos: app aberto, nada tocando).
@@ -254,7 +265,10 @@ impl Runtime {
             iptv_app::refresh::RefreshActivity::Live
         } else { iptv_app::refresh::RefreshActivity::Menu };
         let plan = self.imdb_auto_plan();
-        if plan.is_empty() { return false; }
+        if plan.is_empty() {
+            let quiet = iptv_app::refresh::maintenance_notes_due(true, 0, 0, unix_now().saturating_mul(1000), activity, state.now_ms.saturating_sub(state.last_input_ms), false, false, true);
+            return quiet && self.tmdb_auto_check();
+        }
         // A fila elegível usa a janela tranquila mesmo antes do prazo diário das notas.
         let window_updated = if status.resume_pending || plan.full || plan.local { 0 } else { updated };
         if !iptv_app::refresh::maintenance_notes_due(status.auto_enabled, window_updated, checked, unix_now().saturating_mul(1000),
@@ -284,7 +298,7 @@ impl Runtime {
                 ..ImdbRuntimeState::default()
             };
         }
-        if plan.full || plan.ratings { self.write(|s| { let _ = s.set_setting(SETTING_RESUME, if plan.redo { "redo" } else if plan.full { "full" } else { "ratings" }); }); }
+        if plan.full || plan.local || plan.ratings { self.write(|s| { let _ = s.set_setting(SETTING_RESUME, if plan.redo { "redo" } else if plan.full { "full" } else if plan.local { "local" } else { "ratings" }); }); }
         self.inner.emit(RuntimeEvent::ImdbChanged);
         let me = self.clone();
         self.inner.spawn_job("imdb".into(), move |cancel| {

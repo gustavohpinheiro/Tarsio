@@ -23,6 +23,8 @@ use crate::{lock, unix_now, Runtime, RuntimeEvent};
 
 const SETTING_AUTO: &str = "tmdb.auto";
 const SETTING_ALL: &str = "tmdb.all";
+const SETTING_PENDING: &str = "tmdb.resume_pending";
+const SETTING_CANCEL_UNTIL: &str = "tmdb.cancel_until";
 /// Base alternativa da API (testes; vazio = oficial).
 pub const SETTING_API_BASE: &str = "tmdb.base_url";
 /// Trabalhadores em paralelo (o limite de 20 requisições/s vale para todos juntos).
@@ -248,10 +250,16 @@ impl Runtime {
 
     /// Pedido do usuário. `force` ("Conferir de novo") esquece as conferências e refaz tudo.
     pub fn tmdb_start(&self, force: bool) {
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, "0"); });
         self.tmdb_run(force);
     }
 
     pub fn tmdb_cancel(&self) {
+        self.write(|s| { let _ = s.set_setting(SETTING_CANCEL_UNTIL, &unix_now().saturating_add(86400).to_string()); });
+        self.cancel("tmdb");
+    }
+
+    pub fn tmdb_pause(&self) {
         self.cancel("tmdb");
     }
 
@@ -263,23 +271,27 @@ impl Runtime {
             return false;
         }
         let (auto, all) = self.tmdb_flags();
+        let (pending, deferred) = self.read(|s| (
+            s.get_setting(SETTING_PENDING).ok().flatten().as_deref() == Some("1"),
+            s.get_setting(SETTING_CANCEL_UNTIL).ok().flatten().and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| t > unix_now()),
+        ));
         // só depois de uma primeira passagem do IMDb (a conferência complementa o casamento)
-        if !auto || self.read(|s| s.imdb_updated_at().ok().flatten()).is_none() {
+        if !auto || deferred || (!pending && self.read(|s| s.imdb_updated_at().ok().flatten()).is_none()) {
             return false;
         }
         let work = self.read(|s| {
             s.tmdb_unapplied_count().unwrap_or(0) > 0
                 || s.tmdb_queue(all).map(|q| !q.is_empty()).unwrap_or(false)
         });
-        if work {
+        if work || pending {
             self.tmdb_run(false);
         }
-        work
+        work || pending
     }
 
     /// Chamado ao fim de cada trabalho do IMDb bem-sucedido.
     pub(crate) fn tmdb_after_imdb(&self) {
-        self.tmdb_auto_check();
+        if self.snapshot().screen != iptv_app::state::Screen::Player { self.tmdb_auto_check(); }
     }
 
     fn tmdb_run(&self, force: bool) {
@@ -300,10 +312,12 @@ impl Runtime {
                 ..TmdbRuntimeState::default()
             };
         }
+        self.write(|s| { let _ = s.set_setting(SETTING_PENDING, "1"); });
         self.inner.emit(RuntimeEvent::TmdbChanged);
         let me = self.clone();
         self.inner.spawn_job("tmdb".into(), move |cancel| {
             let r = me.run_tmdb(&key, cancel, force);
+            if r.is_ok() { me.write(|s| { let _ = s.set_setting(SETTING_PENDING, "0"); let _ = s.set_setting("tmdb.ready_at", &unix_now().to_string()); }); }
             {
                 let mut s = lock(&me.inner.tmdb);
                 s.running = false;
@@ -371,11 +385,12 @@ impl Runtime {
                 });
             }
         }
-        // aplica as confirmações pendentes (inclusive de execuções anteriores); cancelado também
-        // aplica o que já foi confirmado (a nota vem de um arquivo pequeno, ~9 MB)
-        if self.read(|s| s.tmdb_unapplied_count())? > 0 {
-            let fresh = Arc::new(AtomicBool::new(false));
-            let applied = self.apply_tmdb(if result.is_err() { &fresh } else { cancel });
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) && result.is_ok() {
+            result = Err(RuntimeError::Cancelled);
+        }
+        // Em pausa, preserva as confirmações e retoma a aplicação quando for tranquilo.
+        if result.is_ok() && self.read(|s| s.tmdb_unapplied_count())? > 0 {
+            let applied = self.apply_tmdb(cancel);
             if result.is_ok() {
                 result = applied;
             }

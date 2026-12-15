@@ -523,6 +523,8 @@ pub struct TmdbStatus {
     pub queue: u32,
     /// Tempo estimado dessa execução, em segundos.
     pub estimate_secs: u32,
+    pub resume_pending: bool,
+    pub ready_at: Option<i64>,
 }
 
 /// Configuração de DNS (`mode`: `system|google|cloudflare|custom`).

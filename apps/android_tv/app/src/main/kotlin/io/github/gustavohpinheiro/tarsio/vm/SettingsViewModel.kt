@@ -173,6 +173,7 @@ class SettingsViewModel(
     // ---- notas do IMDb
     fun imdbStart(redo: Boolean) = run { core.imdbStart(redo) }.also { refreshImdb() }
     fun imdbCancel() = run { core.imdbCancel() }
+    fun imdbSchedule(redo: Boolean) = run { core.imdbSchedule(redo) }.also { refreshImdb() }
     fun imdbSetAuto(on: Boolean) = run(reload = true) { core.imdbSetAuto(on) }
     fun imdbSetIndexEnabled(on: Boolean) = run(reload = true) { core.imdbSetIndexEnabled(on) }
 
