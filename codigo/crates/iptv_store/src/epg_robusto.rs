@@ -347,6 +347,9 @@ impl Store {
             [id],
         )?;
         tx.commit()?;
+        self.set_setting(&format!("epg_http:{id}"), "")?;
+        self.set_setting(&format!("epg_checked:{id}"), "0")?;
+        self.set_setting(&format!("epg_backoff:{id}"), "0")?;
         self.rebuild_all_epg_bindings(now_unix())?;
         Ok(())
     }

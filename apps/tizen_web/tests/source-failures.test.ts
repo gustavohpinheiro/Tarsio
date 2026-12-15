@@ -25,6 +25,9 @@ class FastNet extends Net {
   override fetchBytes(url: string, options: FetchOpts = {}): Promise<Uint8Array> {
     return super.fetchBytes(url, { ...options, timeoutMs: this.timeoutMs });
   }
+  override fetchStream(url: string, options: FetchOpts, onChunk: (chunk: Uint8Array) => void | Promise<void>): Promise<number> {
+    return super.fetchStream(url, { ...options, timeoutMs: this.timeoutMs }, onChunk);
+  }
 }
 
 describe('atualização de fonte com servidor HTTP real e núcleo WASM', () => {

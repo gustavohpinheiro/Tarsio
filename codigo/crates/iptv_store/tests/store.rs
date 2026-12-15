@@ -101,6 +101,20 @@ fn guia_reaproveita_vinculos_e_so_compara_canais_novos() {
 }
 
 #[test]
+fn limpar_guia_remove_validadores_e_recuo() {
+    let mut st = Store::open_in_memory().unwrap();
+    let guide = st.add_manual_epg_source("guia", "https://example.invalid/guide").unwrap();
+    for key in ["epg_http", "epg_checked", "epg_backoff"] {
+        st.set_setting(&format!("{key}:{}", guide.id), "123").unwrap();
+    }
+    st.clear_epg_source_cache(&guide.id).unwrap();
+    assert_eq!(st.get_setting(&format!("epg_http:{}", guide.id)).unwrap().as_deref(), Some(""));
+    for key in ["epg_checked", "epg_backoff"] {
+        assert_eq!(st.get_setting(&format!("{key}:{}", guide.id)).unwrap().as_deref(), Some("0"));
+    }
+}
+
+#[test]
 fn pin_tem_espera_crescente_persistida() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("pin.db");

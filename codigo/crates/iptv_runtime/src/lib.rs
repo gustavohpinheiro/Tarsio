@@ -635,7 +635,9 @@ impl Runtime {
                 http.allow_host(&h);
             }
             let meta_key = format!("epg_http:{epg_source_id}");
-            let prior = lock(&self.inner.reader).get_setting(&meta_key).ok().flatten().and_then(|s| serde_json::from_str::<iptv_net::RemoteMeta>(&s).ok());
+            let prior = if src.last_loaded_at.is_some() {
+                lock(&self.inner.reader).get_setting(&meta_key).ok().flatten().and_then(|s| serde_json::from_str::<iptv_net::RemoteMeta>(&s).ok())
+            } else { None };
             let fetched = match http.fetch_xmltv_conditional(&epg_url, &RequestOpts::default(), prior.as_ref()) {
                 Err(iptv_net::NetError::Connect) if !cancel.load(Ordering::Relaxed) => {
                     // Uma conexão interrompida antes dos cabeçalhos pode ser transitória.
@@ -1073,7 +1075,7 @@ impl Inner {
                     if let Some(source) = source {
                         let fetched = sync::from_m3u_bytes(&source, &bytes);
                         let (ch, w) = (fetched.catalog.channels.len(), fetched.warnings);
-                        if me.store_fetched(&source, fetched, &cancel).is_ok() {
+                        if me.store_fetched(&source, fetched, cancel).is_ok() {
                             me.dispatch(Action::PlaylistParsed {
                                 source_id,
                                 channels: ch,
