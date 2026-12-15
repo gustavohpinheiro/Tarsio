@@ -236,3 +236,6 @@ Mesma regra do app Android (`crates/iptv_ratings`, compilada nos dois wasm): sel
 - Parental: o PIN é um *hash* com sal simples (proteção doméstica, não segurança forte).
 - Memória: playlists enormes são analisadas em blocos de 4 MB; a TV ainda precisa guardar o catálogo (~300 B/canal).
 - Pareamento por celular (servidor local) não existe na web; use exportar/importar.
+
+
+Servidor próprio: consulte o [guia do retransmissor](../relay/README.md).
