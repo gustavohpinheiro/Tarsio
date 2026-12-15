@@ -39,6 +39,13 @@ describe('TMDb proxy', () => {
     expect((await tmdb(request('/movie/1?tarsio_class=scan'), env)).status).toBe(429);
     expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
   });
+  it('does not share a saturated scan budget with simultaneous details', async () => {
+    const { env } = setup(); const old = env.TMDB_DB.prepare;
+    env.TMDB_DB.prepare = sql => sql.startsWith('INSERT INTO tmdb_rate')
+      ? { bind: () => ({ first: async () => ({ count: 201 }) }) } : old(sql);
+    const [scan, detail] = await Promise.all([tmdb(request('/movie/1?tarsio_class=scan'), env), tmdb(request('/movie/1'), env)]);
+    expect(scan.status).toBe(429); expect(detail.status).toBe(200);
+  });
   it('keeps the scan and interactive global budgets independent', async () => {
     const { env, fetch } = setup(); const old = env.TMDB_DB.prepare;
     env.TMDB_DB.prepare = sql => sql.startsWith('INSERT INTO tmdb_rate')
