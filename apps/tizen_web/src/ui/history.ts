@@ -4,7 +4,7 @@ import { tr } from './strings';
 
 function canChangeHistory(ctx: Ctx): boolean {
   const state = JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean };
-  return !state.auth_pending && !ctx.core.raw.anonymous?.();
+  return !state.auth_pending;
 }
 
 export function removeContinue(ctx: Ctx, entry: ResumeEntry, refresh: () => void): void {

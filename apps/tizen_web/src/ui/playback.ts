@@ -331,6 +331,7 @@ export class PlaybackController implements PlayerPort {
    */
   saveProgress(final = false, posMs?: number, durMs?: number): void {
     if (this.live || this.catchup || !this.currentId) return;
+    if (this.d.core.raw.anonymous?.()) return;
     let p = posMs ?? this.d.adapter.position();
     if (!(p > 0)) p = this.lastPosMs;
     let dur = durMs ?? this.d.adapter.duration();

@@ -15,7 +15,6 @@ export function filterLabel(f: WatchFilter): string {
 
 /** Alterna o estado de um item; em série marca/desmarca também os episódios já conhecidos. */
 export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
-  if (ctx.core.raw.anonymous?.()) return ctx.resume.isWatched(it.id);
   if (it.kind === 'series') {
     await ctx.loader.ensureSeriesInfo(it.id);
     if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
@@ -39,14 +38,23 @@ export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
 /** Desmarca um item (ou todos os episódios vistos de uma série) na tela "Assistidos". */
 export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
   const profile = JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean };
-  if (profile.auth_pending || ctx.core.raw.anonymous?.()) return;
+  if (profile.auth_pending) return;
+  const activeProfile = ctx.resume.activeProfile();
+  if (it.kind === 'series' && !ctx.core.seriesInfo(it.id)?.loaded) {
+    await ctx.loader.ensureSeriesInfo(it.id);
+    if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
+    if (ctx.resume.activeProfile() !== activeProfile || (JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean }).auth_pending) return;
+  }
   const ids = new Set<string>([it.id]);
   if (it.kind === 'series') {
     for (const eid of ctx.resume.watchedEpisodeIds(it.id)) ids.add(eid);
+    for (const entry of ctx.resume.all()) if (entry.seriesId === it.id || entry.id.startsWith('ep:' + it.id + ':')) ids.add(entry.id);
+    for (const season of ctx.core.seriesInfo(it.id)?.seasons ?? []) for (const ep of season.episodes) ids.add(ep.id);
   }
+  const user = JSON.parse(ctx.core.raw.user_json()) as { progress?: Record<string, [number, number, number]>; recommendation_history?: Record<string, [number, number, number]> };
+  if (it.kind === 'series') for (const id of Object.keys(user.progress ?? {})) if (id.startsWith('ep:' + it.id + ':')) ids.add(id);
   const keys = Array.from(ids);
   const snapshot = ctx.resume.snapshotWatched(keys);
-  const user = JSON.parse(ctx.core.raw.user_json()) as { progress?: Record<string, [number, number, number]>; recommendation_history?: Record<string, [number, number, number]> };
   ctx.resume.setWatchedMany(keys, false);
   for (const id of keys) ctx.core.raw.remove_progress?.(id);
   if (it.kind === 'vod' || it.kind === 'series') {

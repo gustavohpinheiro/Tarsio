@@ -349,7 +349,7 @@ export class DetailScreen implements Screen {
         },
       });
     }
-    if ((this.item.kind === 'vod' || this.item.kind === 'series') && this.ctx.core.raw.toggle_vote && !this.ctx.core.raw.anonymous?.()) {
+    if ((this.item.kind === 'vod' || this.item.kind === 'series') && this.ctx.core.raw.toggle_vote) {
       for (const vote of [1, -1]) {
         const selected = this.ctx.core.raw.vote?.(this.item.id) === vote;
         b.push({

@@ -556,6 +556,11 @@ export class HomeScreen extends MainScreen {
       case 'info':
       case 'menu': {
         const it = this.current();
+        if (k === 'menu' && this.rails[this.r]?.id === 'recent' && it?.item) {
+          const item = it.item;
+          this.ctx.modal.choose(tr('history.options'), [{ label: tr('history.remove'), value: 'remove' }], () => removeRecentLive(this.ctx, item.id, () => { this.sig = ''; this.build(); }));
+          return true;
+        }
         if (it?.item) activateItem(this.ctx, it.item);
         return true;
       }
@@ -572,9 +577,6 @@ export class HomeScreen extends MainScreen {
         if (!it) return true;
         if (rs.id === 'continue' && it.entry) {
           removeContinue(this.ctx, it.entry, () => { this.sig = ''; this.build(); });
-          return true;
-        } else if (rs.id === 'recent' && it.item) {
-          removeRecentLive(this.ctx, it.item.id, () => { this.sig = ''; this.build(); });
           return true;
         } else if (it.item) {
           const on = this.ctx.core.raw.toggle_favorite(it.item.id);

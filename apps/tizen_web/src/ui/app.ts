@@ -89,6 +89,8 @@ export class App implements Ctx {
   private lastNotice = '';
   private toastEl: HTMLElement | null = null;
   private undoAction: (() => void) | null = null;
+  private undoScreen: Screen | null = null;
+  private undoEl: HTMLElement | null = null;
   private statusEl: HTMLElement;
   private statusIndicator: HTMLElement | null = null;
   private statusProgress: HTMLElement | null = null;
@@ -221,7 +223,7 @@ export class App implements Ctx {
       watchdog.stage(label, stage.activity);
     });
     const dev = isDevBrowser();
-    this.resume = new ResumeStore(this.store, () => this.nowSec());
+    this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false);
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
     this.modal = new ModalHost(this.stage);
     this.imdb = new ImdbManager({
@@ -881,7 +883,6 @@ export class App implements Ctx {
   }
 
   toast(text: string, ms = 3500): void {
-    this.undoAction = null;
     this.toastEl?.remove();
     const el = h('div', { class: 'toast', text });
     this.toastEl = el;
@@ -895,18 +896,22 @@ export class App implements Ctx {
   }
 
   offerUndo(undo: () => void): void {
-    this.toast(tr('history.removed_undo'), 5000);
+    this.undoEl?.remove();
+    const el = h('div', { class: 'toast undo-toast', text: tr('history.removed_undo') });
+    this.stage.appendChild(el);
+    this.undoEl = el;
     this.undoAction = undo;
-    const el = this.toastEl;
-    el?.addEventListener('click', () => this.undo());
-    window.setTimeout(() => { if (this.undoAction === undo) this.undoAction = null; }, 5000);
+    this.undoScreen = this.screen;
+    el.addEventListener('click', () => this.undo());
+    window.setTimeout(() => { if (this.undoAction === undo) { this.undoAction = null; this.undoEl?.remove(); this.undoEl = null; this.undoScreen = null; } }, 5000);
   }
 
   private undo(): void {
+    if (this.screen !== this.undoScreen || this.overlay || this.screenKey === 'player') return;
     const action = this.undoAction;
     this.undoAction = null;
     if (!action) return;
-    this.toastEl?.remove(); this.toastEl = null;
+    this.undoEl?.remove(); this.undoEl = null; this.undoScreen = null;
     action();
   }
 
@@ -1294,7 +1299,7 @@ export class App implements Ctx {
       if (this.screenKey === 'player') (this.screen as Screen & { modalKey?: () => void })?.modalKey?.();
       return this.modal.onKey(k);
     }
-    if (k === 'blue' && this.undoAction) { this.undo(); return true; }
+    if (k === 'blue' && this.undoAction && this.screen === this.undoScreen && !this.overlay && this.screenKey !== 'player') { this.undo(); return true; }
     // dígitos: troca de canal por número no Ao vivo
     if (isDigit(k) && this.screenKey === 'live') {
       this.dispatch({ type: 'key', key: k });

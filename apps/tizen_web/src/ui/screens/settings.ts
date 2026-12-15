@@ -297,11 +297,11 @@ export class SettingsScreen extends MainScreen {
           if (enabled) this.ctx.modal.confirm(tr('anonymous.description'), () => { this.ctx.setAnonymous?.(true); this.refresh(); });
           else { this.ctx.setAnonymous?.(false); this.refresh(); }
         } });
-        if (this.ctx.core.raw.clear_history && !this.ctx.core.raw.anonymous?.()) rows.push({ label: tr('history.clear'), run: () => {
+        if (this.ctx.core.raw.clear_history) rows.push({ label: tr('history.clear'), run: () => {
           const profile = this.ctx.resume.activeProfile();
           this.ctx.modal.confirm(tr('history.clear_confirm'), () => {
             const state = JSON.parse(this.ctx.core.raw.profiles()) as { auth_pending: boolean };
-            if (state.auth_pending || this.ctx.core.raw.anonymous?.() || this.ctx.resume.activeProfile() !== profile) return;
+            if (state.auth_pending || this.ctx.resume.activeProfile() !== profile) return;
             this.ctx.resume.clearHistory();
             this.ctx.core.raw.clear_history?.();
             this.ctx.persistUser();
@@ -849,7 +849,7 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'backup': {
-        if (this.ctx.core.raw.clear_recommendation_history && !this.ctx.core.raw.anonymous?.()) rows.push({ label: tr('recommend.clear'), run: () => this.ctx.modal.confirm(tr('recommend.clear_confirm'), () => { this.ctx.core.raw.clear_recommendation_history?.(Math.floor(Date.now() / 1000)); this.ctx.persistUser(); this.ctx.toast(tr('recommend.cleared')); this.ctx.refresh(); }) });
+        if (this.ctx.core.raw.clear_recommendation_history) rows.push({ label: tr('recommend.clear'), run: () => this.ctx.modal.confirm(tr('recommend.clear_confirm'), () => { this.ctx.core.raw.clear_recommendation_history?.(Math.floor(Date.now() / 1000)); this.ctx.persistUser(); this.ctx.toast(tr('recommend.cleared')); this.ctx.refresh(); }) });
         rows.push({ label: tr('set.export'), run: () => this.exportConfig() });
         rows.push({
           label: tr('set.import_url'),

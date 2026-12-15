@@ -5,18 +5,18 @@ import type { Ctx } from '../src/ui/ctx';
 import type { Item } from '../src/types';
 
 describe('ações com episódios sob demanda', () => {
-  it('carrega para marcar e usa episódios já assistidos ao desmarcar', async () => {
+  it('carrega antes de marcar e desmarcar todos os episódios', async () => {
     let loaded = false;
     const setWatchedMany = vi.fn();
     const loader = { ensureSeriesInfo: vi.fn(async () => { loaded = true; }) };
-    const ctx = { loader, core: { seriesInfo: () => ({ loaded, seasons: loaded ? [{ episodes: [{ id: 'ep:s:1' }, { id: 'ep:s:2' }] }] : [] }), raw: { profiles: () => '{"auth_pending":false}', user_json: () => '{}' } }, resume: { isWatched: () => false, watchedEpisodeIds: () => ['ep:s:1', 'ep:s:2'], snapshotWatched: () => ({}), setWatchedMany }, persistUser: vi.fn(), toast: vi.fn() } as unknown as Ctx;
+    const ctx = { loader, core: { seriesInfo: () => ({ loaded, seasons: loaded ? [{ episodes: [{ id: 'ep:s:1' }, { id: 'ep:s:2' }] }] : [] }), raw: { profiles: () => '{"auth_pending":false}', user_json: () => '{}' } }, resume: { isWatched: () => false, activeProfile: () => 'default', watchedEpisodeIds: () => ['ep:s:1', 'ep:s:2'], all: () => [], snapshotWatched: () => ({}), setWatchedMany }, persistUser: vi.fn(), toast: vi.fn() } as unknown as Ctx;
     const series = { id: 's', kind: 'series' } as Item;
     await toggleWatched(ctx, series);
     expect(setWatchedMany).toHaveBeenCalledWith(['s', 'ep:s:1', 'ep:s:2'], true);
     loaded = false;
     await unmarkWatched(ctx, series);
     expect(setWatchedMany).toHaveBeenLastCalledWith(['s', 'ep:s:1', 'ep:s:2'], false);
-    expect(loader.ensureSeriesInfo).toHaveBeenCalledTimes(1);
+    expect(loader.ensureSeriesInfo).toHaveBeenCalledTimes(2);
   });
   it('não altera o estado se o carregamento falha', async () => {
     const setWatchedMany = vi.fn();

@@ -7,6 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { ResumeStore } from '../src/core/resume';
+import { MemoryKV, Store } from '../src/core/storage';
+import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const glue = path.join(here, 'wasm-node', 'iptv_wasm.js');
@@ -70,8 +73,6 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     first.set_anonymous(true);
     first.set_progress('filme', 90, 100, 2);
     first.set_progress('privado', 50, 100, 2);
-    first.remove_progress('filme');
-    first.clear_history();
     first.toggle_favorite('favorito');
     const saved = JSON.parse(first.user_json());
     expect(saved.progress).toEqual({ filme: [40, 100, 1] });
@@ -81,6 +82,30 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     expect(second.anonymous()).toBe(false);
     second.set_progress('privado', 50, 100, 3);
     expect(JSON.parse(second.user_json()).progress.privado).toEqual([50, 100, 3]);
+  });
+
+  it('fluxo do player não escreve progresso no armazenamento anônimo', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const engine = new Engine();
+    const kv = new MemoryKV();
+    const resume = new ResumeStore(new Store(kv), () => 10, () => engine.anonymous());
+    const meta = { id: 'f', kind: 'vod' as const, name: 'Filme' };
+    resume.save(meta, 40, 100);
+    engine.set_progress('f', 40, 100, 1);
+    const beforeResume = kv.getItem('tn:resume');
+    const beforeUser = engine.user_json();
+    let writes = 0;
+    const deps = { adapter: { on: () => {}, setAspect: () => {} }, core: { raw: engine }, resume, nowSec: () => 10, onProgressSaved: () => { writes++; } } as unknown as PlaybackDeps;
+    const player = new PlaybackController(deps);
+    player.live = false; player.currentId = 'f';
+    (player as unknown as { meta: typeof meta }).meta = meta;
+    engine.set_anonymous(true);
+    player.saveProgress(true, 80000, 100000);
+    resume.setLastLive('privado', 'Canal');
+    expect(kv.getItem('tn:resume')).toBe(beforeResume);
+    expect(kv.getItem('tn:lastlive')).toBeNull();
+    expect(engine.user_json()).toBe(beforeUser);
+    expect(writes).toBe(0);
   });
   it('persiste a escolha de avatar e protege outro perfil com PIN', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };

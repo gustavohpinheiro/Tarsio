@@ -13,9 +13,6 @@ describe('sessão anônima da retomada', () => {
     resume.setAnonymous(true);
     resume.save(movie, 80, 100);
     resume.save({ ...movie, id: 'outro' }, 99, 100);
-    resume.setWatched('filme', true);
-    resume.setWatchedMany(['outro'], true);
-    resume.remove('filme');
     resume.setLastLive('b', 'Canal B');
     expect(resume.get('filme')?.pos).toBe(40);
     expect(resume.isWatched('outro')).toBe(false);
@@ -24,6 +21,21 @@ describe('sessão anônima da retomada', () => {
     const reopened = new ResumeStore(store, () => 200);
     reopened.save(movie, 80, 100);
     expect(reopened.get('filme')?.pos).toBe(80);
+  });
+
+  it('consulta o núcleo e permite ações manuais em modo anônimo', () => {
+    let anonymous = false;
+    const store = new Store(new MemoryKV());
+    const resume = new ResumeStore(store, () => 100, () => anonymous);
+    const movie = { id: 'filme', kind: 'vod' as const, name: 'Filme' };
+    resume.save(movie, 40, 100);
+    anonymous = true;
+    resume.save(movie, 80, 100);
+    expect(resume.get('filme')?.pos).toBe(40);
+    resume.setWatched('outro', true);
+    expect(new ResumeStore(store, () => 100).isWatched('outro')).toBe(true);
+    resume.remove('filme');
+    expect(new ResumeStore(store, () => 100).get('filme')).toBeUndefined();
   });
 
   it('remove e desfaz canais sem afetar outro perfil, e limpa somente o perfil ativo', () => {

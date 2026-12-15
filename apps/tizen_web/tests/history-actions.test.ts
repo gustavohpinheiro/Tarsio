@@ -30,17 +30,20 @@ it('confirma remoção e desfaz a posição original no perfil ativo', () => {
 it('desmarca série a partir dos episódios locais e desfaz seus registros', async () => {
   const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
   resume.setWatched('ep:ser:1', true);
+  resume.save({ id: 'ep:ser:2', kind: 'episode', name: 'Ep 2', seriesId: 'ser' }, 40, 100);
   let undo: (() => void) | undefined;
   const raw = {
     anonymous: () => false, profiles: () => JSON.stringify({ auth_pending: false }),
     user_json: () => JSON.stringify({ progress: {}, recommendation_history: { ser: [100, 100, 50] } }),
     remove_progress: vi.fn(), set_recommendation_watched: vi.fn(), restore_recommendation_history: vi.fn(),
   };
-  const ctx = { resume, core: { raw }, persistUser: vi.fn(), refresh: vi.fn(), offerUndo: (fn: () => void) => { undo = fn; } } as unknown as Ctx;
+  const ctx = { resume, core: { raw, seriesInfo: () => ({ loaded: true, seasons: [] }) }, persistUser: vi.fn(), refresh: vi.fn(), offerUndo: (fn: () => void) => { undo = fn; } } as unknown as Ctx;
   await unmarkWatched(ctx, { id: 'ser', kind: 'series' } as never);
   expect(resume.isWatched('ep:ser:1')).toBe(false);
+  expect(resume.get('ep:ser:2')).toBeUndefined();
   undo?.();
   expect(resume.isWatched('ep:ser:1')).toBe(true);
+  expect(resume.get('ep:ser:2')?.pos).toBe(40);
   expect(raw.restore_recommendation_history).toHaveBeenCalledWith('ser', 100, 100, 50);
 });
 

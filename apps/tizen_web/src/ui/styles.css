@@ -1887,7 +1887,7 @@ body.light .hero-info { width: 45%; }
 .imdb-star, .imdb-line .imdb-star, .pc-fav { color: #f5a623; }
 .skel-card, .skel-title { animation: none; }
 body.theme-light .btn.primary, body.theme-light .pc-badge, body.theme-light .watched-tag { background: var(--badge-bg); color: var(--badge-text); }
-body.theme-light .hero-category { color: #0d1b30; }
+body.theme-light .hero-category { color: var(--badge-text); }
 
 /* Rodada C: número do canal digitado fora do player. */
 .channel-entry-indicator { position: absolute; z-index: 200; top: 48px; right: 70px; padding: 12px 24px; color: white; background: rgba(0,0,0,.82); font-size: 46px; border-radius: 8px; display: none; }
@@ -2260,7 +2260,10 @@ body.theme-light .field.focus input, body.theme-light .field.focus select { bord
 .menu-profile .profile-avatar-frame { width: 32px; height: 32px; flex-basis: 32px; margin: 0; }
 
 body.anonymous { --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; --badge-bg: #b48cff; --accent-rgb: 180,140,255; }
-body.theme-light.anonymous { --accent: #6b4fa8; --accent-dim: #533a89; --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168; }
+body.anonymous { --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), radial-gradient(ellipse at 100% 100%, rgba(245,166,35,.035), transparent 40%), linear-gradient(135deg, #0a1526, #0d1b30 52%, #10223d); }
+body.theme-light.anonymous { --accent: #6b4fa8; --accent-dim: #533a89; --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168; --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(107,79,168,.09), transparent 42%), linear-gradient(135deg, #f9fbfe, #f4f7fb 52%, #e6f0fa); }
+body.theme-light.anonymous .player { --accent: #b48cff; --accent-dim: #6b4fa8; --focus-ring: #b48cff; }
 .anonymous-badge { display: none; }
+.undo-toast { bottom: 110px; cursor: pointer; }
 body.anonymous .anonymous-badge { display: inline; font-size: 13px; color: var(--accent); }
 .avatar-choice .profile-avatar-frame { width: 54px; height: 54px; margin: 0; }
