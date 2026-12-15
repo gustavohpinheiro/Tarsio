@@ -1300,7 +1300,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
         modifier.width(380.dp).fillMaxHeight().background(TarsioTheme.colors.bg.copy(alpha = 0.95f)).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        item { Text(status.statistics, color = TN.Muted) }
+        item { Text(status.statistics, color = TarsioTheme.colors.muted) }
         if (playerState.liveFormat.isNotBlank() && !snapshot.child) {
             item { Text(stringResource(R.string.player_account_format), color = TarsioTheme.colors.accent) }
             items(listOf("ts", "hls")) { format ->
@@ -1324,7 +1324,7 @@ private fun OptionsPanel(vm: PlayerViewModel, controller: PlaybackController, mo
             ListRow(stringResource(R.string.duration_seconds, seconds.toString()), { vm.setJumpSeconds(seconds) }, selected = playerState.jumpSeconds == seconds)
         }
         item { Text(stringResource(R.string.player_audio), fontSize = 18.sp, color = TarsioTheme.colors.accent) }
-        if (status.audio.isEmpty()) item { Text("—", color = TN.Muted) }
+        if (status.audio.isEmpty()) item { Text("—", color = TarsioTheme.colors.muted) }
         items(status.audio) { o -> ListRow(o.label, { controller.selectAudio(o) }, selected = o.selected, trailing = if (o.selected) "✓" else null) }
         item {
             ListRow(stringResource(R.string.audio_night) + ": " + stringResource(if (effects.night) R.string.audio_on else R.string.player_off),

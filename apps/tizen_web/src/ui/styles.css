@@ -21,6 +21,7 @@
   --danger: #e0645c;
   --warn: #f5a623;
   --media-placeholder: #0d0f12;
+  --preview-background: #000;
   --overlay-bg: rgba(8,10,12,.92);
   --hero-fade: linear-gradient(to top, rgba(10,21,38,.28), transparent 18%), linear-gradient(to right, #10223d 0%, #10223d 43%, rgba(16,34,61,0) 55%);
   --detail-fade: linear-gradient(to bottom, rgba(11,15,24,.55) 0%, var(--bg) 82%);
@@ -263,7 +264,7 @@ h2 {
   width: 100%;
   height: 0;
   padding-top: 56.25%;
-  background: #000;
+  background: var(--preview-background);
   border-radius: var(--radius);
   position: relative;
   overflow: hidden;
@@ -1473,7 +1474,7 @@ body.theme-light .btn.danger {
 }
 body.theme-light .pc-img,
 body.theme-light .row .logo {
-  background: #dde4ec;
+  background: var(--media-placeholder);
 }
 body.theme-light .pcard,
 body.theme-light .poster,
@@ -2270,7 +2271,7 @@ body.anonymous {
   --bg: #1a1228; --panel: #251a3a; --raised: #30224a; --line: #66527f;
   --text: #f1eaf9; --muted: #c8bad9; --accent: #b48cff; --accent-dim: #6b4fa8;
   --focus-ring: #b48cff; --badge-bg: #b48cff; --badge-text: #1a1228; --accent-rgb: 180,140,255;
-  --media-placeholder: #211630; --overlay-bg: rgba(26,18,40,.94);
+  --preview-background: #211630; --media-placeholder: #211630; --overlay-bg: rgba(26,18,40,.94);
   --surface-gradient: linear-gradient(155deg, #30224a, #251a3a);
   --menu-gradient: linear-gradient(to bottom, #281b3d, #1a1228);
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(180,140,255,.10), transparent 42%), linear-gradient(135deg, #160e22, #1a1228 52%, #241733);
@@ -2282,7 +2283,7 @@ body.theme-light.anonymous {
   --bg: #f3eef9; --panel: #faf7ff; --raised: #e6dcf1; --line: #b8a6cc;
   --text: #281a3a; --muted: #59496c; --accent: #6b4fa8; --accent-dim: #533a89;
   --focus-ring: #6b4fa8; --badge-bg: #6b4fa8; --badge-text: #fff; --accent-rgb: 107,79,168;
-  --media-placeholder: #e6dcf1; --overlay-bg: rgba(40,26,58,.94);
+  --preview-background: #e6dcf1; --media-placeholder: #e6dcf1; --overlay-bg: rgba(40,26,58,.94);
   --surface-gradient: linear-gradient(155deg, #faf7ff, #eee5f7);
   --menu-gradient: linear-gradient(to bottom, #faf7ff, #eae0f4);
   --app-gradient: radial-gradient(ellipse at 4% 0%, rgba(107,79,168,.09), transparent 42%), linear-gradient(135deg, #faf7ff, #f3eef9 52%, #e9dff3);
