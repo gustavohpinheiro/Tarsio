@@ -6,10 +6,11 @@ import { createRequire } from 'node:module';
 import { Core } from '../src/core/engine';
 import type { Net } from '../src/core/net';
 import { ImdbManager } from '../src/core/imdb';
-import { estimateSecs, RateLimiter, retryDelaySecs, scrub, SECRET_REF, TmdbManager, type SleepFn } from '../src/core/tmdb';
+import { avatarSearchPath, personCreditsPath, estimateSecs, RateLimiter, retryDelaySecs, scrub, SECRET_REF, TmdbManager, type SleepFn } from '../src/core/tmdb';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 import { allKeys, rowOf, setLang } from '../src/ui/strings';
 import type { EngineApi, TmdbSessionApi } from '../src/types';
+import { canonical } from '../../relay/src/tmdb.js';
 
 const { Engine: RulesEngine } = createRequire(import.meta.url)('./wasm-node/iptv_wasm.js');
 const rules = new RulesEngine();
@@ -17,6 +18,12 @@ const NOW = 1_800_000_000;
 const KEY = 'chave-de-teste';
 
 describe('regras puras', () => {
+  it('passa os caminhos web reais pela lista do relay', () => {
+    for (const path of [avatarSearchPath('Chão'), personCreditsPath(42, 'en'), personCreditsPath(42, 'es')]) {
+      expect(canonical(new URL('https://relay.invalid/tmdb' + path))).not.toBeNull();
+    }
+  });
+
   it('estimativa: ceil(n * 2,6 / 20)', () => {
     expect(estimateSecs(rules, 0)).toBe(0);
     expect(estimateSecs(rules, 100)).toBe(13);
@@ -153,7 +160,7 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
   };
 
   /** Núcleo com a lista carregada e o IMDb já casado (Filme Bom -> tt0000001, por título/ano). */
-  function setup(tmdb: Handler, o: { ratePerSec?: number; relayUrl?: string; playlist?: string; noImdb?: boolean } = {}) {
+  function setup(tmdb: Handler, o: { ratePerSec?: number; relayUrl?: string; playlist?: string; noImdb?: boolean; nowSec?: () => number } = {}) {
     const e = new wasm.Engine();
     e.load_m3u('s1', new TextEncoder().encode(o.playlist ?? M3U), undefined);
     const job = e.imdb_job(2026);
@@ -177,7 +184,7 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
       net: n.net,
       store,
       imdb,
-      nowSec: () => NOW,
+      nowSec: o.nowSec ?? (() => NOW),
       sleep: async (ms, signal) => {
         sleeps.push(ms);
         if (signal?.aborted) throw new Error('cancelado');
@@ -187,6 +194,42 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     const items = () => (JSON.parse(e.items_page('vod', '', 0, 20)) as { items: { name: string; imdb?: { r: number; id: string } }[] }).items;
     return { e, core, tm, imdb, n, kv, store, blobs, sleeps, items };
   }
+
+  it('não inicia a importação grande durante recuo do servidor', () => {
+    const s = setup(goodTmdb, { noImdb: true });
+    expect(s.imdb.autoCheck(false, 25)).toBe(false);
+    expect(s.imdb.state.running).toBe(false);
+    expect(s.n.calls).toHaveLength(0);
+  });
+
+  it('fila pequena limitada pelo servidor mantém recuo e não vira sucesso', async () => {
+    const s = setup(() => ({ status: 429, headers: { 'retry-after': '1' } }));
+    s.tm.setKey(KEY);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    expect(s.tm.counts.checked).toBe(0);
+  });
+
+  it('mantém a reserva adiada após erro transitório e libera após três dias', async () => {
+    let now = NOW;
+    const s = setup(() => ({ status: 401 }), { nowSec: () => now });
+    s.tm.setKey(KEY);
+    await s.tm.run(false);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.tm.canUseImdbFallback()).toBe(false);
+    now += 3 * 86400;
+    expect(s.tm.canUseImdbFallback()).toBe(true);
+  });
+
+  it('preserva notas existentes quando refazer falha', async () => {
+    const s = setup(() => ({ status: 401 }));
+    const before = s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id;
+    s.tm.setKey(KEY);
+    expect(await s.tm.redoForImdb()).toBe(true);
+    expect(s.tm.state.error).toBeTruthy();
+    expect(s.items().find(i => i.name.startsWith('Filme Bom'))?.imdb?.id).toBe(before);
+  });
 
   it('refaz casamento pelo TMDb e arquivo diário sem bases grandes', async () => {
     const playlist = '#EXTM3U\n#EXTINF:-1 tvg-logo="https://image.tmdb.org/t/p/w300/abc.jpg" group-title="FILMES | DRAMA",Filme Bom (2020)\nhttp://h/movie/u/p/1.mp4\n';

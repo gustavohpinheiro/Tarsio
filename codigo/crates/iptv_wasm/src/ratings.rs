@@ -322,6 +322,12 @@ impl Ratings {
             .map(|(r, _)| r.ph == ph)
     }
 
+    pub fn tmdb_done_at(&self, kind: char, key: &str, ph: i64, now: i64) -> Option<bool> {
+        self.tmdb.get(&(kind, key.to_string())).map(|(r, _)| {
+            r.ph == ph && iptv_ratings::tmdb::cache_current(r.at, r.tmdb_id, &r.imdb_id, now)
+        })
+    }
+
     /// `tmdb_id` já confirmado pela capa para este item, se houver.
     pub fn version(&self) -> u64 { self.version }
 
@@ -383,6 +389,24 @@ impl Ratings {
         self.tmdb_order.clear();
         self.tmdb_pending = 0;
         self.tmdb_confirmed_count = 0;
+    }
+
+    /// Aplica somente identidades cuja nota já está em memória; as demais ficam pendentes.
+    pub fn tmdb_apply_known(&mut self, now: i64) -> usize {
+        let known: HashMap<String, (u16, u32)> = self.map.values().map(|r| (r.id.clone(), (r.rating10, r.votes))).collect();
+        let pending: Vec<_> = self.tmdb.iter().filter_map(|(key, (rec, applied))| {
+            if *applied || rec.imdb_id.is_empty() { return None; }
+            let &(rating, votes) = known.get(&rec.imdb_id)?;
+            Some((key.clone(), rec.imdb_id.clone(), rec.by, rating, votes))
+        }).collect();
+        let count = pending.len();
+        for (key, id, by, rating10, votes) in pending {
+            self.mark_seen(key.clone());
+            self.map.insert(key.clone(), Rated { id, rating10, votes, confidence: if by == iptv_ratings::tmdb::BY_TITLE { 2 } else { CONFIDENCE_POSTER }, matched_at: now });
+            if let Some((_, applied)) = self.tmdb.get_mut(&key) { *applied = true; self.tmdb_pending -= 1; }
+        }
+        if count > 0 { self.version += 1; }
+        count
     }
 
     /// Aplica as confirmações pendentes (a capa vence o casamento por título). `ratings` traz a
@@ -567,6 +591,19 @@ mod tmdb_tests {
             at: 1,
             by: 1,
         }
+    }
+
+    #[test]
+    fn negativos_expiram_e_lote_preserva_nota_desconhecida() {
+        let mut r = Ratings::default();
+        r.set_json(r#"{"records":[{"k":"m","key":"outro|0","imdb_id":"ttvelho","rating10":50,"votes":10,"confidence":2},{"k":"m","key":"origem|0","imdb_id":"tt1","rating10":71,"votes":9,"confidence":2}],"seen":[]}"#).unwrap();
+        let mut negative = rec("negativo|0", ""); negative.tmdb_id = 0; negative.at = 100;
+        let mut without_id = rec("outro|0", ""); without_id.at = 100;
+        r.tmdb_merge(vec![negative, without_id, rec("novo|0", "tt1"), rec("outro|0", "ttdesconhecido")]);
+        assert_eq!(r.tmdb_done_at('m', "negativo|0", 1, 100 + 30 * 86400), Some(false));
+        assert_eq!(r.tmdb_apply_known(200), 1);
+        assert_eq!(r.lookup_id('m', "novo|0").as_deref(), Some("tt1"));
+        assert_eq!(r.lookup_id('m', "outro|0").as_deref(), Some("ttvelho"));
     }
 
     #[test]

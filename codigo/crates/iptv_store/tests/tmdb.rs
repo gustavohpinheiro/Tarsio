@@ -104,7 +104,7 @@ fn cache_negativo_so_refaz_com_capa_nova() {
         tmdb_id: 0,
         imdb_id: String::new(),
         ph: poster_hash("/a.jpg"),
-        at: 5,
+        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64,
         by: 0,
     }])
     .unwrap();
@@ -144,7 +144,7 @@ fn confirmed(key: &str, imdb: &str) -> TmdbRecord {
         tmdb_id: 77,
         imdb_id: imdb.into(),
         ph: poster_hash("/a.jpg"),
-        at: 5,
+        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64,
         by: 1,
     }
 }
@@ -269,4 +269,28 @@ fn atualizacao_tardia_nao_troca_outro_casamento_existente() {
     st.merge_imdb_matches(&[rec("novo|0", "tt0000001", 2)], &[], 11).unwrap();
     st.apply_imdb_updates(&[RatingUpdate { imdb_id: "tt5035240".into(), rating10: 64, votes: 120 }], 20).unwrap();
     assert_eq!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap().imdb_id, "tt0000001");
+}
+
+#[test]
+fn lote_aplica_notas_conhecidas_e_preserva_as_demais() {
+    let mut st = store(vec![vod("1", "Novo", None), vod("2", "Outro", None)]);
+    st.merge_imdb_matches(&[rec("antigo|0", "tt1", 2), rec("outro|0", "ttvelho", 2)], &[], 10).unwrap();
+    st.tmdb_save(&[confirmed("novo|0", "tt1"), confirmed("outro|0", "ttdesconhecido")]).unwrap();
+    assert_eq!(st.tmdb_apply_known(20).unwrap(), 1);
+    assert_eq!(st.imdb_for(Kind::Movie, "Novo", None).unwrap().unwrap().imdb_id, "tt1");
+    assert_eq!(st.imdb_for(Kind::Movie, "Outro", None).unwrap().unwrap().imdb_id, "ttvelho");
+    assert_eq!(st.tmdb_unapplied_count().unwrap(), 1);
+}
+
+#[test]
+fn fila_renova_negativos_e_identidades_sem_imdb() {
+    let mut st = store(vec![vod("1", "Alvo", None), vod("2", "Outro", None)]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let records = [TmdbRecord { k: "m".into(), key: "alvo|0".into(), tmdb_id: 0, imdb_id: "".into(), ph: poster_hash(""), at: now, by: 0 },
+        TmdbRecord { k: "m".into(), key: "outro|0".into(), tmdb_id: 5, imdb_id: "".into(), ph: poster_hash(""), at: now, by: 2 }];
+    st.tmdb_save(&records).unwrap();
+    assert!(st.tmdb_queue(false).unwrap().is_empty());
+    let mut stale = records.clone(); stale[0].at = now - 31*86400; stale[1].at = now - 8*86400;
+    st.tmdb_save(&stale).unwrap();
+    assert_eq!(st.tmdb_queue(false).unwrap().len(), 2);
 }

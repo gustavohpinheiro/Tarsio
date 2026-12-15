@@ -228,6 +228,13 @@ impl TmdbRecord {
     }
 }
 
+/// Resultados sem identidade são renovados; identificações com IMDb continuam válidas.
+pub fn cache_current(at: i64, tmdb_id: u64, imdb_id: &str, now: i64) -> bool {
+    if tmdb_id != 0 && !imdb_id.is_empty() { return true; }
+    let ttl = if tmdb_id == 0 { 30 * 86400 } else { 7 * 86400 };
+    at > 0 && now.saturating_sub(at) < ttl
+}
+
 /// [`TmdbItem`] em JSON (`k` = `m`/`s`), para a casca web.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TmdbItemJson {
@@ -336,6 +343,8 @@ struct Hit {
     poster_path: Option<String>,
     #[serde(default, alias = "name")]
     title: Option<String>,
+    #[serde(default, alias = "original_name")]
+    original_title: Option<String>,
     #[serde(default, alias = "first_air_date")]
     release_date: Option<String>,
 }
@@ -558,8 +567,8 @@ impl Session {
     /// Passa para a próxima tentativa de busca (ou termina sem achar): sem resultado, alarga a
     /// busca; com resultados que não batem, só repete sem o ano (pode estar errado na lista).
     fn advance(&mut self, attempt: usize, had_hits: bool) {
-        let used_year = self.attempts[attempt].1.is_some();
-        if attempt + 1 < self.attempts.len() && (!had_hits || used_year) {
+        let _ = had_hits;
+        if attempt + 1 < self.attempts.len() {
             self.start_search(attempt + 1);
         } else {
             self.finish(Outcome::NotFound);
@@ -638,12 +647,14 @@ impl Session {
         if self.item.poster.is_empty() {
             let title_key = clean_title(&self.item.title).key;
             let matches: Vec<_> = hits.iter().filter(|h| {
-                h.id != 0 && h.title.as_deref().is_some_and(|t| clean_title(t).key == title_key)
+                h.id != 0 && [h.title.as_deref(), h.original_title.as_deref()].into_iter().flatten().any(|t| clean_title(t).key == title_key)
                     && self.item.year.is_none_or(|year| year_of(&h.release_date) == Some(year))
             }).collect();
             if matches.len() == 1 {
                 self.pending = details_path(self.item.kind, matches[0].id, false);
                 self.stage = Stage::Verify { id: matches[0].id };
+            } else if matches.len() > 1 {
+                self.finish(Outcome::NotFound);
             } else {
                 self.advance(attempt, true);
             }
@@ -753,8 +764,22 @@ mod tests {
         let mut ambiguous = Session::new(make_lookup_item(Kind::Movie, "Filme Bom (2020)", None, None).unwrap());
         let body = r#"{"results":[{"id":7,"title":"Filme Bom","release_date":"2020-01-01"},{"id":8,"title":"Filme Bom","release_date":"2020-02-01"}]}"#;
         ambiguous.feed(body);
-        ambiguous.feed(body);
         assert!(matches!(ambiguous.step(), Step::Done(Outcome::NotFound)));
+    }
+
+    #[test]
+    fn consulta_titulo_original_e_renova_negativos() {
+        let mut s = Session::new(make_lookup_item(Kind::Movie, "Original (2020)", None, None).unwrap());
+        s.feed(r#"{"results":[{"id":7,"title":"Traduzido","original_title":"Original","release_date":"2020-01-01"}]}"#);
+        assert!(matches!(s.step(), Step::Fetch(ref p) if p.contains("/movie/7?")));
+        let mut s = Session::new(make_lookup_item(Kind::Movie, "Original (2020)", None, None).unwrap());
+        let other = r#"{"results":[{"id":8,"title":"Outro","release_date":"2020-01-01"}]}"#;
+        s.feed(other); s.feed(other);
+        assert!(matches!(s.step(), Step::Fetch(ref p) if !p.contains("language=")));
+        assert!(cache_current(100, 0, "", 100 + 29*86400));
+        assert!(!cache_current(100, 0, "", 100 + 30*86400));
+        assert!(!cache_current(100, 2, "", 100 + 7*86400));
+        assert!(cache_current(100, 2, "tt123", 100 + 100*86400));
     }
 
     #[test]

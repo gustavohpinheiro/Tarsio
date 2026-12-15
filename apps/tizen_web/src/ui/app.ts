@@ -686,12 +686,7 @@ export class App implements Ctx {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
       if ((notesDue || queueDue) && this.imdb.meta.auto && await this.tmdb.startBeforeImdb()) return;
-      if ((notesDue || queueDue) && this.imdb.meta.auto && this.tmdb.meta.auto && this.tmdb.hasKey() && this.imdb.queue() > 0) {
-        if (this.tmdb.state.error) void this.imdb.run(this.imdb.userPlan(false));
-        else if (notesDue && this.imdb.known() > 0) void this.imdb.run({ redo: false, full: false, ratings: true });
-        return;
-      }
-      const startingNotes = (notesDue || queueDue) && this.imdb.meta.auto && this.imdb.autoCheck();
+      const startingNotes = (notesDue || queueDue) && this.imdb.meta.auto && this.imdb.autoCheck(this.tmdb.canUseImdbFallback(), this.tmdb.hasKey() && this.tmdb.meta.auto ? 25 : 0);
       if (!startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
     } catch {
       // Uma próxima janela tenta novamente; o último estado válido continua guardado.

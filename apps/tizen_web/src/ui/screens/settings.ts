@@ -217,7 +217,7 @@ export class SettingsScreen extends MainScreen {
           await this.ctx.tmdb.startBeforeImdb(true);
         }
         if (this.ctx.tmdb.stopUntil() > Date.now() / 1000 || this.ctx.tmdb.pausedByPlayer()) return false;
-        if (redoByServer && this.ctx.tmdb.state.error && this.ctx.tmdb.counts.unapplied > 0) {
+        if (redoByServer && this.ctx.tmdb.state.error && (!this.ctx.tmdb.canUseImdbFallback() || this.ctx.tmdb.counts.unapplied > 0)) {
           this.ctx.toast(this.ctx.tmdb.state.error);
           return false;
         }

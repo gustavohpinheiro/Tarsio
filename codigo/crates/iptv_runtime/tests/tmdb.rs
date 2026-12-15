@@ -463,3 +463,18 @@ fn falha_no_arquivo_diario_nao_inicia_bases_grandes() {
     assert!(rt.imdb_status().state.error.is_some());
     assert_eq!(big.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn refazer_falhou_preserva_nota_anterior() {
+    let fake = serve(false);
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), &fake);
+    let before = rating_of(&rt, "Chão");
+    rt.tmdb_set_key(Some("ruim"));
+    rt.imdb_start(true);
+    assert!(rt.wait_idle(Duration::from_secs(30)));
+    assert!(rt.imdb_status().state.error.is_some());
+    assert_eq!(rating_of(&rt, "Chão"), before);
+    assert!(rt.read(|s| s.get_setting("tmdb.outage_since").unwrap()).is_some());
+    assert!(!rt.imdb_auto_check());
+}

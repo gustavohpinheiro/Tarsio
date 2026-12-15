@@ -841,6 +841,10 @@ impl Engine {
         self.inner.tmdb_merge(json).map(|n| n as u32).map_err(js)
     }
 
+    pub fn tmdb_apply_known(&mut self, now: f64) -> u32 {
+        self.inner.tmdb_apply_known(now as i64) as u32
+    }
+
     /// `imdb_id` confirmados cuja nota é preciso buscar em `title.ratings` (JSON).
     pub fn tmdb_ids_without_rating_json(&self) -> String {
         self.inner.tmdb_ids_without_rating_json()

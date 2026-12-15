@@ -24,8 +24,11 @@ use crate::{lock, unix_now, Runtime, RuntimeEvent};
 const SETTING_AUTO: &str = "tmdb.auto";
 const SETTING_ALL: &str = "tmdb.all";
 const SETTING_PENDING: &str = "tmdb.resume_pending";
+const SETTING_FORCE: &str = "tmdb.resume_force";
 const SETTING_CANCEL_UNTIL: &str = "tmdb.cancel_until";
 const SETTING_RETRY_UNTIL: &str = "tmdb.retry_until";
+const SETTING_OUTAGE_SINCE: &str = "tmdb.outage_since";
+const FALLBACK_OUTAGE_SECS: i64 = 3 * 86400;
 pub const SETTING_READY_AT: &str = "tmdb.ready_at";
 /// Base alternativa da API (testes; vazio = oficial).
 pub const SETTING_API_BASE: &str = "tmdb.base_url";
@@ -219,7 +222,7 @@ impl Runtime {
         self.write(|st| st.set_setting(SETTING_ALL, if on { "1" } else { "0" }).ok());
     }
 
-    fn tmdb_flags(&self) -> (bool, bool) {
+    pub(crate) fn tmdb_flags(&self) -> (bool, bool) {
         self.read(|s| {
             (
                 s.get_setting(SETTING_AUTO).ok().flatten().as_deref() != Some("0"),
@@ -322,13 +325,13 @@ impl Runtime {
                 ..TmdbRuntimeState::default()
             };
         }
-        self.write(|s| { let _ = s.set_setting(SETTING_PENDING, "1"); let _ = s.set_setting(SETTING_RETRY_UNTIL, "0"); });
+        self.write(|s| { let _ = s.set_setting(SETTING_PENDING, "1"); let _ = s.set_setting(SETTING_RETRY_UNTIL, "0"); if force { let _ = s.set_setting(SETTING_FORCE, "1"); } });
         self.inner.emit(RuntimeEvent::TmdbChanged);
         let me = self.clone();
         self.inner.spawn_job("tmdb".into(), move |cancel| {
             let r = me.run_tmdb(&key, cancel, force);
-            if r.is_ok() { me.write(|s| { let _ = s.set_setting(SETTING_PENDING, "0"); let _ = s.set_setting(SETTING_READY_AT, &unix_now().to_string()); }); }
-            else if !matches!(r, Err(RuntimeError::Cancelled)) { me.write(|s| { let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(900).to_string()); }); }
+            if r.is_ok() { me.tmdb_record_success(); me.write(|s| { let _ = s.set_setting(SETTING_PENDING, "0"); let _ = s.set_setting(SETTING_FORCE, "0"); let _ = s.set_setting(SETTING_READY_AT, &unix_now().to_string()); }); }
+            else if !matches!(r, Err(RuntimeError::Cancelled)) { me.tmdb_record_failure(); me.write(|s| { let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(900).to_string()); }); }
             {
                 let mut s = lock(&me.inner.tmdb);
                 s.running = false;
@@ -351,6 +354,7 @@ impl Runtime {
         force: bool,
     ) -> Result<(), RuntimeError> {
         let (_, all) = self.tmdb_flags();
+        let all = all || force || self.read(|s| s.get_setting(SETTING_FORCE).ok().flatten().as_deref() == Some("1"));
         if force {
             self.write(|s| s.tmdb_clear())?;
         }
@@ -381,7 +385,7 @@ impl Runtime {
                 };
                 if buf.len() >= FLUSH_EVERY {
                     let batch = std::mem::take(&mut buf);
-                    let _ = self.write(|s| s.tmdb_save(&batch));
+                    let _ = self.write(|s| { s.tmdb_save(&batch)?; s.tmdb_apply_known(now)?; Ok::<_, iptv_store::error::StoreError>(()) });
                 }
                 let pct = (done as usize * 200 / total) as i32;
                 if pct != last_pct {
@@ -391,13 +395,15 @@ impl Runtime {
             });
             // o que já foi conferido vale, mesmo se o trabalho parou
             if !buf.is_empty() {
-                self.write(|s| s.tmdb_save(&buf))?;
+                self.write(|s| { s.tmdb_save(&buf)?; s.tmdb_apply_known(now)?; Ok::<_, iptv_store::error::StoreError>(()) })?;
             }
-            if let Err(e) = out {
-                result = Err(match e {
+            match out {
+                Ok(summary) if summary.failed > 0 => result = Err(RuntimeError::Invalid("TMDb indisponível; tente novamente mais tarde".into())),
+                Ok(_) => {}
+                Err(e) => result = Err(match e {
                     TmdbError::Cancelled => RuntimeError::Cancelled,
                     other => RuntimeError::Invalid(user_error(&other).unwrap_or_default()),
-                });
+                }),
             }
         }
         if cancel.load(std::sync::atomic::Ordering::Relaxed) && result.is_ok() {
@@ -413,6 +419,23 @@ impl Runtime {
             }
         }
         result
+    }
+
+    pub(crate) fn tmdb_record_failure(&self) {
+        self.write(|s| {
+            let existing = s.get_setting(SETTING_OUTAGE_SINCE).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+            if existing <= 0 { let _ = s.set_setting(SETTING_OUTAGE_SINCE, &unix_now().to_string()); }
+            let _ = s.set_setting(SETTING_RETRY_UNTIL, &unix_now().saturating_add(900).to_string());
+        });
+    }
+
+    pub(crate) fn tmdb_fallback_allowed(&self) -> bool {
+        let since = self.read(|s| s.get_setting(SETTING_OUTAGE_SINCE).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0));
+        since <= 0 || unix_now().saturating_sub(since) >= FALLBACK_OUTAGE_SECS
+    }
+
+    pub(crate) fn tmdb_record_success(&self) {
+        self.write(|s| { let _ = s.set_setting(SETTING_OUTAGE_SINCE, "0"); });
     }
 
     pub fn tmdb_stop_until(&self) -> Option<i64> { self.read(|s| s.get_setting(SETTING_CANCEL_UNTIL).ok().flatten().and_then(|v| v.parse().ok())) }
