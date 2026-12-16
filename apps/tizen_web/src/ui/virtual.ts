@@ -3,9 +3,12 @@
  * A matemática é pura (testável sem navegador); `VirtualView` apenas a aplica ao DOM.
  */
 
-import { releaseImages } from './img';
+import { images, releaseImages } from './img';
 import { profile } from './perfstate';
 import { fmtNumber, tr } from './strings';
+
+/** Fileiras além da janela cujas capas a pré-carga pede. */
+const PREFETCH_ROWS = 2;
 
 export interface Window {
   /** Primeira linha a renderizar. */
@@ -190,6 +193,8 @@ export interface VirtualOptions<T> {
   focusRerender?: boolean | (() => boolean);
   /** Mostra indicador discreto "Item X de Y" ao mover foco em listas grandes (>= 30 itens). */
   showPosition?: boolean;
+  /** URL da capa de um item: com ela a vista pré-carrega, em baixa prioridade e quando ocioso, as capas da próxima fileira. */
+  prefetchUrl?: (item: T) => string | null | undefined;
 }
 
 /**
@@ -485,6 +490,7 @@ export class VirtualView<T> {
     this.from = from;
     this.to = to;
     this.firstRow = w.firstRow;
+    this.schedulePrefetch(to);
     if (this.drawTimer) clearTimeout(this.drawTimer);
     this.drawTimer = undefined;
     const generation = ++this.drawGeneration;
@@ -509,6 +515,37 @@ export class VirtualView<T> {
       else this.drawTimer = undefined;
     };
     this.drawTimer = setTimeout(append, 20);
+  }
+
+  private prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Depois que a rolagem assenta, pede ao agendador as capas da próxima fileira (e da seguinte). */
+  private schedulePrefetch(to: number): void {
+    if (!this.o.prefetchUrl) return;
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = setTimeout(() => {
+      this.prefetchTimer = undefined;
+      // A tela foi trocada (elemento removido) durante a espera: não pré-carrega capas de uma vista que já saiu.
+      if (!this.el.isConnected) return;
+      const urls: (string | null | undefined)[] = [];
+      const end = Math.min(this.count, to + this.cols * PREFETCH_ROWS);
+      for (let i = to; i < end; i++) {
+        const item = this.get(i);
+        if (item !== undefined) urls.push(this.o.prefetchUrl!(item));
+      }
+      if (urls.length) images.prefetch(urls);
+    }, 400);
+  }
+
+  /** Cancela temporizadores pendentes (pré-carga de capas, desenho em pequenas tarefas e foco). */
+  dispose(): void {
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = undefined;
+    if (this.drawTimer) clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    this.drawGeneration++;
+    if (this.focusTimer) clearTimeout(this.focusTimer);
+    this.focusTimer = undefined;
   }
 
   /** Marca a vista como ativa (foco visível) ou inativa. */

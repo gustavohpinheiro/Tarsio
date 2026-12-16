@@ -71,6 +71,7 @@ export class SearchScreen extends MainScreen {
       this.loadingNotice.style.display = stages.some(s => s.id === 'catalog' && s.status === 'running') ? '' : 'none';
     });
     this.view = new VirtualView<Item>({
+      prefetchUrl: it => it.kind === 'live' ? null : it.cover || it.logo,
       rowH: CELL_H,
       cellW: CELL_W,
       cols: COLS,

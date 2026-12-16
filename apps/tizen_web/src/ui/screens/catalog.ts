@@ -96,6 +96,7 @@ export class CatalogScreen extends MainScreen {
       },
     });
     this.grid = new VirtualView<Item>({
+      prefetchUrl: it => it.kind === 'live' ? null : it.cover || it.logo,
       rowH: CELL_H,
       cellW: CELL_W,
       cols: COLS,
