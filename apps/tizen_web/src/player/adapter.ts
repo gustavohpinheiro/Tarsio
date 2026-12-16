@@ -68,6 +68,11 @@ export type AspectMode = 'auto' | '16:9' | '4:3' | '21:9' | 'zoom' | 'fill';
 
 export const FULLSCREEN: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
 
+/** Reprodutores que desenham o vídeo numa camada nativa ATRÁS da página (AVPlay e a SurfaceView do Android). */
+export function isNativeVideo(adapterName: string): boolean {
+  return adapterName === 'avplay' || adapterName === 'android';
+}
+
 /** Despachante de eventos simples reaproveitado pelos adaptadores. */
 export class Emitter {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

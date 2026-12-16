@@ -1,0 +1,194 @@
+/**
+ * Reprodutor nativo do casco Android (WebView): ExoPlayer/Media3 numa SurfaceView ATRÁS do WebView
+ * transparente, controlado pela ponte `window.TarsioNative` (mesmo modelo do AVPlay da Samsung:
+ * abrir/tocar/pausar/buscar/retângulo/estado/eventos). Os eventos voltam por `window.__tnNative.onPlayer`.
+ */
+
+import {
+  Emitter,
+  videoLayout,
+  type AspectMode,
+  type OpenOptions,
+  type PlayerAdapter,
+  type PlayerEvents,
+  type PlayerState,
+  type Rect,
+  type TrackInfo,
+  type VideoQuality,
+  type VideoRules,
+} from './adapter';
+
+/** Ponte exposta pelo casco (`@JavascriptInterface`); só aceita tipos primitivos. */
+export interface NativeBridge {
+  playerOpen(generation: number, url: string, optsJson: string): void;
+  playerPlay(): void;
+  playerPause(): void;
+  playerStop(): void;
+  playerSeek(ms: number): void;
+  /** Retângulo em pixels reais da janela (já multiplicado pela densidade). */
+  playerRect(x: number, y: number, w: number, h: number): void;
+  playerSelectTrack(kind: string, index: number): void;
+  exitApp?(): void;
+}
+
+/** Mensagens que o casco envia (`g` = geração da abertura; eventos antigos são descartados). */
+export type NativePlayerEvent =
+  | { t: 'state'; g: number; v: PlayerState }
+  | { t: 'ready'; g: number }
+  | { t: 'time'; g: number; p: number; d: number }
+  | { t: 'tracks'; g: number; list: TrackInfo[] }
+  | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string }
+  | { t: 'error'; g: number; msg: string };
+
+interface NativeHost {
+  onPlayer?: (e: NativePlayerEvent) => void;
+}
+
+export function androidBridge(): NativeBridge | null {
+  const w = (typeof window !== 'undefined' ? window : undefined) as unknown as { TarsioNative?: NativeBridge } | undefined;
+  return w?.TarsioNative ?? null;
+}
+
+export class AndroidPlayerAdapter implements PlayerAdapter {
+  readonly name = 'android';
+  private ev = new Emitter();
+  private state: PlayerState = 'idle';
+  private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
+  private aspect: AspectMode = 'auto';
+  private generation = 0;
+  private opened = false;
+  private pos = 0;
+  private dur = 0;
+  private cached: TrackInfo[] = [];
+  private quality: (VideoQuality & { sar: number | null }) | null = null;
+  private pending: { resolve: () => void; reject: (e: Error) => void; generation: number } | null = null;
+
+  constructor(private readonly bridge: NativeBridge, private readonly core: VideoRules) {
+    const host = ((window as unknown as { __tnNative?: NativeHost }).__tnNative ??= {});
+    host.onPlayer = (e) => this.onNative(e);
+  }
+
+  init(_host: HTMLElement): void {
+    // o vídeo é uma SurfaceView nativa atrás do WebView; nada a criar na página
+  }
+
+  private setState(s: PlayerState): void {
+    if (this.state !== s) {
+      this.state = s;
+      this.ev.emit('state', s);
+    }
+  }
+
+  private onNative(e: NativePlayerEvent): void {
+    if (e.g !== this.generation) return;
+    switch (e.t) {
+      case 'state':
+        this.setState(e.v);
+        break;
+      case 'ready':
+        if (this.pending?.generation === e.g) { this.pending.resolve(); this.pending = null; }
+        break;
+      case 'time':
+        this.pos = e.p;
+        this.dur = e.d;
+        this.ev.emit('time', e.p, e.d);
+        break;
+      case 'tracks':
+        this.cached = e.list;
+        this.ev.emit('tracks', e.list);
+        break;
+      case 'quality':
+        this.quality = { width: e.w, height: e.h, sar: e.sar > 0 ? e.sar : null, bitrate: e.bitrate > 0 ? e.bitrate : undefined, codec: e.codec || undefined };
+        this.applyRect();
+        break;
+      case 'error':
+        this.setState('error');
+        this.ev.emit('error', e.msg);
+        if (this.pending?.generation === e.g) { this.pending.reject(new Error(e.msg)); this.pending = null; }
+        break;
+    }
+  }
+
+  open(url: string, o: OpenOptions): Promise<void> {
+    this.close();
+    const generation = ++this.generation;
+    this.opened = true;
+    this.pos = 0;
+    this.dur = 0;
+    this.quality = null;
+    this.cached = [];
+    return new Promise<void>((resolve, reject) => {
+      this.pending = { resolve, reject, generation };
+      this.setState('loading');
+      try {
+        this.bridge.playerOpen(generation, url, JSON.stringify({
+          live: o.live,
+          bufferMs: o.bufferMs,
+          startMs: o.startMs ?? 0,
+          userAgent: o.headers?.['User-Agent'] ?? '',
+        }));
+        this.applyRect();
+      } catch (e) {
+        this.pending = null;
+        this.setState('error');
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    }).then(() => {
+      if (o.canStart && generation === this.generation && !o.canStart()) this.close();
+    });
+  }
+
+  private close(): void {
+    this.generation++;
+    if (this.pending) { this.pending.resolve(); this.pending = null; }
+    if (!this.opened) return;
+    this.opened = false;
+    this.quality = null;
+    try { this.bridge.playerStop(); } catch { /* já parado */ }
+    this.setState('idle');
+  }
+
+  play(): void { try { this.bridge.playerPlay(); } catch { /* ignorado */ } }
+  pause(): void { try { this.bridge.playerPause(); } catch { /* ignorado */ } }
+  stop(): void { this.close(); }
+  seekTo(ms: number): void { try { this.bridge.playerSeek(Math.max(0, Math.floor(ms))); this.pos = Math.max(0, ms); } catch { /* fora de faixa */ } }
+  position(): number { return this.pos; }
+  duration(): number { return this.dur; }
+  tracks(): TrackInfo[] { return this.cached; }
+  videoQuality(): (VideoQuality & { sar: number | null }) | null { return this.quality; }
+
+  selectTrack(t: TrackInfo): void {
+    try {
+      this.bridge.playerSelectTrack(t.kind, t.index);
+      this.cached = this.cached.map((x) => (x.kind === t.kind ? { ...x, selected: x.index === t.index } : x));
+    } catch { /* faixa indisponível */ }
+  }
+
+  setRect(r: Rect): void {
+    this.rect = r;
+    this.applyRect();
+  }
+
+  setAspect(mode: AspectMode): void {
+    this.aspect = mode;
+    this.applyRect();
+  }
+
+  /** `rect` chega em pixels CSS da janela (ver `rectMapperFor`); a SurfaceView usa pixels reais. */
+  private applyRect(): void {
+    if (!this.opened) return;
+    const q = this.quality;
+    const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
+    const d = window.devicePixelRatio || 1;
+    const r = layout.rect;
+    try { this.bridge.playerRect(Math.round(r.x * d), Math.round(r.y * d), Math.round(r.w * d), Math.round(r.h * d)); } catch { /* sem ponte */ }
+  }
+
+  on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void {
+    this.ev.on(ev, cb);
+  }
+
+  destroy(): void {
+    this.close();
+  }
+}

@@ -1,6 +1,7 @@
 import './ui/styles.css';
 import { bootMeasure, bootTime } from './core/boot-metrics';
 import { bootTimeout, BootTimeoutError } from './core/boot-watchdog';
+import { installAndroidKeys } from './input/android-keys';
 import { createKV, loadPrefs, Store, type Prefs } from './core/storage';
 import { loadCore } from './core/wasm';
 import { App } from './ui/app';
@@ -18,6 +19,7 @@ if (import.meta.env.DEV || __TN_TEST__) {
 
 async function boot(): Promise<void> {
   try {
+  installAndroidKeys();
   buildStage();
   document.addEventListener('visibilitychange', () => document.body.classList.toggle('page-hidden', document.hidden));
   const kvStore = new Store(createKV());
