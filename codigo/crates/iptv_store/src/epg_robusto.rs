@@ -369,8 +369,12 @@ impl Store {
     }
 
     pub fn remove_epg_source(&mut self, id: &str) -> Result<()> {
-        if self.epg_source(id)?.is_some_and(|s| s.origin == EpgSourceOrigin::AutoPlaylist) {
+        if let Some(source) = self.epg_source(id)?.filter(|s| s.origin == EpgSourceOrigin::AutoPlaylist) {
             self.set_setting(&format!("epg_dismissed:{id}"), "1")?;
+            // Fonte migrada para o cofre guarda o id da URL em claro, mas a consulta de dispensa usa o id da URL
+            // atual (`epg-secret://`): registra os dois, senão o guia removido voltaria.
+            let by_url = format!("epg:{}", stable_id(&source.url));
+            if by_url != id { self.set_setting(&format!("epg_dismissed:{by_url}"), "1")?; }
         }
         self.conn
             .execute("DELETE FROM epg_sources WHERE id = ?1", [id])?;

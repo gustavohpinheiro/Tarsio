@@ -811,3 +811,56 @@ fn guia_automatico_removido_nao_e_sondado_de_novo_nem_guarda_credencial_em_claro
     let dump = rt.read(|st| ["epg_urls:s", "epg_pending:s"].iter().filter_map(|k| st.get_setting(k).unwrap()).collect::<Vec<_>>().join(" "));
     assert!(!dump.contains("secret"), "{dump}");
 }
+#[test]
+fn atualizacao_manual_do_guia_espera_a_reproducao_e_retoma_depois() {
+    let srv = serve(|url| if url.starts_with("/xmltv.php") { (200, "<tv></tv>".into()) } else { (404, String::new()) });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let url = format!("{}/xmltv.php", srv.base);
+    let source = rt.write(|st| st.add_manual_epg_source("Guia", &url).unwrap());
+    rt.hold_epg_maintenance(60);
+    rt.import_epg_source_async(source.id.clone()); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 0, "baixou durante a reprodução");
+    rt.resume_deferred_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 0, "retomou antes do fim da reprodução");
+    rt.hold_epg_maintenance(-1);
+    rt.resume_deferred_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 1);
+    rt.resume_deferred_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 1, "adiamento já cumprido não repete");
+}
+
+fn xmltv_ts(epoch: i64) -> String {
+    let days = epoch.div_euclid(86_400);
+    let sod = epoch.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}{m:02}{d:02}{:02}{:02}{:02} +0000", sod / 3600, (sod % 3600) / 60, sod % 60)
+}
+
+#[test]
+fn guia_vazio_nao_substitui_a_grade_boa_no_android() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c2 = Arc::clone(&calls);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let good = format!("<tv><channel id=\"a\"><display-name>Canal A</display-name></channel><programme channel=\"a\" start=\"{}\" stop=\"{}\"><title>Jornal</title></programme></tv>", xmltv_ts(now - 60), xmltv_ts(now + 3600));
+    let srv = serve(move |url| if url.starts_with("/xmltv.php") {
+        if c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 { (200, good.clone()) } else { (200, "<tv></tv>".into()) }
+    } else { (404, String::new()) });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let source = rt.write(|st| st.add_manual_epg_source("Guia", &format!("{}/xmltv.php", srv.base)).unwrap());
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    assert_eq!(rt.import_epg_source_blocking(&source.id, &cancel).unwrap(), 1);
+    assert_eq!(rt.import_epg_source_blocking(&source.id, &cancel).unwrap(), 1, "guia vazio apagou a grade");
+    let kept = rt.read(|st| st.epg_sources().unwrap()).remove(0);
+    assert_eq!(kept.programme_count, 1);
+    assert_eq!(xmltv_hits(&srv), 2);
+}

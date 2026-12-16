@@ -1689,6 +1689,7 @@ impl Engine {
         if self.rt.epg_maintenance_on_hold() { return; }
         let _ = self.ensure_legacy_epg_migrated();
         self.rt.retry_provider_epg();
+        self.rt.resume_deferred_epg();
         let now = unix_now();
         let sources = self
             .rt

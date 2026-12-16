@@ -722,6 +722,11 @@ impl Runtime {
                 all_progs.extend(list);
             }
             let mut writer = lock(&self.inner.writer);
+            if channels.is_empty() && all_progs.is_empty() && src.programme_count > 0 {
+                // Guia vazio (`<tv></tv>`) não substitui uma grade boa: mantém a anterior e a validação antiga.
+                let _ = writer.set_setting(&format!("epg_checked:{epg_source_id}"), &now.to_string());
+                return Ok(src.programme_count);
+            }
             let (_, prog_count) = writer.replace_epg_source_data(epg_source_id, channels, all_progs, now)?;
             let _ = writer.set_setting(&meta_key, &serde_json::to_string(&meta).unwrap_or_default());
             let _ = writer.set_setting(&format!("epg_checked:{epg_source_id}"), &now.to_string());
@@ -750,6 +755,13 @@ impl Runtime {
     /// Dispara a importação de uma fonte específica de EPG em segundo plano.
     pub fn import_epg_source_async(&self, epg_source_id: String) {
         if lock(&self.inner.jobs).contains_key(&format!("epg-src:{epg_source_id}")) { return; }
+        // Reprodução em andamento: também a atualização manual cede. Fica marcada e retoma em `resume_deferred_epg`.
+        let deferred_key = format!("epg_deferred:{epg_source_id}");
+        if self.inner.epg_on_hold() {
+            let _ = lock(&self.inner.writer).set_setting(&deferred_key, "1");
+            return;
+        }
+        let _ = lock(&self.inner.writer).set_setting(&deferred_key, "0");
         let me = self.clone();
         self.inner.spawn_job(format!("epg-src:{epg_source_id}"), move |cancel| {
             match me.import_epg_source_blocking(&epg_source_id, cancel) {
@@ -778,6 +790,18 @@ impl Runtime {
     }
 
     /// Chamado enquanto o usuário assiste: adia sondagens e atualizações automáticas do guia por `secs` segundos.
+    /// Retoma as atualizações de guia adiadas por reprodução (manuais ou não). Sem efeito enquanto há pausa.
+    pub fn resume_deferred_epg(&self) {
+        if self.inner.epg_on_hold() { return; }
+        let pending: Vec<String> = {
+            let st = lock(&self.inner.reader);
+            st.epg_sources().unwrap_or_default().into_iter()
+                .filter(|s| s.enabled && st.get_setting(&format!("epg_deferred:{}", s.id)).ok().flatten().as_deref() == Some("1"))
+                .map(|s| s.id).collect()
+        };
+        for id in pending { self.import_epg_source_async(id); }
+    }
+
     pub fn hold_epg_maintenance(&self, secs: i64) {
         self.inner.epg_hold_until.store(unix_now() + secs, Ordering::Relaxed);
     }
