@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  clampSegments, pumpRanges, pumpSegmented, RangeChangedError, SegmentedFallbackError, type RangeFn,
+  clampSegments, NetworkTimeoutError, pumpRanges, pumpSegmented, RangeChangedError, SegmentedFallbackError, xhrRange, type RangeFn,
 } from '../src/core/imdb';
 
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -127,26 +127,89 @@ describe('pumpSegmented', () => {
   });
 });
 
-describe('medição: faixa a faixa x segmentado (rede simulada com latência e consumidor lento)', () => {
+
+describe('medição: faixa a faixa x segmentado (rede simulada com latência e consumidor lento, relógio falso)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
   it('2 e 3 faixas terminam mais rápido que o fluxo em sequência', async () => {
     const chunk = 10;
     const size = chunk * 16;
     const run = async (mode: 'seq' | number) => {
       const cdn = fakeCdn(size, { latency: 20 });
-      const slowSink = () => { const t = Date.now(); while (Date.now() - t < 4) { /* consumidor ocupa a CPU */ } };
-      const t0 = performance.now();
-      if (mode === 'seq') await pumpRanges('u', slowSink, { range: cdn.range, chunk });
-      else await pumpSegmented('u', slowSink, { range: cdn.range, chunk, concurrency: mode });
-      return performance.now() - t0;
+      // o consumidor "gasta" 4 ms de relógio falso por faixa, enquanto as outras faixas seguem chegando
+      const slowSink = () => { vi.advanceTimersByTime(4); };
+      const t0 = Date.now();
+      let done = false;
+      const p = mode === 'seq'
+        ? pumpRanges('u', slowSink, { range: cdn.range, chunk })
+        : pumpSegmented('u', slowSink, { range: cdn.range, chunk, concurrency: mode });
+      void p.then(() => { done = true; }, () => { done = true; });
+      while (!done) await vi.advanceTimersByTimeAsync(1);
+      await p;
+      return Date.now() - t0;
     };
-    await run('seq'); // aquecimento
     const seq = await run('seq');
     const two = await run(2);
     const three = await run(3);
-    console.log(`[medição imdb] sequencial=${seq.toFixed(0)}ms  2 faixas=${two.toFixed(0)}ms  3 faixas=${three.toFixed(0)}ms`);
+    console.log(`[medição imdb] sequencial=${seq}ms  2 faixas=${two}ms  3 faixas=${three}ms (relógio falso)`);
     expect(two).toBeLessThan(seq * 0.75);
-    expect(three).toBeLessThan(two * 1.1);
-  }, 20_000);
+    expect(three).toBeLessThanOrEqual(two);
+  });
+});
+
+describe('prazo de silêncio da rede (não do pedido inteiro)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const slowRange = (progressEvery: number | null, totalMs: number): RangeFn => (_u, from, to, _s, onProgress) => new Promise((resolve) => {
+    if (progressEvery) for (let t = progressEvery; t < totalMs; t += progressEvery) setTimeout(() => onProgress?.(), t);
+    setTimeout(() => resolve({ bytes: new Uint8Array(Math.min(to + 1, 20) - from), total: 20, status: 206, start: from, validator: '"v"' }), totalMs);
+  });
+
+  it('faixa lenta que continua recebendo dados passa de 30 s sem estourar', async () => {
+    const got: number[] = [];
+    const run = pumpRanges('u', c => got.push(...c), { range: slowRange(10_000, 70_000), chunk: 20 });
+    await vi.advanceTimersByTimeAsync(71_000);
+    await run;
+    expect(got.length).toBe(20);
+  });
+
+  it('segmentado: faixas lentas com progresso também não estouram', async () => {
+    const run = pumpSegmented('u', () => {}, { range: slowRange(10_000, 45_000), chunk: 10, concurrency: 2 });
+    await vi.advanceTimersByTimeAsync(200_000);
+    await run;
+  });
+
+  it('silêncio de 30 s ainda estoura com NetworkTimeoutError', async () => {
+    const run = expect(pumpRanges('u', () => {}, { range: slowRange(null, 120_000), chunk: 20 })).rejects.toBeInstanceOf(NetworkTimeoutError);
+    await vi.advanceTimersByTimeAsync(100_000); // 3 tentativas de 30 s de silêncio
+    await run;
+  });
+
+  it('xhrRange: prazo reinicia a cada onprogress e estoura sem dados', async () => {
+    const xhrs: { onprogress?: (() => void) | null; aborted: boolean }[] = [];
+    class FakeXhr {
+      readyState = 0; status = 206; response = new ArrayBuffer(0); responseType = ''; aborted = false;
+      onreadystatechange: (() => void) | null = null; onload: (() => void) | null = null; onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null; onprogress: (() => void) | null = null;
+      open() {} setRequestHeader() {} getResponseHeader() { return null; }
+      abort() { this.aborted = true; this.onabort?.(); }
+      send() { xhrs.push(this); }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+    try {
+      const alive = xhrRange('u', 0, 9);
+      await vi.advanceTimersByTimeAsync(25_000);
+      xhrs[0].onprogress?.();
+      await vi.advanceTimersByTimeAsync(25_000); // 50 s no total, mas 25 s desde o último dado
+      expect(xhrs[0].aborted).toBe(false);
+      const stalled = expect(alive).rejects.toBeInstanceOf(NetworkTimeoutError);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await stalled;
+      expect(xhrs[0].aborted).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
 });
 
 vi.setConfig({ testTimeout: 20_000 });

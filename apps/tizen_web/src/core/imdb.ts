@@ -119,22 +119,35 @@ export interface RangeResult {
   lastModified?: string;
 }
 
-export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal) => Promise<RangeResult>;
+/** onProgress avisa que chegaram dados: o prazo de 30 s é de silêncio na rede, não do pedido inteiro. */
+export type RangeFn = (url: string, from: number, to: number, signal?: AbortSignal, onProgress?: () => void) => Promise<RangeResult>;
 
 export class RangeUnsupportedError extends Error {
   constructor() { super('servidor não aceita pedidos por faixa'); this.name = 'RangeUnsupportedError'; }
 }
 
+export class NetworkTimeoutError extends Error {
+  constructor() { super('tempo esgotado'); this.name = 'NetworkTimeoutError'; }
+}
+
 const NETWORK_IDLE_MS = 30_000;
 
-/** Cada espera de rede tem prazo próprio e cancela também o transporte. */
-async function networkWait<T>(work: Promise<T>, abort: () => void, signal?: AbortSignal): Promise<T> {
+/**
+ * Cada espera de rede tem prazo próprio e cancela também o transporte. Com watch, o prazo reinicia a cada
+ * watch.touch() (progresso do download): faixas grandes em link lento não estouram enquanto chegam dados.
+ */
+async function networkWait<T>(work: Promise<T>, abort: () => void, signal?: AbortSignal, watch?: { touch?: () => void }): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([abortable(work, signal), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { reject(new Error('tempo esgotado')); abort(); }, NETWORK_IDLE_MS);
+      const arm = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => { reject(new NetworkTimeoutError()); abort(); }, NETWORK_IDLE_MS);
+      };
+      arm();
+      if (watch) watch.touch = arm;
     })]);
-  } finally { if (timer !== undefined) clearTimeout(timer); }
+  } finally { if (timer !== undefined) clearTimeout(timer); if (watch) watch.touch = undefined; }
 }
 
 function networkScope(parent?: AbortSignal) {
@@ -146,17 +159,25 @@ function networkScope(parent?: AbortSignal) {
 }
 
 /** Pedido de faixa por XMLHttpRequest (TVs antigas sem fluxo de resposta). */
-export const xhrRange: RangeFn = (url, from, to, signal) =>
+export const xhrRange: RangeFn = (url, from, to, signal, onProgress) =>
   new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('GET', url, true);
     xhr.responseType = 'arraybuffer';
-    xhr.timeout = NETWORK_IDLE_MS;
+    // Prazo de silêncio (reinicia a cada pedaço recebido), e não de duração total do pedido.
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const clearIdle = (): void => { if (idle !== undefined) clearTimeout(idle); idle = undefined; };
+    const armIdle = (): void => {
+      clearIdle();
+      idle = setTimeout(() => { signal?.removeEventListener('abort', onAbort); xhr.onabort = null; xhr.abort(); reject(new NetworkTimeoutError()); }, NETWORK_IDLE_MS);
+    };
+    xhr.onprogress = () => { armIdle(); onProgress?.(); };
     xhr.setRequestHeader('Range', `bytes=${from}-${to}`);
     const onAbort = () => xhr.abort();
     signal?.addEventListener('abort', onAbort);
     let rejectedWhole = false;
     xhr.onreadystatechange = () => {
+      armIdle();
       if (xhr.readyState === 2 && xhr.status === 200) {
         rejectedWhole = true;
         signal?.removeEventListener('abort', onAbort);
@@ -165,6 +186,7 @@ export const xhrRange: RangeFn = (url, from, to, signal) =>
       }
     };
     xhr.onload = () => {
+      clearIdle();
       signal?.removeEventListener('abort', onAbort);
       if (xhr.status !== 200 && xhr.status !== 206) return reject(new Error(`HTTP ${xhr.status}`));
       const cr = xhr.getResponseHeader('Content-Range') ?? '';
@@ -174,10 +196,10 @@ export const xhrRange: RangeFn = (url, from, to, signal) =>
       const validator = etag && !/^W\//i.test(etag) ? etag : xhr.getResponseHeader('last-modified');
       resolve({ bytes, total: m ? Number(m[2]) : xhr.status === 200 ? bytes.length : 0, status: xhr.status, start: m ? Number(m[1]) : undefined, validator: validator || undefined, etag: etag || undefined, lastModified: xhr.getResponseHeader('last-modified') || undefined });
     };
-    xhr.onerror = () => { signal?.removeEventListener('abort', onAbort); reject(new Error('falha de rede')); };
-    xhr.onabort = () => { signal?.removeEventListener('abort', onAbort); if (!rejectedWhole) reject(new Error('cancelado')); };
-    xhr.ontimeout = () => { signal?.removeEventListener('abort', onAbort); xhr.onabort = null; xhr.abort(); reject(new Error('tempo esgotado')); };
+    xhr.onerror = () => { clearIdle(); signal?.removeEventListener('abort', onAbort); reject(new Error('falha de rede')); };
+    xhr.onabort = () => { clearIdle(); signal?.removeEventListener('abort', onAbort); if (!rejectedWhole) reject(new Error('cancelado')); };
     xhr.send();
+    armIdle();
   });
 
 /** Maior pedaço entregue ao núcleo de uma vez (uma faixa de 8 MB travaria a TV por segundos). */
@@ -232,7 +254,8 @@ export async function pumpRanges(
     let r: RangeResult | undefined;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        r = await networkWait(o.range(url, from, from + chunk - 1, o.signal), () => o.abort?.(), o.signal);
+        const watch: { touch?: () => void } = {};
+        r = await networkWait(o.range(url, from, from + chunk - 1, o.signal, () => watch.touch?.()), () => o.abort?.(), o.signal, watch);
         break;
       } catch (error) {
         if (o.signal?.aborted || error instanceof RangeUnsupportedError || attempt === 2) throw error;
@@ -257,6 +280,7 @@ export async function pumpRanges(
 export const DEFAULT_SEGMENTS = 2;
 export const MAX_SEGMENTS = 3;
 const SEGMENTS_KEY = 'imdb-segments';
+const CHUNK_KEY = 'imdb-chunk-mb';
 
 export function clampSegments(n: unknown): number {
   const v = Math.floor(Number(n));
@@ -321,7 +345,8 @@ export async function pumpSegmented(
     for (let attempt = 0; ; attempt++) {
       const piece = networkScope(scope.signal);
       try {
-        const r = await networkWait(o.range(url, from, from + chunk - 1, piece.signal), piece.abort, piece.signal);
+        const watch: { touch?: () => void } = {};
+        const r = await networkWait(o.range(url, from, from + chunk - 1, piece.signal, () => watch.touch?.()), piece.abort, piece.signal, watch);
         if (r.status !== 206 || r.start !== from || !r.total) throw new RangeUnsupportedError();
         if (idx > 0 && (r.total !== total || validator !== r.validator)) throw new RangeChangedError();
         const expected = Math.min(chunk, r.total - from);
@@ -549,6 +574,8 @@ export interface ImdbDeps {
   nowSec: () => number;
   /** Pasta local com os .gz (somente DEV no PC). */
   localDir: () => string;
+  /** Modo leve ativo? alse libera 3 faixas e faixas de 4 MB; ausente/	rue mantém 2 faixas de 8 MB. */
+  light?: () => boolean;
   /** Pedido de faixa (substituível nos testes). */
   range?: RangeFn;
   onChange?: () => void;
@@ -828,7 +855,14 @@ export class ImdbManager {
 
   /** Faixas simultâneas (chave `imdb-segments` do armazenamento; padrão 2, máximo 3, 1 desliga). */
   private segments(): number {
-    return clampSegments(this.d.store.load<number>(SEGMENTS_KEY, DEFAULT_SEGMENTS));
+    const n = clampSegments(this.d.store.load<number>(SEGMENTS_KEY, DEFAULT_SEGMENTS));
+    // 3 faixas só fora do Modo leve (e quando o chamador informa isso): sem a informação, vale o padrão conservador.
+    return this.d.light?.() === false ? n : Math.min(n, DEFAULT_SEGMENTS);
+  }
+
+  /** Faixas de 4 MB (chave imdb-chunk-mb = 4) também só fora do Modo leve; o padrão são 8 MB. */
+  private chunkBytes(): number {
+    return this.d.light?.() === false && Number(this.d.store.load<number>(CHUNK_KEY, 8)) === 4 ? 4 * 1024 * 1024 : RANGE_CHUNK;
   }
 
   /** `false` depois que o servidor mostrou não aceitar Range: não repete a sondagem a cada arquivo. */
@@ -849,13 +883,18 @@ export class ImdbManager {
     if (concurrency < 2 || this.segmentsOk === false || this.d.localDir().trim() || !(this.d.range || typeof XMLHttpRequest !== 'undefined')) return false;
     try {
       await pumpSegmented(this.d.net.resolve(url), sink, {
-        range: this.d.range ?? xhrRange, concurrency, signal, onBytes,
+        range: this.d.range ?? xhrRange, concurrency, chunk: this.chunkBytes(), signal, onBytes,
         onHead: h => onRes?.(headResponse(h)),
       });
       this.segmentsOk = true;
       return true;
     } catch (error) {
-      if (!(error instanceof SegmentedFallbackError)) throw error;
+      if (!(error instanceof SegmentedFallbackError)) {
+        // Estouro de prazo numa faixa além da primeira: a rede não sustenta as conexões simultâneas. Esta execução falha
+        // (já entregou bytes) e a nova tentativa usa o fluxo único.
+        if (error instanceof NetworkTimeoutError) this.segmentsOk = false;
+        throw error;
+      }
       if (error.definitive) this.segmentsOk = false;
       return false;
     }

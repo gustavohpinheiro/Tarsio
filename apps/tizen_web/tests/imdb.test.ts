@@ -11,6 +11,7 @@ import {
   estimateMb,
   finishImdbAttempt,
   ImdbManager,
+  NetworkTimeoutError,
   planIsEmpty,
   pumpRanges,
   xhrRange,
@@ -512,6 +513,47 @@ describe('ImdbManager', () => {
     expect(m.state.error).toBeNull();
     expect(range).not.toHaveBeenCalled();
     expect(n.calls.length).toBe(3);
+  });
+
+  it('estouro de prazo numa faixa além da primeira: esta execução falha e a nova tentativa usa o fluxo único', async () => {
+    const MB8 = 8 * 1024 * 1024;
+    const c = fakeCore(5, 0);
+    const n = fakeNet({ headers: { etag: '"x"' } });
+    const range = vi.fn<RangeFn>(async (url, from) => {
+      if (from > 0) throw new NetworkTimeoutError();
+      return { bytes: new Uint8Array(MB8), total: 2 * MB8, status: 206, start: from, validator: '"v1"', etag: '"v1"' };
+    });
+    const m = segmentedManager(c, n, range);
+    await m.run(m.userPlan(false));
+    expect(m.state.error).toMatch(/tempo esgotado/);
+    expect(n.calls).toEqual([]);
+    const callsBefore = range.mock.calls.length;
+    await m.run(m.userPlan(false));
+    expect(m.state.error).toBeNull();
+    expect(range.mock.calls.length).toBe(callsBefore); // não sondou de novo: fluxo único
+    expect(n.calls.length).toBe(3);
+  });
+
+  it('3 faixas só fora do Modo leve; sem a informação vale o padrão de 2', async () => {
+    const MB8 = 8 * 1024 * 1024;
+    const maxFor = async (light: (() => boolean) | undefined) => {
+      let active = 0; let max = 0;
+      const range: RangeFn = async (url, from, to) => {
+        active++; max = Math.max(max, active);
+        await new Promise(r => setTimeout(r, 5));
+        active--;
+        const total = url.endsWith('akas.tsv.gz') ? 6 * MB8 : 10;
+        return { bytes: new Uint8Array(Math.max(0, Math.min(to + 1, total) - from)), total, status: 206, start: from, validator: '"v"', etag: '"v"' };
+      };
+      const store = new Store(new MemoryKV()); store.save('imdb-segments', 3);
+      const m = new ImdbManager({ core: fakeCore(5, 0).core, net: fakeNet().net, store, blobs: new MemoryBlobStore(), nowSec: () => NOW, localDir: () => '', range, ...(light ? { light } : {}) });
+      await m.run(m.userPlan(false));
+      expect(m.state.error).toBeNull();
+      return max;
+    };
+    expect(await maxFor(undefined)).toBe(2);
+    expect(await maxFor(() => true)).toBe(2);
+    expect(await maxFor(() => false)).toBe(3);
   });
 
   it('não grava assinatura de notas quando o corpo falha', async () => {
