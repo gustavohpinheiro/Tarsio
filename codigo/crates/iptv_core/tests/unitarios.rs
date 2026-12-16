@@ -510,7 +510,7 @@ fn t_a4_casamento_aproximado_e_limiar() {
 }
 
 #[test]
-fn t_a4_desempate_por_programas_futuros() {
+fn t_a4_nome_exato_precede_nome_sem_sufixo() {
     let canais = vec![chan("Canal Exemplo", None, "http://exemplo.invalid/1")];
     let epg = vec![
         EpgChannel {
@@ -525,7 +525,7 @@ fn t_a4_desempate_por_programas_futuros() {
         },
     ];
     let m = match_channels(&canais, &epg);
-    assert_eq!(m[0].epg_id, "b");
+    assert_eq!(m[0].epg_id, "a");
     assert_eq!(m[0].kind, MatchKind::Name);
 }
 

@@ -373,6 +373,14 @@ CREATE INDEX idx_tmdb_matches_imdb ON tmdb_matches (imdb_id);
 CREATE INDEX idx_imdb_ratings_imdb ON imdb_ratings (imdb_id);
 ";
 
+const V12_EPG_SCANS: &str = "
+CREATE TABLE epg_channel_scans (
+    source_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    PRIMARY KEY (source_id, channel_id)
+) WITHOUT ROWID;
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -386,6 +394,7 @@ pub const MIGRATIONS: &[&str] = &[
     V9_EPG_ROBUSTO,
     V10_METADADOS,
     V11_IMDB_IDS,
+    V12_EPG_SCANS,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.

@@ -33,4 +33,5 @@ pub mod secrets;
 pub mod timeutil;
 pub mod tracks;
 pub mod xmltv;
+pub mod xmltv_stream;
 pub mod xtream;

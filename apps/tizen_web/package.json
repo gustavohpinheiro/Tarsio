@@ -21,6 +21,7 @@
     "test:foco": "node tests/focus-bench.mjs",
     "test:ator-ui": "node tests/actor-ui.mjs",
     "typecheck": "tsc --noEmit",
+    "demo": "node demo/servir-demo.mjs",
     "package:tizen": "node tests/worker-url-build.mjs && node scripts/package-tizen.mjs",
     "teste:tv": "node scripts/teste-tv.mjs",
     "tv:deploy": "node devtools/tv/deploy.mjs",

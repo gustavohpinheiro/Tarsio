@@ -257,7 +257,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
     val watching = snap.screen == ScreenId.PLAYER || playbackStatus.active
     LaunchedEffect(watching) {
         while (watching) {
-            withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause() }
+            withContext(Dispatchers.IO) { core.imdbPause(); core.tmdbPause(); core.cancelEpgRefreshes() }
             delay(1000)
         }
     }
@@ -274,7 +274,9 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
 
     // Uma janela de manutenção: fontes em sequência com as notas, sem sobreposição.
     LaunchedEffect(Unit) {
-        core.refreshEpgIfStale()
+        // Não abre conexão com o provedor ao reabrir o app já reproduzindo.
+        val playingAtStart = app.playback.status.value.active || core.state.value.screen == ScreenId.PLAYER
+        if (!playingAtStart) core.refreshEpgIfStale()
         var automaticImdb = false
         while (true) {
             while (withContext(Dispatchers.IO) { core.imdbStatus().running }) {
@@ -287,6 +289,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
             withContext(Dispatchers.IO) {
                 runCatching { core.tmdbLoadStoredKey() }
                 val playing = app.playback.status.value.active || core.state.value.screen == ScreenId.PLAYER
+                if (!playing) core.refreshEpgIfStale()
                 automaticImdb = runCatching { core.imdbMaintenanceCheckWithPlayback(playing) }.getOrDefault(false)
             }
             if (!automaticImdb) delay(60_000)
