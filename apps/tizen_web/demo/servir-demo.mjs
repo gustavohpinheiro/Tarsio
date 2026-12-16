@@ -28,7 +28,8 @@ export function iniciarDemo(listenPort = port) {
       } else if (path === '/epg.xml') {
         res.writeHead(200, { ...cors, 'Content-Type': types['.xml'] }).end(gerarEpg());
       } else if (/^\/(covers|logos)\/[\w.-]+\.png$/.test(path) && !normalize(path).includes('..' + sep)) {
-        res.writeHead(200, { ...cors, 'Content-Type': types['.png'] }).end(await readFile(join(root, path)));
+        const body = await readFile(join(root, path));
+        res.writeHead(200, { ...cors, 'Content-Type': types['.png'] }).end(body);
       } else {
         res.writeHead(404, cors).end('not found');
       }
