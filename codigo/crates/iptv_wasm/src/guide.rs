@@ -13,7 +13,7 @@ use iptv_core::epg_topics::{
 };
 use iptv_core::model::{Channel, Programme};
 use iptv_core::xmltv::{self, XmltvItem, XmltvReader};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Descrições longas são cortadas para poupar memória em TVs.
 const MAX_DESC_CHARS: usize = 240;
@@ -38,7 +38,7 @@ pub struct ImportStats {
     pub incomplete: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ChannelBinding {
     pub source_id: String,
     pub source_name: String,
@@ -46,6 +46,28 @@ pub struct ChannelBinding {
     pub epg_display_name: String,
     pub method: MatchKind,
     pub timeshift_secs: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CachedBinding {
+    pub channel_id: String,
+    pub binding: Option<ChannelBinding>,
+    /// Impressão do canal quando casou (nome, ids, grupo, painel/stream): canal renomeado com o mesmo id é recasado.
+    #[serde(default)]
+    pub fp: u64,
+}
+
+/// Impressão estável (FNV-1a) do que influencia o casamento de um canal; a URL entra só como referência sem credenciais.
+pub fn channel_fingerprint(ch: &Channel) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let reference = iptv_core::m3u::xtream_ref_url(&ch.url).unwrap_or_default();
+    for part in [ch.name.as_str(), ch.tvg_id.as_deref().unwrap_or(""), ch.tvg_name.as_deref().unwrap_or(""), ch.group.as_deref().unwrap_or(""), reference.as_str()] {
+        for byte in part.bytes().chain(std::iter::once(0x1f)) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash | 1
 }
 
 #[derive(Clone, Serialize)]
@@ -90,6 +112,12 @@ pub struct SourceGuide {
     pub pruned: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct GuidePageItem {
+    pub channel: EpgChannel,
+    pub programmes: Vec<Programme>,
+}
+
 impl SourceGuide {
     fn from_raw(
         channels: Vec<EpgChannel>,
@@ -115,7 +143,9 @@ impl SourceGuide {
 /// Importação em fatias de uma fonte XMLTV (sem inchar a janela do fuso).
 pub struct GuideSourceJob {
     pub source_id: String,
-    reader: XmltvReader<Box<dyn BufRead>>,
+    reader: Option<XmltvReader<Box<dyn BufRead>>>,
+    stream: Option<iptv_core::xmltv_stream::XmltvStream>,
+    incomplete: bool,
     channels: Vec<EpgChannel>,
     programmes_by_epg: HashMap<String, Vec<Programme>>,
     has_from: bool,
@@ -167,7 +197,9 @@ impl GuideSourceJob {
         };
         Ok(Self {
             source_id,
-            reader: XmltvReader::new(input),
+            reader: Some(XmltvReader::new(input)),
+            stream: None,
+            incomplete: false,
             channels: Vec::with_capacity(expected_channels),
             programmes_by_epg: HashMap::with_capacity(expected_channels),
             has_from,
@@ -186,39 +218,69 @@ impl GuideSourceJob {
         })
     }
 
+    pub fn new_stream(source_id: String, keep_from: i64, keep_to: i64, offset_minutes: i32, now: i64) -> Result<Self, String> {
+        let mut job = Self::new(source_id, b"<tv></tv>", keep_from, keep_to, offset_minutes, now)?;
+        job.reader = None;
+        job.stream = Some(iptv_core::xmltv_stream::XmltvStream::default());
+        Ok(job)
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let items = self.stream.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.push(bytes)
+            .map_err(|e| format!("{}: {e}", epg_err::INVALID_XML))?;
+        for item in items { self.accept(item); }
+        Ok(())
+    }
+
+    pub fn end_stream(&mut self) -> Result<(), String> {
+        let (items, incomplete) = self.stream.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.finish()
+            .map_err(|e| format!("{}: {e}", epg_err::INVALID_XML))?;
+        for item in items { self.accept(item); }
+        self.incomplete = incomplete;
+        self.stream = None;
+        self.phase = 1;
+        self.pos = 0;
+        Ok(())
+    }
+
+    pub fn adopt_page(&mut self, json: &str) -> Result<(), String> {
+        let page: Vec<GuidePageItem> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
+        for entry in page {
+            self.accept(XmltvItem::Channel(iptv_core::xmltv::XmltvChannel { id: entry.channel.id, display_names: entry.channel.display_names, icon: None }));
+            for programme in entry.programmes { self.accept(XmltvItem::Programme(programme)); }
+        }
+        Ok(())
+    }
+
+    pub fn end_adopt(&mut self) {
+        self.stream = None; self.phase = 1; self.pos = 0;
+    }
+
+    fn accept(&mut self, item: XmltvItem) {
+        match item {
+            XmltvItem::Channel(ch) => self.channels.push(EpgChannel::from(&ch)),
+            XmltvItem::Programme(mut p) => {
+                self.programmes += 1;
+                if p.stop <= p.start { self.skipped_invalid += 1; return; }
+                if (self.has_from && p.stop <= self.eff_from) || (self.has_to && p.start >= self.eff_to) { return; }
+                if let Some(d) = p.desc.as_mut() { truncate_chars(d, MAX_DESC_CHARS); }
+                self.kept += 1;
+                use std::collections::hash_map::Entry;
+                match self.programmes_by_epg.entry(p.channel_id.clone()) {
+                    Entry::Occupied(mut entry) => entry.get_mut().push(p),
+                    Entry::Vacant(entry) => { self.keys.push(p.channel_id.clone()); entry.insert(vec![p]); }
+                }
+            }
+        }
+    }
+
     pub fn step(&mut self, limit: usize) -> Result<bool, String> {
         let limit = limit.max(1);
         match self.phase {
             0 => {
                 for _ in 0..limit {
-                    match self.reader.next() {
-                        Some(Ok(XmltvItem::Channel(ch))) => {
-                            self.channels.push(EpgChannel::from(&ch));
-                        }
-                        Some(Ok(XmltvItem::Programme(mut p))) => {
-                            self.programmes += 1;
-                            if p.stop <= p.start {
-                                self.skipped_invalid += 1;
-                                continue;
-                            }
-                            if (self.has_from && p.stop <= self.eff_from)
-                                || (self.has_to && p.start >= self.eff_to)
-                            {
-                                continue;
-                            }
-                            if let Some(d) = p.desc.as_mut() {
-                                truncate_chars(d, MAX_DESC_CHARS);
-                            }
-                            self.kept += 1;
-                            use std::collections::hash_map::Entry;
-                            match self.programmes_by_epg.entry(p.channel_id.clone()) {
-                                Entry::Occupied(mut entry) => entry.get_mut().push(p),
-                                Entry::Vacant(entry) => {
-                                    self.keys.push(p.channel_id.clone());
-                                    entry.insert(vec![p]);
-                                }
-                            }
-                        }
+                    match self.reader.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.next() {
+                        Some(Ok(item)) => self.accept(item),
                         None => {
                             self.pos = 0;
                             self.phase = 1;
@@ -274,7 +336,7 @@ impl GuideSourceJob {
     }
 
     pub fn finish(self) -> (String, SourceGuide, ImportStats) {
-        let incomplete = self.reader.stats().incomplete;
+        let incomplete = self.reader.as_ref().map_or(self.incomplete, |r| r.stats().incomplete);
         let mut channels = self.channels;
         if self.index.is_none() {
             for ch in &mut channels {
@@ -313,6 +375,8 @@ pub struct RematchJob {
     overrides_by_source: HashMap<String, HashMap<String, String>>,
     all_overrides: HashMap<String, ManualEpgBinding>,
     bindings: HashMap<String, ChannelBinding>,
+    scanned: HashSet<String>,
+    incremental: bool,
     prune_shadowed: bool,
 }
 
@@ -354,8 +418,15 @@ impl RematchJob {
             overrides_by_source,
             all_overrides: overrides.clone(),
             bindings: HashMap::new(),
+            scanned: HashSet::new(),
+            incremental: false,
             prune_shadowed,
         }
+    }
+
+    pub fn incremental(mut self) -> Self {
+        self.incremental = true;
+        self
     }
 
     pub fn step(&mut self, limit: usize, guide: &Guide, live: &[Channel]) -> bool {
@@ -363,6 +434,13 @@ impl RematchJob {
         let end = (self.pos + limit).min(live.len());
         let empty_map = HashMap::new();
         for ch in &live[self.pos..end] {
+            self.scanned.insert(ch.id.clone());
+            if self.incremental && guide.matched_channels.contains(&ch.id) {
+                if let Some(binding) = guide.bindings.get(&ch.id) {
+                    self.bindings.insert(ch.id.clone(), binding.clone());
+                }
+                continue;
+            }
             if let Some(binding) = bind_channel_with_precomputed(
                 ch,
                 guide,
@@ -380,6 +458,7 @@ impl RematchJob {
 
     pub fn finish(self, guide: &mut Guide, sources: &[EpgSourceConfig]) -> usize {
         guide.bindings = self.bindings;
+        guide.matched_channels = self.scanned;
         guide.topic_ready = false;
         guide.topic_items.clear();
         if self.prune_shadowed {
@@ -513,6 +592,7 @@ impl GuideJob {
             channel_count: stats.epg_channels as u64,
             programme_count: stats.kept,
             last_error: None,
+                panel: None,
         };
         let srcs = [src_cfg];
         let ovs = HashMap::new();
@@ -527,6 +607,7 @@ impl GuideJob {
 pub struct Guide {
     pub sources: HashMap<String, SourceGuide>,
     pub bindings: HashMap<String, ChannelBinding>,
+    matched_channels: HashSet<String>,
     topic_items: Vec<TopicIndexedItem>,
     topic_pos: usize,
     topic_window_now: i64,
@@ -534,6 +615,40 @@ pub struct Guide {
 }
 
 impl Guide {
+    pub fn match_batch(&self, channels: &[Channel], sources: &[EpgSourceConfig], overrides: &HashMap<String, ManualEpgBinding>) -> Vec<CachedBinding> {
+        let mut job = RematchJob::new(self, sources, overrides, false);
+        job.step(channels.len().max(1), self, channels);
+        channels.iter().map(|ch| CachedBinding { channel_id: ch.id.clone(), binding: job.bindings.remove(&ch.id), fp: channel_fingerprint(ch) }).collect()
+    }
+
+    pub fn cached_binding(&self, ch: &Channel) -> Option<CachedBinding> {
+        self.matched_channels.contains(&ch.id).then(|| CachedBinding { channel_id: ch.id.clone(), binding: self.bindings.get(&ch.id).cloned(), fp: channel_fingerprint(ch) })
+    }
+
+    pub fn restore_binding(&mut self, entry: CachedBinding) -> Result<(), String> {
+        if let Some(binding) = &entry.binding {
+            let source = self.sources.get(&binding.source_id).ok_or(epg_err::UNKNOWN_SOURCE)?;
+            if !source.by_id.contains_key(&binding.epg_id) { return Err(epg_err::UNKNOWN_CHANNEL.into()); }
+        }
+        self.matched_channels.insert(entry.channel_id.clone());
+        if let Some(binding) = entry.binding { self.bindings.insert(entry.channel_id, binding); }
+        Ok(())
+    }
+
+    /// Informa a cada índice o painel de origem do guia derivado (só ele casa por id de stream).
+    pub fn apply_panels(&mut self, sources: &[EpgSourceConfig]) {
+        for (id, sg) in &mut self.sources {
+            let panel = sources.iter().find(|s| &s.id == id).and_then(|s| s.panel.clone());
+            sg.index.set_panel(panel);
+        }
+    }
+
+    pub fn is_matched(&self, id: &str) -> bool { self.matched_channels.contains(id) }
+
+    pub fn clear_bindings(&mut self) {
+        self.bindings.clear(); self.matched_channels.clear(); self.topic_ready = false; self.topic_items.clear();
+    }
+
     pub fn total_epg_channels(&self) -> usize {
         self.sources.values().map(|s| s.channels.len()).sum()
     }
@@ -541,6 +656,7 @@ impl Guide {
     pub fn clear(&mut self) {
         self.sources.clear();
         self.bindings.clear();
+        self.matched_channels.clear();
         self.topic_items.clear();
         self.topic_pos = 0;
         self.topic_ready = false;
@@ -548,12 +664,14 @@ impl Guide {
 
     pub fn clear_source(&mut self, source_id: &str) {
         self.sources.remove(source_id);
+        self.matched_channels.clear();
         self.topic_ready = false;
         self.topic_items.clear();
     }
 
     pub fn set_source_data(&mut self, source_id: String, data: SourceGuide) {
         self.sources.insert(source_id, data);
+        self.matched_channels.clear();
         self.topic_ready = false;
         self.topic_items.clear();
     }

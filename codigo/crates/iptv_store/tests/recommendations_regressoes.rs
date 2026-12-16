@@ -182,3 +182,101 @@ fn contexto_e_reaproveitado_e_invalidado_quando_o_gosto_muda() {
     let got = ids(&store.recommendations(1, 1000, 20).unwrap());
     assert_eq!(got, vec![ids_[1].clone()]);
 }
+
+#[test]
+fn votos_negativos_em_series_alem_do_limite_nao_voltam() {
+    let (mut store, catalog) = store_from(&series_text(330, 1));
+    let mut all: Vec<String> = catalog.series.iter().map(|s| s.id.clone()).collect();
+    all.sort();
+    // Os 👎 têm os menores ids (vencem empates) e pesam menos que os 300 sinais fortes.
+    let disliked: HashSet<String> = all[..10].iter().cloned().collect();
+    for id in &all[..10] {
+        store.set_preference(1, "s", CategoryKind::Series, id, -1).unwrap();
+    }
+    for id in &all[10..310] {
+        store.set_preference(1, "s", CategoryKind::Series, id, 1).unwrap();
+        store.add_favorite(1, "s", CategoryKind::Series, id).unwrap();
+    }
+    let got = ids(&store.recommendations(1, now(), 20).unwrap());
+    assert!(!got.is_empty());
+    assert!(got.iter().all(|id| !disliked.contains(id)), "série 👎 voltou: {got:?}");
+}
+
+#[test]
+fn contexto_guardado_acompanha_outro_store_no_mesmo_arquivo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recs.sqlite");
+    let mut writer = Store::open(&path).unwrap();
+    writer
+        .add_source(&Source {
+            id: "s".into(),
+            name: "s".into(),
+            kind: SourceKind::M3uFile,
+            url: "file".into(),
+            username: None,
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        })
+        .unwrap();
+    let text = "#EXTM3U\n#EXTINF:-1 group-title=\"Ação\",Origem\nhttp://h/movie/a.mp4\n#EXTINF:-1 group-title=\"Drama\",Alvo\nhttp://h/movie/b.mp4\n";
+    let catalog = Catalog::from_m3u(parse_catalog(text.as_bytes(), None, "s").catalog);
+    writer.refresh_source("s", &catalog).unwrap();
+    let id = |t: &str| catalog.vod.iter().find(|v| v.title == t).unwrap().id.clone();
+    let (origin, target) = (id("Origem"), id("Alvo"));
+    learn(&mut writer, &origin, 28);
+    learn(&mut writer, &target, 35);
+    writer.set_progress(1, "s", CategoryKind::Vod, &origin, 50, Some(100)).unwrap();
+    let reader = Store::open(&path).unwrap();
+    assert!(reader.recommendations(1, 1000, 20).unwrap().is_empty());
+    // O escritor muda o gosto: o leitor, com contexto já guardado, precisa ver.
+    learn(&mut writer, &target, 28);
+    assert_eq!(ids(&reader.recommendations(1, 1000, 20).unwrap()), vec![target.clone()]);
+    // E também um voto negativo, dado por outra conexão.
+    writer.set_preference(1, "s", CategoryKind::Vod, &target, -1).unwrap();
+    assert!(reader.recommendations(1, 1000, 20).unwrap().is_empty());
+    // Mudança de progresso do outro lado.
+    writer.set_preference(1, "s", CategoryKind::Vod, &target, 1).unwrap();
+    writer.set_progress(1, "s", CategoryKind::Vod, &origin, 100, Some(100)).unwrap();
+    let again = ids(&reader.recommendations(1, 1000, 20).unwrap());
+    assert!(!again.contains(&origin));
+}
+
+#[test]
+fn favorito_ou_voto_da_serie_nao_vira_episodio_de_outra_quando_os_ids_colidem() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("colisao.sqlite");
+    let mut store = Store::open(&path).unwrap();
+    store
+        .add_source(&Source {
+            id: "s".into(),
+            name: "s".into(),
+            kind: SourceKind::M3uFile,
+            url: "file".into(),
+            username: None,
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        })
+        .unwrap();
+    let catalog = Catalog::from_m3u(parse_catalog(series_text(12, 2).as_bytes(), None, "s").catalog);
+    store.refresh_source("s", &catalog).unwrap();
+    let mut all: Vec<String> = catalog.series.iter().map(|s| s.id.clone()).collect();
+    all.sort();
+    let (seed_id, disliked, other) = (all[0].clone(), all[1].clone(), all[2].clone());
+    // Xtream: o id de um episódio de `other` passa a ser igual ao id da série `disliked`.
+    let episode = catalog.episodes.iter().find(|e| e.series_id == other).unwrap().id.clone();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE episodes SET id = ?1 WHERE id = ?2", [&disliked, &episode])
+        .unwrap();
+    for ep in catalog.episodes.iter().filter(|e| e.series_id == seed_id) {
+        store.set_progress(1, "s", CategoryKind::Series, &ep.id, 100, Some(100)).unwrap();
+    }
+    store.set_preference(1, "s", CategoryKind::Series, &seed_id, 1).unwrap();
+    store.add_favorite(1, "s", CategoryKind::Series, &seed_id).unwrap();
+    store.set_preference(1, "s", CategoryKind::Series, &disliked, -1).unwrap();
+    let got = ids(&store.recommendations(1, now(), 20).unwrap());
+    assert!(!got.is_empty());
+    assert!(!got.contains(&disliked), "série com 👎 voltou: {got:?}");
+}

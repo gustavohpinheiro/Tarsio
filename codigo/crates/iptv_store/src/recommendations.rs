@@ -343,6 +343,8 @@ impl Store {
              LEFT JOIN favorites f ON f.profile_id = ?1 AND f.source_id = k.source_id AND f.kind = k.kind AND f.item_key = k.item_key
              LEFT JOIN preferences pr ON pr.profile_id = ?1 AND pr.source_id = k.source_id AND pr.kind = k.kind AND pr.item_key = k.item_key
              LEFT JOIN episodes ep ON k.kind = 'series' AND ep.source_id = k.source_id AND ep.id = k.item_key
+                  AND NOT EXISTS (SELECT 1 FROM series sr WHERE sr.source_id = k.source_id AND sr.id = k.item_key
+                                  AND sr.generation = (SELECT generation FROM sources WHERE id = k.source_id))
                   AND ep.generation = (SELECT generation FROM sources WHERE id = k.source_id)",
         )?;
         let rows = raw.query_map([profile], |r| {

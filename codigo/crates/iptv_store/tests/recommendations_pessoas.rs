@@ -165,7 +165,7 @@ fn migracao_preenche_o_gosto_dos_metadados_ja_guardados() {
     let path = dir.path().join("antigo.sqlite");
     {
         let mut c = rusqlite::Connection::open(&path).unwrap();
-        iptv_store::migrations::migrate_to(&mut c, 11).unwrap();
+        iptv_store::migrations::migrate_to(&mut c, 12).unwrap();
         let mut meta = MediaMetadata::empty(MetadataKind::Series, 5);
         meta.genre_ids = vec![18];
         meta.directors = vec!["Diretora".into()];
@@ -242,4 +242,19 @@ fn curtidas_e_favoritos_envelhecem_pela_data_em_que_foram_dados() {
     assert_eq!(titles(&rows), vec!["Candidato Ação", "Candidato Drama"]);
     // Quatro meias-vidas: a curtida antiga vale 1/16 da recente.
     assert!((rows[1].score / rows[0].score - 1.0 / 16.0).abs() < 1e-6, "{:?}", rows.iter().map(|r| r.score).collect::<Vec<_>>());
+}
+
+#[test]
+fn banco_novo_chega_a_ultima_versao_com_epg_e_gosto() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("novo.sqlite");
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), iptv_store::migrations::LATEST_VERSION);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    for table in ["epg_channel_scans", "item_taste"] {
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1", [table], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "{table} deve existir");
+    }
 }

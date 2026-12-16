@@ -81,6 +81,7 @@ fn main() {
         let pl = iptv_core::m3u::parse(&bytes, None);
         let catalog = iptv_store::Catalog::from_m3u_channels(pl.channels(&source.id));
         sync::Fetched {
+            provider_epg_url: None,
             catalog,
             epg_urls: pl.epg_urls(),
             warnings: pl.warnings.len(),

@@ -28,6 +28,7 @@ export class FavoritesScreen extends MainScreen {
   constructor(ctx: Ctx) {
     super(ctx, 'favorites');
     this.grid = new VirtualView<Item>({
+      prefetchUrl: it => it.kind === 'live' ? null : it.cover || it.logo,
       rowH: CELL_H,
       cellW: CELL_W,
       cols: COLS,

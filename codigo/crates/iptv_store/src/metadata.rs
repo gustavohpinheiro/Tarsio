@@ -45,6 +45,21 @@ impl Store {
         meta: &MediaMetadata,
         now: Option<i64>,
     ) -> Result<()> {
+        let record_taste = self.record_taste;
+        self.save_media_metadata_opts(kind, source_id, item_id, meta, now, record_taste)
+    }
+
+    /// Como [`Store::save_media_metadata`], mas quem chama decide se o gosto por título é gravado
+    /// (uma busca iniciada no modo anônimo não aprende, mesmo que termine depois de sair dele).
+    pub fn save_media_metadata_opts(
+        &mut self,
+        kind: MetadataKind,
+        source_id: &str,
+        item_id: &str,
+        meta: &MediaMetadata,
+        now: Option<i64>,
+        record_taste: bool,
+    ) -> Result<()> {
         let now = now.unwrap_or_else(now_unix);
         let fetched_at = if meta.fetched_at > 0 {
             meta.fetched_at
@@ -78,7 +93,7 @@ impl Store {
             )?;
         }
         // Sessão anônima não aprende: o título aberto não vira candidato de ninguém.
-        if self.record_taste
+        if record_taste
             && taste::upsert(&tx, kind, source_id, item_id, &ItemTaste::from_metadata(meta), now)?
         {
             taste::prune(&tx)?;

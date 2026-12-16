@@ -1,3 +1,8 @@
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Properties
+import java.util.zip.ZipFile
+
 // Módulo do app Android TV do Tarsio.
 //
 // O build compila o núcleo Rust (iptv_ffi) com `cargo ndk` para as 4 ABIs e gera os bindings
@@ -29,6 +34,25 @@ val ndkVersion = "26.1.10909125"
 
 val relayUrlEscaped = (System.getenv("TARSIO_RELAY_URL") ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
+// Dados de assinatura do release: variáveis de ambiente têm prioridade sobre `keystore.properties`.
+class ReleaseSigning(val storeFile: String, val storePassword: String, val keyAlias: String, val keyPassword: String)
+
+val releaseSigning: ReleaseSigning? = run {
+    val props = Properties()
+    val propsFile = rootDir.resolve("keystore.properties")
+    if (propsFile.exists()) propsFile.inputStream().use { props.load(it) }
+    fun valor(env: String, chave: String): String? =
+        (System.getenv(env) ?: props.getProperty(chave))?.trim()?.takeIf { it.isNotEmpty() }
+    val arquivo = valor("TARSIO_KEYSTORE_FILE", "storeFile")
+    val senha = valor("TARSIO_KEYSTORE_PASSWORD", "storePassword")
+    val alias = valor("TARSIO_KEY_ALIAS", "keyAlias")
+    // A senha da chave é a do keystore quando não informada (padrão do keytool em PKCS12).
+    val senhaChave = valor("TARSIO_KEY_PASSWORD", "keyPassword") ?: senha
+    if (arquivo != null && senha != null && alias != null && senhaChave != null) {
+        ReleaseSigning(arquivo, senha, alias, senhaChave)
+    } else null
+}
+
 android {
     namespace = "io.github.gustavohpinheiro.tarsio"
     compileSdk = 35
@@ -41,13 +65,42 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "RELAY_URL", "\"$relayUrlEscaped\"")
-        // As 4 ABIs: aparelhos reais (armv7/arm64) e emulador (x86/x86_64).
-        ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
+    }
+
+    // Assinatura de release: segredos só por variáveis de ambiente ou `keystore.properties` (ignorado
+    // pelo git). Sem nenhum dos dois o release sai SEM assinatura (veja o README).
+    signingConfigs {
+        if (releaseSigning != null) {
+            create("release") {
+                storeFile = rootDir.resolve(releaseSigning.storeFile).canonicalFile
+                storePassword = releaseSigning.storePassword
+                keyAlias = releaseSigning.keyAlias
+                keyPassword = releaseSigning.keyPassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            // Debug/emulador: as 4 ABIs (x86 e x86_64 só rodam em emulador).
+            ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
+        }
         release {
             isMinifyEnabled = false
+            // Loja: só aparelhos reais. O libjnidispatch.so x86_64 do JNA 5.14.0 está alinhado a 4 KB e
+            // o Google Play exige 16 KB nas libs de 64 bits (veja o README, "Alinhamento de 16 KB").
+            ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
+            signingConfig = when {
+                releaseSigning != null -> signingConfigs.getByName("release")
+                project.hasProperty("assinarReleaseComDebug") -> {
+                    logger.warn("ATENÇÃO: release assinado com a chave de DEBUG (só para teste local; a loja recusa).")
+                    signingConfigs.getByName("debug")
+                }
+                else -> {
+                    logger.warn("Release SEM assinatura: defina TARSIO_KEYSTORE_* ou keystore.properties (veja o README).")
+                    null
+                }
+            }
         }
     }
 
@@ -63,6 +116,12 @@ android {
     }
 
     sourceSets["main"].kotlin.srcDir(bindingsDir)
+
+    // O lint vital do release baixa o `lint-gradle`, ausente do cache offline; sem isso `assembleRelease`
+    // e `bundleRelease` não rodam com `--offline`. Rode `./gradlew lint` com rede quando quiser a análise.
+    lint {
+        checkReleaseBuilds = false
+    }
 
     testOptions {
         unitTests.isReturnDefaultValues = true
@@ -156,4 +215,75 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:$okhttp")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+}
+
+// ----------------------------------------------------- alinhamento de 16 KB das libs nativas
+
+// Lê os cabeçalhos ELF de TODAS as .so de um APK/AAB e falha se algum segmento LOAD de 64 bits
+// tiver alinhamento (p_align) menor que 16 KB, exigência do Google Play (veja o README).
+// Libs de 32 bits (armeabi-v7a/x86) não têm essa exigência e só são listadas.
+// Arquivos conferidos: os de `-PalvoNativo=<caminho>` (separados por `;`) ou, por padrão, os
+// APKs e AABs de release gerados em `app/build/outputs`.
+val verificarAlinhamentoNativo = tasks.register("verificarAlinhamentoNativo") {
+    group = "verification"
+    description = "Falha se alguma .so de 64 bits do APK/AAB de release tiver LOAD alinhado a menos de 16 KB."
+    val alvoExplicito = providers.gradleProperty("alvoNativo")
+    val saidas = layout.buildDirectory
+    val raiz = rootDir
+    doLast {
+        val minimo = 16L * 1024
+        val alvos: List<File> = alvoExplicito.orNull?.split(";")?.filter { it.isNotBlank() }?.map { raiz.resolve(it.trim()) }
+            ?: listOf("outputs/apk/release", "outputs/bundle/release").flatMap { sub ->
+                saidas.dir(sub).get().asFile.listFiles { f -> f.extension == "apk" || f.extension == "aab" }?.toList().orEmpty()
+            }
+        if (alvos.isEmpty()) throw GradleException("Nenhum APK/AAB de release encontrado para verificar (rode assembleRelease/bundleRelease).")
+        val falhas = mutableListOf<String>()
+        for (alvo in alvos) {
+            if (!alvo.isFile) throw GradleException("Arquivo não encontrado: $alvo")
+            var libs64 = 0
+            var libsTotal = 0
+            ZipFile(alvo).use { zip ->
+                for (entrada in zip.entries().asSequence().filter { !it.isDirectory && it.name.endsWith(".so") }) {
+                    libsTotal++
+                    val b = zip.getInputStream(entrada).use { it.readBytes() }
+                    val ok = b.size >= 64 && b[0] == 0x7f.toByte() && b[1] == 'E'.code.toByte() &&
+                        b[2] == 'L'.code.toByte() && b[3] == 'F'.code.toByte()
+                    if (!ok) { falhas += "${alvo.name}: ${entrada.name} não é ELF"; continue }
+                    val classe64 = b[4].toInt() == 2
+                    val bb = ByteBuffer.wrap(b).order(
+                        if (b[5].toInt() == 2) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN,
+                    )
+                    val phoff = if (classe64) bb.getLong(0x20) else bb.getInt(0x1C).toLong() and 0xffffffffL
+                    val phentsize = bb.getShort(if (classe64) 0x36 else 0x2A).toInt() and 0xffff
+                    val phnum = bb.getShort(if (classe64) 0x38 else 0x2C).toInt() and 0xffff
+                    var menor = Long.MAX_VALUE
+                    for (i in 0 until phnum) {
+                        val p = (phoff + i.toLong() * phentsize).toInt()
+                        if (bb.getInt(p) != 1) continue // PT_LOAD
+                        val alinhamento = if (classe64) bb.getLong(p + 48) else bb.getInt(p + 28).toLong() and 0xffffffffL
+                        menor = minOf(menor, alinhamento)
+                    }
+                    val texto = if (menor == Long.MAX_VALUE) "sem LOAD" else "0x${menor.toString(16)}"
+                    if (classe64) {
+                        libs64++
+                        if (menor != Long.MAX_VALUE && menor < minimo) {
+                            falhas += "${alvo.name}: ${entrada.name} (64 bits) com LOAD alinhado a $texto (< 0x4000)"
+                        } else logger.lifecycle("  ok  ${alvo.name}: ${entrada.name} ($texto)")
+                    } else logger.lifecycle("  --  ${alvo.name}: ${entrada.name} (32 bits, $texto; sem exigência)")
+                }
+            }
+            if (libs64 == 0) falhas += "${alvo.name}: nenhuma .so de 64 bits (arm64-v8a é obrigatória na loja)"
+            logger.lifecycle("${alvo.name}: $libsTotal .so verificadas, $libs64 de 64 bits")
+        }
+        if (falhas.isNotEmpty()) {
+            throw GradleException("Alinhamento de 16 KB reprovado:\n" + falhas.joinToString("\n") { "  - $it" })
+        }
+    }
+}
+
+// Todo APK/AAB de release gerado passa pela verificação.
+afterEvaluate {
+    tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+        finalizedBy(verificarAlinhamentoNativo)
+    }
 }

@@ -373,8 +373,16 @@ CREATE INDEX idx_tmdb_matches_imdb ON tmdb_matches (imdb_id);
 CREATE INDEX idx_imdb_ratings_imdb ON imdb_ratings (imdb_id);
 ";
 
-/// Migração 12: gosto compacto por título (gêneros, elenco e direção dos detalhes já recebidos).
-const V12_GOSTO_POR_TITULO: &str = "
+const V12_EPG_SCANS: &str = "
+CREATE TABLE epg_channel_scans (
+    source_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    PRIMARY KEY (source_id, channel_id)
+) WITHOUT ROWID;
+";
+
+/// Migração 13: gosto compacto por título (gêneros, elenco e direção dos detalhes já recebidos).
+const V13_GOSTO_POR_TITULO: &str = "
 CREATE TABLE item_taste (
     kind      TEXT NOT NULL,
     source_id TEXT NOT NULL,
@@ -401,7 +409,8 @@ pub const MIGRATIONS: &[&str] = &[
     V9_EPG_ROBUSTO,
     V10_METADADOS,
     V11_IMDB_IDS,
-    V12_GOSTO_POR_TITULO,
+    V12_EPG_SCANS,
+    V13_GOSTO_POR_TITULO,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
@@ -411,6 +420,7 @@ const HOOKS: &[Option<Hook>] = &[
     None,
     None,
     Some(compact_legacy_rows),
+    None,
     None,
     None,
     None,
