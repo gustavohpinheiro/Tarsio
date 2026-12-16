@@ -16,8 +16,9 @@ ROOT = Path(__file__).resolve().parent
 FONT = ROOT.parent / 'src/assets/fonts/Nunito-wght.ttf'
 COVERS = ROOT / 'covers'
 LOGOS = ROOT / 'logos'
-S = 2  # supersampling factor
-PW, PH = 480, 720  # poster size (2:3)
+S = 4  # supersampling factor (drawing is designed on a 480 x 720 grid)
+PW, PH = 480, 720  # design grid of the poster (2:3)
+OUT_W, OUT_H = 800, 1200  # final poster size
 
 
 def font(size, weight=800):
@@ -33,14 +34,9 @@ def hexrgb(h):
 
 def gradient(w, h, top, bottom):
     t, b = hexrgb(top), hexrgb(bottom)
-    img = Image.new('RGB', (w, h))
-    px = img.load()
-    for y in range(h):
-        k = y / max(1, h - 1)
-        c = tuple(round(t[i] + (b[i] - t[i]) * k) for i in range(3))
-        for x in range(w):
-            px[x, y] = c
-    return img
+    col = Image.new('RGB', (1, h))
+    col.putdata([tuple(round(t[i] + (b[i] - t[i]) * y / max(1, h - 1)) for i in range(3)) for y in range(h)])
+    return col.resize((w, h))
 
 
 def hills(d, w, h, base, color, amp, freq, phase=0.0):
@@ -296,7 +292,7 @@ def poster(spec):
     d = ImageDraw.Draw(img)
     motif(d, PW * S, PH * S)
     title_block(img, title, sub, ink='#10243A' if name == 'caminandes' else '#FFFFFF', shade=0.0 if name == 'caminandes' else 0.62)
-    img = img.resize((PW, PH), Image.LANCZOS)
+    img = img.resize((OUT_W, OUT_H), Image.LANCZOS)
     img.quantize(colors=160, method=Image.MEDIANCUT, dither=Image.FLOYDSTEINBERG).save(COVERS / f'{name}.png', optimize=True)
 
 
