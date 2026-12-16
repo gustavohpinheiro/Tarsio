@@ -106,6 +106,100 @@ describe('guia com worker: casamento durante a reprodução e publicação resis
   }, 30000);
 });
 
+describe('atualização do guia: sem mudança, guia vazio, pausa manual e casamento interrompido', () => {
+  const setup = (opts: { playing?: () => boolean; onCall?: (method: string) => void; status?: (e: { phase: string; sourceId: string }) => void } = {}) => {
+    const blobs = state.store as BlobStore; const store = new Store(new MemoryKV());
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    raw.load_m3u('painel', new TextEncoder().encode(playlist), null);
+    const workers = fakeWorkers(opts.onCall);
+    const mgr = new EpgManager({ core, store, blobs, nowSec: () => now, isPlaying: opts.playing ?? (() => false), onUserDataChanged: () => {}, net: new Net(), guideWorkers: workers.pool, status: opts.status });
+    return { raw, core, store, mgr, workers };
+  };
+
+  it('M3: validação igual (304) não emite "done" nem reabre o worker', async () => {
+    await boot();
+    let fetches = 0;
+    vi.stubGlobal('fetch', async (_url: string, init?: { headers?: Record<string, string> }) => {
+      fetches++;
+      return init?.headers?.['If-None-Match'] === '"v1"' ? new Response(null, { status: 304, headers: { ETag: '"v1"' } }) : new Response(xml, { status: 200, headers: { ETag: '"v1"' } });
+    });
+    const events: string[] = [];
+    const t = setup({ status: e => events.push(e.phase) });
+    const [source] = await t.mgr.addSource('Guia', guideUrl);
+    expect(events).toContain('done');
+    events.length = 0;
+    const uses = t.workers.uses();
+    await t.mgr.refreshSource(source.id);
+    expect(fetches).toBe(2);
+    expect(events).not.toContain('done');
+    expect(events.at(-1)).toBe('idle');
+    expect(t.workers.uses()).toBe(uses + 1); // só a validação; nenhum casamento nem readoção
+    t.mgr.dispose();
+  }, 30000);
+
+  it('<tv></tv> vazio não substitui uma janela boa', async () => {
+    await boot();
+    let body = xml; let etag = '"v1"';
+    vi.stubGlobal('fetch', async () => new Response(body, { status: 200, headers: { ETag: etag } }));
+    const t = setup();
+    const [source] = await t.mgr.addSource('Guia', guideUrl);
+    expect(t.mgr.sources()[0].programme_count).toBe(2);
+    body = '<tv></tv>'; etag = '"v2"';
+    await t.mgr.refreshSource(source.id);
+    expect(t.mgr.sources()[0].programme_count).toBe(2);
+    const id = t.core.page('live', '', 0, 1).items[0].id;
+    expect(t.core.nowNext([id], now)[id]?.now?.t).toBe('Jornal');
+    t.mgr.dispose();
+  }, 30000);
+
+  it('atualização manual também espera a reprodução', async () => {
+    await boot();
+    let fetches = 0; let playing = false;
+    vi.stubGlobal('fetch', async () => { fetches++; return new Response(xml, { status: 200, headers: { ETag: '"v1"' } }); });
+    const t = setup({ playing: () => playing });
+    const [source] = await t.mgr.addSource('Guia', guideUrl, false);
+    playing = true;
+    const manual = t.mgr.refreshSource(source.id, false);
+    await new Promise(resolve => setTimeout(resolve, 700));
+    expect(fetches).toBe(0);
+    playing = false;
+    await manual;
+    expect(fetches).toBe(1);
+    expect(t.mgr.sources()[0].programme_count).toBe(2);
+    t.mgr.dispose();
+  }, 30000);
+
+  it('casamento interrompido por mudança de vínculo manual é reagendado', async () => {
+    await boot();
+    vi.stubGlobal('fetch', async () => new Response(xml, { status: 200, headers: { ETag: '"v1"' } }));
+    let bump = false; let ensures = 0;
+    const t = setup({ onCall: method => {
+      if (method !== 'epgEnsure') return;
+      ensures++;
+      if (bump) { bump = false; t.store.save('epg_binding_revision', t.store.load<number>('epg_binding_revision', 0) + 1); }
+    } });
+    await t.mgr.addSource('Guia', guideUrl);
+    ensures = 0; bump = true;
+    await t.mgr.rematch(); // interrompido no meio pela mudança de revisão
+    await t.mgr.rematch(); // o reagendado entra na fila antes deste
+    expect(ensures).toBe(3);
+    t.mgr.dispose();
+  }, 30000);
+
+  it('fonte antiga já existente recebe o painel (casamento por id de stream) sem ser sondada', async () => {
+    await boot();
+    const t = setup();
+    const url = 'https://painel.invalid/xmltv.php?username=usuario&password=senha';
+    t.raw.epg_add_source!('Antigo', url);
+    expect(t.mgr.sources()[0].panel).toBeUndefined();
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    await t.mgr.registerProviderSource(url);
+    expect(t.mgr.sources()[0].panel).toMatch(/^painel\.invalid\|/);
+    expect(fetch).not.toHaveBeenCalled();
+    t.mgr.dispose();
+  }, 30000);
+});
+
 describe('credenciais e fontes dispensadas', () => {
   it('migra URLs em texto claro (fontes e lista de dispensadas) para o cofre ao abrir', () => {
     const raw = new wasm.Engine(); const core = new Core(raw, () => ''); const store = new Store(new MemoryKV());

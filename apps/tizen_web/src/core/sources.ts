@@ -19,7 +19,7 @@ import { openExclusiveWorker } from './worker-gate';
 export interface SourceDiffCounts { added: number[]; removed: number[]; previous: number }
 
 export interface StatusEvent {
-  phase: 'download' | 'parse' | 'epg' | 'done' | 'error';
+  phase: 'download' | 'parse' | 'epg' | 'idle' | 'done' | 'error';
   sourceId: string;
   message: string;
   loaded?: number;

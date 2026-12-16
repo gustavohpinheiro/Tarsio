@@ -12,7 +12,7 @@ import { cancellation, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { concatAsync } from './blobs';
 import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
-import { importGuideStream, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
+import { importGuideStream, isPausedForPlayback, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
 
 /** O catálogo ou a configuração mudou durante um casamento: um novo casamento já foi (ou será) pedido por quem mudou. */
 class StaleGuideError extends Error { constructor() { super('catálogo ou guia alterado'); this.name = 'StaleGuideError'; } }
@@ -40,7 +40,7 @@ export interface EpgManagerDeps {
   /** Fornece o worker do guia (testes); o padrão é um único worker reaproveitado e encerrado quando ocioso. */
   guideWorkers?: GuideWorkers;
   onUpdated?: (reason: 'sources' | 'bindings' | 'topics') => void;
-  status?: (ev: { phase: 'epg' | 'done' | 'error'; sourceId: string; message: string }) => void;
+  status?: (ev: { phase: 'epg' | 'idle' | 'done' | 'error'; sourceId: string; message: string }) => void;
 }
 
 /**
@@ -53,6 +53,7 @@ export class EpgManager {
   private readonly cancels = new Map<string, { signal: AbortSignal; abort(): void }>();
   private readonly probing = new Set<string>();
   private readonly pendingProvider = new Set<string>();
+  private staleRetries = 0;
   private topicReady = false;
   private topicTimer: ReturnType<typeof setTimeout> | null = null;
   private topicEpoch = 0;
@@ -179,12 +180,18 @@ export class EpgManager {
     const secretKey = this.secretKey(url);
     const key = secretKey.slice('epg-provider:'.length);
     const storedUrl = 'epg-secret://' + secretKey;
-    if (this.sources().some(s => s.url === url || s.url === storedUrl)) {
+    const register = this.raw().epg_register_provider_source;
+    const existing = this.sources().find(s => s.url === url || s.url === storedUrl);
+    if (existing) {
+      // Fonte de versão anterior (já migrada ou não): só falta o painel, que habilita o casamento por id de stream.
+      if (register && !existing.panel) {
+        register.call(this.raw(), existing.url, url);
+        if (this.sources().find(s => s.id === existing.id)?.panel) { this.d.onUserDataChanged(); void this.rematch(); }
+      }
       if (sourceId) this.forgetProviderCandidate(sourceId);
       return;
     }
     if (this.probing.has(url)) return;
-    const register = this.raw().epg_register_provider_source;
     if (!register) return;
     // Guia automático que a pessoa removeu não volta a ser sondado.
     if (this.dismissedAuto().some(dismissed => dismissed === storedUrl || dismissed === url)) {
@@ -206,7 +213,7 @@ export class EpgManager {
     const ctl = cancellation();
     const timer = setTimeout(() => ctl.abort(), 15000);
     try {
-      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, redirect: 'error', userAgent: this.prefs().userAgent || undefined });
+      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, userAgent: this.prefs().userAgent || undefined });
       if (!response.ok) throw new Error('sondagem indisponível');
       const reader = response.body?.getReader?.();
       if (!reader?.cancel) throw new Error('sondagem em fluxo indisponível');
@@ -555,17 +562,29 @@ export class EpgManager {
 
   private newGeneration(): string { return `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 
-  /** Pausa só do download: espera enquanto o app reproduz (a conexão com o provedor já foi solta). */
-  private playbackHooks(background: boolean, signal: AbortSignal): { isPaused: () => boolean; waitResume: () => Promise<void> } {
-    return {
-      isPaused: () => background && this.d.isPlaying(),
-      waitResume: async () => {
-        while (background && this.d.isPlaying()) {
-          if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
-          await new Promise(resolve => setTimeout(resolve, 250));
-        }
-      },
-    };
+  /**
+   * Pausa do guia: qualquer atualização (também a manual) cede à reprodução. O download solta a conexão
+   * e recomeça depois (`yieldOnPause`), sem segurar worker nem a fila do gerenciador.
+   */
+  private playbackHooks(signal: AbortSignal): { isPaused: () => boolean; waitResume: () => Promise<void>; yieldOnPause: boolean } {
+    return { isPaused: () => this.d.isPlaying(), waitResume: () => this.untilIdle(signal), yieldOnPause: true };
+  }
+
+  /** Espera o fim da reprodução (fora de worker e fila). */
+  private async untilIdle(signal: AbortSignal): Promise<void> {
+    while (this.d.isPlaying()) {
+      if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+
+  /** Repete `run` enquanto ele for interrompido por reprodução, esperando o fim dela fora de qualquer vaga. */
+  private async retryWhilePlaying<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    for (;;) {
+      await this.untilIdle(signal);
+      try { return await run(); }
+      catch (error) { if (!isPausedForPlayback(error) || signal.aborted) throw error; }
+    }
   }
 
   /** Grava o manifesto (a janela passa a existir), adota na interface e recasa contra o catálogo ATUAL. */
@@ -593,11 +612,18 @@ export class EpgManager {
     signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
     const raw = this.raw();
     if (!raw.epg_stream_begin || !raw.epg_source_page || typeof this.d.net.fetchStream !== 'function') return null;
-    return this.enqueue(async () => {
+    const hadProgrammes = (this.sources().find(s => s.id === id)?.programme_count ?? 0) > 0;
+    // A espera pela reprodução fica FORA da fila: recasamentos e demais pedidos não ficam presos atrás de um download pausado.
+    return this.retryWhilePlaying(signal, () => this.enqueue(async () => {
       const result = await importGuideStream(raw, this.d.net, { id, url, now: this.d.nowSec(), userAgent: this.prefs().userAgent || undefined,
-        prior, cached: !!manifest }, { signal, prefix: 'background.epg.', ...this.playbackHooks(background, signal) });
+        prior, cached: !!manifest }, { signal, prefix: 'background.epg.', ...this.playbackHooks(signal) });
       if (result.unchanged) return result;
       const count = result.stats?.epg_channels ?? 0;
+      if (count === 0 && manifest && hadProgrammes) {
+        // Guia vazio não apaga uma janela boa: readota a anterior no lugar do que acabou de ser importado.
+        await this.adoptWindow(id, manifest);
+        return { unchanged: true, meta: result.meta, received: 0 };
+      }
       const generated: WindowManifest = { generation: this.newGeneration(), pages: Math.ceil(count / EPG_PAGE_SIZE) };
       try {
         for (let page = 0; page < generated.pages; page++) {
@@ -614,26 +640,30 @@ export class EpgManager {
       try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
       await this.rematchSliced(false);
       return result;
-    });
+    }));
   }
 
   /** Download e importação no worker do guia; a janela vai do worker ao IndexedDB sem passar pela interface. */
   private async refreshInWorker(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
     signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
     if (!this.workerUsable()) return null;
-    const generation = this.newGeneration();
     type Streamed = { unchanged: boolean; meta: EpgHttpState; received?: number; stats?: { epg_channels: number }; pages?: number };
-    const result = await this.pool.use<Streamed>(async worker => {
-      const control = () => worker.setRefreshControl(background && this.d.isPlaying(), 0);
+    let generation = '';
+    const hadProgrammes = (this.sources().find(s => s.id === id)?.programme_count ?? 0) > 0;
+    const result = await this.retryWhilePlaying<Streamed | null>(signal, () => this.pool.use<Streamed>(async worker => {
+      generation = this.newGeneration();
+      const control = () => worker.setRefreshControl(this.d.isPlaying(), 0);
       control(); const timer = setInterval(control, 250);
       try {
         return await worker.call<Streamed>('epgStream', [{ id, url, user: this.raw().user_json(), now: this.d.nowSec(),
           userAgent: this.prefs().userAgent || undefined, dev: this.d.net.dev, prior, cached: !!manifest, generation }], { signal, waitForCancel: true });
       } finally { clearInterval(timer); worker.setRefreshControl(false, 0); }
-    }, signal);
+    }, signal));
     if (result === null) return null;
     if (result.unchanged) return result;
     if (!Number.isSafeInteger(result.pages) || (result.pages as number) < 0) throw new Error('resultado de guia inválido');
+    // Guia vazio (`<tv></tv>`) não substitui uma janela boa: mantém a anterior e a validação antiga.
+    if ((result.stats?.epg_channels ?? 0) === 0 && manifest && hadProgrammes) return { unchanged: true, meta: result.meta, received: 0 };
     await this.publishWindow(id, { generation, pages: result.pages as number }, manifest, signal);
     return result;
   }
@@ -660,7 +690,7 @@ export class EpgManager {
     let pages = 0;
     try {
       const matched = await this.pool.use<boolean>(async worker => {
-        worker.setRefreshControl(false, 0);
+        // Sem setRefreshControl aqui: o casamento não tem rede e não pode religar um download pausado pela reprodução.
         await worker.call('epgEnsure', [{ user: raw.user_json(), now: this.d.nowSec(), sources: windows }]);
         let offset = 0; let more = true; let matchedChannels = 0;
         const start = performance.now();
@@ -731,7 +761,7 @@ export class EpgManager {
           return unchanged;
         },
         beforeRead: async () => {
-          while (background && this.d.isPlaying()) {
+          while (this.d.isPlaying()) {
             if (ctl.signal.aborted) throw new Error('cancelado');
             await new Promise(resolve => setTimeout(resolve, 250));
           }
@@ -743,7 +773,8 @@ export class EpgManager {
         states[id] = workerResult.unchanged ? { ...prior, checkedAt: this.d.nowSec() } :
           { ...workerResult.meta, size: workerResult.meta.size ?? workerResult.received, checkedAt: this.d.nowSec() };
         this.d.store.save('epg_http', states);
-        if (!workerResult.unchanged) { this.d.onUserDataChanged(); this.d.onUpdated?.('sources'); }
+        if (workerResult.unchanged) { this.d.status?.({ phase: 'idle', sourceId: id, message: '' }); return; }
+        this.d.onUserDataChanged(); this.d.onUpdated?.('sources');
         this.d.status?.({ phase: 'done', sourceId: id, message: `EPG ${this.sources().find(s => s.id === id)?.programme_count ?? 0}` });
         return;
       }
@@ -754,6 +785,7 @@ export class EpgManager {
         if ((status === 304 || unchanged) && cached) {
           states[id] = { ...prior, checkedAt: this.d.nowSec() };
           this.d.store.save('epg_http', states);
+          this.d.status?.({ phase: 'idle', sourceId: id, message: '' });
           return;
         }
         bytes = await concatAsync(chunks);
@@ -762,6 +794,7 @@ export class EpgManager {
         if (status === 304 && cached) {
           states[id] = { ...prior, checkedAt: this.d.nowSec() };
           this.d.store.save('epg_http', states);
+          this.d.status?.({ phase: 'idle', sourceId: id, message: '' });
           return;
         }
       }
@@ -915,7 +948,9 @@ export class EpgManager {
     try { workerMatched = await this.matchExistingInWorker(incremental); }
     catch (error) {
       if (!(error instanceof StaleGuideError)) throw error;
-      // Catálogo/configuração mudaram no meio: quem mudou já pediu outro casamento, que cobre o estado novo.
+      // Catálogo, configuração ou vínculo manual mudaram no meio: refaz o casamento sobre o estado novo
+      // (alguns desses eventos não pedem outro por conta própria). O limite evita laço se algo mudar sem parar.
+      if (this.staleRetries < 5) { this.staleRetries++; void this.enqueue(() => this.rematchSliced(false, persist)).catch(() => undefined); }
       return;
     }
     if (!workerMatched && raw.epg_rematch_begin && raw.epg_rematch_step && raw.epg_rematch_finish) {
@@ -934,6 +969,7 @@ export class EpgManager {
     } else if (!workerMatched) {
       raw.epg_rematch?.();
     }
+    this.staleRetries = 0;
     this.d.onUpdated?.('bindings');
     if (persist) await this.saveBindingCache();
     this.scheduleTopicReindex();

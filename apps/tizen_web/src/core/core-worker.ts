@@ -159,7 +159,7 @@ serveWorker(self as unknown as HostPort, {
     epgMaintenance = true;
     try {
       const result = await importGuideStream(raw, new Net({ dev: input.dev }), input, { signal, prefix: 'epg.',
-        isPaused: () => refreshPaused, waitResume: waitRefreshReady,
+        isPaused: () => refreshPaused, waitResume: waitRefreshReady, yieldOnPause: true, pauseCpu: false,
         onProgress: (loaded, total) => progress('download', total ? 100 * loaded / total : 0) });
       if (result.unchanged || !result.stats || !raw.epg_source_page) return result;
       // A janela útil vai direto do worker para o IndexedDB: não passa pela interface.

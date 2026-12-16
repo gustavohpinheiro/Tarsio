@@ -22,6 +22,13 @@ export interface GuideStreamHooks {
   signal: AbortSignal;
   /** Há reprodução e o app deve soltar a conexão do provedor. */
   isPaused: () => boolean;
+  /**
+   * Em vez de esperar o fim da reprodução (segurando worker/fila), solta a conexão, descarta o parcial e
+   * rejeita com `PausedForPlayback`; quem chamou espera fora do worker e recomeça.
+   */
+  yieldOnPause?: boolean;
+  /** Com `yieldOnPause`, `false` deixa a importação local (sem rede, fora da thread principal) correr durante a reprodução. */
+  pauseCpu?: boolean;
   /** Resolve quando pode continuar (fim da reprodução) ou rejeita se cancelado. */
   waitResume: () => Promise<void>;
   onProgress?: (loaded: number, total: number) => void;
@@ -33,6 +40,10 @@ export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; re
 type Raw = Pick<EngineApi, 'epg_stream_begin' | 'epg_stream_push' | 'epg_stream_end' | 'epg_import_source_step' | 'epg_import_source_finish' | 'epg_import_source_abort' | 'epg_memory_bytes'>;
 
 const PAUSED = 'pausa-de-reproducao';
+/** A reprodução começou e o download foi solto de propósito (nada foi publicado). */
+export class PausedForPlayback extends Error { constructor() { super(PAUSED); this.name = 'PausedForPlayback'; } }
+/** Reconhece a pausa mesmo depois de atravessar a fronteira do Worker (só a mensagem sobrevive). */
+export const isPausedForPlayback = (error: unknown): boolean => error instanceof PausedForPlayback || (error instanceof Error && error.message === PAUSED);
 
 /**
  * Baixa em fluxo (ou, sem `Response.body`, em faixas comprovadas) e alimenta o núcleo em pedaços de 4 KB,
@@ -50,6 +61,18 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
   let meta: GuideHttpMeta = {};
   let validator = ''; let encoded = false; let rangeMode = false;
   const cancelled = () => new DOMException('Cancelado', 'AbortError');
+  const readMeta = (res: ResponseLike) => {
+    meta = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined, size: Number(res.headers.get('content-length')) || undefined };
+    validator = meta.etag || meta.modified || '';
+    encoded = !!res.headers.get('content-encoding');
+  };
+  const yielding = !!hooks.yieldOnPause;
+  /** Pausa em fase de CPU (sem conexão aberta). */
+  const cpuGate = async () => {
+    if (!hooks.isPaused() || (yielding && hooks.pauseCpu === false)) return;
+    if (yielding) throw new PausedForPlayback();
+    await hooks.waitResume();
+  };
   const begin = () => raw.epg_stream_begin!(input.id, input.now - EPG_RETENTION_PAST_SECS, input.now + EPG_RETENTION_FUTURE_SECS, input.now);
   try {
     begin();
@@ -57,7 +80,7 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
     let attempt = 0;
     for (;;) {
       if (signal.aborted) throw cancelled();
-      if (hooks.isPaused()) await hooks.waitResume();
+      if (hooks.isPaused()) { if (yielding) throw new PausedForPlayback(); await hooks.waitResume(); }
       const resumeAt = received;
       const headers: Record<string, string> = {};
       if (resumeAt > 0) {
@@ -76,20 +99,19 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
         onProgress: hooks.onProgress };
       const onResponse = (res: ResponseLike) => {
         status = res.status;
-        if (resumeAt === 0) {
-          meta = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined, size: Number(res.headers.get('content-length')) || undefined };
-          validator = meta.etag || meta.modified || '';
-          encoded = !!res.headers.get('content-encoding');
-        } else if (res.status !== 206 || !new RegExp(`^bytes ${resumeAt}-`).test(res.headers.get('content-range') ?? '')) {
-          // O servidor ignorou a faixa: recomeça do zero com o parser limpo.
+        if (resumeAt === 0) readMeta(res);
+        else if (res.status !== 206 || !new RegExp(`^bytes ${resumeAt}-`).test(res.headers.get('content-range') ?? '')) {
+          // O servidor ignorou a faixa e mandou o documento inteiro (200): recomeça do zero com o parser limpo
+          // e com os validadores e a codificação DESTA resposta, que é a que passa a valer.
           raw.epg_import_source_abort?.(); begin(); received = 0;
+          readMeta(res);
         }
       };
       const consume = async (chunk: Uint8Array) => {
         let sliceStarted = performance.now();
         for (let offset = 0; offset < chunk.length; offset += PUSH_BYTES) {
           if (signal.aborted) throw cancelled();
-          if (hooks.isPaused()) { if (rangeMode) await hooks.waitResume(); else pauseNow(); }
+          if (hooks.isPaused()) { if (rangeMode && !yielding) await hooks.waitResume(); else pauseNow(); }
           const part = chunk.subarray(offset, offset + PUSH_BYTES);
           samples.sample(() => raw.epg_stream_push!(part));
           peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
@@ -112,12 +134,12 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
           if (!(error instanceof NetError) || error.message !== 'fluxo necessário para limitar a rede' || signal.aborted) throw error;
           // Sem corpo em fluxo: faixas curtas, cada uma com sua própria conexão; a pausa só espera entre faixas.
           rangeMode = true;
-          rangeMode = true;
-          await net.fetchRanges(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) await hooks.waitResume(); }, onResponse, skipBody }, consume);
+          await net.fetchRanges(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) { if (yielding) pauseNow(); await hooks.waitResume(); } }, onResponse, skipBody }, consume);
         }
         break;
       } catch (error) {
         if (pausedAbort && !signal.aborted) {
+          if (yielding) throw new PausedForPlayback();
           // Conexão solta de propósito; o ponto de retomada só vale sem Content-Encoding e com validador.
           reconnects++; attempt++;
           if (encoded || !validator || attempt > 50) { raw.epg_import_source_abort?.(); begin(); received = 0; }
@@ -130,12 +152,12 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
     if (reconnects) recordTiming(prefix + 'reconnects', 0, reconnects, 0);
     samples.flush(prefix + 'parse');
     if ((status === 304 || same) && input.cached) { raw.epg_import_source_abort?.(); return { unchanged: true, meta, received: 0, reconnects }; }
-    if (hooks.isPaused()) await hooks.waitResume();
+    await cpuGate();
     raw.epg_stream_end!();
     let more = true;
     while (more) {
       if (signal.aborted) throw cancelled();
-      if (hooks.isPaused()) await hooks.waitResume();
+      await cpuGate();
       const started = performance.now();
       do { more = samples.sample(() => raw.epg_import_source_step!(8)); } while (more && performance.now() - started < SLICE_MS);
       if (more) await tick();

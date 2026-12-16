@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
-import { importGuideStream, type GuideStreamHooks } from '../src/core/epg-stream';
+import { importGuideStream, isPausedForPlayback, type GuideStreamHooks } from '../src/core/epg-stream';
 import { Net, type FetchLike } from '../src/core/net';
 import type { EngineApi } from '../src/types';
 
@@ -14,7 +14,7 @@ const xml = '<tv>' + Array.from({ length: CHANNELS }, (_, i) => `<channel id="c$
 const bytes = new TextEncoder().encode(xml);
 
 interface Connection { range: string | undefined; ifRange: string | undefined; status: number; aborted: boolean; delivered: number }
-function server(options: { ranges: boolean; encoded?: boolean }) {
+function server(options: { ranges: boolean; encoded?: boolean; etags?: string[] }) {
   const connections: Connection[] = [];
   const fetchImpl: FetchLike = async (_url, init) => {
     const range = init?.headers?.Range; const ifRange = init?.headers?.['If-Range'];
@@ -33,7 +33,7 @@ function server(options: { ranges: boolean; encoded?: boolean }) {
       cancel() { connection.aborted = true; },
     });
     init?.signal?.addEventListener('abort', () => { connection.aborted = true; });
-    const headers: Record<string, string> = { ETag: '"v1"', 'Content-Length': String(bytes.length - from) };
+    const headers: Record<string, string> = { ETag: options.etags?.[connections.length - 1] ?? '"v1"', 'Content-Length': String(bytes.length - from) };
     if (connection.status === 206) headers['Content-Range'] = `bytes ${from}-${bytes.length - 1}/${bytes.length}`;
     if (options.encoded) headers['Content-Encoding'] = 'gzip';
     return new Response(stream, { status: connection.status, headers }) as never;
@@ -41,7 +41,7 @@ function server(options: { ranges: boolean; encoded?: boolean }) {
   return { connections, net: new Net({ fetchImpl }) };
 }
 
-async function run(options: { ranges: boolean; encoded?: boolean }) {
+async function run(options: { ranges: boolean; encoded?: boolean; etags?: string[] }) {
   const raw = new wasm.Engine();
   raw.epg_add_source!('Guia', 'http://guia.invalid/xmltv.php');
   const id = (JSON.parse(raw.epg_sources_json!()) as Array<{ id: string }>)[0].id;
@@ -85,5 +85,34 @@ describe('pausa por reprodução no download do guia', () => {
     expect(connections.length).toBe(2);
     expect(connections[1].range).toBeUndefined();
     expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+  });
+
+  it('resposta 200 numa retomada recalcula validador e codificação com os da resposta nova', async () => {
+    const { result, connections } = await run({ ranges: false, etags: ['"v1"', '"v2"'] });
+    expect(connections.length).toBe(2);
+    expect(result.meta.etag).toBe('"v2"');
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+  });
+
+  it('com yieldOnPause solta a conexão, descarta o parcial e rejeita sem abrir outra conexão', async () => {
+    const raw = new wasm.Engine();
+    raw.epg_add_source!('Guia', 'http://guia.invalid/xmltv.php');
+    const id = (JSON.parse(raw.epg_sources_json!()) as Array<{ id: string }>)[0].id;
+    const { connections, net } = server({ ranges: true });
+    let paused = false; let pushed = 0; let waited = 0;
+    const original = raw.epg_stream_push!.bind(raw);
+    raw.epg_stream_push = (chunk: Uint8Array) => { original(chunk); pushed += chunk.length; if (pushed > 3000) paused = true; };
+    const hooks: GuideStreamHooks = { signal: new AbortController().signal, prefix: 'teste.', isPaused: () => paused,
+      waitResume: async () => { waited++; }, yieldOnPause: true };
+    const error = await importGuideStream(raw, net, { id, url: 'http://guia.invalid/xmltv.php', now }, hooks).catch(e => e);
+    expect(isPausedForPlayback(error)).toBe(true);
+    expect(connections).toHaveLength(1);
+    expect(connections[0].aborted).toBe(true);
+    expect(waited).toBe(0);
+    // O parcial não ficou no núcleo: uma nova importação do zero termina completa.
+    paused = false; pushed = -1e9;
+    const again = await importGuideStream(raw, net, { id, url: 'http://guia.invalid/xmltv.php', now }, hooks);
+    expect(again.stats).toMatchObject({ epg_channels: CHANNELS });
+    raw.free();
   });
 });

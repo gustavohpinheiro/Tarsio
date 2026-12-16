@@ -64,4 +64,46 @@ describe('guia em fluxo sem Worker (fallback na thread principal)', () => {
     expect(again.map(id => second.core.nowNext([id], now)[id]?.now?.t)).toEqual(['Jornal', 'Novela']);
     second.mgr.dispose(); second.raw.free();
   }, 30000);
+
+  it('download pausado pela reprodução não prende a fila: o recasamento termina e o download recomeça depois', async () => {
+    const now = 1_750_000_000;
+    const playlist = '#EXTM3U' + String.fromCharCode(10) + '#EXTINF:-1,Canal Exemplo FHD [L]' + String.fromCharCode(10) + 'https://painel.invalid/live/usuario/senha/42.ts' + String.fromCharCode(10);
+    const xml = `<tv><channel id="42"><display-name>Canal Exemplo</display-name></channel>`
+      + `<programme channel="42" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Jornal</title></programme></tv>`;
+    const bytes = new TextEncoder().encode(xml);
+    let playing = false; let calls = 0; let callsWhilePlaying = 0; let endless = false;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      calls++; if (playing) callsWhilePlaying++;
+      if (endless) {
+        let timer: ReturnType<typeof setInterval> | undefined;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            timer = setInterval(() => { try { c.enqueue(new TextEncoder().encode('<!-- x -->')); } catch { /* fechado */ } }, 20);
+            init?.signal?.addEventListener('abort', () => { clearInterval(timer); try { c.error(new DOMException('abort', 'AbortError')); } catch { /* fechado */ } });
+          },
+          cancel() { clearInterval(timer); },
+        });
+        return new Response(body, { status: 200, headers: { ETag: '"g2"' } }) as never;
+      }
+      return new Response(bytes, { status: 200, headers: { ETag: '"g1"' } }) as never;
+    };
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    raw.load_m3u('painel', new TextEncoder().encode(playlist), null);
+    const mgr = new EpgManager({ core, store: new Store(new MemoryKV()), blobs: new MemBlobs(), nowSec: () => now, isPlaying: () => playing, onUserDataChanged: () => {}, net: new Net({ fetchImpl }), useWorker: false });
+    const [source] = await mgr.addSource('Guia', 'http://guia.invalid/xmltv.php?x=1');
+    endless = true;
+    const refreshing = mgr.refreshSource(source.id, true);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    playing = true;
+    const before = calls;
+    const finished = await Promise.race([mgr.rematch().then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 3000))]);
+    expect(finished).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    expect(calls).toBe(before);
+    expect(callsWhilePlaying).toBe(0);
+    endless = false; playing = false;
+    await refreshing;
+    expect(mgr.sources()[0].programme_count).toBe(1);
+    mgr.dispose(); raw.free();
+  }, 30000);
 });
