@@ -24,7 +24,7 @@ it('sonda o guia inferido, limita tentativas e não armazena credenciais no recu
   await manager.registerProviderSource(url);
   expect(open).toHaveBeenCalledTimes(2);
   expect(open.mock.calls[0][1]).toMatchObject({ headers: { Range: 'bytes=0-1023' } });
-  expect(open.mock.calls[0][1]).not.toHaveProperty('redirect');
+  expect(open.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
   expect(register.mock.calls[0][0]).toMatch(/^epg-secret:\/\//);
   expect(register.mock.calls[0][0]).not.toContain('secret&');
   expect(register.mock.calls[0][1]).toBe(url);

@@ -206,7 +206,7 @@ export class EpgManager {
     const ctl = cancellation();
     const timer = setTimeout(() => ctl.abort(), 15000);
     try {
-      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, userAgent: this.prefs().userAgent || undefined });
+      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, redirect: 'error', userAgent: this.prefs().userAgent || undefined });
       if (!response.ok) throw new Error('sondagem indisponível');
       const reader = response.body?.getReader?.();
       if (!reader?.cancel) throw new Error('sondagem em fluxo indisponível');
