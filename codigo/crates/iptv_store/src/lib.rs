@@ -42,6 +42,10 @@ pub use user::{HistoryProgressRow, Profile, Progress, DEFAULT_PROFILE_ID};
 /// Conexão com o banco. `Send`, mas não `Sync`: use uma instância por thread (ou um `Mutex`).
 pub struct Store {
     pub(crate) conn: Connection,
+    /// Quando falso (sessão anônima), os detalhes abertos não alimentam o gosto por título.
+    pub(crate) record_taste: bool,
+    /// Contexto das recomendações reaproveitado enquanto o banco não muda.
+    pub(crate) recommendation_cache: std::sync::Mutex<Option<recommendations::CachedContext>>,
 }
 
 pub(crate) fn now_unix() -> i64 {
@@ -129,7 +133,11 @@ impl Store {
         extras::register_functions(&conn)?;
         let before = migrations::current_version(&conn)?;
         migrations::migrate(&mut conn)?;
-        let mut st = Self { conn };
+        let mut st = Self {
+            conn,
+            record_taste: true,
+            recommendation_cache: std::sync::Mutex::new(None),
+        };
         st.backfill_rating_keys()?;
         // banco de uma versão anterior: o catálogo foi reescrito; devolver o espaço ao sistema
         // fica para `run_pending_upgrades` (melhor-esforço)
@@ -257,6 +265,11 @@ impl Store {
     /// Versão da conexão SQLite, incrementada ao observar commits de outras conexões.
     pub fn data_version(&self) -> Result<i64> {
         Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
+    /// Liga ou desliga o registro do gosto por título (desligado no modo anônimo).
+    pub fn set_record_taste(&mut self, enabled: bool) {
+        self.record_taste = enabled;
     }
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {

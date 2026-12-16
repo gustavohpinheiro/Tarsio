@@ -50,7 +50,8 @@ fn decode(text: &str) -> Vec<u32> {
     text.split(',').filter_map(|s| s.parse().ok()).collect()
 }
 
-/// Grava (ou substitui) o gosto do título e poda o excedente. Títulos sem nada útil não gastam linha.
+/// Grava (ou substitui) o gosto do título. Títulos sem nada útil não gastam linha. Devolve `true`
+/// quando o título é novo na tabela; só então vale a pena podar o excedente (`prune`).
 pub(crate) fn upsert(
     conn: &Connection,
     kind: MetadataKind,
@@ -58,10 +59,15 @@ pub(crate) fn upsert(
     item_id: &str,
     taste: &ItemTaste,
     now: i64,
-) -> Result<()> {
+) -> Result<bool> {
     if taste.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    let existed: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM item_taste WHERE kind = ?1 AND source_id = ?2 AND item_id = ?3)",
+        params![kind_str(kind), source_id, item_id],
+        |r| r.get(0),
+    )?;
     conn.execute(
         "INSERT OR REPLACE INTO item_taste (kind, source_id, item_id, genres, cast_ids, directors, seen_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -75,6 +81,11 @@ pub(crate) fn upsert(
             now
         ],
     )?;
+    Ok(!existed)
+}
+
+/// Remove os títulos menos recentes acima do limite.
+pub(crate) fn prune(conn: &Connection) -> Result<()> {
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM item_taste", [], |r| r.get(0))?;
     if total > TASTE_MAX_ENTRIES {
         conn.execute(
@@ -108,6 +119,8 @@ pub(crate) fn backfill(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         };
         upsert(tx, kind, &source, &item, &ItemTaste::from_metadata(&meta), accessed)?;
     }
+    // Uma poda só, ao fim: contar a tabela a cada linha tornaria o preenchimento quadrático.
+    prune(tx)?;
     Ok(())
 }
 
@@ -172,5 +185,46 @@ mod tests {
         assert_eq!(decode(&encode(&[28, 12, 99])), vec![28, 12, 99]);
         assert!(decode("").is_empty());
         assert_eq!(decode("1,x,3"), vec![1, 3]);
+    }
+
+    fn gosto(genre: u32) -> ItemTaste {
+        ItemTaste {
+            genres: vec![genre],
+            credits: Credits::default(),
+        }
+    }
+
+    #[test]
+    fn poda_so_em_titulo_novo_e_ao_fim_do_preenchimento() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = &store.conn;
+        for i in 0..TASTE_MAX_ENTRIES + 5 {
+            let novo = upsert(conn, MetadataKind::Vod, "s", &format!("i{i}"), &gosto(1), i).unwrap();
+            assert!(novo, "título inédito");
+        }
+        // Sem poda por gravação: a tabela passou do limite até alguém podar.
+        let total = |c: &Connection| c.query_row("SELECT COUNT(*) FROM item_taste", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(total(conn), TASTE_MAX_ENTRIES + 5);
+        prune(conn).unwrap();
+        assert_eq!(total(conn), TASTE_MAX_ENTRIES);
+        let antigo = store.item_taste(MetadataKind::Vod, "s", "i0").unwrap();
+        assert!(antigo.is_none(), "o menos recente saiu");
+        // Regravar um título existente não é inserção nova.
+        let novo = upsert(conn, MetadataKind::Vod, "s", "i100", &gosto(2), 9_999_999).unwrap();
+        assert!(!novo);
+        assert_eq!(store.item_taste(MetadataKind::Vod, "s", "i100").unwrap().unwrap().genres, vec![2]);
+    }
+
+    #[test]
+    fn salvar_metadados_mantem_o_limite_sem_contar_a_cada_regravacao() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut meta = MediaMetadata::empty(MetadataKind::Vod, 1);
+        meta.genre_ids = vec![28];
+        for i in 0..TASTE_MAX_ENTRIES + 3 {
+            store
+                .save_media_metadata(MetadataKind::Vod, "s", &format!("i{i}"), &meta, Some(i + 1))
+                .unwrap();
+        }
+        assert_eq!(store.all_item_taste().unwrap().len() as i64, TASTE_MAX_ENTRIES);
     }
 }

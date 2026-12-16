@@ -115,6 +115,14 @@ struct Context {
     taste_index: HashMap<Key, usize>,
 }
 
+/// Contexto guardado entre cálculos: vale enquanto o banco não muda (nenhuma gravação desta
+/// conexão nem commit de outra) e o perfil é o mesmo.
+pub(crate) struct CachedContext {
+    profile: i64,
+    version: (i64, u64),
+    ctx: Context,
+}
+
 struct SignalRow {
     source: String,
     kind: String,
@@ -125,6 +133,8 @@ struct SignalRow {
     favorite_at: Option<i64>,
     vote: Option<i64>,
     vote_at: Option<i64>,
+    /// Série do episódio, quando a linha é de progresso de episódio.
+    series_of: Option<String>,
 }
 
 impl Store {
@@ -325,13 +335,15 @@ impl Store {
         let mut raw = self.conn.prepare(
             "SELECT k.source_id, k.kind, k.item_key,
                     p.position_secs, p.duration_secs, p.updated_at,
-                    f.added_at, pr.vote, pr.updated_at
+                    f.added_at, pr.vote, pr.updated_at, ep.series_id
              FROM (SELECT source_id, kind, item_key FROM progress WHERE profile_id = ?1 AND kind IN ('vod','series')
                    UNION SELECT source_id, kind, item_key FROM favorites WHERE profile_id = ?1 AND kind IN ('vod','series')
                    UNION SELECT source_id, kind, item_key FROM preferences WHERE profile_id = ?1 AND kind IN ('vod','series')) k
              LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = k.source_id AND p.kind = k.kind AND p.item_key = k.item_key
              LEFT JOIN favorites f ON f.profile_id = ?1 AND f.source_id = k.source_id AND f.kind = k.kind AND f.item_key = k.item_key
-             LEFT JOIN preferences pr ON pr.profile_id = ?1 AND pr.source_id = k.source_id AND pr.kind = k.kind AND pr.item_key = k.item_key",
+             LEFT JOIN preferences pr ON pr.profile_id = ?1 AND pr.source_id = k.source_id AND pr.kind = k.kind AND pr.item_key = k.item_key
+             LEFT JOIN episodes ep ON k.kind = 'series' AND ep.source_id = k.source_id AND ep.id = k.item_key
+                  AND ep.generation = (SELECT generation FROM sources WHERE id = k.source_id)",
         )?;
         let rows = raw.query_map([profile], |r| {
             Ok(SignalRow {
@@ -344,6 +356,7 @@ impl Store {
                 favorite_at: r.get(6)?,
                 vote: r.get(7)?,
                 vote_at: r.get(8)?,
+                series_of: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -361,10 +374,106 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut ctx = self.recommendation_context(profile)?;
+        let version = (self.data_version()?, self.conn.total_changes());
+        let cached = self
+            .recommendation_cache
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .filter(|c| c.profile == profile && c.version == version);
+        let mut ctx = match cached {
+            Some(c) => c.ctx,
+            None => self.recommendation_context(profile)?,
+        };
+        let result = self.recommendations_with(&mut ctx, profile, now, limit);
+        if let Ok(mut slot) = self.recommendation_cache.lock() {
+            *slot = Some(CachedContext {
+                profile,
+                version,
+                ctx,
+            });
+        }
+        result
+    }
+
+    /// Séries cujo conjunto de episódios já foi visto até o limite de exclusão (soma de episódios,
+    /// como em `recommendation_series_progress`), numa consulta só.
+    fn recommendation_finished_series(&self, profile: i64) -> Result<Vec<Key>> {
+        let mut st = self.conn.prepare(
+            "WITH watched AS (
+                 SELECT DISTINCT e.source_id AS source_id, e.series_id AS series_id
+                 FROM progress p
+                 JOIN sources s ON s.id = p.source_id
+                 JOIN episodes e ON e.source_id = p.source_id AND e.generation = s.generation AND e.id = p.item_key
+                 WHERE p.profile_id = ?1 AND p.kind = 'series')
+             SELECT e.source_id, e.series_id, COUNT(*),
+                    COALESCE(SUM(CASE WHEN p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95 THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN p.duration_secs > 0 AND p.position_secs * 100 < p.duration_secs * 95 THEN MAX(0.0, 1.0 * p.position_secs / p.duration_secs) ELSE 0 END), 0)
+             FROM watched w
+             JOIN sources s ON s.id = w.source_id
+             JOIN episodes e ON e.source_id = w.source_id AND e.series_id = w.series_id AND e.generation = s.generation
+             LEFT JOIN progress p ON p.profile_id = ?1 AND p.source_id = e.source_id AND p.kind = 'series' AND p.item_key = e.id
+             GROUP BY e.source_id, e.series_id",
+        )?;
+        let rows = st.query_map([profile], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, f64>(4)?,
+            ))
+        })?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let (source, id, total, completed, partial) = row?;
+            if total > 0 && ((completed as f64 + partial.max(0.0)) / total as f64).min(1.0) >= 0.9 {
+                keys.push(Key {
+                    source,
+                    kind: CategoryKind::Series,
+                    id,
+                });
+            }
+        }
+        Ok(keys)
+    }
+
+    fn recommendations_with(
+        &self,
+        ctx: &mut Context,
+        profile: i64,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<RecommendationMatch>> {
         let mut pending: HashMap<Key, Pending> = HashMap::new();
-        let mut rows: Vec<(f64, SignalRow)> = self
-            .recommendation_signal_rows(profile)?
+        // Os episódios de uma série viram uma linha só: cada série custa uma resolução no catálogo,
+        // não uma por episódio visto.
+        let mut episode_rows: HashMap<(String, String), SignalRow> = HashMap::new();
+        let mut plain_rows = Vec::new();
+        for row in self.recommendation_signal_rows(profile)? {
+            let Some(series) = row.series_of.clone() else {
+                plain_rows.push(row);
+                continue;
+            };
+            let at = row.progress_at;
+            let merged = episode_rows
+                .entry((row.source.clone(), series.clone()))
+                .or_insert_with(|| SignalRow {
+                    source: row.source.clone(),
+                    kind: "series".into(),
+                    id: series.clone(),
+                    position: Some(0),
+                    duration: None,
+                    progress_at: at,
+                    favorite_at: None,
+                    vote: None,
+                    vote_at: None,
+                    series_of: Some(series),
+                });
+            merged.progress_at = merged.progress_at.max(at);
+        }
+        plain_rows.extend(episode_rows.into_values());
+        let mut rows: Vec<(f64, SignalRow)> = plain_rows
             .into_iter()
             .map(|row| (Self::preliminary_weight(&row, now), row))
             .collect();
@@ -373,15 +482,35 @@ impl Store {
                 .total_cmp(&a.0.abs())
                 .then_with(|| (&a.1.source, &a.1.kind, &a.1.id).cmp(&(&b.1.source, &b.1.kind, &b.1.id)))
         });
+        // Fora dos primeiros sinais (que são resolvidos no catálogo) ficam os assistidos e os 👎: eles
+        // não influenciam o gosto, mas nunca podem voltar como recomendação.
+        let mut overflow = false;
+        let mut hidden_keys: Vec<Key> = Vec::new();
         for (_, row) in rows {
             if pending.len() >= SIGNAL_SCAN_LIMIT {
-                break;
+                overflow = true;
+                if row.series_of.is_none() && ctx.selection.enabled(&row.source) {
+                    let finished = matches!((row.position, row.duration), (Some(p), Some(d)) if d > 0 && p as f64 / d as f64 >= 0.9);
+                    if finished || row.vote.is_some_and(|v| v < 0) {
+                        hidden_keys.push(Key {
+                            source: row.source,
+                            kind: if row.kind == "vod" {
+                                CategoryKind::Vod
+                            } else {
+                                CategoryKind::Series
+                            },
+                            id: row.id,
+                        });
+                    }
+                }
+                continue;
             }
             if !ctx.selection.enabled(&row.source) {
                 continue;
             }
             let SignalRow { source, kind, id, .. } = &row;
-            let (key, episode, item) = if kind == "vod" {
+            let episode = row.series_of.is_some();
+            let (key, item) = if kind == "vod" {
                 let key = Key {
                     source: source.clone(),
                     kind: CategoryKind::Vod,
@@ -390,30 +519,19 @@ impl Store {
                 let Some(movie) = self.vod(source, id)? else {
                     continue;
                 };
-                (key, false, RecommendedCatalogItem::Movie(movie))
-            } else if let Some(series) = self.series(source, id)? {
+                (key, RecommendedCatalogItem::Movie(movie))
+            } else {
                 let key = Key {
                     source: source.clone(),
                     kind: CategoryKind::Series,
                     id: id.clone(),
                 };
-                (key, false, RecommendedCatalogItem::Series(series))
-            } else {
-                // Episódio: o sinal pertence à série, somando todos os episódios vistos.
-                let Some(episode) = self.episode(source, id)? else {
+                let Some(series) = self.series(source, id)? else {
                     continue;
                 };
-                let key = Key {
-                    source: source.clone(),
-                    kind: CategoryKind::Series,
-                    id: episode.series_id,
-                };
-                let Some(series) = self.series(&key.source, &key.id)? else {
-                    continue;
-                };
-                (key, true, RecommendedCatalogItem::Series(series))
+                (key, RecommendedCatalogItem::Series(series))
             };
-            if !pending.contains_key(&key) && !self.recommendation_allowed(&mut ctx, &key, &item)? {
+            if !pending.contains_key(&key) && !self.recommendation_allowed(ctx, &key, &item)? {
                 continue;
             }
             let entry = pending.entry(key).or_insert_with(|| Pending {
@@ -455,11 +573,11 @@ impl Store {
                 progress.at = progress.at.max(at);
             }
             let id = key.rank_id()?;
-            signal_credits.insert(id.clone(), Self::recommendation_credits(&ctx, &key));
+            signal_credits.insert(id.clone(), Self::recommendation_credits(ctx, &key));
             signals.push(Signal {
                 id,
                 title: progress.item.title().to_owned(),
-                attributes: self.recommendation_attributes(&ctx, &key, &progress.item, false)?,
+                attributes: self.recommendation_attributes(ctx, &key, &progress.item, false)?,
                 fraction: progress.fraction,
                 at: if progress.at > 0 { progress.at } else { now },
                 favorite: progress.favorite,
@@ -474,6 +592,13 @@ impl Store {
         );
         if !ranker.has_signals() {
             return Ok(Vec::new());
+        }
+        if overflow {
+            for key in hidden_keys.into_iter().chain(self.recommendation_finished_series(profile)?) {
+                if ctx.selection.enabled(&key.source) {
+                    ranker.exclude(key.rank_id()?);
+                }
+            }
         }
         ranker.attach_credits(|id| signal_credits.get(id).cloned());
         let genres: HashSet<u32> = ranker.positive_genres().into_iter().collect();
@@ -497,7 +622,7 @@ impl Store {
                 .map(|(key, _)| key.clone())
                 .collect();
             for key in related {
-                self.push_recommendation_candidate(&mut ctx, &mut ranker, &mut candidates, key)?;
+                self.push_recommendation_candidate(ctx, &mut ranker, &mut candidates, key)?;
                 if candidates.len() >= CANDIDATE_BUDGET {
                     break;
                 }
@@ -552,7 +677,7 @@ impl Store {
                             id,
                         };
                         self.push_recommendation_candidate(
-                            &mut ctx,
+                            ctx,
                             &mut ranker,
                             &mut candidates,
                             key,

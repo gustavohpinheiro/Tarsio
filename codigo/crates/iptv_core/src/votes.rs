@@ -41,14 +41,21 @@ impl From<Vote> for VoteWire {
 
 /// Curtidas de um perfil, por id de item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "HashMap<String, VoteWire>", into = "HashMap<String, VoteWire>")]
+#[serde(from = "HashMap<String, serde_json::Value>", into = "HashMap<String, VoteWire>")]
 pub struct VoteBook(HashMap<String, Vote>);
 
-impl From<HashMap<String, VoteWire>> for VoteBook {
-    fn from(wire: HashMap<String, VoteWire>) -> Self {
+impl From<HashMap<String, serde_json::Value>> for VoteBook {
+    /// Cada entrada é lida sozinha: uma malformada (texto, lista errada...) é descartada e as
+    /// demais curtidas continuam valendo.
+    fn from(wire: HashMap<String, serde_json::Value>) -> Self {
         Self(
             wire.into_iter()
-                .filter_map(|(id, w)| w.into_vote().map(|v| (id, v)))
+                .filter_map(|(id, value)| {
+                    serde_json::from_value::<VoteWire>(value)
+                        .ok()
+                        .and_then(VoteWire::into_vote)
+                        .map(|v| (id, v))
+                })
                 .collect(),
         )
     }
@@ -175,6 +182,21 @@ mod tests {
         assert_eq!(book.at("b"), None, "data negativa não vale");
         assert_eq!(book.get("c"), 0);
         assert_eq!(book.at("d"), Some(50));
+    }
+
+    #[test]
+    fn entrada_malformada_nao_derruba_as_outras_curtidas() {
+        let book: VoteBook = serde_json::from_str(
+            r#"{"a":1,"b":"gostei","c":[1],"d":[1,2,3],"e":null,"f":{"x":1},"g":[-1,9],"h":1.5}"#,
+        )
+        .unwrap();
+        assert_eq!(book.get("a"), 1);
+        assert_eq!(book.get("g"), -1);
+        assert_eq!(book.at("g"), Some(9));
+        for id in ["b", "c", "d", "e", "f", "h"] {
+            assert_eq!(book.get(id), 0, "{id} deve ser descartada");
+        }
+        assert_eq!(book.len(), 2);
     }
 
     #[test]

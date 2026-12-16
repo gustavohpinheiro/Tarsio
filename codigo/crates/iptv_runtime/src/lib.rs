@@ -308,7 +308,11 @@ impl Runtime {
         lock(&self.inner.core).snapshot()
     }
 
-    pub fn set_anonymous(&self, enabled: bool) { lock(&self.inner.core).set_anonymous(enabled); }
+    pub fn set_anonymous(&self, enabled: bool) {
+        lock(&self.inner.core).set_anonymous(enabled);
+        // Detalhes abertos em sessão anônima não alimentam o gosto por título nem os candidatos.
+        lock(&self.inner.writer).set_record_taste(!enabled);
+    }
 
     pub fn take_last_channel(&self, source: &str, id: &str) -> Option<iptv_core::model::Channel> {
         lock(&self.inner.core).take_last_channel(source, id)

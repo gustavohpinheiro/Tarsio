@@ -96,3 +96,26 @@ fn perfil_grande_calcula_dentro_do_orcamento() {
     );
     assert!(first_ms < 20_000.0, "primeira chamada: {first_ms} ms");
 }
+
+#[test]
+fn perfil_com_milhares_de_episodios_calcula_dentro_do_orcamento() {
+    let (mut store, catalog) = big_store();
+    // Todos os episódios de todas as séries: 6.000 linhas de progresso, mas só 1.500 séries.
+    for episode in &catalog.episodes {
+        store
+            .set_progress(1, "s", CategoryKind::Series, &episode.id, 1_200, Some(2_400))
+            .unwrap();
+    }
+    for movie in catalog.vod.iter().take(50) {
+        store
+            .set_progress(1, "s", CategoryKind::Vod, &movie.id, 3_000, Some(6_000))
+            .unwrap();
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let started = Instant::now();
+    let rows = store.recommendations(1, now, 20).unwrap();
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    println!("PERF_RECS episodios={} series={}; {ms:.1} ms; itens={}", catalog.episodes.len(), SERIES, rows.len());
+    assert!(!rows.is_empty());
+    assert!(ms < 20_000.0, "perfil com muitos episódios: {ms} ms");
+}

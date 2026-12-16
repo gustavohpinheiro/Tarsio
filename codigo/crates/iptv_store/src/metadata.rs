@@ -77,7 +77,12 @@ impl Store {
                 params![excess],
             )?;
         }
-        taste::upsert(&tx, kind, source_id, item_id, &ItemTaste::from_metadata(meta), now)?;
+        // Sessão anônima não aprende: o título aberto não vira candidato de ninguém.
+        if self.record_taste
+            && taste::upsert(&tx, kind, source_id, item_id, &ItemTaste::from_metadata(meta), now)?
+        {
+            taste::prune(&tx)?;
+        }
         tx.commit()?;
         Ok(())
     }
