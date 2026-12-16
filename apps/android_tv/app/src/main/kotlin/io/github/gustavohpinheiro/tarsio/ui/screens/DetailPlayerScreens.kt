@@ -985,9 +985,27 @@ private fun VersionPickerDialog(
 
 // ------------------------------------------------------------------- player (OSD preservado para Parte 2)
 
+/** Efeito do Voltar no player, em camadas: opções, depois controles, depois sair. */
+enum class PlayerBack { CloseOptions, HideOsd, Exit }
+
+fun playerBackAction(optionsOpen: Boolean, osdVisible: Boolean): PlayerBack = when {
+    optionsOpen -> PlayerBack.CloseOptions
+    osdVisible -> PlayerBack.HideOsd
+    else -> PlayerBack.Exit
+}
+
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit,
     mobile: Boolean = false, inPip: Boolean = false, onPip: (() -> Unit)? = null) {
+    val handleBack: () -> Unit = {
+        when (playerBackAction(vm.state.value.optionsOpen, vm.state.value.osdVisible)) {
+            PlayerBack.CloseOptions -> vm.closeOptions()
+            PlayerBack.HideOsd -> vm.hideOsd()
+            PlayerBack.Exit -> onExit()
+        }
+    }
+    // Com o callback de voltar habilitado (API 33+), o Voltar não chega como tecla: trata aqui, em camadas.
+    BackHandler(enabled = vm.state.value.resumePrompt == null) { handleBack() }
     val st by vm.state.collectAsState()
     val status by controller.status.collectAsState()
     val mapper = remember { KeyMapper() }
@@ -1125,13 +1143,9 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                     TvKey.PlayPause -> vm.togglePause()
                     TvKey.Ok -> if (st.entryText.isNotEmpty()) vm.commitEntry() else vm.showOsd()
                     TvKey.Menu -> vm.toggleOptions()
-                    TvKey.Back -> {
-                        when {
-                            st.optionsOpen -> vm.closeOptions()
-                            st.osdVisible -> vm.hideOsd()
-                            else -> onExit()
-                        }
-                    }
+                    // KEYCODE_BACK vai pelo BackHandler (voltar preditivo); aqui só o Esc de teclado físico.
+                    TvKey.Back -> if (ev.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
+                        else handleBack()
                 }
                 true
             },

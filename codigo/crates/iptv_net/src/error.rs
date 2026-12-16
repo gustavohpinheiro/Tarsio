@@ -153,7 +153,7 @@ pub(crate) fn map_io(e: &std::io::Error) -> NetError {
     use std::io::ErrorKind::*;
     match e.kind() {
         TimedOut | WouldBlock => NetError::Timeout,
-        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof => NetError::ConnectionClosed,
+        ConnectionReset | ConnectionAborted | BrokenPipe => NetError::ConnectionClosed,
         ConnectionRefused | NotConnected => NetError::Connect,
         _ => from_text(&e.to_string()),
     }
@@ -161,7 +161,7 @@ pub(crate) fn map_io(e: &std::io::Error) -> NetError {
 
 fn from_text(msg: &str) -> NetError {
     let lower = msg.to_ascii_lowercase();
-    if ["connection closed", "closed before", "unexpected eof", "unexpected end of file", "end of file", "reset by peer", "broken pipe", "connection aborted", "incomplete"]
+    if ["connection closed", "closed before", "reset by peer", "peer disconnected", "broken pipe", "connection aborted"]
         .iter()
         .any(|needle| lower.contains(needle))
     {

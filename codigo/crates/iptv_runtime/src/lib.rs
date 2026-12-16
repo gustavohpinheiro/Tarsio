@@ -644,11 +644,11 @@ impl Runtime {
                 lock(&self.inner.reader).get_setting(&meta_key).ok().flatten().and_then(|s| serde_json::from_str::<iptv_net::RemoteMeta>(&s).ok())
             } else { None };
             let fetched = match http.fetch_xmltv_conditional(&epg_url, &RequestOpts::default(), prior.as_ref()) {
-                Err(iptv_net::NetError::Connect | iptv_net::NetError::ConnectionClosed) if !cancel.load(Ordering::Relaxed) => {
+                Err(iptv_net::NetError::Connect | iptv_net::NetError::ConnectionClosed) if !cancel.load(Ordering::Relaxed) && !self.inner.epg_on_hold() => {
                     // Uma conexão interrompida antes dos cabeçalhos pode ser transitória.
                     // Repete uma única vez, sem repetir autenticação ou erros de formato.
                     std::thread::sleep(Duration::from_millis(100));
-                    if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
+                    if cancel.load(Ordering::Relaxed) || self.inner.epg_on_hold() { return Err(RuntimeError::Cancelled); }
                     http.fetch_xmltv_conditional(&epg_url, &RequestOpts::default(), prior.as_ref())
                         .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?
                 }

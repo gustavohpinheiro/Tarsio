@@ -21,37 +21,89 @@ pub fn log(message: &str) {
     }
 }
 
-fn mask_query(url: &str) -> String {
-    let Some((base, query)) = url.split_once('?') else { return url.to_string() };
-    let masked: Vec<String> = query
-        .split('&')
-        .map(|pair| match pair.split_once('=') {
-            Some((k, _)) if ["username", "password", "user", "pass", "pwd", "token"].contains(&k.to_ascii_lowercase().as_str()) => format!("{k}=***"),
-            _ => pair.to_string(),
-        })
-        .collect();
-    format!("{base}?{}", masked.join("&"))
+const SECRET_KEYS: [&str; 6] = ["username", "password", "user", "pass", "pwd", "token"];
+
+/// Mascara o valor de `chave=valor` para as chaves sensíveis (em URL completa ou query solta).
+fn mask_query(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let bytes = text.as_bytes();
+    while i < text.len() {
+        let at_start = i == 0 || matches!(bytes[i - 1], b'?' | b'&' | b';' | b',' | b' ' | b'"' | b'\'' | b'(');
+        if at_start {
+            let rest = &text[i..];
+            let hit = SECRET_KEYS.iter().find(|k| {
+                rest.len() > k.len() && rest.as_bytes()[k.len()] == b'=' && rest[..k.len()].eq_ignore_ascii_case(k)
+            });
+            if let Some(k) = hit {
+                out.push_str(&rest[..k.len() + 1]);
+                out.push_str("***");
+                let skip = rest[k.len() + 1..].find(|c: char| c.is_whitespace() || matches!(c, '&' | '"' | '\'' | ';' | ')')).unwrap_or(rest.len() - k.len() - 1);
+                i += k.len() + 1 + skip;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
-/// Esconde `usuário:senha@` de qualquer endereço dentro do texto (defesa extra: as linhas de
-/// diagnóstico já não levam URL).
+/// Padrão Xtream no caminho: `/live|movie|series|timeshift/USUÁRIO/SENHA/...`.
+fn mask_xtream_path(token: &str) -> String {
+    let (path, query) = match token.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (token, None),
+    };
+    let mut segs: Vec<String> = path.split('/').map(str::to_string).collect();
+    for i in 0..segs.len() {
+        if matches!(segs[i].as_str(), "live" | "movie" | "series" | "timeshift") && i + 3 < segs.len() {
+            segs[i + 1] = "***".into();
+            segs[i + 2] = "***".into();
+            break;
+        }
+    }
+    let path = segs.join("/");
+    match query {
+        Some(q) => format!("{path}?{q}"),
+        None => path,
+    }
+}
+
+/// Esconde credenciais em qualquer texto: `usuário:senha@` de URLs, `username=`/`password=`
+/// (e afins) em consultas e o padrão Xtream `/live/USUÁRIO/SENHA/ID.ext` (defesa extra: as linhas
+/// de diagnóstico já não levam URL).
 pub fn mask_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(pos) = rest.find("://") {
-        let (head, tail) = rest.split_at(pos + 3);
-        out.push_str(head);
-        let end = tail.find(|c: char| c.is_whitespace() || c == '"' || c == '\'').unwrap_or(tail.len());
-        let (url, after) = tail.split_at(end);
-        let authority_end = url.find(['/', '?', '#']).unwrap_or(url.len());
-        let url = match url[..authority_end].rfind('@') {
-            Some(at) => format!("***@{}", &url[at + 1..]),
-            None => url.to_string(),
-        };
-        out.push_str(&mask_query(&url));
-        rest = after;
+    loop {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let (token, after) = rest.split_at(end);
+        let mut t = token.to_string();
+        if let Some(pos) = t.find("://") {
+            let (head, tail) = t.split_at(pos + 3);
+            let authority_end = tail.find(['/', '?', '#']).unwrap_or(tail.len());
+            let tail = match tail[..authority_end].rfind('@') {
+                Some(at) => format!("***@{}", &tail[at + 1..]),
+                None => tail.to_string(),
+            };
+            t = format!("{head}{tail}");
+        }
+        if t.contains('/') {
+            t = mask_xtream_path(&t);
+        }
+        out.push_str(&mask_query(&t));
+        if after.is_empty() {
+            break;
+        }
+        let ws_end = after.find(|c: char| !c.is_whitespace()).unwrap_or(after.len());
+        out.push_str(&after[..ws_end]);
+        rest = &after[ws_end..];
+        if rest.is_empty() {
+            break;
+        }
     }
-    out.push_str(rest);
     out
 }
 
@@ -118,6 +170,12 @@ mod tests {
         assert!(m.contains("https://a.b/c"), "{m}");
         assert!(m.contains("username=***&password=***"), "{m}");
         assert_eq!(mask_credentials("sem url"), "sem url");
+        let x = mask_credentials("erro em http://h.exemplo:80/live/joao/s3nha/123.ts e /movie/joao/s3nha/9.mkv");
+        assert!(!x.contains("joao") && !x.contains("s3nha"), "{x}");
+        assert!(x.contains("/live/***/***/123.ts"), "{x}");
+        let q = mask_credentials("falhou ?username=joao&password=s3nha&action=x ou password=abc");
+        assert!(!q.contains("joao") && !q.contains("s3nha") && !q.contains("abc"), "{q}");
+        assert!(q.contains("action=x"), "{q}");
     }
 
     #[test]

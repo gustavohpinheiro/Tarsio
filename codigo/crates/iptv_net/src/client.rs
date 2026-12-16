@@ -28,6 +28,9 @@ pub struct NetConfig {
     /// Tempo-limite do download do corpo de listas, EPG e catálogos grandes. Fica à parte de
     /// `timeout`: uma lista de dezenas de MB em rede lenta não cabe em 30 s.
     pub body_timeout: Duration,
+    /// Espera máxima por dados novos num download grande (cada leitura): um corpo parado solta a
+    /// conexão em segundos, sem esperar `body_timeout`.
+    pub idle_timeout: Duration,
     /// User-agent padrão (cada fonte pode sobrescrever).
     pub user_agent: String,
     /// DNS usado em todas as conexões (compartilhado: trocar o modo vale para todos os clientes).
@@ -40,6 +43,7 @@ impl Default for NetConfig {
             timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
             body_timeout: Duration::from_secs(15 * 60),
+            idle_timeout: Duration::from_secs(30),
             user_agent: "iptv-player/0.1".to_string(),
             dns: DnsHandle::default(),
         }
@@ -149,6 +153,7 @@ impl HttpClient {
             .timeout_send_request(Some(cfg.timeout))
             .timeout_recv_response(Some(cfg.timeout))
             .timeout_recv_body(Some(cfg.body_timeout))
+            .timeout_per_read(Some(cfg.idle_timeout))
             .build();
         // Resolvedor próprio: DNS do sistema ou DoH/UDP escolhido pelo usuário.
         let make = |config| {
@@ -194,7 +199,16 @@ impl HttpClient {
     /// GET com política, redirecionamentos validados e mapeamento de erros.
     /// Devolve um leitor do corpo (já decodificado se `Content-Encoding: gzip`).
     pub fn get(&self, url: &str, opts: &RequestOpts) -> Result<Box<dyn Read + Send>, NetError> {
-        match self.send(url, opts, false, None, MAX_BODY)? {
+        match self.send(url, opts, false, None, MAX_BODY, false)? {
+            Fetched::Body { reader, .. } => Ok(reader),
+            Fetched::NotModified => Err(NetError::Http(304)),
+        }
+    }
+
+    /// Como [`get`](Self::get), para downloads grandes (prazo longo para o corpo, com limite de
+    /// espera por dados parados).
+    pub fn get_bulk(&self, url: &str, opts: &RequestOpts) -> Result<Box<dyn Read + Send>, NetError> {
+        match self.send(url, opts, false, None, MAX_BODY, true)? {
             Fetched::Body { reader, .. } => Ok(reader),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -202,7 +216,7 @@ impl HttpClient {
 
     /// Só os cabeçalhos (`HEAD`): tamanho, `ETag` e `Last-Modified`.
     pub fn head_meta(&self, url: &str, opts: &RequestOpts) -> Result<RemoteMeta, NetError> {
-        match self.send(url, opts, true, None, MAX_BODY)? {
+        match self.send(url, opts, true, None, MAX_BODY, false)? {
             Fetched::Body { meta, .. } => Ok(meta),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -212,7 +226,7 @@ impl HttpClient {
     pub fn probe_range(&self, url: &str, opts: &RequestOpts) -> Result<RemoteMeta, NetError> {
         let mut opts = opts.clone();
         opts.range = Some("bytes=0-1023".into());
-        match self.send(url, &opts, false, None, 1024)? {
+        match self.send(url, &opts, false, None, 1024, false)? {
             Fetched::Body { meta, .. } => Ok(meta),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -226,7 +240,7 @@ impl HttpClient {
         opts: &RequestOpts,
         prior: Option<&RemoteMeta>,
     ) -> Result<Fetched, NetError> {
-        self.send(url, opts, false, prior, u64::MAX / 2)
+        self.send(url, opts, false, prior, u64::MAX / 2, true)
     }
 
     fn send(
@@ -236,13 +250,15 @@ impl HttpClient {
         head: bool,
         prior: Option<&RemoteMeta>,
         max_body: u64,
+        bulk: bool,
     ) -> Result<Fetched, NetError> {
+        let agent = if bulk { &self.bulk } else { &self.agent };
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
             let mut req = if head {
-                self.bulk.head(current.as_str())
+                agent.head(current.as_str())
             } else {
-                self.bulk.get(current.as_str())
+                agent.get(current.as_str())
             };
             if let Some(ua) = &opts.user_agent {
                 req = req.header("User-Agent", ua);
@@ -340,6 +356,14 @@ impl HttpClient {
         Ok(buf)
     }
 
+    /// Como [`get_bytes`](Self::get_bytes), para catálogos grandes (lista de canais/filmes Xtream).
+    pub fn get_bytes_bulk(&self, url: &str, opts: &RequestOpts) -> Result<Vec<u8>, NetError> {
+        let mut r = self.get_bulk(url, opts)?;
+        let mut buf = Vec::new();
+        r.read_to_end(&mut buf).map_err(|e| map_io(&e))?;
+        Ok(buf)
+    }
+
     /// Baixa e interpreta uma lista M3U (descompacta se vier em gzip).
     pub fn fetch_m3u(&self, source: &Source) -> Result<Playlist, NetError> {
         self.fetch_m3u_with(source, &RequestOpts::for_source(source))
@@ -376,7 +400,7 @@ impl HttpClient {
     /// Obtém lista com validadores e calcula o resumo durante a leitura.
     pub fn fetch_m3u_conditional(&self, source: &Source, prior: Option<&RemoteMeta>, cancel: &Arc<AtomicBool>) -> Result<ConditionalM3u, NetError> {
         if source.kind != SourceKind::M3uUrl { return Err(NetError::Unsupported("fonte não é M3U por URL".into())); }
-        let (body, meta) = match self.send(&source.url, &RequestOpts::for_source(source), false, prior, MAX_BODY)? {
+        let (body, meta) = match self.send(&source.url, &RequestOpts::for_source(source), false, prior, MAX_BODY, true)? {
             Fetched::NotModified => return Ok(ConditionalM3u::NotModified),
             Fetched::Body { reader, meta } => (reader, meta),
         };
@@ -433,7 +457,7 @@ impl HttpClient {
                 "fetch_m3u exige uma fonte M3U por URL".into(),
             ));
         }
-        let body = self.get(&source.url, opts)?;
+        let body = self.get_bulk(&source.url, opts)?;
         let probe = TransferProbe::new(None);
         let body: Box<dyn Read + Send> = Box::new(CountingReader::new(body, probe.clone()));
         let body: Box<dyn Read + Send> = match cancel {
@@ -463,7 +487,7 @@ impl HttpClient {
         url: &str,
         opts: &RequestOpts,
     ) -> Result<Box<dyn BufRead + Send>, NetError> {
-        let body = self.get(url, opts)?;
+        let body = self.get_bulk(url, opts)?;
         maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))
     }
 

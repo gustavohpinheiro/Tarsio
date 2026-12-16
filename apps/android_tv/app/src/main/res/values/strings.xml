@@ -450,4 +450,5 @@
     <string name="player_statistics">Estatísticas</string>
     <string name="source_url_invalid">Informe uma URL http(s) válida.</string>
     <string name="fault_server_closed">O servidor encerrou a conexão antes de terminar o download. Tente novamente.</string>
+    <string name="source_user_missing">Informe o usuário da fonte.</string>
 </resources>

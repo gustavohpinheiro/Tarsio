@@ -35,4 +35,10 @@ class FonteUrlTest : VmTest() {
         vm.addM3u("Lista", "http://exemplo.invalid/l.m3u", null, "ok"); advanceUntilIdle()
         assertEquals(1, core.chamadas)
     }
+
+    @Test fun xtreamSemUsuarioTemMensagemPropria() = runTest(dispatcher) {
+        val vm = SettingsViewModel(StubCore(), dispatcher)
+        vm.addXtream("X", "http://exemplo.invalid", " ", "senha", null, "ok"); advanceUntilIdle()
+        assertEquals(CoreError.SOURCE_USER_MISSING, vm.ui.value.message)
+    }
 }

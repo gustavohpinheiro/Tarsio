@@ -252,6 +252,7 @@ class SettingsViewModel(
         altServer: String? = null,
     ) {
         if (rejectInvalidUrl(baseUrl)) return
+        if (user.isBlank()) { showMessage(CoreError.SOURCE_USER_MISSING); return }
         addXtreamChecked(name, baseUrl, user, password, userAgent, ok, altServer)
     }
 
@@ -287,6 +288,7 @@ class SettingsViewModel(
     ) {
         val kind = core.state.value.sources.firstOrNull { it.id == id }?.kind
         if (kind != uniffi.iptv_ffi.SourceType.M3U_FILE && rejectInvalidUrl(url)) return
+        if (kind == uniffi.iptv_ffi.SourceType.XTREAM && user != null && user.isBlank()) { showMessage(CoreError.SOURCE_USER_MISSING); return }
         updateSourceChecked(id, name, url, user, password, userAgent, ok, altServer)
     }
 

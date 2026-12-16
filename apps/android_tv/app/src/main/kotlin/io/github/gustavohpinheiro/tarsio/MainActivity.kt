@@ -174,9 +174,9 @@ class MainActivity : ComponentActivity() {
                         "left" -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
                         "right" -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
                         "ok" -> android.view.KeyEvent.KEYCODE_DPAD_CENTER
-                        "back" -> android.view.KeyEvent.KEYCODE_BACK
                         else -> 0
                     }
+                    if (message.optString("key") == "back") { runOnUiThread { onBackPressedDispatcher.onBackPressed() }; return@RelayClient }
                     if (code != 0) { dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code)); dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code)) }
                 }
                 "text" -> {

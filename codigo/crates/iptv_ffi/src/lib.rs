@@ -3172,8 +3172,14 @@ fn name_or(name: String, fallback: &str) -> String {
 /// Pequenos utilitários de URL sem depender de mais uma crate.
 mod url {
     pub fn is_http(s: &str) -> bool {
-        let l = s.to_ascii_lowercase();
-        (l.starts_with("http://") || l.starts_with("https://")) && l.len() > 8
+        // Alinhado a `isHttpUrl` do app: esquema http(s), host não vazio, sem espaços nem controle.
+        let v = s.trim();
+        if v.is_empty() || v.chars().any(|c| c.is_whitespace() || c.is_control()) { return false; }
+        let l = v.to_ascii_lowercase();
+        let Some(rest) = l.strip_prefix("http://").or_else(|| l.strip_prefix("https://")) else { return false };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
+        !host.is_empty() && !host.starts_with('.') && !host.contains(['<', '>'])
     }
 
     pub fn host_of(s: &str) -> Option<String> {

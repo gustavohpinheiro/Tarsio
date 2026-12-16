@@ -41,6 +41,7 @@ object CoreError {
     const val CANCELLED = "ERR:CANCELLED"
     const val GENERIC = "ERR:GENERIC"
     const val SOURCE_URL_INVALID = "ERR:SOURCE_URL_INVALID"
+    const val SOURCE_USER_MISSING = "ERR:SOURCE_USER_MISSING"
 }
 
 /** Mapeia exceções tipadas da UniFFI para códigos de erro localizáveis sem ler texto português cru. */

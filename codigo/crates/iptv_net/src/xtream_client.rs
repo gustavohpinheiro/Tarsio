@@ -69,9 +69,22 @@ impl<'a> XtreamClient<'a> {
         action: Option<&str>,
         extra: &[(&str, &str)],
     ) -> Result<serde_json::Value, NetError> {
-        let bytes = self
-            .http
-            .get_bytes(&self.api_url(action, extra), &self.opts)?;
+        self.fetch_value_with(action, extra, false)
+    }
+
+    /// `bulk`: catálogos grandes usam o agente de download longo (com limite de espera parada).
+    fn fetch_value_with(
+        &self,
+        action: Option<&str>,
+        extra: &[(&str, &str)],
+        bulk: bool,
+    ) -> Result<serde_json::Value, NetError> {
+        let url = self.api_url(action, extra);
+        let bytes = if bulk {
+            self.http.get_bytes_bulk(&url, &self.opts)?
+        } else {
+            self.http.get_bytes(&url, &self.opts)?
+        };
         serde_json::from_slice(&bytes).map_err(|e| NetError::Parse(e.to_string()))
     }
 
@@ -81,7 +94,7 @@ impl<'a> XtreamClient<'a> {
         action: &str,
         extra: &[(&str, &str)],
     ) -> Result<Vec<T>, NetError> {
-        match self.fetch_value(Some(action), extra)? {
+        match self.fetch_value_with(Some(action), extra, true)? {
             v @ serde_json::Value::Array(_) => {
                 serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
             }
