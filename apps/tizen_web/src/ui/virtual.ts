@@ -525,6 +525,8 @@ export class VirtualView<T> {
     if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
     this.prefetchTimer = setTimeout(() => {
       this.prefetchTimer = undefined;
+      // A tela foi trocada (elemento removido) durante a espera: não pré-carrega capas de uma vista que já saiu.
+      if (!this.el.isConnected) return;
       const urls: (string | null | undefined)[] = [];
       const end = Math.min(this.count, to + this.cols * PREFETCH_ROWS);
       for (let i = to; i < end; i++) {
@@ -533,6 +535,17 @@ export class VirtualView<T> {
       }
       if (urls.length) images.prefetch(urls);
     }, 400);
+  }
+
+  /** Cancela temporizadores pendentes (pré-carga de capas, desenho em pequenas tarefas e foco). */
+  dispose(): void {
+    if (this.prefetchTimer) clearTimeout(this.prefetchTimer);
+    this.prefetchTimer = undefined;
+    if (this.drawTimer) clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    this.drawGeneration++;
+    if (this.focusTimer) clearTimeout(this.focusTimer);
+    this.focusTimer = undefined;
   }
 
   /** Marca a vista como ativa (foco visível) ou inativa. */

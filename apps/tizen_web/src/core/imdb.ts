@@ -574,7 +574,7 @@ export interface ImdbDeps {
   nowSec: () => number;
   /** Pasta local com os .gz (somente DEV no PC). */
   localDir: () => string;
-  /** Modo leve ativo? alse libera 3 faixas e faixas de 4 MB; ausente/	rue mantém 2 faixas de 8 MB. */
+  /** Modo leve ativo? false libera 3 faixas e faixas de 4 MB; ausente/true mantém 2 faixas de 8 MB. */
   light?: () => boolean;
   /** Pedido de faixa (substituível nos testes). */
   range?: RangeFn;
@@ -890,9 +890,9 @@ export class ImdbManager {
       return true;
     } catch (error) {
       if (!(error instanceof SegmentedFallbackError)) {
-        // Estouro de prazo numa faixa além da primeira: a rede não sustenta as conexões simultâneas. Esta execução falha
-        // (já entregou bytes) e a nova tentativa usa o fluxo único.
-        if (error instanceof NetworkTimeoutError) this.segmentsOk = false;
+        // Falha numa faixa além da primeira (prazo ou erro de rede): a rede não sustenta as conexões simultâneas. Esta
+        // execução falha (já entregou bytes) e a nova tentativa usa o fluxo único. Cancelamento não conta.
+        if (!signal.aborted) this.segmentsOk = false;
         throw error;
       }
       if (error.definitive) this.segmentsOk = false;
