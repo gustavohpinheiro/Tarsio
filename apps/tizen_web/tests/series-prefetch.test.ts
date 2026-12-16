@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SourceLoader } from '../src/core/sources';
+import { NextUpPrefetcher, PROVIDER_TIMEOUT_MS } from '../src/core/nextup';
 import { MemoryBlobStore, MemoryKV, Store } from '../src/core/storage';
 
 const SOURCE = { id: 'x', name: 'X', kind: 'xtream', url: 'http://prov', username: 'u', secret_ref: null, user_agent: null, refresh_hours: null };
@@ -124,5 +125,56 @@ describe('pré-busca das listas de episódios da casa: fila serial', () => {
     expect(state.signals[0].aborted).toBe(true);
     expect(state.calls.length).toBe(1);
     expect(state.active).toBe(0);
+  });
+});
+
+describe('trava global de pré-busca ao provedor (NextUp + fila da Início + chamador sem sinal)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('no máximo 1 pedido simultâneo ao provedor, e 0 durante a reprodução', async () => {
+    const { loader, state, prefetch } = setup(['x:h1', 'x:h2'], { latency: 60_000 });
+    const next = new NextUpPrefetcher({
+      isPlaying: () => state.playing,
+      now: () => Date.now(),
+      plan: () => ['x:n1', 'x:n2'].map(id => ({ key: 'series:' + id, cls: 'provider' as const, run: (signal: AbortSignal) => loader.prefetchSeriesInfo(id, signal) })),
+    });
+    // chamador SEM sinal (ex.: tela) já espera a mesma série que o NextUp vai pedir
+    const user = loader.ensureSeriesInfo('x:n1').catch(() => undefined);
+    void user;
+    void next.run();
+    prefetch(); // a fila da Início tenta ao mesmo tempo
+    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 500); // tempo limite do NextUp
+    expect(state.maxActive).toBe(1);
+    expect(next.maxProviderActive).toBe(1);
+    // reprodução começa: tudo da pré-busca é cancelado, inclusive o que o chamador sem sinal compartilhava
+    state.playing = true;
+    loader.abortHomePrefetch();
+    next.abortProvider();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(state.active).toBe(0);
+    const callsAtPlay = state.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    void next.run();
+    prefetch();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.calls.length).toBe(callsAtPlay);
+    expect(state.active).toBe(0);
+    expect(state.maxActive).toBe(1);
+  });
+
+  it('a trava só solta quando o pedido real termina (depois de abortar, o próximo espera assentar)', async () => {
+    const { loader, state } = setup([], { latency: 20_000 });
+    const ctl = new AbortController();
+    const first = loader.prefetchSeriesInfo('x:1', ctl.signal).catch(() => 'fim');
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(loader.prefetchSeriesInfo('x:2', new AbortController().signal)).rejects.toMatchObject({ busy: true });
+    ctl.abort();
+    await first;
+    expect(state.active).toBe(0);
+    const second = loader.prefetchSeriesInfo('x:2', new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(20_100);
+    await second;
+    expect(state.maxActive).toBe(1);
   });
 });

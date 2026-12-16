@@ -46,6 +46,15 @@ export interface NextUpStats { ran: number; providerRan: number; skippedPlaying:
 
 type Outcome = 'ok' | 'timeout' | 'aborted';
 
+function untilAborted(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => reject(new Error('cancelado'));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener('abort', onAbort);
+    work.then(() => { signal.removeEventListener('abort', onAbort); resolve(); }, e => { signal.removeEventListener('abort', onAbort); reject(e); });
+  });
+}
+
 export class NextUpPrefetcher {
   readonly stats: NextUpStats = { ran: 0, providerRan: 0, skippedPlaying: 0, failed: 0, timedOut: 0, aborted: 0 };
   private done = new Set<string>();
@@ -79,10 +88,12 @@ export class NextUpPrefetcher {
     if (provider) { this.providerCtl = ctl; this.providerAborted = false; }
     const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, provider ? PROVIDER_TIMEOUT_MS : OWN_TIMEOUT_MS);
     try {
-      await step.run(ctl.signal);
+      if (provider) await step.run(ctl.signal); // o passo de provedor só termina quando o pedido real termina
+      else await untilAborted(Promise.resolve(step.run(ctl.signal)), ctl.signal); // 'own' corre contra o tempo limite
       return 'ok';
     } catch (error) {
       if (timedOut) return 'timeout';
+      if (provider && (error as { busy?: boolean } | null)?.busy) return 'aborted'; // trava global de pré-busca ocupada: adia sem marcar falha
       if (provider && this.providerAborted) return 'aborted';
       throw error;
     } finally {
@@ -181,8 +192,8 @@ export interface NextUpInput {
   hasMeta(id: string): boolean;
   hasSeasonMeta(seriesId: string, season: number): boolean;
   loadSeries(seriesId: string, signal: AbortSignal): Promise<void>;
-  loadMeta(id: string): Promise<void>;
-  loadSeason(seriesId: string, season: number): Promise<void>;
+  loadMeta(id: string, signal: AbortSignal): Promise<void>;
+  loadSeason(seriesId: string, season: number, signal: AbortSignal): Promise<void>;
   warmImages(urls: (string | null | undefined)[]): void;
   limit?: number;
 }
@@ -203,14 +214,14 @@ export function buildNextUpPlan(i: NextUpInput): NextUpStep[] {
     if (next.cover) add({ key: `img:${next.cover}`, cls: 'own', run: () => i.warmImages([next.cover]) });
     if (i.tmdbEnabled && next.season !== undefined && !i.hasSeasonMeta(sid, next.season)) {
       const season = next.season;
-      add({ key: `season:${sid}:${season}`, cls: 'own', run: () => i.loadSeason(sid, season) });
+      add({ key: `season:${sid}:${season}`, cls: 'own', run: signal => i.loadSeason(sid, season, signal) });
     }
   };
   if (i.current) forEpisode(i.current, i.seriesIdOf(i.current));
   for (const e of i.entries.slice(0, i.limit ?? 4)) {
     const sid = e.kind === 'episode' ? e.seriesId ?? i.seriesIdOf(e.id) : null;
     const metaId = sid ?? e.id;
-    if (i.tmdbEnabled && !i.hasMeta(metaId)) add({ key: `meta:${metaId}`, cls: 'own', run: () => i.loadMeta(metaId) });
+    if (i.tmdbEnabled && !i.hasMeta(metaId)) add({ key: `meta:${metaId}`, cls: 'own', run: signal => i.loadMeta(metaId, signal) });
     if (e.img) add({ key: `img:${e.img}`, cls: 'own', run: () => i.warmImages([e.img]) });
     if (e.kind === 'episode') forEpisode(e.id, sid);
   }

@@ -363,7 +363,7 @@ export class App implements Ctx {
       net: this.net,
       adapter,
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', adapter.name === 'avplay' && visible),
-      ensureSeriesInfo: id => this.loader.ensureSeriesInfo(id),
+      ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
@@ -414,9 +414,9 @@ export class App implements Ctx {
         tmdbEnabled: this.tmdb.hasDetailKey(),
         hasMeta: id => { const m = metaNow(id); return !!m && m.origin !== 'provider'; },
         hasSeasonMeta: (sid, season) => !!metaNow(sid)?.seasons?.find(s => s.season === season)?.tmdb_loaded,
-        loadSeries: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
-        loadMeta: async id => { await this.tmdb.fetchItemMetadata(id, getLang()); },
-        loadSeason: async (sid, season) => { await this.tmdb.fetchSeasonMetadata(sid, season, getLang()); },
+        loadSeries: (id, signal) => this.loader.prefetchSeriesInfo(id, signal),
+        loadMeta: async (id, signal) => { await this.tmdb.fetchItemMetadata(id, getLang(), signal); },
+        loadSeason: async (sid, season, signal) => { await this.tmdb.fetchSeasonMetadata(sid, season, getLang(), signal); },
         warmImages: urls => images.prefetch(urls),
       }),
     });
@@ -1100,10 +1100,12 @@ export class App implements Ctx {
     const generation = ++this.playGeneration;
     const sid = this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null);
     if (sid && !this.core.item(id)) {
-      void this.loader.ensureSeriesInfo(sid).then(() => {
+      const wait = new AbortController();
+      const cap = setTimeout(() => wait.abort(), 20_000);
+      void this.loader.ensureSeriesInfo(sid, wait.signal).then(() => {
         if (generation === this.playGeneration && this.core.item(id)) this.playItem(id, choice);
         else if (generation === this.playGeneration) this.toast('Episódio indisponível');
-      }).catch(() => { if (generation === this.playGeneration) this.toast('Não foi possível carregar os episódios'); });
+      }).catch(() => { if (generation === this.playGeneration) this.toast('Não foi possível carregar os episódios'); }).finally(() => clearTimeout(cap));
       return;
     }
     if (this.detailPending) { this.detailPending = false; this.navigationGeneration++; }

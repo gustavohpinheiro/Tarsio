@@ -26,7 +26,7 @@ import { tr } from './strings';
 
 export interface PlaybackDeps {
   core: Core;
-  ensureSeriesInfo?: (id: string) => Promise<void>;
+  ensureSeriesInfo?: (id: string, signal?: AbortSignal) => Promise<void>;
   net: Net;
   adapter: PlayerAdapter;
   initialAspect?: AspectMode;
@@ -377,11 +377,16 @@ export class PlaybackController implements PlayerPort {
    * (provedores limitam conexões por conta); devolve só o que já se sabe e a busca fica para quando o episódio
    * termina ou o player para (ou para a pré-busca ociosa em `core/nextup.ts`).
    */
-  async nextEpisodeOf(id: string): Promise<Item | null> {
+  async nextEpisodeOf(id: string, signal?: AbortSignal): Promise<Item | null> {
     const sid = this.d.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.d.core.item(s) !== null);
     if (sid && !this.d.core.seriesInfo(sid)?.loaded) {
       if (this.providerBusy()) return null;
-      await this.d.ensureSeriesInfo?.(sid);
+      // Sempre com sinal e teto de tempo: este chamador nunca segura o pedido compartilhado para sempre.
+      const ctl = new AbortController();
+      const onAbort = (): void => ctl.abort();
+      signal?.addEventListener('abort', onAbort);
+      const cap = setTimeout(() => ctl.abort(), 20_000);
+      try { await this.d.ensureSeriesInfo?.(sid, ctl.signal); } finally { clearTimeout(cap); signal?.removeEventListener('abort', onAbort); }
     }
     return this.nextEpisodeCached(id);
   }
