@@ -53,8 +53,8 @@ export function warmRecommendations(create: () => WarmupEngine): boolean {
 }
 
 /** Agenda o aquecimento para um momento ocioso, sem atrasar a abertura nem a carga do catálogo. */
-export function scheduleRecommendationWarmup(create: () => WarmupEngine, delayMs = 1500): void {
-  if (typeof setTimeout !== 'function') return;
+export function scheduleRecommendationWarmup(create: () => WarmupEngine, enabled = true, delayMs = 1500): void {
+  if (!enabled || typeof setTimeout !== 'function') return;
   setTimeout(() => {
     const w = globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
     if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(() => { warmRecommendations(create); }, { timeout: 10_000 });

@@ -62,7 +62,7 @@ describe('pré-aquecimento das recomendações', () => {
     const log: string[] = [];
     let idle: (() => void) | undefined;
     vi.stubGlobal('requestIdleCallback', (cb: () => void) => { idle = cb; return 1; });
-    scheduleRecommendationWarmup(() => fakeEngine(log), 1000);
+    scheduleRecommendationWarmup(() => fakeEngine(log), true, 1000);
     vi.advanceTimersByTime(999);
     expect(log).toEqual([]);
     vi.advanceTimersByTime(1);
@@ -74,11 +74,20 @@ describe('pré-aquecimento das recomendações', () => {
     expect(log.filter((l) => l === 'finish')).toHaveLength(1);
   });
 
+  it('desligado não agenda nada (leitores e workers de apoio)', () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    scheduleRecommendationWarmup(() => fakeEngine(log), false, 10);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(log).toEqual([]);
+  });
+
   it('sem requestIdleCallback roda no próprio temporizador', () => {
     vi.useFakeTimers();
     vi.stubGlobal('requestIdleCallback', undefined);
     const log: string[] = [];
-    scheduleRecommendationWarmup(() => fakeEngine(log), 10);
+    scheduleRecommendationWarmup(() => fakeEngine(log), true, 10);
     vi.advanceTimersByTime(10);
     expect(log).toContain('finish');
   });

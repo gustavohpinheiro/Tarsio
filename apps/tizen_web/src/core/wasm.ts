@@ -88,8 +88,13 @@ async function loadLegacy(): Promise<WasmGlue> {
   return glue;
 }
 
+export interface LoadCoreOptions {
+  /** Agenda o pré-aquecimento das recomendações; só o núcleo que calcula recomendações deve pedir. */
+  warmup?: boolean;
+}
+
 /** Carrega o módulo wasm adequado ao motor da TV e cria o núcleo. */
-export async function loadCore(forceLegacy = false): Promise<Core> {
+export async function loadCore(forceLegacy = false, options: LoadCoreOptions = {}): Promise<Core> {
   const flavor = forceLegacy ? 'legacy' : detectWasmFlavor();
   if (flavor === 'none') {
     throw new WasmUnsupportedError('Esta TV não tem WebAssembly (Tizen anterior a 5.0). O Tarsio precisa de uma TV de 2019 ou mais nova.');
@@ -105,8 +110,9 @@ export async function loadCore(forceLegacy = false): Promise<Core> {
   const Engine = glue.Engine;
   const engine = new Engine() as unknown as EngineApi;
   // A primeira chamada de recomendações em catálogo grande é a mais lenta; um motor descartável
-  // aquece o caminho em tempo ocioso, longe da tela Início (o motor real não é tocado).
-  scheduleRecommendationWarmup(() => new Engine() as unknown as WarmupEngine);
+  // aquece o caminho em tempo ocioso, longe da tela Início (o motor real não é tocado). Só quem
+  // calcula recomendações pede: leitores e workers de apoio não pagam por isso.
+  scheduleRecommendationWarmup(() => new Engine() as unknown as WarmupEngine, options.warmup === true);
   const xtreamUrl: XtreamApiUrl = (base, user, pass, action, extra) =>
     Engine.xtream_api_url(base, user, pass, action ?? undefined, JSON.stringify(extra));
   const codec: BlobCodec = {
