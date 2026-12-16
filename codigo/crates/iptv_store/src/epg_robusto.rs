@@ -44,6 +44,7 @@ fn parse_rule(s: &str) -> MatchRule {
         "manual" => MatchRule::Manual,
         "tvg_id_exact" => MatchRule::TvgIdExact,
         "tvg_id_normalized" => MatchRule::TvgIdNormalized,
+        "xtream_stream_id" => MatchRule::XtreamStreamId,
         "name_exact" => MatchRule::NameExact,
         "name_stripped" => MatchRule::NameStripped,
         _ => MatchRule::Fuzzy,
@@ -74,6 +75,7 @@ fn source_from_row(r: &Row<'_>) -> rusqlite::Result<EpgSourceConfig> {
         channel_count: r.get::<_, i64>(7)?.max(0) as u64,
         programme_count: r.get::<_, i64>(8)?.max(0) as u64,
         last_error: r.get(9)?,
+                panel: None,
     })
 }
 
@@ -120,7 +122,9 @@ impl Store {
              ORDER BY priority ASC, name ASC",
         )?;
         let rows = st.query_map([], source_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut sources: Vec<EpgSourceConfig> = rows.collect::<rusqlite::Result<_>>()?;
+        for source in &mut sources { source.panel = self.get_setting(&format!("epg_panel:{}", source.id)).ok().flatten().filter(|p| !p.is_empty()); }
+        Ok(sources)
     }
 
     pub fn epg_source(&self, id: &str) -> Result<Option<EpgSourceConfig>> {
@@ -151,6 +155,34 @@ impl Store {
         Ok(max_p.map_or(0, |p| p + 1))
     }
 
+    /// Move credenciais em texto claro (fontes de guia e a lista pg_urls:*) para o cofre.
+    /// protect devolve a referência pg-secret:// de uma URL sensível. Devolve quantas linhas mudaram.
+    pub fn migrate_plain_epg_urls(&mut self, protect: &dyn Fn(&str) -> Option<String>) -> Result<usize> {
+        let is_plain_sensitive = |url: &str| !url.starts_with("epg-secret://") && iptv_core::m3u::is_sensitive_url(url);
+        let mut changed = 0;
+        for source in self.epg_sources()? {
+            if is_plain_sensitive(&source.url) {
+                if let Some(safe) = protect(&source.url) {
+                    self.conn.execute("UPDATE epg_sources SET url = ?2 WHERE id = ?1", params![source.id, safe])?;
+                    changed += 1;
+                }
+            }
+        }
+        let rows: Vec<(String, String)> = {
+            let mut st = self.conn.prepare("SELECT key, value FROM settings WHERE key LIKE 'epg_urls:%'")?;
+            let found = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            found
+        };
+        for (key, value) in rows {
+            let Ok(list) = serde_json::from_str::<Vec<String>>(&value) else { continue };
+            if !list.iter().any(|u| is_plain_sensitive(u)) { continue; }
+            let safe: Vec<String> = list.iter().filter_map(|u| if is_plain_sensitive(u) { protect(u) } else { Some(u.clone()) }).collect();
+            self.set_setting(&key, &serde_json::to_string(&safe).unwrap_or_else(|_| "[]".into()))?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
     pub fn register_auto_epg_sources(&mut self, urls: &[String]) -> Result<Vec<EpgSourceConfig>> {
         for raw in urls {
             let url = raw.trim();
@@ -166,6 +198,9 @@ impl Store {
                 continue;
             }
             let id = format!("epg:{}", stable_id(url));
+            if self.get_setting(&format!("epg_dismissed:{id}"))?.as_deref() == Some("1") {
+                continue;
+            }
             let prio = self.next_epg_priority()?;
             let host = url
                 .split("://")
@@ -188,12 +223,32 @@ impl Store {
         self.epg_sources()
     }
 
+    /// panel_url é a URL legível do mesmo painel (nunca gravada): dela sai só o identificador do painel.
+    pub fn register_provider_epg_source(&mut self, secret_url: &str, panel_url: Option<&str>) -> Result<()> {
+        let exists = self.epg_sources()?.iter().any(|s| s.url == secret_url);
+        self.register_auto_epg_sources(&[secret_url.to_string()])?;
+        if !exists {
+            self.conn.execute("UPDATE epg_sources SET name = 'Automático do provedor' WHERE url = ?1", [secret_url])?;
+        }
+        if let (Some(panel), Some(source)) = (panel_url.and_then(iptv_core::m3u::panel_key), self.epg_sources()?.into_iter().find(|s| s.url == secret_url)) {
+            self.set_setting(&format!("epg_panel:{}", source.id), &panel)?;
+        }
+        Ok(())
+    }
+
+    /// Fonte automática removida pela pessoa: não deve ser registrada nem sondada de novo.
+    pub fn epg_source_dismissed(&self, url: &str) -> Result<bool> {
+        let id = format!("epg:{}", stable_id(url));
+        Ok(self.get_setting(&format!("epg_dismissed:{id}"))?.as_deref() == Some("1"))
+    }
+
     pub fn add_manual_epg_source(&mut self, name: &str, url: &str) -> Result<EpgSourceConfig> {
         let url = url.trim();
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("epg-secret://")) {
             return Err(StoreError::Invalid(epg_err::INVALID_URL.into()));
         }
         let id = format!("epg:{}", stable_id(url));
+        self.set_setting(&format!("epg_dismissed:{id}"), "0")?;
         let display = if name.trim().is_empty() {
             url.split("://")
                 .nth(1)
@@ -242,7 +297,7 @@ impl Store {
             }
             return Ok(None);
         };
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
+        if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("epg-secret://")) {
             return Err(StoreError::Invalid(epg_err::INVALID_URL.into()));
         }
         let target_id = format!("epg:{}", stable_id(url));
@@ -314,6 +369,13 @@ impl Store {
     }
 
     pub fn remove_epg_source(&mut self, id: &str) -> Result<()> {
+        if let Some(source) = self.epg_source(id)?.filter(|s| s.origin == EpgSourceOrigin::AutoPlaylist) {
+            self.set_setting(&format!("epg_dismissed:{id}"), "1")?;
+            // Fonte migrada para o cofre guarda o id da URL em claro, mas a consulta de dispensa usa o id da URL
+            // atual (`epg-secret://`): registra os dois, senão o guia removido voltaria.
+            let by_url = format!("epg:{}", stable_id(&source.url));
+            if by_url != id { self.set_setting(&format!("epg_dismissed:{by_url}"), "1")?; }
+        }
         self.conn
             .execute("DELETE FROM epg_sources WHERE id = ?1", [id])?;
         self.rebuild_all_epg_bindings(now_unix())?;
@@ -337,6 +399,9 @@ impl Store {
             [id],
         )?;
         tx.commit()?;
+        self.set_setting(&format!("epg_http:{id}"), "")?;
+        self.set_setting(&format!("epg_checked:{id}"), "0")?;
+        self.set_setting(&format!("epg_backoff:{id}"), "0")?;
         self.rebuild_all_epg_bindings(now_unix())?;
         Ok(())
     }
@@ -384,7 +449,8 @@ impl Store {
                 future_programs: usize::from(with_progs.contains(c.id.as_str())),
             })
             .collect();
-        let index = EpgIndex::new(&epg_list);
+        let mut index = EpgIndex::new(&epg_list);
+        index.set_panel(all_sources[pos].panel.clone());
 
         let mut higher_indices: Vec<(String, EpgIndex, HashSet<String>)> = Vec::new();
         for hs in &higher_loaded {
@@ -394,7 +460,9 @@ impl Store {
                 .filter(|e| e.future_programs > 0)
                 .map(|e| e.id.clone())
                 .collect();
-            higher_indices.push((hs.id.clone(), EpgIndex::new(&list), ids_with_progs));
+            let mut higher = EpgIndex::new(&list);
+            higher.set_panel(hs.panel.clone());
+            higher_indices.push((hs.id.clone(), higher, ids_with_progs));
         }
 
         let mut has_any_live = false;
@@ -628,6 +696,10 @@ impl Store {
         now: i64,
     ) -> Result<HashMap<String, ChannelBinding>> {
         let channels = self.all_live_channels(source_id)?;
+        self.compute_epg_bindings_for(source_id, now, &channels)
+    }
+
+    fn compute_epg_bindings_for(&self, source_id: &str, now: i64, channels: &[Channel]) -> Result<HashMap<String, ChannelBinding>> {
         if channels.is_empty() {
             return Ok(HashMap::new());
         }
@@ -648,7 +720,7 @@ impl Store {
 
         let mut out: HashMap<String, ChannelBinding> = HashMap::new();
         // 1) Manuais
-        for ch in &channels {
+        for ch in channels {
             let Some(ov) = overrides.get(&ch.id) else {
                 continue;
             };
@@ -703,7 +775,8 @@ impl Store {
                 .iter()
                 .map(|e| (e.id.as_str(), e.future_programs))
                 .collect();
-            let index = EpgIndex::new(epg_list);
+            let mut index = EpgIndex::new(epg_list);
+            index.set_panel(src.panel.clone());
             let empty_ov = HashMap::new();
             for ch in unmatched {
                 if let Some(m) = index.match_one(ch, &empty_ov) {
@@ -797,7 +870,8 @@ impl Store {
                 if list.is_empty() {
                     continue;
                 }
-                let idx = EpgIndex::new(&list);
+                let mut idx = EpgIndex::new(&list);
+                idx.set_panel(src.panel.clone());
                 if let Some(m) = idx.match_one(&ch, &empty_ov) {
                     let has_progs = list
                         .iter()
@@ -863,6 +937,8 @@ impl Store {
             "DELETE FROM epg_channel_bindings WHERE source_id = ?1",
             [source_id],
         )?;
+        tx.execute("DELETE FROM epg_channel_scans WHERE source_id = ?1", [source_id])?;
+        tx.execute("INSERT INTO epg_channel_scans (source_id, channel_id) SELECT c.source_id, c.id FROM channels c JOIN sources s ON s.id = c.source_id AND s.generation = c.generation WHERE c.source_id = ?1", [source_id])?;
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO epg_channel_bindings
@@ -884,6 +960,28 @@ impl Store {
         Ok(bindings)
     }
 
+    /// Reaproveita também os resultados sem vínculo; apenas novos canais são comparados.
+    pub fn update_epg_bindings(&mut self, source_id: &str, now: i64) -> Result<()> {
+        let scanned: HashSet<String> = {
+            let mut stmt = self.conn.prepare("SELECT channel_id FROM epg_channel_scans WHERE source_id = ?1")?;
+            let rows = stmt.query_map([source_id], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let channels = self.all_live_channels(source_id)?;
+        let fresh: Vec<Channel> = channels.into_iter().filter(|ch| !scanned.contains(&ch.id)).collect();
+        let bindings = if fresh.is_empty() { HashMap::new() } else { self.compute_epg_bindings_for(source_id, now, &fresh)? };
+        let tx = self.conn.transaction()?;
+        for table in ["epg_channel_bindings", "epg_channel_scans"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE source_id = ?1 AND NOT EXISTS (SELECT 1 FROM channels c JOIN sources s ON s.id = c.source_id AND s.generation = c.generation WHERE c.source_id = ?1 AND c.id = {table}.channel_id)"), [source_id])?;
+        }
+        for ch in &fresh { tx.execute("INSERT OR IGNORE INTO epg_channel_scans (source_id, channel_id) VALUES (?1, ?2)", params![source_id, ch.id])?; }
+        for b in bindings.values() {
+            tx.execute("INSERT OR REPLACE INTO epg_channel_bindings (source_id, channel_id, epg_source_id, epg_channel_id, rule, timeshift_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![source_id, b.channel_id, b.epg_source_id, b.epg_channel_id, b.rule.as_str(), b.timeshift_secs])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn rebuild_all_epg_bindings(&mut self, now: i64) -> Result<()> {
         for src in self.sources()? {
             self.rebuild_epg_bindings(&src.id, now)?;
@@ -892,6 +990,11 @@ impl Store {
     }
 
     /// Lê todos os vínculos já em cache para a fonte (sem refazer casamento).
+    pub fn epg_binding_count(&self, source_id: &str) -> Result<u64> {
+        let count: i64 = self.conn.query_row("SELECT COUNT(*) FROM epg_channel_bindings b JOIN epg_sources s ON s.id = b.epg_source_id AND s.enabled = 1 WHERE b.source_id = ?1", [source_id], |row| row.get(0))?;
+        Ok(count.max(0) as u64)
+    }
+
     pub fn cached_epg_bindings(&self, source_id: &str) -> Result<HashMap<String, ChannelBinding>> {
         let mut st = self.conn.prepare_cached(
             "SELECT b.channel_id, b.epg_source_id, b.epg_channel_id, b.rule, s.offset_minutes, b.timeshift_secs

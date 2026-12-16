@@ -746,10 +746,9 @@ fn t_multiplas_fontes_epg() {
         chan("Canal Dois", None, "http://exemplo.invalid/2"),
     ];
     let m = match_channels(&canais, &todos);
-    assert_eq!(m.len(), 2);
-    // empate de nome entre fontes: vence quem tem mais programas futuros
-    assert_eq!(m[0].epg_id, "b.canal1");
-    assert_eq!(m[1].epg_id, "b.canal2");
+    assert_eq!(m.len(), 1);
+    // O empate de nome permanece sem vínculo, mesmo com contagens diferentes.
+    assert_eq!(m[0].epg_id, "b.canal2");
 }
 
 fn canal_catchup(url: &str) -> Channel {

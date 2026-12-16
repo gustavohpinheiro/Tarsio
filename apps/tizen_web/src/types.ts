@@ -126,6 +126,8 @@ export interface EpgSourceConfig {
   channel_count: number;
   programme_count: number;
   last_error: string | null;
+  /** Painel de origem do guia derivado (hash); só o núcleo usa. */
+  panel?: string;
 }
 
 export interface EpgChannelCandidate {
@@ -535,6 +537,22 @@ export interface EngineApi {
   epg_sources_json?(): string;
   epg_pruned_sources_json?(): string;
   epg_register_auto_sources?(urls_json: string): string;
+  epg_register_provider_source?(url: string, panel_url?: string | null): string;
+  epg_dismissed_json?(): string;
+  epg_rewrite_urls?(map_json: string): string;
+  epg_stream_begin?(id: string, from: number, to: number, now: number): void;
+  epg_stream_push?(bytes: Uint8Array): void;
+  epg_stream_end?(): void;
+  epg_source_page?(id: string, offset: number, limit: number): string;
+  epg_adopt_page?(json: string): void;
+  epg_adopt_end?(): void;
+  epg_binding_page?(offset: number, limit: number): string;
+  epg_restore_binding_page?(json: string): void;
+  epg_clear_bindings?(): void;
+  epg_channels_for_match?(offset: number, limit: number, incremental: boolean): string;
+  epg_match_channel_batch?(json: string): string;
+  epg_memory_bytes?(): number;
+  epg_rematch_incremental_begin?(prune_shadowed: boolean): boolean;
   epg_add_source?(name: string, url: string): string;
   epg_set_source_enabled?(id: string, enabled: boolean): string;
   epg_move_source?(id: string, delta: number): string;

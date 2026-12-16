@@ -292,10 +292,13 @@ export class App implements Ctx {
         else if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) { this.detailsAwaitingId = null; this.refresh(); }
       },
       onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
-      onEpgUrls: (urls) => {
+      onEpgUrls: (urls, sourceId) => {
+        this.epg.forgetProviderCandidate(sourceId);
         this.epg.registerAutoSources(urls);
         if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
       },
+      onProviderEpgUrl: (url, sourceId) => { void this.epg.registerProviderSource(url, sourceId); },
+      onProviderEpgRemoved: (sourceId) => this.epg.forgetProviderCandidate(sourceId),
       isPlaying: isPlayingNow,
       refreshControl: () => {
         const playing = isPlayingNow();
@@ -739,7 +742,14 @@ export class App implements Ctx {
       text = tr('status.downloading', src) + pct;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
     else if (e.phase === 'epg') text = tr('status.epg');
-    else if (e.phase === 'done') {
+    else if (e.phase === 'idle') text = '';
+    else if (e.phase === 'done' && e.sourceId?.startsWith('epg:')) {
+      // Guia (EPG): já foi publicado e recasado pelo gerenciador; nada de registro de lista, erro de lista nem novo recasamento.
+      text = '';
+      this.persistUser();
+      this.toast(tr('status.done', src));
+      this.refresh();
+    } else if (e.phase === 'done') {
       text = '';
       this.persistUser();
       if (e.sourceId) {

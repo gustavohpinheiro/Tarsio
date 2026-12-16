@@ -33,6 +33,7 @@ pub struct Fetched {
     pub catalog: Catalog,
     /// URLs de EPG declaradas na lista (apenas informativo; o usuário decide usá-las).
     pub epg_urls: Vec<String>,
+    pub provider_epg_url: Option<String>,
     pub warnings: usize,
     pub incomplete: bool,
 }
@@ -101,9 +102,13 @@ pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
     // em blocos: as entradas intermediárias não coexistem com o catálogo (pico de memória menor);
     // cada entrada é classificada em ao vivo / filme / série+episódio (mesmo código do motor wasm)
     let p = iptv_core::m3u::parse_catalog(bytes, base.as_ref(), &source.id);
+    let provider_epg_url = if p.epg_urls.is_empty() {
+        iptv_core::m3u::provider_epg_url(&source.url).or_else(|| p.catalog.channels.iter().find_map(|ch| iptv_core::m3u::provider_epg_url(&ch.url)))
+    } else { None };
     Fetched {
         catalog: Catalog::from_m3u(p.catalog),
         epg_urls: p.epg_urls,
+        provider_epg_url,
         warnings: p.warnings,
         incomplete: p.incomplete || iptv_core::m3u::invalid_payload_prefix(bytes),
     }
@@ -212,6 +217,8 @@ fn fetch_xtream(
         })
         .collect();
 
+    let provider_url = iptv_core::xtream::live_url(&source.url, source.username.as_deref().unwrap_or(""), &password, 1, "ts");
+    let provider_epg_url = iptv_core::m3u::provider_epg_url(&provider_url);
     Ok(Fetched {
         catalog: Catalog {
             categories: cats,
@@ -221,6 +228,7 @@ fn fetch_xtream(
             episodes: Vec::new(),
         },
         epg_urls: Vec::new(),
+        provider_epg_url,
         warnings: 0,
         incomplete: false,
     })
@@ -339,4 +347,22 @@ pub fn fetch_vod_info_rich(
         ),
         meta,
     ))
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn detecta_painel_sem_sobrepor_guia_declarado() {
+        let source = Source { id: "s".into(), name: "s".into(), kind: SourceKind::M3uUrl,
+            url: "https://provider.invalid/list".into(), username: None, secret_ref: None,
+            user_agent: None, refresh_hours: None };
+        let entry = "#EXTINF:-1,Canal\nhttps://provider.invalid:8443/live/u/p/123.ts\n";
+        let fetched = from_m3u_bytes(&source, format!("#EXTM3U\n{entry}").as_bytes());
+        assert_eq!(fetched.provider_epg_url.as_deref(), Some("https://provider.invalid:8443/xmltv.php?username=u&password=p"));
+        let declared = from_m3u_bytes(&source, format!("#EXTM3U url-tvg=\"https://provider.invalid/guide.xml\"\n{entry}").as_bytes());
+        assert!(declared.provider_epg_url.is_none());
+        assert_eq!(declared.epg_urls, ["https://provider.invalid/guide.xml"]);
+    }
 }

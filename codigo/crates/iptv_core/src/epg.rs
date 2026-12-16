@@ -28,10 +28,10 @@ pub mod epg_err {
     pub const IO_ERROR: &str = "epg_io_error";
 }
 
-const QUALITY_TOKENS: [&str; 26] = [
+const QUALITY_TOKENS: [&str; 28] = [
     "hd", "fhd", "4k", "uhd", "8k", "sd", "h265", "h264", "hevc", "av1", "1080p", "1080i",
     "720p", "480p", "60fps", "30fps", "fullhd", "ultrahd", "alt", "backup", "bkp", "raw",
-    "aac", "ac3", "+1", "+2",
+    "aac", "ac3", "+1", "+2", "leg", "tv",
 ];
 
 /// UFs brasileiras: nunca devem ser removidas como código de país antes de `-` ou entre parênteses
@@ -354,7 +354,8 @@ fn normalize_once(s: &str) -> String {
 /// (`HD`, `FHD`, `4K`, `UHD`, `SD`, `H265`, `(Alt)`, `+1`), sem pontuação e com espaços
 /// colapsados. É idempotente: `N(N(x)) = N(x)`.
 pub fn normalize(name: &str) -> String {
-    fixpoint(name, normalize_once)
+    let cleaned = name.replace('²', " ").replace("[L]", " ").replace("[l]", " ");
+    fixpoint(&cleaned, normalize_once)
 }
 
 /// Extrai deslocamento de timeshift explícito no nome/id do canal (`+1`, `+2`, `+3` em horas -> segundos).
@@ -603,7 +604,7 @@ pub fn conservative_similarity(a: &str, b: &str) -> Option<f64> {
 }
 
 /// Canal declarado no EPG, reduzido ao necessário para o casamento.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpgChannel {
     pub id: String,
     pub display_names: Vec<String>,
@@ -636,6 +637,7 @@ pub enum MatchRule {
     Manual,
     TvgIdExact,
     TvgIdNormalized,
+    XtreamStreamId,
     NameExact,
     NameStripped,
     Fuzzy,
@@ -644,7 +646,7 @@ pub enum MatchRule {
 impl MatchRule {
     pub fn kind(self) -> MatchKind {
         match self {
-            MatchRule::Manual | MatchRule::TvgIdExact | MatchRule::TvgIdNormalized => {
+            MatchRule::Manual | MatchRule::TvgIdExact | MatchRule::TvgIdNormalized | MatchRule::XtreamStreamId => {
                 MatchKind::TvgId
             }
             MatchRule::NameExact | MatchRule::NameStripped => MatchKind::Name,
@@ -657,6 +659,7 @@ impl MatchRule {
             MatchRule::Manual => "manual",
             MatchRule::TvgIdExact => "tvg_id_exact",
             MatchRule::TvgIdNormalized => "tvg_id_normalized",
+            MatchRule::XtreamStreamId => "xtream_stream_id",
             MatchRule::NameExact => "name_exact",
             MatchRule::NameStripped => "name_stripped",
             MatchRule::Fuzzy => "fuzzy",
@@ -697,6 +700,9 @@ pub struct EpgSourceConfig {
     pub channel_count: u64,
     pub programme_count: u64,
     pub last_error: Option<String>,
+    /// Painel (host e usuário em hash) de onde veio um guia derivado; só ele pode casar por id de stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
 }
 
 impl Default for EpgSourceConfig {
@@ -712,6 +718,7 @@ impl Default for EpgSourceConfig {
             channel_count: 0,
             programme_count: 0,
             last_error: None,
+            panel: None,
         }
     }
 }
@@ -1004,22 +1011,41 @@ fn conservative_similarity_entry(
 struct NameTarget {
     idx: usize,
     epg_ts: i64,
-    is_clean: bool,
+}
+
+fn country_tags(s: &str) -> HashSet<&'static str> {
+    fold(s).split_whitespace().filter_map(|word| match word {
+        "br" | "bra" | "brasil" | "brazil" => Some("br"),
+        "pt" | "portugal" => Some("pt"),
+        "us" | "usa" | "america" => Some("us"),
+        "uk" | "gb" | "britain" => Some("uk"),
+        "es" | "esp" | "espanha" | "espana" => Some("es"),
+        "fr" | "france" | "franca" => Some("fr"),
+        "ger" | "germany" | "deutschland" | "alemanha" => Some("de"),
+        "italia" | "italy" => Some("it"),
+        "mx" | "mexico" => Some("mx"),
+        "latino" | "latam" | "latina" => Some("latam"),
+        "en" | "eng" | "english" | "ingles" => Some("en"),
+        _ => None,
+    }).collect()
 }
 
 /// Índice reutilizável sobre os canais de uma fonte de EPG.
 /// Permite casar lotes em fatias (≤ 16 ms) ou canais isolados em O(1)/O(log N) sem reconstruir o índice.
 pub struct EpgIndex {
     epg_ids: Vec<String>,
+    countries: Vec<HashSet<&'static str>>,
     future_programs: Vec<usize>,
     epg_timeshift_secs: Vec<i64>,
     by_id_exact: HashMap<String, usize>,
-    by_id_norm: HashMap<String, usize>,
-    by_name_exact: HashMap<String, (usize, i64)>,
+    by_id_norm: HashMap<String, Option<usize>>,
+    by_name_exact: HashMap<String, Vec<(usize, i64)>>,
     by_name_stripped: HashMap<String, Vec<NameTarget>>,
     by_name_compact: HashMap<String, Vec<NameTarget>>,
     entries: Vec<FuzzyEntry>,
     stem_postings: HashMap<String, Vec<u32>>,
+    /// Painel do guia derivado: o casamento por id de stream só vale para canais desse painel.
+    panel: Option<String>,
 }
 
 impl EpgIndex {
@@ -1033,6 +1059,7 @@ impl EpgIndex {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             epg_ids: Vec::with_capacity(capacity),
+            countries: Vec::with_capacity(capacity),
             future_programs: Vec::with_capacity(capacity),
             epg_timeshift_secs: Vec::with_capacity(capacity),
             by_id_exact: HashMap::with_capacity(capacity),
@@ -1042,7 +1069,12 @@ impl EpgIndex {
             by_name_compact: HashMap::with_capacity(capacity),
             entries: Vec::with_capacity(capacity * 2),
             stem_postings: HashMap::with_capacity(capacity * 2),
+            panel: None,
         }
+    }
+
+    pub fn set_panel(&mut self, panel: Option<String>) {
+        self.panel = panel;
     }
 
     /// Acrescenta canais em ordem, usando o conjunto completo para desempates.
@@ -1055,6 +1087,9 @@ impl EpgIndex {
             let i = start + offset;
             let mut seen_fuzzy: HashSet<(usize, String, i64)> = HashSet::new();
             self.epg_ids.push(e.id.clone());
+            let mut countries = country_tags(&e.id);
+            for name in &e.display_names { countries.extend(country_tags(name)); }
+            self.countries.push(countries);
             self.future_programs.push(e.future_programs);
             let epg_id_ts = std::iter::once(e.id.as_str())
                 .chain(e.display_names.iter().map(String::as_str))
@@ -1071,11 +1106,10 @@ impl EpgIndex {
             }
             let tid_norm = normalize_tvg_id(&e.id);
             if !tid_norm.is_empty() {
-                match self.by_id_norm.get(&tid_norm) {
-                    Some(&cur) if !better(epg, i, cur) => {}
-                    _ => {
-                        self.by_id_norm.insert(tid_norm, i);
-                    }
+                match self.by_id_norm.get_mut(&tid_norm) {
+                    Some(slot @ Some(_)) if slot.is_some_and(|cur| epg[cur].id != e.id) => *slot = None,
+                    Some(_) => {}
+                    None => { self.by_id_norm.insert(tid_norm, Some(i)); }
                 }
             }
 
@@ -1083,47 +1117,29 @@ impl EpgIndex {
                 let epg_ts = extract_timeshift_secs(n);
                 let exact = fold(n);
                 if !exact.is_empty() {
-                    match self.by_name_exact.get(&exact) {
-                        Some(&(cur, _)) if !better(epg, i, cur) => {}
-                        _ => {
-                            self.by_name_exact.insert(exact.clone(), (i, epg_ts));
-                        }
-                    }
+                    let targets = self.by_name_exact.entry(exact.clone()).or_default();
+                    if !targets.contains(&(i, epg_ts)) { targets.push((i, epg_ts)); }
                 }
 
                 let norm = normalize(n);
                 if norm.is_empty() {
                     continue;
                 }
-                let is_clean = exact == norm;
                 let targets = self.by_name_stripped.entry(norm.clone()).or_default();
-                if let Some(existing) = targets.iter_mut().find(|t| t.epg_ts == epg_ts) {
-                    if better(epg, i, existing.idx)
-                        || (!better(epg, existing.idx, i) && is_clean && !existing.is_clean)
-                    {
-                        existing.idx = i;
-                        existing.is_clean = is_clean;
-                    }
-                } else {
+                if !targets.iter().any(|t| t.idx == i && t.epg_ts == epg_ts) {
                     targets.push(NameTarget {
                         idx: i,
                         epg_ts,
-                        is_clean,
                     });
                 }
 
                 let compact: String = norm.chars().filter(|c| *c != ' ').collect();
                 if compact.chars().count() >= 4 {
                     let ctargets = self.by_name_compact.entry(compact).or_default();
-                    if let Some(existing) = ctargets.iter_mut().find(|t| t.epg_ts == epg_ts) {
-                        if better(epg, i, existing.idx) {
-                            existing.idx = i;
-                        }
-                    } else {
+                    if !ctargets.iter().any(|t| t.idx == i && t.epg_ts == epg_ts) {
                         ctargets.push(NameTarget {
                             idx: i,
                             epg_ts,
-                            is_clean,
                         });
                     }
                 }
@@ -1189,13 +1205,24 @@ impl EpgIndex {
             // 2) tvg-id normalizado
             let tid_norm = normalize_tvg_id(tid);
             if !tid_norm.is_empty() {
-                if let Some(&i) = self.by_id_norm.get(&tid_norm) {
+                if matches!(self.by_id_norm.get(&tid_norm), Some(None)) { return None; }
+                if let Some(Some(i)) = self.by_id_norm.get(&tid_norm).copied() {
                     let ts = if self.epg_timeshift_secs[i] == 0 {
                         ch_ts
                     } else {
                         0
                     };
                     return Some(mk(i, MatchRule::TvgIdNormalized, ts));
+                }
+            }
+        }
+
+        // 3) identificador numérico de um stream Xtream, só contra o guia derivado do MESMO painel.
+        if let (Some(panel), Some((channel_panel, stream_id))) = (self.panel.as_deref(), crate::m3u::xtream_stream_ref(&ch.url)) {
+            if panel == channel_panel {
+                if let Some(&i) = self.by_id_exact.get(&stream_id) {
+                    let ts = if self.epg_timeshift_secs[i] == 0 { ch_ts } else { 0 };
+                    return Some(mk(i, MatchRule::XtreamStreamId, ts));
                 }
             }
         }
@@ -1214,11 +1241,36 @@ impl EpgIndex {
                 exact_cands.push(f);
             }
         }
-        let exact_match = exact_cands
+        let choose = |mut candidates: Vec<(usize, i64)>| -> Result<Option<(usize, i64)>, ()> {
+            let mut best: Option<(usize, i64)> = None;
+            let mut ambiguous = false;
+            // Candidatos sem programação futura só participam se nenhum outro tiver guia.
+            if candidates.iter().any(|&(idx, _)| self.future_programs[idx] > 0) {
+                candidates.retain(|&(idx, _)| self.future_programs[idx] > 0);
+            }
+            let mut group = ch.group.as_deref().map(country_tags).unwrap_or_default();
+            group.extend(country_tags(&ch.name));
+            if let Some(name) = ch.tvg_name.as_deref() { group.extend(country_tags(name)); }
+            let rank = |idx: usize, delta: i64| (delta == 0, !group.is_disjoint(&self.countries[idx]));
+            for (idx, delta) in candidates {
+                match best {
+                    None => best = Some((idx, delta)),
+                    Some((old_idx, old_delta)) if rank(idx, delta) > rank(old_idx, old_delta) => {
+                        best = Some((idx, delta)); ambiguous = false;
+                    }
+                    Some((old_idx, old_delta)) if rank(idx, delta) == rank(old_idx, old_delta)
+                        && self.epg_ids[idx] != self.epg_ids[old_idx] => ambiguous = true,
+                    _ => {}
+                }
+            }
+            if ambiguous { Err(()) } else { Ok(best) }
+        };
+        let exact_match = choose(exact_cands
             .iter()
-            .filter_map(|c| self.by_name_exact.get(c).copied())
-            .filter_map(|(i, epg_ts)| compatible_timeshift(ch_ts, epg_ts).map(|d| (i, d)))
-            .max_by_key(|&(i, d)| (d == 0, self.future_programs[i]));
+            .filter_map(|c| self.by_name_exact.get(c))
+            .flatten()
+            .filter_map(|&(i, epg_ts)| compatible_timeshift(ch_ts, epg_ts).map(|d| (i, d)))
+            .collect());
 
         // 4) nome normalizado sem prefixos/sufixos
         let mut norm_cands: Vec<String> = Vec::with_capacity(2);
@@ -1228,12 +1280,15 @@ impl EpgIndex {
                 norm_cands.push(norm);
             }
         }
-        let stripped_match = norm_cands
+        let stripped_match = choose(norm_cands
             .iter()
             .filter_map(|c| self.by_name_stripped.get(c))
             .flatten()
             .filter_map(|t| compatible_timeshift(ch_ts, t.epg_ts).map(|d| (t.idx, d)))
-            .max_by_key(|&(i, d)| (d == 0, self.future_programs[i]));
+            .collect());
+
+        let exact_match = match exact_match { Ok(value) => value, Err(()) => return None };
+        let stripped_match = match stripped_match { Ok(value) => value, Err(()) if exact_match.is_some() => None, Err(()) => return None };
 
         match (exact_match, stripped_match) {
             (Some((ei, ed)), Some((si, sd))) => {
@@ -1251,24 +1306,27 @@ impl EpgIndex {
         }
 
         // Forma compacta sem espaços (ex.: "Canal Exemplo" <-> "Canal Exemplo News")
-        if let Some((i, d)) = norm_cands.iter().find_map(|c| {
+        let compact_matches = norm_cands.iter().flat_map(|c| {
             let compact: String = c.chars().filter(|ch| *ch != ' ').collect();
             if compact.chars().count() < 4 {
-                return None;
+                return Vec::new();
             }
             self.by_name_compact
-                .get(&compact)?
-                .iter()
+                .get(&compact).into_iter().flatten()
                 .filter_map(|t| compatible_timeshift(ch_ts, t.epg_ts).map(|d| (t.idx, d)))
-                .max_by_key(|&(i, d)| (d == 0, self.future_programs[i]))
-        }) {
-            return Some(mk(i, MatchRule::NameStripped, d));
+                .collect::<Vec<_>>()
+        }).collect();
+        match choose(compact_matches) {
+            Ok(Some((i, d))) => return Some(mk(i, MatchRule::NameStripped, d)),
+            Err(()) => return None,
+            Ok(None) => {}
         }
 
         // 5) similaridade conservadora usando índice invertido de stems (rarest-first) com corte
         //    e tokens/trigramas pré-computados no índice (zero alocações no laço de candidatos).
         const MAX_FUZZY_CANDIDATES: usize = 64;
         let mut best: Option<(f64, usize, i64)> = None;
+        let mut ambiguous_fuzzy = false;
         for c in &norm_cands {
             let (cand_tokens, cand_has_dist) = build_tokens(c);
             if cand_tokens.is_empty() {
@@ -1348,11 +1406,14 @@ impl EpgIndex {
                     }
                 };
                 if take {
+                    ambiguous_fuzzy = best.is_some_and(|(bs, bi, bd)| ts_delta == bd && (score - bs).abs() <= 1e-12 && self.epg_ids[idx] != self.epg_ids[bi]);
                     best = Some((score, idx, ts_delta));
+                } else if let Some((bs, bi, bd)) = best {
+                    if ts_delta == bd && (score - bs).abs() <= 1e-12 && self.epg_ids[idx] != self.epg_ids[bi] { ambiguous_fuzzy = true; }
                 }
             }
         }
-        best.map(|(_, i, d)| mk(i, MatchRule::Fuzzy, d))
+        if ambiguous_fuzzy { None } else { best.map(|(_, i, d)| mk(i, MatchRule::Fuzzy, d)) }
     }
 
     pub fn match_batch(

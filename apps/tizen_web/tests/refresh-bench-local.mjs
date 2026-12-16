@@ -168,9 +168,9 @@ try {
       const {EpgManager} = await import('/src/core/epg.ts');
       const {TmdbManager} = await import('/src/core/tmdb.ts');
       const ratings = window.bench.ratingBytes; let request = 0;
-      const net = { dev:false, open:async () => new Response(ratings[request++ % 3], {status:200}), fetchBytes:async () => window.bench.epgBytes };
+      const net = { dev:false, open:async () => new Response(ratings[request++ % 3], {status:200}), fetchBytes:async () => window.bench.epgBytes, fetchStream:async (_url, o, onChunk) => { o.onResponse?.({ status:200, ok:true, headers:{ get:() => null } }); await onChunk(window.bench.epgBytes); return window.bench.epgBytes.length; } };
       const imdb = new ImdbManager({core, blobs, store, net, nowSec:()=>1797206400, localDir:()=>''});
-      const epg = new EpgManager({core, blobs, store, net, nowSec:()=>1797206400, isPlaying:()=>false, onUserDataChanged:()=>{}});
+      const epg = new EpgManager({core, blobs, store, net, nowSec:()=>1797206400, isPlaying:()=>false, onUserDataChanged:()=>{}, useWorker:false});
       const list = await epg.addSource('Teste', 'http://example.invalid/epg', false);
       // A restauração de notas acontece no boot, antes do casamento de novos títulos.
       await imdb.restore();
@@ -190,7 +190,7 @@ try {
     })()`);
     console.log('background', JSON.stringify({counts:restored, long:result.durations.length, longest:Math.max(0,...result.durations), details:result.details, trace:result.trace}));
     if (result.durations.length) throw Error('Boot e tarefas de fundo bloquearam a interface');
-    for (const name of ['background.imdb.queue.step', 'background.imdb.job.step', 'background.imdb.resolve.step', 'background.imdb.merge.step', 'background.imdb.serialize.step', 'background.imdb.restore.step', 'background.imdb.legacy.step', 'background.tmdb.queue.step', 'background.epg.import.step', 'background.epg.rematch.step']) {
+    for (const name of ['background.imdb.queue.step', 'background.imdb.job.step', 'background.imdb.resolve.step', 'background.imdb.merge.step', 'background.imdb.serialize.step', 'background.imdb.restore.step', 'background.imdb.legacy.step', 'background.tmdb.queue.step', 'background.epg.parse', 'background.epg.rematch.step']) {
       const item = result.trace.find(entry => entry.stage === name);
       if (!item || item.maxMs >= 50) throw Error('Etapa ausente ou acima do limite: ' + name);
     }

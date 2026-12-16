@@ -13,12 +13,13 @@ import { ParsedBundleWorker, ParsedBundleWorkerPool, ParsedBundleWriter, readPar
 import { SourceFingerprint } from './source-fingerprint';
 import type { ImdbMeta, ImdbPlan } from './imdb';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
-import { createCoreWorker, openWorkerOrFallback, WorkerRpc } from './worker-rpc';
+import { WorkerRpc } from './worker-rpc';
+import { openExclusiveWorker } from './worker-gate';
 
 export interface SourceDiffCounts { added: number[]; removed: number[]; previous: number }
 
 export interface StatusEvent {
-  phase: 'download' | 'parse' | 'epg' | 'done' | 'error';
+  phase: 'download' | 'parse' | 'epg' | 'idle' | 'done' | 'error';
   sourceId: string;
   message: string;
   loaded?: number;
@@ -58,8 +59,10 @@ export interface LoaderDeps {
   homeIds?: () => string[];
   onHomeReady?: () => void;
   onDetailsReady?: () => void;
-  onEpgUrls?: (urls: string[]) => void;
-  onM3uResult?: (result: { warnings: number; epg_urls: string[] }) => void;
+  onEpgUrls?: (urls: string[], sourceId: string) => void;
+  onProviderEpgUrl?: (url: string, sourceId: string) => void;
+  onProviderEpgRemoved?: (sourceId: string) => void;
+  onM3uResult?: (result: { warnings: number; epg_urls: string[]; provider_epg_url?: string | null }) => void;
   /** O núcleo isolado é opcional e só é ativado pela aplicação em Tizen. */
   backgroundCore?: boolean;
   cancelSignal?: () => AbortSignal | undefined;
@@ -1134,7 +1137,7 @@ export class SourceLoader {
     const initTimer = !manual && this.d.refreshControl ? setInterval(pauseDuringInit, 200) : undefined;
     let worker: WorkerRpc | null;
     try {
-      worker = await timeAsync('worker.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], cancel.signal));
+      worker = await timeAsync('worker.initialize', () => openExclusiveWorker([{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], 60_000, cancel.signal));
     } catch (error) {
       if (pendingWrite) this.pendingParsed.add(source.id);
       if (cancel.signal.aborted) throw new Error('maintenance_deferred');
@@ -1222,7 +1225,7 @@ export class SourceLoader {
       const output = await timeAsync('worker.refresh', () => worker.call<{
         result: { live: number; vod: number; series: number };
         diff: SourceDiffCounts | null;
-        metadata: { warnings: number; epg_urls: string[] } | null;
+        metadata: { warnings: number; epg_urls: string[]; provider_epg_url?: string | null } | null;
         news: NewsBatch[]; hosts?: string[]; unchanged?: boolean; http?: Record<string, SourceHttpState>;
       }>('refresh', [source, manual, mayPublishEarly], { signal: cancel.signal, waitForCancel: true }));
       checkCurrent();
@@ -1274,7 +1277,8 @@ export class SourceLoader {
         this.d.store.save('prefs', { ...prefs, srcHosts: { ...(prefs.srcHosts ?? {}), [source.id]: output.hosts } });
       }
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: source.id, channels: output.result.live, warnings: metadata.warnings });
-      this.rememberEpgUrls(metadata.epg_urls);
+      this.rememberEpgUrls(metadata.epg_urls, source.id);
+      if (!metadata.epg_urls.length && metadata.provider_epg_url) this.d.onProviderEpgUrl?.(metadata.provider_epg_url, source.id);
       this.publishNews(source.id, output.news.flatMap(batch => batch.keys));
       recordTiming('update.publish', performance.now() - publishStart);
       this.status({ phase: 'done', sourceId: source.id, message: `${output.result.live}/${output.result.vod}/${output.result.series}`, ...(output.diff ? { diff: output.diff } : {}) });
@@ -1320,7 +1324,7 @@ export class SourceLoader {
     const raw = this.d.core.raw;
     if (!this.d.backgroundCore || !raw.imdb_state_counts || !raw.imdb_apply_records) throw new Error('Worker de notas indisponível');
     const initial = JSON.parse(raw.imdb_state_counts()) as { revision: number };
-    const worker = await timeAsync('worker.ratings.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], parent));
+    const worker = await timeAsync('worker.ratings.initialize', () => openExclusiveWorker([{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], 60_000, parent));
     if (!worker) throw new Error('Worker de notas indisponível');
     const cancel = new AbortController();
     const abort = () => cancel.abort();
@@ -1580,6 +1584,7 @@ export class SourceLoader {
         series?: number;
         warnings: number;
         epg_urls: string[];
+        provider_epg_url?: string | null;
       };
       if (provisionalGeneration && !this.stagedGeneration) {
         await this.d.blobs.put(`parsed-generation:${id}`, enc(provisionalGeneration));
@@ -1591,10 +1596,11 @@ export class SourceLoader {
         counts: { live: res.live, vod: res.vod, series: res.series ?? 0 },
       });
       this.loadedSources.add(id);
-      this.d.onM3uResult?.({ warnings: res.warnings, epg_urls: res.epg_urls });
+      this.d.onM3uResult?.({ warnings: res.warnings, epg_urls: res.epg_urls, provider_epg_url: res.provider_epg_url });
       const publishStart = performance.now();
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: id, channels: res.live, warnings: res.warnings });
-      this.rememberEpgUrls(res.epg_urls);
+      this.rememberEpgUrls(res.epg_urls, id);
+      if (!res.epg_urls.length && res.provider_epg_url) this.d.onProviderEpgUrl?.(res.provider_epg_url, id);
       this.publishNews(id, newsKeys);
       recordTiming('update.publish', performance.now() - publishStart);
       pendingNews = [];
@@ -1704,7 +1710,8 @@ export class SourceLoader {
       for (const part of XTREAM_PARTS) void this.d.blobs.delete(`xtream:${s.id}:${part.kind}`);
       void this.d.blobs.delete(`xtream:${s.id}:complete`);
       this.d.core.dispatch({ type: 'playlist_parsed', source_id: s.id, channels: totals.live, warnings: 0 });
-      this.rememberEpgUrls([`${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`]);
+      const providerEpgUrl = `${acc.base}/xmltv.php?username=${encodeURIComponent(acc.user)}&password=${encodeURIComponent(acc.pass)}`;
+      if (this.d.onProviderEpgUrl) this.d.onProviderEpgUrl(providerEpgUrl, s.id);
       this.publishNews(s.id, newsKeys);
       await this.clearDiff();
       this.status({ phase: 'done', sourceId: s.id, message: `${totals.live}/${totals.vod}/${totals.series}`, diff });
@@ -1897,10 +1904,10 @@ export class SourceLoader {
 
   // -------------------------------------------------------------------- EPG
 
-  private rememberEpgUrls(urls?: string[]) {
+  private rememberEpgUrls(urls: string[] | undefined, sourceId: string) {
     if (!urls || urls.length === 0) return;
     if (this.d.onEpgUrls) {
-      this.d.onEpgUrls(urls);
+      this.d.onEpgUrls(urls, sourceId);
       return;
     }
     this.rememberEpgUrl(urls[0]);
@@ -1964,6 +1971,7 @@ export class SourceLoader {
   }
 
   forget(sourceId: string): void {
+    this.d.onProviderEpgRemoved?.(sourceId);
     this.backgroundCancels.get(sourceId)?.abort();
     this.pendingParsed.delete(sourceId);
     this.loadedSources.delete(sourceId);

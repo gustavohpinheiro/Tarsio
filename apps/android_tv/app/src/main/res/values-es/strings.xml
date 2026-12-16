@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="epg_matched_count">Canales con guía: %1$d de %2$d</string>
+    <string name="epg_source_status">%1$s · Última actualización: %2$s</string>
     <string name="background_continue">Continuar en segundo plano</string>
     <string name="background_stop">Detener</string>
     <string name="background_stop_hint">Se conservará el progreso guardado. Con la actualización automática activada, la tarea volverá en el próximo momento tranquilo.</string>
