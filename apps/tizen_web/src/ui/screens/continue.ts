@@ -26,6 +26,7 @@ export class ContinueScreen extends MainScreen {
   constructor(ctx: Ctx) {
     super(ctx, 'continue');
     this.grid = new VirtualView<ResumeEntry>({
+      prefetchUrl: e => e.img,
       rowH: CELL_H,
       cellW: CELL_W,
       cols: COLS,

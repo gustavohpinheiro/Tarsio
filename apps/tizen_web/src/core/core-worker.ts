@@ -3,12 +3,13 @@ import type { Core } from './engine';
 import { loadCore } from './wasm';
 import { concatAsync, PackedBlobStore, tick } from './blobs';
 import { Net } from './net';
+import { importGuideStream, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS, type GuideStreamInput } from './epg-stream';
 import { SourceLoader } from './sources';
 import { postPrepared } from './worker-publish';
 import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './storage';
 import { serveWorker, type HostPort } from './worker-host';
 import type { SourceRecord } from '../types';
-import { enableWorkerTimings, timeAsync } from './timings';
+import { enableWorkerTimings, recordTiming, timeAsync, TimingSamples } from './timings';
 import { ImdbManager, autoPlan, restoreImdbBytes, type ImdbMeta, type ImdbPlan } from './imdb';
 import type { ResponseLike } from './net';
 
@@ -20,7 +21,9 @@ let statusSink: ((stage: string, percent: number) => void) | null = null;
 let operationSignal: AbortSignal | null = null;
 let workerStore: Store | null = null;
 let lastDiff: unknown = null;
-let lastM3u: { warnings: number; epg_urls: string[] } | null = null;
+let lastM3u: { warnings: number; epg_urls: string[]; provider_epg_url?: string | null } | null = null;
+let refreshEpgUrls: string[] = [];
+let refreshProviderEpgUrl: string | null = null;
 let shrinkId = 0;
 const shrinkPending = new Map<number, (allowed: boolean) => void>();
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
@@ -43,6 +46,16 @@ let refreshPublishEarly = false;
 let refreshPaused = false;
 let refreshRate = 0;
 let refreshDeadline = 0;
+let epgMaintenance = false;
+const matchSamples = new TimingSamples();
+const guideEnc = new TextEncoder(); const guideDec = new TextDecoder();
+/** Janelas do guia já carregadas neste worker: fonte -> geração. */
+const epgLoaded = new Map<string, string>();
+let guideBlobs: PackedBlobStore | null = null;
+function guideStore(): PackedBlobStore {
+  if (!guideBlobs) { guideBlobs = new PackedBlobStore(new IdbBlobStore()); guideBlobs.setCodec(core?.codec ?? null); }
+  return guideBlobs;
+}
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
   const value = event.data as { type?: string; paused?: boolean; bytesPerSecond?: number };
   if (value?.type !== 'refresh_control') return;
@@ -51,10 +64,12 @@ if (typeof self.addEventListener === 'function') self.addEventListener('message'
   if (!refreshRate) refreshDeadline = 0;
 });
 async function waitRefreshReady(): Promise<void> {
+  const pausedAt = refreshPaused && epgMaintenance ? performance.now() : 0;
   while (refreshPaused) {
     if (operationSignal?.aborted) throw new DOMException('Cancelado', 'AbortError');
     await new Promise(resolve => setTimeout(resolve, 100));
   }
+  if (pausedAt) recordTiming('epg.pause', performance.now() - pausedAt);
 }
 async function limitRefreshChunk(bytes: number): Promise<void> {
   await waitRefreshReady();
@@ -135,7 +150,86 @@ serveWorker(self as unknown as HostPort, {
     if (!core) core = await loadCore(options?.forceLegacy === true);
     return core.snapshot();
   },
-  restore: async (args, signal, progress) => {
+  epgStream: async (args, signal, progress) => {
+    if (!core) throw new Error('Núcleo não inicializado');
+    const input = args[0] as GuideStreamInput & { user: string; dev?: boolean; generation: string };
+    const raw = core.raw;
+    raw.load_user_json(input.user);
+    operationSignal = signal;
+    epgMaintenance = true;
+    try {
+      const result = await importGuideStream(raw, new Net({ dev: input.dev }), input, { signal, prefix: 'epg.',
+        isPaused: () => refreshPaused, waitResume: waitRefreshReady, yieldOnPause: true, pauseCpu: false,
+        onProgress: (loaded, total) => progress('download', total ? 100 * loaded / total : 0) });
+      if (result.unchanged || !result.stats || !raw.epg_source_page) return result;
+      // A janela útil vai direto do worker para o IndexedDB: não passa pela interface.
+      const pages = Math.ceil(result.stats.epg_channels / EPG_PAGE_SIZE);
+      const store = guideStore(); const started = performance.now(); let written = 0;
+      try {
+        for (; written < pages; written++) {
+          if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+          await store.put(windowPageKey(input.id, input.generation, written), guideEnc.encode(raw.epg_source_page(input.id, written * EPG_PAGE_SIZE, EPG_PAGE_SIZE)), signal);
+        }
+      } catch (error) {
+        for (let page = 0; page <= written; page++) void store.delete(windowPageKey(input.id, input.generation, page));
+        throw error;
+      }
+      recordTiming('epg.window_store', performance.now() - started);
+      epgLoaded.set(input.id, input.generation);
+      return { ...result, generation: input.generation, pages };
+    } finally { operationSignal = null; epgMaintenance = false; }
+  },
+  /** Garante, neste worker, as janelas guardadas (lidas do IndexedDB pelo próprio worker) e descarta as que saíram. */
+  epgEnsure: async (args, signal) => {
+    const raw = core?.raw;
+    if (!core || !raw?.epg_stream_begin || !raw.epg_adopt_page || !raw.epg_adopt_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Guia indisponível');
+    const input = args[0] as { user: string; now: number; sources: Array<{ id: string; generation: string; pages: number }> };
+    raw.load_user_json(input.user);
+    operationSignal = signal;
+    try {
+      for (const source of input.sources) {
+        if (epgLoaded.get(source.id) === source.generation) continue;
+        epgLoaded.delete(source.id);
+        const store = guideStore();
+        raw.epg_stream_begin(source.id, input.now - EPG_RETENTION_PAST_SECS, input.now + EPG_RETENTION_FUTURE_SECS, input.now);
+        try {
+          for (let page = 0; page < source.pages; page++) {
+            if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+            const bytes = await store.get(windowPageKey(source.id, source.generation, page));
+            if (!bytes) throw new Error('cache de guia incompleto');
+            raw.epg_adopt_page(guideDec.decode(bytes));
+            await tick();
+          }
+          raw.epg_adopt_end();
+          let more = true;
+          while (more) {
+            if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+            const started = performance.now();
+            do { more = raw.epg_import_source_step(8); } while (more && performance.now() - started < 4);
+            if (more) await tick();
+          }
+          raw.epg_import_source_finish(input.now);
+        } catch (error) { raw.epg_import_source_abort?.(); throw error; }
+        epgLoaded.set(source.id, source.generation);
+      }
+      const keep = new Set(input.sources.map(source => source.id));
+      for (const id of [...epgLoaded.keys()]) if (!keep.has(id)) { raw.epg_remove_source?.(id); epgLoaded.delete(id); }
+      return [...epgLoaded.keys()].length;
+    } finally { operationSignal = null; }
+  },
+  /** Casa um lote de canais (JSON em ArrayBuffer transferido) contra as janelas carregadas. */
+  epgMatch: (args) => {
+    if (!core?.raw.epg_match_channel_batch) throw new Error('Casamento indisponível');
+    const input = args[0];
+    const json = typeof input === 'string' ? input : guideDec.decode(new Uint8Array(input as ArrayBuffer));
+    return matchSamples.sample(() => core!.raw.epg_match_channel_batch!(json));
+  },
+  epgMemory: () => {
+    if (!core) throw new Error('Núcleo não inicializado');
+    matchSamples.flush('epg.match');
+    return { wasm: core.raw.epg_memory_bytes?.() ?? 0,
+      js: (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize ?? null };
+  },  restore: async (args, signal, progress) => {
     if (!core) throw new Error('Núcleo não inicializado');
     const current = core;
     const input = args[0] as RestoreArgs;
@@ -168,7 +262,8 @@ serveWorker(self as unknown as HostPort, {
         beforeNetworkChunk: limitRefreshChunk,
         requireNetworkStream: () => refreshAutomatic,
         onStatus: event => { if (event.diff) lastDiff = event.diff; statusSink?.(event.phase, event.total ? 100 * (event.loaded ?? 0) / event.total : 0); },
-        ...(input.backgroundRefresh ? { onEpgUrls: () => {} } : {}),
+        ...(input.backgroundRefresh ? { onEpgUrls: (urls: string[]) => { refreshEpgUrls.push(...urls); } } : {}),
+        ...(input.backgroundRefresh ? { onProviderEpgUrl: (url: string) => { refreshProviderEpgUrl = url; } } : {}),
         onM3uResult: result => { lastM3u = result; },
         confirmShrink: (_source, oldCount, newCount) => confirmShrink(oldCount, newCount),
         isCancelled: () => operationSignal?.aborted ?? false,
@@ -215,14 +310,17 @@ serveWorker(self as unknown as HostPort, {
     loader.beginGeneration(source.id);
     let published = false;
     try {
-      lastDiff = null; lastM3u = null;
+      lastDiff = null; lastM3u = null; refreshEpgUrls = []; refreshProviderEpgUrl = null;
       const result = await loader.refresh(source, args[1] !== false);
       const unchanged = loader.wasUnchanged(source.id);
       if (!unchanged && !await timeAsync('worker.cache.wait', () => loader!.waitForParsed(source.id))) throw new Error('cache_gravacao_falhou');
       if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
       await timeAsync('worker.generation.commit', () => loader!.finishGeneration(source.id, !unchanged));
       published = true;
-      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: lastM3u, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
+      const metadata = lastM3u as { warnings: number; epg_urls: string[]; provider_epg_url?: string | null } | null;
+      const epgUrls = Array.from(new Set([...(metadata?.epg_urls ?? []), ...refreshEpgUrls]));
+      const provider = metadata?.provider_epg_url ?? refreshProviderEpgUrl;
+      return { commitComplete: !unchanged, result, snapshot: core.snapshot(), diff: lastDiff, metadata: metadata || epgUrls.length || provider ? { warnings: metadata?.warnings ?? 0, epg_urls: epgUrls, ...(provider ? { provider_epg_url: provider } : {}) } : null, news: workerStore?.load('source_news', []) ?? [], hosts: workerStore?.load<Partial<Prefs>>('prefs', {}).srcHosts?.[source.id], unchanged: loader.wasUnchanged(source.id), http: workerStore?.load('source_http', {}) };
     }
     finally {
       if (!published) await loader.finishGeneration(source.id, false).catch(() => {});

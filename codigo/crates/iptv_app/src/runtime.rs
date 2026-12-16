@@ -50,7 +50,7 @@ impl Core {
 
     pub fn take_last_channel(&mut self, source: &str, id: &str) -> Option<iptv_core::model::Channel> {
         let matches = |c: &iptv_core::model::Channel| (source.is_empty() || c.source_id == source) && (id.is_empty() || c.id == id);
-        let saved = self.saved_last_channel.as_mut().and_then(|last| if last.as_ref().is_some_and(&matches) { last.take() } else { None });
+        let saved = self.saved_last_channel.as_mut().and_then(|last| if last.as_ref().is_some_and(matches) { last.take() } else { None });
         let current = if self.state.last_channel.as_ref().is_some_and(matches) { Arc::make_mut(&mut self.state).last_channel.take() } else { None };
         saved.or(current)
     }

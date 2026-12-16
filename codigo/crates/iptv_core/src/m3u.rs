@@ -6,6 +6,132 @@ use url::Url;
 
 use crate::model::{CatchupConfig, CatchupMode, Channel, StreamOptions};
 
+/// A URL carrega credenciais (usuário/senha na autoridade ou parâmetros sensíveis) e não deve ser gravada em claro.
+pub fn is_sensitive_url(input: &str) -> bool {
+    Url::parse(input).is_ok_and(|p| {
+        !p.username().is_empty() || p.password().is_some()
+            || p.query_pairs().any(|(k, _)| ["username", "password", "token", "auth", "key"].iter().any(|s| k.eq_ignore_ascii_case(s)))
+    })
+}
+
+/// Identificador estável do painel (host, porta e hash do usuário), sem credenciais legíveis.
+/// Aceita a URL de um stream `/live/USUARIO/SENHA/ID`, `get.php`/`xmltv.php?username=` ou a forma
+/// sintética `xtream-ref://PAINEL/ID` usada para enviar canais a um worker sem expor credenciais.
+pub fn panel_key(input: &str) -> Option<String> {
+    xtream_stream_ref(input).map(|(panel, _)| panel).or_else(|| panel_of_url(input))
+}
+
+fn user_hash(user: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in user.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn decode_component(s: &str) -> Option<String> {
+    let encoded = format!("v={}", s.replace('+', "%2B"));
+    url::form_urlencoded::parse(encoded.as_bytes()).next().map(|(_, v)| v.into_owned())
+}
+
+fn panel_of_url(input: &str) -> Option<String> {
+    let source = Url::parse(input).ok()?;
+    if !matches!(source.scheme(), "http" | "https") { return None; }
+    let host = source.host_str()?.to_ascii_lowercase();
+    let host = match source.port() { Some(port) => format!("{host}:{port}"), None => host };
+    let parts: Vec<_> = source.path_segments()?.collect();
+    let user = if parts.len() == 1 && matches!(parts[0], "get.php" | "xmltv.php") {
+        source.query_pairs().find(|(k, _)| k == "username").map(|(_, v)| v.into_owned())?
+    } else if parts.len() == 4 && parts[0] == "live" {
+        decode_component(parts[1])?
+    } else {
+        return None;
+    };
+    if user.is_empty() { return None; }
+    Some(format!("{host}|{}", user_hash(&user)))
+}
+
+/// (painel, id do stream) de uma URL `/live/USUARIO/SENHA/ID[.ext]` ou da forma sintética `xtream-ref://PAINEL/ID`.
+pub fn xtream_stream_ref(input: &str) -> Option<(String, String)> {
+    if let Some(rest) = input.strip_prefix("xtream-ref://") {
+        let (panel, id) = rest.rsplit_once('/')?;
+        return (!panel.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (panel.to_string(), id.to_string()));
+    }
+    if !input.contains("/live/") { return None; }
+    let url = Url::parse(input).ok()?;
+    let parts: Vec<_> = url.path_segments()?.collect();
+    if parts.len() != 4 || parts[0] != "live" || parts[1].is_empty() || parts[2].is_empty() { return None; }
+    let id = parts[3].split('.').next().unwrap_or_default();
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    Some((panel_of_url(input)?, id.to_string()))
+}
+
+/// Forma sintética sem credenciais para enviar um canal ao casamento em worker.
+pub fn xtream_ref_url(input: &str) -> Option<String> {
+    let (panel, id) = xtream_stream_ref(input)?;
+    Some(format!("xtream-ref://{panel}/{id}"))
+}
+
+/// Propõe o XMLTV do mesmo painel, sem efetuar acesso à rede.
+pub fn provider_epg_url(input: &str) -> Option<String> {
+    let source = Url::parse(input).ok()?;
+    if !matches!(source.scheme(), "http" | "https") || source.host_str().is_none()
+        || !source.username().is_empty() || source.password().is_some() {
+        return None;
+    }
+    let parts: Vec<_> = source.path_segments()?.collect();
+    let (user, pass) = if parts.len() == 1 && parts[0] == "get.php" {
+        let mut user = None;
+        let mut pass = None;
+        for (key, value) in source.query_pairs() {
+            match key.as_ref() {
+                "username" if user.is_none() => user = Some(value.into_owned()),
+                "password" if pass.is_none() => pass = Some(value.into_owned()),
+                "username" | "password" => return None,
+                _ => {}
+            }
+        }
+        (user?, pass?)
+    } else if parts.len() == 4 && parts[0] == "live"
+        && !parts[3].split('.').next().unwrap_or_default().is_empty()
+        && parts[3].split('.').next().unwrap_or_default().bytes().all(|b| b.is_ascii_digit()) {
+        let decode = |s: &str| {
+            let encoded = format!("v={}", s.replace('+', "%2B"));
+            url::form_urlencoded::parse(encoded.as_bytes()).next().map(|(_, v)| v.into_owned())
+        };
+        (decode(parts[1])?, decode(parts[2])?)
+    } else {
+        return None;
+    };
+    if user.is_empty() || pass.is_empty() { return None; }
+    let mut result = source;
+    result.set_path("/xmltv.php");
+    result.set_query(None);
+    result.set_fragment(None);
+    result.query_pairs_mut().append_pair("username", &user).append_pair("password", &pass);
+    Some(result.into())
+}
+
+#[cfg(test)]
+mod provider_epg_tests {
+    use super::provider_epg_url;
+
+    #[test]
+    fn derives_only_supported_panel_urls() {
+        assert_eq!(provider_epg_url("https://example.com/live/user/p%40ss/123.ts").as_deref(),
+            Some("https://example.com/xmltv.php?username=user&password=p%40ss"));
+        assert_eq!(provider_epg_url("http://example.com:8080/get.php?username=u&password=p%2Bq&type=m3u").as_deref(),
+            Some("http://example.com:8080/xmltv.php?username=u&password=p%2Bq"));
+        assert_eq!(provider_epg_url("http://example.com:8080/live/u/p/123.ts").as_deref(),
+            Some("http://example.com:8080/xmltv.php?username=u&password=p"));
+        assert!(provider_epg_url("http://example.com/movie/u/p/123.ts").is_none());
+        assert!(provider_epg_url("http://example.com/get.php?username=u&password=p&password=q").is_none());
+        assert!(provider_epg_url("ftp://example.com/live/u/p/1.ts").is_none());
+    }
+}
+
 /// Avisos não fatais emitidos durante o parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {

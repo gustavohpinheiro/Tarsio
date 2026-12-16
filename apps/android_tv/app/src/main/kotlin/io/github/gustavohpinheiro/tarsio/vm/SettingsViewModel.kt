@@ -32,6 +32,9 @@ import uniffi.iptv_ffi.TmdbStatus
 
 data class SettingsUi(
     val epgUrl: String = "",
+    val epgSources: List<uniffi.iptv_ffi.EpgSourceInfo> = emptyList(),
+    val epgMatched: ULong = 0uL,
+    val epgChannels: ULong = 0uL,
     val hasPin: Boolean = false,
     val profiles: List<ProfileInfo> = emptyList(),
     val pendingProfileId: Long? = null,
@@ -78,6 +81,9 @@ class SettingsViewModel(
                     val imdbStatus = runCatching { core.imdbStatus() }.getOrNull()
                     SettingsUi(
                         epgUrl = core.epgUrl().orEmpty(),
+                        epgSources = runCatching { core.epgSources() }.getOrDefault(emptyList()),
+                        epgMatched = sources.sumOf { runCatching { core.epgBindingCount(it.id).toLong() }.getOrDefault(0L) }.toULong(),
+                        epgChannels = sources.sumOf { runCatching { core.sourceStats(it.id).channels.toLong() }.getOrDefault(0L) }.toULong(),
                         hasPin = core.hasPin(),
                         profiles = core.profiles(),
                         pendingProfileId = core.pendingProfileId(),

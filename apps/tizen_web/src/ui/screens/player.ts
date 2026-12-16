@@ -275,7 +275,7 @@ export class PlayerScreen implements Screen {
     const nextButton = this.buttons.find(b => b.el.dataset.nextEpisode === '1');
     if (nextButton) {
       nextButton.el.style.display = !live && id && pb.nextEpisodeCached(id) ? '' : 'none';
-      if (!live && id && !pb.nextEpisodeCached(id) && this.nextButtonLoading !== id) {
+      if (!live && id && !pb.nextEpisodeCached(id) && !pb.providerBusy() && this.nextButtonLoading !== id) {
         this.nextButtonLoading = id;
         void pb.nextEpisodeOf(id).then(next => {
           if (pb.currentId === id) nextButton.el.style.display = next ? '' : 'none';
@@ -421,7 +421,7 @@ export class PlayerScreen implements Screen {
     if (!this.nextId && rules.next_offer(automatic, pb.state === 'playing', pb.state === 'ended', due)) {
       const cached = pb.nextEpisodeCached(id);
       if (cached) { this.nextId = cached.id; this.nextDeadline = rules.next_deadline(now, automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }
-      else if (this.nextLoading !== id) {
+      else if (this.nextLoading !== id && !pb.providerBusy()) {
         this.nextLoading = id;
         void pb.nextEpisodeOf(id).then(next => {
           if (next && this.active && pb.currentId === id && this.nextDismissed !== id) { this.nextId = next.id; this.nextDeadline = rules.next_deadline(Date.now(), automatic); this.nextFocus = 0; this.nextCard.style.display = 'block'; }

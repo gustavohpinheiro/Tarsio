@@ -83,6 +83,38 @@ fn store_with(src: &str, cat: &Catalog) -> Store {
 }
 
 #[test]
+fn guia_reaproveita_vinculos_e_so_compara_canais_novos() {
+    let initial = Catalog { channels: vec![channel("s", "a", "Canal Exemplo", None), channel("s", "b", "Sem guia", None)], ..Catalog::default() };
+    let mut st = store_with("s", &initial);
+    let guide = st.add_manual_epg_source("guia", "https://example.invalid/guide").unwrap();
+    let xml_channels = vec![XmltvChannel { id: "g".into(), display_names: vec!["Canal Exemplo".into()], icon: None }];
+    st.replace_epg_source_data(&guide.id, xml_channels, vec![], 100).unwrap();
+    assert_eq!(st.cached_epg_bindings("s").unwrap().len(), 1);
+    let changed = Catalog { channels: vec![channel("s", "a", "Outro", None), channel("s", "b", "Canal Exemplo", None), channel("s", "c", "Canal Exemplo FHD", None)], ..Catalog::default() };
+    st.refresh_source("s", &changed).unwrap();
+    st.update_epg_bindings("s", 100).unwrap();
+    let bindings = st.cached_epg_bindings("s").unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings["a"].epg_channel_id, "g");
+    assert_eq!(bindings["c"].epg_channel_id, "g");
+    assert!(!bindings.contains_key("b"));
+}
+
+#[test]
+fn limpar_guia_remove_validadores_e_recuo() {
+    let mut st = Store::open_in_memory().unwrap();
+    let guide = st.add_manual_epg_source("guia", "https://example.invalid/guide").unwrap();
+    for key in ["epg_http", "epg_checked", "epg_backoff"] {
+        st.set_setting(&format!("{key}:{}", guide.id), "123").unwrap();
+    }
+    st.clear_epg_source_cache(&guide.id).unwrap();
+    assert_eq!(st.get_setting(&format!("epg_http:{}", guide.id)).unwrap().as_deref(), Some(""));
+    for key in ["epg_checked", "epg_backoff"] {
+        assert_eq!(st.get_setting(&format!("{key}:{}", guide.id)).unwrap().as_deref(), Some("0"));
+    }
+}
+
+#[test]
 fn pin_tem_espera_crescente_persistida() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("pin.db");

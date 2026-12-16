@@ -12,6 +12,8 @@ import { dnsParam } from '../core/dns';
 import { lightModeAfterMigration } from '../core/perf';
 import { isDevBrowser, isTizen } from '../core/platform';
 import { ResumeStore, seriesIdOfEpisode } from '../core/resume';
+import { buildNextUpPlan, NextUpPrefetcher } from '../core/nextup';
+import { images } from './img';
 import { detectWasmFlavor } from '../core/wasmfeatures';
 import { SourceLoader, type StatusEvent } from '../core/sources';
 import { EpgManager } from '../core/epg';
@@ -132,6 +134,22 @@ export class App implements Ctx {
   private detailPending = false;
   private detailsAwaitingId: string | null = null;
   private bootContinue: (() => void) | null = null;
+  /** Pré-busca ociosa do próximo episódio e de "Continuar assistindo" (nunca toca no provedor com algo tocando). */
+  private nextUp: NextUpPrefetcher | null = null;
+  private playingNow: () => boolean = () => false;
+  private prefetchWasPlaying = false;
+  private sourcesKey = '';
+
+  /** Quando a reprodução começa, nenhum pedido de pré-busca (provedor ou imagem) pode continuar competindo com o vídeo. */
+  private syncPlaying(): void {
+    const playing = this.playingNow();
+    if (playing && !this.prefetchWasPlaying) {
+      this.nextUp?.abortProvider();
+      this.loader?.abortHomePrefetch();
+      images.suspendPrefetch();
+    }
+    this.prefetchWasPlaying = playing;
+  }
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -234,6 +252,7 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       localDir: () => this.prefs().imdbDir ?? '',
       onChange: () => this.onImdbChange(),
+      light: () => this.isLight(),
       ...(isTizen() ? { runWorker: (plan, meta, signal, progress, automatic) => this.loader.runRatingsInWorker(plan, meta, signal, progress, automatic) } : {}),
       autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle') && performance.now() - this.lastInteraction >= 180_000,
     });
@@ -292,11 +311,16 @@ export class App implements Ctx {
         else if (this.detailsAwaitingId && this.core.item(this.detailsAwaitingId)?.plot) { this.detailsAwaitingId = null; this.refresh(); }
       },
       onBootBytes: (done, total) => setBootStage({ id: 'catalog', label: total ? 'boot.reading_bytes' : 'boot.reading_mb', status: 'running', percent: total ? 100 * done / total : 0, activity: done }),
-      onEpgUrls: (urls) => {
+      onEpgUrls: (urls, sourceId) => {
+        this.epg.forgetProviderCandidate(sourceId);
         this.epg.registerAutoSources(urls);
         if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
       },
+      onProviderEpgUrl: (url, sourceId) => { void this.epg.registerProviderSource(url, sourceId); },
+      onProviderEpgRemoved: (sourceId) => this.epg.forgetProviderCandidate(sourceId),
       isPlaying: isPlayingNow,
+      isBusy: () => performance.now() - this.lastInteraction < 1200,
+      providerImageBusy: () => images.providerLowActive(url => this.loader.isProviderUrl(url)),
       refreshControl: () => {
         const playing = isPlayingNow();
         const live = this.playback?.live ?? true;
@@ -344,7 +368,7 @@ export class App implements Ctx {
       net: this.net,
       adapter,
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', adapter.name === 'avplay' && visible),
-      ensureSeriesInfo: id => this.loader.ensureSeriesInfo(id),
+      ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
@@ -379,6 +403,33 @@ export class App implements Ctx {
       },
       tizen: isTizen(),
     });
+    images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);
+    const metaNow = (id: string) => this.core.metadataGet(id, this.nowSec());
+    this.nextUp = new NextUpPrefetcher({
+      isPlaying: isPlayingNow,
+      isBusy: () => performance.now() - this.lastInteraction < 1200,
+      now: () => Date.now(),
+      signature: () => [this.playback.live ? '' : this.playback.currentId ?? '', this.resume.continueList(4).map(e => e.id).join(','), this.stateRevision()].join('|'),
+      plan: () => buildNextUpPlan({
+        current: this.playback.live ? null : this.playback.currentId,
+        entries: this.resume.continueList(4).map(e => ({ id: e.id, kind: e.kind === 'episode' ? 'episode' as const : 'vod' as const, seriesId: e.seriesId, img: e.img })),
+        seriesIdOf: id => this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null),
+        seriesLoaded: sid => !!this.core.seriesInfo(sid)?.loaded,
+        nextOf: id => { const n = this.playback.nextEpisodeCached(id); return n ? { id: n.id, cover: n.cover || n.logo, season: n.season } : null; },
+        tmdbEnabled: this.tmdb.hasDetailKey(),
+        hasMeta: id => { const m = metaNow(id); return !!m && m.origin !== 'provider'; },
+        hasSeasonMeta: (sid, season) => !!metaNow(sid)?.seasons?.find(s => s.season === season)?.tmdb_loaded,
+        loadSeries: (id, signal) => this.loader.prefetchSeriesInfo(id, signal),
+        loadMeta: async (id, signal) => { await this.tmdb.fetchItemMetadata(id, getLang(), signal); },
+        loadSeason: async (sid, season, signal) => { await this.tmdb.fetchSeasonMetadata(sid, season, getLang(), signal); },
+        warmImages: urls => images.prefetch(urls),
+      }),
+    });
+    // Pedido do usuário ao provedor toma a vez da pré-busca; capa do mesmo host do provedor só carrega com a pré-busca quieta.
+    this.loader.onPreempt(() => this.nextUp?.abortProvider());
+    images.setLowGate(url => !this.loader.isProviderUrl(url) || !this.loader.prefetchBusy());
+    this.playingNow = isPlayingNow;
+    this.playback.onChange(() => { this.nextUp?.poke(); this.syncPlaying(); });
     this.exec = new EffectExecutor({
       core,
       store: this.store,
@@ -739,7 +790,14 @@ export class App implements Ctx {
       text = tr('status.downloading', src) + pct;
     } else if (e.phase === 'parse') text = tr('status.parsing', src);
     else if (e.phase === 'epg') text = tr('status.epg');
-    else if (e.phase === 'done') {
+    else if (e.phase === 'idle') text = '';
+    else if (e.phase === 'done' && e.sourceId?.startsWith('epg:')) {
+      // Guia (EPG): já foi publicado e recasado pelo gerenciador; nada de registro de lista, erro de lista nem novo recasamento.
+      text = '';
+      this.persistUser();
+      this.toast(tr('status.done', src));
+      this.refresh();
+    } else if (e.phase === 'done') {
       text = '';
       this.persistUser();
       if (e.sourceId) {
@@ -934,13 +992,14 @@ export class App implements Ctx {
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
-    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
+    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       try { this.core.raw.select_profile_with_pin(id, pin); }
       finally { this.persistUser(); }
       this.resume.setProfile(id);
+      this.nextUp?.reset();
       this.seedCacheHistory(id);
       this.persistUser();
       this.screenKey = '';
@@ -1056,10 +1115,12 @@ export class App implements Ctx {
     const generation = ++this.playGeneration;
     const sid = this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null);
     if (sid && !this.core.item(id)) {
-      void this.loader.ensureSeriesInfo(sid).then(() => {
+      const wait = new AbortController();
+      const cap = setTimeout(() => wait.abort(), 20_000);
+      void this.loader.ensureSeriesInfo(sid, wait.signal).then(() => {
         if (generation === this.playGeneration && this.core.item(id)) this.playItem(id, choice);
         else if (generation === this.playGeneration) this.toast('Episódio indisponível');
-      }).catch(() => { if (generation === this.playGeneration) this.toast('Não foi possível carregar os episódios'); });
+      }).catch(() => { if (generation === this.playGeneration) this.toast('Não foi possível carregar os episódios'); }).finally(() => clearTimeout(cap));
       return;
     }
     if (this.detailPending) { this.detailPending = false; this.navigationGeneration++; }
@@ -1088,6 +1149,10 @@ export class App implements Ctx {
   isBootLoading(): boolean { return !this.bootCatalogReady; }
 
   refresh(): void {
+    this.nextUp?.poke();
+    this.syncPlaying();
+    const sourcesKey = this.core.snapshot().sources.map(s => s.id).join(',');
+    if (sourcesKey !== this.sourcesKey) { this.sourcesKey = sourcesKey; this.nextUp?.reset(); }
     this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();
@@ -1139,6 +1204,7 @@ export class App implements Ctx {
     const previous = this.screen;
     const slide = !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
     previous?.onHide?.();
+    images.clearPrefetch();
     if (slide && previous) {
       previous.el.classList.add('navigation-exit');
       window.setTimeout(() => previous.el.remove(), 220);

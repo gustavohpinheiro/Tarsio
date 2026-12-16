@@ -872,6 +872,7 @@ struct M3uLoad {
     series_slots: HashMap<String, u32>,
     header: BTreeMap<String, String>,
     epg_urls: Vec<String>,
+    provider_epg_url: Option<String>,
     eps: EpBlock,
     reserve_job: Option<M3uReserveJob>,
     reserved_old_count: Option<(u64, usize)>,
@@ -1165,7 +1166,7 @@ impl Engine {
             preview_ids: HashMap::new(),
             preview_access: RefCell::new(PreviewAccess::default()),
             pending_plots: HashMap::new(),
-            base: base_url,
+            base: base_url.clone(),
             chunk: chunk.max(64),
             carry: Vec::new(),
             first: true,
@@ -1177,6 +1178,7 @@ impl Engine {
             series_slots: HashMap::new(),
             header: Default::default(),
             epg_urls: Vec::new(),
+            provider_epg_url: base_url.as_ref().and_then(|u| m3u::provider_epg_url(u.as_str())),
             eps: EpBlock::new(),
             reserve_job: None,
             reserved_old_count: None,
@@ -1742,7 +1744,7 @@ impl Engine {
             self.loading = Some(st);
             return Err("catálogo alterado durante restauração".into());
         }
-        let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls});
+        let result = json!({"live": st.n_live, "vod": st.n_vod, "series": st.series_slots.len(), "episodes": st.n_eps, "warnings": st.warnings, "epg_urls": st.epg_urls, "provider_epg_url": if st.epg_urls.is_empty() { st.provider_epg_url.as_deref() } else { None }});
         st.staging.refresh_merge_aux(&self.store, &st.source_id);
         self.rebind_favorites(&st.source_id, &mut st.staging);
         let versions = st.version_job.take().map_or([None, None, None], |job| job.ready);
@@ -1940,7 +1942,8 @@ impl Engine {
         self.store.prepare_search();
         Ok(json!({
             "live": st.n_live, "vod": st.n_vod, "series": n_series, "episodes": st.n_eps,
-            "warnings": st.warnings, "epg_urls": st.epg_urls
+            "warnings": st.warnings, "epg_urls": st.epg_urls,
+            "provider_epg_url": if st.epg_urls.is_empty() { st.provider_epg_url.as_deref() } else { None }
         }))
     }
 
@@ -1998,6 +2001,9 @@ impl Engine {
     }
 
     fn ingest_entry(&mut self, st: &mut M3uLoad, source_id: &str, e: &m3u::M3uEntry) {
+        if st.epg_urls.is_empty() && st.provider_epg_url.is_none() {
+            st.provider_epg_url = m3u::provider_epg_url(&e.url);
+        }
         let (class, parsed) = classify(&e.url, &e.title);
         let kind = match class {
             EntryClass::Live => Kind::Live,
@@ -4254,6 +4260,7 @@ impl Engine {
             .ok_or(epg_err::IMPORT_NOT_STARTED)?;
         let (guide, st) = job.finish()?;
         self.guide = guide;
+        self.guide.apply_panels(&self.user.epg_sources);
         Ok(
             json!({"epg_channels": st.epg_channels, "programmes": st.programmes, "kept": st.kept, "matched": st.matched, "skipped_invalid": st.skipped_invalid}),
         )
@@ -4263,8 +4270,24 @@ impl Engine {
         serde_json::to_string(&self.user.epg_sources).unwrap_or_else(|_| "[]".into())
     }
 
-    pub fn epg_pruned_sources_json(&self) -> String {
-        serde_json::to_string(&self.guide.pruned_source_ids()).unwrap_or_else(|_| "[]".into())
+    /// URLs de guia automático que a pessoa removeu (não voltam a ser sondadas nem registradas).
+    pub fn epg_dismissed_json(&self) -> String {
+        serde_json::to_string(&self.user.epg_dismissed_auto).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Troca URLs em claro pelas referências do cofre (fontes e lista de dispensadas). `map` = {antiga: nova}.
+    pub fn epg_rewrite_urls(&mut self, map_json: &str) -> Result<String, String> {
+        let map: HashMap<String, String> = serde_json::from_str(map_json).map_err(|_| epg_err::INVALID_URL.to_string())?;
+        for source in &mut self.user.epg_sources {
+            if let Some(next) = map.get(&source.url) { source.url = next.clone(); }
+        }
+        for url in &mut self.user.epg_dismissed_auto {
+            if let Some(next) = map.get(url.as_str()) { *url = next.clone(); }
+        }
+        Ok(self.epg_sources_json())
+    }
+
+    pub fn epg_pruned_sources_json(&self) -> String {        serde_json::to_string(&self.guide.pruned_source_ids()).unwrap_or_else(|_| "[]".into())
     }
 
     pub fn epg_register_auto_sources(&mut self, urls: &[String]) -> String {
@@ -4291,21 +4314,36 @@ impl Engine {
                 channel_count: 0,
                 programme_count: 0,
                 last_error: None,
+                panel: None,
             });
         }
         self.epg_sources_json()
     }
 
+    /// `panel_url` é a URL legível do mesmo painel (nunca guardada): só dela sai o identificador do painel.
+    pub fn epg_register_provider_source(&mut self, url: &str, panel_url: Option<&str>) -> String {
+        let existed = self.user.epg_sources.iter().any(|s| s.url == url.trim());
+        self.epg_register_auto_sources(&[url.to_string()]);
+        let panel = panel_url.and_then(iptv_core::m3u::panel_key);
+        if let Some(source) = self.user.epg_sources.iter_mut().find(|s| s.url == url.trim()) {
+            if !existed { source.name = "Automático do provedor".to_string(); }
+            if panel.is_some() { source.panel = panel; }
+        }
+        self.guide.apply_panels(&self.user.epg_sources);
+        self.epg_sources_json()
+    }
+
     pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, String> {
         let url = url.trim();
-        let parsed = Url::parse(url).map_err(|_| epg_err::INVALID_URL.to_string())?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(epg_err::INVALID_URL.into());
-        }
+        let host = if url.starts_with("epg-secret://") { "EPG".to_string() } else {
+            let parsed = Url::parse(url).map_err(|_| epg_err::INVALID_URL.to_string())?;
+            if !matches!(parsed.scheme(), "http" | "https") { return Err(epg_err::INVALID_URL.into()); }
+            parsed.host_str().unwrap_or("EPG").to_string()
+        };
         self.user.epg_dismissed_auto.retain(|u| u != url);
         let id = format!("epg:{}", stable_id(url));
         let display = if name.trim().is_empty() {
-            parsed.host_str().unwrap_or("EPG").to_string()
+            host
         } else {
             name.trim().to_string()
         };
@@ -4331,6 +4369,7 @@ impl Engine {
                 channel_count: 0,
                 programme_count: 0,
                 last_error: None,
+                panel: None,
             });
         }
         Ok(self.epg_sources_json())
@@ -4441,6 +4480,85 @@ impl Engine {
             .step(limit)
     }
 
+    pub fn epg_stream_begin(&mut self, source_id: &str, keep_from: i64, keep_to: i64, now: i64) -> Result<(), String> {
+        let src = self.user.epg_sources.iter().find(|s| s.id == source_id).ok_or(epg_err::UNKNOWN_SOURCE)?;
+        self.guide_source_job = Some(GuideSourceJob::new_stream(source_id.to_string(), keep_from, keep_to, src.offset_minutes, now)?);
+        self.guide_job_epoch = self.store.epoch;
+        Ok(())
+    }
+
+    pub fn epg_stream_push(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if self.guide_job_epoch != self.store.epoch { self.guide_source_job = None; return Err(epg_err::CATALOG_CHANGED.into()); }
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.push(bytes)
+    }
+
+    pub fn epg_stream_end(&mut self) -> Result<(), String> {
+        if self.guide_job_epoch != self.store.epoch { self.guide_source_job = None; return Err(epg_err::CATALOG_CHANGED.into()); }
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.end_stream()
+    }
+
+    pub fn epg_source_page(&self, source_id: &str, offset: usize, limit: usize) -> Result<String, String> {
+        let source = self.guide.sources.get(source_id).ok_or(epg_err::UNKNOWN_SOURCE)?;
+        let end = offset.saturating_add(limit.clamp(1, 64)).min(source.channels.len());
+        let mut items = Vec::with_capacity(end.saturating_sub(offset));
+        for channel in source.channels.get(offset..end).unwrap_or_default() {
+            items.push(crate::guide::GuidePageItem { channel: channel.clone(), programmes: source.programmes.get(&channel.id).cloned().unwrap_or_default() });
+        }
+        serde_json::to_string(&items).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
+    pub fn epg_adopt_page(&mut self, json: &str) -> Result<(), String> {
+        if self.guide_job_epoch != self.store.epoch { self.guide_source_job = None; return Err(epg_err::CATALOG_CHANGED.into()); }
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.adopt_page(json)
+    }
+
+    pub fn epg_adopt_end(&mut self) -> Result<(), String> {
+        self.guide_source_job.as_mut().ok_or(epg_err::IMPORT_NOT_STARTED)?.end_adopt();
+        Ok(())
+    }
+
+    pub fn epg_binding_page(&self, offset: usize, limit: usize) -> Result<String, String> {
+        let end = offset.saturating_add(limit.clamp(1, 512)).min(self.store.live.len());
+        let rows: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter().filter_map(|ch| self.guide.cached_binding(ch)).collect();
+        serde_json::to_string(&json!({"rows": rows, "next": end, "more": end < self.store.live.len()})).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
+    pub fn epg_restore_binding_page(&mut self, json: &str) -> Result<(), String> {
+        let rows: Vec<crate::guide::CachedBinding> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
+        for row in rows {
+            // Só restaura se o canal ainda é o mesmo (nome, ids, grupo e painel iguais); senão será recasado.
+            let same = self.store.by_id.get(&row.channel_id).copied()
+                .filter(|(kind, _)| *kind == Kind::Live)
+                .and_then(|(_, pos)| self.store.live.get(pos as usize))
+                .is_some_and(|ch| crate::guide::channel_fingerprint(ch) == row.fp);
+            if same { self.guide.restore_binding(row)?; }
+        }
+        Ok(())
+    }
+
+    pub fn epg_clear_bindings(&mut self) { self.guide.clear_bindings(); }
+
+    pub fn epg_channels_for_match(&self, offset: usize, limit: usize, incremental: bool) -> Result<String, String> {
+        let end = offset.saturating_add(limit.clamp(1, 256)).min(self.store.live.len());
+        let channels: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter()
+            .filter(|ch| !incremental || !self.guide.is_matched(&ch.id))
+            .map(|ch| {
+                let mut item = ch.clone();
+                // Sem credenciais: só o painel (hash) e o id numérico do stream seguem para o worker.
+                item.url = iptv_core::m3u::xtream_ref_url(&ch.url).unwrap_or_default();
+                item.logo = None;
+                item.catchup = None;
+                item.options = Default::default();
+                item
+            }).collect();
+        serde_json::to_string(&json!({"channels": channels, "next": end, "more": end < self.store.live.len()})).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
+    pub fn epg_match_channel_batch(&self, json: &str) -> Result<String, String> {
+        let channels: Vec<Channel> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
+        serde_json::to_string(&self.guide.match_batch(&channels, &self.user.epg_sources, &self.user.epg_overrides)).map_err(|_| epg_err::IO_ERROR.into())
+    }
+
     pub fn epg_import_source_abort(&mut self) {
         self.guide_source_job = None;
     }
@@ -4462,6 +4580,7 @@ impl Engine {
             src.last_error = stats.incomplete.then(|| "epg_incomplete".to_string());
         }
         self.guide.set_source_data(sid, sg);
+        self.guide.apply_panels(&self.user.epg_sources);
         Ok(json!({
             "epg_channels": stats.epg_channels,
             "programmes": stats.programmes,
@@ -4473,12 +4592,21 @@ impl Engine {
     }
 
     pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.guide.apply_panels(&self.user.epg_sources);
         let job = RematchJob::new(
             &self.guide,
             &self.user.epg_sources,
             &self.user.epg_overrides,
             prune_shadowed,
         );
+        self.guide_rematch_job = Some(job);
+        self.guide_job_epoch = self.store.epoch;
+        !self.store.live.is_empty()
+    }
+
+    pub fn epg_rematch_incremental_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.guide.apply_panels(&self.user.epg_sources);
+        let job = RematchJob::new(&self.guide, &self.user.epg_sources, &self.user.epg_overrides, prune_shadowed).incremental();
         self.guide_rematch_job = Some(job);
         self.guide_job_epoch = self.store.epoch;
         !self.store.live.is_empty()
@@ -5403,6 +5531,7 @@ impl Engine {
         let mut u: UserData = serde_json::from_str(json).map_err(|e| e.to_string())?;
         u.version = 1;
         self.user = u;
+        self.guide.apply_panels(&self.user.epg_sources);
         self.history_seeded.clear();
         self.recommendation_ranker = None;
         self.recommendation_candidates.clear();
