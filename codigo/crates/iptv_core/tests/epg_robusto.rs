@@ -661,8 +661,8 @@ fn duplicata_sem_programacao_nao_gera_ambiguidade() {
 fn pais_e_idioma_tambem_saem_do_nome_do_canal() {
     let indice = EpgIndex::new(&[epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 1), epg_ch("Canal Exemplo.us", &["Canal Exemplo"], 1)]);
     assert_eq!(indice.match_one(&chan("c", "BR: Canal Exemplo FHD", None, None), &HashMap::new()).unwrap().epg_id, "Canal Exemplo.br");
-    let dois = EpgIndex::new(&[epg_ch("canal.mx", &["Canal 5 Mexico"], 1), epg_ch("canal.fr", &["Canal 5 France"], 1)]);
+    let dois = EpgIndex::new(&[epg_ch("canal5.mx", &["Canal 5"], 1), epg_ch("canal5.fr", &["Canal 5"], 1)]);
     let mut mexicano = chan("c", "Canal 5", None, None);
     mexicano.group = Some("LATINO | Mexico".into());
-    assert_eq!(dois.match_one(&mexicano, &HashMap::new()).map(|m| m.epg_id), Some("canal.mx".to_string()));
+    assert_eq!(dois.match_one(&mexicano, &HashMap::new()).map(|m| m.epg_id), Some("canal5.mx".to_string()));
 }
