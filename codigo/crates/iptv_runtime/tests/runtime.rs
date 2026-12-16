@@ -741,3 +741,73 @@ fn erros_de_pin_pessoal_nao_bloqueiam_pin_parental_global() {
     for _ in 0..5 { assert!(rt.select_profile(id, "Ana".into(), Some("0000")).is_err()); }
     assert!(rt.read(|st| st.verify_pin("1234").unwrap()));
 }
+
+fn xmltv_hits(srv: &Srv) -> usize {
+    srv.hits.lock().unwrap().iter().filter(|url| url.starts_with("/xmltv.php")).count()
+}
+
+fn painel(srv: &Srv, xmltv_status: u16) -> (String, String) {
+    let _ = xmltv_status;
+    let playlist = format!("{}/get.php?username=user&password=secret", srv.base);
+    let derived = iptv_core::m3u::provider_epg_url(&playlist).unwrap();
+    (playlist, derived)
+}
+
+#[test]
+fn sonda_do_guia_recua_de_15_minutos_a_6_horas_e_respeita_a_reproducao() {
+    let srv = serve(|url| if url.starts_with("/get.php") {
+        (200, "#EXTM3U\n#EXTINF:-1,Canal FHD\nhttp://127.0.0.1:9/live/user/secret/123.ts\n".into())
+    } else { (503, String::new()) });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let (playlist, derived) = painel(&srv, 503);
+    let key = format!("epg_probe:{}", iptv_core::m3u::stable_id(&derived));
+    let fails = format!("epg_probe_fails:{}", iptv_core::m3u::stable_id(&derived));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let until = |rt: &Runtime| rt.read(|st| st.get_setting(&key).unwrap()).unwrap().parse::<i64>().unwrap();
+    rt.dispatch(Action::AddSource(m3u_source("s", &playlist))); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 1);
+    assert!(rt.read(|st| st.epg_sources().unwrap()).is_empty());
+    let first = until(&rt) - now();
+    assert!((880..=905).contains(&first), "primeiro recuo: {first}");
+    // Dentro do recuo não há novo pedido.
+    rt.retry_provider_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 1);
+    // Vencido o recuo, a falha seguinte dobra o prazo; assistindo, nada é sondado.
+    rt.write(|st| st.set_setting(&key, "0").unwrap());
+    rt.hold_epg_maintenance(60);
+    rt.retry_provider_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 1);
+    rt.hold_epg_maintenance(-1);
+    rt.retry_provider_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 2);
+    let second = until(&rt) - now();
+    assert!((1780..=1805).contains(&second), "segundo recuo: {second}");
+    assert_eq!(rt.read(|st| st.get_setting(&fails).unwrap()).as_deref(), Some("2"));
+    // O teto é de 6 horas.
+    for _ in 0..8 { rt.write(|st| st.set_setting(&key, "0").unwrap()); rt.retry_provider_epg(); idle(&rt); }
+    assert!(until(&rt) - now() <= 6 * 3600 + 5);
+}
+
+#[test]
+fn guia_automatico_removido_nao_e_sondado_de_novo_nem_guarda_credencial_em_claro() {
+    let srv = serve(|url| if url.starts_with("/get.php") {
+        (200, "#EXTM3U\n#EXTINF:-1,Canal FHD\nhttp://127.0.0.1:9/live/user/secret/123.ts\n".into())
+    } else if url.starts_with("/xmltv.php") { (200, "<tv></tv>".into()) } else { (404, String::new()) });
+    let dir = tempfile::tempdir().unwrap();
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), Arc::clone(&secrets));
+    let (playlist, _) = painel(&srv, 200);
+    rt.dispatch(Action::AddSource(m3u_source("s", &playlist))); idle(&rt);
+    let source = rt.read(|st| st.epg_sources().unwrap()).remove(0);
+    assert!(source.panel.as_deref().is_some_and(|p| p.starts_with("127.0.0.1:")));
+    assert_eq!(xmltv_hits(&srv), 1);
+    rt.write(|st| st.remove_epg_source(&source.id).unwrap());
+    rt.dispatch(Action::RefreshSource("s".into())); idle(&rt);
+    rt.retry_provider_epg(); idle(&rt);
+    assert_eq!(xmltv_hits(&srv), 1, "guia dispensado foi sondado de novo");
+    assert!(rt.read(|st| st.epg_sources().unwrap()).is_empty());
+    // Nenhuma linha de configuração guarda a senha em claro.
+    let dump = rt.read(|st| ["epg_urls:s", "epg_pending:s"].iter().filter_map(|k| st.get_setting(k).unwrap()).collect::<Vec<_>>().join(" "));
+    assert!(!dump.contains("secret"), "{dump}");
+}

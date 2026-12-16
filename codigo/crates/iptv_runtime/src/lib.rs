@@ -1397,9 +1397,10 @@ impl Inner {
 
     /// Recuo exponencial persistente: 15 min, 30 min, 1 h, 2 h, 4 h e no máximo 6 h.
     fn record_epg_failure(&self, fails_key: &str, backoff_key: &str) {
-        let fails = lock(&self.reader).get_setting(fails_key).ok().flatten().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0).saturating_add(1).min(6);
-        let wait = (900i64 << (fails - 1)).min(6 * 3600);
+        // Leitura e gravação sob a mesma trava do escritor: duas falhas simultâneas não perdem contagem.
         let mut w = lock(&self.writer);
+        let fails = w.get_setting(fails_key).ok().flatten().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0).saturating_add(1).min(6);
+        let wait = (900i64 << (fails - 1)).min(6 * 3600);
         let _ = w.set_setting(fails_key, &fails.to_string());
         let _ = w.set_setting(backoff_key, &(unix_now() + wait).to_string());
     }
