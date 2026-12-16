@@ -1047,8 +1047,19 @@ impl Engine {
         Ok(self.inner.epg_register_auto_sources(&urls))
     }
 
-    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {
-        self.inner.epg_add_source(name, url).map_err(js)
+    pub fn epg_register_provider_source(&mut self, url: &str, panel_url: Option<String>) -> String {
+        self.inner.epg_register_provider_source(url, panel_url.as_deref())
+    }
+
+    pub fn epg_dismissed_json(&self) -> String {
+        self.inner.epg_dismissed_json()
+    }
+
+    pub fn epg_rewrite_urls(&mut self, map_json: &str) -> Result<String, JsError> {
+        self.inner.epg_rewrite_urls(map_json).map_err(js)
+    }
+
+    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {        self.inner.epg_add_source(name, url).map_err(js)
     }
 
     pub fn epg_set_source_enabled(&mut self, id: &str, enabled: bool) -> Result<String, JsError> {
@@ -1100,6 +1111,55 @@ impl Engine {
         self.inner.epg_import_source_step(limit).map_err(js)
     }
 
+    pub fn epg_stream_begin(&mut self, source_id: &str, from: f64, to: f64, now: f64) -> Result<(), JsError> {
+        self.inner.epg_stream_begin(source_id, from as i64, to as i64, now as i64).map_err(js)
+    }
+
+    pub fn epg_stream_push(&mut self, bytes: &[u8]) -> Result<(), JsError> {
+        self.inner.epg_stream_push(bytes).map_err(js)
+    }
+
+    pub fn epg_stream_end(&mut self) -> Result<(), JsError> {
+        self.inner.epg_stream_end().map_err(js)
+    }
+
+    pub fn epg_source_page(&self, id: &str, offset: usize, limit: usize) -> Result<String, JsError> {
+        self.inner.epg_source_page(id, offset, limit).map_err(js)
+    }
+
+    pub fn epg_adopt_page(&mut self, json: &str) -> Result<(), JsError> {
+        self.inner.epg_adopt_page(json).map_err(js)
+    }
+
+    pub fn epg_adopt_end(&mut self) -> Result<(), JsError> {
+        self.inner.epg_adopt_end().map_err(js)
+    }
+
+    pub fn epg_binding_page(&self, offset: usize, limit: usize) -> Result<String, JsError> {
+        self.inner.epg_binding_page(offset, limit).map_err(js)
+    }
+
+    pub fn epg_restore_binding_page(&mut self, json: &str) -> Result<(), JsError> {
+        self.inner.epg_restore_binding_page(json).map_err(js)
+    }
+
+    pub fn epg_clear_bindings(&mut self) { self.inner.epg_clear_bindings(); }
+
+    pub fn epg_channels_for_match(&self, offset: usize, limit: usize, incremental: bool) -> Result<String, JsError> {
+        self.inner.epg_channels_for_match(offset, limit, incremental).map_err(js)
+    }
+
+    pub fn epg_match_channel_batch(&self, json: &str) -> Result<String, JsError> {
+        self.inner.epg_match_channel_batch(json).map_err(js)
+    }
+
+    pub fn epg_memory_bytes(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        { core::arch::wasm32::memory_size::<0>() * 65536 }
+        #[cfg(not(target_arch = "wasm32"))]
+        { 0 }
+    }
+
     pub fn epg_import_source_abort(&mut self) {
         self.inner.epg_import_source_abort();
     }
@@ -1113,6 +1173,10 @@ impl Engine {
 
     pub fn epg_rematch_begin(&mut self, prune_shadowed: bool) -> bool {
         self.inner.epg_rematch_begin(prune_shadowed)
+    }
+
+    pub fn epg_rematch_incremental_begin(&mut self, prune_shadowed: bool) -> bool {
+        self.inner.epg_rematch_incremental_begin(prune_shadowed)
     }
 
     pub fn epg_rematch_step(&mut self, limit: usize) -> Result<bool, JsError> {

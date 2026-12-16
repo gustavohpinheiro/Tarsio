@@ -5,6 +5,7 @@ use iptv_ratings::{item_key, Kind as RatingKind};
 use rusqlite::{params, OptionalExtension};
 
 use crate::error::Result;
+use crate::taste::{self, ItemTaste};
 use crate::{now_unix, Store};
 
 fn kind_key(kind: MetadataKind) -> &'static str {
@@ -44,6 +45,21 @@ impl Store {
         meta: &MediaMetadata,
         now: Option<i64>,
     ) -> Result<()> {
+        let record_taste = self.record_taste;
+        self.save_media_metadata_opts(kind, source_id, item_id, meta, now, record_taste)
+    }
+
+    /// Como [`Store::save_media_metadata`], mas quem chama decide se o gosto por título é gravado
+    /// (uma busca iniciada no modo anônimo não aprende, mesmo que termine depois de sair dele).
+    pub fn save_media_metadata_opts(
+        &mut self,
+        kind: MetadataKind,
+        source_id: &str,
+        item_id: &str,
+        meta: &MediaMetadata,
+        now: Option<i64>,
+        record_taste: bool,
+    ) -> Result<()> {
         let now = now.unwrap_or_else(now_unix);
         let fetched_at = if meta.fetched_at > 0 {
             meta.fetched_at
@@ -70,11 +86,17 @@ impl Store {
         if total as usize > METADATA_MAX_ENTRIES {
             let excess = total - METADATA_MAX_ENTRIES as i64;
             tx.execute(
-                "DELETE FROM media_metadata WHERE rowid IN (
-                    SELECT rowid FROM media_metadata ORDER BY accessed_at ASC LIMIT ?1
+                "DELETE FROM media_metadata WHERE (kind, source_id, item_id) IN (
+                    SELECT kind, source_id, item_id FROM media_metadata ORDER BY accessed_at ASC LIMIT ?1
                 )",
                 params![excess],
             )?;
+        }
+        // Sessão anônima não aprende: o título aberto não vira candidato de ninguém.
+        if record_taste
+            && taste::upsert(&tx, kind, source_id, item_id, &ItemTaste::from_metadata(meta), now)?
+        {
+            taste::prune(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -114,6 +136,7 @@ impl Store {
 
     pub fn clear_media_metadata(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM media_metadata", [])?;
+        self.conn.execute("DELETE FROM item_taste", [])?;
         Ok(())
     }
 }

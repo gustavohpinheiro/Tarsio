@@ -113,6 +113,7 @@ interface TvCore {
     fun playbackRetryCount(): Int = 3
     fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?): String = ""
     fun epgSources(): List<uniffi.iptv_ffi.EpgSourceInfo> = emptyList()
+    fun epgBindingCount(sourceId: String): ULong = 0uL
     fun addEpgSource(name: String, url: String) {}
     fun setEpgSourceEnabled(id: String, enabled: Boolean) {}
     fun moveEpgSource(id: String, delta: Int) {}
@@ -256,6 +257,7 @@ interface TvCore {
     fun setEpgUrl(url: String?)
     fun refreshEpg()
     fun refreshEpgIfStale()
+    fun cancelEpgRefreshes() {}
 
     // ---- parental e perfis
     fun hasPin(): Boolean
@@ -467,6 +469,7 @@ class EngineCore(
     override fun playbackRetryCount() = engine.playbackRetryCount().toInt()
     override fun videoLayout(rect: String, mode: String, width: Double, height: Double, sar: Double?) = engine.videoLayout(rect, mode, width, height, sar, true)
     override fun epgSources() = engine.epgSources()
+    override fun epgBindingCount(sourceId: String) = engine.epgBindingCount(sourceId)
     override fun addEpgSource(name: String, url: String) { engine.addEpgSource(name, url) }
     override fun setEpgSourceEnabled(id: String, enabled: Boolean) = engine.setEpgSourceEnabled(id, enabled)
     override fun moveEpgSource(id: String, delta: Int) = engine.moveEpgSource(id, delta)
@@ -605,6 +608,7 @@ class EngineCore(
     override fun setEpgUrl(url: String?) = engine.setEpgUrl(url)
     override fun refreshEpg() = engine.refreshEpg()
     override fun refreshEpgIfStale() = engine.refreshEpgIfStale()
+    override fun cancelEpgRefreshes() = engine.cancelEpgRefreshes()
 
     override fun hasPin() = engine.hasPin()
     override fun setPin(pin: String) = engine.setPin(pin)

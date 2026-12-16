@@ -87,8 +87,19 @@ fn consulta_antes_da_importacao_nao_congela_cache_sem_listener() {
     let ids: Vec<_> = eng.items_page(MediaKind::Live, None, None, 10).unwrap().items.into_iter().map(|c| c.id).collect();
     assert!(eng.now_next(ids.clone()).unwrap()[0].now.is_none());
     ready.store(true, Ordering::Relaxed);
-    assert!(eng.wait_idle(20_000));
-    assert_eq!(eng.now_next(ids).unwrap()[0].now.as_ref().map(|p| p.title.as_str()), Some("Programa"), "fontes: {:?}", eng.epg_sources().unwrap());
+    // Espera a condição observável (o programa aparece na consulta), não um tempo fixo:
+    // `wait_idle` também aguarda outros trabalhos de fundo e estourava sob carga. Se o cache
+    // tivesse congelado no vazio, a consulta nunca mudaria e o prazo estoura.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let now = eng.now_next(ids.clone()).unwrap()[0].now.as_ref().map(|p| p.title.clone());
+        if now.is_some() {
+            assert_eq!(now.as_deref(), Some("Programa"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "programa não apareceu em 60 s; fontes: {:?}", eng.epg_sources().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     stop.store(true, Ordering::Relaxed);
     server.join().unwrap();
 }

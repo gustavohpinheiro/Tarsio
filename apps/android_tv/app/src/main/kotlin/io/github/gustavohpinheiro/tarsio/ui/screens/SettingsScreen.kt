@@ -286,7 +286,14 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
 
         // ---- EPG
         item { SectionTitle(stringResource(R.string.settings_epg)) }
-        item { ListRow(stringResource(R.string.settings_epg_url), { form = Form.Epg }, subtitle = ui.epgUrl.ifBlank { stringResource(R.string.settings_epg_none) }) }
+        item { ListRow(stringResource(R.string.settings_epg_url), { form = Form.Epg }, subtitle = ui.epgUrl.takeIf { it.isNotBlank() }?.let { runCatching { android.net.Uri.parse(it).host }.getOrNull() } ?: stringResource(R.string.settings_epg_none)) }
+        if (ui.epgSources.isNotEmpty()) {
+            item { Text(stringResource(R.string.epg_matched_count, ui.epgMatched.toLong(), ui.epgChannels.toLong()), color = colors.muted, fontSize = 14.sp) }
+            items(ui.epgSources) { source ->
+                val updated = source.lastLoadedAt?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it * 1000)) } ?: "—"
+                Text(stringResource(R.string.epg_source_status, source.name, updated), color = colors.muted, fontSize = 14.sp)
+            }
+        }
 
         } // opções de fonte e guia são ocultas no perfil infantil
 

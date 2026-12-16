@@ -19,7 +19,7 @@ pub mod tmdb;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -144,9 +144,13 @@ struct Inner {
     tmdb_key: Mutex<Option<String>>,
     tmdb_embedded_key: Mutex<Option<String>>,
     tmdb_user_key_rejected: AtomicBool,
+    /// Modo anônimo ligado: os detalhes abertos não alimentam o gosto por título.
+    anonymous: AtomicBool,
     tmdb_embedded_key_rejected: AtomicBool,
     /// Índice local compacto do IMDb (ao lado do banco).
     index_path: PathBuf,
+    /// Até quando (unix) o guia fica em espera por haver reprodução.
+    epg_hold_until: AtomicI64,
 }
 
 /// Executor. Barato de clonar (contagem de referências).
@@ -170,6 +174,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Runtime {
+    pub fn protect_epg_url(&self, url: &str) -> Option<String> {
+        if let Some(key) = url.strip_prefix("epg-secret://") {
+            return self.inner.secrets.get(key).ok().flatten().map(|_| url.to_string());
+        }
+        self.inner.protect_epg_url(url)
+    }
     /// Abre (ou cria) o banco em `db_path`, carrega configurações e fontes e as injeta no estado.
     pub fn open(db_path: &Path, secrets: Arc<dyn SecretStore>, net_cfg: NetConfig) -> Result<Self> {
         // os passos longos de uma migração (reclassificar a lista M3U, compactar) rodam numa
@@ -197,8 +207,10 @@ impl Runtime {
             tmdb_key: Mutex::new(None),
             tmdb_embedded_key: Mutex::new(None),
             tmdb_user_key_rejected: AtomicBool::new(false),
+            anonymous: AtomicBool::new(false),
             tmdb_embedded_key_rejected: AtomicBool::new(false),
             index_path: db_path.with_file_name("imdb_index.tsv.gz"),
+            epg_hold_until: AtomicI64::new(0),
         });
         // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.
         let weak = Arc::downgrade(&inner);
@@ -215,6 +227,8 @@ impl Runtime {
         let rt = Runtime { inner };
         rt.load_initial_state()?;
         rt.imdb_prepare_resume();
+        // Credenciais de guia gravadas em texto claro por versões antigas passam para o cofre.
+        let _ = lock(&rt.inner.writer).migrate_plain_epg_urls(&|url| rt.inner.protect_epg_url(url));
         rt.spawn_upgrades();
         Ok(rt)
     }
@@ -308,7 +322,31 @@ impl Runtime {
         lock(&self.inner.core).snapshot()
     }
 
-    pub fn set_anonymous(&self, enabled: bool) { lock(&self.inner.core).set_anonymous(enabled); }
+    pub fn set_anonymous(&self, enabled: bool) {
+        lock(&self.inner.core).set_anonymous(enabled);
+        // Detalhes abertos em sessão anônima não alimentam o gosto por título nem os candidatos.
+        lock(&self.inner.writer).set_record_taste(!enabled);
+    }
+
+    /// Estado anônimo agora; quem inicia uma busca de detalhes o captura e o repassa a
+    /// `save_metadata`, para que sair do anônimo no meio dela não grave o gosto.
+    pub(crate) fn is_anonymous(&self) -> bool {
+        self.inner.anonymous.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn save_metadata(
+        &self,
+        started_anonymous: bool,
+        kind: iptv_core::metadata::MetadataKind,
+        source_id: &str,
+        item_id: &str,
+        meta: &iptv_core::metadata::MediaMetadata,
+        now: i64,
+    ) -> Result<()> {
+        let record = !started_anonymous && !self.is_anonymous();
+        lock(&self.inner.writer).save_media_metadata_opts(kind, source_id, item_id, meta, Some(now), record)?;
+        Ok(())
+    }
 
     pub fn take_last_channel(&self, source: &str, id: &str) -> Option<iptv_core::model::Channel> {
         lock(&self.inner.core).take_last_channel(source, id)
@@ -558,7 +596,7 @@ impl Runtime {
             return Err(iptv_store::StoreError::Locked.into());
         }
         let fetched = sync::from_m3u_bytes(source, bytes);
-        self.inner.store_fetched(source, fetched)
+        self.inner.store_fetched(source, fetched, &Arc::new(AtomicBool::new(false)))
     }
 
     /// Importa um XMLTV (corpo já aberto) em lotes; devolve o número de programas gravados.
@@ -616,7 +654,10 @@ impl Runtime {
         let res = (|| -> Result<u64> {
             let sources = lock(&self.inner.reader).sources()?;
             let mut http = iptv_net::HttpClient::new(&sources, self.inner.net_cfg.clone());
-            if let Some(h) = url::Url::parse(&src.url)
+            let epg_url = if let Some(key) = src.url.strip_prefix("epg-secret://") {
+                self.inner.secrets.get(key)?.ok_or(RuntimeError::MissingSecret)?
+            } else { src.url.clone() };
+            if let Some(h) = url::Url::parse(&epg_url)
                 .ok()
                 .and_then(|u| u.host_str().map(String::from))
             {
@@ -625,16 +666,27 @@ impl Runtime {
             for h in self.allowed_hosts() {
                 http.allow_host(&h);
             }
-            let body = match http.fetch_xmltv_with(&src.url, &RequestOpts::default()) {
+            let meta_key = format!("epg_http:{epg_source_id}");
+            let prior = if src.last_loaded_at.is_some() {
+                lock(&self.inner.reader).get_setting(&meta_key).ok().flatten().and_then(|s| serde_json::from_str::<iptv_net::RemoteMeta>(&s).ok())
+            } else { None };
+            let fetched = match http.fetch_xmltv_conditional(&epg_url, &RequestOpts::default(), prior.as_ref()) {
                 Err(iptv_net::NetError::Connect) if !cancel.load(Ordering::Relaxed) => {
                     // Uma conexão interrompida antes dos cabeçalhos pode ser transitória.
                     // Repete uma única vez, sem repetir autenticação ou erros de formato.
                     std::thread::sleep(Duration::from_millis(100));
                     if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
-                    http.fetch_xmltv_with(&src.url, &RequestOpts::default())
+                    http.fetch_xmltv_conditional(&epg_url, &RequestOpts::default(), prior.as_ref())
                         .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?
                 }
                 result => result.map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?,
+            };
+            let (body, meta) = match fetched {
+                iptv_net::Fetched::NotModified => {
+                    let _ = lock(&self.inner.writer).set_setting(&format!("epg_checked:{epg_source_id}"), &unix_now().to_string());
+                    return Ok(src.programme_count);
+                }
+                iptv_net::Fetched::Body { reader, meta } => (reader, meta),
             };
             let r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
             let now = unix_now();
@@ -697,7 +749,16 @@ impl Runtime {
                 all_progs.extend(list);
             }
             let mut writer = lock(&self.inner.writer);
+            if channels.is_empty() && all_progs.is_empty() && src.programme_count > 0 {
+                // Guia vazio (`<tv></tv>`) não substitui uma grade boa: mantém a anterior e a validação antiga.
+                let _ = writer.set_setting(&format!("epg_checked:{epg_source_id}"), &now.to_string());
+                return Ok(src.programme_count);
+            }
             let (_, prog_count) = writer.replace_epg_source_data(epg_source_id, channels, all_progs, now)?;
+            let _ = writer.set_setting(&meta_key, &serde_json::to_string(&meta).unwrap_or_default());
+            let _ = writer.set_setting(&format!("epg_checked:{epg_source_id}"), &now.to_string());
+            let _ = writer.set_setting(&format!("epg_backoff:{epg_source_id}"), "0");
+            let _ = writer.set_setting(&format!("epg_fails:{epg_source_id}"), "0");
             if stats.incomplete {
                 writer.record_epg_source_error(epg_source_id, "epg_incomplete")?;
             }
@@ -711,6 +772,8 @@ impl Runtime {
                     _ => e.user_message(),
                 };
                 let _ = lock(&self.inner.writer).record_epg_source_error(epg_source_id, &code);
+                let fails_key = format!("epg_fails:{epg_source_id}");
+                self.inner.record_epg_failure(&fails_key, &format!("epg_backoff:{epg_source_id}"));
             }
         }
         res
@@ -718,6 +781,14 @@ impl Runtime {
 
     /// Dispara a importação de uma fonte específica de EPG em segundo plano.
     pub fn import_epg_source_async(&self, epg_source_id: String) {
+        if lock(&self.inner.jobs).contains_key(&format!("epg-src:{epg_source_id}")) { return; }
+        // Reprodução em andamento: também a atualização manual cede. Fica marcada e retoma em `resume_deferred_epg`.
+        let deferred_key = format!("epg_deferred:{epg_source_id}");
+        if self.inner.epg_on_hold() {
+            let _ = lock(&self.inner.writer).set_setting(&deferred_key, "1");
+            return;
+        }
+        let _ = lock(&self.inner.writer).set_setting(&deferred_key, "0");
         let me = self.clone();
         self.inner.spawn_job(format!("epg-src:{epg_source_id}"), move |cancel| {
             match me.import_epg_source_blocking(&epg_source_id, cancel) {
@@ -741,8 +812,32 @@ impl Runtime {
         });
     }
 
+    pub fn retry_provider_epg(&self) {
+        self.inner.spawn_provider_probes();
+    }
+
+    /// Chamado enquanto o usuário assiste: adia sondagens e atualizações automáticas do guia por `secs` segundos.
+    /// Retoma as atualizações de guia adiadas por reprodução (manuais ou não). Sem efeito enquanto há pausa.
+    pub fn resume_deferred_epg(&self) {
+        if self.inner.epg_on_hold() { return; }
+        let pending: Vec<String> = {
+            let st = lock(&self.inner.reader);
+            st.epg_sources().unwrap_or_default().into_iter()
+                .filter(|s| s.enabled && st.get_setting(&format!("epg_deferred:{}", s.id)).ok().flatten().as_deref() == Some("1"))
+                .map(|s| s.id).collect()
+        };
+        for id in pending { self.import_epg_source_async(id); }
+    }
+
+    pub fn hold_epg_maintenance(&self, secs: i64) {
+        self.inner.epg_hold_until.store(unix_now() + secs, Ordering::Relaxed);
+    }
+
+    pub fn epg_maintenance_on_hold(&self) -> bool { self.inner.epg_on_hold() }
+
     /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
     pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
+        let started_anonymous = self.is_anonymous();
         let source = lock(&self.inner.reader)
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
@@ -769,12 +864,13 @@ impl Runtime {
                 Some(now),
             )?;
             let merged = iptv_core::metadata::merge_metadata(prev, m);
-            let _ = w.save_media_metadata(
+            let _ = w.save_media_metadata_opts(
                 iptv_core::metadata::MetadataKind::Series,
                 source_id,
                 series_id,
                 &merged,
                 Some(now),
+                !started_anonymous && !self.is_anonymous(),
             );
         }
         Ok(())
@@ -782,6 +878,7 @@ impl Runtime {
 
     /// Carrega detalhes (sinopse, ano...) de um filme Xtream sob demanda.
     pub fn load_vod_info_blocking(&self, source_id: &str, vod_id: &str) -> Result<()> {
+        let started_anonymous = self.is_anonymous();
         let source = lock(&self.inner.reader)
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
@@ -809,12 +906,13 @@ impl Runtime {
                 Some(now),
             )?;
             let merged = iptv_core::metadata::merge_metadata(prev, m);
-            let _ = w.save_media_metadata(
+            let _ = w.save_media_metadata_opts(
                 iptv_core::metadata::MetadataKind::Vod,
                 source_id,
                 vod_id,
                 &merged,
                 Some(now),
+                !started_anonymous && !self.is_anonymous(),
             );
         }
         Ok(())
@@ -981,6 +1079,29 @@ impl Inner {
     }
 
     /// Executa em uma thread própria, cancelando o trabalho anterior de mesma chave.
+    /// Mantém `epg-probe:*` cancelável e fora da reprodução: a sonda nunca roda dentro da atualização da lista.
+    fn spawn_provider_probes(self: &Arc<Self>) {
+        if self.epg_on_hold() { return; }
+        let work = {
+            let st = lock(&self.reader);
+            st.sources().unwrap_or_default().into_iter().filter_map(|source| {
+                let key = st.get_setting(&format!("epg_pending:{}", source.id)).ok().flatten()?;
+                if key.is_empty() { None } else { Some((source, key)) }
+            }).collect::<Vec<_>>()
+        };
+        for (source, key) in work {
+            let job_key = format!("epg-probe:{}", source.id);
+            if lock(&self.jobs).contains_key(&job_key) { continue; }
+            let me = Arc::clone(self);
+            self.spawn_job(job_key, move |cancel| {
+                if me.epg_on_hold() { return; }
+                if let Ok(Some(url)) = me.secrets.get(&key) { me.probe_provider_epg(&source, &url, cancel); }
+            });
+        }
+    }
+
+    fn epg_on_hold(&self) -> bool { self.epg_hold_until.load(Ordering::Relaxed) > unix_now() }
+
     fn spawn_job(self: &Arc<Self>, key: String, f: impl FnOnce(&Arc<AtomicBool>) + Send + 'static) {
         let id = self.next_job.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1024,16 +1145,17 @@ impl Inner {
                     while lock(&me.imdb).running && !cancel.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(250)); }
                     if !cancel.load(Ordering::Relaxed) { me.run_fetch(source, cancel); }
                     else { lock(&me.busy).remove(&source.id); }
+                    me.spawn_provider_probes();
                 });
             }
             Effect::ParseM3u { source_id, bytes } => {
                 let me = Arc::clone(self);
-                self.spawn_job(format!("parse:{source_id}"), move |_| {
+                self.spawn_job(format!("parse:{source_id}"), move |cancel| {
                     let source = lock(&me.reader).source(&source_id).ok().flatten();
                     if let Some(source) = source {
                         let fetched = sync::from_m3u_bytes(&source, &bytes);
                         let (ch, w) = (fetched.catalog.channels.len(), fetched.warnings);
-                        if me.store_fetched(&source, fetched).is_ok() {
+                        if me.store_fetched(&source, fetched, cancel).is_ok() {
                             me.dispatch(Action::PlaylistParsed {
                                 source_id,
                                 channels: ch,
@@ -1214,7 +1336,7 @@ impl Inner {
                         }
                     }
                     let fetched = sync::from_m3u_bytes(&effective, &bytes);
-                    let stats = self.store_fetched(source, fetched)?;
+                    let stats = self.store_fetched(source, fetched, cancel)?;
                     let saved = SourceHttpCache { signature, meta, fingerprint, generation: stats.generation,
                         categories: stats.categories, channels: stats.channels, vod: stats.vod, series: stats.series, episodes: stats.episodes };
                     let _ = lock(&self.writer).set_setting(&key, &saved.json());
@@ -1224,10 +1346,12 @@ impl Inner {
         }
         let fetched = sync::fetch_catalog(&effective, &self.secrets, &self.net_cfg, &hosts, cancel)?;
         if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
-        self.store_fetched(source, fetched)
+        self.store_fetched(source, fetched, cancel)
     }
 
-    fn store_fetched(&self, source: &Source, fetched: sync::Fetched) -> Result<RefreshStats> {
+    fn store_fetched(&self, source: &Source, fetched: sync::Fetched, cancel: &Arc<AtomicBool>) -> Result<RefreshStats> {
+        let candidate = fetched.provider_epg_url.clone();
+        let epg_urls: Vec<String> = fetched.epg_urls.iter().filter_map(|url| self.protect_epg_url(url)).collect();
         let mut w = lock(&self.writer);
         w.add_source(source)?;
         let old = w.source_catalog_count(&source.id)?;
@@ -1247,11 +1371,93 @@ impl Inner {
         }
         let _ = w.set_setting(
             &format!("epg_urls:{}", source.id),
-            &serde_json::to_string(&fetched.epg_urls).unwrap_or_else(|_| "[]".into()),
+            &serde_json::to_string(&epg_urls).unwrap_or_else(|_| "[]".into()),
         );
-        let _ = w.register_auto_epg_sources(&fetched.epg_urls);
-        let _ = w.rebuild_epg_bindings(&source.id, unix_now());
+        let _ = w.register_auto_epg_sources(&epg_urls);
+        if !fetched.epg_urls.is_empty() { let _ = w.set_setting(&format!("epg_pending:{}", source.id), ""); }
+        let _ = w.update_epg_bindings(&source.id, unix_now());
+        if let Some(url) = candidate.as_deref() { self.stash_provider_candidate(&mut w, source, url); }
+        drop(w);
+        let _ = cancel;
         Ok(stats)
+    }
+
+    /// Guarda a URL derivada no cofre e marca a fonte como pendente de sondagem (sem rede aqui).
+    fn stash_provider_candidate(&self, w: &mut Store, source: &Source, url: &str) {
+        let hash = iptv_core::m3u::stable_id(url);
+        let secret_key = format!("epg-provider:{hash}");
+        let stored_url = format!("epg-secret://{secret_key}");
+        if w.epg_sources().ok().is_some_and(|sources| sources.iter().any(|s| s.url == stored_url)) { return; }
+        // Guia automático que a pessoa removeu não volta a ser sondado.
+        if w.epg_source_dismissed(&stored_url).unwrap_or(false) { return; }
+        if self.secrets.set(&secret_key, url).is_err() { return; }
+        let _ = w.set_setting(&format!("epg_pending:{}", source.id), &secret_key);
+    }
+
+    fn protect_epg_url(&self, url: &str) -> Option<String> {
+        let parsed = url::Url::parse(url).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") { return None; }
+        let sensitive = !parsed.username().is_empty() || parsed.password().is_some()
+            || parsed.query_pairs().any(|(key, _)| ["username", "password", "token", "auth", "key"].iter().any(|s| key.eq_ignore_ascii_case(s)));
+        if !sensitive { return Some(url.to_string()); }
+        let key = format!("epg-provider:{}", iptv_core::m3u::stable_id(url));
+        self.secrets.set(&key, url).ok()?;
+        Some(format!("epg-secret://{key}"))
+    }
+
+    fn probe_provider_epg(&self, source: &Source, url: &str, cancel: &Arc<AtomicBool>) {
+        if cancel.load(Ordering::Relaxed) || self.epg_on_hold() { return; }
+        let hash = iptv_core::m3u::stable_id(url);
+        let secret_key = format!("epg-provider:{hash}");
+        let stored_url = format!("epg-secret://{secret_key}");
+        let backoff_key = format!("epg_probe:{hash}");
+        let fails_key = format!("epg_probe_fails:{hash}");
+        let pending_key = format!("epg_pending:{}", source.id);
+        let sources = {
+            let reader = lock(&self.reader);
+            let known = reader.epg_sources().unwrap_or_default();
+            if known.iter().any(|s| s.url == stored_url) || reader.epg_source_dismissed(&stored_url).unwrap_or(false) {
+                drop(reader);
+                let _ = lock(&self.writer).set_setting(&pending_key, "");
+                return;
+            }
+            if reader.get_setting(&backoff_key).ok().flatten().and_then(|s| s.parse::<i64>().ok()).is_some_and(|until| until > unix_now()) { return; }
+            reader.sources().unwrap_or_default()
+        };
+        // Mesmo cliente, user agent e política de redirecionamento do download do guia.
+        let mut http = iptv_net::HttpClient::new(&sources, self.net_cfg.clone());
+        if let Ok(parsed) = url::Url::parse(url) {
+            if let Some(host) = parsed.host_str() { http.allow_host(host); }
+        }
+        if self.secrets.set(&secret_key, url).is_err() { return; }
+        let _ = lock(&self.writer).set_setting(&pending_key, &secret_key);
+        if http.probe_range(url, &RequestOpts::default()).is_err() {
+            if cancel.load(Ordering::Relaxed) { return; }
+            self.record_epg_failure(&fails_key, &backoff_key);
+            return;
+        }
+        if cancel.load(Ordering::Relaxed) || self.epg_on_hold() { return; }
+        {
+            let reader = lock(&self.reader);
+            if reader.source(&source.id).ok().flatten().is_none()
+                || reader.get_setting(&pending_key).ok().flatten().as_deref() != Some(secret_key.as_str()) { return; }
+        }
+        let mut writer = lock(&self.writer);
+        if writer.register_provider_epg_source(&stored_url, Some(url)).is_ok() {
+            let _ = writer.set_setting(&pending_key, "");
+            let _ = writer.set_setting(&fails_key, "0");
+            let _ = writer.set_setting(&backoff_key, "0");
+        }
+    }
+
+    /// Recuo exponencial persistente: 15 min, 30 min, 1 h, 2 h, 4 h e no máximo 6 h.
+    fn record_epg_failure(&self, fails_key: &str, backoff_key: &str) {
+        // Leitura e gravação sob a mesma trava do escritor: duas falhas simultâneas não perdem contagem.
+        let mut w = lock(&self.writer);
+        let fails = w.get_setting(fails_key).ok().flatten().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0).saturating_add(1).min(6);
+        let wait = (900i64 << (fails - 1)).min(6 * 3600);
+        let _ = w.set_setting(fails_key, &fails.to_string());
+        let _ = w.set_setting(backoff_key, &(unix_now() + wait).to_string());
     }
 
     // --------------------------------------------------------------------- EPG

@@ -1,6 +1,6 @@
 /** Rede: `fetch` com tempo-limite, progresso e (somente em DEV no navegador) proxy anti-CORS. */
 
-export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<ResponseLike>;
+export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' }) => Promise<ResponseLike>;
 const MAX_BODY_BYTES = 512 * 1024 * 1024;
 
 export interface ResponseLike {
@@ -27,6 +27,7 @@ export interface FetchOpts {
   userAgent?: string;
   headers?: Record<string, string>;
   onResponse?: (response: ResponseLike) => void;
+  skipBody?: (response: ResponseLike) => boolean;
   allowNotModified?: boolean;
   beforeRead?: () => Promise<void>;
   requireStream?: () => boolean;
@@ -117,8 +118,8 @@ export class Net {
   }
 
   /** Abre uma resposta em fluxo (sem ler o corpo), com cabeçalhos extras (ex.: `If-None-Match`). */
-  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<ResponseLike> {
-    return abortable(transport(() => this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers }), o.signal), o.signal);
+  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error'; userAgent?: string } = {}): Promise<ResponseLike> {
+    return abortable(transport(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: o.signal, headers: o.headers, redirect: o.redirect }), o.signal), o.signal);
   }
 
   async fetchBytes(url: string, o: FetchOpts = {}): Promise<Uint8Array> {
@@ -206,6 +207,12 @@ export class Net {
       o.onResponse?.(res);
       if (res.status === 304 && o.allowNotModified) return 0;
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
+      if (o.skipBody?.(res)) {
+        const reader = res.body?.getReader?.();
+        if (reader?.cancel) { await reader.cancel(); return 0; }
+        ctl?.abort();
+        return 0;
+      }
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
       if (total > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
       const reader = res.body?.getReader ? res.body.getReader() : null;
@@ -241,6 +248,54 @@ export class Net {
     } finally {
       o.signal?.removeEventListener('abort', cancel);
     }
+  }
+
+  /** Fallback limitado para navegadores sem Response.body: só aceita faixas comprovadas. */
+  async fetchRanges(url: string, o: FetchOpts, onChunk: (chunk: Uint8Array) => void | Promise<void>): Promise<number> {
+    const step = 128 * 1024;
+    const ctl = cancellation();
+    const cancel = () => ctl.abort();
+    if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+    o.signal?.addEventListener('abort', cancel, { once: true });
+    let offset = 0; let total = 0; let validator = '';
+    try {
+      do {
+        await o.beforeRead?.();
+        if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+        const headers: Record<string, string> = offset === 0 ? { ...o.headers } : {};
+        headers.Range = `bytes=${offset}-${offset + step - 1}`;
+        if (offset > 0 && validator) headers['If-Range'] = validator;
+        const response = await withTimeout(abortable(transport(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: ctl.signal, headers, redirect: 'error' }), o.signal), o.signal), o.timeoutMs ?? this.defaultTimeoutMs, () => ctl.abort());
+        if (response.status === 304 && o.allowNotModified && offset === 0) { o.onResponse?.(response); return 0; }
+        if (response.status !== 206) throw new NetError('servidor não aceita faixas', 'network');
+        const match = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
+        if (!match) throw new NetError('faixa inválida', 'network');
+        const start = Number(match[1]); const end = Number(match[2]); const declaredTotal = Number(match[3]);
+        const length = Number(response.headers.get('content-length'));
+        if (start !== offset || end < start || end - start + 1 > step || length !== end - start + 1 || declaredTotal > MAX_BODY_BYTES || (offset > 0 && declaredTotal !== total)) throw new NetError('faixa inválida', 'network');
+        total = declaredTotal;
+        const currentValidator = response.headers.get('etag') || response.headers.get('last-modified') || '';
+        if (offset > 0 && validator && currentValidator && validator !== currentValidator) throw new NetError('guia alterado durante download', 'network');
+        if (offset === 0) {
+          validator = currentValidator;
+          const normalized: ResponseLike = { ok: response.ok, status: response.status, arrayBuffer: () => response.arrayBuffer(), body: response.body,
+            headers: { get: name => name.toLowerCase() === 'content-length' ? String(total) : response.headers.get(name) } };
+          o.onResponse?.(normalized);
+          if (o.skipBody?.(normalized)) { ctl.abort(); return 0; }
+        }
+        const bytes = new Uint8Array(await withTimeout(abortable(transport(() => response.arrayBuffer(), o.signal), o.signal), o.timeoutMs ?? this.defaultTimeoutMs, () => ctl.abort()));
+        if (bytes.length !== length) throw new NetError('faixa truncada', 'network');
+        await onChunk(bytes);
+        offset += bytes.length;
+        o.onProgress?.(offset, total);
+      } while (offset < total);
+      return offset;
+    } catch (error) {
+      ctl.abort();
+      if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
+      if (error instanceof NetError) throw error;
+      throw new NetError('erro de rede', 'network');
+    } finally { o.signal?.removeEventListener('abort', cancel); }
   }
 
   async fetchText(url: string, o: FetchOpts = {}): Promise<string> {

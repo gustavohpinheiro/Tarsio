@@ -13,10 +13,17 @@ export function filterLabel(f: WatchFilter): string {
   return tr('filter.' + f);
 }
 
+/** Lista de episódios para marcar/desmarcar: com sinal e teto de tempo (não segura o pedido compartilhado para sempre). */
+async function ensureWithCap(ctx: Ctx, seriesId: string): Promise<void> {
+  const ctl = new AbortController();
+  const cap = setTimeout(() => ctl.abort(), 20_000);
+  try { await ctx.loader.ensureSeriesInfo(seriesId, ctl.signal); } finally { clearTimeout(cap); }
+}
+
 /** Alterna o estado de um item; em série marca/desmarca também os episódios já conhecidos. */
 export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
   if (it.kind === 'series') {
-    await ctx.loader.ensureSeriesInfo(it.id);
+    await ensureWithCap(ctx, it.id);
     if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
   }
   const on = !ctx.resume.isWatched(it.id);
@@ -41,7 +48,7 @@ export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
   if (profile.auth_pending) return;
   const activeProfile = ctx.resume.activeProfile();
   if (it.kind === 'series' && !ctx.core.seriesInfo(it.id)?.loaded) {
-    await ctx.loader.ensureSeriesInfo(it.id);
+    await ensureWithCap(ctx, it.id);
     if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
     if (ctx.resume.activeProfile() !== activeProfile || (JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean }).auth_pending) return;
   }

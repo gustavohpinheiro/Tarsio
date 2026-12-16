@@ -173,9 +173,9 @@ export class DetailScreen implements Screen {
       if (this.info && !this.info.loaded) {
         this.loadingEps = true;
         this.ctx.loader
-          .ensureSeriesInfo(this.item.id)
+          .ensureSeriesInfo(this.item.id, ctl.signal)
           .catch((e) => {
-            if (this.alive) this.ctx.toast(String(e instanceof Error ? e.message : e));
+            if (this.alive && !ctl.signal.aborted) this.ctx.toast(String(e instanceof Error ? e.message : e));
           })
           .then(() => {
             if (!this.alive || ctl.signal.aborted) return;
@@ -194,7 +194,7 @@ export class DetailScreen implements Screen {
       if (this.ctx.loader.ensureVodInfo && !this.meta) {
         this.loadingMeta = true;
         this.ctx.loader
-          .ensureVodInfo(this.item.id)
+          .ensureVodInfo(this.item.id, ctl.signal)
           .catch(() => false)
           .then(() => {
             if (!this.alive || ctl.signal.aborted) return;

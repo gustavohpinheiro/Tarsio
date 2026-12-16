@@ -334,3 +334,23 @@ fn loop_de_redirecionamento_tem_limite() {
     );
     handle.join().unwrap();
 }
+
+#[test]
+fn sondagem_usa_get_com_faixa_de_1_kib_e_aceita_206() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/xmltv.php", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = [0u8; 2048];
+        let n = socket.read(&mut request).unwrap();
+        let _ = socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/100\r\nContent-Length: 5\r\n\r\n<tv/>");
+        String::from_utf8_lossy(&request[..n]).to_string()
+    });
+    let meta = client(&url).probe_range(&url, &RequestOpts { user_agent: Some("Teste/1".into()), ..RequestOpts::default() });
+    assert!(meta.is_ok());
+    let request = handle.join().unwrap().to_ascii_lowercase();
+    assert!(request.starts_with("get /xmltv.php"), "{request}");
+    assert!(request.contains("range: bytes=0-1023"), "{request}");
+    assert!(request.contains("user-agent: teste/1"), "{request}");
+}

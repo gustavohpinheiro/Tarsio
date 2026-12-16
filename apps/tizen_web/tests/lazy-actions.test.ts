@@ -31,6 +31,6 @@ describe('ações com episódios sob demanda', () => {
     const d = { adapter: { name: 'html5', setAspect: () => {}, on: () => {} }, core: { item: () => ({}), seriesInfo: () => ({ loaded, seasons: loaded ? [{ number: 1, episodes }] : [] }) }, resume: { get: () => ({ seriesId: 's' }), isWatched: () => false }, ensureSeriesInfo } as unknown as PlaybackDeps;
     const player = new PlaybackController(d);
     expect((await player.nextEpisodeOf('ep:s:1'))?.id).toBe('ep:s:2');
-    expect(ensureSeriesInfo).toHaveBeenCalledWith('s');
+    expect(ensureSeriesInfo).toHaveBeenCalledWith('s', expect.any(AbortSignal));
   });
 });

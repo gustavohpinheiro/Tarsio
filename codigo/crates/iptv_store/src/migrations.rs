@@ -373,6 +373,29 @@ CREATE INDEX idx_tmdb_matches_imdb ON tmdb_matches (imdb_id);
 CREATE INDEX idx_imdb_ratings_imdb ON imdb_ratings (imdb_id);
 ";
 
+const V12_EPG_SCANS: &str = "
+CREATE TABLE epg_channel_scans (
+    source_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    PRIMARY KEY (source_id, channel_id)
+) WITHOUT ROWID;
+";
+
+/// Migração 13: gosto compacto por título (gêneros, elenco e direção dos detalhes já recebidos).
+const V13_GOSTO_POR_TITULO: &str = "
+CREATE TABLE item_taste (
+    kind      TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    item_id   TEXT NOT NULL,
+    genres    TEXT NOT NULL,
+    cast_ids  TEXT NOT NULL,
+    directors TEXT NOT NULL,
+    seen_at   INTEGER NOT NULL,
+    PRIMARY KEY (kind, source_id, item_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_item_taste_seen ON item_taste (seen_at);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -386,6 +409,8 @@ pub const MIGRATIONS: &[&str] = &[
     V9_EPG_ROBUSTO,
     V10_METADADOS,
     V11_IMDB_IDS,
+    V12_EPG_SCANS,
+    V13_GOSTO_POR_TITULO,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
@@ -401,6 +426,9 @@ const HOOKS: &[Option<Hook>] = &[
     None,
     None,
     None,
+    None,
+    None,
+    Some(crate::taste::backfill),
 ];
 
 /// Versão mais recente do esquema.

@@ -16,6 +16,7 @@ import {
 } from './adapter';
 
 import { tizenVersion } from '../core/perf';
+import { bufferPlan } from './buffering';
 
 export type AvplayPositionMode = 'auto' | 'normal' | 'compat';
 export interface AvplayRectFix { posScale: number; sizeScale: number }
@@ -119,9 +120,9 @@ export class AvPlayAdapter implements PlayerAdapter {
         this.opened = true;
         const ua = o.headers?.['User-Agent'];
         if (ua) a.setStreamingProperty('USER_AGENT', ua);
-        const sec = Math.max(1, Math.round(o.bufferMs / 1000));
-        a.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', sec);
-        a.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', sec);
+        const plan = bufferPlan(o.live, o.bufferMs);
+        a.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', plan.playSec);
+        a.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', plan.resumeSec);
         a.setTimeoutForBuffer?.(o.bufferTimeoutSec ?? 20);
         a.setListener({
           onbufferingstart: () => { if (current()) { this.bufferingPercent = null; this.setState('buffering'); } },

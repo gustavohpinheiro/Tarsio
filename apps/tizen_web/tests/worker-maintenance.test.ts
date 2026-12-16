@@ -20,8 +20,9 @@ function setup(worker: object, paused = false, playing?: () => boolean, video?: 
     isPlaying: video, refreshControl: () => ({ paused: playing ? playing() : paused, bytesPerSecond: 0, allowDuringPlayback: true }) });
   return loader as unknown as { prepareInWorker(s: SourceRecord, manual: boolean, check: () => void): Promise<unknown> };
 }
-const fake = (call: ReturnType<typeof vi.fn>) => ({ call, close: vi.fn(), confirmShrink: vi.fn(),
-  subscribeProgress: vi.fn(), onCatalogPrepared: vi.fn(), setRefreshControl: vi.fn() });
+// A vaga única de worker troca `close` por um invólucro; `closed` guarda o espião original.
+const fake = (call: ReturnType<typeof vi.fn>) => { const closed = vi.fn(); return { call, close: closed, closed, confirmShrink: vi.fn(),
+  subscribeProgress: vi.fn(), onCatalogPrepared: vi.fn(), setRefreshControl: vi.fn() }; };
 
 describe('atualização em Worker', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -45,7 +46,7 @@ describe('atualização em Worker', () => {
     expect(call.mock.calls.map(([method]) => method)).toEqual(['restore', 'ratings', 'ratingsPage']);
     expect((call.mock.calls[1][1] as unknown[])[1]).toEqual(plan);
     expect(raw.imdb_apply_records).toHaveBeenCalledOnce();
-    expect(worker.close).toHaveBeenCalledOnce();
+    expect(worker.closed).toHaveBeenCalledOnce();
   });
 
   it('informa ao worker quando o catálogo vazio pode ser adotado antecipadamente', async () => {
@@ -81,12 +82,15 @@ describe('atualização em Worker', () => {
     });
     const worker = fake(call); const loader = setup(worker, true);
     await expect(loader.prepareInWorker(source, false, () => {})).rejects.toThrow('maintenance_deferred');
-    expect(call).toHaveBeenCalledTimes(1); expect(worker.close).toHaveBeenCalled();
+    // Pausado desde o início: a vaga de worker nem é pedida (o sinal já nasce abortado), então nada é aberto, chamado ou fechado.
+    expect(vi.mocked(openWorkerOrFallback)).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+    expect(worker.closed).not.toHaveBeenCalled();
   });
   it('retorna fallback se a restauração falhar antes de baixar', async () => {
     const worker = fake(vi.fn(async () => { throw new Error('cache inválido'); }));
     await expect(setup(worker).prepareInWorker(source, false, () => {})).resolves.toBeNull();
-    expect(worker.close).toHaveBeenCalled();
+    expect(worker.closed).toHaveBeenCalled();
   });
   it('recomeça após falha do worker depois da publicação antecipada', async () => {
     let prepared!: (value: { generation: string; manifest: string }) => void;

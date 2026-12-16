@@ -12,6 +12,7 @@ use iptv_core::epg::{
 use iptv_core::epg_topics::{
     classify_programme, find_wishlist_matches, SportModality, Topic,
 };
+use iptv_core::m3u::{panel_key, xtream_ref_url};
 use iptv_core::model::{Channel, Programme, StreamOptions};
 
 fn chan(id: &str, name: &str, tvg_id: Option<&str>, tvg_name: Option<&str>) -> Channel {
@@ -41,6 +42,34 @@ fn epg_ch(id: &str, names: &[&str], future: usize) -> EpgChannel {
 }
 
 #[test]
+fn identificador_xtream_precede_nome_mas_nao_tvg_id() {
+    let mut indice = EpgIndex::new(&[epg_ch("123", &["Outro"], 1), epg_ch("tvg", &["Nome"], 1)]);
+    indice.set_panel(panel_key("https://exemplo.invalid:8080/xmltv.php?username=u&password=p"));
+    let mut canal = chan("c", "Nome", None, None);
+    canal.url = "https://exemplo.invalid:8080/live/u/p/123.ts".to_string();
+    let vinculo = indice.match_one(&canal, &HashMap::new()).unwrap();
+    assert_eq!((vinculo.epg_id.as_str(), vinculo.rule), ("123", MatchRule::XtreamStreamId));
+    canal.tvg_id = Some("tvg".to_string());
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "tvg");
+    canal.tvg_id = None;
+    canal.url = "https://exemplo.invalid/movie/u/p/123.ts".to_string();
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "tvg");
+}
+
+#[test]
+fn nome_limpo_descarta_marcadores_e_recusa_duplicatas() {
+    for name in ["001 - Canal Exemplo FHD", "Glóbo HD", "Canal Exemplo SD", "Canal Exemplo 4K", "Canal Exemplo H265", "Canal Exemplo H.265", "Canal Exemplo ²", "Canal Exemplo [L]", "Canal Exemplo LEG", "Canal Exemplo TV"] {
+        assert_eq!(normalize(name), "Canal Exemplo", "{name}");
+    }
+    let indice = EpgIndex::new(&[epg_ch("um", &["Canal Exemplo"], 9), epg_ch("dois", &["Canal Exemplo"], 1)]);
+    assert!(indice.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).is_none());
+    let paises = EpgIndex::new(&[epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 1), epg_ch("Canal Exemplo.us", &["Canal Exemplo"], 1)]);
+    let mut brasileiro = chan("c", "Canal Exemplo FHD", None, None);
+    brasileiro.group = Some("BR | Abertos".into());
+    assert_eq!(paises.match_one(&brasileiro, &HashMap::new()).unwrap().epg_id, "Canal Exemplo.br");
+}
+
+#[test]
 fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
     let casos = [
         ("BR | Canal Exemplo FHD", "Canal Exemplo"),
@@ -50,7 +79,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("ESPORTES | Canal Exemplo 2 4K", "Canal Exemplo 2"),
         ("001 - BR | Canal Exemplo H265", "band"),
         ("012. Canal Exemplo [FHD]", "Canal Exemplo"),
-        ("CH 50 - Canal Exemplo H.265", "Canal Exemplo"),
+        ("CH 50 - Canal Exemplo H.265", "record"),
         ("#07 [PT] RTP 1 HEVC", "rtp 1"),
         ("US - Canal Exemplo 2 (Backup)", "Canal Exemplo 2"),
         ("Canal Exemplo Premium 1080p 60fps", "Canal Exemplo premium"),
@@ -59,7 +88,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("24 Horas", "24 horas"),
         // Auditoria #4: UFs brasileiras e nomes compostos com `|` / `[...]` não se perdem
         ("SP - Canal Exemplo", "sp Canal Exemplo"),
-        ("RJ - Canal Exemplo HD", "rj Canal Exemplo"),
+        ("RJ - Canal Exemplo HD", "rj record"),
         ("MG - Canal Exemplo Alterosa", "mg Canal Exemplo alterosa"),
         ("(RJ) Canal Exemplo", "rj Canal Exemplo"),
         ("(SP) Band", "sp band"),
@@ -126,10 +155,7 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
         by_ch["c_name_exact"],
         ("band_exato", MatchKind::Name, MatchRule::NameExact)
     );
-    assert_eq!(
-        by_ch["c_name_stripped"],
-        ("band_limpo", MatchKind::Name, MatchRule::NameStripped)
-    );
+    assert!(!by_ch.contains_key("c_name_stripped")); // duas grades igualmente compatíveis
     assert_eq!(
         by_ch["c_name_stripped2"],
         ("record_sp", MatchKind::Name, MatchRule::NameStripped)
@@ -588,4 +614,55 @@ fn indice_epg_em_lotes_preserva_regras_e_desempates() {
     for c in [chan("x", "Canal Exemplo", None, None), chan("y", "Canal Esporte Premium +1", None, None), chan("z", "nada", Some("a"), None)] {
         assert_eq!(inteiro.match_one(&c, &overrides), fatiado.match_one(&c, &overrides));
     }
+}
+
+#[test]
+fn id_de_stream_so_vale_para_o_mesmo_painel() {
+    let epg = [epg_ch("123", &["Outro Canal"], 1), epg_ch("nome", &["Nome"], 1)];
+    let mut indice = EpgIndex::new(&epg);
+    let mut canal = chan("c", "Nome", None, None);
+    canal.url = "https://painel-a.invalid/live/u/p/123.ts".to_string();
+    // Sem painel conhecido (guia de cabeçalho ou de outro painel): o id numérico é ignorado e vale o nome.
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "nome");
+    indice.set_panel(panel_key("https://painel-b.invalid/xmltv.php?username=u&password=p"));
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "nome");
+    // Mesmo host, outro usuário: também não vale.
+    indice.set_panel(panel_key("https://painel-a.invalid/xmltv.php?username=outro&password=p"));
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "nome");
+    // Mesmo host e usuário (porta implícita), inclusive pela forma sintética sem credenciais.
+    indice.set_panel(panel_key("https://painel-a.invalid/xmltv.php?username=u&password=p"));
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "123");
+    canal.url = xtream_ref_url(&canal.url).unwrap();
+    assert!(!canal.url.contains("/p/"));
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "123");
+    // Porta diferente é outro painel.
+    indice.set_panel(panel_key("https://painel-a.invalid:8443/xmltv.php?username=u&password=p"));
+    assert_eq!(indice.match_one(&canal, &HashMap::new()).unwrap().epg_id, "nome");
+}
+
+#[test]
+fn chave_do_painel_nao_expoe_usuario_nem_senha() {
+    let chave = panel_key("http://Painel.invalid:8080/live/meuuser/minhasenha/9.ts").unwrap();
+    assert!(chave.starts_with("painel.invalid:8080|"));
+    assert!(!chave.contains("meuuser") && !chave.contains("minhasenha"));
+    assert_eq!(Some(chave), panel_key("http://painel.invalid:8080/get.php?username=meuuser&password=x&type=m3u"));
+    assert!(panel_key("http://painel.invalid/movie/u/p/1.mp4").is_none());
+}
+
+#[test]
+fn duplicata_sem_programacao_nao_gera_ambiguidade() {
+    let indice = EpgIndex::new(&[epg_ch("vazio", &["Canal Exemplo"], 0), epg_ch("cheio", &["Canal Exemplo"], 5)]);
+    assert_eq!(indice.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).unwrap().epg_id, "cheio");
+    let todos_vazios = EpgIndex::new(&[epg_ch("a", &["Canal Exemplo"], 0), epg_ch("b", &["Canal Exemplo"], 0)]);
+    assert!(todos_vazios.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).is_none());
+}
+
+#[test]
+fn pais_e_idioma_tambem_saem_do_nome_do_canal() {
+    let indice = EpgIndex::new(&[epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 1), epg_ch("Canal Exemplo.us", &["Canal Exemplo"], 1)]);
+    assert_eq!(indice.match_one(&chan("c", "BR: Canal Exemplo FHD", None, None), &HashMap::new()).unwrap().epg_id, "Canal Exemplo.br");
+    let dois = EpgIndex::new(&[epg_ch("canal5.mx", &["Canal 5"], 1), epg_ch("canal5.fr", &["Canal 5"], 1)]);
+    let mut mexicano = chan("c", "Canal 5", None, None);
+    mexicano.group = Some("LATINO | Mexico".into());
+    assert_eq!(dois.match_one(&mexicano, &HashMap::new()).map(|m| m.epg_id), Some("canal5.mx".to_string()));
 }

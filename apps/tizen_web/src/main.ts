@@ -31,7 +31,7 @@ async function boot(): Promise<void> {
   setLang(initLang.lang);
   App.splash(tr('boot.core_stage'));
     const wasmStart = bootTime();
-    const core = await bootTimeout(loadCore());
+    const core = await bootTimeout(loadCore(false, { warmup: true }));
     bootMeasure('carregar wasm', wasmStart);
     const app = new App();
     (window as unknown as { __tarsio?: App }).__tarsio = app;
