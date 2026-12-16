@@ -416,10 +416,7 @@ fn sondagem_usa_get_com_faixa_de_1_kib_e_aceita_206() {
 /// aborta em segundos, muito antes do `body_timeout` padrão de 15 min.
 #[test]
 fn corpo_parado_com_body_timeout_padrao_aborta_pelo_prazo_ocioso() {
-    let (url, handle) = server(b"HTTP/1.1 200 OK
-Content-Length: 100
-
-{", Duration::from_millis(6000));
+    let (url, handle) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", Duration::from_millis(6000));
     let cfg = NetConfig { idle_timeout: Duration::from_millis(800), ..NetConfig::default() };
     assert_eq!(cfg.body_timeout, Duration::from_secs(15 * 60));
     let http = HttpClient::new(&[source(url.clone())], cfg);
@@ -437,10 +434,7 @@ Content-Length: 100
 /// A API (agente curto) não usa o prazo longo de download: limite total de `timeout`.
 #[test]
 fn api_com_corpo_parado_respeita_o_timeout_curto() {
-    let (url, handle) = server(b"HTTP/1.1 200 OK
-Content-Length: 100
-
-{", Duration::from_millis(6000));
+    let (url, handle) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{", Duration::from_millis(6000));
     let cfg = NetConfig { timeout: Duration::from_millis(800), ..NetConfig::default() };
     let http = HttpClient::new(&[source(url.clone())], cfg);
     let started = Instant::now();
