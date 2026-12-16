@@ -61,10 +61,19 @@ export class ImageScheduler {
   prefetch(urls: (string | null | undefined)[]): void {
     for (const url of urls) {
       if (!url || this.loaded.has(url) || this.failed.has(url) || this.low.includes(url)) continue;
-      if (this.low.length + this.prefetched.size >= this.lowBudget()) break;
+      if (this.low.length >= this.lowBudget()) break;
       this.low.push(url);
     }
     this.scheduleLow(0);
+  }
+
+  /**
+   * A reprodução começou: cancela a pré-carga em andamento (nenhuma requisição de imagem concorre com o vídeo) e a
+   * devolve ao início da fila; ela só volta quando `idle()` voltar a ser verdadeiro.
+   */
+  suspendPrefetch(): void {
+    for (const img of [...this.lowInflight.keys()]) this.cancelLow(img, true);
+    this.scheduleLow(500);
   }
 
   lowPending(): number {
@@ -110,6 +119,12 @@ export class ImageScheduler {
         img.onload = img.onerror = null;
         this.touch(url);
         this.prefetched.add(url);
+        // Cota própria: capas pré-carregadas e nunca exibidas não ocupam o cache para sempre; a mais antiga sai primeiro.
+        while (this.prefetched.size > this.lowBudget()) {
+          const oldest = this.prefetched.values().next().value as string;
+          this.prefetched.delete(oldest);
+          this.loaded.delete(oldest);
+        }
         this.scheduleLow(150);
       };
       img.onerror = () => {

@@ -80,18 +80,42 @@ describe('pré-carga de capas em baixa prioridade', () => {
     expect(made.length).toBe(0);
   });
 
-  it('respeita a cota (um quarto do cache) e a devolve quando a capa é usada', async () => {
+  it('cota de um quarto do cache: não enfileira além dela e recicla capas nunca exibidas (a mais antiga sai primeiro)', async () => {
     const { s, made } = setup(4, 16); // cota = 4
+    const flush = async () => { for (let i = 0; i < 12; i++) { await vi.advanceTimersByTimeAsync(300); made.filter(m => m.src).forEach(m => m.done()); } };
     s.prefetch(['a', 'b', 'c', 'd', 'e', 'f']);
-    for (let i = 0; i < 12; i++) { await vi.advanceTimersByTimeAsync(300); made.filter(m => m.src).forEach(m => m.done()); }
+    expect(s.lowPending()).toBe(4);
+    await flush();
     expect(s.lowStarted).toBe(4);
+    s.prefetch(['e', 'f']); // cota cheia de capas nunca vistas: entram e reciclam as mais antigas
+    await flush();
+    expect(s.lowStarted).toBe(6);
     const shown = new FakeImg();
-    s.request(shown, 'a'); // usada: libera cota
-    s.prefetch(['e', 'f']);
-    for (let i = 0; i < 6; i++) { await vi.advanceTimersByTimeAsync(300); made.filter(m => m.src).forEach(m => m.done()); }
-    expect(s.lowStarted).toBe(5);
+    s.request(shown, 'f');
+    expect(s.active()).toBe(0); // recente: ainda no cache
+    const old = new FakeImg();
+    s.request(old, 'a');
+    expect(s.active()).toBe(1); // reciclada: precisa baixar de novo
   });
 
+  it('suspendPrefetch (reprodução começou): cancela a imagem em andamento e a devolve à fila sem retomar enquanto não ocioso', async () => {
+    const { s, made } = setup();
+    let idle = true;
+    s.setIdleCheck(() => idle);
+    s.prefetch(['a', 'b']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(made[0].src).toBe('a');
+    idle = false;
+    s.suspendPrefetch();
+    expect(made[0].src).toBe('');
+    expect(s.busy()).toBe(0);
+    expect(s.lowPending()).toBe(2);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(made.length).toBe(1);
+    idle = true;
+    await vi.advanceTimersByTimeAsync(600);
+    expect(made[1].src).toBe('a');
+  });
   it('URL que falhou não é pedida de novo e não trava a fila', async () => {
     const { s, loading } = setup();
     s.prefetch(['ruim', 'boa']);
