@@ -1,0 +1,195 @@
+# Tarsio
+
+**A free, open-source, local-first IPTV player for Samsung TVs, Android TV, phones and tablets.**
+
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+![Core](https://img.shields.io/badge/core-Rust-orange.svg)
+![Platforms](https://img.shields.io/badge/platforms-Tizen%20%7C%20Android%20TV%20%7C%20Android-lightgrey.svg)
+![Use](https://img.shields.io/badge/use-non--commercial-green.svg)
+
+Tarsio plays the M3U / Xtream playlists and XMLTV guides **you already have**. It keeps everything on your device
+(no account, no cloud catalog), stays fast on large lists (hundreds of thousands of entries) and on old TVs, and puts
+all the business logic in one Rust core shared by every platform.
+
+> Tarsio is only a player. It ships with no channels, playlists or content. See the [disclaimer](#disclaimer).
+
+<p align="center">
+  <img src="docs/images/home.webp" alt="Home screen with continue watching and recommendations" width="860">
+</p>
+
+| Movies | Movie details |
+| --- | --- |
+| ![Movies grid](docs/images/movies.webp) | ![Movie detail](docs/images/movie-detail.webp) |
+| **Live TV guide** | **Profiles** |
+| ![Live TV with EPG](docs/images/guide.webp) | ![Profiles with avatars](docs/images/profiles.webp) |
+| **Series** | **Anonymous mode** |
+| ![Series detail](docs/images/series-detail.webp) | ![Anonymous mode](docs/images/anonymous.webp) |
+
+All screenshots use the [free demo playlist](#demo-playlist); every poster and logo is original artwork.
+
+## Features
+
+- **Live TV, movies and series** from M3U playlists and Xtream-style sources, with categories, search, favorites,
+  continue watching and next-episode handling.
+- **Automatic EPG**: XMLTV guides (including `.gz`) are downloaded and indexed in the background, with a full guide
+  grid, "now / next" and catch-up where the source supports it.
+- **Profiles** with avatars and an optional PIN, each with its own history, likes and recommendations; a parental
+  recovery flow; and a purple **anonymous mode** that leaves no history.
+- **Ratings and metadata**: optional IMDb ratings (from the public datasets, matched locally) and optional TMDb
+  metadata (posters, genres, cast) with your own API key. Both are off until you enable them.
+- **Optional phone pairing** over a tiny relay you can host yourself (Cloudflare Worker); frames between phone and TV
+  are end-to-end encrypted. See [`apps/relay`](apps/relay/README.en.md).
+- **Built for weak hardware**: virtualized lists, sliced catalog loading, compact caches and a compatibility guard so
+  2019-era Samsung TVs (Chromium 69) keep working.
+- **Own DNS options** (system, DoH providers or custom) and an alternative server per source, for providers blocked
+  by your network.
+- **Android extras**: Media3 player (HLS, DASH, RTSP, progressive) with audio/subtitle menus, Picture-in-Picture,
+  Android TV home-screen rows, phone and tablet layouts.
+- **Languages**: English, Portuguese and Spanish.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Core["codigo/ (Rust workspace)"]
+    A["iptv_core / iptv_app<br/>catalog, search, EPG, state reducer"]
+    S["iptv_store<br/>SQLite"]
+    N["iptv_net<br/>rustls + ring"]
+    R["iptv_runtime<br/>effect executor"]
+    A --> R
+    R --> S
+    R --> N
+  end
+  Core -- "iptv_wasm (WASM)" --> T["apps/tizen_web<br/>TypeScript UI + AVPlay"]
+  Core -- "iptv_ffi (UniFFI)" --> D["apps/android_tv<br/>Kotlin, Compose + Media3"]
+  P["Phone page"] <-. "E2E-encrypted frames" .-> W["apps/relay<br/>Cloudflare Worker (optional)"]
+  W <-.-> T
+```
+
+The Rust core owns the rules (catalog, search, EPG, favorites, progress, PIN, reactive state through
+`dispatch` / `snapshot`). Each shell only draws screens, executes effects (network, storage, playback) and plays
+video. Adding a platform means writing a new shell, not new logic.
+
+| Path | What it is |
+| --- | --- |
+| `codigo/` | Rust workspace: `iptv_core`, `iptv_app`, `iptv_store`, `iptv_net`, `iptv_runtime`, `iptv_ratings`, `iptv_wasm`, `iptv_ffi`, `iptv_cli` |
+| `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
+| `apps/android_tv/` | Android TV / phone / tablet app (Kotlin, Jetpack Compose) |
+| `apps/relay/` | Optional pairing relay (Cloudflare Worker + Durable Objects) |
+| `site/` | Static support site (terms, privacy) |
+| `docs/images/` | Screenshots used in this README |
+
+## Getting started
+
+Requirements: stable Rust, Node 20+ (Node 24+ for the `tv:*` helper scripts), and for the Android app JDK 17 and the
+Android SDK. Full setup is in [CONTRIBUTING.md](CONTRIBUTING.md#setting-up-your-environment).
+
+### Web / Samsung Tizen app
+
+```bash
+cd apps/tizen_web
+npm install
+npm run wasm        # build the Rust core to WebAssembly (needs wasm-pack)
+npm run dev         # http://127.0.0.1:5173 (desktop browser, keyboard acts as the remote)
+npm test            # unit tests (vitest)
+npm run build       # type-check + production bundle in dist/
+```
+
+To run on a real Samsung TV (developer mode and your own certificate required):
+
+```bash
+npm run build:legacy                      # WASM build without post-MVP instructions, required by older TVs
+npm run build && npm run package:tizen    # stages build/wgt/, then sign and install with Tizen Studio
+```
+
+Packaging, certificate and `sdb` steps are described in [`apps/tizen_web/README.md`](apps/tizen_web/README.md)
+(currently in Portuguese; the commands are self-explanatory).
+
+### Android TV / phone / tablet
+
+```bash
+cd apps/android_tv
+./gradlew assembleDebug        # builds Rust for 4 ABIs (cargo-ndk), Kotlin bindings and the APK
+./gradlew testDebugUnitTest    # JVM unit tests
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Needs JDK 17, Android SDK 35, NDK 26.1.10909125, `cargo install cargo-ndk --locked` and the four Android Rust
+targets. Details in [`apps/android_tv/README.md`](apps/android_tv/README.md).
+
+### Rust core
+
+```bash
+cd codigo
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+### Relay (optional)
+
+```bash
+cd apps/relay
+npm install && npm test
+```
+
+Self-hosting instructions: [`apps/relay/README.en.md`](apps/relay/README.en.md).
+
+## Demo playlist
+
+[`apps/tizen_web/demo/`](apps/tizen_web/demo/) contains a free, redistributable demo playlist (fictional live
+channels, Blender open movies and public-domain classics, original posters and logos, and a generated XMLTV guide):
+
+```bash
+cd apps/tizen_web
+npm run demo     # serves http://127.0.0.1:8765/lista-demo.m3u
+```
+
+Add that URL as a source in the app. Most video addresses are placeholders on the reserved `.invalid` domain, so
+the demo shows the interface rather than playing video. Credits and licenses:
+[`CREDITS.md`](apps/tizen_web/demo/CREDITS.md).
+
+## Roadmap and good first issues
+
+The project is young and there is plenty to do. Ideas that are self-contained and friendly to newcomers:
+
+- [ ] **Multiple playlists at once**, with per-list on/off switches and a "working / failing" indicator.
+- [ ] **EPG download resume** with `Range` / `If-Range` instead of restarting after playback interrupts it.
+- [ ] **Audio normalization** ("night mode"), equalizer presets and loudness enhancement (Media3 `AudioProcessor`
+      on Android, Web Audio in the browser).
+- [ ] **Voice input** in text fields and basic voice commands (Android `SpeechRecognizer`, Samsung voice control).
+- [ ] **Chromecast** (a `CastGateway` built on Media3 Cast) on phone and tablet.
+- [ ] **Local recommendations**: finish genre/cast-based rows using TMDb data and likes.
+- [ ] **Small-screen QA**: phone and tablet layouts, PiP, gestures, display cutouts and D-pad navigation.
+- [ ] **New languages**: translations of the UI strings and of this documentation.
+- [ ] **More tests and benchmarks** for catalog loading on 512 MB - 1 GB TVs.
+- [ ] **Docs**: English versions of the Portuguese app READMEs.
+
+Look for issues labeled `good first issue` and `help wanted`, or open one to discuss an idea first.
+
+## Contributing
+
+Pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first: it lists the environment, the
+required checks (including the Chromium 69 compatibility guard) and the project rules.
+
+## License
+
+Tarsio is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE)
+(`GPL-3.0-or-later`). It is a non-commercial project.
+
+## Disclaimer
+
+Tarsio is only a media player. It does not provide, host, sell or recommend channels, playlists, accounts or any content. Use only playlists and services you have the right to access. The authors do not endorse piracy and have no relationship with IPTV providers. Samsung, Tizen, Android, Android TV, Google Play, TMDB and IMDb are trademarks of their respective owners; this project is not affiliated with them.
+
+## Attributions
+
+- This product uses the TMDB API but is not endorsed or certified by TMDB. Movie and series metadata and images
+  shown when you enable the TMDb option are provided by [TMDB](https://www.themoviedb.org/).
+- Ratings come from the [IMDb non-commercial datasets](https://developer.imdb.com/non-commercial-datasets/), used
+  here for personal, non-commercial purposes in line with the IMDb terms. Information courtesy of IMDb
+  (<https://www.imdb.com>).
+- Demo playlist: open movies by the [Blender Foundation](https://www.blender.org/about/projects/) (CC BY) and
+  public-domain films are referenced by title only; all artwork is original. See
+  [`CREDITS.md`](apps/tizen_web/demo/CREDITS.md).
+- Interface font: Nunito, SIL Open Font License 1.1.
+- Third-party libraries (hls.js, mpegts.js, qrcode, Media3, Jetpack Compose, rustls and others) keep their own
+  licenses.
