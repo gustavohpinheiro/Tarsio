@@ -1051,8 +1051,15 @@ impl Engine {
         self.inner.epg_register_provider_source(url, panel_url.as_deref())
     }
 
-    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {
-        self.inner.epg_add_source(name, url).map_err(js)
+    pub fn epg_dismissed_json(&self) -> String {
+        self.inner.epg_dismissed_json()
+    }
+
+    pub fn epg_rewrite_urls(&mut self, map_json: &str) -> Result<String, JsError> {
+        self.inner.epg_rewrite_urls(map_json).map_err(js)
+    }
+
+    pub fn epg_add_source(&mut self, name: &str, url: &str) -> Result<String, JsError> {        self.inner.epg_add_source(name, url).map_err(js)
     }
 
     pub fn epg_set_source_enabled(&mut self, id: &str, enabled: bool) -> Result<String, JsError> {

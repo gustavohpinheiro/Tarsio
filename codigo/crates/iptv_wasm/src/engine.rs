@@ -4270,8 +4270,24 @@ impl Engine {
         serde_json::to_string(&self.user.epg_sources).unwrap_or_else(|_| "[]".into())
     }
 
-    pub fn epg_pruned_sources_json(&self) -> String {
-        serde_json::to_string(&self.guide.pruned_source_ids()).unwrap_or_else(|_| "[]".into())
+    /// URLs de guia automático que a pessoa removeu (não voltam a ser sondadas nem registradas).
+    pub fn epg_dismissed_json(&self) -> String {
+        serde_json::to_string(&self.user.epg_dismissed_auto).unwrap_or_else(|_| "[]".into())
+    }
+
+    /// Troca URLs em claro pelas referências do cofre (fontes e lista de dispensadas). `map` = {antiga: nova}.
+    pub fn epg_rewrite_urls(&mut self, map_json: &str) -> Result<String, String> {
+        let map: HashMap<String, String> = serde_json::from_str(map_json).map_err(|_| epg_err::INVALID_URL.to_string())?;
+        for source in &mut self.user.epg_sources {
+            if let Some(next) = map.get(&source.url) { source.url = next.clone(); }
+        }
+        for url in &mut self.user.epg_dismissed_auto {
+            if let Some(next) = map.get(url.as_str()) { *url = next.clone(); }
+        }
+        Ok(self.epg_sources_json())
+    }
+
+    pub fn epg_pruned_sources_json(&self) -> String {        serde_json::to_string(&self.guide.pruned_source_ids()).unwrap_or_else(|_| "[]".into())
     }
 
     pub fn epg_register_auto_sources(&mut self, urls: &[String]) -> String {
@@ -4503,13 +4519,20 @@ impl Engine {
 
     pub fn epg_binding_page(&self, offset: usize, limit: usize) -> Result<String, String> {
         let end = offset.saturating_add(limit.clamp(1, 512)).min(self.store.live.len());
-        let rows: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter().filter_map(|ch| self.guide.cached_binding(&ch.id)).collect();
+        let rows: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter().filter_map(|ch| self.guide.cached_binding(ch)).collect();
         serde_json::to_string(&json!({"rows": rows, "next": end, "more": end < self.store.live.len()})).map_err(|_| epg_err::IO_ERROR.into())
     }
 
     pub fn epg_restore_binding_page(&mut self, json: &str) -> Result<(), String> {
         let rows: Vec<crate::guide::CachedBinding> = serde_json::from_str(json).map_err(|_| epg_err::INVALID_XML.to_string())?;
-        for row in rows { self.guide.restore_binding(row)?; }
+        for row in rows {
+            // Só restaura se o canal ainda é o mesmo (nome, ids, grupo e painel iguais); senão será recasado.
+            let same = self.store.by_id.get(&row.channel_id).copied()
+                .filter(|(kind, _)| *kind == Kind::Live)
+                .and_then(|(_, pos)| self.store.live.get(pos as usize))
+                .is_some_and(|ch| crate::guide::channel_fingerprint(ch) == row.fp);
+            if same { self.guide.restore_binding(row)?; }
+        }
         Ok(())
     }
 
@@ -4518,7 +4541,7 @@ impl Engine {
     pub fn epg_channels_for_match(&self, offset: usize, limit: usize, incremental: bool) -> Result<String, String> {
         let end = offset.saturating_add(limit.clamp(1, 256)).min(self.store.live.len());
         let channels: Vec<_> = self.store.live.get(offset..end).unwrap_or_default().iter()
-            .filter(|ch| !incremental || self.guide.cached_binding(&ch.id).is_none())
+            .filter(|ch| !incremental || !self.guide.is_matched(&ch.id))
             .map(|ch| {
                 let mut item = ch.clone();
                 // Sem credenciais: só o painel (hash) e o id numérico do stream seguem para o worker.

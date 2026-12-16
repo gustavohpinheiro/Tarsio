@@ -1,13 +1,17 @@
 /** Download em fluxo de um XMLTV direto para o parser incremental do núcleo (nunca guarda o documento inteiro). */
 import type { EngineApi } from '../types';
-import { Net, NetError, type ResponseLike } from './net';
+import { cancellation, Net, NetError, type ResponseLike } from './net';
 import { recordTiming, TimingSamples } from './timings';
 import { tick } from './blobs';
 
-const RETENTION_PAST_SECS = 6 * 3600;
-const RETENTION_FUTURE_SECS = 3 * 86400;
+export const EPG_RETENTION_PAST_SECS = 6 * 3600;
+export const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
+/** Canais por página da janela guardada. */
+export const EPG_PAGE_SIZE = 8;
 const PUSH_BYTES = 4096;
 const SLICE_MS = 4;
+
+export const windowPageKey = (id: string, generation: string, page: number): string => `epg-window:${id}:${generation}:${page}`;
 
 export interface GuideHttpMeta { etag?: string; modified?: string; size?: number }
 export interface GuideStreamInput {
@@ -16,75 +20,122 @@ export interface GuideStreamInput {
 }
 export interface GuideStreamHooks {
   signal: AbortSignal;
-  /** Pausa de manutenção: resolve quando o app não está reproduzindo (ou se não houver pausa). */
-  beforeRead: () => Promise<void>;
+  /** Há reprodução e o app deve soltar a conexão do provedor. */
+  isPaused: () => boolean;
+  /** Resolve quando pode continuar (fim da reprodução) ou rejeita se cancelado. */
+  waitResume: () => Promise<void>;
   onProgress?: (loaded: number, total: number) => void;
   /** Prefixo dos nomes de medição (`epg.` no Worker, `background.epg.` na thread principal). */
   prefix: string;
 }
-export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: { epg_channels: number; kept: number } }
+export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: { epg_channels: number; kept: number }; reconnects: number }
 
 type Raw = Pick<EngineApi, 'epg_stream_begin' | 'epg_stream_push' | 'epg_stream_end' | 'epg_import_source_step' | 'epg_import_source_finish' | 'epg_import_source_abort' | 'epg_memory_bytes'>;
+
+const PAUSED = 'pausa-de-reproducao';
 
 /**
  * Baixa em fluxo (ou, sem `Response.body`, em faixas comprovadas) e alimenta o núcleo em pedaços de 4 KB,
  * cedendo a thread a cada 4 ms. Em resposta 304 / validador igual não lê o corpo.
+ * Ao começar uma reprodução a conexão com o provedor é ABORTADA (provedores contam conexões por usuário)
+ * e retomada depois com `Range`/`If-Range` quando o servidor e a resposta (sem `Content-Encoding`) permitem;
+ * senão o download recomeça do zero.
  */
 export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamInput, hooks: GuideStreamHooks): Promise<GuideStreamResult> {
   if (!raw.epg_stream_begin || !raw.epg_stream_push || !raw.epg_stream_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Importação incremental indisponível');
   const { signal, prefix } = hooks;
   const samples = new TimingSamples();
-  let status = 0; let same = false; let received = 0;
+  let status = 0; let same = false; let received = 0; let reconnects = 0;
   let peakWasm = raw.epg_memory_bytes?.() ?? 0;
   let meta: GuideHttpMeta = {};
-  const headers: Record<string, string> = {};
-  if (input.cached && input.prior?.etag) headers['If-None-Match'] = input.prior.etag;
-  else if (input.cached && input.prior?.modified) headers['If-Modified-Since'] = input.prior.modified;
+  let validator = ''; let encoded = false; let rangeMode = false;
   const cancelled = () => new DOMException('Cancelado', 'AbortError');
+  const begin = () => raw.epg_stream_begin!(input.id, input.now - EPG_RETENTION_PAST_SECS, input.now + EPG_RETENTION_FUTURE_SECS, input.now);
   try {
-    raw.epg_stream_begin(input.id, input.now - RETENTION_PAST_SECS, input.now + RETENTION_FUTURE_SECS, input.now);
+    begin();
     const start = performance.now();
-    const opts = { signal, timeoutMs: 120_000, userAgent: input.userAgent, headers,
-      allowNotModified: !!input.cached, beforeRead: hooks.beforeRead, requireStream: () => true,
-      onResponse: (res: ResponseLike) => {
+    let attempt = 0;
+    for (;;) {
+      if (signal.aborted) throw cancelled();
+      if (hooks.isPaused()) await hooks.waitResume();
+      const resumeAt = received;
+      const headers: Record<string, string> = {};
+      if (resumeAt > 0) {
+        headers.Range = `bytes=${resumeAt}-`;
+        if (validator) headers['If-Range'] = validator;
+      } else if (input.cached && input.prior?.etag) headers['If-None-Match'] = input.prior.etag;
+      else if (input.cached && input.prior?.modified) headers['If-Modified-Since'] = input.prior.modified;
+      // Conexão própria: a pausa a derruba sem cancelar a operação inteira.
+      const connection = cancellation();
+      const outer = () => connection.abort();
+      signal.addEventListener('abort', outer, { once: true });
+      let pausedAbort = false;
+      const pauseNow = (): never => { pausedAbort = true; connection.abort(); throw new DOMException(PAUSED, 'AbortError'); };
+      const common = { signal: connection.signal, timeoutMs: 120_000, userAgent: input.userAgent, headers,
+        allowNotModified: resumeAt === 0 && !!input.cached, requireStream: () => true,
+        onProgress: hooks.onProgress };
+      const onResponse = (res: ResponseLike) => {
         status = res.status;
-        meta = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined, size: Number(res.headers.get('content-length')) || undefined };
-      },
-      skipBody: () => {
+        if (resumeAt === 0) {
+          meta = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined, size: Number(res.headers.get('content-length')) || undefined };
+          validator = meta.etag || meta.modified || '';
+          encoded = !!res.headers.get('content-encoding');
+        } else if (res.status !== 206 || !new RegExp(`^bytes ${resumeAt}-`).test(res.headers.get('content-range') ?? '')) {
+          // O servidor ignorou a faixa: recomeça do zero com o parser limpo.
+          raw.epg_import_source_abort?.(); begin(); received = 0;
+        }
+      };
+      const consume = async (chunk: Uint8Array) => {
+        let sliceStarted = performance.now();
+        for (let offset = 0; offset < chunk.length; offset += PUSH_BYTES) {
+          if (signal.aborted) throw cancelled();
+          if (hooks.isPaused()) { if (rangeMode) await hooks.waitResume(); else pauseNow(); }
+          const part = chunk.subarray(offset, offset + PUSH_BYTES);
+          samples.sample(() => raw.epg_stream_push!(part));
+          peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
+          received += part.length;
+          if (performance.now() - sliceStarted >= SLICE_MS) { await tick(); sliceStarted = performance.now(); }
+        }
+      };
+      const skipBody = () => {
+        if (resumeAt > 0) return false;
         const prior = input.prior;
         same = !!input.cached && !!prior && ((!!prior.etag && prior.etag === meta.etag) ||
           // Tamanho sozinho não prova conteúdo igual: só vale junto de Last-Modified.
           (!!prior.modified && prior.modified === meta.modified && !!prior.size && prior.size === meta.size));
         return same;
-      },
-      onProgress: hooks.onProgress,
-    };
-    const consume = async (chunk: Uint8Array) => {
-      let sliceStarted = performance.now();
-      for (let offset = 0; offset < chunk.length; offset += PUSH_BYTES) {
-        if (signal.aborted) throw cancelled();
-        await hooks.beforeRead();
-        const part = chunk.subarray(offset, offset + PUSH_BYTES);
-        samples.sample(() => raw.epg_stream_push!(part));
-        peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
-        received += part.length;
-        if (performance.now() - sliceStarted >= SLICE_MS) { await tick(); sliceStarted = performance.now(); }
-      }
-    };
-    try { await net.fetchStream(input.url, opts, consume); }
-    catch (error) {
-      if (!(error instanceof NetError) || error.message !== 'fluxo necessário para limitar a rede' || signal.aborted) throw error;
-      await net.fetchRanges(input.url, opts, consume);
+      };
+      try {
+        try {
+          await net.fetchStream(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) pauseNow(); }, onResponse, skipBody }, consume);
+        } catch (error) {
+          if (!(error instanceof NetError) || error.message !== 'fluxo necessário para limitar a rede' || signal.aborted) throw error;
+          // Sem corpo em fluxo: faixas curtas, cada uma com sua própria conexão; a pausa só espera entre faixas.
+          rangeMode = true;
+          rangeMode = true;
+          await net.fetchRanges(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) await hooks.waitResume(); }, onResponse, skipBody }, consume);
+        }
+        break;
+      } catch (error) {
+        if (pausedAbort && !signal.aborted) {
+          // Conexão solta de propósito; o ponto de retomada só vale sem Content-Encoding e com validador.
+          reconnects++; attempt++;
+          if (encoded || !validator || attempt > 50) { raw.epg_import_source_abort?.(); begin(); received = 0; }
+          continue;
+        }
+        throw error;
+      } finally { signal.removeEventListener('abort', outer); }
     }
     recordTiming(prefix + 'download', performance.now() - start, received, 0);
+    if (reconnects) recordTiming(prefix + 'reconnects', 0, reconnects, 0);
     samples.flush(prefix + 'parse');
-    if ((status === 304 || same) && input.cached) { raw.epg_import_source_abort?.(); return { unchanged: true, meta, received: 0 }; }
-    await hooks.beforeRead();
+    if ((status === 304 || same) && input.cached) { raw.epg_import_source_abort?.(); return { unchanged: true, meta, received: 0, reconnects }; }
+    if (hooks.isPaused()) await hooks.waitResume();
     raw.epg_stream_end!();
     let more = true;
     while (more) {
       if (signal.aborted) throw cancelled();
-      await hooks.beforeRead();
+      if (hooks.isPaused()) await hooks.waitResume();
       const started = performance.now();
       do { more = samples.sample(() => raw.epg_import_source_step!(8)); } while (more && performance.now() - started < SLICE_MS);
       if (more) await tick();
@@ -96,6 +147,6 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
     const stats = JSON.parse(raw.epg_import_source_finish(input.now)) as { epg_channels: number; kept: number };
     const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
     if (typeof memory === 'number') recordTiming(prefix + 'js_heap_bytes', memory);
-    return { unchanged: false, stats, meta, received };
+    return { unchanged: false, stats, meta, received, reconnects };
   } catch (error) { raw.epg_import_source_abort?.(); throw error; }
 }

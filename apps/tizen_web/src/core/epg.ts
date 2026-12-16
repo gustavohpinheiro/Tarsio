@@ -11,16 +11,16 @@ import type { Core } from './engine';
 import { cancellation, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { concatAsync } from './blobs';
-import { createCoreWorker, openWorkerOrFallback } from './worker-rpc';
-import { importGuideStream } from './epg-stream';
+import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
+import { importGuideStream, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
 
-const EPG_RETENTION_PAST_SECS = 6 * 3600;
-const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
+/** O catálogo ou a configuração mudou durante um casamento: um novo casamento já foi (ou será) pedido por quem mudou. */
+class StaleGuideError extends Error { constructor() { super('catálogo ou guia alterado'); this.name = 'StaleGuideError'; } }
+
 const SLICE_BUDGET_MS = 4;
 const XMLTV_STEP_LIMIT = 8;
 const REMATCH_STEP_LIMIT = 8;
 const TOPIC_STEP_LIMIT = 8;
-const EPG_PAGE_SIZE = 8;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 type WindowManifest = { generation: string; pages: number };
@@ -35,8 +35,10 @@ export interface EpgManagerDeps {
   nowSec: () => number;
   isPlaying: () => boolean;
   onUserDataChanged: () => void;
-  /** Falso desativa o Worker de guia (testes e medi\u00e7\u00f5es da thread principal); o padr\u00e3o usa Worker quando existe. */
+  /** Falso desativa o Worker de guia (testes e medições da thread principal); o padrão usa Worker quando existe. */
   useWorker?: boolean;
+  /** Fornece o worker do guia (testes); o padrão é um único worker reaproveitado e encerrado quando ocioso. */
+  guideWorkers?: GuideWorkers;
   onUpdated?: (reason: 'sources' | 'bindings' | 'topics') => void;
   status?: (ev: { phase: 'epg' | 'done' | 'error'; sourceId: string; message: string }) => void;
 }
@@ -54,10 +56,14 @@ export class EpgManager {
   private topicReady = false;
   private topicTimer: ReturnType<typeof setTimeout> | null = null;
   private topicEpoch = 0;
+  private readonly pool: GuideWorkers;
 
-  constructor(private readonly d: EpgManagerDeps) {}
+  constructor(private readonly d: EpgManagerDeps) {
+    this.pool = d.guideWorkers ?? new GuideWorkerPool({ diagnostics: () => timingsEnabled() });
+  }
 
   dispose(): void {
+    this.pool.close();
     this.topicEpoch += 1;
     if (this.topicTimer !== null) {
       clearTimeout(this.topicTimer);
@@ -149,6 +155,26 @@ export class EpgManager {
     if (!this.sources().some(s => s.url === 'epg-secret://' + key)) { delete secrets[key]; this.d.store.save('secrets', secrets); }
   }
 
+  private dismissedAuto(): string[] {
+    try { return JSON.parse(this.raw().epg_dismissed_json?.() ?? '[]') as string[]; } catch { return []; }
+  }
+
+  /** Recuo exponencial da sondagem: 15 min, 30 min, 1 h ... no máximo 6 h (lê e grava na mesma etapa síncrona). */
+  private recordProbeFailure(key: string): void {
+    const until = this.d.store.load<Record<string, number>>('epg_probe_backoff', {});
+    const fails = this.d.store.load<Record<string, number>>('epg_probe_fails', {});
+    const count = Math.min((fails[key] ?? 0) + 1, 6);
+    fails[key] = count; until[key] = this.d.nowSec() + Math.min(900 * 2 ** (count - 1), 6 * 3600);
+    this.d.store.save('epg_probe_fails', fails); this.d.store.save('epg_probe_backoff', until);
+  }
+
+  private clearProbeBackoff(key: string): void {
+    const until = this.d.store.load<Record<string, number>>('epg_probe_backoff', {});
+    const fails = this.d.store.load<Record<string, number>>('epg_probe_fails', {});
+    delete until[key]; delete fails[key];
+    this.d.store.save('epg_probe_backoff', until); this.d.store.save('epg_probe_fails', fails);
+  }
+
   async registerProviderSource(url: string, sourceId?: string): Promise<void> {
     const secretKey = this.secretKey(url);
     const key = secretKey.slice('epg-provider:'.length);
@@ -160,6 +186,11 @@ export class EpgManager {
     if (this.probing.has(url)) return;
     const register = this.raw().epg_register_provider_source;
     if (!register) return;
+    // Guia automático que a pessoa removeu não volta a ser sondado.
+    if (this.dismissedAuto().some(dismissed => dismissed === storedUrl || dismissed === url)) {
+      if (sourceId) this.forgetProviderCandidate(sourceId);
+      return;
+    }
     if (sourceId) {
       const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
       const secrets = this.d.store.load<Secrets>('secrets', {});
@@ -168,33 +199,30 @@ export class EpgManager {
       this.d.store.save('secrets', secrets);
       this.d.store.save('epg_pending_providers', pending);
     }
-    const failures = this.d.store.load<Record<string, number>>('epg_probe_backoff', {});
-    if ((failures[key] ?? 0) > this.d.nowSec()) return;
+    if ((this.d.store.load<Record<string, number>>('epg_probe_backoff', {})[key] ?? 0) > this.d.nowSec()) return;
     if (this.d.isPlaying()) { this.pendingProvider.add(url); return; }
     this.pendingProvider.delete(url);
     this.probing.add(url);
     const ctl = cancellation();
     const timer = setTimeout(() => ctl.abort(), 15000);
     try {
-      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, redirect: 'error' });
+      const response = await this.d.net.open(url, { signal: ctl.signal, headers: { Range: 'bytes=0-1023' }, userAgent: this.prefs().userAgent || undefined });
       if (!response.ok) throw new Error('sondagem indisponível');
       const reader = response.body?.getReader?.();
       if (!reader?.cancel) throw new Error('sondagem em fluxo indisponível');
       await reader.cancel();
       if (sourceId && this.d.store.load<Record<string, string>>('epg_pending_providers', {})[sourceId] !== secretKey) return;
-      delete failures[key];
-      this.d.store.save('epg_probe_backoff', failures);
+      this.clearProbeBackoff(key);
       const secrets = this.d.store.load<Secrets>('secrets', {});
       secrets[secretKey] = url;
       this.d.store.save('secrets', secrets);
-      register.call(this.raw(), storedUrl);
+      register.call(this.raw(), storedUrl, url);
       if (sourceId) this.forgetProviderCandidate(sourceId);
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
       if (!this.d.isPlaying()) void this.autoRefreshDue(false);
     } catch {
-      failures[key] = this.d.nowSec() + 24 * 3600;
-      this.d.store.save('epg_probe_backoff', failures);
+      this.recordProbeFailure(key);
     } finally {
       clearTimeout(timer);
       ctl.abort();
@@ -344,9 +372,31 @@ export class EpgManager {
     }
   }
 
+  /** URLs de guia com usuário/senha gravadas em claro por versões antigas passam para o cofre (pg-secret://). */
+  migratePlainCredentials(): void {
+    const rewrite = this.raw().epg_rewrite_urls;
+    if (!rewrite) return;
+    const isPlainSensitive = (url: string) => {
+      if (url.indexOf('epg-secret://') === 0) return false;
+      try {
+        const parsed = new URL(url);
+        let sensitive = !!parsed.username || !!parsed.password;
+        parsed.searchParams.forEach((_value, key) => { if (/^(username|password|token|auth|key)$/i.test(key)) sensitive = true; });
+        return sensitive;
+      } catch { return false; }
+    };
+    const urls = new Set<string>([...this.sources().map(s => s.url), ...this.dismissedAuto()].filter(isPlainSensitive));
+    if (urls.size === 0) return;
+    const map: Record<string, string> = {};
+    urls.forEach(url => { map[url] = this.protectUrl(url); });
+    rewrite.call(this.raw(), JSON.stringify(map));
+    this.d.onUserDataChanged();
+  }
+
   /** Carrega os blobs salvos de todas as fontes habilitadas (em fatias <= 16 ms). */
   async loadCachedAll(): Promise<void> {
     await this.migrateLegacyIfNeeded();
+    this.migratePlainCredentials();
     return this.enqueue(async () => {
       const list = this.sources();
       let loadedAny = false;
@@ -354,7 +404,7 @@ export class EpgManager {
         if (!s.enabled) continue;
         const manifest = await this.windowManifest(s.id);
         if (manifest) {
-          try { await this.adoptWindow(s.id, manifest, undefined, undefined, s.last_loaded_at ?? this.d.nowSec()); loadedAny = true; continue; }
+          try { await this.adoptWindow(s.id, manifest, s.last_loaded_at ?? this.d.nowSec()); loadedAny = true; continue; }
           catch { /* tenta o cache legado */ }
         }
         const bytes = await this.d.blobs.get(`epg:${s.id}`);
@@ -378,7 +428,7 @@ export class EpgManager {
   cancelRefresh(id: string): void { this.cancels.get(id)?.abort(); }
 
   private windowKey(id: string): string { return `epg-window:${id}:manifest`; }
-  private pageKey(id: string, generation: string, page: number): string { return `epg-window:${id}:${generation}:${page}`; }
+  private pageKey(id: string, generation: string, page: number): string { return windowPageKey(id, generation, page); }
 
   private async deleteWindow(id: string): Promise<void> {
     const prefix = `epg-window:${id}:`;
@@ -423,7 +473,8 @@ export class EpgManager {
     } catch { raw.epg_clear_bindings(); return false; }
   }
 
-  private async saveBindingCache(pause?: () => Promise<void>): Promise<void> {
+  /** Gravação local (sem rede): roda também durante a reprodução. */
+  private async saveBindingCache(): Promise<void> {
     const raw = this.raw();
     if (!raw.epg_binding_page) return;
     const signature = await this.bindingSignature();
@@ -433,8 +484,6 @@ export class EpgManager {
     let offset = 0; let pages = 0; let more = true;
     try {
       while (more) {
-        await pause?.();
-        while (this.d.isPlaying()) await new Promise(resolve => setTimeout(resolve, 250));
         const result = JSON.parse(raw.epg_binding_page(offset, 256)) as { rows: unknown[]; next: number; more: boolean };
         if (!Array.isArray(result.rows) || !Number.isSafeInteger(result.next) || result.next < offset || (result.more && result.next === offset)) throw new Error('página de vínculos inválida');
         await this.d.blobs.put(`epg-bindings:${generation}:${pages}`, enc.encode(JSON.stringify(result.rows)));
@@ -471,17 +520,14 @@ export class EpgManager {
     } catch { return null; }
   }
 
-  private async adoptWindow(id: string, manifest: WindowManifest, signal?: AbortSignal, pause?: () => Promise<void>, loadedAt = this.d.nowSec()): Promise<void> {
+  private async adoptWindow(id: string, manifest: WindowManifest, loadedAt = this.d.nowSec()): Promise<void> {
     const raw = this.raw(); const now = this.d.nowSec();
     if (!raw.epg_stream_begin || !raw.epg_adopt_page || !raw.epg_adopt_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Publicação de guia indisponível');
-    await pause?.();
     raw.epg_stream_begin(id, now - EPG_RETENTION_PAST_SECS, now + EPG_RETENTION_FUTURE_SECS, now);
     try {
       const started = performance.now();
       const adopts = new TimingSamples(); const steps = new TimingSamples();
       for (let i = 0; i < manifest.pages; i++) {
-        if (signal?.aborted) throw new Error('cancelado');
-        await pause?.();
         const bytes = await this.d.blobs.get(this.pageKey(id, manifest.generation, i));
         if (!bytes) throw new Error('cache de guia incompleto');
         const text = dec.decode(bytes);
@@ -492,8 +538,6 @@ export class EpgManager {
       raw.epg_adopt_end();
       let more = true;
       while (more) {
-        if (signal?.aborted) throw new Error('cancelado');
-        await pause?.();
         const slice = performance.now();
         do { more = steps.sample(() => raw.epg_import_source_step!(8)); } while (more && performance.now() - slice < SLICE_BUDGET_MS);
         if (more) await nextFrame();
@@ -504,201 +548,155 @@ export class EpgManager {
     } catch (error) { raw.epg_import_source_abort?.(); throw error; }
   }
 
+  private workerUsable(): boolean {
+    const raw = this.raw();
+    return typeof Worker !== 'undefined' && this.d.useWorker !== false && !!raw.epg_stream_begin && !!raw.epg_adopt_page && !!raw.epg_channels_for_match && !!raw.epg_restore_binding_page && !!raw.epg_clear_bindings && !!raw.epg_source_page;
+  }
+
+  private newGeneration(): string { return `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
+
+  /** Pausa só do download: espera enquanto o app reproduz (a conexão com o provedor já foi solta). */
+  private playbackHooks(background: boolean, signal: AbortSignal): { isPaused: () => boolean; waitResume: () => Promise<void> } {
+    return {
+      isPaused: () => background && this.d.isPlaying(),
+      waitResume: async () => {
+        while (background && this.d.isPlaying()) {
+          if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      },
+    };
+  }
+
+  /** Grava o manifesto (a janela passa a existir), adota na interface e recasa contra o catálogo ATUAL. */
+  private async publishWindow(id: string, generated: WindowManifest, previous: WindowManifest | null, signal: AbortSignal): Promise<void> {
+    const pageKeys = (m: WindowManifest) => Array.from({ length: m.pages }, (_, i) => windowPageKey(id, m.generation, i));
+    if (!this.sources().some(s => s.id === id)) {
+      for (const key of pageKeys(generated)) void this.d.blobs.delete(key);
+      return;
+    }
+    await this.d.blobs.put(this.windowKey(id), enc.encode(JSON.stringify(generated)), signal);
+    if (previous && previous.generation !== generated.generation) for (const key of pageKeys(previous)) void this.d.blobs.delete(key);
+    try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
+    await this.enqueue(async () => {
+      // O download já vale: catálogo ou configuração que mudaram no meio só pedem novo casamento, nunca descartam a janela.
+      if (this.sources().some(s => s.id === id && s.enabled)) {
+        try { await this.adoptWindow(id, generated); }
+        catch (error) { if (!/epg_catalog_changed/.test(error instanceof Error ? error.message : String(error))) throw error; await this.adoptWindow(id, generated); }
+      }
+      await this.rematchSliced(false);
+    });
+  }
+
   /** Sem Worker: o mesmo download em fluxo, mas alimentando o núcleo desta thread em fatias (sem acumular o XMLTV). */
   private async refreshStreamInMain(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
-    signal: AbortSignal, pause: () => Promise<void>): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
+    signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
     const raw = this.raw();
     if (!raw.epg_stream_begin || !raw.epg_source_page || typeof this.d.net.fetchStream !== 'function') return null;
     return this.enqueue(async () => {
       const result = await importGuideStream(raw, this.d.net, { id, url, now: this.d.nowSec(), userAgent: this.prefs().userAgent || undefined,
-        prior, cached: !!manifest }, { signal, prefix: 'background.epg.', beforeRead: pause });
+        prior, cached: !!manifest }, { signal, prefix: 'background.epg.', ...this.playbackHooks(background, signal) });
       if (result.unchanged) return result;
       const count = result.stats?.epg_channels ?? 0;
-      const generated: WindowManifest = { generation: `${Date.now()}-${Math.random().toString(36).slice(2)}`, pages: Math.ceil(count / EPG_PAGE_SIZE) };
+      const generated: WindowManifest = { generation: this.newGeneration(), pages: Math.ceil(count / EPG_PAGE_SIZE) };
       try {
         for (let page = 0; page < generated.pages; page++) {
           if (signal.aborted) throw new Error('cancelado');
-          await pause();
-          await this.d.blobs.put(this.pageKey(id, generated.generation, page), enc.encode(raw.epg_source_page!(id, page * EPG_PAGE_SIZE, EPG_PAGE_SIZE)), signal);
+          await this.d.blobs.put(windowPageKey(id, generated.generation, page), enc.encode(raw.epg_source_page!(id, page * EPG_PAGE_SIZE, EPG_PAGE_SIZE)), signal);
           await nextFrame();
         }
         await this.d.blobs.put(this.windowKey(id), enc.encode(JSON.stringify(generated)), signal);
       } catch (error) {
-        for (let i = 0; i < generated.pages; i++) void this.d.blobs.delete(this.pageKey(id, generated.generation, i));
+        for (let i = 0; i < generated.pages; i++) void this.d.blobs.delete(windowPageKey(id, generated.generation, i));
         throw error;
       }
-      if (manifest && manifest.generation !== generated.generation) for (let i = 0; i < manifest.pages; i++) void this.d.blobs.delete(this.pageKey(id, manifest.generation, i));
+      if (manifest && manifest.generation !== generated.generation) for (let i = 0; i < manifest.pages; i++) void this.d.blobs.delete(windowPageKey(id, manifest.generation, i));
       try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
-      await this.rematchSliced(false, pause);
+      await this.rematchSliced(false);
       return result;
     });
   }
 
+  /** Download e importação no worker do guia; a janela vai do worker ao IndexedDB sem passar pela interface. */
   private async refreshInWorker(id: string, url: string, prior: EpgHttpState | undefined, manifest: WindowManifest | null,
-    signal: AbortSignal, background: boolean, pause: () => Promise<void>): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
-    if (typeof Worker === 'undefined' || this.d.useWorker === false || !this.raw().epg_stream_begin || !this.raw().epg_adopt_page) return null;
-    const worker = await openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled() }], signal);
-    if (!worker) return null;
-    const control = () => worker.setRefreshControl(background && this.d.isPlaying(), 0);
-    control(); const timer = setInterval(control, 250);
-    let generated: WindowManifest | null = null;
-    let matchedPages = 0;
-    let published = false;
-    const revision = this.d.store.load<number>('epg_binding_revision', 0);
-    const sourceConfig = () => JSON.stringify(this.sources().map(s => [s.id, s.enabled, s.offset_minutes, s.last_loaded_at]));
-    const originalConfig = sourceConfig();
-    const checkConfig = () => {
-      if (revision !== this.d.store.load<number>('epg_binding_revision', 0) || originalConfig !== sourceConfig()) throw new Error('configuração de guia alterada');
-    };
-    try {
-      const result = await worker.call<{ unchanged: boolean; meta: EpgHttpState; received?: number; stats?: { epg_channels: number } }>('epgStream', [{ id, url,
-        user: this.raw().user_json(), now: this.d.nowSec(), userAgent: this.prefs().userAgent || undefined, dev: this.d.net.dev,
-        prior, cached: !!manifest }], { signal, waitForCancel: true });
-      if (result.unchanged) return result;
-      const count = result.stats?.epg_channels;
-      if (!Number.isSafeInteger(count) || count! < 0) throw new Error('resultado de guia inválido');
-      generated = { generation: `${Date.now()}-${Math.random().toString(36).slice(2)}`, pages: Math.ceil(count! / EPG_PAGE_SIZE) };
-      const start = performance.now();
-      for (let page = 0; page < generated.pages; page++) {
-        if (signal.aborted) throw new Error('cancelado');
-        await pause();
-        const json = await worker.call<string>('epgPage', [id, page * EPG_PAGE_SIZE, EPG_PAGE_SIZE], { signal });
-        await this.d.blobs.put(this.pageKey(id, generated.generation, page), enc.encode(json), signal);
-      }
-      recordTiming('background.epg.window_store', performance.now() - start);
-      const raw = this.raw();
-      if (!raw.epg_channels_for_match || !raw.epg_restore_binding_page || !raw.epg_clear_bindings || !raw.epg_source_page) throw new Error('Casamento em worker indisponível');
-      for (const other of this.sources()) {
-        if (!other.enabled || other.id === id || !other.channel_count) continue;
-        await pause(); checkConfig();
-        await worker.call('epgOtherBegin', [other.id, this.d.nowSec()], { signal });
-        for (let offset = 0; offset < other.channel_count; offset += EPG_PAGE_SIZE) {
-          await pause();
-          const json = raw.epg_source_page(other.id, offset, EPG_PAGE_SIZE);
-          await worker.call('epgOtherPage', [json], { signal });
-          await nextFrame();
-        }
-        await worker.call('epgOtherEnd', [other.last_loaded_at ?? this.d.nowSec()], { signal });
-      }
-      const epoch = raw.parsed_cache_epoch?.();
-      let offset = 0; let more = true; let matchedChannels = 0;
-      const matchStart = performance.now();
-      while (more) {
-        await pause();
-        if (signal.aborted || epoch !== raw.parsed_cache_epoch?.()) throw new Error('catálogo alterado');
-        checkConfig();
-        const page = JSON.parse(raw.epg_channels_for_match(offset, 128, false)) as { channels: unknown[]; next: number; more: boolean };
-        if (!Array.isArray(page.channels) || !Number.isSafeInteger(page.next) || page.next < offset || (page.more && page.next === offset)) throw new Error('página de canais inválida');
-        matchedChannels += page.channels.length;
-        const bindings = await worker.call<string>('epgMatch', [JSON.stringify(page.channels)], { signal });
-        await this.d.blobs.put(`epg-match:${generated.generation}:${matchedPages}`, enc.encode(bindings), signal);
-        matchedPages++; offset = page.next; more = page.more;
-        await nextFrame();
-      }
-      recordTiming('background.epg.match', performance.now() - matchStart, matchedChannels, 0);
-      const memory = await worker.call<{ wasm: number; js: number | null }>('epgMemory', [], { signal });
-      recordTiming('background.epg.worker_wasm_peak_bytes', memory.wasm);
-      if (memory.js !== null) recordTiming('background.epg.worker_js_heap_bytes', memory.js);
-      worker.close();
-      await this.enqueue(async () => {
-        if (epoch !== raw.parsed_cache_epoch?.()) throw new Error('catálogo alterado');
-        checkConfig();
-        await this.adoptWindow(id, generated!, signal, pause);
-        const publishedConfig = sourceConfig();
-        raw.epg_clear_bindings!();
-        for (let page = 0; page < matchedPages; page++) {
-          await pause();
-          const bindings = await this.d.blobs.get(`epg-match:${generated!.generation}:${page}`);
-          if (!bindings || epoch !== raw.parsed_cache_epoch?.() || revision !== this.d.store.load<number>('epg_binding_revision', 0) || sourceConfig() !== publishedConfig) throw new Error('cache de vínculos incompleto');
-          raw.epg_restore_binding_page!(dec.decode(bindings));
-          await nextFrame();
-        }
-        this.d.onUpdated?.('bindings');
-        this.scheduleTopicReindex();
-      });
-      await this.d.blobs.put(this.windowKey(id), enc.encode(JSON.stringify(generated)), signal);
-      published = true;
-      await this.saveBindingCache(pause);
-      const old = manifest;
-      if (old && old.generation !== generated.generation) for (let i = 0; i < old.pages; i++) void this.d.blobs.delete(this.pageKey(id, old.generation, i));
-      try { await this.d.blobs.delete(`epg:${id}`); } catch { /* limpeza posterior */ }
-      return result;
-    } catch (error) {
-      if (generated && !published) for (let i = 0; i < generated.pages; i++) void this.d.blobs.delete(this.pageKey(id, generated.generation, i));
-      throw error;
-    } finally {
-      clearInterval(timer); worker.close();
-      if (generated) for (let page = 0; page < matchedPages; page++) void this.d.blobs.delete(`epg-match:${generated.generation}:${page}`);
-    }
+    signal: AbortSignal, background: boolean): Promise<{ unchanged: boolean; meta: EpgHttpState; received?: number } | null> {
+    if (!this.workerUsable()) return null;
+    const generation = this.newGeneration();
+    type Streamed = { unchanged: boolean; meta: EpgHttpState; received?: number; stats?: { epg_channels: number }; pages?: number };
+    const result = await this.pool.use<Streamed>(async worker => {
+      const control = () => worker.setRefreshControl(background && this.d.isPlaying(), 0);
+      control(); const timer = setInterval(control, 250);
+      try {
+        return await worker.call<Streamed>('epgStream', [{ id, url, user: this.raw().user_json(), now: this.d.nowSec(),
+          userAgent: this.prefs().userAgent || undefined, dev: this.d.net.dev, prior, cached: !!manifest, generation }], { signal, waitForCancel: true });
+      } finally { clearInterval(timer); worker.setRefreshControl(false, 0); }
+    }, signal);
+    if (result === null) return null;
+    if (result.unchanged) return result;
+    if (!Number.isSafeInteger(result.pages) || (result.pages as number) < 0) throw new Error('resultado de guia inválido');
+    await this.publishWindow(id, { generation, pages: result.pages as number }, manifest, signal);
+    return result;
   }
 
-  private async matchExistingInWorker(incremental: boolean, pause?: () => Promise<void>): Promise<boolean> {
+  /** Casa o catálogo no worker do guia (sem rede, por isso também durante a reprodução). `false` = use a thread principal. */
+  private async matchExistingInWorker(incremental: boolean): Promise<boolean> {
     const raw = this.raw();
-    if (typeof Worker === 'undefined' || this.d.useWorker === false || !raw.epg_channels_for_match || !raw.epg_restore_binding_page || !raw.epg_clear_bindings || !raw.epg_source_page) return false;
-    const worker = await openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled() }]);
-    if (!worker) return false;
-    const control = () => worker.setRefreshControl(this.d.isPlaying(), 0);
-    control(); const timer = setInterval(control, 250);
-    const generation = `match-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    let pages = 0;
+    if (!this.workerUsable()) return false;
+    const enabled = this.sources().filter(s => s.enabled && s.channel_count > 0);
+    const windows: Array<{ id: string; generation: string; pages: number }> = [];
+    for (const source of enabled) {
+      const manifest = await this.windowManifest(source.id);
+      if (!manifest) return false; // cache legado: segue o caminho da thread principal
+      windows.push({ id: source.id, generation: manifest.generation, pages: manifest.pages });
+    }
     const epoch = raw.parsed_cache_epoch?.();
     const revision = this.d.store.load<number>('epg_binding_revision', 0);
-    const sourceConfig = JSON.stringify(this.sources().map(s => [s.id, s.enabled, s.offset_minutes, s.last_loaded_at]));
+    const configOf = () => JSON.stringify(this.sources().map(s => [s.id, s.enabled, s.offset_minutes, s.last_loaded_at]));
+    const config = configOf();
     const check = () => {
-      if (epoch !== raw.parsed_cache_epoch?.() || revision !== this.d.store.load<number>('epg_binding_revision', 0) || sourceConfig !== JSON.stringify(this.sources().map(s => [s.id, s.enabled, s.offset_minutes, s.last_loaded_at]))) throw new Error('catálogo ou guia alterado');
+      if (epoch !== raw.parsed_cache_epoch?.() || revision !== this.d.store.load<number>('epg_binding_revision', 0) || config !== configOf()) throw new StaleGuideError();
     };
-    const wait = async () => {
-      await pause?.();
-      while (this.d.isPlaying()) await new Promise(resolve => setTimeout(resolve, 250));
-      check();
-    };
+    const generation = `match-${this.newGeneration()}`;
+    let pages = 0;
     try {
-      await worker.call('epgInit', [raw.user_json()]);
-      for (const source of this.sources()) {
-        if (!source.enabled || !source.channel_count) continue;
-        await wait();
-        await worker.call('epgOtherBegin', [source.id, this.d.nowSec()]);
-        for (let offset = 0; offset < source.channel_count; offset += EPG_PAGE_SIZE) {
-          await wait();
-          const json = raw.epg_source_page(source.id, offset, EPG_PAGE_SIZE);
-          await worker.call('epgOtherPage', [json]);
+      const matched = await this.pool.use<boolean>(async worker => {
+        worker.setRefreshControl(false, 0);
+        await worker.call('epgEnsure', [{ user: raw.user_json(), now: this.d.nowSec(), sources: windows }]);
+        let offset = 0; let more = true; let matchedChannels = 0;
+        const start = performance.now();
+        while (more) {
+          check();
+          const page = JSON.parse(raw.epg_channels_for_match!(offset, 128, incremental)) as { channels: unknown[]; next: number; more: boolean };
+          if (!Array.isArray(page.channels) || !Number.isSafeInteger(page.next) || page.next < offset || (page.more && page.next === offset)) throw new Error('página de canais inválida');
+          matchedChannels += page.channels.length;
+          const bytes = enc.encode(JSON.stringify(page.channels));
+          const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+          const rows = await worker.call<string>('epgMatch', [buffer], { transfer: [buffer] });
+          await this.d.blobs.put(`epg-match:${generation}:${pages}`, enc.encode(rows));
+          pages++; offset = page.next; more = page.more;
           await nextFrame();
         }
-        await worker.call('epgOtherEnd', [source.last_loaded_at ?? this.d.nowSec()]);
-      }
-      let offset = 0; let more = true; let matchedChannels = 0;
-      const start = performance.now();
-      while (more) {
-        await wait();
-        const page = JSON.parse(raw.epg_channels_for_match(offset, 128, incremental)) as { channels: unknown[]; next: number; more: boolean };
-        if (!Array.isArray(page.channels) || !Number.isSafeInteger(page.next) || page.next < offset || (page.more && page.next === offset)) throw new Error('página de canais inválida');
-        matchedChannels += page.channels.length;
-        const rows = await worker.call<string>('epgMatch', [JSON.stringify(page.channels)]);
-        await this.d.blobs.put(`epg-match:${generation}:${pages}`, enc.encode(rows));
-        pages++; offset = page.next; more = page.more;
-        await nextFrame();
-      }
-      recordTiming('background.epg.match', performance.now() - start, matchedChannels, 0);
-      const memory = await worker.call<{ wasm: number; js: number | null }>('epgMemory');
-      recordTiming('background.epg.worker_wasm_peak_bytes', memory.wasm);
-      if (memory.js !== null) recordTiming('background.epg.worker_js_heap_bytes', memory.js);
-      worker.close();
-      await wait();
-      if (!incremental) raw.epg_clear_bindings();
+        recordTiming('background.epg.match', performance.now() - start, matchedChannels, 0);
+        const memory = await worker.call<{ wasm: number; js: number | null }>('epgMemory');
+        recordTiming('background.epg.worker_wasm_peak_bytes', memory.wasm);
+        if (memory.js !== null) recordTiming('background.epg.worker_js_heap_bytes', memory.js);
+        return true;
+      });
+      if (matched === null) return false;
+      check();
+      if (!incremental) raw.epg_clear_bindings!();
       for (let page = 0; page < pages; page++) {
-        await wait();
+        check();
         const bytes = await this.d.blobs.get(`epg-match:${generation}:${page}`);
         if (!bytes) throw new Error('cache de vínculos incompleto');
-        raw.epg_restore_binding_page(dec.decode(bytes));
+        raw.epg_restore_binding_page!(dec.decode(bytes));
         await nextFrame();
       }
       return true;
     } finally {
-      clearInterval(timer); worker.close();
       for (let page = 0; page < pages; page++) void this.d.blobs.delete(`epg-match:${generation}:${page}`);
     }
   }
-
   /** Baixa e importa uma fonte específica em fatias, sem travar a UI/vídeo. */
   async refreshSource(id: string, background = false): Promise<void> {
     const src = this.sources().find((s) => s.id === id);
@@ -739,8 +737,8 @@ export class EpgManager {
           }
         }, requireStream: () => background };
       const manifest = await this.windowManifest(id);
-      const workerResult = await this.refreshInWorker(id, url, prior, manifest, ctl.signal, background, opts.beforeRead)
-        ?? await this.refreshStreamInMain(id, url, prior, manifest, ctl.signal, opts.beforeRead);
+      const workerResult = await this.refreshInWorker(id, url, prior, manifest, ctl.signal, background)
+        ?? await this.refreshStreamInMain(id, url, prior, manifest, ctl.signal, background);
       if (workerResult) {
         states[id] = workerResult.unchanged ? { ...prior, checkedAt: this.d.nowSec() } :
           { ...workerResult.meta, size: workerResult.meta.size ?? workerResult.received, checkedAt: this.d.nowSec() };
@@ -769,7 +767,7 @@ export class EpgManager {
       }
       await this.enqueue(async () => {
         await this.importSourceBytesSliced(id, bytes, ctl.signal, opts.beforeRead);
-        await this.rematchSliced(false, opts.beforeRead);
+        await this.rematchSliced(false);
       });
       await this.d.blobs.put(`epg:${id}`, bytes);
       states[id] = { ...next, size: bytes.length, checkedAt: this.d.nowSec() };
@@ -819,20 +817,31 @@ export class EpgManager {
       const last = Math.max(s.last_loaded_at ?? 0, checked ?? 0);
       const stale = !last || now - last > maxAgeSec;
       if (!force && !stale) continue;
-      const backoff = this.d.store.load<Record<string, { until: number; fails: number }>>('epg_refresh_backoff', {});
-      if (!force && (backoff[s.id]?.until ?? 0) > now) continue;
+      if (!force && (this.refreshBackoff()[s.id]?.until ?? 0) > now) continue;
       try {
         await this.refreshSource(s.id, !force);
-        if (backoff[s.id]) { delete backoff[s.id]; this.d.store.save('epg_refresh_backoff', backoff); }
+        this.updateRefreshBackoff(s.id, null);
       } catch {
         // O erro já foi gravado em `last_error` na própria fonte; o recuo evita insistir a cada abertura.
-        const fails = Math.min((backoff[s.id]?.fails ?? 0) + 1, 6);
-        backoff[s.id] = { fails, until: now + Math.min(15 * 60 * 2 ** (fails - 1), 6 * 3600) };
-        this.d.store.save('epg_refresh_backoff', backoff);
+        this.updateRefreshBackoff(s.id, 'fail');
       }
     }
   }
 
+  private refreshBackoff(): Record<string, { until: number; fails: number }> {
+    return this.d.store.load<Record<string, { until: number; fails: number }>>('epg_refresh_backoff', {});
+  }
+
+  /** Lê, altera e grava na mesma etapa síncrona: atualizações concorrentes de fontes diferentes nunca se sobrescrevem. */
+  private updateRefreshBackoff(id: string, change: 'fail' | null): void {
+    const all = this.refreshBackoff();
+    if (change === null) { if (!all[id]) return; delete all[id]; }
+    else {
+      const fails = Math.min((all[id]?.fails ?? 0) + 1, 6);
+      all[id] = { fails, until: this.d.nowSec() + Math.min(15 * 60 * 2 ** (fails - 1), 6 * 3600) };
+    }
+    this.d.store.save('epg_refresh_backoff', all);
+  }
   async refreshAllEnabled(): Promise<void> {
     await this.autoRefreshDue(true);
   }
@@ -859,7 +868,7 @@ export class EpgManager {
     const manifest = await this.windowManifest(id);
     if (manifest) {
       const source = this.sources().find(s => s.id === id);
-      await this.adoptWindow(id, manifest, undefined, undefined, source?.last_loaded_at ?? this.d.nowSec());
+      await this.adoptWindow(id, manifest, source?.last_loaded_at ?? this.d.nowSec());
       return;
     }
     const bytes = await this.d.blobs.get(`epg:${id}`);
@@ -900,16 +909,20 @@ export class EpgManager {
     }
   }
 
-  private async rematchSliced(incremental = false, pause?: () => Promise<void>, persist = true): Promise<void> {
+  private async rematchSliced(incremental = false, persist = true): Promise<void> {
     const raw = this.raw();
-    await pause?.();
-    const workerMatched = await this.matchExistingInWorker(incremental, pause);
+    let workerMatched = false;
+    try { workerMatched = await this.matchExistingInWorker(incremental); }
+    catch (error) {
+      if (!(error instanceof StaleGuideError)) throw error;
+      // Catálogo/configuração mudaram no meio: quem mudou já pediu outro casamento, que cobre o estado novo.
+      return;
+    }
     if (!workerMatched && raw.epg_rematch_begin && raw.epg_rematch_step && raw.epg_rematch_finish) {
       const moreStart = timeSync('background.epg.rematch.begin', () => incremental && raw.epg_rematch_incremental_begin ? raw.epg_rematch_incremental_begin(true) : raw.epg_rematch_begin!(true));
       let more = moreStart;
       const samples = new TimingSamples();
       while (more) {
-        await pause?.();
         const t0 = perfNow();
         do {
           more = samples.sample(() => raw.epg_rematch_step!(REMATCH_STEP_LIMIT));
@@ -922,10 +935,9 @@ export class EpgManager {
       raw.epg_rematch?.();
     }
     this.d.onUpdated?.('bindings');
-    if (persist) await this.saveBindingCache(pause);
+    if (persist) await this.saveBindingCache();
     this.scheduleTopicReindex();
   }
-
   // ---------------------------------------------------------------- Vínculo manual
 
   channelBinding(channelId: string): ChannelEpgBinding | null {

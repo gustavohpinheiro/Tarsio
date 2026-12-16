@@ -52,6 +52,22 @@ pub struct ChannelBinding {
 pub struct CachedBinding {
     pub channel_id: String,
     pub binding: Option<ChannelBinding>,
+    /// Impressão do canal quando casou (nome, ids, grupo, painel/stream): canal renomeado com o mesmo id é recasado.
+    #[serde(default)]
+    pub fp: u64,
+}
+
+/// Impressão estável (FNV-1a) do que influencia o casamento de um canal; a URL entra só como referência sem credenciais.
+pub fn channel_fingerprint(ch: &Channel) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let reference = iptv_core::m3u::xtream_ref_url(&ch.url).unwrap_or_default();
+    for part in [ch.name.as_str(), ch.tvg_id.as_deref().unwrap_or(""), ch.tvg_name.as_deref().unwrap_or(""), ch.group.as_deref().unwrap_or(""), reference.as_str()] {
+        for byte in part.bytes().chain(std::iter::once(0x1f)) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash | 1
 }
 
 #[derive(Clone, Serialize)]
@@ -602,11 +618,11 @@ impl Guide {
     pub fn match_batch(&self, channels: &[Channel], sources: &[EpgSourceConfig], overrides: &HashMap<String, ManualEpgBinding>) -> Vec<CachedBinding> {
         let mut job = RematchJob::new(self, sources, overrides, false);
         job.step(channels.len().max(1), self, channels);
-        channels.iter().map(|ch| CachedBinding { channel_id: ch.id.clone(), binding: job.bindings.remove(&ch.id) }).collect()
+        channels.iter().map(|ch| CachedBinding { channel_id: ch.id.clone(), binding: job.bindings.remove(&ch.id), fp: channel_fingerprint(ch) }).collect()
     }
 
-    pub fn cached_binding(&self, id: &str) -> Option<CachedBinding> {
-        self.matched_channels.contains(id).then(|| CachedBinding { channel_id: id.to_string(), binding: self.bindings.get(id).cloned() })
+    pub fn cached_binding(&self, ch: &Channel) -> Option<CachedBinding> {
+        self.matched_channels.contains(&ch.id).then(|| CachedBinding { channel_id: ch.id.clone(), binding: self.bindings.get(&ch.id).cloned(), fp: channel_fingerprint(ch) })
     }
 
     pub fn restore_binding(&mut self, entry: CachedBinding) -> Result<(), String> {
@@ -626,6 +642,8 @@ impl Guide {
             sg.index.set_panel(panel);
         }
     }
+
+    pub fn is_matched(&self, id: &str) -> bool { self.matched_channels.contains(id) }
 
     pub fn clear_bindings(&mut self) {
         self.bindings.clear(); self.matched_channels.clear(); self.topic_ready = false; self.topic_items.clear();

@@ -3,7 +3,7 @@ import type { Core } from './engine';
 import { loadCore } from './wasm';
 import { concatAsync, PackedBlobStore, tick } from './blobs';
 import { Net } from './net';
-import { importGuideStream, type GuideStreamInput } from './epg-stream';
+import { importGuideStream, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS, type GuideStreamInput } from './epg-stream';
 import { SourceLoader } from './sources';
 import { postPrepared } from './worker-publish';
 import { IdbBlobStore, MemoryBlobStore, MemoryKV, Store, type Prefs } from './storage';
@@ -48,6 +48,14 @@ let refreshRate = 0;
 let refreshDeadline = 0;
 let epgMaintenance = false;
 const matchSamples = new TimingSamples();
+const guideEnc = new TextEncoder(); const guideDec = new TextDecoder();
+/** Janelas do guia já carregadas neste worker: fonte -> geração. */
+const epgLoaded = new Map<string, string>();
+let guideBlobs: PackedBlobStore | null = null;
+function guideStore(): PackedBlobStore {
+  if (!guideBlobs) { guideBlobs = new PackedBlobStore(new IdbBlobStore()); guideBlobs.setCodec(core?.codec ?? null); }
+  return guideBlobs;
+}
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
   const value = event.data as { type?: string; paused?: boolean; bytesPerSecond?: number };
   if (value?.type !== 'refresh_control') return;
@@ -144,61 +152,84 @@ serveWorker(self as unknown as HostPort, {
   },
   epgStream: async (args, signal, progress) => {
     if (!core) throw new Error('Núcleo não inicializado');
-    const input = args[0] as GuideStreamInput & { user: string; dev?: boolean };
-    core.raw.load_user_json(input.user);
+    const input = args[0] as GuideStreamInput & { user: string; dev?: boolean; generation: string };
+    const raw = core.raw;
+    raw.load_user_json(input.user);
     operationSignal = signal;
     epgMaintenance = true;
     try {
-      return await importGuideStream(core.raw, new Net({ dev: input.dev }), input, { signal, prefix: 'epg.', beforeRead: waitRefreshReady,
+      const result = await importGuideStream(raw, new Net({ dev: input.dev }), input, { signal, prefix: 'epg.',
+        isPaused: () => refreshPaused, waitResume: waitRefreshReady,
         onProgress: (loaded, total) => progress('download', total ? 100 * loaded / total : 0) });
+      if (result.unchanged || !result.stats || !raw.epg_source_page) return result;
+      // A janela útil vai direto do worker para o IndexedDB: não passa pela interface.
+      const pages = Math.ceil(result.stats.epg_channels / EPG_PAGE_SIZE);
+      const store = guideStore(); const started = performance.now(); let written = 0;
+      try {
+        for (; written < pages; written++) {
+          if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+          await store.put(windowPageKey(input.id, input.generation, written), guideEnc.encode(raw.epg_source_page(input.id, written * EPG_PAGE_SIZE, EPG_PAGE_SIZE)), signal);
+        }
+      } catch (error) {
+        for (let page = 0; page <= written; page++) void store.delete(windowPageKey(input.id, input.generation, page));
+        throw error;
+      }
+      recordTiming('epg.window_store', performance.now() - started);
+      epgLoaded.set(input.id, input.generation);
+      return { ...result, generation: input.generation, pages };
     } finally { operationSignal = null; epgMaintenance = false; }
   },
-  epgPage: (args) => {
-    if (!core?.raw.epg_source_page) throw new Error('Guia indisponível');
-    return core.raw.epg_source_page(String(args[0]), Number(args[1]), Number(args[2]));
-  },
-  epgInit: (args) => {
-    if (!core) throw new Error('Núcleo não inicializado');
-    core.raw.load_user_json(String(args[0]));
-  },
-  epgOtherBegin: (args) => {
-    if (!core?.raw.epg_stream_begin) throw new Error('Guia indisponível');
-    const now = Number(args[1]);
-    core.raw.epg_stream_begin(String(args[0]), now - 6 * 3600, now + 3 * 86400, now);
-  },
-  epgOtherPage: (args) => {
-    if (!core?.raw.epg_adopt_page) throw new Error('Guia indisponível');
-    core.raw.epg_adopt_page(String(args[0]));
-  },
-  epgOtherEnd: async (args, signal) => {
+  /** Garante, neste worker, as janelas guardadas (lidas do IndexedDB pelo próprio worker) e descarta as que saíram. */
+  epgEnsure: async (args, signal) => {
     const raw = core?.raw;
-    if (!raw?.epg_adopt_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Guia indisponível');
+    if (!core || !raw?.epg_stream_begin || !raw.epg_adopt_page || !raw.epg_adopt_end || !raw.epg_import_source_step || !raw.epg_import_source_finish) throw new Error('Guia indisponível');
+    const input = args[0] as { user: string; now: number; sources: Array<{ id: string; generation: string; pages: number }> };
+    raw.load_user_json(input.user);
     operationSignal = signal;
     try {
-      raw.epg_adopt_end();
-      let more = true;
-      while (more) {
-        await waitRefreshReady();
-        if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
-        const start = performance.now();
-        do { more = raw.epg_import_source_step(8); } while (more && performance.now() - start < 4);
-        if (more) await tick();
+      for (const source of input.sources) {
+        if (epgLoaded.get(source.id) === source.generation) continue;
+        epgLoaded.delete(source.id);
+        const store = guideStore();
+        raw.epg_stream_begin(source.id, input.now - EPG_RETENTION_PAST_SECS, input.now + EPG_RETENTION_FUTURE_SECS, input.now);
+        try {
+          for (let page = 0; page < source.pages; page++) {
+            if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+            const bytes = await store.get(windowPageKey(source.id, source.generation, page));
+            if (!bytes) throw new Error('cache de guia incompleto');
+            raw.epg_adopt_page(guideDec.decode(bytes));
+            await tick();
+          }
+          raw.epg_adopt_end();
+          let more = true;
+          while (more) {
+            if (signal.aborted) throw new DOMException('Cancelado', 'AbortError');
+            const started = performance.now();
+            do { more = raw.epg_import_source_step(8); } while (more && performance.now() - started < 4);
+            if (more) await tick();
+          }
+          raw.epg_import_source_finish(input.now);
+        } catch (error) { raw.epg_import_source_abort?.(); throw error; }
+        epgLoaded.set(source.id, source.generation);
       }
-      return raw.epg_import_source_finish(Number(args[0]));
+      const keep = new Set(input.sources.map(source => source.id));
+      for (const id of [...epgLoaded.keys()]) if (!keep.has(id)) { raw.epg_remove_source?.(id); epgLoaded.delete(id); }
+      return [...epgLoaded.keys()].length;
     } finally { operationSignal = null; }
   },
+  /** Casa um lote de canais (JSON em ArrayBuffer transferido) contra as janelas carregadas. */
   epgMatch: (args) => {
     if (!core?.raw.epg_match_channel_batch) throw new Error('Casamento indisponível');
-    const value = matchSamples.sample(() => core!.raw.epg_match_channel_batch!(String(args[0])));
-    return value;
+    const input = args[0];
+    const json = typeof input === 'string' ? input : guideDec.decode(new Uint8Array(input as ArrayBuffer));
+    return matchSamples.sample(() => core!.raw.epg_match_channel_batch!(json));
   },
   epgMemory: () => {
     if (!core) throw new Error('Núcleo não inicializado');
     matchSamples.flush('epg.match');
     return { wasm: core.raw.epg_memory_bytes?.() ?? 0,
       js: (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize ?? null };
-  },
-  restore: async (args, signal, progress) => {
+  },  restore: async (args, signal, progress) => {
     if (!core) throw new Error('Núcleo não inicializado');
     const current = core;
     const input = args[0] as RestoreArgs;

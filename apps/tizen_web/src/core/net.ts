@@ -118,8 +118,8 @@ export class Net {
   }
 
   /** Abre uma resposta em fluxo (sem ler o corpo), com cabeçalhos extras (ex.: `If-None-Match`). */
-  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' } = {}): Promise<ResponseLike> {
-    return abortable(transport(() => this.fetchImpl(this.resolve(url), { signal: o.signal, headers: o.headers, redirect: o.redirect }), o.signal), o.signal);
+  open(url: string, o: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error'; userAgent?: string } = {}): Promise<ResponseLike> {
+    return abortable(transport(() => this.fetchImpl(this.resolve(url, o.userAgent), { signal: o.signal, headers: o.headers, redirect: o.redirect }), o.signal), o.signal);
   }
 
   async fetchBytes(url: string, o: FetchOpts = {}): Promise<Uint8Array> {

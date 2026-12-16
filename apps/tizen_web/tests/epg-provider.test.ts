@@ -6,7 +6,7 @@ import { Net } from '../src/core/net';
 it('sonda o guia inferido, limita tentativas e não armazena credenciais no recuo', async () => {
   let now = 100; let fail = true;
   const store = new Store(new MemoryKV());
-  const register = vi.fn((_url: string) => '[]');
+  const register = vi.fn((_url: string, _panel?: string) => '[]');
   const open = vi.fn(async (_url: string, _options: unknown) => {
     if (fail) throw new Error('erro');
     return { ok: true, body: { getReader: () => ({ cancel: async () => {} }) } };
@@ -23,9 +23,11 @@ it('sonda o guia inferido, limita tentativas e não armazena credenciais no recu
   fail = false; now += 86401;
   await manager.registerProviderSource(url);
   expect(open).toHaveBeenCalledTimes(2);
-  expect(open.mock.calls[0][1]).toMatchObject({ headers: { Range: 'bytes=0-1023' }, redirect: 'error' });
+  expect(open.mock.calls[0][1]).toMatchObject({ headers: { Range: 'bytes=0-1023' } });
+  expect(open.mock.calls[0][1]).not.toHaveProperty('redirect');
   expect(register.mock.calls[0][0]).toMatch(/^epg-secret:\/\//);
   expect(register.mock.calls[0][0]).not.toContain('secret&');
+  expect(register.mock.calls[0][1]).toBe(url);
 });
 
 it('usa ETag e não importa novamente uma resposta 304 com cache', async () => {
@@ -48,7 +50,7 @@ it('usa ETag e não importa novamente uma resposta 304 com cache', async () => {
 
 it('retoma a sondagem depois do recuo usando a referência no cofre', async () => {
   let now = 1; let fail = true;
-  const store = new Store(new MemoryKV()); const register = vi.fn((_url: string) => '[]');
+  const store = new Store(new MemoryKV()); const register = vi.fn((_url: string, _panel?: string) => '[]');
   const open = vi.fn(async () => { if (fail) throw new Error('falha'); return { ok: true, body: { getReader: () => ({ cancel: async () => {} }) } }; });
   const deps = { core: { raw: { epg_sources_json: () => '[]', epg_register_provider_source: register } } as never,
     net: { open } as never, store, blobs: new MemoryBlobStore(), nowSec: () => now, isPlaying: () => false, onUserDataChanged: () => {} };

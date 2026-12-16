@@ -13,7 +13,8 @@ import { ParsedBundleWorker, ParsedBundleWorkerPool, ParsedBundleWriter, readPar
 import { SourceFingerprint } from './source-fingerprint';
 import type { ImdbMeta, ImdbPlan } from './imdb';
 import { recordTiming, timeAsync, timeSync, timingsEnabled, TimingSamples } from './timings';
-import { createCoreWorker, openWorkerOrFallback, WorkerRpc } from './worker-rpc';
+import { WorkerRpc } from './worker-rpc';
+import { openExclusiveWorker } from './worker-gate';
 
 export interface SourceDiffCounts { added: number[]; removed: number[]; previous: number }
 
@@ -1136,7 +1137,7 @@ export class SourceLoader {
     const initTimer = !manual && this.d.refreshControl ? setInterval(pauseDuringInit, 200) : undefined;
     let worker: WorkerRpc | null;
     try {
-      worker = await timeAsync('worker.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], cancel.signal));
+      worker = await timeAsync('worker.initialize', () => openExclusiveWorker([{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], 60_000, cancel.signal));
     } catch (error) {
       if (pendingWrite) this.pendingParsed.add(source.id);
       if (cancel.signal.aborted) throw new Error('maintenance_deferred');
@@ -1323,7 +1324,7 @@ export class SourceLoader {
     const raw = this.d.core.raw;
     if (!this.d.backgroundCore || !raw.imdb_state_counts || !raw.imdb_apply_records) throw new Error('Worker de notas indisponível');
     const initial = JSON.parse(raw.imdb_state_counts()) as { revision: number };
-    const worker = await timeAsync('worker.ratings.initialize', () => openWorkerOrFallback(() => createCoreWorker(true), async () => null, 60_000, [{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], parent));
+    const worker = await timeAsync('worker.ratings.initialize', () => openExclusiveWorker([{ diagnostics: timingsEnabled(), forceLegacy: this.d.backgroundTestLegacy === true }], 60_000, parent));
     if (!worker) throw new Error('Worker de notas indisponível');
     const cancel = new AbortController();
     const abort = () => cancel.abort();
