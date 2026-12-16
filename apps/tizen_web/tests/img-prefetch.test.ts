@@ -148,3 +148,23 @@ describe('pré-carga de capas em baixa prioridade', () => {
     expect(s.lowPending()).toBe(1);
   });
 });
+
+describe('capa do host do provedor', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('só carrega com a pré-busca do provedor quieta; capas de outros hosts passam', async () => {
+    const { s, loading } = setup();
+    let providerBusy = true;
+    s.setLowGate(url => !url.startsWith('http://prov/') || !providerBusy);
+    s.prefetch(['http://prov/a.jpg', 'http://cdn/b.jpg']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loading().map(i => i.src)).toEqual(['http://cdn/b.jpg']);
+    loading()[0].done();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(loading().map(i => i.src)).toEqual(['http://cdn/b.jpg']);
+    providerBusy = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(s.providerLowActive(u => u.startsWith('http://prov/'))).toBe(true);
+  });
+});

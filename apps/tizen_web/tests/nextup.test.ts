@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildNextUpPlan, NextUpPrefetcher, PROVIDER_PER_RUN, PROVIDER_TIMEOUT_MS, type NextUpInput, type NextUpStep } from '../src/core/nextup';
+import { BUSY_RETRY_MS, buildNextUpPlan, NextUpPrefetcher, PROVIDER_PER_RUN, PROVIDER_TIMEOUT_MS, type NextUpInput, type NextUpStep } from '../src/core/nextup';
 import { PlaybackController } from '../src/ui/playback';
 
 function input(over: Partial<NextUpInput> = {}): NextUpInput & { log: string[] } {
@@ -264,5 +264,24 @@ describe('medição simulada: próximo episódio pronto', () => {
     const a = await waitAtEnd(true);
     console.log(`[medição nextup] espera ao fim do episódio: antes=${b}ms depois=${a}ms (pedidos ao provedor durante a reprodução: antes=1, depois=0)`);
     expect(a).toBeLessThan(b);
+  });
+});
+
+describe('trava ocupada', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('adia sem marcar falha e só volta depois de BUSY_RETRY_MS (não a cada 1,5 s)', async () => {
+    let calls = 0;
+    const step: NextUpStep = { key: 'series:s', cls: 'provider', run: async () => { calls++; throw Object.assign(new Error('ocupada'), { busy: true }); } };
+    const p = new NextUpPrefetcher({ isPlaying: () => false, now: () => Date.now(), plan: () => [step] });
+    await p.run();
+    expect(calls).toBe(1);
+    expect(p.stats.failed).toBe(0);
+    await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS - 100);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toBe(2);
+    p.stop();
   });
 });

@@ -132,22 +132,18 @@ describe('trava global de pré-busca ao provedor (NextUp + fila da Início + cha
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('no máximo 1 pedido simultâneo ao provedor, e 0 durante a reprodução', async () => {
+  it('tempo limite do NextUp + fila da Início ao mesmo tempo: no máximo 1 pedido, e 0 durante a reprodução', async () => {
     const { loader, state, prefetch } = setup(['x:h1', 'x:h2'], { latency: 60_000 });
     const next = new NextUpPrefetcher({
       isPlaying: () => state.playing,
       now: () => Date.now(),
       plan: () => ['x:n1', 'x:n2'].map(id => ({ key: 'series:' + id, cls: 'provider' as const, run: (signal: AbortSignal) => loader.prefetchSeriesInfo(id, signal) })),
     });
-    // chamador SEM sinal (ex.: tela) já espera a mesma série que o NextUp vai pedir
-    const user = loader.ensureSeriesInfo('x:n1').catch(() => undefined);
-    void user;
     void next.run();
     prefetch(); // a fila da Início tenta ao mesmo tempo
-    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 500); // tempo limite do NextUp
+    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 500);
     expect(state.maxActive).toBe(1);
     expect(next.maxProviderActive).toBe(1);
-    // reprodução começa: tudo da pré-busca é cancelado, inclusive o que o chamador sem sinal compartilhava
     state.playing = true;
     loader.abortHomePrefetch();
     next.abortProvider();
@@ -161,6 +157,69 @@ describe('trava global de pré-busca ao provedor (NextUp + fila da Início + cha
     expect(state.calls.length).toBe(callsAtPlay);
     expect(state.active).toBe(0);
     expect(state.maxActive).toBe(1);
+  });
+
+  it('pedido do usuário toma a vez: a pré-busca de A é abortada e nada novo de pré-busca até B terminar (+ folga)', async () => {
+    const { loader, state, prefetch } = setup(['x:a', 'x:c'], { latency: 2_000 });
+    const next = new NextUpPrefetcher({
+      isPlaying: () => state.playing, now: () => Date.now(),
+      plan: () => [{ key: 'series:x:d', cls: 'provider' as const, run: (signal: AbortSignal) => loader.prefetchSeriesInfo('x:d', signal) }],
+    });
+    loader.onPreempt(() => next.abortProvider());
+    prefetch();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.calls.map(u => u.split('?')[1])).toEqual(['a']);
+    const user = loader.ensureSeriesInfo('x:b'); // sem sinal: pedido do usuário
+    await vi.advanceTimersByTimeAsync(10);
+    expect(state.signals[0].aborted).toBe(true); // A abortado
+    expect(state.active).toBe(1); // só B
+    void next.run();
+    await vi.advanceTimersByTimeAsync(1_000); // B ainda em curso: nenhuma pré-busca nova
+    expect(state.calls.map(u => u.split('?')[1])).toEqual(['a', 'b']);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await user;
+    await vi.advanceTimersByTimeAsync(SourceLoader.USER_GRACE_MS - 500); // folga após B
+    expect(state.calls.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(SourceLoader.HOME_PREFETCH_RETRY_MS + 3_000); // depois da folga a fila retoma
+    expect(state.calls.length).toBeGreaterThan(2);
+    expect(state.maxActive).toBe(1);
+  });
+
+  it('pré-busca que entra num pedido do usuário não o derruba quando a reprodução começa', async () => {
+    const { loader, state } = setup([], { latency: 5_000 });
+    const pre = loader.prefetchSeriesInfo('x:1', new AbortController().signal).catch(() => 'x');
+    await vi.advanceTimersByTimeAsync(10);
+    const user = loader.ensureSeriesInfo('x:1'); // usuário entra no mesmo pedido
+    state.playing = true;
+    loader.abortHomePrefetch();
+    expect(state.signals[0].aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_100);
+    await user; await pre;
+  });
+
+  it('pré-busca de série não-Xtream nunca refaz o catálogo (retryEarlyCatalog)', async () => {
+    const { loader } = setup([]);
+    const internals = loader as unknown as { records: Map<string, unknown>; earlyRecoveryNeeded: Set<string>; retryEarlyCatalog: () => Promise<void> };
+    internals.records.set('m', { ...SOURCE, id: 'm', kind: 'm3u' });
+    internals.earlyRecoveryNeeded.add('m');
+    const retry = vi.fn(async () => undefined);
+    internals.retryEarlyCatalog = retry;
+    await expect(loader.prefetchSeriesInfo('m:1', new AbortController().signal)).rejects.toThrow();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('refresh de catálogo e EPG em curso: a pré-busca cede', async () => {
+    const { loader } = setup([]);
+    let done!: () => void;
+    const work = (loader as unknown as { counted(f: () => Promise<void>): Promise<void> }).counted(() => new Promise<void>(r => { done = r; }));
+    await expect(loader.prefetchSeriesInfo('x:1', new AbortController().signal)).rejects.toMatchObject({ busy: true });
+    done(); await work;
+  });
+
+  it('host da capa igual ao do provedor é reconhecido', () => {
+    const { loader } = setup([]);
+    expect(loader.isProviderUrl('http://prov/images/a.jpg')).toBe(true);
+    expect(loader.isProviderUrl('https://image.tmdb.org/t/p/a.jpg')).toBe(false);
   });
 
   it('a trava só solta quando o pedido real termina (depois de abortar, o próximo espera assentar)', async () => {

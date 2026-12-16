@@ -107,7 +107,8 @@ function setup() {
   const prefs = {} as import('../src/core/storage').Prefs; const savePrefs = vi.fn((p: typeof prefs) => Object.assign(prefs, p));
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
-  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => false, nextEpisodeOf: async () => hasNext ? { id: 'next' } : null, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
+  const nextEpisodeOf = vi.fn(async () => hasNext ? { id: 'next' } : null);
+  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
   const ctx = { playback, modal, dispatch, core: { raw: seekEngine, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
@@ -115,6 +116,15 @@ function setup() {
 }
 beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('document', fakeDocument); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+describe('próximo episódio durante a reprodução', () => {
+  it('com algo tocando e a lista ausente, o botão e o cartão não buscam no provedor; parado, busca', () => {
+    const t = setup(); t.playback.currentId = 'ep:series:1'; t.setNext(false);
+    t.screen.refresh(); t.screen.refresh();
+    expect(t.playback.nextEpisodeOf).not.toHaveBeenCalled();
+    t.playback.state = 'ended'; t.screen.refresh();
+    expect(t.playback.nextEpisodeOf).toHaveBeenCalled();
+  });
+});
 describe('OSD com player falso', () => {
   it('reutiliza o indicador ao mudar o percentual de buffer', () => {
     vi.stubGlobal('requestAnimationFrame', () => 0);

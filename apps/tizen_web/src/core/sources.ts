@@ -47,6 +47,10 @@ export interface LoaderDeps {
   onStatus: (e: StatusEvent) => void;
   /** CPU e publicação aguardam quando houver reprodução em tela cheia. */
   isPlaying?: () => boolean;
+  /** O usuário mexeu no controle há pouco: a pré-busca em fila espera. */
+  isBusy?: () => boolean;
+  /** Há pré-carga de capa em andamento num host de provedor (uma só conexão ao provedor no total). */
+  providerImageBusy?: () => boolean;
   isSourcePlaying?: (sourceId: string) => boolean;
   confirmShrink?: (source: SourceRecord, oldCount: number, newCount: number) => Promise<boolean>;
   sourceExists?: (id: string) => boolean;
@@ -1389,6 +1393,10 @@ export class SourceLoader {
 
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
+    return this.counted(() => this.refreshCatalog(source, manual));
+  }
+
+  private async refreshCatalog(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
     if (this.cacheLoading) await this.cacheLoading;
     if (this.dailyRatings) await this.dailyRatings;
     const generation = this.removed.get(source.id) ?? 0;
@@ -1856,7 +1864,14 @@ export class SourceLoader {
   static readonly HOME_PREFETCH_TIMEOUT_MS = 8_000;
   static readonly HOME_PREFETCH_RETRY_MS = 5_000;
   /** Pedido compartilhado por série; `prefetch` marca os que a pré-busca tocou (abortados quando a reprodução começa). */
-  private seriesPending = new Map<string, { promise: Promise<void>; ctl: AbortController; waiters: number; prefetch: boolean }>();
+  private seriesPending = new Map<string, { promise: Promise<void>; ctl: AbortController; waiters: number; prefetchWaiters: number }>();
+  /** Pedidos do usuário (lista de episódios / info de filme) em curso e até quando a pré-busca ainda cede depois deles. */
+  private userInFlight = 0;
+  private userActiveUntil = 0;
+  static readonly USER_GRACE_MS = 3_000;
+  /** Refresh de catálogo e download de EPG em andamento: a pré-busca cede (uma só conexão ao provedor). */
+  private providerWork = 0;
+  private preemptListeners = new Set<() => void>();
   /** Teto de vida de um pedido de lista de episódios (mesmo com interessados sem sinal). */
   static readonly SERIES_INFO_CAP_MS = 30_000;
   /** TRAVA GLOBAL de pré-busca ao provedor: no máximo um pedido em segundo plano, liberada só quando ele realmente termina. */
@@ -1878,12 +1893,59 @@ export class SourceLoader {
   /** A reprodução começou: cancela a lista em andamento (a fila espera a reprodução acabar). */
   abortHomePrefetch(): void {
     this.homeAbort?.abort();
-    // Interessados sem sinal (telas) não seguram o pedido durante a reprodução: o que a pré-busca tocou é cancelado e esquecido.
+    this.abortPrefetchEntries();
+  }
+
+  /** Aborta e esquece os pedidos compartilhados que SÓ a pré-busca espera (um pedido que o usuário espera continua). */
+  private abortPrefetchEntries(except?: string): void {
     for (const [id, entry] of [...this.seriesPending]) {
-      if (!entry.prefetch) continue;
+      if (id === except || entry.prefetchWaiters === 0 || entry.waiters > entry.prefetchWaiters) continue;
       entry.ctl.abort();
       if (this.seriesPending.get(id) === entry) this.seriesPending.delete(id);
     }
+  }
+
+  /** Quem quiser ser avisado quando um pedido do usuário toma a vez da pré-busca (o NextUp aborta o passo ativo). */
+  onPreempt(listener: () => void): () => void {
+    this.preemptListeners.add(listener);
+    return () => { this.preemptListeners.delete(listener); };
+  }
+
+  /** O usuário pediu algo ao provedor: a pré-busca em curso é abortada e fica quieta durante o pedido e uma folga depois. */
+  preemptPrefetch(exceptSeriesId?: string): void {
+    this.userActiveUntil = Date.now() + SourceLoader.USER_GRACE_MS;
+    this.homeAbort?.abort();
+    this.abortPrefetchEntries(exceptSeriesId);
+    for (const listener of [...this.preemptListeners]) listener();
+  }
+
+  private userRequest<T>(work: () => Promise<T>, seriesId?: string): Promise<T> {
+    this.preemptPrefetch(seriesId);
+    this.userInFlight++;
+    const end = (): void => { this.userInFlight--; this.userActiveUntil = Date.now() + SourceLoader.USER_GRACE_MS; };
+    const promise = work();
+    promise.then(end, end);
+    return promise;
+  }
+
+  /** Pré-busca precisa ceder: reprodução, trava ocupada, pedido do usuário (ou folga), refresh/EPG, interação ou capa do provedor. */
+  prefetchBusy(): boolean {
+    return this.prefetchHeld || !!this.d.isPlaying?.() || this.userInFlight > 0 || Date.now() < this.userActiveUntil
+      || this.providerWork > 0 || !!this.d.providerImageBusy?.();
+  }
+
+  /** `url` é do mesmo servidor de alguma fonte (painéis Xtream servem capas pelo mesmo host do provedor). */
+  isProviderUrl(url: string): boolean {
+    const hostOf = (u: string): string | undefined => /^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i.exec(u)?.[1]?.toLowerCase();
+    const host = hostOf(url);
+    if (!host) return false;
+    for (const r of this.records.values()) if (hostOf(r.url ?? '') === host) return true;
+    return false;
+  }
+
+  private async counted<T>(work: () => Promise<T>): Promise<T> {
+    this.providerWork++;
+    try { return await work(); } finally { this.providerWork--; }
   }
 
   /**
@@ -1893,7 +1955,7 @@ export class SourceLoader {
    * reprodução em curso: rejeita com `busy` (quem chama adia, sem contar como falha).
    */
   async prefetchSeriesInfo(seriesId: string, signal: AbortSignal): Promise<void> {
-    if (this.prefetchHeld || this.d.isPlaying?.()) throw Object.assign(new Error('pré-busca ocupada'), { busy: true });
+    if (this.prefetchBusy()) throw Object.assign(new Error('pré-busca ocupada'), { busy: true });
     if (this.d.core.seriesInfo(seriesId)?.loaded) return;
     this.prefetchHeld = true;
     try {
@@ -1912,10 +1974,10 @@ export class SourceLoader {
     let done = 0;
     try {
       while (this.homeQueue.length && done < SourceLoader.HOME_PREFETCH_PER_ROUND) {
-        if (this.d.isPlaying?.()) break;
+        if (this.d.isPlaying?.() || this.d.isBusy?.()) break;
         const id = this.homeQueue.shift() as string;
         if (this.d.core.seriesInfo(id)?.loaded) continue;
-        if (this.prefetchHeld) { this.homeQueue.unshift(id); break; } // o NextUp está com a trava: tenta depois
+        if (this.prefetchBusy()) { this.homeQueue.unshift(id); break; } // trava do NextUp, pedido do usuário, refresh...: tenta depois
         const ctl = new AbortController();
         this.homeAbort = ctl;
         const timer = setTimeout(() => ctl.abort(), SourceLoader.HOME_PREFETCH_TIMEOUT_MS);
@@ -1939,29 +2001,34 @@ export class SourceLoader {
     const info = this.d.core.seriesInfo(seriesId);
     if (!info || info.loaded) return Promise.resolve();
     if (signal?.aborted) return Promise.reject(new Error('cancelado'));
+    if (prefetch) return this.joinSeriesInfo(seriesId, signal, true);
+    return this.userRequest(() => this.joinSeriesInfo(seriesId, signal, false), seriesId);
+  }
+
+  private joinSeriesInfo(seriesId: string, signal: AbortSignal | undefined, prefetch: boolean): Promise<void> {
     let entry = this.seriesPending.get(seriesId);
     if (!entry) {
       const ctl = new AbortController();
-      const created = { promise: undefined as unknown as Promise<void>, ctl, waiters: 0, prefetch };
+      const created = { promise: undefined as unknown as Promise<void>, ctl, waiters: 0, prefetchWaiters: 0 };
       const cap = setTimeout(() => ctl.abort(), SourceLoader.SERIES_INFO_CAP_MS);
-      created.promise = this.loadSeriesInfo(seriesId, ctl.signal).finally(() => { clearTimeout(cap); if (this.seriesPending.get(seriesId) === created) this.seriesPending.delete(seriesId); });
+      created.promise = this.loadSeriesInfo(seriesId, ctl.signal, prefetch).finally(() => { clearTimeout(cap); if (this.seriesPending.get(seriesId) === created) this.seriesPending.delete(seriesId); });
       this.seriesPending.set(seriesId, created);
       entry = created;
     }
     const shared = entry;
-    if (prefetch) shared.prefetch = true;
     shared.waiters++;
+    if (prefetch) shared.prefetchWaiters++;
     if (!signal) return shared.promise;
     return new Promise<void>((resolve, reject) => {
       let settled = false;
-      const release = (): void => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); if (--shared.waiters <= 0) { shared.ctl.abort(); if (this.seriesPending.get(seriesId) === shared) this.seriesPending.delete(seriesId); } } };
+      const release = (): void => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); if (prefetch) shared.prefetchWaiters--; if (--shared.waiters <= 0) { shared.ctl.abort(); if (this.seriesPending.get(seriesId) === shared) this.seriesPending.delete(seriesId); } } };
       const onAbort = (): void => { const wasSettled = settled; release(); if (!wasSettled) reject(new Error('cancelado')); };
       signal.addEventListener('abort', onAbort);
       shared.promise.then(() => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); resolve(); } }, error => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(error); } });
     });
   }
 
-  private async loadSeriesInfo(seriesId: string, signal: AbortSignal): Promise<void> {
+  private async loadSeriesInfo(seriesId: string, signal: AbortSignal, prefetch = false): Promise<void> {
     const info = this.d.core.seriesInfo(seriesId);
     if (!info || info.loaded) return;
     const sep = seriesId.indexOf(':');
@@ -1972,6 +2039,8 @@ export class SourceLoader {
       if (this.cacheLoading) await live(this.cacheLoading);
       let pending = this.earlyEpisodeWait.get(sourceId);
       if (!pending && this.earlyRecoveryNeeded.has(sourceId)) {
+        // Pré-busca nunca refaz o catálogo (download inteiro da playlist, fora da trava): desiste e tenta só mais tarde.
+        if (prefetch) throw new Error('catálogo precisa de recuperação: fica para o pedido do usuário');
         pending = this.retryEarlyCatalog(source);
         this.earlyEpisodeWait.set(sourceId, pending);
         void pending.then(() => { if (this.earlyEpisodeWait.get(sourceId) === pending) this.earlyEpisodeWait.delete(sourceId); },
@@ -2015,9 +2084,13 @@ export class SourceLoader {
     if (sep <= 0) return;
     const s = this.records.get(vodId.slice(0, sep));
     if (!s || s.kind !== 'xtream') return;
+    await this.userRequest(() => this.fetchVodInfo(vodId, signal));
+  }
+
+  private async fetchVodInfo(vodId: string, signal?: AbortSignal): Promise<void> {
     const json = await this.fetchXtreamDetail(vodId, 'get_vod_info', 'vod_id', signal);
     if (signal?.aborted) throw new Error('cancelado');
-    this.d.core.raw.load_vod_info(vodId, json, this.d.nowSec());
+    this.d.core.raw.load_vod_info?.(vodId, json, this.d.nowSec());
   }
 
   // -------------------------------------------------------------------- EPG
@@ -2049,7 +2122,7 @@ export class SourceLoader {
   }
 
   async refreshEpg(url: string): Promise<{ matched: number; kept: number }> {
-    return this.queueEpg(() => this.refreshEpgNow(url));
+    return this.queueEpg(() => this.counted(() => this.refreshEpgNow(url)));
   }
 
   private async refreshEpgNow(url: string): Promise<{ matched: number; kept: number }> {

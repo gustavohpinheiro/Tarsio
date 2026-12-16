@@ -39,6 +39,19 @@ export class ImageScheduler {
     return this.inflight.size + this.lowInflight.size;
   }
 
+  private lowGate: (url: string) => boolean = () => true;
+
+  /** Portão por URL da pré-carga (capa do host do provedor só carrega com a pré-busca do provedor quieta). */
+  setLowGate(fn: (url: string) => boolean): void {
+    this.lowGate = fn;
+  }
+
+  /** Há pré-carga em andamento numa URL para a qual `isProvider(url)` é verdadeiro. */
+  providerLowActive(isProvider: (url: string) => boolean): boolean {
+    for (const url of this.lowInflight.values()) if (isProvider(url)) return true;
+    return false;
+  }
+
   /** Pré-carga só roda quando `fn()` diz que está ocioso (nada tocando, sem teclas recentes). */
   setIdleCheck(fn: () => boolean): void {
     this.idle = fn;
@@ -110,6 +123,7 @@ export class ImageScheduler {
     while (this.low.length > 0 && this.lowInflight.size < this.lowCap() && this.busy() < this.max) {
       const url = this.low.shift() as string;
       if (this.loaded.has(url) || this.failed.has(url)) continue;
+      if (!this.lowGate(url)) { this.low.push(url); this.scheduleLow(1_500); if (this.low.every(u => !this.lowGate(u))) return; continue; }
       const img = this.makeImg();
       this.lowInflight.set(img, url);
       this.lowStarted++;

@@ -29,6 +29,7 @@ export const OWN_TIMEOUT_MS = 15_000;
 export const RETRY_AFTER_MS = 10 * 60_000;
 const POKE_IDLE_MS = 1_500;
 const POKE_PLAYING_MS = 5_000;
+export const BUSY_RETRY_MS = 6_000;
 
 export interface NextUpDeps {
   /** Algo está tocando (ou carregando): o provedor não pode receber pedidos extras. */
@@ -103,9 +104,9 @@ export class NextUpPrefetcher {
   }
 
   /** Pede uma rodada em breve (no máximo uma agendada; mais espaçada durante a reprodução). */
-  poke(): void {
+  poke(delay?: number): void {
     if (this.stopped || this.timer || this.running) return;
-    this.timer = setTimeout(() => { this.timer = undefined; void this.run(); }, this.d.isPlaying() ? POKE_PLAYING_MS : POKE_IDLE_MS);
+    this.timer = setTimeout(() => { this.timer = undefined; void this.run(); }, delay ?? (this.d.isPlaying() ? POKE_PLAYING_MS : POKE_IDLE_MS));
   }
 
   stop(): void {
@@ -136,6 +137,7 @@ export class NextUpPrefetcher {
     this.running = true;
     let providerRuns = 0;
     let deferred = false;
+    let busyDeferred = false;
     try {
       for (const step of this.d.plan()) {
         if (this.stopped) return;
@@ -150,7 +152,7 @@ export class NextUpPrefetcher {
         try {
           const outcome = await this.execute(step);
           if (outcome === 'timeout') { this.stats.timedOut++; this.failedAt.set(step.key, this.d.now()); }
-          else if (outcome === 'aborted') { this.stats.aborted++; deferred = true; }
+          else if (outcome === 'aborted') { this.stats.aborted++; deferred = true; busyDeferred = true; }
           else this.done.add(step.key);
         } catch {
           this.stats.failed++;
@@ -165,7 +167,8 @@ export class NextUpPrefetcher {
       this.running = false;
       // Passos adiados (usuário mexendo, cota de provedor) ou pulados por reprodução voltam na próxima rodada.
       this.lastSignature = deferred ? '' : key;
-      if (deferred) this.poke();
+      // Adiado por trava ocupada/pedido do usuário/aborto: espera mais antes de tentar de novo (não fica batendo a cada 1,5 s).
+      if (deferred) this.poke(busyDeferred ? BUSY_RETRY_MS : undefined);
     }
   }
 }

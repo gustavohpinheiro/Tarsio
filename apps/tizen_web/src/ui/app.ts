@@ -316,6 +316,8 @@ export class App implements Ctx {
         if (!isPlayingNow()) void this.epg.autoRefreshDue(false);
       },
       isPlaying: isPlayingNow,
+      isBusy: () => performance.now() - this.lastInteraction < 1200,
+      providerImageBusy: () => images.providerLowActive(url => this.loader.isProviderUrl(url)),
       refreshControl: () => {
         const playing = isPlayingNow();
         const live = this.playback?.live ?? true;
@@ -420,6 +422,9 @@ export class App implements Ctx {
         warmImages: urls => images.prefetch(urls),
       }),
     });
+    // Pedido do usuário ao provedor toma a vez da pré-busca; capa do mesmo host do provedor só carrega com a pré-busca quieta.
+    this.loader.onPreempt(() => this.nextUp?.abortProvider());
+    images.setLowGate(url => !this.loader.isProviderUrl(url) || !this.loader.prefetchBusy());
     this.playingNow = isPlayingNow;
     this.playback.onChange(() => { this.nextUp?.poke(); this.syncPlaying(); });
     this.exec = new EffectExecutor({
