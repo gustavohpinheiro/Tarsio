@@ -274,7 +274,9 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
 
     // Uma janela de manutenção: fontes em sequência com as notas, sem sobreposição.
     LaunchedEffect(Unit) {
-        core.refreshEpgIfStale()
+        // Não abre conexão com o provedor ao reabrir o app já reproduzindo.
+        val playingAtStart = app.playback.status.value.active || core.state.value.screen == ScreenId.PLAYER
+        if (!playingAtStart) core.refreshEpgIfStale()
         var automaticImdb = false
         while (true) {
             while (withContext(Dispatchers.IO) { core.imdbStatus().running }) {
