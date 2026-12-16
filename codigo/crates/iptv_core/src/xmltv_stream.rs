@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn comentario_grande_e_procurado_em_tempo_linear() {
         let mut xml = b"<tv><!--".to_vec();
-        xml.extend(std::iter::repeat(b'x').take(4 * 1024 * 1024));
+        xml.extend(std::iter::repeat_n(b'x', 4 * 1024 * 1024));
         xml.extend_from_slice(b"--><channel id='a'><display-name>A</display-name></channel></tv>");
         let started = std::time::Instant::now();
         let (items, incomplete, _) = collect(&xml, 64);
