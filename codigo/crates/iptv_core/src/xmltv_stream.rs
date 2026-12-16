@@ -28,6 +28,8 @@ pub struct XmltvStream {
     bracket: usize,
     /// Itens descartados por XML malformado dentro do próprio elemento.
     skipped: u64,
+    /// Itens entregues até agora: guia em que tudo foi descartado é inválido, não vazio.
+    produced: u64,
 }
 
 impl XmltvStream {
@@ -48,7 +50,9 @@ impl XmltvStream {
         } else {
             self.buf.extend_from_slice(bytes);
         }
-        self.parse_available()
+        let items = self.parse_available()?;
+        self.produced += items.len() as u64;
+        Ok(items)
     }
 
     /// Valida a terminação do gzip e informa se o fechamento de `tv` estava ausente.
@@ -63,7 +67,9 @@ impl XmltvStream {
             self.buf.extend_from_slice(gz.get_ref());
         }
         let items = self.parse_available()?;
+        self.produced += items.len() as u64;
         if !self.root_seen { return Err(XmltvError::Xml("raiz XMLTV ausente".into())); }
+        if self.produced == 0 && self.skipped > 0 { return Err(XmltvError::Xml("nenhum elemento XMLTV válido".into())); }
         Ok((items, !self.root_closed))
     }
 
@@ -284,6 +290,16 @@ mod tests {
         let (items, _, skipped) = collect(xml, 7);
         assert_eq!(skipped, 1);
         assert!(items.iter().any(|i| matches!(i, XmltvItem::Channel(c) if c.id == "ok")));
+    }
+
+    #[test]
+    fn guia_inteiro_ilegivel_e_erro_e_nao_guia_vazio() {
+        let mut stream = XmltvStream::default();
+        let mut bytes = b"<tv><channel id=\"a\"><display-name>Not".to_vec();
+        bytes.extend_from_slice(&[0xed, 0x63, 0x69, 0x61]);
+        bytes.extend_from_slice(b"s</display-name></channel></tv>");
+        stream.push(&bytes).unwrap();
+        assert!(stream.finish().is_err());
     }
 
     #[test]
