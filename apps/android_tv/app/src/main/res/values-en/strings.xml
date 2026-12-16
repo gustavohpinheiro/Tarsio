@@ -146,8 +146,8 @@
     <string name="source_removed">The server could not find the source.</string>
     <string name="fault_http_other">The server answered with an error.</string>
     <string name="fault_codec">This device cannot play this video or audio format (codec).</string>
-    <string name="fault_network">Connection to the server failed. Check your internet.</string>
-    <string name="fault_timeout">The server took too long to respond.</string>
+    <string name="fault_network">No connection to the server. Check your internet and the source address.</string>
+    <string name="fault_timeout">Timed out: the server took too long to respond or send the data.</string>
     <string name="fault_other">This content could not be played.</string>
     <string name="last_live_title">Reopen the last channel?</string>
     <string name="last_live_body" formatted="true">You were watching %1$s.</string>
@@ -446,4 +446,6 @@
     <string name="player_next">Next</string>
     <string name="player_last_channel">Last channel</string>
     <string name="player_statistics">Statistics</string>
+    <string name="source_url_invalid">Enter a valid http(s) URL.</string>
+    <string name="fault_server_closed">The server closed the connection before the download finished. Try again.</string>
 </resources>

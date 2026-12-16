@@ -12,6 +12,7 @@ use iptv_core::netpolicy::NetPolicy;
 use url::Url;
 
 use crate::dns::{tls_config, ConfigurableResolver, DnsHandle};
+use crate::diag::{self, CountingReader, TransferProbe};
 use crate::error::{map_io, map_ureq, NetError};
 
 /// Limite do corpo de uma lista/EPG: 512 MiB.
@@ -21,9 +22,12 @@ const MAX_REDIRECTS: u32 = 5;
 /// Configuração do cliente.
 #[derive(Debug, Clone)]
 pub struct NetConfig {
-    /// Tempo-limite total de uma requisição.
+    /// Tempo-limite total de uma requisição pequena (API) e de espera pelos cabeçalhos da resposta.
     pub timeout: Duration,
     pub connect_timeout: Duration,
+    /// Tempo-limite do download do corpo de listas, EPG e catálogos grandes. Fica à parte de
+    /// `timeout`: uma lista de dezenas de MB em rede lenta não cabe em 30 s.
+    pub body_timeout: Duration,
     /// User-agent padrão (cada fonte pode sobrescrever).
     pub user_agent: String,
     /// DNS usado em todas as conexões (compartilhado: trocar o modo vale para todos os clientes).
@@ -35,6 +39,7 @@ impl Default for NetConfig {
         Self {
             timeout: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
+            body_timeout: Duration::from_secs(15 * 60),
             user_agent: "iptv-player/0.1".to_string(),
             dns: DnsHandle::default(),
         }
@@ -96,7 +101,10 @@ pub enum ConditionalM3u {
 }
 
 pub struct HttpClient {
+    /// Requisições pequenas (APIs): limite total curto.
     agent: ureq::Agent,
+    /// Downloads grandes: limite por fase (conexão, cabeçalhos) e um prazo longo só para o corpo.
+    bulk: ureq::Agent,
     policy: NetPolicy,
     /// Únicos hosts (qualquer esquema) com os quais o cliente conversa.
     hosts: BTreeSet<String>,
@@ -119,26 +127,39 @@ impl HttpClient {
                 }
             }
         }
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            // Redirecionamentos são tratados à mão para reaplicar a política a cada salto.
-            .max_redirects(0)
-            .timeout_global(Some(cfg.timeout))
-            .timeout_connect(Some(cfg.connect_timeout))
-            .user_agent(cfg.user_agent.clone())
-            // Sem proxy implícito do ambiente: o destino é sempre o host da fonte.
-            .proxy(None)
-            // TLS: rustls com provedor `ring` (sem aws-lc-rs), para compilar para Android.
-            .tls_config(tls_config())
+        let base = || {
+            ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                // Redirecionamentos são tratados à mão para reaplicar a política a cada salto.
+                .max_redirects(0)
+                .timeout_connect(Some(cfg.connect_timeout))
+                .user_agent(cfg.user_agent.clone())
+                // Sem proxy implícito do ambiente: o destino é sempre o host da fonte.
+                .proxy(None)
+                // TLS: rustls com provedor `ring` (sem aws-lc-rs), para compilar para Android.
+                .tls_config(tls_config())
+        };
+        let api_config = base().timeout_global(Some(cfg.timeout)).build();
+        // O limite global de 30 s também valia para ler o corpo: uma lista de ~80 MB em rede lenta
+        // (tablet) era cortada no meio. Aqui cada fase tem o seu prazo.
+        let bulk_config = base()
+            .timeout_send_request(Some(cfg.timeout))
+            .timeout_recv_response(Some(cfg.timeout))
+            .timeout_recv_body(Some(cfg.body_timeout))
             .build();
         // Resolvedor próprio: DNS do sistema ou DoH/UDP escolhido pelo usuário.
-        let agent = ureq::Agent::with_parts(
-            config,
-            ureq::unversioned::transport::DefaultConnector::default(),
-            ConfigurableResolver::new(cfg.dns.clone()),
-        );
+        let make = |config| {
+            ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::default(),
+                ConfigurableResolver::new(cfg.dns.clone()),
+            )
+        };
+        let agent = make(api_config);
+        let bulk = make(bulk_config);
         Self {
             agent,
+            bulk,
             policy: NetPolicy::from_sources(sources),
             hosts,
             cfg,
@@ -206,9 +227,9 @@ impl HttpClient {
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
             let mut req = if head {
-                self.agent.head(current.as_str())
+                self.bulk.head(current.as_str())
             } else {
-                self.agent.get(current.as_str())
+                self.bulk.get(current.as_str())
             };
             if let Some(ua) = &opts.user_agent {
                 req = req.header("User-Agent", ua);
@@ -343,22 +364,35 @@ impl HttpClient {
             Fetched::NotModified => return Ok(ConditionalM3u::NotModified),
             Fetched::Body { reader, meta } => (reader, meta),
         };
-        let body = CancelReader::new(body, Arc::clone(cancel));
-        let mut reader = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
-        let mut bytes = Vec::new(); let mut chunk = [0u8; 16 * 1024];
-        let mut first = 2166136261u32; let mut second = 0x9e3779b9u32;
-        loop {
-            let n = reader.read(&mut chunk).map_err(|e| map_io(&e))?;
-            if n == 0 { break; }
-            if bytes.len().saturating_add(n) > MAX_BODY as usize { return Err(NetError::Unsupported("lista grande demais".into())); }
-            for &b in &chunk[..n] {
-                first = (first ^ u32::from(b)).wrapping_mul(16777619);
-                second = (second ^ (u32::from(b) + 1)).wrapping_mul(2246822519);
+        let probe = TransferProbe::new(meta.length);
+        let body = CancelReader::new(CountingReader::new(body, probe.clone()), Arc::clone(cancel));
+        let read = || -> Result<(Vec<u8>, String), NetError> {
+            let mut reader = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
+            let mut bytes = Vec::new(); let mut chunk = [0u8; 16 * 1024];
+            let mut first = 2166136261u32; let mut second = 0x9e3779b9u32;
+            loop {
+                let n = reader.read(&mut chunk).map_err(|e| map_io(&e))?;
+                if n == 0 { break; }
+                if bytes.len().saturating_add(n) > MAX_BODY as usize { return Err(NetError::Unsupported("lista grande demais".into())); }
+                for &b in &chunk[..n] {
+                    first = (first ^ u32::from(b)).wrapping_mul(16777619);
+                    second = (second ^ (u32::from(b) + 1)).wrapping_mul(2246822519);
+                }
+                bytes.extend_from_slice(&chunk[..n]);
             }
-            bytes.extend_from_slice(&chunk[..n]);
+            let fingerprint = format!("{}:{first:x}:{second:x}", bytes.len());
+            Ok((bytes, fingerprint))
+        };
+        match read() {
+            Ok((bytes, fingerprint)) => {
+                diag::log(&probe.report("download da lista", "ok"));
+                Ok(ConditionalM3u::Body { bytes, meta, fingerprint })
+            }
+            Err(e) => {
+                diag::log(&probe.report("download da lista", e.label()));
+                Err(e)
+            }
         }
-        let fingerprint = format!("{}:{first:x}:{second:x}", bytes.len());
-        Ok(ConditionalM3u::Body { bytes, meta, fingerprint })
     }
 
     fn fetch_m3u_inner(
@@ -384,14 +418,23 @@ impl HttpClient {
             ));
         }
         let body = self.get(&source.url, opts)?;
+        let probe = TransferProbe::new(None);
+        let body: Box<dyn Read + Send> = Box::new(CountingReader::new(body, probe.clone()));
         let body: Box<dyn Read + Send> = match cancel {
             Some(flag) => Box::new(CancelReader::new(body, Arc::clone(flag))),
             None => body,
         };
-        let mut r = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
-        let mut bytes = Vec::new();
-        r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
-        Ok(bytes)
+        let result = (|| -> Result<Vec<u8>, NetError> {
+            let mut r = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
+            let mut bytes = Vec::new();
+            r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
+            Ok(bytes)
+        })();
+        match &result {
+            Ok(_) => diag::log(&probe.report("download da lista", "ok")),
+            Err(e) => diag::log(&probe.report("download da lista", e.label())),
+        }
+        result
     }
 
     /// Abre um XMLTV em fluxo; `.gz` é detectado pelos bytes mágicos.

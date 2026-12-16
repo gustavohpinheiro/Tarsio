@@ -43,6 +43,10 @@ impl RuntimeError {
     /// Código estável do núcleo para apresentação de falhas de atualização.
     pub fn diagnostic_code(&self) -> &'static str {
         use iptv_core::diagnostics::{diagnostic_key, DiagnosticEvidence};
+        // Conexão encerrada no meio da resposta: código próprio, distinto de "sem rede" e de tempo esgotado.
+        if matches!(self, RuntimeError::Net(NetError::ConnectionClosed)) {
+            return "server_closed";
+        }
         let (message, http_status) = match self {
             RuntimeError::Net(NetError::Http(status)) => (String::new(), Some(*status)),
             RuntimeError::Net(NetError::Dns) => ("dns".into(), None),

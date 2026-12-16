@@ -23,6 +23,27 @@ use iptv_ratings::Kind as RatingKind;
 use iptv_runtime::{Runtime, RuntimeEvent};
 use iptv_store::{PageOpts, Store, DEFAULT_PROFILE_ID};
 
+/// Nome que a migração do armazenamento dá ao perfil inicial.
+const SEEDED_PROFILE_NAME: &str = "Padrão";
+
+/// Diagnóstico de rede no logcat (tag `TarsioNet`). As linhas nunca têm URL, usuário nem senha.
+#[cfg(target_os = "android")]
+fn net_diagnostic_log(message: &str) {
+    use std::ffi::CString;
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(priority: i32, tag: *const std::os::raw::c_char, text: *const std::os::raw::c_char) -> i32;
+    }
+    const WARN: i32 = 5;
+    if let (Ok(tag), Ok(text)) = (CString::new("TarsioNet"), CString::new(message.replace('\0', " "))) {
+        // SAFETY: ponteiros para strings C válidas e terminadas em NUL durante a chamada.
+        unsafe { __android_log_write(WARN, tag.as_ptr(), text.as_ptr()); }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn net_diagnostic_log(_message: &str) {}
+
 pub use types::*;
 
 uniffi::setup_scaffolding!();
@@ -481,6 +502,7 @@ impl Engine {
             ..NetConfig::default()
         };
         let dns = cfg.dns.clone();
+        iptv_net::set_log_hook(net_diagnostic_log);
         let rt = Runtime::open(
             &Runtime::db_path_in(&dir),
             Arc::new(VaultAdapter(secrets)),
@@ -756,6 +778,9 @@ impl Engine {
             })?;
         src.name = name_or(name, &src.url);
         src.url = url.trim().trim_end_matches('/').to_string();
+        if matches!(src.kind, SourceKind::M3uUrl | SourceKind::Xtream) && !url::is_http(&src.url) {
+            return Err(FfiError::Invalid { detail: "informe uma URL http(s)".into() });
+        }
         if src.kind == SourceKind::Xtream {
             src.username = username.map(|u| u.trim().to_string());
             if let Some(p) = password.filter(|p| !p.is_empty()) {
@@ -2705,6 +2730,26 @@ impl Engine {
                 Ok(out)
             })
             .map_err(Into::into)
+    }
+
+    /// Troca o nome semeado do perfil padrão ("Padrão") pelo do idioma do sistema, uma única vez e só
+    /// numa instalação ainda sem fontes e com um único perfil (perfis que o usuário editou não mudam).
+    /// Devolve `true` se renomeou.
+    pub fn localize_default_profile(&self, system_tag: String) -> Res<bool> {
+        const KEY: &str = "default_profile_localized";
+        if self.rt.read(|st| st.get_setting(KEY))?.is_some() { return Ok(false); }
+        let name = i18n::t(iptv_app::onboarding::suggested_language(&system_tag), "profile.default").to_string();
+        let untouched = self.rt.read(|st| -> Result<bool, iptv_store::StoreError> {
+            let profiles = st.profiles()?;
+            Ok(profiles.len() == 1 && profiles[0].id == DEFAULT_PROFILE_ID && profiles[0].name == SEEDED_PROFILE_NAME && st.sources()?.is_empty())
+        })?;
+        let rename = untouched && name != SEEDED_PROFILE_NAME;
+        self.rt.write(|st| -> Result<(), iptv_store::StoreError> {
+            if rename { st.rename_profile(DEFAULT_PROFILE_ID, &name)?; }
+            st.set_setting(KEY, "1")
+        })?;
+        if rename && self.profile_id() == DEFAULT_PROFILE_ID { self.select_profile(DEFAULT_PROFILE_ID)?; }
+        Ok(rename)
     }
 
     pub fn add_profile(&self, name: String) -> Res<i64> {

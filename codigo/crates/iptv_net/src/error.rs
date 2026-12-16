@@ -23,6 +23,9 @@ pub enum NetError {
     Tls,
     #[error("falha ao conectar")]
     Connect,
+    /// O servidor (ou algo no caminho) encerrou a conexão no meio da resposta.
+    #[error("conexão encerrada pelo servidor")]
+    ConnectionClosed,
     #[error("redirecionamentos demais")]
     TooManyRedirects,
     #[error("resposta maior que o limite permitido")]
@@ -36,6 +39,24 @@ pub enum NetError {
 }
 
 impl NetError {
+    /// Rótulo estável (sem dados sensíveis) para diagnóstico em log.
+    pub fn label(&self) -> &'static str {
+        match self {
+            NetError::Timeout => "tempo_esgotado",
+            NetError::ConnectionClosed => "conexao_encerrada",
+            NetError::Connect => "sem_conexao",
+            NetError::Dns => "dns",
+            NetError::Tls => "tls",
+            NetError::Http(_) => "http",
+            NetError::TooLarge => "grande_demais",
+            NetError::TooManyRedirects => "redirecionamentos",
+            NetError::Policy(_) | NetError::HostNotAllowed { .. } => "politica",
+            NetError::Io(_) => "io",
+            NetError::Parse(_) => "resposta_invalida",
+            NetError::Unsupported(_) => "nao_suportado",
+        }
+    }
+
     /// Equivalente em `PlaybackError`, quando existe um.
     pub fn playback_error(&self) -> Option<PlaybackError> {
         match self {
@@ -64,6 +85,12 @@ impl NetError {
                 Fault::Network,
                 "Não foi possível conectar ao servidor.".to_string(),
                 "Verifique a internet e se o endereço e a porta da fonte estão corretos.",
+                true,
+            ),
+            NetError::ConnectionClosed => (
+                Fault::Network,
+                "O servidor encerrou a conexão antes de terminar a resposta.".to_string(),
+                "Tente novamente em instantes; se persistir, confira a lista com o provedor.",
                 true,
             ),
             NetError::TooManyRedirects => (
@@ -126,12 +153,20 @@ pub(crate) fn map_io(e: &std::io::Error) -> NetError {
     use std::io::ErrorKind::*;
     match e.kind() {
         TimedOut | WouldBlock => NetError::Timeout,
-        ConnectionRefused | ConnectionReset | ConnectionAborted | NotConnected => NetError::Connect,
+        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof => NetError::ConnectionClosed,
+        ConnectionRefused | NotConnected => NetError::Connect,
         _ => from_text(&e.to_string()),
     }
 }
 
 fn from_text(msg: &str) -> NetError {
+    let lower = msg.to_ascii_lowercase();
+    if ["connection closed", "closed before", "unexpected eof", "unexpected end of file", "end of file", "reset by peer", "broken pipe", "connection aborted", "incomplete"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return NetError::ConnectionClosed;
+    }
     match classify_message(msg) {
         Some(PlaybackError::Timeout) => NetError::Timeout,
         Some(PlaybackError::Dns) => NetError::Dns,

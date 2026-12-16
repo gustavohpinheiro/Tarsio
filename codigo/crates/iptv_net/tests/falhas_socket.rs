@@ -334,3 +334,59 @@ fn loop_de_redirecionamento_tem_limite() {
     );
     handle.join().unwrap();
 }
+
+#[test]
+fn corpo_truncado_vira_conexao_encerrada() {
+    let (url, handle) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n#EXTM3U\n", Duration::ZERO);
+    let err = client(&url).fetch_m3u(&source(url.clone())).unwrap_err();
+    assert_eq!(err, NetError::ConnectionClosed, "erro: {err:?}");
+    handle.join().unwrap();
+}
+
+#[test]
+fn recusa_de_conexao_continua_sendo_falta_de_rede() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/lista", listener.local_addr().unwrap());
+    drop(listener);
+    let err = client(&url).fetch_m3u(&source(url.clone())).unwrap_err();
+    assert!(matches!(err, NetError::Connect), "erro: {err:?}");
+}
+
+/// Regressão: o limite de 30 s valia também para ler o corpo; uma lista grande em rede lenta era
+/// cortada. O corpo agora tem prazo próprio (`body_timeout`), enquanto `timeout` vale só para
+/// conexão e cabeçalhos.
+#[test]
+fn download_lento_maior_que_o_timeout_de_resposta_conclui() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/lista", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = socket.read(&mut [0; 2048]);
+        let line = "#EXTINF:-1,Canal\nhttp://example.invalid/1.ts\n";
+        let parts = 6;
+        let body_len = "#EXTM3U\n".len() + line.len() * parts;
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n#EXTM3U\n").unwrap();
+        for _ in 0..parts {
+            socket.write_all(line.as_bytes()).unwrap();
+            socket.flush().unwrap();
+            thread::sleep(Duration::from_millis(400));
+        }
+    });
+    let cfg = NetConfig { timeout: Duration::from_millis(1000), connect_timeout: Duration::from_millis(1000), ..NetConfig::default() };
+    let http = HttpClient::new(&[source(url.clone())], cfg);
+    let started = Instant::now();
+    let playlist = http.fetch_m3u(&source(url.clone())).unwrap();
+    assert!(started.elapsed() > Duration::from_millis(1000), "o teste precisa passar do timeout de resposta");
+    assert_eq!(playlist.channels("falhas").len(), 6);
+    handle.join().unwrap();
+}
+
+#[test]
+fn corpo_que_passa_do_prazo_do_corpo_vira_tempo_esgotado() {
+    let (url, handle) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n#EXTM3U\n", Duration::from_millis(3000));
+    let cfg = NetConfig { body_timeout: Duration::from_millis(800), ..NetConfig::default() };
+    let http = HttpClient::new(&[source(url.clone())], cfg);
+    let err = http.get_bytes(&url, &RequestOpts::default()).unwrap_err();
+    assert_eq!(err, NetError::Timeout, "erro: {err:?}");
+    handle.join().unwrap();
+}

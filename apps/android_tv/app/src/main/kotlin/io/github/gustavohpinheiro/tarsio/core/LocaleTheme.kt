@@ -13,6 +13,7 @@ fun sourceFailureResource(code: String?): Int? = when (code) {
     "dns" -> R.string.fault_dns
     "timeout" -> R.string.fault_timeout
     "network" -> R.string.fault_network
+    "server_closed" -> R.string.fault_server_closed
     "auth", "forbidden" -> R.string.source_access_denied
     "removed" -> R.string.source_removed
     "provider_down" -> R.string.source_provider_down
@@ -39,6 +40,7 @@ object CoreError {
     const val MISSING_SECRET = "ERR:MISSING_SECRET"
     const val CANCELLED = "ERR:CANCELLED"
     const val GENERIC = "ERR:GENERIC"
+    const val SOURCE_URL_INVALID = "ERR:SOURCE_URL_INVALID"
 }
 
 /** Mapeia exceções tipadas da UniFFI para códigos de erro localizáveis sem ler texto português cru. */

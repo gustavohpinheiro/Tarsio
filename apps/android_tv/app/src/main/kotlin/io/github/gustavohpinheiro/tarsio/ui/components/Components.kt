@@ -793,6 +793,7 @@ fun resolveCoreText(raw: String): String = when (raw) {
     CoreError.AUTH_FAILED -> stringResource(R.string.err_auth_failed)
     CoreError.MISSING_SECRET -> stringResource(R.string.err_missing_secret)
     CoreError.CANCELLED -> stringResource(R.string.err_cancelled)
+    CoreError.SOURCE_URL_INVALID -> stringResource(R.string.source_url_invalid)
     CoreError.GENERIC -> stringResource(R.string.err_generic)
     else -> raw
 }

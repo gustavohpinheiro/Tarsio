@@ -626,7 +626,7 @@ impl Runtime {
                 http.allow_host(&h);
             }
             let body = match http.fetch_xmltv_with(&src.url, &RequestOpts::default()) {
-                Err(iptv_net::NetError::Connect) if !cancel.load(Ordering::Relaxed) => {
+                Err(iptv_net::NetError::Connect | iptv_net::NetError::ConnectionClosed) if !cancel.load(Ordering::Relaxed) => {
                     // Uma conexão interrompida antes dos cabeçalhos pode ser transitória.
                     // Repete uma única vez, sem repetir autenticação ou erros de formato.
                     std::thread::sleep(Duration::from_millis(100));

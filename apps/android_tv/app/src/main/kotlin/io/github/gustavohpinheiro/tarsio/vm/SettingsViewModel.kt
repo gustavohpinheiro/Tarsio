@@ -7,6 +7,7 @@ import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.TvCore
 import io.github.gustavohpinheiro.tarsio.core.coreErrorCode
+import io.github.gustavohpinheiro.tarsio.core.isHttpUrl
 import io.github.gustavohpinheiro.tarsio.core.readThemePref
 import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.core.writeThemePref
@@ -217,8 +218,20 @@ class SettingsViewModel(
     }
 
     // ---- fontes e listas ligáveis
-    fun addM3u(name: String, url: String, userAgent: String?, ok: String, altServer: String? = null) =
-        run(ok, reload = true) {
+    /** Endereço de fonte vazio ou que não é http(s): erro claro, sem chamar o núcleo. */
+    private fun rejectInvalidUrl(url: String): Boolean {
+        if (isHttpUrl(url)) return false
+        showMessage(CoreError.SOURCE_URL_INVALID)
+        return true
+    }
+
+    fun addM3u(name: String, url: String, userAgent: String?, ok: String, altServer: String? = null) {
+        if (rejectInvalidUrl(url)) return
+        addM3uChecked(name, url, userAgent, ok, altServer)
+    }
+
+    private fun addM3uChecked(name: String, url: String, userAgent: String?, ok: String, altServer: String?) =
+        run(ok, reload = true, invalidCode = CoreError.SOURCE_URL_INVALID) {
             val id = core.addSourceM3u(name, url, userAgent?.ifBlank { null })
             applyAltServer(id, altServer, current = null)
         }
@@ -231,7 +244,20 @@ class SettingsViewModel(
         userAgent: String?,
         ok: String,
         altServer: String? = null,
-    ) = run(ok, reload = true) {
+    ) {
+        if (rejectInvalidUrl(baseUrl)) return
+        addXtreamChecked(name, baseUrl, user, password, userAgent, ok, altServer)
+    }
+
+    private fun addXtreamChecked(
+        name: String,
+        baseUrl: String,
+        user: String,
+        password: String,
+        userAgent: String?,
+        ok: String,
+        altServer: String?,
+    ) = run(ok, reload = true, invalidCode = CoreError.SOURCE_URL_INVALID) {
         val id = core.addSourceXtream(name, baseUrl, user, password, userAgent?.ifBlank { null })
         applyAltServer(id, altServer, current = null)
     }
@@ -252,7 +278,22 @@ class SettingsViewModel(
         userAgent: String?,
         ok: String,
         altServer: String? = null,
-    ) = run(ok, reload = true) {
+    ) {
+        val kind = core.state.value.sources.firstOrNull { it.id == id }?.kind
+        if (kind != uniffi.iptv_ffi.SourceType.M3U_FILE && rejectInvalidUrl(url)) return
+        updateSourceChecked(id, name, url, user, password, userAgent, ok, altServer)
+    }
+
+    private fun updateSourceChecked(
+        id: String,
+        name: String,
+        url: String,
+        user: String?,
+        password: String?,
+        userAgent: String?,
+        ok: String,
+        altServer: String?,
+    ) = run(ok, reload = true, invalidCode = CoreError.SOURCE_URL_INVALID) {
         core.updateSource(id, name, url, user, password, userAgent?.ifBlank { null })
         applyAltServer(id, altServer, current = core.altServer(id))
     }

@@ -146,8 +146,8 @@
     <string name="source_removed">El servidor no encontró la fuente.</string>
     <string name="fault_http_other">El servidor respondió con un error.</string>
     <string name="fault_codec">Este dispositivo no reproduce el formato (códec) de este video o audio.</string>
-    <string name="fault_network">Falló la conexión con el servidor. Revisa tu internet.</string>
-    <string name="fault_timeout">El servidor tardó demasiado en responder.</string>
+    <string name="fault_network">Sin conexión con el servidor. Revisa tu internet y la dirección de la fuente.</string>
+    <string name="fault_timeout">Tiempo agotado: el servidor tardó demasiado en responder o enviar los datos.</string>
     <string name="fault_other">No se pudo reproducir este contenido.</string>
     <string name="last_live_title">¿Reabrir el último canal?</string>
     <string name="last_live_body" formatted="true">Estabas viendo %1$s.</string>
@@ -446,4 +446,6 @@
     <string name="player_next">Siguiente</string>
     <string name="player_last_channel">Último canal</string>
     <string name="player_statistics">Estadísticas</string>
+    <string name="source_url_invalid">Introduce una URL http(s) válida.</string>
+    <string name="fault_server_closed">El servidor cerró la conexión antes de terminar la descarga. Inténtalo de nuevo.</string>
 </resources>
