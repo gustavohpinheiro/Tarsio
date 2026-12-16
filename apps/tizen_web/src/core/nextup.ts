@@ -12,13 +12,15 @@
  */
 
 import { recordTiming } from './timings';
+import { cancellation } from './net';
 
 export type StepClass = 'provider' | 'own';
 
 export interface NextUpStep {
   key: string;
   cls: StepClass;
-  run(): Promise<void> | void;
+  /** Recebe um sinal: o passo precisa repassá-lo à rede; ele aborta no tempo limite e quando a reprodução começa. */
+  run(signal: AbortSignal): Promise<void> | void;
 }
 
 export const PROVIDER_PER_RUN = 2;
@@ -40,17 +42,12 @@ export interface NextUpDeps {
   now(): number;
 }
 
-export interface NextUpStats { ran: number; providerRan: number; skippedPlaying: number; failed: number; timedOut: number }
+export interface NextUpStats { ran: number; providerRan: number; skippedPlaying: number; failed: number; timedOut: number; aborted: number }
 
-function withTimeout(work: Promise<void> | void, ms: number): Promise<'ok' | 'timeout'> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve('timeout'), ms);
-    Promise.resolve(work).then(() => { clearTimeout(timer); resolve('ok'); }, error => { clearTimeout(timer); reject(error); });
-  });
-}
+type Outcome = 'ok' | 'timeout' | 'aborted';
 
 export class NextUpPrefetcher {
-  readonly stats: NextUpStats = { ran: 0, providerRan: 0, skippedPlaying: 0, failed: 0, timedOut: 0 };
+  readonly stats: NextUpStats = { ran: 0, providerRan: 0, skippedPlaying: 0, failed: 0, timedOut: 0, aborted: 0 };
   private done = new Set<string>();
   private failedAt = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,8 +57,39 @@ export class NextUpPrefetcher {
   /** Quantos passos de provedor estão em andamento: sempre 0 ou 1 (e 0 com algo tocando). */
   providerActive = 0;
   maxProviderActive = 0;
+  /** Passo de provedor em andamento (para `abortProvider`). */
+  private providerCtl: { abort(): void } | null = null;
+  private providerAborted = false;
 
   constructor(private readonly d: NextUpDeps) {}
+
+  /** A reprodução começou: cancela o pedido de provedor em andamento (o passo termina de verdade antes de qualquer outro). */
+  abortProvider(): void {
+    if (this.providerCtl) { this.providerAborted = true; this.providerCtl.abort(); }
+  }
+
+  /**
+   * Roda o passo com o sinal de cancelamento. No tempo limite aborta e CONTINUA esperando a promessa terminar de
+   * verdade: só depois o passo deixa de contar como ativo e o próximo pode começar (nunca 2 conexões ao provedor).
+   */
+  private async execute(step: NextUpStep): Promise<Outcome> {
+    const ctl = cancellation();
+    const provider = step.cls === 'provider';
+    let timedOut = false;
+    if (provider) { this.providerCtl = ctl; this.providerAborted = false; }
+    const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, provider ? PROVIDER_TIMEOUT_MS : OWN_TIMEOUT_MS);
+    try {
+      await step.run(ctl.signal);
+      return 'ok';
+    } catch (error) {
+      if (timedOut) return 'timeout';
+      if (provider && this.providerAborted) return 'aborted';
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (this.providerCtl === ctl) this.providerCtl = null;
+    }
+  }
 
   /** Pede uma rodada em breve (no máximo uma agendada; mais espaçada durante a reprodução). */
   poke(): void {
@@ -109,8 +137,9 @@ export class NextUpPrefetcher {
         const start = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (step.cls === 'provider') { this.providerActive++; this.maxProviderActive = Math.max(this.maxProviderActive, this.providerActive); }
         try {
-          const outcome = await withTimeout(step.run(), step.cls === 'provider' ? PROVIDER_TIMEOUT_MS : OWN_TIMEOUT_MS);
+          const outcome = await this.execute(step);
           if (outcome === 'timeout') { this.stats.timedOut++; this.failedAt.set(step.key, this.d.now()); }
+          else if (outcome === 'aborted') { this.stats.aborted++; deferred = true; }
           else this.done.add(step.key);
         } catch {
           this.stats.failed++;
@@ -151,7 +180,7 @@ export interface NextUpInput {
   tmdbEnabled: boolean;
   hasMeta(id: string): boolean;
   hasSeasonMeta(seriesId: string, season: number): boolean;
-  loadSeries(seriesId: string): Promise<void>;
+  loadSeries(seriesId: string, signal: AbortSignal): Promise<void>;
   loadMeta(id: string): Promise<void>;
   loadSeason(seriesId: string, season: number): Promise<void>;
   warmImages(urls: (string | null | undefined)[]): void;
@@ -166,7 +195,7 @@ export function buildNextUpPlan(i: NextUpInput): NextUpStep[] {
   const forEpisode = (episodeId: string, sid: string | null): void => {
     if (!sid) return;
     if (!i.seriesLoaded(sid)) {
-      add({ key: `series:${sid}`, cls: 'provider', run: () => i.loadSeries(sid) });
+      add({ key: `series:${sid}`, cls: 'provider', run: signal => i.loadSeries(sid, signal) });
       return;
     }
     const next = i.nextOf(episodeId);

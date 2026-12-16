@@ -136,6 +136,20 @@ export class App implements Ctx {
   private bootContinue: (() => void) | null = null;
   /** Pré-busca ociosa do próximo episódio e de "Continuar assistindo" (nunca toca no provedor com algo tocando). */
   private nextUp: NextUpPrefetcher | null = null;
+  private playingNow: () => boolean = () => false;
+  private prefetchWasPlaying = false;
+  private sourcesKey = '';
+
+  /** Quando a reprodução começa, nenhum pedido de pré-busca (provedor ou imagem) pode continuar competindo com o vídeo. */
+  private syncPlaying(): void {
+    const playing = this.playingNow();
+    if (playing && !this.prefetchWasPlaying) {
+      this.nextUp?.abortProvider();
+      this.loader?.abortHomePrefetch();
+      images.suspendPrefetch();
+    }
+    this.prefetchWasPlaying = playing;
+  }
 
   constructor() {
     this.statusEl = h('div', { class: 'status-bar' });
@@ -238,6 +252,7 @@ export class App implements Ctx {
       nowSec: () => this.nowSec(),
       localDir: () => this.prefs().imdbDir ?? '',
       onChange: () => this.onImdbChange(),
+      light: () => this.isLight(),
       ...(isTizen() ? { runWorker: (plan, meta, signal, progress, automatic) => this.loader.runRatingsInWorker(plan, meta, signal, progress, automatic) } : {}),
       autoAllowed: () => this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !['loading', 'buffering', 'playing', 'paused'].includes(this.playback?.state ?? 'idle') && performance.now() - this.lastInteraction >= 180_000,
     });
@@ -399,13 +414,14 @@ export class App implements Ctx {
         tmdbEnabled: this.tmdb.hasDetailKey(),
         hasMeta: id => { const m = metaNow(id); return !!m && m.origin !== 'provider'; },
         hasSeasonMeta: (sid, season) => !!metaNow(sid)?.seasons?.find(s => s.season === season)?.tmdb_loaded,
-        loadSeries: id => this.loader.ensureSeriesInfo(id),
+        loadSeries: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
         loadMeta: async id => { await this.tmdb.fetchItemMetadata(id, getLang()); },
         loadSeason: async (sid, season) => { await this.tmdb.fetchSeasonMetadata(sid, season, getLang()); },
         warmImages: urls => images.prefetch(urls),
       }),
     });
-    this.playback.onChange(() => this.nextUp?.poke());
+    this.playingNow = isPlayingNow;
+    this.playback.onChange(() => { this.nextUp?.poke(); this.syncPlaying(); });
     this.exec = new EffectExecutor({
       core,
       store: this.store,
@@ -961,13 +977,14 @@ export class App implements Ctx {
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
-    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
+    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       try { this.core.raw.select_profile_with_pin(id, pin); }
       finally { this.persistUser(); }
       this.resume.setProfile(id);
+      this.nextUp?.reset();
       this.seedCacheHistory(id);
       this.persistUser();
       this.screenKey = '';
@@ -1116,6 +1133,9 @@ export class App implements Ctx {
 
   refresh(): void {
     this.nextUp?.poke();
+    this.syncPlaying();
+    const sourcesKey = this.core.snapshot().sources.map(s => s.id).join(',');
+    if (sourcesKey !== this.sourcesKey) { this.sourcesKey = sourcesKey; this.nextUp?.reset(); }
     this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();
@@ -1167,6 +1187,7 @@ export class App implements Ctx {
     const previous = this.screen;
     const slide = !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
     previous?.onHide?.();
+    images.clearPrefetch();
     if (slide && previous) {
       previous.el.classList.add('navigation-exit');
       window.setTimeout(() => previous.el.remove(), 220);

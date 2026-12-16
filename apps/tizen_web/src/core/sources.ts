@@ -1724,7 +1724,7 @@ export class SourceLoader {
     }
   }
 
-  private async fetchXtreamDetail(itemId: string, action: 'get_vod_info' | 'get_series_info', param: 'vod_id' | 'series_id'): Promise<string> {
+  private async fetchXtreamDetail(itemId: string, action: 'get_vod_info' | 'get_series_info', param: 'vod_id' | 'series_id', signal?: AbortSignal): Promise<string> {
     const sep = itemId.indexOf(':');
     const sourceId = sep > 0 ? itemId.slice(0, sep) : '';
     const s = this.records.get(sourceId);
@@ -1734,6 +1734,7 @@ export class SourceLoader {
     return this.d.net.fetchText(this.d.core.xtreamUrl(acc.base, acc.user, acc.pass, action, { [param]: raw }), {
       userAgent: s.user_agent || undefined,
       timeoutMs: 30_000,
+      signal,
     });
   }
 
@@ -1835,12 +1836,88 @@ export class SourceLoader {
     this.earlyRecoveryNeeded.delete(source.id);
   }
 
+  /** Séries da casa ainda sem lista de episódios, esperando a vez (uma de cada vez, nunca tocando). */
+  private homeQueue: string[] = [];
+  private homeDraining = false;
+  private homeAbort: AbortController | null = null;
+  private homePrefetchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Máximo de listas pedidas por rodada, tempo limite de cada uma e espera quando algo toca. */
+  static readonly HOME_PREFETCH_PER_ROUND = 6;
+  static readonly HOME_PREFETCH_TIMEOUT_MS = 8_000;
+  static readonly HOME_PREFETCH_RETRY_MS = 5_000;
+  private seriesPending = new Map<string, { promise: Promise<void>; ctl: AbortController; waiters: number }>();
+
+  /**
+   * Pré-busca em fila serial das listas de episódios da casa: uma por vez, adiada enquanto algo toca, com teto por
+   * rodada, tempo limite curto e sinal abortado quando a reprodução começa (`abortHomePrefetch`). Provedores limitam
+   * conexões por conta: nunca pedidos em paralelo nem durante a reprodução.
+   */
   private prefetchHomeEpisodes(): void {
-    for (const id of this.d.homeIds?.() ?? []) if (this.d.core.item(id)?.kind === 'series') void this.ensureSeriesInfo(id).catch(() => undefined);
+    for (const id of this.d.homeIds?.() ?? []) {
+      if (this.d.core.item(id)?.kind !== 'series' || this.d.core.seriesInfo(id)?.loaded || this.homeQueue.includes(id)) continue;
+      this.homeQueue.push(id);
+    }
+    void this.drainHomeEpisodes();
   }
 
-  /** Busca temporadas/episódios e metadados de uma série Xtream sob demanda. */
-  async ensureSeriesInfo(seriesId: string): Promise<void> {
+  /** A reprodução começou: cancela a lista em andamento (a fila espera a reprodução acabar). */
+  abortHomePrefetch(): void {
+    this.homeAbort?.abort();
+  }
+
+  private async drainHomeEpisodes(): Promise<void> {
+    if (this.homeDraining) return;
+    this.homeDraining = true;
+    let done = 0;
+    try {
+      while (this.homeQueue.length && done < SourceLoader.HOME_PREFETCH_PER_ROUND) {
+        if (this.d.isPlaying?.()) break;
+        const id = this.homeQueue.shift() as string;
+        if (this.d.core.seriesInfo(id)?.loaded) continue;
+        const ctl = new AbortController();
+        this.homeAbort = ctl;
+        const timer = setTimeout(() => ctl.abort(), SourceLoader.HOME_PREFETCH_TIMEOUT_MS);
+        try { await this.ensureSeriesInfo(id, ctl.signal); } catch { /* a próxima rodada tenta de novo */ } finally { clearTimeout(timer); if (this.homeAbort === ctl) this.homeAbort = null; }
+        done++;
+      }
+    } finally {
+      this.homeDraining = false;
+      if (this.homeQueue.length && !this.homePrefetchTimer) {
+        // Sobrou fila (algo tocando ou teto da rodada): volta quando der, sem acumular relógios.
+        this.homePrefetchTimer = setTimeout(() => { this.homePrefetchTimer = undefined; void this.drainHomeEpisodes(); }, SourceLoader.HOME_PREFETCH_RETRY_MS);
+      }
+    }
+  }
+
+  /**
+   * Busca temporadas/episódios e metadados de uma série Xtream sob demanda. Pedidos simultâneos da mesma série
+   * compartilham um único pedido; `signal` cancela só este interessado e, se ninguém mais espera, o pedido de rede.
+   */
+  ensureSeriesInfo(seriesId: string, signal?: AbortSignal): Promise<void> {
+    const info = this.d.core.seriesInfo(seriesId);
+    if (!info || info.loaded) return Promise.resolve();
+    if (signal?.aborted) return Promise.reject(new Error('cancelado'));
+    let entry = this.seriesPending.get(seriesId);
+    if (!entry) {
+      const ctl = new AbortController();
+      const created = { promise: undefined as unknown as Promise<void>, ctl, waiters: 0 };
+      created.promise = this.loadSeriesInfo(seriesId, ctl.signal).finally(() => { if (this.seriesPending.get(seriesId) === created) this.seriesPending.delete(seriesId); });
+      this.seriesPending.set(seriesId, created);
+      entry = created;
+    }
+    const shared = entry;
+    shared.waiters++;
+    if (!signal) return shared.promise;
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const release = (): void => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); if (--shared.waiters <= 0) shared.ctl.abort(); } };
+      const onAbort = (): void => { const wasSettled = settled; release(); if (!wasSettled) reject(new Error('cancelado')); };
+      signal.addEventListener('abort', onAbort);
+      shared.promise.then(() => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); resolve(); } }, error => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(error); } });
+    });
+  }
+
+  private async loadSeriesInfo(seriesId: string, signal: AbortSignal): Promise<void> {
     const info = this.d.core.seriesInfo(seriesId);
     if (!info || info.loaded) return;
     const sep = seriesId.indexOf(':');
@@ -1880,7 +1957,8 @@ export class SourceLoader {
       }
       return;
     }
-    const json = await this.fetchXtreamDetail(seriesId, 'get_series_info', 'series_id');
+    const json = await this.fetchXtreamDetail(seriesId, 'get_series_info', 'series_id', signal);
+    if (signal.aborted) throw new Error('cancelado');
     this.d.core.raw.load_series_info(seriesId, json);
   }
 

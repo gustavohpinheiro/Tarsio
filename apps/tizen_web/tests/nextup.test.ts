@@ -98,23 +98,76 @@ describe('executor da pré-busca', () => {
     expect(ran).toEqual(['s1', 's2', 's3']); // nada se repete
   });
 
-  it('tempo limite curto no provedor: desiste, marca para tentar mais tarde e segue', async () => {
-    const ran: string[] = [];
+
+  // passo de provedor que respeita o sinal: rejeita (depois de `settleMs`) quando é abortado
+  const abortable = (signal: AbortSignal, settleMs: number, log: string[], name: string) => new Promise<void>((_, reject) => {
+    log.push('start:' + name);
+    signal.addEventListener('abort', () => setTimeout(() => { log.push('settled:' + name); reject(new Error('cancelado')); }, settleMs));
+  });
+
+  it('tempo limite no provedor: aborta o pedido e só libera o passo (e o próximo) quando a promessa termina de verdade', async () => {
+    const log: string[] = [];
     const { p, tick } = mk(() => [
-      { key: 'lento', cls: 'provider', run: () => new Promise<void>(() => {}) },
-      { key: 'ok', cls: 'own', run: () => { ran.push('ok'); } },
+      { key: 'lento', cls: 'provider', run: signal => abortable(signal, 500, log, 'lento') },
+      { key: 'outro', cls: 'provider', run: () => { log.push('start:outro'); } },
     ], () => false);
     const run = p.run();
-    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 10);
+    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 100);
+    // abortado, mas o pedido ainda não terminou: continua contado como ativo e o segundo passo não começou
+    expect(p.providerActive).toBe(1);
+    expect(log).toEqual(['start:lento']);
+    await vi.advanceTimersByTimeAsync(600);
     await run;
+    expect(log).toEqual(['start:lento', 'settled:lento', 'start:outro']);
+    expect(p.providerActive).toBe(0);
+    expect(p.maxProviderActive).toBe(1);
     expect(p.stats.timedOut).toBe(1);
-    expect(ran).toEqual(['ok']);
     // não repete na hora; repete depois do recuo
+    log.length = 0;
     const again = p.run(); await vi.advanceTimersByTimeAsync(10); await again;
-    expect(p.stats.timedOut).toBe(1);
+    expect(log).toEqual([]);
     tick(11 * 60_000);
-    const later = p.run(); await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 10); await later;
+    const later = p.run(); await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 1_000); await later;
     expect(p.stats.timedOut).toBe(2);
+  });
+
+  it('passo que ignora o sinal e nunca termina trava a fila em vez de abrir uma 2ª conexão', async () => {
+    const log: string[] = [];
+    const { p } = mk(() => [
+      { key: 'preso', cls: 'provider', run: () => new Promise<void>(() => { log.push('start:preso'); }) },
+      { key: 'outro', cls: 'provider', run: () => { log.push('start:outro'); } },
+    ], () => false);
+    void p.run();
+    await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS * 5);
+    expect(log).toEqual(['start:preso']);
+    expect(p.providerActive).toBe(1);
+  });
+
+  it('abortProvider (reprodução começou): cancela o pedido em andamento, não conta como falha e volta quando ocioso', async () => {
+    const log: string[] = [];
+    let playing = false;
+    const { p } = mk(() => [{ key: 's', cls: 'provider', run: signal => abortable(signal, 50, log, 's') }], () => playing);
+    const run = p.run();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(p.providerActive).toBe(1);
+    playing = true;
+    p.abortProvider();
+    await vi.advanceTimersByTimeAsync(60);
+    await run;
+    expect(log).toEqual(['start:s', 'settled:s']);
+    expect(p.stats.aborted).toBe(1);
+    expect(p.stats.failed).toBe(0);
+    expect(p.providerActive).toBe(0);
+    // com algo tocando não recomeça; ocioso, refaz o mesmo passo
+    await p.run();
+    expect(log.length).toBe(2);
+    playing = false;
+    const again = p.run();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(log.slice(2)).toEqual(['start:s']);
+    p.abortProvider();
+    await vi.advanceTimersByTimeAsync(100);
+    await again;
   });
 
   it('falha não derruba os demais passos', async () => {
