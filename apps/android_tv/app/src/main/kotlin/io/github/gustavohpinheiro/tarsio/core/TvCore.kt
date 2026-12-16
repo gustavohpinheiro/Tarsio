@@ -62,6 +62,8 @@ interface TvCore {
     fun dispatch(action: UiAction)
     fun text(key: String): String
     fun suggestedLanguage(systemTag: String): String
+    /** Traduz o nome semeado do perfil padrão uma única vez, sem tocar em perfis editados. */
+    fun localizeDefaultProfile(systemTag: String): Boolean = false
     fun mapKey(code: Int): TvKey?
 
     // ---- catálogo
@@ -330,6 +332,7 @@ class EngineCore(
     override fun dispatch(action: UiAction) = engine.dispatch(action)
     override fun text(key: String) = engine.text(key)
     override fun suggestedLanguage(systemTag: String) = engine.suggestedLanguage(systemTag)
+    override fun localizeDefaultProfile(systemTag: String) = engine.localizeDefaultProfile(systemTag)
 
     override fun mapKey(code: Int): TvKey? = when (val k = engine.mapKey(code.toUInt())) {
         null -> null

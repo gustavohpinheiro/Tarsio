@@ -1240,3 +1240,21 @@ fn recupera_parental_legado_so_com_todos_os_pins() {
     assert!(!e.verify_current_profile_access(1, "0000".into()).unwrap());
     assert!(e.verify_current_profile_access(1, "1111".into()).unwrap());
 }
+
+#[test]
+fn perfil_padrao_e_traduzido_uma_vez_conforme_o_idioma() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    assert!(e.localize_default_profile("en-US".into()).unwrap());
+    assert_eq!(e.profiles().unwrap()[0].name, "Default");
+    // Já aplicado: não repete nem sobrescreve.
+    assert!(!e.localize_default_profile("es-AR".into()).unwrap());
+    assert_eq!(e.profiles().unwrap()[0].name, "Default");
+}
+
+#[test]
+fn perfil_padrao_renomeado_pelo_usuario_nao_e_tocado() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    e.rename_profile(1, "Pessoa".into()).unwrap();
+    assert!(!e.localize_default_profile("en-US".into()).unwrap());
+    assert_eq!(e.profiles().unwrap()[0].name, "Pessoa");
+}

@@ -55,7 +55,7 @@ class SourceFailureResourceTest {
             "network" to R.string.fault_network, "auth" to R.string.source_access_denied,
             "forbidden" to R.string.source_access_denied, "removed" to R.string.source_removed,
             "provider_down" to R.string.source_provider_down, "rate_limited" to R.string.fault_rate_limited,
-            "playlist_invalid" to R.string.fault_playlist_invalid, "unknown" to R.string.err_generic)
+            "playlist_invalid" to R.string.fault_playlist_invalid, "server_closed" to R.string.fault_server_closed, "unknown" to R.string.err_generic)
         expected.forEach { (code, resource) -> assertEquals(resource, sourceFailureResource(code)) }
         assertNull(sourceFailureResource(null))
         assertNull(sourceFailureResource("desconhecido"))

@@ -249,6 +249,8 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
                 val resolved = resolveLanguage(mode, Locale.getDefault().toLanguageTag(), core::suggestedLanguage)
                 if (resolved != core.state.value.language) core.setLanguage(resolved)
             }
+            // Perfil padrão semeado em português: nomeia no idioma do aparelho (uma vez, só se intocado).
+            runCatching { core.localizeDefaultProfile(resolveLanguage(mode, Locale.getDefault().toLanguageTag(), core::suggestedLanguage)) }
         }
         settingsVm.load()
     }

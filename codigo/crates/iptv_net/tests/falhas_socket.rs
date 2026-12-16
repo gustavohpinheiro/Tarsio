@@ -267,6 +267,7 @@ fn gotejamento_lento_nao_ultrapassa_limite_total() {
         &[source(url.clone())],
         NetConfig {
             timeout: Duration::from_millis(1500),
+            body_timeout: Duration::from_millis(1500),
             ..NetConfig::default()
         },
     );
@@ -349,7 +350,8 @@ fn recusa_de_conexao_continua_sendo_falta_de_rede() {
     let url = format!("http://{}/lista", listener.local_addr().unwrap());
     drop(listener);
     let err = client(&url).fetch_m3u(&source(url.clone())).unwrap_err();
-    assert!(matches!(err, NetError::Connect), "erro: {err:?}");
+    // No Windows a recusa pode aparecer como tempo esgotado de conexão; nunca como "encerrada".
+    assert!(matches!(err, NetError::Connect | NetError::Timeout), "erro: {err:?}");
 }
 
 /// Regressão: o limite de 30 s valia também para ler o corpo; uma lista grande em rede lenta era

@@ -17,8 +17,42 @@ pub fn set_log_hook(hook: LogHook) {
 /// Envia uma linha de diagnóstico. Nunca inclua URL, usuário ou senha na mensagem.
 pub fn log(message: &str) {
     if let Some(hook) = HOOK.get() {
-        hook(message);
+        hook(&mask_credentials(message));
     }
+}
+
+fn mask_query(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else { return url.to_string() };
+    let masked: Vec<String> = query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((k, _)) if ["username", "password", "user", "pass", "pwd", "token"].contains(&k.to_ascii_lowercase().as_str()) => format!("{k}=***"),
+            _ => pair.to_string(),
+        })
+        .collect();
+    format!("{base}?{}", masked.join("&"))
+}
+
+/// Esconde `usuário:senha@` de qualquer endereço dentro do texto (defesa extra: as linhas de
+/// diagnóstico já não levam URL).
+pub fn mask_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("://") {
+        let (head, tail) = rest.split_at(pos + 3);
+        out.push_str(head);
+        let end = tail.find(|c: char| c.is_whitespace() || c == '"' || c == '\'').unwrap_or(tail.len());
+        let (url, after) = tail.split_at(end);
+        let authority_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+        let url = match url[..authority_end].rfind('@') {
+            Some(at) => format!("***@{}", &url[at + 1..]),
+            None => url.to_string(),
+        };
+        out.push_str(&mask_query(&url));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Medidor compartilhado de uma transferência: bytes recebidos e tempo desde a abertura.
@@ -75,6 +109,16 @@ impl<R: Read> Read for CountingReader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mascara_usuario_e_senha_de_urls() {
+        let m = mask_credentials("falha em http://joao:s3nha@host.exemplo:8080/get.php?username=joao&password=x e depois https://a.b/c");
+        assert!(!m.contains("joao:s3nha"), "{m}");
+        assert!(m.contains("http://***@host.exemplo:8080/get.php"), "{m}");
+        assert!(m.contains("https://a.b/c"), "{m}");
+        assert!(m.contains("username=***&password=***"), "{m}");
+        assert_eq!(mask_credentials("sem url"), "sem url");
+    }
 
     #[test]
     fn conta_bytes_e_descreve_sem_url() {
