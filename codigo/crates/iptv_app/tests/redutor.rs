@@ -422,7 +422,7 @@ fn roteiro() -> Vec<Action> {
     vec![
         Action::Tick { now_ms: 5 },
         Action::OnboardingNext,
-        Action::AddSource(fonte("s1", Some(1))),
+        Action::AddSource(fonte("s1", Some(2))),
         Action::SourceFetched {
             source_id: "s1".into(),
             bytes: Arc::from(&b"#EXTM3U\n"[..]),
@@ -478,7 +478,7 @@ fn nenhum_efeito_de_rede_sem_usuario_ou_agendamento() {
     reduce(&mut base, Action::Tick { now_ms: 50 });
     let resultados = vec![
         Action::SettingsLoaded(Box::default()),
-        Action::SourcesLoaded(vec![fonte("s1", Some(1)), fonte("s2", Some(1))]),
+        Action::SourcesLoaded(vec![fonte("s1", Some(2)), fonte("s2", Some(2))]),
         Action::SourceFetched {
             source_id: "s1".into(),
             bytes: Arc::from(&b"x"[..]),
@@ -522,20 +522,20 @@ fn nenhum_efeito_de_rede_sem_usuario_ou_agendamento() {
     let mut s = base.clone();
     reduce(
         &mut s,
-        Action::SourcesLoaded(vec![fonte("a", None), fonte("b", Some(1))]),
+        Action::SourcesLoaded(vec![fonte("a", None), fonte("b", Some(2))]),
     );
     let t0 = s.now_ms;
     assert!(reduce(
         &mut s,
         Action::Tick {
-            now_ms: t0 + 59 * 60_000
+            now_ms: t0 + 119 * 60_000
         }
     )
     .is_empty());
     let fx = reduce(
         &mut s,
         Action::Tick {
-            now_ms: t0 + 60 * 60_000,
+            now_ms: t0 + 120 * 60_000,
         },
     );
     assert!(matches!(&fx[..], [Effect::FetchSource { source }] if source.id == "b"));
@@ -543,7 +543,7 @@ fn nenhum_efeito_de_rede_sem_usuario_ou_agendamento() {
     assert!(reduce(
         &mut s,
         Action::Tick {
-            now_ms: t0 + 60 * 60_000 + 1
+            now_ms: t0 + 120 * 60_000 + 1
         }
     )
     .is_empty());

@@ -3,6 +3,11 @@
 /// Fontes sem intervalo usam 24 horas; valores explícitos são preservados e zero é manual.
 pub const DEFAULT_REFRESH_HOURS: u32 = 24;
 
+/// Valor de `refresh_hours` que significa "ao abrir o app" (não existe intervalo de 1 h).
+pub const REFRESH_ON_OPEN: u32 = 1;
+/// Intervalo mínimo entre duas atualizações "ao abrir" (reaberturas seguidas não rebaixam a lista).
+pub const ON_OPEN_MIN_GAP_MS: i64 = 10 * 60_000;
+
 pub fn migrate_refresh_hours(hours: Option<u32>) -> u32 {
     hours.unwrap_or(DEFAULT_REFRESH_HOURS)
 }
@@ -23,7 +28,10 @@ pub fn refresh_due(
     }
     match last_success_ms {
         None => true,
-        Some(last) => now_ms.saturating_sub(last) >= i64::from(hours) * 3_600_000,
+        Some(last) => {
+            let interval = if hours == REFRESH_ON_OPEN { ON_OPEN_MIN_GAP_MS } else { i64::from(hours) * 3_600_000 };
+            now_ms.saturating_sub(last) >= interval
+        }
     }
 }
 
@@ -40,6 +48,8 @@ pub fn refresh_in_window(
 ) -> bool {
     if !refresh_due(hours, last_success_ms, now_ms, false) || activity == RefreshActivity::Live || buffering { return false; }
     if activity == RefreshActivity::Vod { return worker && rate_limited; }
+    // "ao abrir": em segundo plano logo na abertura, sem esperar o menu ficar ocioso
+    if migrate_refresh_hours(hours) == REFRESH_ON_OPEN { return true; }
     let overdue = last_success_ms.is_some_and(|last| {
         let interval = i64::from(migrate_refresh_hours(hours)) * 3_600_000;
         now_ms.saturating_sub(last) >= interval.saturating_add(24 * 3_600_000)
@@ -113,6 +123,21 @@ mod tests {
         assert!(!refresh_due(Some(48), Some(0), 48 * 3_600_000 - 1, false));
         assert!(refresh_due(Some(48), Some(0), 48 * 3_600_000, false));
         assert!(!refresh_due(Some(48), Some(100), 0, false));
+    }
+
+    #[test]
+    fn ao_abrir_atualiza_na_abertura_com_intervalo_minimo() {
+        let min = ON_OPEN_MIN_GAP_MS;
+        assert!(refresh_due(Some(REFRESH_ON_OPEN), None, 0, false));
+        assert!(!refresh_due(Some(REFRESH_ON_OPEN), Some(0), min - 1, false));
+        assert!(refresh_due(Some(REFRESH_ON_OPEN), Some(0), min, false));
+        assert!(!refresh_due(Some(REFRESH_ON_OPEN), Some(0), min, true));
+        let w = |activity, idle, buffering, limited, worker|
+            refresh_in_window(Some(REFRESH_ON_OPEN), Some(0), min, activity, idle, buffering, limited, worker);
+        assert!(w(RefreshActivity::Menu, 0, false, false, false));
+        assert!(!w(RefreshActivity::Live, 0, false, false, false));
+        assert!(!w(RefreshActivity::Menu, 0, true, false, false));
+        assert!(!w(RefreshActivity::Vod, 0, false, false, true));
     }
 
     #[test]

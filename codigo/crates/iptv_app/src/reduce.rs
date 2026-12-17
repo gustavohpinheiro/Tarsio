@@ -575,7 +575,9 @@ fn tick(state: &mut AppState, now_ms: i64, fx: &mut Fx) {
         .sources
         .iter()
         .filter(|s| {
-            state.last_fetch_ms.get(&s.id).is_some_and(|last| {
+            // "ao abrir" é decidido pela casca na abertura; o tick periódico não repete
+            s.refresh_hours != Some(crate::refresh::REFRESH_ON_OPEN)
+                && state.last_fetch_ms.get(&s.id).is_some_and(|last| {
                 crate::refresh::refresh_in_window(
                     s.refresh_hours, Some(*last), now,
                     if state.screen == Screen::Player { crate::refresh::RefreshActivity::Live } else { crate::refresh::RefreshActivity::Menu },
