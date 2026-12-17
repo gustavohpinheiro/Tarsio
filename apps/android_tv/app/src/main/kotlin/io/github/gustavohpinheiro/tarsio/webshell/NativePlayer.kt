@@ -32,6 +32,7 @@ class NativePlayer(
     private val http: OkHttpClient,
     private val emit: (String) -> Unit,
     private val moveSurface: (Int, Int, Int, Int) -> Unit,
+    private val viewWidth: () -> Int,
     private val exit: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -167,7 +168,13 @@ class NativePlayer(
     @JavascriptInterface fun playerSeek(ms: Double) { main.post { player?.seekTo(ms.toLong()) } }
 
     @JavascriptInterface
-    fun playerRect(x: Int, y: Int, w: Int, h: Int) { main.post { moveSurface(x, y, w, h) } }
+    fun playerRect(x: Int, y: Int, w: Int, h: Int, cssWidth: Int) {
+        main.post {
+            // pixels CSS -> pixels reais: a largura do WebView dividida pela largura CSS do viewport
+            val f = if (cssWidth > 0) viewWidth().toFloat() / cssWidth else 1f
+            moveSurface(Math.round(x * f), Math.round(y * f), Math.round(w * f), Math.round(h * f))
+        }
+    }
 
     @JavascriptInterface
     fun playerSelectTrack(kind: String, index: Int) {

@@ -15,12 +15,17 @@ class WebAssets(private val assets: AssetManager) {
     fun open(path: String): WebResourceResponse? {
         val clean = path.trimStart('/').ifEmpty { "index.html" }
         if (clean.contains("..")) return null
-        return try {
-            val stream = assets.open("web/$clean")
-            WebResourceResponse(mimeOf(clean), if (isText(clean)) "utf-8" else null, 200, "OK", NO_CACHE, stream)
-        } catch (_: FileNotFoundException) {
-            null
-        }
+        return openExact(clean)
+            // o JS principal (módulo, sem document.currentScript) resolve wasm/fontes/imagens a partir da
+            // raiz do documento; o Vite as põe em assets/
+            ?: if (!clean.contains('/')) openExact("assets/$clean") else null
+    }
+
+    private fun openExact(clean: String): WebResourceResponse? = try {
+        val stream = assets.open("web/$clean")
+        WebResourceResponse(mimeOf(clean), if (isText(clean)) "utf-8" else null, 200, "OK", NO_CACHE, stream)
+    } catch (_: FileNotFoundException) {
+        null
     }
 
     companion object {

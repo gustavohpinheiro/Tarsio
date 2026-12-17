@@ -56,6 +56,7 @@ class WebShellActivity : ComponentActivity() {
             overScrollMode = View.OVER_SCROLL_NEVER
             isFocusable = true
             isFocusableInTouchMode = true
+            setInitialScale(100)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -65,6 +66,9 @@ class WebShellActivity : ComponentActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 cacheMode = WebSettings.LOAD_DEFAULT
+                useWideViewPort = true
+                loadWithOverviewMode = false
+                setSupportZoom(false)
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -97,6 +101,7 @@ class WebShellActivity : ComponentActivity() {
                 lp.topMargin = y
                 video.layoutParams = lp
             },
+            viewWidth = { web.width },
             exit = { finishAndRemoveTask() },
         )
         web.addJavascriptInterface(player, "TarsioNative")

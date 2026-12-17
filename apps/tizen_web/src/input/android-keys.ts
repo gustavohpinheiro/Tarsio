@@ -18,4 +18,6 @@ export function installAndroidKeys(): void {
   const w = window as unknown as { TarsioNative?: unknown; __tnKey?: (code: number) => boolean };
   if (!w.TarsioNative) return;
   w.__tnKey = dispatchLogicalCode;
+  // o WebView encolhe a página para caber o palco de 1920 px; fixa o viewport em 1:1 (o palco escala por CSS)
+  document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no');
 }

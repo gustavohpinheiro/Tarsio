@@ -25,8 +25,8 @@ export interface NativeBridge {
   playerPause(): void;
   playerStop(): void;
   playerSeek(ms: number): void;
-  /** Retângulo em pixels reais da janela (já multiplicado pela densidade). */
-  playerRect(x: number, y: number, w: number, h: number): void;
+  /** Retângulo em pixels CSS do viewport; `cssWidth` = largura CSS do viewport (o casco converte para pixels reais). */
+  playerRect(x: number, y: number, w: number, h: number, cssWidth: number): void;
   playerSelectTrack(kind: string, index: number): void;
   exitApp?(): void;
 }
@@ -174,14 +174,13 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     this.applyRect();
   }
 
-  /** `rect` chega em pixels CSS da janela (ver `rectMapperFor`); a SurfaceView usa pixels reais. */
+  /** `rect` chega em pixels CSS do viewport (ver `rectMapperFor`); o casco escala para pixels reais da SurfaceView. */
   private applyRect(): void {
     if (!this.opened) return;
     const q = this.quality;
     const layout = videoLayout(this.core, this.rect, this.aspect, q?.width ?? 0, q?.height ?? 0, q?.sar ?? null, true);
-    const d = window.devicePixelRatio || 1;
     const r = layout.rect;
-    try { this.bridge.playerRect(Math.round(r.x * d), Math.round(r.y * d), Math.round(r.w * d), Math.round(r.h * d)); } catch { /* sem ponte */ }
+    try { this.bridge.playerRect(Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h), window.innerWidth || 1920); } catch { /* sem ponte */ }
   }
 
   on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void {
