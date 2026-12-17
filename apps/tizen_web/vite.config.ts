@@ -41,8 +41,9 @@ function readDevEnv(): Record<string, string> | null {
 /**
  * Builds sempre com o endereço do Worker: sem `VITE_RELAY_URL` no ambiente, usa o valor de
  * `.tarsio-local/relay.env` (fora do Git; chave `VITE_RELAY_URL` ou `TARSIO_RELAY_URL`). Nunca é impresso.
+ * Os testes (Vitest) ficam de fora: eles dependem de não haver servidor configurado.
  */
-if (!process.env.VITE_RELAY_URL) {
+if (!process.env.VITE_RELAY_URL && !process.env.VITEST) {
   const relay = parseEnvFile(path.join(REPO_ROOT, '.tarsio-local', 'relay.env'));
   const value = (relay?.VITE_RELAY_URL || relay?.TARSIO_RELAY_URL || '').trim();
   if (value) process.env.VITE_RELAY_URL = value;
