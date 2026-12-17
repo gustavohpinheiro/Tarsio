@@ -14,6 +14,7 @@ import {
   isFinished,
   MIN_RESUME_SEC,
   nextEpisode,
+  stepEpisode,
   SAVE_EVERY_SEC,
   seriesIdOfEpisode,
   type ResumeEntry,
@@ -368,6 +369,16 @@ export class PlaybackController implements PlayerPort {
     if (!sid) return null;
     const info = this.d.core.seriesInfo(sid);
     return info?.seasons ? nextEpisode(info.seasons, id, (x) => this.d.resume.isWatched(x)) : null;
+  }
+
+  /**
+   * Episódio vizinho para CH+/CH−, só com a lista já carregada (com algo tocando o provedor está ocupado: nenhuma
+   * conexão extra). Fora da lista: edge 'unknown'. A reprodução do vizinho passa por `playItem` (ticket de acesso).
+   */
+  stepEpisodeCached(id: string, dir: 1 | -1): { item: Item | null; edge: 'first' | 'last' | 'unknown' | null } {
+    const sid = this.d.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, (s) => this.d.core.item(s) !== null);
+    const info = sid ? this.d.core.seriesInfo(sid) : null;
+    return info?.seasons ? stepEpisode(info.seasons, id, dir) : { item: null, edge: 'unknown' };
   }
 
   /** Há vídeo aberto no player (tocando, pausado, carregando): o servidor do provedor já está ocupado com ele. */

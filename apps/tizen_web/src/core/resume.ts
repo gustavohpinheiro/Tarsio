@@ -491,3 +491,23 @@ export class ResumeStore {
     return Array.isArray(r) ? r.slice(0, limit) : [];
   }
 }
+
+/**
+ * Episódio vizinho de `currentId` na ordem da série (temporadas crescentes), para CH+/CH− no player.
+ * Atravessa temporadas e NÃO pula os já assistidos (diferente de `nextEpisode`). `edge` diz que não há vizinho:
+ * 'last' (CH+ no último), 'first' (CH− no primeiro) ou 'unknown' (episódio fora da lista).
+ */
+export function stepEpisode<T extends { id: string }>(
+  seasons: { season: number; episodes: T[] }[],
+  currentId: string,
+  dir: 1 | -1,
+): { item: T | null; edge: 'first' | 'last' | 'unknown' | null } {
+  const flat: T[] = [];
+  for (const s of [...seasons].sort((a, b) => a.season - b.season)) for (const e of s.episodes) flat.push(e);
+  const i = flat.findIndex((e) => e.id === currentId);
+  if (i < 0) return { item: null, edge: 'unknown' };
+  const j = i + dir;
+  if (j < 0) return { item: null, edge: 'first' };
+  if (j >= flat.length) return { item: null, edge: 'last' };
+  return { item: flat[j], edge: null };
+}

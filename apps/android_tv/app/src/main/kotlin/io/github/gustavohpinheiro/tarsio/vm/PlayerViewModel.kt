@@ -83,6 +83,8 @@ data class PlayerUiState(
     val diagnosticKind: String = "unknown",
     val connectionWarning: Boolean = false,
     val accessDenied: Boolean = false,
+    /** Aviso de borda de série: 1 = último episódio, -1 = primeiro, 2 = lista indisponível, 0 = nenhum. */
+    val episodeNote: Int = 0,
 ) {
     val isLive: Boolean get() = item?.kind == MediaKind.LIVE && !catchup
 }
@@ -349,6 +351,25 @@ class PlayerViewModel(
     }
 
     fun skipIntro() { _state.value.introTargetMs?.let(port::seekTo) }
+
+    private var noteJob: Job? = null
+
+    private fun note(code: Int) {
+        _state.update { it.copy(episodeNote = code) }
+        noteJob?.cancel()
+        noteJob = viewModelScope.launch { kotlinx.coroutines.delay(2_500); _state.update { it.copy(episodeNote = 0) } }
+    }
+
+    /** CH± em série: episódio vizinho sem dar a volta; nas bordas só avisa. Só usa a fila já carregada (nenhuma conexão extra). */
+    fun stepSeries(forward: Boolean) {
+        val delta = if (forward != _state.value.invertChannels) 1 else -1
+        if (queue.size <= 1) { note(2); return }
+        when (val r = stepEpisode(queue.size, index, delta)) {
+            is EpisodeStep.To -> { index = r.index; start(queue[index], null) }
+            EpisodeStep.Last -> note(1)
+            EpisodeStep.First -> note(-1)
+        }
+    }
 
     private fun step(delta: Int) {
         if (queue.size <= 1) return

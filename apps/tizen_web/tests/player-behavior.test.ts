@@ -134,7 +134,7 @@ describe('OSD com player falso', () => {
     const status = (t.screen.el as unknown as FakeElement).querySelector('.player-status')!;
     const indicator = status.querySelector('.loading-indicator');
     expect(indicator).not.toBeNull();
-    percent = 35; t.screen.refresh();
+    percent = 35; vi.setSystemTime(Date.now() + 600); t.screen.refresh();
     expect(status.querySelector('.loading-indicator')).toBe(indicator);
     expect(indicator?.querySelector('.loading-label')?.textContent).toContain('35%');
     t.screen.onHide();

@@ -352,6 +352,10 @@ data class SeriesDetailState(
 ) {
     val episodes: List<MediaItem>
         get() = details?.seasons?.firstOrNull { it.number.toInt() == selectedSeason }?.episodes.orEmpty()
+
+    /** Fila do player: episódios de todas as temporadas já carregadas, em ordem (CH± atravessa temporadas). */
+    val orderedEpisodes: List<MediaItem>
+        get() = orderedEpisodes(details?.seasons.orEmpty().map { it.number.toInt() to it.episodes }).ifEmpty { episodes }
 }
 
 class SeriesDetailViewModel(

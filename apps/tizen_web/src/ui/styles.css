@@ -538,6 +538,16 @@ body.native-video .preview {
   color: var(--accent);
   text-shadow: 0 2px 8px #000;
 }
+.player-corner-note {
+  position: absolute;
+  left: 56px;
+  bottom: 56px;
+  font-size: 26px;
+  background: var(--palette-player-status);
+  padding: 8px 20px;
+  border-radius: var(--radius);
+  text-shadow: 0 1px 4px #000;
+}
 .player-status {
   position: absolute;
   left: 50%;

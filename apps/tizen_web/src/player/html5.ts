@@ -1,6 +1,7 @@
 /** Reprodutor para navegador (desenvolvimento/testes): <video> + hls.js + mpegts.js. */
 
 import { DNS_MARK } from '../core/errors';
+import { bufferPlan, estimateBufferPercent } from './buffering';
 import {
   Emitter,
   videoLayout,
@@ -85,6 +86,9 @@ export class Html5Adapter implements PlayerAdapter {
   private hls: HlsLike | null = null;
   private ts: MpegtsLike | null = null;
   private state: PlayerState = 'idle';
+  private bufferTargetSec = 3;
+  private resumeSec = 3;
+  private started = false;
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
   private url = '';
   private aspect: AspectMode = 'auto';
@@ -118,7 +122,7 @@ export class Html5Adapter implements PlayerAdapter {
       for (let i = 0; i < v.textTracks.length; i++) attach(v.textTracks[i]);
       v.textTracks.addEventListener?.('addtrack', (event) => { if (event.track) attach(event.track); });
     }
-    v.addEventListener('playing', () => this.setState('playing'));
+    v.addEventListener('playing', () => { if (!this.started) { this.started = true; this.bufferTargetSec = this.resumeSec; } this.setState('playing'); });
     v.addEventListener('pause', () => {
       if (!v.ended) this.setState('paused');
     });
@@ -167,6 +171,10 @@ export class Html5Adapter implements PlayerAdapter {
     this.teardown();
     this.setState('loading');
     this.url = url;
+    const plan = bufferPlan(o.live, o.bufferMs);
+    this.bufferTargetSec = plan.playSec;
+    this.resumeSec = plan.resumeSec;
+    this.started = false;
     let type = streamType(url);
     if (type === 'unknown') {
       // sem extensão: olha o conteúdo (HLS -> MPEG-TS -> nativo)
@@ -248,6 +256,18 @@ export class Html5Adapter implements PlayerAdapter {
 
   seekTo(ms: number): void {
     if (this.video) this.video.currentTime = Math.max(0, ms / 1000);
+  }
+
+  /** Estimativa por buffered contra o alvo do buffer (sem eventos próprios: só é lida pela tela, com limite de frequência). */
+  bufferPercent(): number | null {
+    const v = this.video;
+    if (!v || (this.state !== 'loading' && this.state !== 'buffering')) return null;
+    let ahead = 0;
+    const b = v.buffered;
+    for (let i = 0; i < b.length; i++) {
+      if (b.start(i) <= v.currentTime + 0.5 && b.end(i) >= v.currentTime) ahead = b.end(i) - v.currentTime;
+    }
+    return estimateBufferPercent(ahead, this.bufferTargetSec);
   }
 
   position(): number {

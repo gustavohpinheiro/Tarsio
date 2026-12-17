@@ -647,7 +647,7 @@ fun SeriesDetailScreen(
                     meta = epMeta,
                     watched = watchedState.isWatched(ep),
                     showThumb = showImages && animated,
-                    onClick = { onPlay(ep, eps) },
+                    onClick = { onPlay(ep, st.orderedEpisodes) },
                     onLongClick = { toggleWatched(ep) },
                 )
             }
@@ -1135,8 +1135,10 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 }
                 when (k) {
                     is TvKey.Digit -> vm.onDigit(k.value)
-                    TvKey.ChannelUp, TvKey.Up -> if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
-                    TvKey.ChannelDown, TvKey.Down -> if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
+                    TvKey.ChannelUp -> if (st.item?.kind == uniffi.iptv_ffi.MediaKind.EPISODE) vm.stepSeries(true) else if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
+                    TvKey.ChannelDown -> if (st.item?.kind == uniffi.iptv_ffi.MediaKind.EPISODE) vm.stepSeries(false) else if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
+                    TvKey.Up -> if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
+                    TvKey.Down -> if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
                     TvKey.LastChannel -> vm.lastChannel()
                     TvKey.Left, TvKey.Rewind -> vm.acceleratedSeek(-1)
                     TvKey.Right, TvKey.FastForward -> vm.acceleratedSeek(1)
@@ -1155,7 +1157,7 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
         if (!inPip) {
         if ((st.loading || status.buffering) && st.reconnecting == 0 && st.fault == null) {
             TarsioLoadingIndicator(
-                stringResource(R.string.loading),
+                stringResource(R.string.loading) + (status.bufferPercent?.let { " $it%" } ?: ""),
                 Modifier.align(Alignment.Center),
                 compact = true,
             )
@@ -1166,6 +1168,14 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
                     .background(TN.Surface.copy(alpha = 0.92f)).padding(horizontal = 22.dp, vertical = 10.dp),
                 fontSize = 18.sp, color = TarsioTheme.colors.accent,
+            )
+        }
+        if (st.episodeNote != 0) {
+            Text(
+                stringResource(when (st.episodeNote) { 1 -> R.string.player_last_episode; -1 -> R.string.player_first_episode; else -> R.string.player_episodes_unavailable }),
+                Modifier.align(Alignment.BottomStart).padding(32.dp)
+                    .background(TN.Surface.copy(alpha = 0.92f)).padding(horizontal = 18.dp, vertical = 8.dp),
+                fontSize = 16.sp, color = TarsioTheme.colors.accent,
             )
         }
         val fault = st.fault
