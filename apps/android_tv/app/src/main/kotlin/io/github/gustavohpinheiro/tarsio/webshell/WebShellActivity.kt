@@ -1,0 +1,162 @@
+package io.github.gustavohpinheiro.tarsio.webshell
+
+import android.annotation.SuppressLint
+import android.content.pm.ApplicationInfo
+import android.graphics.Color
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.view.KeyEvent
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+
+/**
+ * PROTÓTIPO: o Android com a MESMA interface web do app Samsung (build de `apps/tizen_web` nos assets).
+ *
+ *  - `WebView` transparente por cima; o vídeo é uma `SurfaceView` por baixo, controlada pela ponte
+ *    `window.TarsioNative` ([NativePlayer]), igual ao modelo do AVPlay.
+ *  - Rede sem CORS: `/__proxy?url=` atendido por [NativeProxy] (OkHttp em fluxo).
+ *  - Teclas que o WebView não entrega à página (mídia, canal, cores, menu) e o Voltar vão por `window.__tnKey`.
+ *
+ * Isolado do app Compose: Activity própria, com ícone de lançador separado ("Tarsio Web").
+ */
+class WebShellActivity : ComponentActivity() {
+    private lateinit var root: FrameLayout
+    private lateinit var video: SurfaceView
+    private lateinit var web: WebView
+    private lateinit var player: NativePlayer
+    private val assets by lazy { WebAssets(applicationContext.assets) }
+    private val proxy = NativeProxy()
+    private val t0 = SystemClock.uptimeMillis()
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setBackgroundDrawable(null)
+        root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        video = SurfaceView(this)
+        root.addView(video, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (debuggable) WebView.setWebContentsDebuggingEnabled(true)
+
+        web = WebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isFocusable = true
+            isFocusableInTouchMode = true
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                allowFileAccess = false
+                allowContentAccess = false
+                cacheMode = WebSettings.LOAD_DEFAULT
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    val u = request.url
+                    if (u.scheme == "https" && u.host == "appassets.androidplatform.net") {
+                        if (NativeProxy.isProxy(u)) return proxy.handle(request)
+                        return assets.open(u.path.orEmpty())
+                            ?: WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
+                    }
+                    return null
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    Log.i(TAG, "page finished after ${SystemClock.uptimeMillis() - t0} ms: $url")
+                }
+            }
+        }
+        root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(root)
+
+        val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        player = NativePlayer(
+            context = this,
+            surface = video,
+            http = http,
+            emit = { json -> web.evaluateJavascript("window.__tnNative&&window.__tnNative.onPlayer&&window.__tnNative.onPlayer($json)", null) },
+            moveSurface = { x, y, w, h ->
+                val lp = FrameLayout.LayoutParams(w.coerceAtLeast(1), h.coerceAtLeast(1))
+                lp.leftMargin = x
+                lp.topMargin = y
+                video.layoutParams = lp
+            },
+            exit = { finishAndRemoveTask() },
+        )
+        web.addJavascriptInterface(player, "TarsioNative")
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // a página decide (fecha modal, sobe de tela...); `false` na raiz fecha a Activity
+                web.evaluateJavascript("window.__tnKey?window.__tnKey(4):false") { r -> if (r != "true") finishAndRemoveTask() }
+            }
+        })
+
+        web.loadUrl("${WebAssets.ORIGIN}/index.html")
+    }
+
+    /** Teclas que o WebView não passa à página: viram o código que a interface web já mapeia. */
+    private fun forwardedCode(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP, KeyEvent.KEYCODE_MEDIA_NEXT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> keyCode
+        KeyEvent.KEYCODE_MEDIA_PLAY -> 415
+        KeyEvent.KEYCODE_MEDIA_PAUSE -> 19
+        KeyEvent.KEYCODE_CHANNEL_UP -> 427
+        KeyEvent.KEYCODE_CHANNEL_DOWN -> 428
+        KeyEvent.KEYCODE_PROG_RED -> 112
+        KeyEvent.KEYCODE_PROG_GREEN -> 113
+        KeyEvent.KEYCODE_PROG_YELLOW -> 114
+        KeyEvent.KEYCODE_PROG_BLUE -> 115
+        KeyEvent.KEYCODE_INFO -> 457
+        KeyEvent.KEYCODE_GUIDE -> 458
+        KeyEvent.KEYCODE_MENU -> 10133
+        else -> null
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = forwardedCode(event.keyCode)
+        if (code != null) {
+            if (event.action == KeyEvent.ACTION_DOWN) web.evaluateJavascript("window.__tnKey&&window.__tnKey($code)", null)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        web.onPause()
+        player.release()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        web.onResume()
+    }
+
+    override fun onDestroy() {
+        player.release()
+        root.removeAllViews()
+        web.destroy()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val TAG = "TarsioWeb"
+    }
+}
