@@ -52,6 +52,28 @@ fn panel_of_url(input: &str) -> Option<String> {
     Some(format!("{host}|{}", user_hash(&user)))
 }
 
+/// Painel de uma fonte: o servidor Xtream (base + usuário) ou a URL M3U de painel.
+pub fn source_panel_key(kind: crate::model::SourceKind, url: &str, username: Option<&str>) -> Option<String> {
+    if kind == crate::model::SourceKind::Xtream {
+        let mut base = Url::parse(url.trim()).ok()?;
+        let user = username.filter(|u| !u.is_empty())?;
+        base.set_path("/get.php");
+        base.set_query(None);
+        base.query_pairs_mut().append_pair("username", user);
+        return panel_of_url(base.as_str());
+    }
+    panel_key(url)
+}
+
+/// Origem de um guia derivado: a única fonte do mesmo painel. Sem casamento ou com mais de um
+/// (ambíguo), não há origem.
+pub fn infer_epg_origin(guide_panel: &str, sources: &[(String, Option<String>)]) -> Option<String> {
+    let mut found = sources.iter().filter(|(_, panel)| panel.as_deref() == Some(guide_panel));
+    let first = found.next()?;
+    if found.next().is_some() { return None; }
+    Some(first.0.clone())
+}
+
 /// (painel, id do stream) de uma URL `/live/USUARIO/SENHA/ID[.ext]` ou da forma sintética `xtream-ref://PAINEL/ID`.
 pub fn xtream_stream_ref(input: &str) -> Option<(String, String)> {
     if let Some(rest) = input.strip_prefix("xtream-ref://") {
@@ -621,6 +643,24 @@ pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origem_do_guia_derivado_so_com_um_painel_casando() {
+        use crate::model::SourceKind;
+        let guia = panel_key("http://Painel.invalid:8080/xmltv.php?username=ana&password=x").unwrap();
+        let xtream = source_panel_key(SourceKind::Xtream, "http://painel.invalid:8080", Some("ana"));
+        let m3u = source_panel_key(SourceKind::M3uUrl, "http://painel.invalid:8080/get.php?username=ana&password=y&type=m3u", None);
+        let outro = source_panel_key(SourceKind::Xtream, "http://painel.invalid:8080", Some("bia"));
+        assert_eq!(xtream.as_deref(), Some(guia.as_str()));
+        assert_eq!(m3u, xtream);
+        assert_ne!(outro, xtream);
+        let fontes = vec![("a".to_string(), outro.clone()), ("b".to_string(), xtream.clone())];
+        assert_eq!(infer_epg_origin(&guia, &fontes).as_deref(), Some("b"));
+        // duas listas do mesmo painel: ambíguo, sem origem
+        let duas = vec![("b".to_string(), xtream), ("c".to_string(), m3u)];
+        assert_eq!(infer_epg_origin(&guia, &duas), None);
+        assert_eq!(infer_epg_origin(&guia, &[("a".to_string(), outro)]), None);
+    }
 
     #[test]
     fn t_a1_virgula_em_aspas_nao_separa_titulo() {

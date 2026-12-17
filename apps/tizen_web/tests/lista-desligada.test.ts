@@ -49,6 +49,25 @@ describe('lista desligada não fala com o provedor', () => {
   });
 });
 
+describe('origem inferida de guia derivado antigo', () => {
+  it('grava a origem pela inferência e não sobrescreve a existente; a lista desligada passa a valer', async () => {
+    const store = new Store(new MemoryKV());
+    const open = vi.fn(async () => ({ ok: true, body: { getReader: () => ({ cancel: async () => {} }) } }));
+    const fetchStream = vi.fn(async () => 0);
+    const derived = (id: string) => ({ id, name: id, url: 'epg-secret://epg-provider:' + id, origin: 'auto', enabled: true, offset_minutes: 0, channel_count: 0, programme_count: 0, last_error: null, panel: 'p' });
+    store.save('epg_origin', { g2: 'ja' });
+    const infer = vi.fn(() => JSON.stringify({ g1: 'lista', g2: 'outra' }));
+    const manager = new EpgManager({ core: { snapshot: () => ({ sources: [{ id: 'lista', kind: 'xtream', url: 'http://p.invalid', username: 'u' }] }), raw: { epg_sources_json: () => JSON.stringify([derived('g1'), derived('g2')]), epg_infer_origins: infer } } as never,
+      net: { open, fetchStream } as never, store, blobs: new MemoryBlobStore(), nowSec: () => 100000, isPlaying: () => false,
+      listEnabled: () => false, onUserDataChanged: () => {} });
+    await manager.autoRefreshDue(true);
+    expect(infer).toHaveBeenCalled();
+    expect(store.load<Record<string, string>>('epg_origin', {})).toEqual({ g1: 'lista', g2: 'ja' });
+    expect(open).not.toHaveBeenCalled();
+    expect(fetchStream).not.toHaveBeenCalled();
+  });
+});
+
 describe('troca de fonte do mesmo título', () => {
   const versions = [{ id: 'a:1' }, { id: 'b:1' }, { id: 'c:1' }];
   it('oferece a próxima sem repetir e termina quando acabam', () => {

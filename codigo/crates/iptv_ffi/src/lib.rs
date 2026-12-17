@@ -180,6 +180,20 @@ impl Engine {
         Ok(change)
     }
 
+    /// Valida antes de abrir a mudança de acesso: PIN errado ou o mesmo perfil não invalidam tickets.
+    fn select_profile_checked(&self, id: i64, pin: Option<&str>) -> Res<()> {
+        let access_gate = lock(&self.access_gate);
+        let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
+            .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
+        if !self.rt.precheck_select_profile(id, pin)? {
+            return Ok(self.rt.select_profile(id, name, pin)?);
+        }
+        let mut access_change = self.begin_access_change(false, access_gate)?;
+        self.rt.select_profile(id, name, pin)?;
+        access_change.changed = true;
+        Ok(())
+    }
+
     fn require_adult(&self) -> Res<()> {
         if self.rt.read(|st| st.child_policy(self.profile_id()))?.child { return Err(iptv_store::StoreError::Locked.into()); }
         Ok(())
@@ -279,10 +293,11 @@ impl Engine {
         title: String,
         opts: &StreamOptions,
         resume_secs: i64,
+        ticket: u64,
     ) -> Res<PlaybackInfo> {
         let s = self.rt.snapshot();
         Ok(PlaybackInfo {
-            access_ticket: self.rt.access_ticket(),
+            access_ticket: ticket,
             url: self.rt.resolve_url(source_id, url)?,
             headers: self.headers(source_id, opts),
             title,
@@ -2157,6 +2172,7 @@ impl Engine {
                     c.name.clone(),
                     &c.options,
                     0,
+                    ticket,
                 )
             }
             MediaKind::Movie => {
@@ -2180,6 +2196,7 @@ impl Engine {
                     v.title.clone(),
                     &StreamOptions::default(),
                     resume,
+                    ticket,
                 )
             }
             MediaKind::Episode => {
@@ -2203,6 +2220,7 @@ impl Engine {
                     e.title.clone(),
                     &StreamOptions::default(),
                     resume,
+                    ticket,
                 )
             }
             MediaKind::Series => Err(FfiError::Invalid {
@@ -2260,6 +2278,7 @@ impl Engine {
             ch.name.clone(),
             &ch.options,
             0,
+            ticket,
         )?;
         info.is_live = false;
         info.access_ticket = ticket;
@@ -2852,15 +2871,18 @@ impl Engine {
 
     pub fn remove_profile(&self, id: i64) -> Res<()> {
         let access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false, access_gate)?;
+        // Recusas são validadas antes de abrir a mudança de acesso (não invalidam tickets).
         self.require_adult()?;
         if self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }
-        if self.profile_id() == id {
+        let next = if self.profile_id() == id {
             if self.rt.read(|st| st.child_policy(id))?.child {
                 return Err(iptv_store::StoreError::WrongPin.into());
             }
-            let next = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
-                .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?;
+            Some(self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
+                .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?)
+        } else { None };
+        let mut access_change = self.begin_access_change(false, access_gate)?;
+        if let Some(next) = next {
             if self.rt.read(|st| st.has_profile_pin(next.id))? { self.rt.choose_after_profile_removal(next.id)?; }
             else { self.rt.select_profile(next.id, next.name, None)?; }
             access_change.changed = true;
@@ -2870,32 +2892,9 @@ impl Engine {
         Ok(())
     }
 
-    pub fn select_profile(&self, id: i64) -> Res<()> {
-        let access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false, access_gate)?;
-        let name = self
-            .rt
-            .read(|st| st.profiles())?
-            .into_iter()
-            .find(|p| p.id == id)
-            .map(|p| p.name)
-            .ok_or_else(|| FfiError::NotFound {
-                detail: format!("perfil {id}"),
-            })?;
-        self.rt.select_profile(id, name, None)?;
-        access_change.changed = true;
-        Ok(())
-    }
+    pub fn select_profile(&self, id: i64) -> Res<()> { self.select_profile_checked(id, None) }
 
-    pub fn select_profile_with_pin(&self, id: i64, pin: String) -> Res<()> {
-        let access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false, access_gate)?;
-        let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
-            .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
-        self.rt.select_profile(id, name, Some(&pin))?;
-        access_change.changed = true;
-        Ok(())
-    }
+    pub fn select_profile_with_pin(&self, id: i64, pin: String) -> Res<()> { self.select_profile_checked(id, Some(&pin)) }
 
     pub fn verify_current_profile_access(&self, id: i64, pin: String) -> Res<bool> { Ok(self.rt.verify_current_profile_access(id, &pin)?) }
 

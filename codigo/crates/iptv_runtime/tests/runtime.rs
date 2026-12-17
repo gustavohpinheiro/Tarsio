@@ -1023,3 +1023,27 @@ fn troca_para_perfil_infantil_invalida_ticket_e_para_sem_travas() {
     assert!(*paradas.lock().unwrap() >= 1);
     assert!(rt.snapshot().sessions.is_empty());
 }
+
+#[test]
+fn guia_derivado_antigo_ganha_origem_pelo_painel_na_abertura() {
+    use iptv_core::model::{Source, SourceKind};
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let rt = open(dir.path(), secrets.clone());
+    let xtream = |id: &str, user: &str| Source { id: id.into(), name: id.into(), kind: SourceKind::Xtream, url: "http://painel.invalid:8080".into(), username: Some(user.into()), secret_ref: None, user_agent: None, refresh_hours: None };
+    let (unico, ambiguo) = rt.write(|st| {
+        st.add_source(&xtream("a", "ana")).unwrap();
+        st.add_source(&xtream("b", "bia")).unwrap();
+        st.add_source(&xtream("c", "bia")).unwrap();
+        let guia = |st: &mut iptv_store::Store, user: &str| {
+            let url = format!("epg-secret://epg-provider:{user}");
+            st.register_provider_epg_source(&url, Some(&format!("http://painel.invalid:8080/xmltv.php?username={user}&password=x"))).unwrap();
+            st.epg_sources().unwrap().into_iter().find(|s| s.url == url).unwrap().id
+        };
+        (guia(st, "ana"), guia(st, "bia"))
+    });
+    drop(rt);
+    let rt = open(dir.path(), secrets);
+    assert_eq!(rt.read(|st| st.get_setting(&format!("epg_origin:{unico}")).unwrap()).as_deref(), Some("a"));
+    assert_eq!(rt.read(|st| st.get_setting(&format!("epg_origin:{ambiguo}")).unwrap()), None);
+}

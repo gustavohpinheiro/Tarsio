@@ -249,8 +249,28 @@ impl Runtime {
         rt.imdb_prepare_resume();
         // Credenciais de guia gravadas em texto claro por versões antigas passam para o cofre.
         let _ = lock(&rt.inner.writer).migrate_plain_epg_urls(&|url| rt.inner.protect_epg_url(url));
+        rt.infer_epg_origins();
         rt.spawn_upgrades();
         Ok(rt)
+    }
+
+    /// Guias derivados registrados antes da correção não têm `epg_origin`: infere a lista pelo painel
+    /// (host, porta e usuário) e grava a origem. Se casar com mais de uma lista, não grava.
+    fn infer_epg_origins(&self) {
+        let mut w = lock(&self.inner.writer);
+        let Ok(guides) = w.epg_sources() else { return };
+        let Ok(sources) = w.sources() else { return };
+        let panels: Vec<(String, Option<String>)> = sources.iter()
+            .map(|s| (s.id.clone(), iptv_core::m3u::source_panel_key(s.kind, &s.url, s.username.as_deref())))
+            .collect();
+        for guide in guides {
+            let key = format!("epg_origin:{}", guide.id);
+            if w.get_setting(&key).ok().flatten().is_some_and(|o| !o.is_empty()) { continue; }
+            let Some(panel) = guide.panel.as_deref() else { continue };
+            if let Some(origin) = iptv_core::m3u::infer_epg_origin(panel, &panels) {
+                let _ = w.set_setting(&key, &origin);
+            }
+        }
     }
 
     /// Termina, em segundo plano, o que uma migração deixou pendente (ver
@@ -420,10 +440,9 @@ impl Runtime {
         self.inner.dispatch(action);
     }
 
-    /// Troca de perfil com autenticação quando o perfil atual é infantil.
-    pub fn select_profile(&self, id: i64, name: String, pin: Option<&str>) -> Result<()> {
-        let gate = lock(&self.inner.profile_gate);
-        let change = self.inner.begin_access_change();
+    /// Valida a troca de perfil (existência e PIN) sem invalidar tickets; devolve o perfil atual.
+    /// Exige `profile_gate` já adquirida pelo chamador.
+    fn check_select_profile(&self, id: i64, pin: Option<&str>) -> Result<i64> {
         let current = self.snapshot().profile.id.parse().unwrap_or(1);
         let st = lock(&self.inner.reader);
         if !st.profiles()?.iter().any(|p| p.id == id) {
@@ -442,6 +461,23 @@ impl Runtime {
                 if !own && !parental { return Err(iptv_store::StoreError::WrongPin.into()); }
             }
         }
+        Ok(current)
+    }
+
+    /// Diz se a troca mudaria de perfil, depois de validá-la, sem invalidar tickets: tentativas
+    /// que falham (PIN errado) ou escolhem o mesmo perfil não são mudança de acesso.
+    pub fn precheck_select_profile(&self, id: i64, pin: Option<&str>) -> Result<bool> {
+        let _gate = lock(&self.inner.profile_gate);
+        Ok(self.check_select_profile(id, pin)? != id)
+    }
+
+    /// Troca de perfil com autenticação quando o perfil atual é infantil.
+    pub fn select_profile(&self, id: i64, name: String, pin: Option<&str>) -> Result<()> {
+        let gate = lock(&self.inner.profile_gate);
+        // Valida antes de abrir a mudança de acesso: falha ou perfil igual não invalidam tickets.
+        let current = self.check_select_profile(id, pin)?;
+        let change = (current != id).then(|| self.inner.begin_access_change());
+        let st = lock(&self.inner.reader);
         let target_child = st.child_policy(id)?.child;
         drop(st);
         // A seleção infantil precisa sobreviver a uma interrupção antes da fila assíncrona.

@@ -400,7 +400,7 @@ export class PlaybackController implements PlayerPort {
     const generation = ++this.openGeneration;
     if (this.accessRevision === undefined) this.accessRevision = this.d.core.raw?.access_revision?.();
     const canStart = () => generation === this.openGeneration && (!this.d.core.raw?.confirm_playback || (a.req.access_ticket !== undefined && this.d.core.raw.confirm_playback(a.id, a.req.access_ticket)));
-    if (!canStart()) { this.stopAll(); return; }
+    if (!canStart()) { this.stopAll(true); return; }
     if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
@@ -454,7 +454,7 @@ export class PlaybackController implements PlayerPort {
     this.overrideNext = null;
     const snap = this.d.core.snapshot();
     const id = itemId ?? snap.session?.channel.id ?? '';
-    if (this.d.core.raw?.confirm_playback && (ticket === undefined || !this.d.core.raw.confirm_playback(id, ticket))) { this.stopAll(); return; }
+    if (this.d.core.raw?.confirm_playback && (ticket === undefined || !this.d.core.raw.confirm_playback(id, ticket))) { this.stopAll(true); return; }
     const live = this.catchup ? false : (snap.session?.channel.live ?? true);
     const choice = this.choice;
     this.choice = null;
@@ -535,16 +535,23 @@ export class PlaybackController implements PlayerPort {
       this.lastOpen.preview = true;
       return;
     }
-    this.stopAll();
+    this.stopAll(this.accessChanged());
   }
 
-  stopAll(): void {
+  /** Há mudança de acesso ainda não tratada por `checkAccess`? */
+  private accessChanged(): boolean {
+    const revision = this.d.core.raw?.access_revision?.();
+    return revision !== undefined && revision !== this.accessRevision;
+  }
+
+  /** `immediate`: a parada vem de mudança de acesso e o AVPlay para na hora. */
+  stopAll(immediate = false): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.clearOfflineWait();
     this.openGeneration++;
     this.clearStall();
-    this.d.adapter.stop();
+    this.d.adapter.stop(immediate);
     this.d.onVideoVisibilityChanged?.(false);
     this.currentId = null;
     this.currentUrl = null;
@@ -563,7 +570,7 @@ export class PlaybackController implements PlayerPort {
     this.accessRevision = revision;
     if (!this.currentId) return;
     try { this.d.core.playbackRequest(this.currentId); }
-    catch { this.stopAll(); }
+    catch { this.stopAll(true); }
   }
 
   /** Prévia de um canal numa caixa da tela (sem sessão do núcleo). */

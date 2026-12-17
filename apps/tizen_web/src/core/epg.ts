@@ -839,7 +839,29 @@ export class EpgManager {
   }
 
   /** Baixa as fontes vencidas (nunca durante reprodução ativa, a menos que `force = true`). */
+  /**
+   * Guias derivados registrados antes da correção não têm origem gravada e seguiam atualizando com a
+   * lista desligada: infere a lista pelo painel (host, porta e usuário). Ambíguo não grava.
+   */
+  inferOrigins(): void {
+    const infer = this.raw().epg_infer_origins;
+    if (!infer) return;
+    try {
+      const sources = this.d.core.snapshot().sources.map(s => ({ id: s.id, kind: s.kind, url: s.url, username: s.username ?? null }));
+      const found = JSON.parse(infer.call(this.raw(), JSON.stringify(sources))) as Record<string, string>;
+      const origins = this.d.store.load<Record<string, string>>('epg_origin', {});
+      let changed = false;
+      for (const id of Object.keys(found)) {
+        if (origins[id]) continue;
+        origins[id] = found[id];
+        changed = true;
+      }
+      if (changed) this.d.store.save('epg_origin', origins);
+    } catch { /* sem inferência: segue como antes */ }
+  }
+
   async autoRefreshDue(force = false): Promise<void> {
+    this.inferOrigins();
     if (!force && this.d.isPlaying()) return;
     const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
     const secrets = this.d.store.load<Secrets>('secrets', {});

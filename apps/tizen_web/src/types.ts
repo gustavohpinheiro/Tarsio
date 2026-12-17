@@ -543,6 +543,7 @@ export interface EngineApi {
   epg_pruned_sources_json?(): string;
   epg_register_auto_sources?(urls_json: string): string;
   epg_register_provider_source?(url: string, panel_url?: string | null): string;
+  epg_infer_origins?(sources_json: string): string;
   epg_dismissed_json?(): string;
   epg_rewrite_urls?(map_json: string): string;
   epg_stream_begin?(id: string, from: number, to: number, now: number): void;

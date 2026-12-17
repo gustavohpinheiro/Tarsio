@@ -45,7 +45,8 @@ export interface PlayerAdapter {
   open(url: string, opts: OpenOptions): Promise<void>;
   play(): void;
   pause(): void;
-  stop(): void;
+  /** `immediate`: parada nativa na hora (mudança de acesso), sem o adiamento do AVPlay. */
+  stop(immediate?: boolean): void;
   seekTo(ms: number): void;
   /** Posição e duração atuais (ms). */
   position(): number;

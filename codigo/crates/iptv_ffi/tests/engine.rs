@@ -1123,6 +1123,34 @@ fn revisao_de_acesso_e_limpeza_antecedem_mudancas_e_falham_fechadas() {
     assert_eq!(e.access_revision(), 6);
 }
 
+#[test]
+fn tentativas_de_acesso_que_falham_ou_nao_mudam_nada_preservam_o_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let src = e.add_source_m3u_bytes("Lista".into(), M3U.as_bytes().to_vec()).unwrap();
+    let items = e.items_page(MediaKind::Live, None, None, 10).unwrap().items;
+    e.set_pin("1234".into()).unwrap();
+    let other = e.add_profile("Ana".into()).unwrap();
+    e.set_profile_pin(other, "1234".into(), "4321".into(), true).unwrap();
+    let a = e.playback_request(MediaKind::Live, src.clone(), items[0].id.clone()).unwrap();
+    let valido = |e: &Engine| e.confirm_playback(MediaKind::Live, src.clone(), items[0].id.clone(), a.access_ticket);
+    assert!(valido(&e));
+    // PIN errado, perfil inexistente, mesmo perfil e remoção recusada não invalidam.
+    assert!(e.select_profile_with_pin(other, "0000".into()).is_err());
+    assert!(valido(&e));
+    assert!(e.select_profile(other).is_err());
+    assert!(valido(&e));
+    assert!(e.select_profile(9999).is_err());
+    assert!(valido(&e));
+    e.select_profile(1).unwrap();
+    assert!(valido(&e));
+    assert!(e.remove_profile(other).is_err());
+    assert!(valido(&e));
+    // Troca real invalida.
+    e.select_profile_with_pin(other, "4321".into()).unwrap();
+    assert!(!valido(&e));
+}
+
 struct ProfileProbe { engine: std::sync::Weak<Engine>, events: Mutex<Vec<i64>> }
 
 #[test]

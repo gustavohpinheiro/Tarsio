@@ -4336,6 +4336,22 @@ impl Engine {
         serde_json::to_string(&self.user.epg_sources).unwrap_or_else(|_| "[]".into())
     }
 
+    /// Origem provável de cada guia derivado (guia -> lista), pelo painel (host, porta e usuário).
+    /// Só entra quem casa com exatamente uma lista; ambíguo ou sem painel fica de fora.
+    pub fn epg_infer_origins(&self, sources_json: &str) -> String {
+        #[derive(Deserialize)]
+        struct Fonte { id: String, kind: iptv_core::model::SourceKind, url: String, #[serde(default)] username: Option<String> }
+        let fontes: Vec<Fonte> = serde_json::from_str(sources_json).unwrap_or_default();
+        let paineis: Vec<(String, Option<String>)> = fontes.iter()
+            .map(|f| (f.id.clone(), iptv_core::m3u::source_panel_key(f.kind, &f.url, f.username.as_deref()))).collect();
+        let mut out = serde_json::Map::new();
+        for guia in &self.user.epg_sources {
+            let Some(painel) = guia.panel.as_deref() else { continue };
+            if let Some(origem) = iptv_core::m3u::infer_epg_origin(painel, &paineis) { out.insert(guia.id.clone(), Value::String(origem)); }
+        }
+        Value::Object(out).to_string()
+    }
+
     /// URLs de guia automático que a pessoa removeu (não voltam a ser sondadas nem registradas).
     pub fn epg_dismissed_json(&self) -> String {
         serde_json::to_string(&self.user.epg_dismissed_auto).unwrap_or_else(|_| "[]".into())

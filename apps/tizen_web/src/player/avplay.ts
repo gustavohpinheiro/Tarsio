@@ -234,8 +234,10 @@ export class AvPlayAdapter implements PlayerAdapter {
    * (síncrono, centenas de ms numa TV) roda depois do primeiro desenho da tela de destino.
    * Uma nova abertura conclui a parada pendente antes de usar o AVPlay.
    */
-  stop(): void {
+  stop(immediate = false): void {
     this.close(true);
+    // Mudança de acesso (perfil/infantil): o vídeo não pode seguir vivo até a parada adiada.
+    if (immediate) this.flushTeardown();
   }
 
   private teardownPending = false;
