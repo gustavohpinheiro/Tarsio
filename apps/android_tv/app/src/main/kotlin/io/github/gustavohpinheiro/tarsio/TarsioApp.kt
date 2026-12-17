@@ -20,6 +20,10 @@ class TarsioApp : Application(), ImageLoaderFactory {
     /** Cliente HTTP único (player e imagens), com o DNS escolhido pelo usuário. */
     val http: HttpClients by lazy { HttpClients() }
 
+    /** Núcleo nativo cru: o casco web fino (`webshell/ThinCoreBridge`) fala direto com ele. */
+    @Volatile private var nativeEngine: Engine? = null
+    fun engine(): Engine { core; return nativeEngine!! }
+
     val core: TvCore by lazy {
         val secrets = KeystoreSecretStore(this)
         val engine = Engine(
@@ -27,6 +31,7 @@ class TarsioApp : Application(), ImageLoaderFactory {
             secrets,
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
+        nativeEngine = engine
         io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine) { failed ->
             if (playbackDelegate.isInitialized()) {
                 if (failed) playback.stop() else playback.revalidateAccess()

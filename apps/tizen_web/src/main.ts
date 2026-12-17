@@ -4,6 +4,7 @@ import { bootTimeout, BootTimeoutError } from './core/boot-watchdog';
 import { installAndroidKeys } from './input/android-keys';
 import { createKV, loadPrefs, Store, type Prefs } from './core/storage';
 import { loadCore } from './core/wasm';
+import { loadThinCore, thinBridge } from './core/thin';
 import { App } from './ui/app';
 import { browserDeviceLang, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
 import { applyTheme } from './ui/theme';
@@ -31,7 +32,9 @@ async function boot(): Promise<void> {
   setLang(initLang.lang);
   App.splash(tr('boot.core_stage'));
     const wasmStart = bootTime();
-    const core = await bootTimeout(loadCore(false, { warmup: true }));
+    // casco Android fino: o núcleo é o nativo (ponte `TarsioCore`); a página não carrega o wasm
+    const bridge = thinBridge();
+    const core = bridge ? loadThinCore(bridge) : await bootTimeout(loadCore(false, { warmup: true }));
     bootMeasure('carregar wasm', wasmStart);
     const app = new App();
     (window as unknown as { __tarsio?: App }).__tarsio = app;

@@ -1,0 +1,558 @@
+//! Fachada JSON do "WebView fino" (medição, ).
+//!
+//! A interface web do app Samsung conversa com o núcleo pela superfície de strings/JSON do
+//! `EngineApi` (wasm). No casco Android fino ela não carrega o wasm nem o catálogo: cada chamada
+//! chega aqui por uma ponte síncrona (`window.TarsioCore`) e é respondida pelo mesmo núcleo
+//! nativo do app Compose (SQLite em disco), no formato JSON que o `Engine` wasm devolveria.
+//!
+//! Contrato de `web_call(método, argumentos JSON)`: o resultado traz um caractere de tipo na
+//! frente (`s` texto, `n` número, `b` booleano `0`/`1`, `u` indefinido) seguido do valor, para a
+//! página reconstruir exatamente o tipo que o wasm devolveria. Método desconhecido = `u`
+//! (o "neutro" desta medição: a página já trata `undefined` nos métodos opcionais).
+//!
+//! Escopo: caminho de navegação real (estado da tela, categorias, páginas, detalhes, busca, EPG,
+//! reprodução). O resto devolve neutro. A fonte é a ativa; os ids dos itens são os do SQLite.
+
+use serde_json::{json, Map, Value};
+
+use super::*;
+
+/// Totais por tipo da fonte ativa (`snapshot_json` é chamado a cada tecla; contar 300 mil linhas
+/// toda vez custava ~90 ms no emulador). Zerado quando a fonte é atualizada ou removida.
+type TypeCounts = (usize, usize, usize);
+static COUNTS: Mutex<Option<(String, TypeCounts)>> = Mutex::new(None);
+/// Total de cada listagem (tipo, categoria, nota) já contada; mesma regra de invalidação de `COUNTS`.
+static TOTALS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+fn forget_counts() {
+    *lock(&COUNTS) = None;
+    *lock(&TOTALS) = None;
+}
+
+/// Total da listagem, contando uma vez só (`count` roda se ainda não estiver guardado).
+fn cached_total(key: String, count: impl FnOnce() -> Result<usize, iptv_store::StoreError>) -> Result<usize, iptv_store::StoreError> {
+    if let Some(n) = lock(&TOTALS).as_ref().and_then(|m| m.get(&key)) {
+        return Ok(*n);
+    }
+    let n = count()?;
+    lock(&TOTALS).get_or_insert_with(HashMap::new).insert(key, n);
+    Ok(n)
+}
+
+/// Resposta com tipo (ver o contrato no cabeçalho do módulo).
+fn s(v: impl Into<String>) -> String {
+    format!("s{}", v.into())
+}
+fn n(v: f64) -> String {
+    format!("n{v}")
+}
+fn b(v: bool) -> String {
+    format!("b{}", u8::from(v))
+}
+fn undef() -> String {
+    "u".into()
+}
+
+fn arg_str(a: &[Value], i: usize) -> String {
+    a.get(i).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+fn arg_f64(a: &[Value], i: usize) -> f64 {
+    a.get(i).and_then(Value::as_f64).unwrap_or(0.0)
+}
+fn arg_bool(a: &[Value], i: usize) -> bool {
+    a.get(i).and_then(Value::as_bool).unwrap_or(false)
+}
+fn arg_u32(a: &[Value], i: usize) -> u32 {
+    arg_f64(a, i).max(0.0) as u32
+}
+fn arg_opt_f64(a: &[Value], i: usize) -> Option<f64> {
+    a.get(i).and_then(Value::as_f64)
+}
+
+fn media_kind(s: &str) -> Option<MediaKind> {
+    Some(match s {
+        "live" => MediaKind::Live,
+        "vod" => MediaKind::Movie,
+        "series" => MediaKind::Series,
+        _ => return None,
+    })
+}
+
+/// `MediaItem` no formato resumido (`Item` de `types.ts`) que o `Engine` wasm devolve.
+fn item_json(m: &MediaItem) -> Value {
+    let mut v = match m.kind {
+        MediaKind::Live => json!({
+            "id": m.id, "kind": "live", "name": m.title, "n": m.number,
+            "logo": m.image, "cat": m.category_id, "tvg": m.tvg_id, "catchup": m.catchup_days,
+        }),
+        MediaKind::Movie => json!({
+            "id": m.id, "kind": "vod", "name": m.title, "cover": m.image, "year": m.year,
+            "rating": m.rating, "cat": m.category_id, "plot": m.plot, "dur": m.duration_secs,
+        }),
+        MediaKind::Series => json!({
+            "id": m.id, "kind": "series", "name": m.title, "cover": m.image,
+            "rating": m.rating, "cat": m.category_id, "plot": m.plot,
+        }),
+        MediaKind::Episode => json!({
+            "id": m.id, "kind": "episode", "name": m.title, "number": m.episode, "season": m.season,
+            "dur": m.duration_secs, "series": m.parent_id, "cover": m.image,
+        }),
+    };
+    v["fav"] = json!(m.favorite);
+    if m.progress_secs > 0 {
+        v["pos"] = json!(m.progress_secs);
+    }
+    if let Some(r) = m.imdb_rating {
+        v["imdb"] = json!({"r": r, "v": m.imdb_votes.unwrap_or(0), "id": m.imdb_id});
+    } else if m.imdb_pending {
+        v["imdb_pending"] = json!(true);
+    }
+    v
+}
+
+fn programme_json(p: &ProgrammeItem, progress: Option<f32>) -> Value {
+    let mut v = json!({"t": p.title, "s": p.start, "e": p.stop, "d": p.desc, "cat": p.category});
+    if let Some(x) = progress {
+        v["p"] = json!(x);
+    }
+    v
+}
+
+fn screen_name(s: Screen) -> &'static str {
+    match s {
+        Screen::Onboarding => "onboarding",
+        Screen::Home => "home",
+        Screen::Live => "live",
+        Screen::Guide => "guide",
+        Screen::Movies => "movies",
+        Screen::Series => "series",
+        Screen::Search => "search",
+        Screen::Player => "player",
+        Screen::Settings => "settings",
+    }
+}
+
+fn parse_screen(s: &str) -> Option<Screen> {
+    Some(match s {
+        "home" => Screen::Home,
+        "live" => Screen::Live,
+        "guide" => Screen::Guide,
+        "movies" => Screen::Movies,
+        "series" => Screen::Series,
+        "search" => Screen::Search,
+        "player" => Screen::Player,
+        "settings" => Screen::Settings,
+        _ => return None,
+    })
+}
+
+fn parse_key(s: &str) -> Option<iptv_app::keys::Key> {
+    use iptv_app::keys::Key;
+    Some(match s {
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "ok" => Key::Ok,
+        "back" => Key::Back,
+        "ch_up" => Key::ChUp,
+        "ch_down" => Key::ChDown,
+        "last" => Key::LastChannel,
+        d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => Key::Digit(d.as_bytes()[0] - b'0'),
+        _ => return None,
+    })
+}
+
+#[uniffi::export]
+impl Engine {
+    /// Ponto de entrada único da ponte `window.TarsioCore.call(método, argsJson)` do casco fino.
+    /// Nunca lança: erro vira `u` (indefinido), e o motivo vai para o log do Android.
+    pub fn web_call(&self, method: String, args_json: String) -> String {
+        let args: Vec<Value> = serde_json::from_str(&args_json).unwrap_or_default();
+        match self.web_dispatch(&method, &args) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("[tarsio-web] {method}: {e}");
+                undef()
+            }
+        }
+    }
+}
+
+impl Engine {
+    /// Fonte do item: a ativa; na falta, a primeira que tenha o id (lista com várias fontes).
+    fn web_lookup(&self, id: &str) -> Option<MediaItem> {
+        let _guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        let mut sources: Vec<String> = Vec::new();
+        if let Ok(a) = self.active_source() {
+            sources.push(a);
+        }
+        for s in &self.rt.snapshot().sources {
+            if !sources.contains(&s.id) {
+                sources.push(s.id.clone());
+            }
+        }
+        self.rt.read(|st| {
+            for src in &sources {
+                let fav = |k| st.is_favorite(pid, src, k, id).unwrap_or(false);
+                if let Ok(Some(c)) = st.channel(src, id) {
+                    return Some(MediaItem::from_channel(c, fav(CategoryKind::Live)));
+                }
+                if let Ok(Some(v)) = st.vod(src, id) {
+                    let p = st.get_progress(pid, src, CategoryKind::Vod, id).ok().flatten().map_or(0, |p| p.position_secs);
+                    return Some(with_imdb(st, MediaItem::from_vod(v, fav(CategoryKind::Vod), p)));
+                }
+                if let Ok(Some(s)) = st.series(src, id) {
+                    return Some(with_imdb(st, MediaItem::from_series(s, fav(CategoryKind::Series))));
+                }
+                if let Ok(Some(e)) = st.episode(src, id) {
+                    let p = st.get_progress(pid, src, CategoryKind::Series, id).ok().flatten().map_or(0, |p| p.position_secs);
+                    return Some(MediaItem::from_episode(e, src, p));
+                }
+            }
+            None
+        })
+    }
+
+    fn web_snapshot(&self) -> Value {
+        let s = self.rt.snapshot();
+        let lang = s.settings.language;
+        let step = format!("{:?}", s.onboarding.step).to_lowercase();
+        let (tk, bk) = s.onboarding.step.text_keys();
+        let sources: Vec<Value> = s
+            .sources
+            .iter()
+            .map(|x| json!({"id": x.id, "name": x.name, "kind": x.kind, "url": x.url, "username": x.username,
+                            "user_agent": x.user_agent, "refresh_hours": x.refresh_hours}))
+            .collect();
+        let session = iptv_app::selectors::active_session(&s).map(|se| {
+            let live = self.web_lookup(&se.channel.id).is_none_or(|m| m.kind == MediaKind::Live);
+            json!({"id": se.id.0, "channel": {
+                "id": se.channel.id, "name": se.channel.name, "logo": se.channel.logo,
+                "number": se.channel.number, "live": live,
+                "catchup_days": se.channel.catchup.as_ref().map_or(0, |c| c.days),
+            }})
+        });
+        let notice = s.notice.as_ref().map(|nt| json!({"key": nt.key(), "text": i18n::t(lang, nt.key())}));
+        let st = &s.settings;
+        let counts = self.active_source().ok().map_or((0, 0, 0), |src| {
+            let mut cache = lock(&COUNTS);
+            match cache.as_ref() {
+                Some((id, c)) if *id == src => *c,
+                _ => {
+                    let c = self.rt.read(|d| {
+                        let c = |k| d.count_items_for_profile(None, k, &src, None, PageOpts::default()).unwrap_or(0);
+                        (c(CategoryKind::Live), c(CategoryKind::Vod), c(CategoryKind::Series))
+                    });
+                    // contagem zerada = importação ainda em curso: não guarda
+                    if c != (0, 0, 0) {
+                        *cache = Some((src, c));
+                    }
+                    c
+                }
+            }
+        });
+        json!({
+            "screen": screen_name(s.screen),
+            "return_screen": screen_name(s.return_screen),
+            "onboarding": {"step": step, "title": i18n::t(lang, tk), "body": i18n::t(lang, bk), "last": s.onboarding.is_last()},
+            "sources": sources,
+            "settings": {
+                "language": lang.tag(), "light_mode": st.light_mode, "show_logos": st.show_logos,
+                "show_preview": st.show_preview, "epg_shift_hours": st.epg_shift_hours,
+                "buffer_ms": st.playback.effective_buffer_ms(), "audio_passthrough": st.playback.audio_passthrough,
+                "onboarding_completed": st.onboarding_completed, "logos": st.logos_enabled(),
+                "preview": st.preview_enabled(), "animations": st.animations_enabled(),
+                "allowed_cleartext_hosts": st.allowed_cleartext_hosts,
+            },
+            "notice": notice,
+            "entry": iptv_app::selectors::channel_entry_text(&s),
+            "session": session,
+            "sessions": s.sessions.len(),
+            "last_channel": s.last_channel.as_ref().map(|c| c.id.clone()),
+            "now_ms": s.now_ms,
+            "counts": {"live": counts.0, "vod": counts.1, "series": counts.2, "epg_channels": 0, "epg_matched": 0},
+            "has_pin": false,
+            "unlocked": true,
+        })
+    }
+
+    /// `dispatch(ação JSON) -> efeitos JSON`. Só as ações que a navegação usa; as demais não fazem nada.
+    fn web_action(&self, action: &str) -> Result<String, String> {
+        let v: Value = serde_json::from_str(action).map_err(|e| format!("JSON: {e}"))?;
+        let ty = v["type"].as_str().ok_or("ação sem `type`")?;
+        let text = |k: &str| v[k].as_str().unwrap_or_default();
+        let mut effects: Vec<Value> = Vec::new();
+        let act = match ty {
+            "key" => Some(Action::Key(parse_key(text("key")).ok_or("tecla desconhecida")?)),
+            "navigate" => Some(Action::Navigate(parse_screen(text("screen")).ok_or("tela desconhecida")?)),
+            "onboarding_next" => Some(Action::OnboardingNext),
+            "onboarding_back" => Some(Action::OnboardingBack),
+            "onboarding_skip" => Some(Action::OnboardingSkip),
+            "set_light_mode" => Some(Action::SetLightMode(v["on"].as_bool().unwrap_or(false))),
+            "set_language" => Lang::parse(text("lang")).map(Action::SetLanguage),
+            "refresh_source" => {
+                forget_counts();
+                Some(Action::RefreshSource(text("source_id").to_string()))
+            }
+            "remove_source" => {
+                forget_counts();
+                Some(Action::RemoveSource(text("source_id").to_string()))
+            }
+            "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
+            "close_session" => Some(Action::CloseSession(iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32))),
+            "play" | "play_item" => {
+                let id = text("id").to_string();
+                let m = self.web_lookup(&id).ok_or("item não reproduzível")?;
+                let kind = m.kind;
+                let info = self.playback_request(kind, m.source_id.clone(), id.clone()).map_err(|e| e.to_string())?;
+                let channel = iptv_core::model::Channel {
+                    id: id.clone(),
+                    source_id: m.source_id.clone(),
+                    name: m.title.clone(),
+                    number: m.number,
+                    logo: m.image.clone(),
+                    group: None,
+                    category_id: m.category_id.clone(),
+                    tvg_id: m.tvg_id.clone(),
+                    tvg_name: None,
+                    tvg_shift: None,
+                    url: info.url.clone(),
+                    catchup: None,
+                    options: StreamOptions::default(),
+                };
+                self.rt.dispatch(Action::PlayChannel(channel));
+                let session = iptv_app::selectors::active_session(&self.rt.snapshot()).map(|s| s.id.0);
+                if let Some(session) = session {
+                    let headers: Map<String, Value> = info.headers.iter().map(|h| (h.name.clone(), json!(h.value))).collect();
+                    effects.push(json!({"type": "play", "session": session, "url": info.url, "headers": headers,
+                                        "item_id": id, "access_ticket": info.access_ticket}));
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(a) = act {
+            self.rt.dispatch(a);
+        }
+        serde_json::to_string(&effects).map_err(|e| e.to_string())
+    }
+
+    fn web_categories(&self, kind: &str) -> Result<String, String> {
+        let mk = media_kind(kind).ok_or("tipo desconhecido")?;
+        let src = self.active_source().map_err(|e| e.to_string())?;
+        let counts = self.rt.read(|st| st.category_item_counts(&src, mk.store_kind())).map_err(|e| e.to_string())?;
+        let list = self.categories(mk).map_err(|e| e.to_string())?;
+        let out: Vec<Value> = list
+            .into_iter()
+            .filter_map(|c| {
+                let count = counts.get(&c.id).copied().unwrap_or(0);
+                (count > 0 && !c.hidden).then(|| json!({"id": c.id, "name": c.name, "count": count, "locked": c.locked}))
+            })
+            .collect();
+        Ok(Value::Array(out).to_string())
+    }
+
+    /// Página por deslocamento (`offset`/`limit`), como a web pede.
+    fn web_page(&self, a: &[Value]) -> Result<String, String> {
+        let kind = arg_str(a, 0);
+        let mk = media_kind(&kind).ok_or("tipo desconhecido")?;
+        let category = Some(arg_str(a, 1)).filter(|c| !c.is_empty());
+        let offset = arg_f64(a, 2).max(0.0) as usize;
+        let limit = (arg_f64(a, 3).max(1.0) as usize).min(500);
+        let by_rating = arg_str(a, 4) == "rating";
+        let min10 = arg_u32(a, 5).min(100) as u16;
+        let opts = PageOpts { by_rating, min_rating10: min10 };
+        let src = self.active_source().map_err(|e| e.to_string())?;
+        let pid = self.profile_id();
+        let cat = category.as_deref();
+        let _guard = self.rt.profile_guard();
+        let (items, total): (Vec<MediaItem>, usize) = self
+            .rt
+            .read(|st| -> Result<_, iptv_store::StoreError> {
+                Ok(match mk {
+                    MediaKind::Live => {
+                        let favs = self.fav_set(st, &src, CategoryKind::Live);
+                        let page = st.channels_page_for_profile(pid, &src, cat, offset, limit)?;
+                        let items = page.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect();
+                        (items, cached_total(format!("{src}|l|{}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Live, &src, cat, PageOpts::default()))?)
+                    }
+                    MediaKind::Movie => {
+                        let favs = self.fav_set(st, &src, CategoryKind::Vod);
+                        let page = st.vod_page_by(&src, cat, offset, limit, opts)?;
+                        let items = page.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect();
+                        (items, cached_total(format!("{src}|v|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Vod, &src, cat, opts))?)
+                    }
+                    _ => {
+                        let favs = self.fav_set(st, &src, CategoryKind::Series);
+                        let page = st.series_page_by(&src, cat, offset, limit, opts)?;
+                        let items = page.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect();
+                        (items, cached_total(format!("{src}|s|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Series, &src, cat, opts))?)
+                    }
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"total": total, "items": items.iter().map(item_json).collect::<Vec<_>>()}).to_string())
+    }
+
+    fn web_series_info(&self, id: &str) -> Result<String, String> {
+        let m = self.web_lookup(id).filter(|m| m.kind == MediaKind::Series);
+        let Some(m) = m else { return Ok(s("null")) };
+        let det = self.series_info(m.source_id.clone(), id.to_string()).map_err(|e| e.to_string())?;
+        let Some(det) = det else { return Ok(s("null")) };
+        let mut v = item_json(&det.item);
+        v["loaded"] = json!(true);
+        v["seasons"] = json!(det
+            .seasons
+            .iter()
+            .map(|se| json!({"season": se.number, "episodes": se.episodes.iter().map(item_json).collect::<Vec<_>>()}))
+            .collect::<Vec<_>>());
+        Ok(s(v.to_string()))
+    }
+
+    fn web_dispatch(&self, method: &str, a: &[Value]) -> Result<String, String> {
+        let nullable = |v: Option<Value>| s(v.map_or_else(|| "null".to_string(), |v| v.to_string()));
+        Ok(match method {
+            // ---- estado reativo
+            "snapshot_json" => s(self.web_snapshot().to_string()),
+            "dispatch" => s(self.web_action(&arg_str(a, 0))?),
+            "t" => s(i18n::t(self.rt.snapshot().settings.language, &arg_str(a, 0))),
+            "profiles" => {
+                let p = self.rt.snapshot().profile.clone();
+                s(json!({"profiles": [{"id": p.id, "name": p.name, "has_pin": false, "ask_pin_on_open": false}],
+                         "active": p.id, "auth_pending": false}).to_string())
+            }
+            "anonymous" | "has_pin" | "stamp_undated_votes" => b(false),
+            "sensitive_allowed" | "source_enabled" => b(true),
+            // chamado pelo casco quando uma importação termina (zera os totais guardados)
+            "invalidate" => {
+                forget_counts();
+                undef()
+            }
+            // passos de preparo do catálogo na página: no casco fino não há o que preparar (terminado)
+            "prepare_access_step" | "retired_cleanup_step" => b(true),
+            "access_revision" => n(self.access_revision() as f64),
+            "confirm_playback" => b(true),
+
+            // ---- catálogo
+            "categories" => s(self.web_categories(&arg_str(a, 0))?),
+            "items_page" | "items_page_sorted" => s(self.web_page(a)?),
+            "item" | "vod_info" => nullable(self.web_lookup(&arg_str(a, 0)).map(|m| item_json(&m))),
+            // uma só versão por título (a medição não agrupa listas repetidas)
+            "versions" => {
+                let m = self.web_lookup(&arg_str(a, 0)).ok_or("item inexistente")?;
+                let mut v = item_json(&m);
+                v["source"] = json!(m.source_id);
+                s(Value::Array(vec![v]).to_string())
+            }
+            "series_info" => self.web_series_info(&arg_str(a, 0))?,
+            "channel_by_number" => {
+                let m = self.channel_by_number(arg_u32(a, 0)).map_err(|e| e.to_string())?;
+                nullable(m.map(|m| item_json(&m)))
+            }
+            "search" => {
+                let r = self.search(arg_str(a, 0), arg_u32(a, 1)).map_err(|e| e.to_string())?;
+                let all: Vec<Value> = r.channels.iter().chain(&r.movies).chain(&r.series).map(item_json).collect();
+                s(Value::Array(all).to_string())
+            }
+            "continue_watching" => {
+                let list = self.continue_watching(arg_u32(a, 0)).map_err(|e| e.to_string())?;
+                s(Value::Array(list.iter().map(item_json).collect()).to_string())
+            }
+            "favorites" => {
+                let limit = arg_u32(a, 0) as usize;
+                let mut all = Vec::new();
+                for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
+                    all.extend(self.favorites(k).map_err(|e| e.to_string())?);
+                }
+                all.truncate(limit);
+                s(Value::Array(all.iter().map(item_json).collect()).to_string())
+            }
+
+            // ---- reprodução
+            "playback_request" => {
+                let id = arg_str(a, 0);
+                let m = self.web_lookup(&id).ok_or("item não reproduzível")?;
+                let info = self.playback_request(m.kind, m.source_id.clone(), id).map_err(|e| e.to_string())?;
+                let headers: Map<String, Value> = info.headers.iter().map(|h| (h.name.clone(), json!(h.value))).collect();
+                s(json!({"url": info.url, "headers": headers, "name": info.title, "live": info.is_live,
+                         "access_ticket": info.access_ticket}).to_string())
+            }
+
+            // ---- EPG
+            "now_next" => {
+                let ids: Vec<String> = serde_json::from_str(&arg_str(a, 0)).unwrap_or_default();
+                let list = Engine::now_next(self, ids).map_err(|e| e.to_string())?;
+                let mut out = Map::new();
+                for nn in list {
+                    out.insert(
+                        nn.channel_id.clone(),
+                        json!({"now": nn.now.as_ref().map(|p| programme_json(p, Some(nn.progress))),
+                               "next": nn.next.as_ref().map(|p| programme_json(p, None))}),
+                    );
+                }
+                s(Value::Object(out).to_string())
+            }
+            "epg_window" => {
+                let ids: Vec<String> = serde_json::from_str(&arg_str(a, 0)).unwrap_or_default();
+                let list = Engine::epg_window(self, ids, arg_f64(a, 1) as i64, arg_f64(a, 2) as i64).map_err(|e| e.to_string())?;
+                let mut out: Map<String, Value> = Map::new();
+                for p in list {
+                    if let Some(l) = out.entry(p.channel_id.clone()).or_insert_with(|| json!([])).as_array_mut() {
+                        l.push(programme_json(&p, None));
+                    }
+                }
+                s(Value::Object(out).to_string())
+            }
+
+            // ---- funções puras que o player e as teclas usam
+            "seek_step_ms" => n(f64::from(self.seek_step_ms(arg_u32(a, 0)))),
+            "video_resolution" => s(self.video_resolution(arg_f64(a, 0), arg_f64(a, 1))),
+            "video_codec" => s(self.video_codec(arg_str(a, 0))),
+            "video_hdr" => b(self.video_hdr(arg_str(a, 0))),
+            "video_layout" => s(self.video_layout(arg_str(a, 0), arg_str(a, 1), arg_f64(a, 2), arg_f64(a, 3), arg_opt_f64(a, 4), arg_bool(a, 5)).map_err(|e| e.to_string())?),
+            "playback_retry_delay" => self.playback_retry_delay(arg_u32(a, 0)).map_or_else(undef, |d| n(f64::from(d))),
+            "playback_retry_count" => n(f64::from(self.playback_retry_count())),
+            "player_error_kind" => s(self.player_error_kind(arg_str(a, 0), arg_bool(a, 1))),
+            "retryable_player_error" => b(self.retryable_player_error(arg_str(a, 0))),
+            "can_reconnect" => b(self.can_reconnect(arg_bool(a, 0), arg_bool(a, 1), arg_bool(a, 2), arg_str(a, 3))),
+            "other_connections" => n(self.other_connections(arg_f64(a, 0), arg_bool(a, 1))),
+            "fresh_connection_info" => b(self.fresh_connection_info(arg_f64(a, 0), arg_f64(a, 1))),
+            "connection_warning" => b(self.connection_warning(arg_bool(a, 0), arg_f64(a, 1), arg_f64(a, 2), arg_f64(a, 3), arg_f64(a, 4))),
+            "key_profile" => s(self.key_profile(arg_str(a, 0), arg_bool(a, 1), arg_bool(a, 2))),
+            "resolve_logical_key" => s(self.resolve_logical_key(arg_str(a, 0), arg_str(a, 1))),
+            "allow_key_remap" => b(self.allow_key_remap(arg_bool(a, 0), arg_bool(a, 1), arg_str(a, 2), arg_str(a, 3))),
+
+            // ---- regras puras de TMDb/IMDb, sono, próximo episódio e legendas (a página só pergunta)
+            "tmdb_default_limits" => s(self.tmdb_default_limits()),
+            "tmdb_estimate_secs" => n(self.tmdb_estimate_secs(arg_f64(a, 0))),
+            "tmdb_response" => s(self.tmdb_response(arg_u32(a, 0), arg_bool(a, 1), arg_u32(a, 2), arg_u32(a, 3))),
+            "tmdb_worker_count" => n(f64::from(self.tmdb_worker_count(arg_u32(a, 0), arg_u32(a, 1)))),
+            "tmdb_stop_failures" => b(self.tmdb_stop_failures(arg_u32(a, 0), arg_u32(a, 1))),
+            "tmdb_retry_secs" => n(self.tmdb_retry_secs(arg_opt_f64(a, 0), arg_u32(a, 1), arg_bool(a, 2))),
+            "ratings_user_plan" => s(self.ratings_user_plan(arg_bool(a, 0), arg_u32(a, 1), arg_u32(a, 2)).map_err(|e| e.to_string())?),
+            "ratings_plan_is_empty" => b(self.ratings_plan_is_empty(arg_bool(a, 0), arg_bool(a, 1), arg_bool(a, 2))),
+            "ratings_estimated_mb" => n(f64::from(self.ratings_estimated_mb(arg_bool(a, 0), arg_bool(a, 1)))),
+            "sleep_due" => b(self.sleep_due(arg_f64(a, 0), arg_f64(a, 1), arg_bool(a, 2), arg_bool(a, 3))),
+            "sleep_warning" => b(self.sleep_warning(arg_f64(a, 0), arg_f64(a, 1), arg_bool(a, 2), arg_f64(a, 3), arg_f64(a, 4), arg_bool(a, 5))),
+            "sleep_deadline" => n(self.sleep_deadline(arg_f64(a, 0), arg_f64(a, 1))),
+            "sleep_extend" => n(self.sleep_extend(arg_f64(a, 0), arg_f64(a, 1), arg_bool(a, 2))),
+            "next_offer" => b(self.next_offer(arg_bool(a, 0), arg_bool(a, 1), arg_bool(a, 2), arg_bool(a, 3))),
+            "next_deadline" => n(self.next_deadline(arg_f64(a, 0), arg_bool(a, 1))),
+            "next_seconds" => n(self.next_seconds(arg_f64(a, 0), arg_f64(a, 1))),
+            "next_episode_due" => b(self.next_episode_due(arg_f64(a, 0), arg_f64(a, 1), arg_opt_f64(a, 2))),
+            "intro_skip_target" => self.intro_skip_target(arg_f64(a, 0), arg_f64(a, 1), arg_f64(a, 2)).map_or_else(undef, n),
+            "buffer_timeout_seconds" => n(f64::from(iptv_core::playback::buffer_timeout_seconds(arg_u32(a, 0)))),
+            "diagnostic_key" => {
+                let evidence = serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("evidências inválidas: {e}"))?;
+                s(iptv_core::diagnostics::diagnostic_key(&evidence))
+            }
+            "subtitle_delay" => n(self.subtitle_delay(arg_f64(a, 0), arg_bool(a, 1))),
+            "alternate_live_format" => s(self.alternate_live_format(arg_bool(a, 0), arg_str(a, 1), arg_bool(a, 2), arg_bool(a, 3), arg_bool(a, 4), arg_str(a, 5), arg_bool(a, 6))),
+            "remember_live_format" => s(self.remember_live_format(arg_str(a, 0), arg_str(a, 1), arg_str(a, 2), arg_str(a, 3)).map_err(|e| e.to_string())?),
+
+            _ => undef(),
+        })
+    }
+}

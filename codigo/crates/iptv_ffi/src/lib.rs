@@ -6,6 +6,7 @@
 //! eventos assíncronos chegam pelo [`StateListener`].
 
 mod types;
+mod web;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

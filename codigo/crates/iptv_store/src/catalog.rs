@@ -1190,6 +1190,20 @@ impl Store {
         self.count_items_for_profile(None, kind, source_id, category, opts)
     }
 
+    /// Itens por categoria da geração atual da fonte (uma consulta só, em vez de uma contagem por categoria).
+    /// Itens sem categoria entram sob a chave vazia.
+    pub fn category_item_counts(&self, source_id: &str, kind: CategoryKind) -> Result<std::collections::HashMap<String, usize>> {
+        let table = table_of(kind);
+        let sql = format!(
+            "SELECT COALESCE(category_id, ''), COUNT(*) FROM {table}
+             WHERE source_id = ?1 AND generation = (SELECT generation FROM sources WHERE id = ?1)
+             GROUP BY category_id"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map([source_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn count_items_for_profile(&self, profile_id: Option<i64>, kind: CategoryKind, source_id: &str, category: Option<&str>, opts: PageOpts) -> Result<usize> {
         let allowed = profile_id.map(|id| self.profile_categories(id, source_id, kind)).transpose()?.flatten();
         let table = table_of(kind);

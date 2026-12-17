@@ -31,10 +31,10 @@ import okhttp3.OkHttpClient
  *
  * Isolado do app Compose: Activity própria, com ícone de lançador separado ("Tarsio Web").
  */
-class WebShellActivity : ComponentActivity() {
+open class WebShellActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
-    private lateinit var web: WebView
+    protected lateinit var web: WebView
     private lateinit var player: NativePlayer
     private val assets by lazy { WebAssets(applicationContext.assets) }
     private val proxy = NativeProxy()
@@ -105,6 +105,7 @@ class WebShellActivity : ComponentActivity() {
             exit = { finishAndRemoveTask() },
         )
         web.addJavascriptInterface(player, "TarsioNative")
+        onWebReady(web)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -115,6 +116,9 @@ class WebShellActivity : ComponentActivity() {
 
         web.loadUrl("${WebAssets.ORIGIN}/index.html")
     }
+
+    /** Gancho do casco fino: instala a ponte do núcleo nativo antes de a página carregar. */
+    protected open fun onWebReady(web: WebView) {}
 
     /** Teclas que o WebView não passa à página: viram o código que a interface web já mapeia. */
     private fun forwardedCode(keyCode: Int): Int? = when (keyCode) {

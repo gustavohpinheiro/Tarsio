@@ -1,0 +1,75 @@
+import { Core } from './engine';
+import { isAndroidShell } from './net';
+import type { EngineApi } from '../types';
+
+/**
+ * "WebView fino" (medição, ): no casco Android o núcleo roda nativo (Rust + SQLite) e a página
+ * não carrega o wasm, os Workers nem o catálogo. `window.TarsioCore.call(método, argsJson)` é uma ponte
+ * síncrona (`@JavascriptInterface`) que implementa a superfície string/JSON do `EngineApi`.
+ *
+ * Protocolo da resposta (ver `iptv_ffi/src/web.rs`): um caractere de tipo seguido do valor —
+ * `s` texto, `n` número, `b` booleano (`0`/`1`), `u` indefinido (método não implementado = neutro).
+ */
+export interface ThinBridge {
+  call(method: string, argsJson: string): string;
+}
+
+export function thinBridge(): ThinBridge | null {
+  if (!isAndroidShell()) return null;
+  const bridge = (window as unknown as { TarsioCore?: ThinBridge }).TarsioCore;
+  return bridge && typeof bridge.call === 'function' ? bridge : null;
+}
+
+export function isThinShell(): boolean {
+  return thinBridge() !== null;
+}
+
+function decode(reply: string): unknown {
+  switch (reply.charAt(0)) {
+    case 's': return reply.slice(1);
+    case 'n': return Number(reply.slice(1));
+    case 'b': return reply.charAt(1) === '1';
+    default: return undefined;
+  }
+}
+
+const missing = new Set<string>();
+/** Tempo gasto na ponte por método (medição; leia em window.__thinStats). */
+const stats: Record<string, { n: number; ms: number; max: number }> = {};
+
+/** Fila de legendas na própria página (é um objeto, não cabe na ponte de strings). */
+class SubtitleQueue {
+  private cues: { text: string; start: number; end: number }[] = [];
+  add(text: string, start: number, end: number): void { this.cues.push({ text, start, end }); }
+  text_at(position: number, delay: number): string {
+    const t = position - delay;
+    return this.cues.filter((c) => c.start <= t && t < c.end).map((c) => c.text).join(String.fromCharCode(10));
+  }
+  clear(): void { this.cues = []; }
+  free(): void { this.cues = []; }
+}
+
+/** `EngineApi` cujo método qualquer vira uma chamada à ponte nativa (método ausente no nativo = `undefined`). */
+export function createThinRaw(bridge: ThinBridge): EngineApi {
+  (globalThis as unknown as { __thinStats?: typeof stats }).__thinStats = stats;
+  return new Proxy({}, {
+    get(_target, prop) {
+      if (typeof prop !== 'string' || prop === 'then' || prop === 'free') return undefined;
+      if (prop === 'subtitle_queue') return () => new SubtitleQueue();
+      return (...args: unknown[]) => {
+        const t0 = performance.now();
+        const value = decode(bridge.call(prop, JSON.stringify(args)));
+        const st = (stats[prop] ??= { n: 0, ms: 0, max: 0 });
+        const dt = performance.now() - t0;
+        st.n += 1; st.ms += dt; if (dt > st.max) st.max = dt;
+        if (value === undefined && !missing.has(prop)) { missing.add(prop); console.info('[thin] método neutro (não implementado no nativo): ' + prop); }
+        return value;
+      };
+    },
+  }) as unknown as EngineApi;
+}
+
+/** Núcleo da página fina: sem wasm, sem codec de blobs (o IndexedDB do catálogo não é usado). */
+export function loadThinCore(bridge: ThinBridge): Core {
+  return new Core(createThinRaw(bridge), () => '');
+}

@@ -23,6 +23,7 @@ import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
+import { isThinShell } from '../core/thin';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
@@ -466,8 +467,10 @@ export class App implements Ctx {
     // estado persistido -> núcleo
     const settings = this.store.load<unknown>('settings', null);
     if (settings) this.safeDispatch({ type: 'settings_loaded', settings });
-    const sources = migrateSourceRefresh(this.store);
-    this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
+    // casco fino: as fontes moram no núcleo nativo; não há cópia no armazenamento da página
+    const thin = isThinShell();
+    const sources = thin ? [] : migrateSourceRefresh(this.store);
+    if (!thin) this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
     // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
@@ -574,6 +577,17 @@ export class App implements Ctx {
 
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
     const loadCatalog = () => {
+    if (thin) {
+      // catálogo no SQLite nativo: nada a restaurar nem a indexar na página (sem IndexedDB, wasm ou Workers)
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.screenKey = ''; this.refresh(); };
+      this.bootCatalogReady = true;
+      this.bootReady = true;
+      this.refresh();
+      console.info('[thin] catálogo pronto na página');
+      finishBootOverlay();
+      offerAfterProfile();
+      return;
+    }
     const cacheStart = bootTime();
     setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'running', percent: 0 });
     for (const [id, label] of [['live', 'boot.live'], ['vod', 'boot.movies'], ['series', 'boot.series']]) setBootStage({ id: 'catalog.' + id, label, status: 'running', percent: 0 });
