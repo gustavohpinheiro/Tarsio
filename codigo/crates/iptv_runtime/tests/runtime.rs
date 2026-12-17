@@ -864,3 +864,106 @@ fn guia_vazio_nao_substitui_a_grade_boa_no_android() {
     assert_eq!(kept.programme_count, 1);
     assert_eq!(xmltv_hits(&srv), 2);
 }
+
+type Entregas = Arc<Mutex<Vec<(PlaybackRequestMarker, u64)>>>;
+
+fn abrir_com_lista(dir: &std::path::Path) -> (Arc<Runtime>, Entregas) {
+    let rt = Arc::new(open(dir, Arc::new(MemorySecretStore::new())));
+    let entregas = Arc::new(Mutex::new(Vec::new()));
+    let saida = Arc::clone(&entregas);
+    let alvo = Arc::clone(&rt);
+    rt.set_listener(Some(Arc::new(move |event| {
+        if let RuntimeEvent::PlayRequested(_, ticket) = event {
+            // O evento sai sem nenhuma trava: reentrar no núcleo não pode bloquear.
+            let _gate = alvo.profile_guard();
+            saida.lock().unwrap().push((PlaybackRequestMarker, ticket));
+        }
+    })));
+    let source = m3u_source("s1", "http://127.0.0.1:9/lista");
+    rt.write(|st| st.add_source(&source).unwrap());
+    rt.dispatch(Action::SourcesLoaded(vec![source]));
+    rt.dispatch(Action::SourceFetched { source_id: "s1".into(), bytes: Arc::from(M3U.as_bytes()) });
+    idle(&rt);
+    rt.dispatch(Action::Navigate(Screen::Live));
+    (rt, entregas)
+}
+struct PlaybackRequestMarker;
+
+fn abrir_canal_um(rt: &Runtime) {
+    rt.dispatch(Action::Key(iptv_app::keys::Key::Digit(1)));
+    rt.dispatch(Action::Key(iptv_app::keys::Key::Ok));
+    idle(rt);
+}
+
+#[test]
+fn ticket_de_reproducao_vale_ate_comecar_uma_mudanca_de_acesso() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, _) = abrir_com_lista(dir.path());
+    let ticket = rt.access_ticket();
+    assert!(rt.access_ticket_valid(ticket));
+    let mudanca = rt.begin_access_change();
+    // Invalidado ao iniciar, antes de qualquer gravação, e nada novo confirma durante a mudança.
+    assert!(!rt.access_ticket_valid(ticket));
+    let durante = rt.access_ticket();
+    assert!(!rt.access_ticket_valid(durante));
+    drop(mudanca);
+    assert!(!rt.access_ticket_valid(ticket));
+    assert!(!rt.access_ticket_valid(durante));
+    assert!(rt.access_ticket_valid(rt.access_ticket()));
+}
+
+#[test]
+fn entrega_de_play_e_recusada_se_a_mudanca_de_acesso_comecou_antes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, entregas) = abrir_com_lista(dir.path());
+    // Sem mudança: entrega com ticket confirmável, e o listener reentrou sem travar.
+    abrir_canal_um(&rt);
+    let primeiro = {
+        let e = entregas.lock().unwrap();
+        assert_eq!(e.len(), 1);
+        e[0].1
+    };
+    assert!(rt.access_ticket_valid(primeiro));
+    // Mudança em andamento no ponto de entrega: nada é entregue e a sessão é fechada.
+    rt.dispatch(Action::Key(iptv_app::keys::Key::Back));
+    let mudanca = rt.begin_access_change();
+    abrir_canal_um(&rt);
+    assert_eq!(entregas.lock().unwrap().len(), 1);
+    assert!(rt.snapshot().sessions.is_empty());
+    assert!(!rt.access_ticket_valid(primeiro));
+    drop(mudanca);
+    // Depois da mudança, um novo pedido volta a ser entregue, com ticket novo.
+    abrir_canal_um(&rt);
+    let e = entregas.lock().unwrap();
+    assert_eq!(e.len(), 2);
+    assert_ne!(e[1].1, primeiro);
+    assert!(rt.access_ticket_valid(e[1].1));
+}
+
+#[test]
+fn troca_para_perfil_infantil_invalida_ticket_e_para_sem_travas() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rt, entregas) = abrir_com_lista(dir.path());
+    let paradas = Arc::new(Mutex::new(0u32));
+    let contagem = Arc::clone(&paradas);
+    let alvo = Arc::clone(&rt);
+    let anterior = Arc::clone(&entregas);
+    rt.set_listener(Some(Arc::new(move |event| match event {
+        RuntimeEvent::StopRequested => {
+            // A parada sai depois de soltar profile_gate e a mudança: reentra sem bloquear.
+            let _gate = alvo.profile_guard();
+            assert!(alvo.access_ticket_valid(alvo.access_ticket()));
+            *contagem.lock().unwrap() += 1;
+        }
+        RuntimeEvent::PlayRequested(_, ticket) => anterior.lock().unwrap().push((PlaybackRequestMarker, ticket)),
+        _ => {}
+    })));
+    abrir_canal_um(&rt);
+    let ticket = entregas.lock().unwrap()[0].1;
+    let kid = rt.write(|st| { let id = st.add_profile("Criança").unwrap(); st.set_pin("1234").unwrap();
+        st.set_child_policy(id, &ChildPolicy { child: true, allowed: vec![] }, "1234").unwrap(); id });
+    rt.select_profile(kid, "Criança".into(), None).unwrap();
+    assert!(!rt.access_ticket_valid(ticket));
+    assert!(*paradas.lock().unwrap() >= 1);
+    assert!(rt.snapshot().sessions.is_empty());
+}

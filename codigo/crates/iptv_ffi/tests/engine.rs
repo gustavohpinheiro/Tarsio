@@ -1258,3 +1258,51 @@ fn perfil_padrao_renomeado_pelo_usuario_nao_e_tocado() {
     assert!(!e.localize_default_profile("en-US".into()).unwrap());
     assert_eq!(e.profiles().unwrap()[0].name, "Pessoa");
 }
+
+struct CorridaProbe {
+    engine: std::sync::Weak<Engine>,
+    src: String,
+    item: String,
+    antigo: Mutex<Option<u64>>,
+    resultado: Mutex<Vec<(&'static str, bool)>>,
+    reentrou: std::sync::atomic::AtomicBool,
+}
+impl iptv_ffi::AccessListener for CorridaProbe {
+    fn before_access_change(&self) -> bool {
+        let e = self.engine.upgrade().unwrap();
+        // Mudança já iniciada: o ticket antigo morreu e um pedido novo feito agora também não confirma.
+        let antigo = self.antigo.lock().unwrap().unwrap();
+        let novo = e.playback_request(MediaKind::Live, self.src.clone(), self.item.clone()).unwrap().access_ticket;
+        let mut r = self.resultado.lock().unwrap();
+        r.push(("antigo_no_inicio", e.confirm_playback(MediaKind::Live, self.src.clone(), self.item.clone(), antigo)));
+        r.push(("novo_no_meio", e.confirm_playback(MediaKind::Live, self.src.clone(), self.item.clone(), novo)));
+        true
+    }
+    fn after_access_change(&self, _: u64, _: bool) {
+        // A parada é anunciada fora de access_gate: uma nova operação de acesso não pode travar.
+        if !self.reentrou.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.engine.upgrade().unwrap().enable_all_sources().unwrap();
+        }
+    }
+}
+
+#[test]
+fn mudanca_de_acesso_invalida_no_inicio_e_avisa_fora_da_trava() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let src = e.add_source_m3u_bytes("Lista".into(), M3U.as_bytes().to_vec()).unwrap();
+    let item = e.items_page(MediaKind::Live, None, None, 10).unwrap().items[0].id.clone();
+    let info = e.playback_request(MediaKind::Live, src.clone(), item.clone()).unwrap();
+    assert!(e.confirm_playback(MediaKind::Live, src.clone(), item.clone(), info.access_ticket));
+    let probe = Arc::new(CorridaProbe { engine: Arc::downgrade(&e), src: src.clone(), item: item.clone(),
+        antigo: Mutex::new(Some(info.access_ticket)), resultado: Mutex::new(Vec::new()), reentrou: Default::default() });
+    e.set_access_listener(Some(probe.clone()));
+    e.enable_all_sources().unwrap();
+    assert!(probe.reentrou.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(probe.resultado.lock().unwrap()[0..2], [("antigo_no_inicio", false), ("novo_no_meio", false)]);
+    // Concluída a mudança, o ticket antigo continua morto e um pedido novo confirma.
+    assert!(!e.confirm_playback(MediaKind::Live, src.clone(), item.clone(), info.access_ticket));
+    e.set_access_listener(None);
+    let novo = e.playback_request(MediaKind::Live, src.clone(), item.clone()).unwrap();
+    assert!(e.confirm_playback(MediaKind::Live, src, item, novo.access_ticket));
+}
