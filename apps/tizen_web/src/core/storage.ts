@@ -192,12 +192,20 @@ export const DEFAULT_PREFS: Prefs = {
   langMode: 'auto',
 };
 
+/** `refresh_hours` = 1 significa "ao abrir o app" (igual a `REFRESH_ON_OPEN` do núcleo). */
+export const REFRESH_ON_OPEN = 1;
+
 /** Aplica a transição do antigo padrão uma única vez, antes de editar fontes. */
 export function migrateSourceRefresh(store: Store): import('../types').SourceRecord[] {
   const saved = store.load<import('../types').SourceRecord[]>('sources', []);
   const migrated = store.load<boolean>('refresh_24h_migrated', false);
-  const sources = saved.map(s => ({ ...s, refresh_hours: s.refresh_hours == null || (!migrated && s.refresh_hours === 12) ? 24 : s.refresh_hours }));
-  if (!migrated && store.save('sources', sources)) store.save('refresh_24h_migrated', true);
+  const openMigrated = store.load<boolean>('refresh_open_migrated', false);
+  const sources = saved.map(s => {
+    const hours = s.refresh_hours == null || (!migrated && s.refresh_hours === 12) ? 24 : s.refresh_hours;
+    // novo padrão: "ao abrir o app" (24 h era o padrão anterior, sem como distinguir de escolha explícita)
+    return { ...s, refresh_hours: !openMigrated && hours === 24 ? REFRESH_ON_OPEN : hours };
+  });
+  if ((!migrated || !openMigrated) && store.save('sources', sources)) { store.save('refresh_24h_migrated', true); store.save('refresh_open_migrated', true); }
   return sources;
 }
 export function loadPrefs(store: Store): Prefs {

@@ -21,7 +21,7 @@ import { finishImdbAttempt, ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
-import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, Store, type Prefs } from '../core/storage';
+import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
 import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
@@ -86,6 +86,7 @@ export class App implements Ctx {
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private detailHistory: Screen[] = [];
+  private suspended: { key: string; screen: Screen } | null = null;
   private override: Route | null = null;
   private lastRust = '';
   private lastNotice = '';
@@ -680,7 +681,10 @@ export class App implements Ctx {
   }
 
   private autoRefresh(sources: SourceRecord[]): void {
-    const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running || this.maintenanceRunning || this.exec.isLoading());
+    // "ao abrir": a lista é revalidada logo depois do boot (a 304 não baixa nada), sem esperar o minuto de folga
+    const openFetched = this.store.load<Record<string, number>>('fetched', {});
+    const openPending = sources.some(s => s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.t0);
+    const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running || this.maintenanceRunning || this.exec.isLoading(), openPending ? 3000 : 60_000);
     if (delay > 0) {
       if (this.autoRefreshTimer) clearTimeout(this.autoRefreshTimer);
       this.autoRefreshTimer = window.setTimeout(() => {
@@ -701,7 +705,9 @@ export class App implements Ctx {
     let nextCheckMs = 15 * 60_000;
     const now = Date.now();
     const dueSources: SourceRecord[] = [];
-    for (const source of sources) {
+    for (const record of sources) {
+      // "ao abrir" vale uma vez por sessão: depois de atualizada nesta abertura, a fonte fica sem agenda
+      const source = record.refresh_hours === REFRESH_ON_OPEN && (fetched[record.id] ?? 0) * 1000 >= this.t0 ? { ...record, refresh_hours: 0 } : record;
       const last = fetched[source.id];
       const lastMs = last === undefined ? undefined : last * 1000;
       const worker = isTizen() && typeof Worker !== 'undefined' && source.kind === 'm3u_url';
@@ -725,7 +731,8 @@ export class App implements Ctx {
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
     if (meta.auto && this.imdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     if (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
-    const queueDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
+    // Casamento de títulos e conferência de capas só rodam quando a playlist mudou (ou a marca venceu).
+    const queueDue = !this.maintenanceFresh() && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
     if (dueSources.length || notesDue || queueDue || (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs >= 180_000)) void this.runMaintenance(dueSources, notesDue, queueDue);
     if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
     this.autoRefreshTimer = window.setTimeout(() => {
@@ -738,15 +745,54 @@ export class App implements Ctx {
   private async runMaintenance(sources: SourceRecord[], notesDue: boolean, queueDue: boolean): Promise<void> {
     if (this.maintenanceRunning) return;
     this.maintenanceRunning = true;
+    let started = false;
     try {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
-      if ((notesDue || queueDue) && this.imdb.meta.auto && await this.tmdb.startBeforeImdb()) return;
+      if ((notesDue || queueDue) && this.imdb.meta.auto && await this.tmdb.startBeforeImdb()) { started = true; this.maintenanceWanted = true; return; }
       const startingNotes = (notesDue || queueDue) && this.imdb.meta.auto && this.imdb.autoCheck(this.tmdb.canUseImdbFallback(), this.tmdb.hasKey() && this.tmdb.meta.auto ? 25 : 0);
-      if (!startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading()) this.tmdb.autoCheck();
+      const startingCovers = !startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !this.maintenanceFresh() && this.tmdb.autoCheck();
+      started = !!startingNotes || startingCovers;
+      if (started) this.maintenanceWanted = true;
     } catch {
       // Uma próxima janela tenta novamente; o último estado válido continua guardado.
-    } finally { this.maintenanceRunning = false; }
+    } finally {
+      this.maintenanceRunning = false;
+      // nada a conferir (fila vazia): registra a marca para não varrer o catálogo de novo até a playlist mudar
+      if (!started) this.markMaintained();
+    }
+  }
+
+  private maintenanceWanted = false;
+  private maintainTimer: number | undefined;
+  /** Dá tempo da conferência de capas (agendada ao fim das notas) começar antes de decidir. */
+  private markMaintainedSoon(): void {
+    if (this.maintainTimer) clearTimeout(this.maintainTimer);
+    this.maintainTimer = window.setTimeout(() => { this.maintainTimer = undefined; if (this.maintenanceWanted) this.markMaintained(); }, 5000);
+  }
+
+  /** Identidade do que a conferência de capas/casamento de notas depende: playlist e opções. */
+  private maintenanceKey(): string {
+    const snap = this.core.snapshot();
+    const http = this.store.load<Record<string, { fingerprint?: string }>>('source_http', {});
+    const sources = snap.sources.map(s => `${s.id}:${http[s.id]?.fingerprint ?? ''}`).join(',');
+    const c = snap.counts;
+    return [this.store.load<number>('catalog_rev', 0), `${c.live}/${c.vod}/${c.series}`, sources,
+      this.tmdb.hasKey() ? 1 : 0, this.tmdb.meta.auto ? 1 : 0, this.tmdb.meta.all ? 1 : 0, this.imdb.meta.auto ? 1 : 0].join('|');
+  }
+
+  /** A última conferência concluída vale para esta playlist por até 7 dias (os caches por item vencem antes). */
+  private maintenanceFresh(): boolean {
+    if (!this.bootCatalogReady) return true;
+    const stamp = this.store.load<{ key: string; at: number } | null>('maint_stamp', null);
+    return !!stamp && stamp.key === this.maintenanceKey() && this.nowSec() - stamp.at < 7 * 86400;
+  }
+
+  private markMaintained(): void {
+    if (!this.bootCatalogReady || this.imdb.state.running || this.tmdb.state.running || this.imdb.hasResume() || this.tmdb.hasResume()) return;
+    if (this.imdb.state.error || this.tmdb.state.error) return;
+    this.maintenanceWanted = false;
+    this.store.save('maint_stamp', { key: this.maintenanceKey(), at: this.nowSec() });
   }
 
   private tick(): void {
@@ -808,6 +854,8 @@ export class App implements Ctx {
         delete errors[e.sourceId];
         this.store.save('source_errors', errors);
         if (e.diff) {
+          // playlist realmente mudou: a conferência de capas/casamento volta a valer
+          if (e.diff.added.some(n => n > 0) || e.diff.removed.some(n => n > 0)) this.store.save('catalog_rev', this.store.load<number>('catalog_rev', 0) + 1);
           const results = this.store.load<Record<string, { added: number; removed: number }>>('source_results', {});
           results[e.sourceId] = { added: e.diff.added.reduce((a, b) => a + b, 0), removed: e.diff.removed.reduce((a, b) => a + b, 0) };
           this.store.save('source_results', results);
@@ -851,6 +899,7 @@ export class App implements Ctx {
       this.autoImdbRunning = false;
     }
     if (justFinished) { this.userRev++; this.refresh(); }
+    if (!s.running && this.maintenanceWanted && !this.tmdb.state.running) this.markMaintainedSoon();
     this.lastImdbRunning = s.running;
     if (!s.running && this.imdb.meta.auto && this.imdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
@@ -866,6 +915,7 @@ export class App implements Ctx {
       const label = s.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', s.done, s.total);
       this.backgroundStages.begin('tmdb', label, s.phase === 'checking' && s.total ? Math.round(s.done * 100 / s.total) : undefined);
     } else this.backgroundStages.end('tmdb');
+    if (!s.running && this.maintenanceWanted) this.markMaintainedSoon();
     if (!s.running && this.tmdb.meta.auto && this.tmdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
     else if (this.lastTmdbRunning) { this.refresh(); this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])); }
@@ -1173,12 +1223,16 @@ export class App implements Ctx {
     this.lastNotice = snap.notice?.key ?? '';
 
     const key: string = this.override ?? snap.screen;
+    const playing = snap.screen === 'player';
+    // Com um detalhe aberto, a tela de baixo está coberta: não a refaz nem a refaz de novo a cada mudança.
+    const covered = !!this.overlay && !playing;
     if (key !== this.screenKey) this.mount(key, snap);
-    else this.screen?.refresh?.();
+    else if (!covered) this.screen?.refresh?.();
     if (this.overlay) {
-      this.overlay.el.style.display = snap.screen === 'player' ? 'none' : '';
+      this.overlay.el.style.display = playing ? 'none' : '';
       if (!this.overlay.el.parentElement) this.ui.appendChild(this.overlay.el);
-      this.overlay.refresh?.();
+      // Escondido pelo player não há o que desenhar: redesenha uma vez só, na volta.
+      if (!playing) this.overlay.refresh?.();
     }
   }
 
@@ -1202,16 +1256,27 @@ export class App implements Ctx {
   private mount(key: string, snap: Snapshot): void {
     document.body.classList.toggle('onboarding-active', key === 'onboarding');
     const previous = this.screen;
-    const slide = !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
-    previous?.onHide?.();
+    const resumed = this.suspended && this.suspended.key === key && this.overlay ? this.suspended : null;
+    const keepBehind = key === 'player' && !!previous && !!this.overlay && (this.screenKey === 'movies' || this.screenKey === 'series');
+    if (!resumed && this.suspended) { this.suspended.screen.onHide?.(); this.suspended.screen.el.remove(); }
+    this.suspended = null;
+    const slide = !resumed && !!previous && ['movies', 'series', 'live'].includes(key) && previous.el.classList.contains('screen');
+    if (keepBehind && previous) {
+      // Detalhe aberto por cima: guarda o catálogo montado (sem onHide) para voltar sem recriá-lo.
+      this.suspended = { key: this.screenKey, screen: previous };
+      previous.el.remove();
+    } else previous?.onHide?.();
     images.clearPrefetch();
-    if (slide && previous) {
+    if (keepBehind) {
+      /* já guardada acima */
+    } else if (slide && previous) {
       previous.el.classList.add('navigation-exit');
       window.setTimeout(() => previous.el.remove(), 220);
     } else previous?.el.remove();
     if (key !== 'live' && key !== 'player') this.playback.stopPreview();
     let s: Screen;
-    switch (key) {
+    if (resumed) s = resumed.screen;
+    else switch (key) {
       case 'onboarding':
         s = new OnboardingScreen(this, () => this.chooseSourceType());
         break;
@@ -1253,7 +1318,7 @@ export class App implements Ctx {
     if (slide) s.el.classList.add('navigation-enter');
     this.ui.insertBefore(s.el, this.ui.firstChild);
     if (slide) window.setTimeout(() => s.el.classList.remove('navigation-enter'), 220);
-    s.onShow?.();
+    if (!resumed) s.onShow?.();
     void snap;
   }
 

@@ -7,7 +7,7 @@ import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
-import { randomSalt, readBlobArrayBuffer, type Secrets } from '../../core/storage';
+import { randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
@@ -448,7 +448,7 @@ export class SettingsScreen extends MainScreen {
           const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
           rows.push({
             label: s.name,
-            value: `${this.ctx.core.raw.source_enabled(s.id) ? tr('common.on') : tr('common.off')} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
+            value: `${this.ctx.core.raw.source_enabled(s.id) ? tr('common.on') : tr('common.off')} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
             hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
@@ -1040,6 +1040,7 @@ export class SettingsScreen extends MainScreen {
 
   private editRefreshInterval(id: string, name: string): void {
     this.ctx.modal.choose<number>(`${tr('set.refresh_interval')}: ${name}`, [
+      { label: tr('set.refresh_on_open'), value: REFRESH_ON_OPEN },
       ...[6, 12, 24, 48].map((hours) => ({ label: tr('set.refresh_every', hours), value: hours })),
       { label: tr('set.refresh_manual'), value: 0 },
     ], (hours) => {
@@ -1116,13 +1117,13 @@ export class SettingsScreen extends MainScreen {
         { key: 'name', label: tr('form.name'), required: true },
         { key: 'url', label: tr('form.url'), type: 'url', required: true },
         { key: 'ua', label: tr('form.ua') },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: String(REFRESH_ON_OPEN) },
         { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
       (v) => {
         if (!/^https?:\/\//i.test(v.url)) return tr('form.required');
-        if (![0, 6, 12, 24, 48].includes(Number(v.hours))) return tr('set.refresh_invalid');
+        if (![0, 1, 6, 12, 24, 48].includes(Number(v.hours))) return tr('set.refresh_invalid');
         const alt = normalizeAltServer(v.alt);
         if (v.alt && !alt) return tr('set.alt_bad');
         const id = newId();
@@ -1150,7 +1151,7 @@ export class SettingsScreen extends MainScreen {
     this.ctx.modal.form(tr('set.add_m3u_file'), fields, tr('form.submit'), (v) => {
       const id = newId();
       if (dev && v.path) {
-        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: 24 });
+        this.commitSource({ id, name: v.name, kind: 'm3u_file', url: v.path, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN });
         return;
       }
       this.pickFile(id, v.name);
@@ -1168,7 +1169,7 @@ export class SettingsScreen extends MainScreen {
       void withLoading(tr('loading.read_file'), async () => {
         const buf = await readBlobArrayBuffer(f);
         await this.ctx.loader.storeUpload(id, new Uint8Array(buf));
-        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: 24 });
+        this.commitSource({ id, name, kind: 'm3u_file', url: f.name, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN });
       }).catch((e) => this.ctx.toast(String(e instanceof Error ? e.message : e)));
     };
     document.body.appendChild(input);
@@ -1183,13 +1184,13 @@ export class SettingsScreen extends MainScreen {
         { key: 'server', label: tr('form.server'), type: 'url', required: true },
         { key: 'user', label: tr('form.user'), required: true },
         { key: 'pass', label: tr('form.pass'), type: 'password', required: true },
-        { key: 'hours', label: tr('form.refresh'), type: 'number', value: '24' },
+        { key: 'hours', label: tr('form.refresh'), type: 'number', value: String(REFRESH_ON_OPEN) },
         { key: 'alt', label: tr('form.alt') },
       ],
       tr('form.submit'),
       (v) => {
         if (!/^https?:\/\//i.test(v.server)) return tr('form.required');
-        if (![0, 6, 12, 24, 48].includes(Number(v.hours))) return tr('set.refresh_invalid');
+        if (![0, 1, 6, 12, 24, 48].includes(Number(v.hours))) return tr('set.refresh_invalid');
         const alt = normalizeAltServer(v.alt);
         if (v.alt && !alt) return tr('set.alt_bad');
         const id = newId();
