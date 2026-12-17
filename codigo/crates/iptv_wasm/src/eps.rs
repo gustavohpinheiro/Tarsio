@@ -348,6 +348,11 @@ impl EpBlock {
         (b > a).then(|| &self.recs[a as usize..b as usize])
     }
 
+    /// Quantos episódios a série tem neste bloco, sem materializá-los.
+    pub fn total(&self, series_id: &str) -> Option<usize> {
+        self.range_of(series_id).map(<[CEp]>::len)
+    }
+
     /// Episódios da série, já ordenados.
     pub fn episodes(&self, series_id: &str) -> Option<Vec<Episode>> {
         let r = self.range_of(series_id)?;

@@ -62,6 +62,8 @@ pub struct Store {
     pub by_cat: [HashMap<String, Vec<u32>>; 3],
     /// Nome normalizado → categorias originais; reconstruído com o mesmo epoch de `by_cat`.
     pub recommendation_categories: HashMap<String, Vec<(Kind, String)>>,
+    /// Regra de prefixo comum da interface (`catnames.ts`), calculada uma vez por geração.
+    pub recommendation_normalizer: iptv_core::recommendations::CategoryNormalizer,
     pub by_id: HashMap<String, (Kind, u32)>,
     pub by_number: HashMap<u32, u32>,
     /// Episódios Xtream (carregados sob demanda por série), em forma completa.
@@ -332,20 +334,6 @@ impl Store {
             return Ok(false);
         }
         self.index = Some(job.builder.finish().ok_or("índice incompleto")?);
-        self.recommendation_categories.clear();
-        for kind in [Kind::Vod, Kind::Series] {
-            let mut keys: Vec<_> = self.by_cat[kind as usize].keys().collect();
-            keys.sort_unstable();
-            for id in keys {
-                let normalized = iptv_core::recommendations::normalize_category(id);
-                if !normalized.is_empty() {
-                    self.recommendation_categories
-                        .entry(normalized)
-                        .or_default()
-                        .push((kind, id.clone()));
-                }
-            }
-        }
         for k in 0..3 {
             let map = &self.by_cat[k];
             self.cats[k].retain(|c| map.contains_key(&c.id));
@@ -353,6 +341,7 @@ impl Store {
                 c.order = i as u32;
             }
         }
+        self.rebuild_recommendation_categories();
         Ok(true)
     }
 
@@ -379,6 +368,32 @@ impl Store {
         }
     }
 
+    /// Nome que a interface mostra para a categoria (o id quando não há nome, como nas listas M3U).
+    pub fn display_category(&self, kind: Kind, id: &str) -> String {
+        self.category_name(kind, id).unwrap_or(id).to_string()
+    }
+
+    /// Reconstrói o índice de recomendação pelo nome exibido (prefixo comum removido como em
+    /// `displayCategoryNames`), igual ao do núcleo nativo; chamado ao fim de cada indexação.
+    fn rebuild_recommendation_categories(&mut self) {
+        use iptv_core::recommendations::CategoryNormalizer;
+        let names = |k: usize| self.cats[k].iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+        let normalizer = CategoryNormalizer::new(names(Kind::Vod as usize), names(Kind::Series as usize));
+        self.recommendation_categories.clear();
+        for kind in [Kind::Vod, Kind::Series] {
+            let mut keys: Vec<_> = self.by_cat[kind as usize].keys().collect();
+            keys.sort_unstable();
+            for id in keys {
+                let name = self.category_name(kind, id).unwrap_or(id);
+                let normalized = normalizer.normalize(name, kind == Kind::Series);
+                if !normalized.is_empty() {
+                    self.recommendation_categories.entry(normalized).or_default().push((kind, id.clone()));
+                }
+            }
+        }
+        self.recommendation_normalizer = normalizer;
+    }
+
     pub fn category_name(&self, kind: Kind, id: &str) -> Option<&str> {
         self.category_names[kind as usize].get(id).map(String::as_str)
     }
@@ -399,6 +414,14 @@ impl Store {
             return Some((**v).clone());
         }
         self.m3u_eps.values().find_map(|b| b.episodes(series_id))
+    }
+
+    /// Total de episódios conhecidos da série (Xtream carregado ou bloco M3U); `None` se ainda não vieram.
+    pub fn episode_total(&self, series_id: &str) -> Option<usize> {
+        if let Some(v) = self.episodes.get(series_id) {
+            return Some(v.len());
+        }
+        self.m3u_eps.values().find_map(|b| b.total(series_id))
     }
 
     /// Procura um episódio pelo id `ep:<série>:<resto>` (o id da série pode conter `:`).
@@ -475,20 +498,6 @@ impl Store {
                 .or_default()
                 .push(i as u32);
         }
-        self.recommendation_categories.clear();
-        for kind in [Kind::Vod, Kind::Series] {
-            let mut keys: Vec<_> = self.by_cat[kind as usize].keys().collect();
-            keys.sort_unstable();
-            for id in keys {
-                let normalized = iptv_core::recommendations::normalize_category(id);
-                if !normalized.is_empty() {
-                    self.recommendation_categories
-                        .entry(normalized)
-                        .or_default()
-                        .push((kind, id.clone()));
-                }
-            }
-        }
         // categorias sem itens somem; ordem estável
         for k in 0..3 {
             let map = &self.by_cat[k];
@@ -497,6 +506,7 @@ impl Store {
                 c.order = i as u32;
             }
         }
+        self.rebuild_recommendation_categories();
     }
 
     /// Numeração dos canais: números explícitos (`tvg-chno`) têm prioridade absoluta; os

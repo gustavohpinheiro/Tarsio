@@ -33,7 +33,7 @@ const e = new Engine();
 e.load_m3u('b', bytes, null);
 e.prepare_search();
 const seeds = JSON.parse(e.items_page('vod', '', 0, 64)).items;
-for (const seed of seeds) e.toggle_vote(seed.id, 1);
+for (const seed of seeds) e.toggle_vote(seed.id, 1, 1_700_000_000);
 
 const t0 = performance.now();
 const has = e.recommendations_begin(1_700_000_000, '[]');

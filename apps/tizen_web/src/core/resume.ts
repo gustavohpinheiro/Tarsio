@@ -229,6 +229,14 @@ export class ResumeStore {
     return Array.from(out);
   }
 
+  /** Assistidos com a data de conclusão ou marcação, para o recomendador envelhecê-los (`[id, s]`; sem data, só o id). */
+  watchedDated(): Array<string | [string, number]> {
+    return this.watchedIds().map((id) => {
+      const at = this.watchedTimestamp(id);
+      return at > 0 ? [id, at] : id;
+    });
+  }
+
   /** Timestamp (Unix s) da conclusão ou marcação de um item/episódio. */
   watchedTimestamp(id: string): number {
     return Math.max(this.load().entries[id]?.at ?? 0, this.watchedAtMap()[id] ?? 0);

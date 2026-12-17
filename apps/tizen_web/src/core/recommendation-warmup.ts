@@ -14,7 +14,7 @@
 export interface WarmupEngine {
   load_m3u?(id: string, bytes: Uint8Array, base?: string | null): string;
   items_page?(kind: string, cat: string, off: number, lim: number): string;
-  toggle_vote?(id: string, vote: number): number;
+  toggle_vote?(id: string, vote: number, now: number): number;
   recommendations_begin?(now: number, watched: string): boolean;
   recommendations_total?(): number;
   recommendations_step?(offset: number, limit: number): number;
@@ -38,8 +38,9 @@ export function warmRecommendations(create: () => WarmupEngine): boolean {
     e.load_m3u('warmup', new TextEncoder().encode(WARMUP_PLAYLIST), null);
     const first = (JSON.parse(e.items_page('vod', '', 0, 1)) as { items: { id: string }[] }).items[0];
     if (!first) return false;
-    e.toggle_vote(first.id, 1);
-    if (e.recommendations_begin(Math.floor(Date.now() / 1000), '[]')) {
+    const now = Math.floor(Date.now() / 1000);
+    e.toggle_vote(first.id, 1, now);
+    if (e.recommendations_begin(now, '[]')) {
       const total = e.recommendations_total();
       for (let offset = 0; offset < total;) offset = e.recommendations_step(offset, 100);
       e.recommendations_finish();

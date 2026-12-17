@@ -530,7 +530,7 @@ pub struct UserData {
     pub cache_uses: Vec<CacheUse>,
     pub cache_history_migrated: bool,
     pub cache_recommendations: Vec<String>,
-    pub votes: HashMap<String, i8>,
+    pub votes: iptv_core::votes::VoteBook,
     pub recommendation_cleared_at: i64,
     pub pin_salt: String,
     pub pin_hash: String,
@@ -606,7 +606,7 @@ pub struct PersonalData {
     cache_uses: Vec<CacheUse>,
     cache_history_migrated: bool,
     cache_recommendations: Vec<String>,
-    votes: HashMap<String, i8>,
+    votes: iptv_core::votes::VoteBook,
     recommendation_cleared_at: i64,
     favorite_folders: iptv_core::favorites::FavoriteFolders,
     favorite_keys: HashMap<String, iptv_core::favorites::FavoriteKey>,
@@ -648,6 +648,11 @@ pub struct Engine {
     recommendation_revision: u64,
     access_revision: u64,
     recommendation_candidates: Vec<(Kind, u32)>,
+    /// Elenco e direção reduzidos a ids, só dos títulos já avaliados; nasce do cache de metadados
+    /// e perde a entrada quando ela muda (nada é recalculado sem mudança).
+    taste_credits: RefCell<HashMap<String, iptv_core::recommendations::Credits>>,
+    /// Detalhes abertos no modo anônimo: não viram gosto nem candidatos.
+    anonymous_metadata: HashSet<String>,
     child_counts_cache: RefCell<Option<(u64, u64, Value)>>,
     history_seeded: HashMap<String, u64>,
     version_indexes: RefCell<[Option<VersionIndex>; 3]>,
@@ -1084,6 +1089,8 @@ impl Engine {
             recommendation_revision: 0,
             access_revision: 0,
             recommendation_candidates: Vec::new(),
+            taste_credits: RefCell::new(HashMap::new()),
+            anonymous_metadata: HashSet::new(),
             child_counts_cache: RefCell::new(None),
             history_seeded: HashMap::new(),
             version_indexes: RefCell::new([None, None, None]),
@@ -2634,8 +2641,7 @@ impl Engine {
             }
             let prev = self.metadata_cache.peek(series_id, None).cloned();
             let merged = merge_metadata(prev, meta);
-            self.metadata_cache
-                .put(series_id.to_string(), merged, self.metadata_last_now);
+            self.put_metadata(series_id.to_string(), merged, self.metadata_last_now);
             self.recommendation_revision += 1;
         }
         self.store.episodes.insert(series_id.to_string(), eps.into());
@@ -2686,8 +2692,7 @@ impl Engine {
         }
         let prev = self.metadata_cache.get(vod_id, now).cloned();
         let merged = merge_metadata(prev, meta);
-        self.metadata_cache
-            .put(vod_id.to_string(), merged.clone(), now);
+        self.put_metadata(vod_id.to_string(), merged.clone(), now);
         self.store.epoch += 1;
         self.recommendation_revision += 1;
         serde_json::to_value(merged).map_err(|e| e.to_string())
@@ -2726,6 +2731,7 @@ impl Engine {
         self.guide.bindings.retain(|k, _| !k.starts_with(source_id));
         self.metadata_cache
             .remove_prefix(&format!("{source_id}:"));
+        self.taste_credits.get_mut().clear();
     }
 
     fn source_ids(&self) -> Vec<String> {
@@ -3794,7 +3800,7 @@ impl Engine {
                 changed = true;
             }
             if changed {
-                self.metadata_cache.put(id.to_string(), cached.clone(), now);
+                self.put_metadata(id.to_string(), cached.clone(), now);
             }
             return serde_json::to_value(cached).ok();
         }
@@ -4029,8 +4035,7 @@ impl Engine {
             }
             Kind::Live => {}
         }
-        self.metadata_cache
-            .put(id.to_string(), merged.clone(), now);
+        self.put_metadata(id.to_string(), merged.clone(), now);
         self.update_actor_index_item(id);
         self.recommendation_revision += 1;
         serde_json::to_value(merged).map_err(|e| e.to_string())
@@ -4086,7 +4091,7 @@ impl Engine {
             .or_else(|| self.base_metadata(id, now))
             .ok_or("série desconhecida")?;
         apply_season_metadata(&mut meta, sm, now);
-        self.metadata_cache.put(id.to_string(), meta.clone(), now);
+        self.put_metadata(id.to_string(), meta.clone(), now);
         serde_json::to_value(meta).map_err(|e| e.to_string())
     }
 
@@ -4104,16 +4109,18 @@ impl Engine {
             return;
         };
         m.tmdb_search_missed_at = Some(now);
-        self.metadata_cache.put(id.to_string(), m, now);
+        self.put_metadata(id.to_string(), m, now);
     }
 
     pub fn metadata_cache_json(&self) -> String {
-        self.metadata_cache.export_json()
+        // Detalhes abertos no anônimo não são gravados: depois de reiniciar não haveria como distingui-los.
+        self.metadata_cache.export_json_except(&self.anonymous_metadata)
     }
 
     pub fn metadata_load_cache(&mut self, json: &str, now: i64) -> Result<usize, String> {
         self.metadata_last_now = self.metadata_last_now.max(now);
         let n = self.metadata_cache.import_json(json, now)?;
+        self.taste_credits.get_mut().clear();
         self.actor_revision += 1;
         self.recommendation_revision += 1;
         Ok(n)
@@ -4121,6 +4128,8 @@ impl Engine {
 
     pub fn metadata_clear(&mut self) {
         self.metadata_cache.clear();
+        self.taste_credits.get_mut().clear();
+        self.anonymous_metadata.clear();
         self.actor_revision += 1;
         self.recommendation_revision += 1;
     }
@@ -5131,18 +5140,24 @@ impl Engine {
 
     // ------------------------------------------------------------ dados do usuário
 
-    pub fn vote(&self, id: &str) -> i8 {
-        if self.user.profile_auth_pending { return 0; }
-        self.user.votes.get(id).copied()
-            .or_else(|| {
-                if self.user.votes.is_empty() { return None; }
-                self.version_siblings(id).iter().find_map(|s| self.user.votes.get(s).copied())
-            })
-            .unwrap_or(0)
+    /// Voto do item ou, sem ele, o de outra versão do mesmo título.
+    fn vote_of(&self, id: &str) -> Option<iptv_core::votes::Vote> {
+        let votes = &self.user.votes;
+        votes.vote(id).or_else(|| {
+            if votes.is_empty() { return None; }
+            self.version_siblings(id).iter().find_map(|s| votes.vote(s))
+        })
     }
 
-    pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
+    pub fn vote(&self, id: &str) -> i8 {
         if self.user.profile_auth_pending { return 0; }
+        self.vote_of(id).map_or(0, |v| v.value)
+    }
+
+    /// `now` (segundos Unix) data o voto para que ele envelheça no recomendador.
+    /// No modo anônimo nada é gravado nem aprendido.
+    pub fn toggle_vote(&mut self, id: &str, vote: i8, now: i64) -> i8 {
+        if self.user.profile_auth_pending || self.anonymous { return 0; }
         if !matches!(vote, -1 | 1)
             || (self.preview_pos(id).is_none() && !self
                 .store
@@ -5153,15 +5168,25 @@ impl Engine {
             return 0;
         }
         self.recommendation_revision += 1;
-        if self.vote(id) == vote {
+        // Votos do formato antigo (sem data) ganham a data do primeiro voto novo.
+        self.user.votes.stamp_undated(now);
+        let same = self.vote(id) == vote;
+        if !self.user.votes.is_empty() { for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); } }
+        if same {
             self.user.votes.remove(id);
-            if !self.user.votes.is_empty() { for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); } }
             0
         } else {
-            if !self.user.votes.is_empty() { for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); } }
-            self.user.votes.insert(id.to_string(), vote);
-            vote
+            self.user.votes.remove(id);
+            self.user.votes.toggle(id, vote, now)
         }
+    }
+
+    /// Migração: datas para as curtidas do formato antigo, de todos os perfis. Devolve quantas
+    /// foram datadas (a casca grava o estado quando é maior que zero).
+    pub fn stamp_undated_votes(&mut self, now: i64) -> usize {
+        let mut changed = self.user.votes.stamp_undated(now);
+        for data in self.user.profile_data.values_mut() { changed += data.votes.stamp_undated(now); }
+        changed
     }
 
     pub fn clear_recommendation_history(&mut self, now: i64) {
@@ -5180,57 +5205,152 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Grava no cache de metadados mantendo o que deriva dele: o gosto por elenco e direção do
+    /// título é refeito só quando a entrada muda, e o que foi aberto no anônimo não vira gosto.
+    fn put_metadata(&mut self, id: String, meta: MediaMetadata, now: i64) {
+        self.taste_credits.get_mut().remove(&id);
+        if self.anonymous {
+            self.anonymous_metadata.insert(id.clone());
+        } else {
+            self.anonymous_metadata.remove(&id);
+        }
+        self.metadata_cache.put(id, meta, now);
+    }
+
+    /// Elenco e direção do título, vindos do que o TMDb/provedor já entregou (nenhuma consulta).
+    /// `candidate` ignora o que foi aberto no modo anônimo.
+    fn credits_of(&self, id: &str, candidate: bool) -> iptv_core::recommendations::Credits {
+        use iptv_core::recommendations::Credits;
+        if candidate && self.anonymous_metadata.contains(id) { return Credits::default(); }
+        if let Some(c) = self.taste_credits.borrow().get(id) { return c.clone(); }
+        let Some(meta) = self.metadata_cache.peek(id, None) else { return Credits::default() };
+        let credits = Credits::from_metadata(meta);
+        if !credits.is_empty() { self.taste_credits.borrow_mut().insert(id.to_string(), credits.clone()); }
+        credits
+    }
+
+    /// Série de um id de episódio (`ep:<série>:<resto>`, o id da série pode ter `:`).
+    fn series_of_episode(&self, id: &str) -> Option<String> {
+        let rest = id.strip_prefix("ep:")?;
+        rest.match_indices(':').find_map(|(i, _)| {
+            let sid = &rest[..i];
+            self.store.by_id.get(sid).filter(|(k, _)| *k == Kind::Series).map(|_| sid.to_string())
+        })
+    }
+
+    /// Episódios da série: os carregados ou, sem eles, os contados nos detalhes guardados.
+    fn series_episode_total(&self, series_id: &str) -> Option<usize> {
+        self.store.episode_total(series_id).filter(|n| *n > 0).or_else(|| {
+            let total: usize = self.metadata_cache.peek(series_id, None)?.seasons.iter().map(|s| s.episodes.len()).sum();
+            (total > 0).then_some(total)
+        })
+    }
+
+    /// Progresso de cada série somando seus episódios (como o núcleo nativo): concluídos mais a
+    /// fração dos parciais, sobre o total de episódios.
+    fn series_episode_progress(&self, watched: &HashSet<&String>, watched_at: &HashMap<String, i64>) -> HashMap<String, (f64, i64)> {
+        #[derive(Default)]
+        struct Acc { done: f64, partial: f64, touched: f64, at: i64 }
+        let cleared = self.user.recommendation_cleared_at;
+        let mut acc: HashMap<String, Acc> = HashMap::new();
+        let mut counted: HashSet<&String> = HashSet::new();
+        let mut add = |id: &String, done: bool, fraction: f64, at: i64| {
+            if self.store.by_id.contains_key(id) { return; }
+            let Some(series) = self.series_of_episode(id) else { return };
+            let a = acc.entry(series).or_default();
+            if done { a.done += 1.0; } else { a.partial += fraction.clamp(0.0, 1.0); }
+            a.touched += 1.0;
+            a.at = a.at.max(at);
+        };
+        for (id, p) in &self.user.recommendation_history {
+            if p.at <= cleared || !counted.insert(id) { continue; }
+            add(id, true, 1.0, p.at);
+        }
+        for (id, p) in &self.user.progress {
+            if p.at <= cleared || !counted.insert(id) { continue; }
+            if iptv_core::resume::finished(p.pos, p.dur) {
+                add(id, true, 1.0, p.at);
+            } else {
+                add(id, false, if p.dur > 0 { p.pos as f64 / p.dur as f64 } else { 0.0 }, p.at);
+            }
+        }
+        for id in watched {
+            if counted.insert(id) { add(id, true, 1.0, watched_at.get(*id).copied().unwrap_or(0)); }
+        }
+        acc.into_iter()
+            .map(|(series, a)| {
+                let sum = a.done + a.partial;
+                // Sem a lista de episódios (ainda não carregada), o total é desconhecido: o
+                // progresso cresce com os episódios vistos sem nunca marcar a série como vista.
+                let fraction = match self.series_episode_total(&series) {
+                    Some(total) => (sum / total as f64).min(1.0),
+                    None => sum / (a.touched + 3.0),
+                };
+                (series, (fraction, a.at))
+            })
+            .collect()
+    }
+
     fn recommendation_attributes(
         &self,
         kind: Kind,
         pos: u32,
+        candidate: bool,
     ) -> Option<iptv_core::recommendations::Attributes> {
         use iptv_core::recommendations::Attributes;
         let rating = self
             .ratings
             .lookup(kind, &self.store, pos)
             .map(|r| f64::from(r.rating10) / 10.0);
-        match kind {
+        let (id, category, year, series) = match kind {
             Kind::Vod => {
                 let v = self.store.vod.get(pos as usize)?;
-                Some(Attributes {
-                    category: v.category_id.clone().unwrap_or_default(),
-                    year: v.year,
-                    series: false,
-                    rating,
-                    genres: self.metadata_genres(&v.id),
-                })
+                (&v.id, &v.category_id, v.year, false)
             }
             Kind::Series => {
                 let v = self.store.series.get(pos as usize)?;
-                Some(Attributes {
-                    category: v.category_id.clone().unwrap_or_default(),
-                    year: None,
-                    series: true,
-                    rating,
-                    genres: self.metadata_genres(&v.id),
-                })
+                (&v.id, &v.category_id, None, true)
             }
-            Kind::Live => None,
-        }
+            Kind::Live => return None,
+        };
+        let hidden = candidate && self.anonymous_metadata.contains(id);
+        Some(Attributes {
+            // Nome exibido: a comparação ignora o prefixo comum como a interface.
+            category: category.as_deref().map(|c| self.store.display_category(kind, c)).unwrap_or_default(),
+            year,
+            series,
+            rating,
+            genres: if hidden { Vec::new() } else { self.metadata_genres(id) },
+        })
     }
 
     pub fn recommendations_begin(&mut self, now: i64, watched: &[String]) -> bool {
+        self.recommendations_begin_dated(now, watched, &HashMap::new())
+    }
+
+    /// Como `recommendations_begin`, com a data em que cada assistido foi concluído ou marcado
+    /// (`watched_at`; sem data o item vale "agora").
+    pub fn recommendations_begin_dated(&mut self, now: i64, watched: &[String], watched_at: &HashMap<String, i64>) -> bool {
         if self.user.profile_auth_pending { return false; }
         use iptv_core::recommendations::{Ranker, Signal};
-        let watched_set: HashSet<&String> = if self.user.recommendation_cleared_at == 0 {
+        self.recommendation_ranker = None;
+        self.recommendation_candidates.clear();
+        let cleared = self.user.recommendation_cleared_at;
+        let watched_set: HashSet<&String> = if cleared == 0 {
             watched.iter().collect()
         } else {
             HashSet::new()
         };
+        let episodes = self.series_episode_progress(&watched_set, watched_at);
         let ids: HashSet<&String> = self
             .user
             .recommendation_history
             .keys()
             .chain(self.user.progress.keys())
-            .chain(self.user.votes.keys())
+            .chain(self.user.votes.ids())
             .chain(self.user.favorites.iter())
             .chain(watched_set.iter().copied())
+            .chain(episodes.keys())
             .collect();
         let signals = ids
             .into_iter()
@@ -5240,64 +5360,51 @@ impl Engine {
                     return None;
                 }
                 // O perfil não usa nota do item sinalizado; evite serializar o resumo e consultar IMDb.
-                let (title, attrs) = match kind {
-                    Kind::Vod => {
-                        let item = self.store.vod.get(pos as usize)?;
-                        (
-                            item.title.clone(),
-                            iptv_core::recommendations::Attributes {
-                                category: item.category_id.clone().unwrap_or_default(),
-                                year: item.year,
-                                series: false,
-                                rating: None,
-                                genres: self.metadata_genres(&item.id),
-                            },
-                        )
-                    }
-                    Kind::Series => {
-                        let item = self.store.series.get(pos as usize)?;
-                        (
-                            item.title.clone(),
-                            iptv_core::recommendations::Attributes {
-                                category: item.category_id.clone().unwrap_or_default(),
-                                year: None,
-                                series: true,
-                                rating: None,
-                                genres: self.metadata_genres(&item.id),
-                            },
-                        )
-                    }
+                let title = match kind {
+                    Kind::Vod => self.store.vod.get(pos as usize)?.title.clone(),
+                    Kind::Series => self.store.series.get(pos as usize)?.title.clone(),
                     Kind::Live => return None,
                 };
+                let mut attrs = self.recommendation_attributes(kind, pos, false)?;
+                attrs.rating = None;
                 let p = self
                     .user
                     .recommendation_history
                     .get(id)
-                    .filter(|p| p.at > self.user.recommendation_cleared_at)
-                    .or_else(|| {
-                        self.user
-                            .progress
-                            .get(id)
-                            .filter(|p| p.at > self.user.recommendation_cleared_at)
-                    });
-                let fraction = if watched_set.contains(id) {
+                    .filter(|p| p.at > cleared)
+                    .or_else(|| self.user.progress.get(id).filter(|p| p.at > cleared));
+                let mut fraction = if watched_set.contains(id) {
                     1.0
                 } else {
                     p.filter(|p| p.dur > 0)
                         .map_or(0.0, |p| p.pos as f64 / p.dur as f64)
                 };
+                let vote = self.vote_of(id);
+                let mut at = p.map_or(0, |p| p.at).max(vote.map_or(0, |v| v.at));
+                if watched_set.contains(id) { at = at.max(watched_at.get(id).copied().unwrap_or(0)); }
+                if let Some(&(f, episode_at)) = episodes.get(id) {
+                    fraction = fraction.max(f);
+                    at = at.max(episode_at);
+                }
                 Some(Signal {
                     id: id.clone(),
                     title,
                     attributes: attrs,
                     fraction,
-                    at: p.map_or(now, |p| p.at),
+                    // Curtida e progresso envelhecem pela data em que ocorreram; sem data, vale agora.
+                    at: if at > 0 { at } else { now },
                     favorite: self.is_fav(id),
-                    vote: self.vote(id),
+                    vote: vote.map_or(0, |v| v.value),
                 })
             })
             .collect();
-        let mut ranker = Ranker::new(signals, now, 240);
+        let mut ranker = Ranker::with_normalizer(
+            signals,
+            now,
+            240,
+            Some(self.store.recommendation_normalizer.clone()),
+        );
+        // Assistidos, concluídos e 👎 nunca voltam, mesmo fora dos 64 sinais que moldam o gosto.
         for id in watched
             .iter()
             .chain(self.user.recommendation_history.keys())
@@ -5309,10 +5416,37 @@ impl Engine {
                 ranker.exclude(id.clone());
             }
         }
+        ranker.attach_credits(|id| Some(self.credits_of(id, false)));
+        let genres: HashSet<u32> = ranker.positive_genres().into_iter().collect();
+        let people: HashSet<u32> = ranker.positive_people().into_iter().collect();
+        let mut candidates: Vec<(Kind, u32)> = Vec::new();
+        let mut seen: HashSet<(Kind, u32)> = HashSet::new();
+        // Os detalhes já guardados apontam, sem varrer o catálogo, quem divide gênero, elenco ou
+        // direção com o que o perfil gosta.
+        if !genres.is_empty() || !people.is_empty() {
+            let mut related: Vec<(Kind, u32)> = self
+                .metadata_cache
+                .iter()
+                .filter_map(|(id, meta)| {
+                    let &(kind, pos) = self.store.by_id.get(id)?;
+                    if kind == Kind::Live || self.anonymous_metadata.contains(id) { return None; }
+                    let shared = meta.genre_ids.iter().any(|g| genres.contains(g))
+                        || (!people.is_empty() && {
+                            let c = self.credits_of(id, true);
+                            c.cast.iter().chain(&c.directors).any(|p| people.contains(p))
+                        });
+                    shared.then_some((kind, pos))
+                })
+                .collect();
+            related.sort_unstable_by_key(|(kind, pos)| (*kind as usize, *pos));
+            for item in related.into_iter().take(3000) {
+                if seen.insert(item) { candidates.push(item); }
+            }
+        }
         let categories = ranker.top_categories(5);
         let weight_sum: f64 = categories.iter().map(|(_, w)| w).sum();
-        let mut candidates = Vec::new();
         for (category, weight) in categories {
+            if candidates.len() >= 3000 { break; }
             let groups: Vec<(Kind, &Vec<u32>)> = self
                 .store
                 .recommendation_categories
@@ -5341,13 +5475,8 @@ impl Engine {
                     group_start += groups[group_idx].1.len();
                     group_idx += 1;
                 }
-                candidates.push((
-                    groups[group_idx].0,
-                    groups[group_idx].1[index - group_start],
-                ));
-            }
-            if candidates.len() == 3000 {
-                break;
+                let item = (groups[group_idx].0, groups[group_idx].1[index - group_start]);
+                if seen.insert(item) { candidates.push(item); }
             }
         }
         self.recommendation_candidates = candidates;
@@ -5372,7 +5501,7 @@ impl Engine {
             if self.locked(kind, pos) {
                 continue;
             }
-            let Some(attributes) = self.recommendation_attributes(kind, pos) else {
+            let Some(attributes) = self.recommendation_attributes(kind, pos, true) else {
                 continue;
             };
             let id = match kind {
@@ -5380,11 +5509,12 @@ impl Engine {
                 Kind::Series => &self.store.series[pos as usize].id,
                 Kind::Live => unreachable!(),
             };
+            let credits = self.credits_of(id, true);
             if let Some(ranker) = &mut self.recommendation_ranker {
-                ranker.push(iptv_core::recommendations::Candidate {
-                    id: id.clone(),
-                    attributes,
-                });
+                ranker.push_with_credits(
+                    iptv_core::recommendations::Candidate { id: id.clone(), attributes },
+                    &credits,
+                );
             }
         }
         end
@@ -5442,7 +5572,7 @@ impl Engine {
     }
 
     pub fn set_recommendation_watched(&mut self, id: &str, on: bool, now: i64) {
-        if self.user.profile_auth_pending { return; }
+        if self.user.profile_auth_pending || self.anonymous { return; }
         if self.preview_pos(id).is_none() && !self
             .store
             .by_id

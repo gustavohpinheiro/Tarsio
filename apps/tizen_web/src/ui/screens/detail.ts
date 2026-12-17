@@ -358,7 +358,7 @@ export class DetailScreen implements Screen {
           icon: vote === 1 ? 'like' : 'dislike',
           label: (selected ? '✓ ' : '') + tr(vote === 1 ? 'recommend.like' : 'recommend.dislike'),
           run: () => {
-            this.ctx.core.raw.toggle_vote?.(this.item.id, vote);
+            this.ctx.core.raw.toggle_vote?.(this.item.id, vote, this.ctx.nowSec());
             this.ctx.persistUser();
             this.render();
           },

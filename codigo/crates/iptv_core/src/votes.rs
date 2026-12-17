@@ -3,7 +3,7 @@
 //! O estado web guardava só `{"id": 1}`, então uma curtida nunca envelhecia no recomendador (a
 //! data era sempre "agora"). O novo formato grava `{"id": [1, 1700000000]}` e continua lendo o
 //! antigo: as curtidas sem data vêm com `at = 0` e `stamp_undated` as data na migração.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,7 @@ impl From<Vote> for VoteWire {
 
 /// Curtidas de um perfil, por id de item.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "HashMap<String, serde_json::Value>", into = "HashMap<String, VoteWire>")]
+#[serde(from = "HashMap<String, serde_json::Value>", into = "BTreeMap<String, VoteWire>")]
 pub struct VoteBook(HashMap<String, Vote>);
 
 impl From<HashMap<String, serde_json::Value>> for VoteBook {
@@ -61,7 +61,8 @@ impl From<HashMap<String, serde_json::Value>> for VoteBook {
     }
 }
 
-impl From<VoteBook> for HashMap<String, VoteWire> {
+/// Ordenado por id: o estado salvo não muda de um salvamento para o outro sem mudança de fato.
+impl From<VoteBook> for BTreeMap<String, VoteWire> {
     fn from(book: VoteBook) -> Self {
         book.0.into_iter().map(|(id, v)| (id, v.into())).collect()
     }

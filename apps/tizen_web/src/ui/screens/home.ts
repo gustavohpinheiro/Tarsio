@@ -367,7 +367,7 @@ export class HomeScreen extends MainScreen {
     if (!raw.recommendations_begin || !raw.recommendations_total || !raw.recommendations_step || !raw.recommendations_finish) return;
     await yieldToUi();
     if (generation !== this.recommendationGeneration || this.recommendationSignature() !== signature) return;
-    const hasSignals = raw.recommendations_begin(Math.floor(Date.now() / 1000), JSON.stringify(this.ctx.resume.watchedIds()));
+    const hasSignals = raw.recommendations_begin(Math.floor(Date.now() / 1000), JSON.stringify(this.ctx.resume.watchedDated()));
     const total = hasSignals ? raw.recommendations_total() : 0;
     if (total) {
       await yieldToUi();
