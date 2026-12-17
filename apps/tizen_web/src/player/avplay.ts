@@ -110,6 +110,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   }
 
   open(url: string, o: OpenOptions): Promise<void> {
+    this.flushTeardown();
     this.close();
     const generation = ++this.generation;
     const current = () => generation === this.generation;
@@ -223,18 +224,27 @@ export class AvPlayAdapter implements PlayerAdapter {
     }
   }
 
+  /**
+   * Para sem travar a interface: o estado vira `idle` na hora e o `stop()/close()` nativo
+   * (síncrono, centenas de ms numa TV) roda depois do primeiro desenho da tela de destino.
+   * Uma nova abertura conclui a parada pendente antes de usar o AVPlay.
+   */
   stop(): void {
-    this.close();
+    this.close(true);
   }
 
-  private close(): void {
-    this.generation++;
-    this.bufferingPercent = null;
-    if (!this.opened) return;
-    this.opened = false;
-    this.quality = null;
-    this.qualityCheckedAt = -Infinity;
-    this.aspectSignature = '';
+  private teardownPending = false;
+  private teardownTimers: ReturnType<typeof setTimeout>[] = [];
+
+  private flushTeardown(): void {
+    if (!this.teardownPending) return;
+    this.teardownPending = false;
+    for (const t of this.teardownTimers) clearTimeout(t);
+    this.teardownTimers = [];
+    this.nativeClose();
+  }
+
+  private nativeClose(): void {
     try {
       this.api.stop();
     } catch {
@@ -245,6 +255,30 @@ export class AvPlayAdapter implements PlayerAdapter {
     } catch {
       /* já fechado */
     }
+  }
+
+  private scheduleTeardown(): void {
+    this.teardownPending = true;
+    const run = () => { if (this.teardownPending) this.flushTeardown(); };
+    // depois do desenho; o prazo curto garante a parada mesmo sem quadros (aba oculta)
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => this.teardownTimers.push(setTimeout(run, 0)));
+    this.teardownTimers.push(setTimeout(run, 300));
+  }
+
+  private close(deferred = false): void {
+    this.generation++;
+    this.bufferingPercent = null;
+    if (!this.opened) return;
+    this.opened = false;
+    this.quality = null;
+    this.qualityCheckedAt = -Infinity;
+    this.aspectSignature = '';
+    if (deferred) {
+      this.setState('idle');
+      this.scheduleTeardown();
+      return;
+    }
+    this.nativeClose();
     this.setState('idle');
   }
 

@@ -119,6 +119,8 @@ export class DetailScreen implements Screen {
   private scrollEl = h('div', { class: 'content detail-scroll', style: { padding: '48px 64px', position: 'relative', zIndex: '1' } }, this.body);
   private episodeTitle = h('div', { class: 'detail-episode-title' });
   private episodesVisible = false;
+  private seriesWrap: HTMLElement | null = null;
+  private seriesWrapSig = '';
 
   constructor(
     private readonly ctx: Ctx,
@@ -568,13 +570,20 @@ export class DetailScreen implements Screen {
     const poster = existingPoster && existingPoster.dataset.posterUrl === posterUrl && this.ctx.snap().settings.logos
       ? existingPoster : null;
     if (poster) poster.remove();
+    // Volta do player e demais redesenhos: a lista de temporadas/episódios já montada é reaproveitada
+    // (só o progresso muda); recriar o VirtualView e as miniaturas era o custo do "voltar" lento.
+    const keepSeries = this.reusableSeriesWrap();
+    if (keepSeries) keepSeries.remove();
     releaseImages(this.body);
     clear(this.body);
     this.btnEls = [];
     this.castEls = [];
-    this.seasonRowEls = [];
-    this.epColEl = null;
-    this.epView = null;
+    if (!keepSeries) {
+      this.seasonRowEls = [];
+      this.epColEl = null;
+      this.epView = null;
+      this.seriesWrap = null;
+    }
     const it = this.item;
     this.renderBackdrop(it);
 
@@ -655,8 +664,49 @@ export class DetailScreen implements Screen {
 
     this.body.appendChild(cover);
     this.body.appendChild(info);
-    if (it.kind === 'series') this.body.appendChild(this.seriesBlock());
+    if (it.kind === 'series') {
+      if (keepSeries) {
+        this.body.appendChild(keepSeries);
+        this.refreshSeriesProgress();
+      } else {
+        const wrap = this.seriesBlock();
+        this.seriesWrap = this.epView ? wrap : null;
+        this.seriesWrapSig = this.seriesWrap ? this.seriesSignature() : '';
+        this.body.appendChild(wrap);
+      }
+    }
     this.syncFocus();
+  }
+
+  /** Assinatura de tudo que muda o desenho da lista de episódios, exceto o progresso assistido. */
+  private seriesSignature(): string {
+    const seasons = this.seasonList();
+    const meta = (this.meta?.seasons ?? []).map((s) => `${s.season}:${s.tmdb_loaded ? 1 : 0}:${s.episodes?.length ?? 0}`).join(',');
+    const logos = this.ctx.snap().settings.logos ? 1 : 0;
+    return [
+      this.item.id, this.loadingEps ? 1 : 0, logos, this.ctx.isLight() ? 1 : 0, getLang(), meta,
+      seasons.map((s) => `${s.season}:${s.episodes.length}`).join(','),
+    ].join('|');
+  }
+
+  private reusableSeriesWrap(): HTMLElement | null {
+    if (this.item.kind !== 'series' || !this.seriesWrap || !this.epView || this.loadingEps) return null;
+    return this.seriesWrapSig === this.seriesSignature() ? this.seriesWrap : null;
+  }
+
+  /** Atualiza só o que o assistir muda: contagem por temporada e marcas das linhas visíveis. */
+  private refreshSeriesProgress(): void {
+    const seasons = this.seasonList();
+    this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
+    seasons.forEach((s, i) => {
+      const sub = this.seasonRowEls[i]?.querySelector('.season-sub');
+      if (!sub) return;
+      const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
+      sub.textContent = done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length);
+    });
+    const active = seasons[this.seasonIdx];
+    if (active) this.episodes = active.episodes;
+    this.epView?.refreshVisible();
   }
 
   private fillEpisodesColumn(seasonNum: number): void {

@@ -554,3 +554,23 @@ it('corrige apenas a posição AVPlay nas TVs Tizen 5 e permite troca imediata',
   a.setVideoPosition('normal');
   expect(setDisplayRect).toHaveBeenLastCalledWith(1313, 53, 546, 307);
 });
+
+describe('parada do AVPlay sem travar a interface', () => {
+  it('fica ocioso na hora e conclui stop/close nativos depois; nova abertura conclui antes de abrir', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const api = { open: vi.fn(() => calls.push('open')), close: vi.fn(() => calls.push('close')), stop: vi.fn(() => calls.push('stop')), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+      const a = new AvPlayAdapter(api, videoCore);
+      await a.open('a.mp4', { live: false, bufferMs: 1000 });
+      a.stop();
+      expect(api.stop).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(400);
+      expect(calls).toEqual(['open', 'stop', 'close']);
+      await a.open('b.mp4', { live: false, bufferMs: 1000 });
+      a.stop();
+      await a.open('c.mp4', { live: false, bufferMs: 1000 });
+      expect(calls.slice(3)).toEqual(['open', 'stop', 'close', 'open']);
+    } finally { vi.useRealTimers(); }
+  });
+});
