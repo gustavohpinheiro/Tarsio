@@ -252,6 +252,18 @@ export class ImageScheduler {
 export const images = new ImageScheduler();
 
 /**
+ * Reescrita da URL da imagem pelo casco (WebView fino): http(s) externo vai pela rota nativa `/__proxy`, que busca,
+ * reduz ao tamanho exibido e guarda em disco. Sem reescrita (Tizen e navegador) a URL segue como veio.
+ */
+let urlRewriter: ((url: string, w: number) => string) | null = null;
+export function setImageUrlRewriter(fn: ((url: string, w: number) => string) | null): void {
+  urlRewriter = fn;
+}
+export function imageUrl(url: string, w: number): string {
+  return urlRewriter ? urlRewriter(url, w) : url;
+}
+
+/**
  * Cria um <img> com tamanho fixo (sem reflow) e carga agendada.
  *
  * A imagem não é escondida enquanto carrega: com `alt=""` o navegador não desenha nada até chegarem os
@@ -267,7 +279,7 @@ export function lazyImg(url: string | null | undefined, w: number, h: number, cl
   img.height = h;
   img.alt = '';
   img.draggable = false;
-  if (url) images.request(img as unknown as ImgLike, url, () => (img.style.visibility = 'hidden'));
+  if (url) images.request(img as unknown as ImgLike, imageUrl(url, w), () => (img.style.visibility = 'hidden'));
   else img.style.visibility = 'hidden';
   return img;
 }

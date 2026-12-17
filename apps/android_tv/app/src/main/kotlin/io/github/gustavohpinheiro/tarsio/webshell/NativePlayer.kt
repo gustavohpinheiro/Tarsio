@@ -34,6 +34,8 @@ class NativePlayer(
     private val moveSurface: (Int, Int, Int, Int) -> Unit,
     private val viewWidth: () -> Int,
     private val exit: () -> Unit,
+    /** `true` só enquanto a página carregada é a do app (origem `appassets`); senão a ponte recusa tudo. */
+    private val trusted: () -> Boolean = { true },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
@@ -132,6 +134,7 @@ class NativePlayer(
 
     @JavascriptInterface
     fun playerOpen(gen: Int, url: String, optsJson: String) {
+        if (!trusted()) return
         main.post {
             release()
             generation = gen
@@ -162,13 +165,14 @@ class NativePlayer(
         }
     }
 
-    @JavascriptInterface fun playerPlay() { main.post { player?.play() } }
-    @JavascriptInterface fun playerPause() { main.post { player?.pause() } }
-    @JavascriptInterface fun playerStop() { main.post { release() } }
-    @JavascriptInterface fun playerSeek(ms: Double) { main.post { player?.seekTo(ms.toLong()) } }
+    @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { player?.play() } }
+    @JavascriptInterface fun playerPause() { if (!trusted()) return; main.post { player?.pause() } }
+    @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release() } }
+    @JavascriptInterface fun playerSeek(ms: Double) { if (!trusted()) return; main.post { player?.seekTo(ms.toLong()) } }
 
     @JavascriptInterface
     fun playerRect(x: Int, y: Int, w: Int, h: Int, cssWidth: Int) {
+        if (!trusted()) return
         main.post {
             // pixels CSS -> pixels reais: a largura do WebView dividida pela largura CSS do viewport
             val f = if (cssWidth > 0) viewWidth().toFloat() / cssWidth else 1f
@@ -178,6 +182,7 @@ class NativePlayer(
 
     @JavascriptInterface
     fun playerSelectTrack(kind: String, index: Int) {
+        if (!trusted()) return
         main.post {
             val p = player ?: return@post
             val want = if (kind == "audio") C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
@@ -196,7 +201,7 @@ class NativePlayer(
         }
     }
 
-    @JavascriptInterface fun exitApp() { main.post { exit() } }
+    @JavascriptInterface fun exitApp() { if (!trusted()) return; main.post { exit() } }
 
     fun release() {
         main.removeCallbacks(ticker)

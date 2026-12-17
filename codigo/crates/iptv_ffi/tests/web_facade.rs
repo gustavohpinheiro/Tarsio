@@ -93,8 +93,57 @@ fn metodo_desconhecido_e_neutro_e_tipos_voltam_marcados() {
     assert!(call(&e, "seek_step_ms", "[1]").starts_with('n'));
     assert!(json(&e, "profiles", "[]")["profiles"].is_array());
     // argumentos inválidos não derrubam a ponte
-    assert_eq!(call(&e, "categories", "isto não é json"), "u");
+    assert!(call(&e, "categories", "isto não é json").starts_with('e'));
     // a navegação passa pelo reduzidor
     assert_eq!(json(&e, "dispatch", r#"["{\"type\":\"navigate\",\"screen\":\"movies\"}"]"#), Value::Array(vec![]));
     assert_eq!(json(&e, "snapshot_json", "[]")["screen"], "movies");
+}
+
+#[test]
+fn url_da_fonte_sai_sem_credenciais_no_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    e.set_active_source(id);
+    e.add_source_m3u("Com senha".into(), "http://u:segredo@h.invalid/l.m3u?password=xyz&a=1".into(), None, None).ok();
+    let txt = call(&e, "snapshot_json", "[]");
+    assert!(!txt.contains("segredo") && !txt.contains("xyz"), "{txt}");
+}
+
+#[test]
+fn perfil_infantil_so_ve_as_categorias_liberadas_e_o_total_bate() {
+    use iptv_ffi::{ChildCategoryGrant, ChildProfilePolicy, MediaKind};
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    e.set_active_source(id.clone());
+    e.set_pin("1234".into()).unwrap();
+    assert_eq!(call(&e, "has_pin", "[]"), "b1");
+    assert_eq!(json(&e, "snapshot_json", "[]")["has_pin"], true);
+    assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], false);
+    assert_eq!(call(&e, "unlock", r#"["0000"]"#), "b0");
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], true);
+    let adult = e.snapshot().profile_id;
+    let kid = e.add_profile("Criança".into()).unwrap();
+    let pol = ChildProfilePolicy { child: true, allowed: vec![] };
+    e.set_child_policy(kid, pol, "1234".into()).unwrap();
+    // sem nenhuma categoria liberada, nada aparece e o total acompanha
+    e.select_profile(kid).unwrap();
+    let page = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(page["total"], 0);
+    assert!(page["items"].as_array().unwrap().is_empty());
+    assert_eq!(json(&e, "snapshot_json", "[]")["counts"]["vod"], 0);
+    // libera a categoria de filmes: aparecem os dois e o total é 2
+    e.select_profile_with_pin(adult, "1234".into()).unwrap();
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    let grant = ChildCategoryGrant { source_id: id, kind: MediaKind::Movie, category_id: cat };
+    e.set_child_policy(kid, ChildProfilePolicy { child: true, allowed: vec![grant] }, "1234".into()).unwrap();
+    e.select_profile(kid).unwrap();
+    let page = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(json(&e, "items_page", r#"["series","",0,10]"#)["total"], 0);
+    assert_eq!(call(&e, "sensitive_allowed", "[]"), "b0");
+    assert_eq!(call(&e, "can_access_resume", r#"["x",""]"#), "b0");
 }

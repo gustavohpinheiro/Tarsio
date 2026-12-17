@@ -666,7 +666,8 @@ export class App implements Ctx {
     // requestAnimationFrame pode parar quando o aplicativo está oculto.
     window.setTimeout(beginCatalog, 100);
     setInterval(() => this.tick(), 500);
-    setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
+    // casco fino: as fontes são do núcleo nativo; a página não importa nada sozinha
+    if (!isThinShell()) setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
   }
 
   private dnsParamNow(): string {
@@ -717,6 +718,7 @@ export class App implements Ctx {
   }
 
   private autoRefresh(sources: SourceRecord[]): void {
+    if (isThinShell()) return;
     // "ao abrir": a lista é revalidada logo depois do boot (a 304 não baixa nada), sem esperar o minuto de folga
     const openFetched = this.store.load<Record<string, number>>('fetched', {});
     const openPending = enabledOnly(sources, this.core.raw).some(s => s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.openedAt);

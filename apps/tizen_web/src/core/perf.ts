@@ -49,10 +49,27 @@ export interface PerfProfile {
   imgConcurrency: number;
   /** Capacidade do cache LRU de imagens já carregadas. */
   imgCache: number;
+  /** Modo economia (aparelho com pouca RAM, decidido pelo casco nativo): orçamento menor, mesmo layout. */
+  economy: boolean;
+  /** Escala da largura pedida para as capas (1 = tamanho exibido x densidade; menor que 1 economiza memória). */
+  coverScale: number;
+  /** Prévia de vídeo no Ao vivo em 3 colunas. */
+  livePreview: boolean;
 }
 
-export function perfProfile(light: boolean): PerfProfile {
+/** Perfil de aparelho que o casco nativo informa (`device_profile`): só `economy` muda o orçamento. */
+export type DeviceClass = 'normal' | 'economy';
+
+export function parseDeviceClass(v: unknown): DeviceClass {
+  return v === 'economy' ? 'economy' : 'normal';
+}
+
+export function perfProfile(light: boolean, economy = false): PerfProfile {
+  if (economy) {
+    // Mesmos tamanhos do Modo leve (páginas de 40, 6 páginas, 2 imagens, cache de 24) e capas menores, sem prévia de vídeo.
+    return { light, focusDetailDelay: 140, pageSize: 40, maxPages: 4, imgConcurrency: 2, imgCache: 16, economy: true, coverScale: 0.75, livePreview: false };
+  }
   return light
-    ? { light: true, focusDetailDelay: 140, pageSize: 40, maxPages: 6, imgConcurrency: 2, imgCache: 24 }
-    : { light: false, focusDetailDelay: 100, pageSize: 100, maxPages: 12, imgConcurrency: 4, imgCache: 120 };
+    ? { light: true, focusDetailDelay: 140, pageSize: 40, maxPages: 6, imgConcurrency: 2, imgCache: 24, economy: false, coverScale: 1, livePreview: true }
+    : { light: false, focusDetailDelay: 100, pageSize: 100, maxPages: 12, imgConcurrency: 4, imgCache: 120, economy: false, coverScale: 1, livePreview: true };
 }

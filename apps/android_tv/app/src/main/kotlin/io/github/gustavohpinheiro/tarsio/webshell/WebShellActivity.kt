@@ -10,6 +10,9 @@ import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -37,8 +40,15 @@ open class WebShellActivity : ComponentActivity() {
     protected lateinit var web: WebView
     private lateinit var player: NativePlayer
     private val assets by lazy { WebAssets(applicationContext.assets) }
-    private val proxy = NativeProxy()
+    private val proxy by lazy {
+        val economy = DeviceProfile.of(this) == "economy"
+        NativeProxy(imageCacheDir = java.io.File(cacheDir, "img_proxy"), imageCacheMaxBytes = if (economy) 24L * 1024 * 1024 else 64L * 1024 * 1024)
+    }
     private val t0 = SystemClock.uptimeMillis()
+
+    /** A página atual foi aberta na origem do app (`appassets`)? As pontes só respondem a ela. */
+    @Volatile private var trustedPage = false
+    protected fun isTrusted(): Boolean = trustedPage
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +79,8 @@ open class WebShellActivity : ComponentActivity() {
                 useWideViewPort = true
                 loadWithOverviewMode = false
                 setSupportZoom(false)
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
@@ -79,6 +91,24 @@ open class WebShellActivity : ComponentActivity() {
                             ?: WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
                     }
                     return null
+                }
+
+                // nada de navegar para fora do app: a página só abre o próprio `appassets`
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = !isAppUri(request.url)
+
+                @Suppress("OVERRIDE_DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !isAppUri(Uri.parse(url))
+
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    trustedPage = isAppUri(Uri.parse(url))
+                }
+
+                // o renderizador foi morto (pouca memória): recria a tela em vez de derrubar o app
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    Log.w(TAG, "renderizador encerrado (crash=${detail.didCrash()}); recriando a tela")
+                    trustedPage = false
+                    runOnUiThread { recreate() }
+                    return true
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
@@ -103,6 +133,7 @@ open class WebShellActivity : ComponentActivity() {
             },
             viewWidth = { web.width },
             exit = { finishAndRemoveTask() },
+            trusted = { trustedPage },
         )
         web.addJavascriptInterface(player, "TarsioNative")
         onWebReady(web)
@@ -114,6 +145,9 @@ open class WebShellActivity : ComponentActivity() {
             }
         })
 
+        // a página nossa já é a confiável antes do primeiro `onPageStarted` (que chega em paralelo ao JS);
+        // qualquer navegação para fora é barrada em `shouldOverrideUrlLoading`
+        trustedPage = true
         web.loadUrl("${WebAssets.ORIGIN}/index.html")
     }
 
@@ -167,5 +201,7 @@ open class WebShellActivity : ComponentActivity() {
 
     companion object {
         const val TAG = "TarsioWeb"
+
+        fun isAppUri(u: Uri): Boolean = u.scheme == "https" && u.host == "appassets.androidplatform.net" && u.port == -1
     }
 }

@@ -4,7 +4,9 @@ import { bootTimeout, BootTimeoutError } from './core/boot-watchdog';
 import { installAndroidKeys } from './input/android-keys';
 import { createKV, loadPrefs, Store, type Prefs } from './core/storage';
 import { loadCore } from './core/wasm';
-import { loadThinCore, thinBridge } from './core/thin';
+import { loadThinCore, thinBridge, thinDeviceClass, thinImageUrl } from './core/thin';
+import { setImageUrlRewriter } from './ui/img';
+import { profile, setEconomy } from './ui/perfstate';
 import { App } from './ui/app';
 import { browserDeviceLang, resolveInitialLangState, setLang, tr, type Lang } from './ui/strings';
 import { applyTheme } from './ui/theme';
@@ -34,8 +36,13 @@ async function boot(): Promise<void> {
     const wasmStart = bootTime();
     // casco Android fino: o núcleo é o nativo (ponte `TarsioCore`); a página não carrega o wasm
     const bridge = thinBridge();
+    if (bridge) {
+      // orçamento de memória antes de criar a interface (tamanho de página, cache e capas)
+      setEconomy(thinDeviceClass(bridge) === 'economy');
+      setImageUrlRewriter((u, w) => thinImageUrl(u, w, window.devicePixelRatio || 1, profile().coverScale));
+    }
     const core = bridge ? loadThinCore(bridge) : await bootTimeout(loadCore(false, { warmup: true }));
-    bootMeasure('carregar wasm', wasmStart);
+    bootMeasure(bridge ? 'núcleo nativo' : 'carregar wasm', wasmStart);
     const app = new App();
     (window as unknown as { __tarsio?: App }).__tarsio = app;
     await app.start(core);

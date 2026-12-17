@@ -1,6 +1,7 @@
 import { Core } from './engine';
 import { isAndroidShell } from './net';
 import type { EngineApi } from '../types';
+import { parseDeviceClass, type DeviceClass } from './perf';
 
 /**
  * "WebView fino" (medição, ): no casco Android o núcleo roda nativo (Rust + SQLite) e a página
@@ -72,4 +73,23 @@ export function createThinRaw(bridge: ThinBridge): EngineApi {
 /** Núcleo da página fina: sem wasm, sem codec de blobs (o IndexedDB do catálogo não é usado). */
 export function loadThinCore(bridge: ThinBridge): Core {
   return new Core(createThinRaw(bridge), () => '');
+}
+
+/** Perfil de memória do aparelho informado pelo casco nativo (`economy` em TV de pouca RAM). */
+export function thinDeviceClass(bridge: ThinBridge): DeviceClass {
+  try {
+    return parseDeviceClass(decode(bridge.call('device_profile', '[]')));
+  } catch {
+    return 'normal';
+  }
+}
+
+/**
+ * URL da capa no casco fino: busca e redução pelo proxy nativo (a página nunca decodifica o original).
+ * `w` em px CSS; o nativo recebe px de tela (x densidade, x escala do modo economia) e só reduz, nunca amplia.
+ */
+export function thinImageUrl(url: string, w: number, dpr: number, scale: number): string {
+  if (!/^https?:\/\//i.test(url)) return url;
+  const px = Math.max(16, Math.round(w * Math.max(1, dpr) * scale));
+  return '/__proxy?url=' + encodeURIComponent(url) + '&w=' + px;
 }

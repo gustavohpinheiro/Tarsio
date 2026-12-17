@@ -13,6 +13,8 @@
 //! Escopo: caminho de navegação real (estado da tela, categorias, páginas, detalhes, busca, EPG,
 //! reprodução). O resto devolve neutro. A fonte é a ativa; os ids dos itens são os do SQLite.
 
+use std::sync::atomic::Ordering;
+
 use serde_json::{json, Map, Value};
 
 use super::*;
@@ -44,7 +46,14 @@ fn s(v: impl Into<String>) -> String {
     format!("s{}", v.into())
 }
 fn n(v: f64) -> String {
-    format!("n{v}")
+    // `{v}` do Rust escreve `inf`/`NaN`; o `Number()` da página só entende `Infinity`/`NaN`
+    if v.is_nan() {
+        "nNaN".into()
+    } else if v.is_infinite() {
+        if v > 0.0 { "nInfinity".into() } else { "n-Infinity".into() }
+    } else {
+        format!("n{v}")
+    }
 }
 fn b(v: bool) -> String {
     format!("b{}", u8::from(v))
@@ -166,15 +175,13 @@ fn parse_key(s: &str) -> Option<iptv_app::keys::Key> {
 #[uniffi::export]
 impl Engine {
     /// Ponto de entrada único da ponte `window.TarsioCore.call(método, argsJson)` do casco fino.
-    /// Nunca lança: erro vira `u` (indefinido), e o motivo vai para o log do Android.
+    /// Nunca lança: erro vira `e<motivo>`; a ponte Kotlin registra o motivo no logcat e entrega `u`
+    /// (indefinido) à página.
     pub fn web_call(&self, method: String, args_json: String) -> String {
         let args: Vec<Value> = serde_json::from_str(&args_json).unwrap_or_default();
         match self.web_dispatch(&method, &args) {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("[tarsio-web] {method}: {e}");
-                undef()
-            }
+            Err(e) => format!("e{method}: {e}"),
         }
     }
 }
@@ -215,6 +222,50 @@ impl Engine {
         })
     }
 
+    /// Perfil ativo é infantil (sem política = trata como infantil, como `profiles()`).
+    fn web_active_child(&self) -> bool {
+        let pid = self.profile_id();
+        self.rt.read(|st| st.child_policy(pid)).map(|p| p.child).unwrap_or(true)
+    }
+
+    fn web_is_unlocked(&self) -> bool {
+        self.web_unlocked.load(Ordering::SeqCst) == self.profile_id() as u64 + 1
+    }
+
+    /// Sem PIN a sessão está sempre liberada; com PIN, só depois de `unlock`.
+    fn web_session_unlocked(&self) -> bool {
+        !self.rt.read(|st| st.has_pin()).unwrap_or(false) || self.web_is_unlocked()
+    }
+
+    /// Mesma regra do wasm: sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
+    fn web_sensitive_allowed(&self) -> bool {
+        self.rt.pending_profile_id().is_none() && (!self.web_active_child() || self.web_is_unlocked())
+    }
+
+    /// O item da retomada pode ser aberto pelo perfil? (episódio vale pela série; desconhecido só para adulto)
+    fn web_can_access_resume(&self, id: &str, series_id: &str) -> bool {
+        let known = |item: &str| -> Option<bool> {
+            let m = self.web_lookup(item)?;
+            Some(match m.kind {
+                MediaKind::Episode => self.playback_allowed(MediaKind::Episode, &m.source_id, item),
+                MediaKind::Series => {
+                    let pid = self.profile_id();
+                    self.rt.read(|st| st.series(&m.source_id, item).ok().flatten().is_some_and(|s| Self::category_allowed(st, pid, &m.source_id, CategoryKind::Series, s.category_id.as_deref())))
+                }
+                k => self.playback_allowed(k, &m.source_id, item),
+            })
+        };
+        if let Some(ok) = known(id) {
+            return ok;
+        }
+        if !series_id.is_empty() {
+            if let Some(ok) = known(series_id) {
+                return ok;
+            }
+        }
+        !self.web_active_child()
+    }
+
     fn web_snapshot(&self) -> Value {
         let s = self.rt.snapshot();
         let lang = s.settings.language;
@@ -223,7 +274,7 @@ impl Engine {
         let sources: Vec<Value> = s
             .sources
             .iter()
-            .map(|x| json!({"id": x.id, "name": x.name, "kind": x.kind, "url": x.url, "username": x.username,
+            .map(|x| json!({"id": x.id, "name": x.name, "kind": x.kind, "url": iptv_core::config_export::redact_url(&x.url).0, "username": x.username,
                             "user_agent": x.user_agent, "refresh_hours": x.refresh_hours}))
             .collect();
         let session = iptv_app::selectors::active_session(&s).map(|se| {
@@ -236,23 +287,26 @@ impl Engine {
         });
         let notice = s.notice.as_ref().map(|nt| json!({"key": nt.key(), "text": i18n::t(lang, nt.key())}));
         let st = &s.settings;
+        let pid = self.profile_id();
         let counts = self.active_source().ok().map_or((0, 0, 0), |src| {
+            let key = format!("{src}|{pid}|{}", self.access_revision());
             let mut cache = lock(&COUNTS);
             match cache.as_ref() {
-                Some((id, c)) if *id == src => *c,
+                Some((id, c)) if *id == key => *c,
                 _ => {
                     let c = self.rt.read(|d| {
-                        let c = |k| d.count_items_for_profile(None, k, &src, None, PageOpts::default()).unwrap_or(0);
+                        let c = |k| d.count_items_for_profile(Some(pid), k, &src, None, PageOpts::default()).unwrap_or(0);
                         (c(CategoryKind::Live), c(CategoryKind::Vod), c(CategoryKind::Series))
                     });
                     // contagem zerada = importação ainda em curso: não guarda
                     if c != (0, 0, 0) {
-                        *cache = Some((src, c));
+                        *cache = Some((key, c));
                     }
                     c
                 }
             }
         });
+        let has_pin = self.rt.read(|st| st.has_pin()).unwrap_or(false);
         json!({
             "screen": screen_name(s.screen),
             "return_screen": screen_name(s.return_screen),
@@ -273,8 +327,8 @@ impl Engine {
             "last_channel": s.last_channel.as_ref().map(|c| c.id.clone()),
             "now_ms": s.now_ms,
             "counts": {"live": counts.0, "vod": counts.1, "series": counts.2, "epg_channels": 0, "epg_matched": 0},
-            "has_pin": false,
-            "unlocked": true,
+            "has_pin": has_pin,
+            "unlocked": self.web_session_unlocked(),
         })
     }
 
@@ -366,6 +420,7 @@ impl Engine {
         let opts = PageOpts { by_rating, min_rating10: min10 };
         let src = self.active_source().map_err(|e| e.to_string())?;
         let pid = self.profile_id();
+        let rev = self.access_revision();
         let cat = category.as_deref();
         let _guard = self.rt.profile_guard();
         let (items, total): (Vec<MediaItem>, usize) = self
@@ -376,19 +431,19 @@ impl Engine {
                         let favs = self.fav_set(st, &src, CategoryKind::Live);
                         let page = st.channels_page_for_profile(pid, &src, cat, offset, limit)?;
                         let items = page.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect();
-                        (items, cached_total(format!("{src}|l|{}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Live, &src, cat, PageOpts::default()))?)
+                        (items, cached_total(format!("{src}|{pid}|{rev}|l|{}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Live, &src, cat, PageOpts::default()))?)
                     }
                     MediaKind::Movie => {
                         let favs = self.fav_set(st, &src, CategoryKind::Vod);
-                        let page = st.vod_page_by(&src, cat, offset, limit, opts)?;
+                        let page = st.vod_page_for_profile(pid, &src, cat, offset, limit, opts)?;
                         let items = page.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect();
-                        (items, cached_total(format!("{src}|v|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Vod, &src, cat, opts))?)
+                        (items, cached_total(format!("{src}|{pid}|{rev}|v|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Vod, &src, cat, opts))?)
                     }
                     _ => {
                         let favs = self.fav_set(st, &src, CategoryKind::Series);
-                        let page = st.series_page_by(&src, cat, offset, limit, opts)?;
+                        let page = st.series_page_for_profile(pid, &src, cat, offset, limit, opts)?;
                         let items = page.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect();
-                        (items, cached_total(format!("{src}|s|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Series, &src, cat, opts))?)
+                        (items, cached_total(format!("{src}|{pid}|{rev}|s|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Series, &src, cat, opts))?)
                     }
                 })
             })
@@ -419,12 +474,31 @@ impl Engine {
             "dispatch" => s(self.web_action(&arg_str(a, 0))?),
             "t" => s(i18n::t(self.rt.snapshot().settings.language, &arg_str(a, 0))),
             "profiles" => {
-                let p = self.rt.snapshot().profile.clone();
-                s(json!({"profiles": [{"id": p.id, "name": p.name, "has_pin": false, "ask_pin_on_open": false}],
-                         "active": p.id, "auth_pending": false}).to_string())
+                let active = self.rt.snapshot().profile.id.clone();
+                let list: Vec<Value> = self
+                    .profiles()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .map(|p| json!({"id": p.id.to_string(), "name": p.name, "child": p.child, "has_pin": p.has_pin, "ask_pin_on_open": p.ask_pin_on_open}))
+                    .collect();
+                s(json!({"profiles": list, "active": active, "auth_pending": self.rt.pending_profile_id().is_some()}).to_string())
             }
-            "anonymous" | "has_pin" | "stamp_undated_votes" => b(false),
-            "sensitive_allowed" | "source_enabled" => b(true),
+            "anonymous" | "stamp_undated_votes" => b(false),
+            "has_pin" => b(self.rt.read(|st| st.has_pin()).map_err(|e| e.to_string())?),
+            "source_enabled" => b(true),
+            "sensitive_allowed" => b(self.web_sensitive_allowed()),
+            "unlock" => {
+                let ok = self.verify_pin(arg_str(a, 0)).map_err(|e| e.to_string())?;
+                if ok {
+                    self.web_unlocked.store(self.profile_id() as u64 + 1, Ordering::SeqCst);
+                }
+                b(ok)
+            }
+            "lock" => {
+                self.web_unlocked.store(0, Ordering::SeqCst);
+                undef()
+            }
+            "can_access_resume" => b(self.web_can_access_resume(&arg_str(a, 0), &arg_str(a, 1))),
             // chamado pelo casco quando uma importação termina (zera os totais guardados)
             "invalidate" => {
                 forget_counts();
@@ -554,5 +628,18 @@ impl Engine {
 
             _ => undef(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::n;
+
+    #[test]
+    fn numero_infinito_e_nan_voltam_como_a_pagina_entende() {
+        assert_eq!(n(f64::INFINITY), "nInfinity");
+        assert_eq!(n(f64::NEG_INFINITY), "n-Infinity");
+        assert_eq!(n(f64::NAN), "nNaN");
+        assert_eq!(n(1.5), "n1.5");
     }
 }

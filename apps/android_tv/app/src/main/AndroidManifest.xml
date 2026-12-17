@@ -40,29 +40,10 @@
             </intent-filter>
         </activity>
 
-        <!-- PROTÓTIPO: a mesma interface web do app Samsung dentro de um WebView (veja referência interna_prototipo_webview.md). -->
-        <activity
-            android:name=".webshell.WebShellActivity"
-            android:label="Tarsio Web"
-            android:banner="@drawable/tarsio_banner"
-            android:exported="true"
-            android:resizeableActivity="true"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|layoutDirection"
-            android:launchMode="singleTask">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
-        </activity>
-
-        <!-- MEDIÇÃO: WebView fino, núcleo nativo e página sem wasm/catálogo (veja referência interna_webview_fino.md). -->
+        <!-- WebView fino: interface web com o núcleo nativo atrás de uma ponte (veja referência interna_webview_fino.md). -->
         <activity
             android:name=".webshell.ThinWebShellActivity"
-            android:label="Tarsio Web Fino"
+            android:label="Tarsio Web"
             android:banner="@drawable/tarsio_banner"
             android:exported="true"
             android:resizeableActivity="true"

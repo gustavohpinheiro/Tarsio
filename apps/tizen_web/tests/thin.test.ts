@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createThinRaw, loadThinCore, type ThinBridge } from '../src/core/thin';
+import { createThinRaw, loadThinCore, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
+import { parseDeviceClass, perfProfile } from '../src/core/perf';
+import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
 
 /** Ponte simulada: responde no protocolo tipado (`s` texto, `n` número, `b` booleano, `u` indefinido). */
 function bridge(replies: Record<string, string>, calls: [string, string][] = []): ThinBridge {
@@ -41,5 +43,36 @@ describe('casco fino: EngineApi pela ponte nativa', () => {
     queue.clear();
     expect(queue.text_at(1500, 0)).toBe('');
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('modo economia (aparelho de pouca RAM)', () => {
+  it('o casco informa o perfil e o valor desconhecido vira normal', () => {
+    expect(thinDeviceClass(bridge({ device_profile: 'seconomy' }))).toBe('economy');
+    expect(thinDeviceClass(bridge({ device_profile: 'snormal' }))).toBe('normal');
+    expect(thinDeviceClass(bridge({}))).toBe('normal');
+    expect(parseDeviceClass('qualquer')).toBe('normal');
+  });
+
+  it('economia usa orçamento menor e sem prévia; o normal não muda', () => {
+    const normal = perfProfile(false);
+    const eco = perfProfile(false, true);
+    expect(normal).toMatchObject({ pageSize: 100, maxPages: 12, imgConcurrency: 4, imgCache: 120, coverScale: 1, livePreview: true, economy: false });
+    expect(eco.economy).toBe(true);
+    expect(eco.livePreview).toBe(false);
+    expect(eco.pageSize).toBeLessThan(normal.pageSize);
+    expect(eco.imgCache).toBeLessThan(normal.imgCache);
+    expect(eco.coverScale).toBeLessThan(1);
+    expect(perfProfile(true)).toMatchObject({ pageSize: 40, livePreview: true, economy: false });
+  });
+
+  it('capa vai pelo proxy nativo no tamanho exibido; URL local fica como está', () => {
+    expect(thinImageUrl('http://h/c/1.jpg?a=b', 150, 2, 1)).toBe('/__proxy?url=' + encodeURIComponent('http://h/c/1.jpg?a=b') + '&w=300');
+    expect(thinImageUrl('http://h/c.jpg', 150, 2, 0.75)).toContain('&w=225');
+    expect(thinImageUrl('/avatars/1.png', 150, 2, 1)).toBe('/avatars/1.png');
+    expect(imageUrl('http://x/y.jpg', 100)).toBe('http://x/y.jpg');
+    setImageUrlRewriter((u, w) => u + '#' + w);
+    expect(imageUrl('http://x/y.jpg', 100)).toBe('http://x/y.jpg#100');
+    setImageUrlRewriter(null);
   });
 });

@@ -87,6 +87,8 @@ pub struct Engine {
         access_revision: AtomicU64,
     access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
     access_gate: Mutex<()>,
+    /// Perfil (id + 1) desbloqueado pelo PIN no casco web fino (`unlock`); 0 = nenhum. Trocar de perfil bloqueia de novo.
+    web_unlocked: AtomicU64,
 }
 
 /// Mudança de acesso em andamento no motor. Ao ser criada invalida os tickets em voo; ao ser
@@ -567,6 +569,7 @@ impl Engine {
             access_listener: Mutex::new(None),
             access_revision: AtomicU64::new(0),
             access_gate: Mutex::new(()),
+            web_unlocked: AtomicU64::new(0),
         }))
     }
 

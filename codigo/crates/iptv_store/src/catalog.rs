@@ -1033,6 +1033,18 @@ impl Store {
         self.page_after(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), (source_id, category, after, limit), opts, allowed.as_deref(), series_from_row)
     }
 
+    /// Página de filmes por deslocamento, restrita às categorias liberadas ao perfil infantil.
+    pub fn vod_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, opts: PageOpts) -> Result<Vec<Vod>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Vod)?;
+        Ok(self.page(CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), source_id, category, Start::Offset(offset), limit, false, opts, allowed.as_deref(), vod_from_row)?.0)
+    }
+
+    /// Página de séries por deslocamento, restrita às categorias liberadas ao perfil infantil.
+    pub fn series_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, opts: PageOpts) -> Result<Vec<Series>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
+        Ok(self.page(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), source_id, category, Start::Offset(offset), limit, false, opts, allowed.as_deref(), series_from_row)?.0)
+    }
+
     /// Página de canais ao vivo (`offset`/`limit`), na ordem do provedor. Sem `category`,
     /// lista todos, exceto os de categorias ocultas ou bloqueadas. Com uma categoria
     /// bloqueada devolve [`StoreError::Locked`] (use [`Store::channels_page_unlocked`]).

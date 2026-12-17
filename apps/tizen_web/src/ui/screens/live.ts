@@ -17,6 +17,7 @@ import { baseRectOf } from '../layout';
 import { MainScreen } from '../shell';
 import { SearchField } from '../searchfield';
 import { PageCache, VirtualView } from '../virtual';
+import { profile } from '../perfstate';
 import { CatalogLoading } from '../catalog-loading';
 
 const FAV = '__fav';
@@ -547,7 +548,7 @@ export class LiveScreen extends MainScreen {
 
   private schedulePreview(): void {
     if (this.timer) clearTimeout(this.timer);
-    if (!this.ctx.snap().settings.preview) return;
+    if (!this.ctx.snap().settings.preview || !profile().livePreview) return;
     if (this.zone !== 'content' || this.sub !== 'channels') return;
     const it = this.focused();
     if (!it) return;
