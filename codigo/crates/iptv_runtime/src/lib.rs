@@ -135,7 +135,7 @@ struct Job {
 }
 
 struct Inner {
-    /// Geração de acesso: sobe ao iniciar e ao concluir cada mudança de acesso.
+    /// Geração de acesso: sobe ao iniciar cada mudança de acesso (tickets anteriores deixam de valer).
     access_generation: AtomicU64,
     /// Mudanças de acesso em andamento; enquanto houver alguma, nenhum ticket é válido.
     access_changing: AtomicUsize,
