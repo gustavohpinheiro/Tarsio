@@ -246,7 +246,7 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             val sourceError = s.error?.let { message ->
                 val code = s.errorCode
                 val resource = sourceFailureResource(code)
-                val text = if (resource == null) message else stringResource(resource)
+                val text = if (resource == null) core.sanitizeSourceError(message) else stringResource(resource)
                 if (code == null) text else "$text [$code]"
             }
             val sub = buildString {

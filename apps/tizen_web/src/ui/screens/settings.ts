@@ -21,6 +21,7 @@ import { applyTheme, THEME_PREFS, type ThemePref } from '../theme';
 import { VirtualView } from '../virtual';
 import QRCode from 'qrcode';
 import { isRelayConfigured } from '../../core/relay';
+import { enabledOnly } from '../../core/source-gate';
 
 export const APP_VERSION = '0.1.0';
 
@@ -463,7 +464,7 @@ export class SettingsScreen extends MainScreen {
         } });
         if (snap.sources.length > 0) rows.push({
           label: tr('set.refresh_all'),
-          run: () => { for (const source of snap.sources) if (this.ctx.core.raw.source_enabled(source.id)) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
+          run: () => { for (const source of enabledOnly(snap.sources, this.ctx.core.raw)) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
         });
         if (snap.sources.length > 0) rows.push({ label: tr('source.enable_all'), run: () => {
           try { this.ctx.core.raw.enable_all_sources(); this.ctx.persistUser(); this.ctx.refresh(); this.refresh(); } catch { this.ctx.toast(tr('profile.error')); }
@@ -999,7 +1000,7 @@ export class SettingsScreen extends MainScreen {
         { label: tr('common.remove'), value: 'remove' },
       ],
       (v) => {
-        if (v === 'refresh') this.ctx.dispatch({ type: 'refresh_source', id });
+        if (v === 'refresh') { if (this.ctx.core.raw.source_enabled(id)) this.ctx.dispatch({ type: 'refresh_source', id }); else this.ctx.toast(tr('source.off_notice')); }
         else if (v === 'interval') this.editRefreshInterval(id, name);
         else if (v === 'categories') this.ctx.modal.choose(tr('categories.organize'), ['live', 'vod', 'series'].map(kind => ({ label: tr(kind === 'live' ? 'nav.live' : kind === 'vod' ? 'nav.movies' : 'nav.series'), value: kind })), kind => this.organizeCategories(id, kind, false, []));
         else if (v === 'toggle' || v === 'only') {

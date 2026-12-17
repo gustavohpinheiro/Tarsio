@@ -841,6 +841,33 @@ fn guia_automatico_removido_nao_e_sondado_de_novo_nem_guarda_credencial_em_claro
     assert!(!dump.contains("secret"), "{dump}");
 }
 #[test]
+fn guia_derivado_de_lista_desligada_nao_conecta_e_volta_ao_ligar() {
+    let srv = serve(|url| if url.starts_with("/get.php") {
+        (200, "#EXTM3U
+#EXTINF:-1,Canal FHD
+http://127.0.0.1:9/live/user/secret/123.ts
+".into())
+    } else if url.starts_with("/xmltv.php") { (200, "<tv></tv>".into()) } else { (404, String::new()) });
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let (playlist, _) = painel(&srv, 200);
+    rt.dispatch(Action::AddSource(m3u_source("s", &playlist))); idle(&rt);
+    let epg = rt.read(|st| st.epg_sources().unwrap()).remove(0);
+    let before = srv.hits.lock().unwrap().len();
+    let set = |on: bool| rt.write(|st| { let mut p = st.source_selection().unwrap(); p.set("s", on); st.save_source_selection(&p).unwrap(); });
+    set(false);
+    rt.import_epg_source_async(epg.id.clone()); idle(&rt);
+    rt.hold_epg_maintenance(60);
+    rt.import_epg_source_async(epg.id.clone());
+    rt.hold_epg_maintenance(-1);
+    rt.resume_deferred_epg(); rt.retry_provider_epg(); idle(&rt);
+    assert_eq!(srv.hits.lock().unwrap().len(), before, "lista desligada não pode abrir conexão pelo guia");
+    set(true);
+    rt.import_epg_source_async(epg.id); idle(&rt);
+    assert!(srv.hits.lock().unwrap().len() > before);
+}
+
+#[test]
 fn atualizacao_manual_do_guia_espera_a_reproducao_e_retoma_depois() {
     let srv = serve(|url| if url.starts_with("/xmltv.php") { (200, "<tv></tv>".into()) } else { (404, String::new()) });
     let dir = tempfile::tempdir().unwrap();

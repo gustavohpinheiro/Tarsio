@@ -718,8 +718,10 @@ struct VersionJob {
     kind: usize,
     pos: usize,
     /// Só o hash compacto (8 bytes por título); a chave exata é conferida ao formar o grupo.
-    candidates: HashMap<u64, Vec<u32>>,
-    pending: Option<std::collections::hash_map::IntoIter<u64, Vec<u32>>>,
+    /// (hash, posição): ~16 bytes por título, ordenado ao fim da leitura (sem alocação por título).
+    candidates: Vec<(u64, u32)>,
+    /// Cursor da fase de agrupamento (`None` enquanto ainda lê itens).
+    pending: Option<usize>,
     exact: Vec<(VersionKey, Vec<u32>)>,
     index: Option<VersionIndex>,
     active: Option<(u32, Vec<u32>, usize)>,
@@ -728,7 +730,7 @@ struct VersionJob {
 
 impl VersionJob {
     fn new() -> Self {
-        Self { kind: 0, pos: 0, candidates: HashMap::new(), pending: None, exact: Vec::new(), index: None,
+        Self { kind: 0, pos: 0, candidates: Vec::new(), pending: None, exact: Vec::new(), index: None,
             active: None, ready: [None, None, None] }
     }
 
@@ -753,13 +755,14 @@ impl VersionJob {
                         Kind::Series => (store.series[self.pos].title.as_str(), None),
                     };
                     if let Some(hash) = iptv_core::versions::key_hash(kind.category_kind(), title, year) {
-                        self.candidates.entry(hash).or_default().push(self.pos as u32);
+                        self.candidates.push((hash, self.pos as u32));
                     }
                     self.pos += 1;
                     left -= 1;
                     continue;
                 }
-                self.pending = Some(std::mem::take(&mut self.candidates).into_iter());
+                self.candidates.sort_unstable();
+                self.pending = Some(0);
                 self.index = Some(VersionIndex { epoch: store.epoch, groups: vec![u32::MAX; store.len(kind)], keys: Vec::new(), members: Vec::new() });
             }
             if let Some((group, positions, at)) = self.active.as_mut() {
@@ -782,13 +785,18 @@ impl VersionJob {
                 self.active = Some((group, positions, 0));
                 continue;
             }
-            match self.pending.as_mut().expect("grupos em construção").next() {
-                Some((_, positions)) => {
-                    left -= 1;
-                    if positions.len() < 2 { continue; }
+            let cursor = self.pending.expect("grupos em construção");
+            match self.candidates.get(cursor).map(|c| c.0) {
+                Some(hash) => {
+                    let end = cursor + self.candidates[cursor..].iter().take_while(|c| c.0 == hash).count();
+                    left = left.saturating_sub(end - cursor);
+                    self.pending = Some(end);
+                    if end - cursor < 2 { continue; }
+                    let positions: Vec<u32> = self.candidates[cursor..end].iter().map(|c| c.1).collect();
                     self.exact = iptv_core::versions::split_exact(&positions, |p| Self::exact_key(store, kind, p));
                 }
                 None => {
+                    self.candidates = Vec::new();
                     self.ready[self.kind] = self.index.take();
                     self.pending = None;
                     self.kind += 1;
@@ -2794,24 +2802,43 @@ impl Engine {
         true
     }
 
-    /// Ids das outras fontes do mesmo título (grupo de versões já indexado; nunca monta o índice).
-    /// Favorito, voto e progresso valem para o objeto: o dado fica no id em que foi gravado.
-    fn version_siblings(&self, id: &str) -> Vec<String> {
-        let Some(&(kind, pos)) = self.store.by_id.get(id) else { return Vec::new(); };
+    /// Alguma outra fonte do mesmo título satisfaz `f`? Monta o índice de versões se ainda não existe
+    /// (como `versions()`), para o favorito/voto do objeto nunca depender do trabalho em fatias.
+    fn any_sibling(&self, id: &str, f: impl Fn(&str) -> bool) -> bool {
+        let Some(&(kind, pos)) = self.store.by_id.get(id) else { return false; };
+        self.prepare_version_index(kind);
         let indexes = self.version_indexes.borrow();
-        let Some(index) = indexes[kind as usize].as_ref().filter(|i| i.epoch == self.store.epoch) else { return Vec::new(); };
-        let Some(&group) = index.groups.get(pos as usize).filter(|g| **g != u32::MAX) else { return Vec::new(); };
-        index.members[group as usize].iter().filter(|p| **p != pos).filter_map(|p| match kind {
-            Kind::Live => self.store.live.get(*p as usize).map(|x| x.id.clone()),
-            Kind::Vod => self.store.vod.get(*p as usize).map(|x| x.id.clone()),
-            Kind::Series => self.store.series.get(*p as usize).map(|x| x.id.clone()),
-        }).collect()
+        let Some(index) = indexes[kind as usize].as_ref() else { return false; };
+        let Some(&group) = index.groups.get(pos as usize).filter(|g| **g != u32::MAX) else { return false; };
+        index.members[group as usize].iter().filter(|p| **p != pos).any(|p| match kind {
+            Kind::Live => self.store.live.get(*p as usize).is_some_and(|x| f(&x.id)),
+            Kind::Vod => self.store.vod.get(*p as usize).is_some_and(|x| f(&x.id)),
+            Kind::Series => self.store.series.get(*p as usize).is_some_and(|x| f(&x.id)),
+        })
+    }
+
+    /// Ids das outras fontes do mesmo título (só para gravar: desfazer favorito/voto no objeto).
+    fn version_siblings(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(&(kind, pos)) = self.store.by_id.get(id) else { return out; };
+        self.prepare_version_index(kind);
+        let indexes = self.version_indexes.borrow();
+        let Some(index) = indexes[kind as usize].as_ref() else { return out; };
+        let Some(&group) = index.groups.get(pos as usize).filter(|g| **g != u32::MAX) else { return out; };
+        for p in index.members[group as usize].iter().filter(|p| **p != pos) {
+            match kind {
+                Kind::Live => out.extend(self.store.live.get(*p as usize).map(|x| x.id.clone())),
+                Kind::Vod => out.extend(self.store.vod.get(*p as usize).map(|x| x.id.clone())),
+                Kind::Series => out.extend(self.store.series.get(*p as usize).map(|x| x.id.clone())),
+            }
+        }
+        out
     }
 
     fn is_fav(&self, id: &str) -> bool {
         if self.user.profile_auth_pending { return false; }
         self.user.favorites.iter().any(|f| f == id)
-            || (!self.user.favorites.is_empty() && self.version_siblings(id).iter().any(|s| self.user.favorites.contains(s)))
+            || (!self.user.favorites.is_empty() && self.any_sibling(id, |s| self.user.favorites.iter().any(|f| f == s)))
     }
 
     /// Índice leve da geração em restauração, enquanto a fonte ainda é validada.
@@ -2868,7 +2895,7 @@ impl Engine {
 
     fn prepare_version_index(&self, kind: Kind) {
         if self.version_indexes.borrow()[kind as usize].as_ref().is_some_and(|index| index.epoch == self.store.epoch) { return; }
-        let mut candidates: HashMap<u64, Vec<u32>> = HashMap::new();
+        let mut candidates: Vec<(u64, u32)> = Vec::new();
         for pos in 0..self.store.len(kind) as u32 {
             let (title, year) = match kind {
                 Kind::Live => (self.store.live[pos as usize].name.as_str(), None),
@@ -2876,13 +2903,18 @@ impl Engine {
                 Kind::Series => (self.store.series[pos as usize].title.as_str(), None),
             };
             if let Some(hash) = iptv_core::versions::key_hash(kind.category_kind(), title, year) {
-                candidates.entry(hash).or_default().push(pos);
+                candidates.push((hash, pos));
             }
         }
+        candidates.sort_unstable();
         let mut groups = vec![u32::MAX; self.store.len(kind)];
         let mut keys = Vec::new();
         let mut members = Vec::new();
-        for (_, bucket) in candidates {
+        let mut start = 0;
+        while start < candidates.len() {
+            let end = start + candidates[start..].iter().take_while(|c| c.0 == candidates[start].0).count();
+            let bucket: Vec<u32> = candidates[start..end].iter().map(|c| c.1).collect();
+            start = end;
             if bucket.len() < 2 { continue; }
             for (key, positions) in iptv_core::versions::split_exact(&bucket, |p| VersionJob::exact_key(&self.store, kind, p)) {
                 let Ok(key) = serde_json::to_string(&key) else { continue; };
@@ -5079,7 +5111,10 @@ impl Engine {
     pub fn vote(&self, id: &str) -> i8 {
         if self.user.profile_auth_pending { return 0; }
         self.user.votes.get(id).copied()
-            .or_else(|| self.version_siblings(id).iter().find_map(|s| self.user.votes.get(s).copied()))
+            .or_else(|| {
+                if self.user.votes.is_empty() { return None; }
+                self.version_siblings(id).iter().find_map(|s| self.user.votes.get(s).copied())
+            })
             .unwrap_or(0)
     }
 
@@ -5097,10 +5132,10 @@ impl Engine {
         self.recommendation_revision += 1;
         if self.vote(id) == vote {
             self.user.votes.remove(id);
-            for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); }
+            if !self.user.votes.is_empty() { for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); } }
             0
         } else {
-            for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); }
+            if !self.user.votes.is_empty() { for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); } }
             self.user.votes.insert(id.to_string(), vote);
             vote
         }

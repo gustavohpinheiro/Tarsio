@@ -34,6 +34,8 @@ export interface EpgManagerDeps {
   blobs: BlobStore;
   nowSec: () => number;
   isPlaying: () => boolean;
+  /** Lista IPTV ligada? O guia derivado de uma lista desligada não é sondado nem baixado. */
+  listEnabled?: (sourceId: string) => boolean;
   onUserDataChanged: () => void;
   /** Falso desativa o Worker de guia (testes e medições da thread principal); o padrão usa Worker quando existe. */
   useWorker?: boolean;
@@ -224,7 +226,15 @@ export class EpgManager {
       secrets[secretKey] = url;
       this.d.store.save('secrets', secrets);
       register.call(this.raw(), storedUrl, url);
-      if (sourceId) this.forgetProviderCandidate(sourceId);
+      if (sourceId) {
+        const created = this.sources().find(s => s.url === storedUrl);
+        if (created) {
+          const origins = this.d.store.load<Record<string, string>>('epg_origin', {});
+          origins[created.id] = sourceId;
+          this.d.store.save('epg_origin', origins);
+        }
+        this.forgetProviderCandidate(sourceId);
+      }
       this.d.onUserDataChanged();
       this.d.onUpdated?.('sources');
       if (!this.d.isPlaying()) void this.autoRefreshDue(false);
@@ -834,6 +844,7 @@ export class EpgManager {
     const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
     const secrets = this.d.store.load<Secrets>('secrets', {});
     for (const sourceId of Object.keys(pending)) {
+      if (this.d.listEnabled?.(sourceId) === false) continue;
       const url = secrets[pending[sourceId]];
       if (url) await this.registerProviderSource(url, sourceId);
     }
@@ -844,8 +855,10 @@ export class EpgManager {
     const p = this.prefs();
     const maxAgeSec = Math.max(1, p.epgRefreshHours) * 3600;
     const now = this.d.nowSec();
+    const origins = this.d.store.load<Record<string, string>>('epg_origin', {});
     for (const s of this.sources()) {
       if (!s.enabled) continue;
+      if (origins[s.id] && this.d.listEnabled?.(origins[s.id]) === false) continue;
       const checked = this.d.store.load<Record<string, { checkedAt?: number }>>('epg_http', {})[s.id]?.checkedAt;
       const last = Math.max(s.last_loaded_at ?? 0, checked ?? 0);
       const stale = !last || now - last > maxAgeSec;

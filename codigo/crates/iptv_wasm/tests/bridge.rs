@@ -112,6 +112,33 @@ fn titulo_igual_em_duas_listas_vira_um_objeto_com_favorito_e_voto_compartilhados
 }
 
 #[test]
+fn favorito_e_voto_do_objeto_nao_dependem_do_indice_ja_pronto() {
+    let mut e = Engine::new();
+    let list = |u: &str| format!("#EXTM3U
+#EXTINF:-1 group-title=\"F\",Arvore (2020) HD
+{u}
+");
+    e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    // nenhuma listagem/versions() antes: o índice de versões ainda não foi montado
+    let hits = e.search("Arvore", 10);
+    let ids: Vec<String> = hits.as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+    let all = ["a", "b"].map(|s| {
+        let found = e.versions(&ids[0]).unwrap();
+        found.as_array().unwrap().iter().find(|v| v["source"] == s).map(|v| v["id"].as_str().unwrap().to_string()).unwrap()
+    });
+    let mut fresh = Engine::new();
+    fresh.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    fresh.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    assert_eq!(fresh.toggle_vote(&all[0], 1), 1);
+    assert_eq!(fresh.vote(&all[1]), 1);
+    assert_eq!(fresh.toggle_vote(&all[1], 1), 0);
+    assert_eq!(fresh.vote(&all[0]), 0);
+    assert!(fresh.toggle_favorite(&all[0]));
+    assert!(!fresh.toggle_favorite(&all[1]), "desfavoritar pela outra fonte desfaz o objeto");
+}
+
+#[test]
 fn fontes_podem_ser_desligadas_sem_perder_catalogo() {
     let mut e = Engine::new();
     e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal A\nhttp://x/a.ts\n", None).unwrap();

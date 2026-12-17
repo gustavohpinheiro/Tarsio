@@ -687,6 +687,7 @@ impl Runtime {
         epg_source_id: &str,
         cancel: &Arc<AtomicBool>,
     ) -> Result<u64> {
+        if self.inner.epg_origin_disabled(epg_source_id) { return Ok(0); }
         let src = lock(&self.inner.reader)
             .epg_source(epg_source_id)?
             .ok_or_else(|| RuntimeError::Invalid(iptv_core::epg::epg_err::UNKNOWN_SOURCE.into()))?;
@@ -821,6 +822,7 @@ impl Runtime {
     /// Dispara a importação de uma fonte específica de EPG em segundo plano.
     pub fn import_epg_source_async(&self, epg_source_id: String) {
         if lock(&self.inner.jobs).contains_key(&format!("epg-src:{epg_source_id}")) { return; }
+        if self.inner.epg_origin_disabled(&epg_source_id) { return; }
         // Reprodução em andamento: também a atualização manual cede. Fica marcada e retoma em `resume_deferred_epg`.
         let deferred_key = format!("epg_deferred:{epg_source_id}");
         if self.inner.epg_on_hold() {
@@ -876,6 +878,9 @@ impl Runtime {
 
     /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
     pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
+        if !lock(&self.inner.reader).source_selection().map_or(true, |p| p.enabled(source_id)) {
+            return Err(iptv_store::StoreError::Locked.into());
+        }
         let started_anonymous = self.is_anonymous();
         let source = lock(&self.inner.reader)
             .source(source_id)?
@@ -917,6 +922,9 @@ impl Runtime {
 
     /// Carrega detalhes (sinopse, ano...) de um filme Xtream sob demanda.
     pub fn load_vod_info_blocking(&self, source_id: &str, vod_id: &str) -> Result<()> {
+        if !lock(&self.inner.reader).source_selection().map_or(true, |p| p.enabled(source_id)) {
+            return Err(iptv_store::StoreError::Locked.into());
+        }
         let started_anonymous = self.is_anonymous();
         let source = lock(&self.inner.reader)
             .source(source_id)?
@@ -1155,6 +1163,13 @@ impl Inner {
                 if let Ok(Some(url)) = me.secrets.get(&key) { me.probe_provider_epg(&source, &url, cancel); }
             });
         }
+    }
+
+    /// Guia derivado de uma lista desligada: nunca baixa nem sonda enquanto ela estiver desligada.
+    fn epg_origin_disabled(&self, epg_source_id: &str) -> bool {
+        let st = lock(&self.reader);
+        let Some(origin) = st.get_setting(&format!("epg_origin:{epg_source_id}")).ok().flatten().filter(|o| !o.is_empty()) else { return false; };
+        !st.source_selection().map_or(true, |p| p.enabled(&origin))
     }
 
     fn epg_on_hold(&self) -> bool { self.epg_hold_until.load(Ordering::Relaxed) > unix_now() }
@@ -1510,6 +1525,10 @@ impl Inner {
         }
         let mut writer = lock(&self.writer);
         if writer.register_provider_epg_source(&stored_url, Some(url)).is_ok() {
+            // guarda de qual lista o guia derivou: lista desligada não atualiza o guia dela
+            if let Some(epg) = writer.epg_sources().unwrap_or_default().into_iter().find(|s| s.url == stored_url) {
+                let _ = writer.set_setting(&format!("epg_origin:{}", epg.id), &source.id);
+            }
             let _ = writer.set_setting(&pending_key, "");
             let _ = writer.set_setting(&fails_key, "0");
             let _ = writer.set_setting(&backoff_key, "0");

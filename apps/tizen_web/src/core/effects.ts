@@ -4,6 +4,7 @@ import type { Core } from './engine';
 import type { SourceLoader } from './sources';
 import type { Store } from './storage';
 import type { Effect, SourceRecord } from '../types';
+import { isListEnabled } from './source-gate';
 
 export interface PlayerPort {
   /** Inicia a reprodução em tela cheia do item da sessão. */
@@ -82,7 +83,7 @@ export class EffectExecutor {
   fetchSource(source: SourceRecord, manual = true): Promise<void> {
     if (this.inflight.has(source.id)) return Promise.resolve();
     // lista desligada não atualiza nem fala com o provedor (o catálogo guardado fica intacto)
-    if (this.d.core.raw?.source_enabled?.(source.id) === false) return Promise.resolve();
+    if (!isListEnabled(this.d.core.raw, source.id)) return Promise.resolve();
     this.inflight.add(source.id);
     this.d.onSourceTask?.(source, 'queued');
     const run = async () => {

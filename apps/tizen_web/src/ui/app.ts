@@ -27,6 +27,7 @@ import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey }
 import { createPlayer } from '../player';
 import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
 import type { Item, Snapshot, SourceRecord } from '../types';
+import { enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
@@ -291,6 +292,7 @@ export class App implements Ctx {
       blobs: this.blobs,
       nowSec: () => this.nowSec(),
       isPlaying: isPlayingNow,
+      listEnabled: (id) => isListEnabled(this.core.raw, id),
       onUserDataChanged: () => this.persistUser(),
       onUpdated: () => {
         this.wishlist?.poll(true);
@@ -700,7 +702,7 @@ export class App implements Ctx {
   private autoRefresh(sources: SourceRecord[]): void {
     // "ao abrir": a lista é revalidada logo depois do boot (a 304 não baixa nada), sem esperar o minuto de folga
     const openFetched = this.store.load<Record<string, number>>('fetched', {});
-    const openPending = sources.some(s => this.core.raw.source_enabled?.(s.id) !== false && s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.openedAt);
+    const openPending = enabledOnly(sources, this.core.raw).some(s => s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.openedAt);
     const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running || this.maintenanceRunning || this.exec.isLoading(), openPending ? 3000 : 60_000);
     if (delay > 0) {
       if (this.autoRefreshTimer) clearTimeout(this.autoRefreshTimer);
@@ -722,8 +724,7 @@ export class App implements Ctx {
     let nextCheckMs = 15 * 60_000;
     const now = Date.now();
     const dueSources: SourceRecord[] = [];
-    for (const record of sources) {
-      if (this.core.raw.source_enabled?.(record.id) === false) continue; // desligada: sem agenda e sem conexão
+    for (const record of enabledOnly(sources, this.core.raw)) { // desligada: sem agenda e sem conexão
       // "ao abrir" vale uma vez por sessão: depois de atualizada nesta abertura, a fonte fica sem agenda
       const source = { ...record, refresh_hours: effectiveRefreshHours(record.refresh_hours, fetched[record.id], this.openedAt) };
       const last = fetched[source.id];
@@ -1180,32 +1181,47 @@ export class App implements Ctx {
   private inVersionFallback = false;
   private versionOutcomeFor = '';
 
-  /** Reprodução com sucesso grava a fonte como preferida; falha oferece a próxima fonte do título. */
+  private preferTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Reprodução estável grava a fonte como preferida (com atraso: não pesa na abertura); falha oferece a próxima. */
   private sourceOutcome(): void {
     const id = this.playback.currentId;
     const raw = this.core.raw;
     if (!id || !raw.versions || !raw.choose_version || this.playback.isPreview()) return;
     const state = this.playback.state;
-    if (state !== 'playing' && state !== 'error') return;
+    if (state !== 'playing' && state !== 'error') { return; }
     const mark = id + ':' + state;
     if (this.versionOutcomeFor === mark) return;
     this.versionOutcomeFor = mark;
+    if (this.preferTimer) { clearTimeout(this.preferTimer); this.preferTimer = undefined; }
+    const generation = this.playGeneration;
+    if (state === 'playing') {
+      this.preferTimer = setTimeout(() => {
+        this.preferTimer = undefined;
+        if (generation !== this.playGeneration || this.playback.currentId !== id || this.playback.state !== 'playing') return;
+        try {
+          const list = JSON.parse(raw.versions(id)) as unknown[];
+          if (list.length > 1) { raw.choose_version(id); this.persistUser(); }
+        } catch { /* sem preferência gravada */ }
+      }, 8000);
+      return;
+    }
     let list: (Item & { source?: string })[];
     try { list = JSON.parse(raw.versions(id)) as (Item & { source?: string })[]; } catch { return; }
     if (list.length < 2) return;
-    if (state === 'playing') {
-      try { raw.choose_version(id); this.persistUser(); } catch { /* sem preferência gravada */ }
-      return;
-    }
-    this.versionsTried.add(id);
-    const next = list.find(v => !this.versionsTried.has(v.id));
+    const next = nextVersion(list, this.versionsTried, id);
     if (!next) return;
     const name = this.core.snapshot().sources.find(s => s.id === next.source)?.name ?? next.source ?? '';
-    this.modal.confirm(tr('source.fallback', name), () => { this.inVersionFallback = true; try { this.playItem(next.id); } finally { this.inVersionFallback = false; } });
+    this.modal.confirm(tr('source.fallback', name), () => {
+      if (generation !== this.playGeneration) return; // a pessoa já abriu outro conteúdo
+      this.inVersionFallback = true;
+      try { this.playItem(next.id); } finally { this.inVersionFallback = false; }
+    });
   }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
     if (!this.inVersionFallback) this.versionsTried.clear();
+    this.versionOutcomeFor = '';
     const generation = ++this.playGeneration;
     const sid = this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null);
     if (sid && !this.core.item(id)) {

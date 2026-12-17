@@ -65,60 +65,66 @@ pub fn health(
     }
 }
 
-/// Remove de uma mensagem de erro qualquer credencial: `usuario:senha@` em URLs e parâmetros
-/// `username=`, `password=`, `token=` etc. (o valor vira `***`). Nunca devolve a URL completa.
+const SECRET_KEYS: [&str; 10] = ["username", "password", "user", "pass", "passwd", "pwd", "token", "secret", "apikey", "api_key"];
+const XTREAM_PATHS: [&str; 4] = ["live", "movie", "series", "timeshift"];
+
+/// Remove de uma mensagem de erro qualquer credencial: userinfo de URLs (até o último `@`, mesmo com
+/// `/` ou `?` na senha), caminho e consulta de URLs com esquema, pares `chave=valor` sensíveis em
+/// qualquer ordem e os dois segmentos (usuário/senha) depois de `/live|movie|series|timeshift/`.
 pub fn sanitize_error(message: &str) -> String {
-    const KEYS: [&str; 6] = ["username", "password", "user", "pass", "token", "secret"];
-    let mut out = String::with_capacity(message.len());
-    for (i, word) in message.split(' ').enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        out.push_str(&sanitize_word(word, &KEYS));
+    message.split(' ').map(sanitize_word).collect::<Vec<_>>().join(" ")
+}
+
+fn trailing_punct(word: &str) -> (&str, &str) {
+    let cut = word.trim_end_matches([')', ']', '}', ',', '.', ';', '"', '\'', '>']).len();
+    word.split_at(cut)
+}
+
+fn sanitize_word(word: &str) -> String {
+    if let Some(at) = word.find("://") {
+        let start = at - word[..at].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')).count();
+        let rest = &word[at + 3..];
+        let host_part = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
+        let host_end = host_part.find(['/', '?', '#']).unwrap_or(host_part.len());
+        let (_, tail) = trailing_punct(word);
+        let tail = if host_end == host_part.len() { "" } else { tail };
+        return format!("{}{}://{}{}", &word[..start], &word[start..at], &host_part[..host_end], tail);
     }
+    mask_xtream_path(&mask_pairs(word))
+}
+
+/// Máscara dos pares `chave=valor` sensíveis, um a um.
+fn mask_pairs(word: &str) -> String {
+    let (body, tail) = trailing_punct(word);
+    let parts: Vec<String> = body.split(['&', ';']).map(|part| {
+        let Some(eq) = part.find('=') else { return part.to_string() };
+        let key: String = part[..eq].chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+        if SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str()) { format!("{}***", &part[..=eq]) } else { part.to_string() }
+    }).collect();
+    // `&` e `;` voltam como estavam: reconstrói pelos separadores originais
+    let mut out = String::new();
+    let mut idx = 0;
+    for ch in body.chars() {
+        if ch == '&' || ch == ';' {
+            out.push_str(&parts[idx]);
+            out.push(ch);
+            idx += 1;
+        }
+    }
+    out.push_str(&parts[idx]);
+    out.push_str(tail);
     out
 }
 
-fn sanitize_word(word: &str, keys: &[&str]) -> String {
-    let Some(scheme_end) = word.find("://") else {
-        return mask_params(word, keys);
-    };
-    // mantém só esquema e host: caminho e consulta de provedores Xtream carregam usuário e senha
-    let rest = &word[scheme_end + 3..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    let trailing: String = rest[authority_end..]
-        .chars()
-        .rev()
-        .take_while(|c| matches!(c, ')' | ']' | ',' | '.' | ';' | '"' | '\''))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let scheme_start = scheme_end - leading_len_of_scheme(&word[..scheme_end]);
-    let prefix = &word[..scheme_start];
-    format!("{prefix}{}://{host}{trailing}", &word[scheme_start..scheme_end])
-}
-
-fn leading_len_of_scheme(before: &str) -> usize {
-    before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')).count()
-}
-
-fn mask_params(word: &str, keys: &[&str]) -> String {
-    let lower = word.to_ascii_lowercase();
-    for key in keys {
-        let needle = format!("{key}=");
-        if let Some(at) = lower.find(&needle) {
-            let boundary = at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphanumeric();
-            if boundary {
-                let value_start = at + needle.len();
-                let value_end = word[value_start..].find(['&', ';']).map_or(word.len(), |n| value_start + n);
-                return format!("{}***{}", &word[..value_start], mask_params(&word[value_end..], keys));
-            }
-        }
-    }
-    word.to_string()
+/// `host:porta/live/USUARIO/SENHA/id.ts` -> `host:porta/live/***/***/id.ts` (também sem esquema).
+fn mask_xtream_path(word: &str) -> String {
+    let segs: Vec<&str> = word.split('/').collect();
+    let Some(i) = segs.iter().position(|s| XTREAM_PATHS.contains(&s.to_ascii_lowercase().as_str())) else { return word.to_string() };
+    if segs.len() < i + 3 { return word.to_string(); }
+    let mut out: Vec<String> = segs.iter().map(|s| s.to_string()).collect();
+    out[i + 1] = "***".into();
+    out[i + 2] = "***".into();
+    out.join("/")
 }
 
 #[cfg(test)]
@@ -161,5 +167,19 @@ mod tests {
         assert_eq!(sanitize_error("tempo esgotado"), "tempo esgotado");
         let m = sanitize_error("(https://a.b/player_api.php?username=u&password=p)");
         assert!(!m.contains("=p") && m.starts_with("(https://a.b"), "{m}");
+    }
+
+    #[test]
+    fn mascara_pares_em_qualquer_ordem_e_caminho_xtream() {
+        assert_eq!(sanitize_error("password=S&username=U"), "password=***&username=***");
+        assert_eq!(sanitize_error("?user=U&password=P"), "?user=***&password=***");
+        assert_eq!(sanitize_error("falha (a=1&pass=x&b=2)."), "falha (a=1&pass=***&b=2).");
+        assert_eq!(sanitize_error("erro em srv.com:8080/live/joao/segredo/12.ts"), "erro em srv.com:8080/live/***/***/12.ts");
+        assert_eq!(sanitize_error("/movie/joao/segredo/9.mkv"), "/movie/***/***/9.mkv");
+        assert_eq!(sanitize_error("/timeshift/u/p/60/2026/7.ts"), "/timeshift/***/***/60/2026/7.ts");
+        let m = sanitize_error("GET http://u:pa/ss?pessoa@example.org:80/live/u/p/1.ts falhou");
+        assert!(!m.contains("pa/ss") && !m.contains("u/p") && m.contains("http://host.com:80"), "{m}");
+        let m = sanitize_error("http://a@b:c@host/x");
+        assert_eq!(m, "http://host");
     }
 }

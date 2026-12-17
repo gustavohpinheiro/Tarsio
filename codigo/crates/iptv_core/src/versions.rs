@@ -62,7 +62,7 @@ mod tests {
         let a = key_hash(CategoryKind::Vod, "Árvore (2020) HD", None);
         assert_eq!(a, key_hash(CategoryKind::Vod, "Arvore (2020) DUB", None));
         assert_ne!(a, key_hash(CategoryKind::Vod, "Árvore (2021) HD", None));
-        // balde com colisão forçada: a chave exata separa os títulos
+        // colisão simulada: o balde recebe de propósito itens de chaves diferentes e a chave exata os separa
         let titles = ["Casa (2000)", "Casa (2001)", "Casa (2000) HD", "Rio (2000)"];
         let groups = split_exact(&[0, 1, 2, 3], |i| title_key(CategoryKind::Vod, titles[i as usize], None));
         assert_eq!(groups.len(), 1);

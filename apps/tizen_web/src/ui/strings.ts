@@ -85,6 +85,7 @@ const S: Record<string, Row> = {
   'source.health.error': ['Com erro', 'Error', 'Con error'],
   'source.health.stale': ['Desatualizada', 'Out of date', 'Desactualizada'],
   'source.health.disabled': ['Desligada', 'Off', 'Desactivada'],
+  'source.off_notice': ['Lista desligada: ligue-a para atualizar.', 'List is off: turn it on to update.', 'Lista desactivada: actívala para actualizar.'],
   'source.fallback': ['Esta fonte falhou. Tentar a próxima ({0})?', 'This source failed. Try the next one ({0})?', 'Esta fuente falló. ¿Probar la siguiente ({0})?'],
   'source.disable': ['Desligar lista', 'Disable list', 'Desactivar lista'],
   'source.only': ['Usar só esta lista', 'Use only this list', 'Usar solo esta lista'],
