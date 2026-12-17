@@ -4113,7 +4113,8 @@ impl Engine {
     }
 
     pub fn metadata_cache_json(&self) -> String {
-        self.metadata_cache.export_json()
+        // Detalhes abertos no anônimo não são gravados: depois de reiniciar não haveria como distingui-los.
+        self.metadata_cache.export_json_except(&self.anonymous_metadata)
     }
 
     pub fn metadata_load_cache(&mut self, json: &str, now: i64) -> Result<usize, String> {

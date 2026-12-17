@@ -1172,6 +1172,16 @@ impl MetadataCache {
         serde_json::to_string(&self.entries).unwrap_or_else(|_| "{}".to_string())
     }
 
+    /// Como [`MetadataCache::export_json`], sem as entradas de `skip` (ex.: abertas em sessão anônima,
+    /// que não devem sobreviver a um reinício e virar candidatas de recomendação).
+    pub fn export_json_except(&self, skip: &std::collections::HashSet<String>) -> String {
+        if skip.is_empty() {
+            return self.export_json();
+        }
+        let kept: HashMap<&String, &MediaMetadata> = self.entries.iter().filter(|(k, _)| !skip.contains(*k)).collect();
+        serde_json::to_string(&kept).unwrap_or_else(|_| "{}".to_string())
+    }
+
     pub fn import_json(&mut self, json: &str, _now: i64) -> Result<usize, String> {
         let map: HashMap<String, MediaMetadata> =
             serde_json::from_str(json).map_err(|e| format!("cache de metadados inválido: {e}"))?;
@@ -1357,6 +1367,19 @@ mod tests {
             Some("https://image.tmdb.org/t/p/w300/ep1still.jpg")
         );
         assert_eq!(ser.seasons[0].episodes[0].rating, Some(8.6));
+    }
+
+    #[test]
+    fn exportacao_sem_as_entradas_anonimas() {
+        let mut cache = MetadataCache::new(METADATA_TTL_SECS, 10, 10_000);
+        cache.put("normal".into(), MediaMetadata::empty(MetadataKind::Vod, 100), 100);
+        cache.put("anonimo".into(), MediaMetadata::empty(MetadataKind::Vod, 100), 100);
+        let skip: std::collections::HashSet<String> = ["anonimo".to_string()].into_iter().collect();
+        let mut restored = MetadataCache::new(METADATA_TTL_SECS, 10, 10_000);
+        restored.import_json(&cache.export_json_except(&skip), 100).unwrap();
+        assert!(restored.peek("normal", Some(100)).is_some());
+        assert!(restored.peek("anonimo", Some(100)).is_none());
+        assert_eq!(cache.export_json_except(&Default::default()), cache.export_json());
     }
 
     #[test]
