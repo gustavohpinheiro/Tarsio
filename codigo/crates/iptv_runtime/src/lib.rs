@@ -19,7 +19,7 @@ pub mod tmdb;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -100,7 +100,9 @@ pub enum RuntimeEvent {
         message: String,
     },
     /// O reduzidor pediu para tocar (a casca decide se usa).
-    PlayRequested(PlaybackRequest),
+    /// O segundo campo é o ticket de acesso capturado antes da validação; a casca o confirma
+    /// com `Runtime::access_ticket_valid` imediatamente antes de iniciar o player.
+    PlayRequested(PlaybackRequest, u64),
     StopRequested,
     /// O reduzidor pediu o servidor de pareamento local (não há servidor nesta fase).
     PairingServerRequested {
@@ -113,6 +115,18 @@ pub enum RuntimeEvent {
     TmdbChanged,
 }
 
+/// Mudança de acesso em andamento. Ao ser criada, a geração sobe (invalida os tickets em voo) e
+/// nenhuma confirmação passa, nem a de tickets emitidos durante a mudança, até ela ser solta.
+/// Nunca chama o ouvinte: a parada é emitida pelo chamador, fora das travas.
+pub struct AccessChangeGuard {
+    inner: Arc<Inner>,
+}
+impl Drop for AccessChangeGuard {
+    fn drop(&mut self) {
+        self.inner.access_changing.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub type Listener = Arc<dyn Fn(RuntimeEvent) + Send + Sync>;
 
 struct Job {
@@ -121,6 +135,10 @@ struct Job {
 }
 
 struct Inner {
+    /// Geração de acesso: sobe ao iniciar cada mudança de acesso (tickets anteriores deixam de valer).
+    access_generation: AtomicU64,
+    /// Mudanças de acesso em andamento; enquanto houver alguma, nenhum ticket é válido.
+    access_changing: AtomicUsize,
     profile_gate: Mutex<()>,
     locked_previous_profile: Mutex<Option<i64>>,
     reader: Mutex<Store>,
@@ -188,6 +206,8 @@ impl Runtime {
         let reader = Store::open_deferred(db_path)?;
         let (tx, rx) = channel::<Effect>();
         let inner = Arc::new(Inner {
+            access_generation: AtomicU64::new(0),
+            access_changing: AtomicUsize::new(0),
             profile_gate: Mutex::new(()),
             locked_previous_profile: Mutex::new(None),
             reader: Mutex::new(reader),
@@ -360,6 +380,16 @@ impl Runtime {
     /// Perfil aguardando autenticação após a abertura, se houver.
     pub fn pending_profile_id(&self) -> Option<i64> { *lock(&self.inner.locked_previous_profile) }
 
+    /// Ticket de acesso para um pedido de reprodução: a geração atual, ou um valor que nunca
+    /// confirma quando há uma mudança de acesso em andamento.
+    pub fn access_ticket(&self) -> u64 { self.inner.access_ticket() }
+
+    /// O ticket só vale se nenhuma mudança de acesso está em andamento e a geração não mudou.
+    pub fn access_ticket_valid(&self, ticket: u64) -> bool { self.inner.access_ticket_valid(ticket) }
+
+    /// Inicia uma mudança de acesso: invalida na hora os tickets em voo.
+    pub fn begin_access_change(&self) -> AccessChangeGuard { self.inner.begin_access_change() }
+
     /// Impede troca de perfil enquanto uma consulta de catálogo captura e filtra seus dados.
     pub fn profile_guard(&self) -> MutexGuard<'_, ()> {
         lock(&self.inner.profile_gate)
@@ -393,6 +423,7 @@ impl Runtime {
     /// Troca de perfil com autenticação quando o perfil atual é infantil.
     pub fn select_profile(&self, id: i64, name: String, pin: Option<&str>) -> Result<()> {
         let gate = lock(&self.inner.profile_gate);
+        let change = self.inner.begin_access_change();
         let current = self.snapshot().profile.id.parse().unwrap_or(1);
         let st = lock(&self.inner.reader);
         if !st.profiles()?.iter().any(|p| p.id == id) {
@@ -427,6 +458,7 @@ impl Runtime {
         }
         effects.extend(lock(&self.inner.core).dispatch(Action::SelectProfile { id: id.to_string(), name }));
         drop(gate);
+        drop(change);
         for effect in effects { self.inner.execute(effect); }
         self.inner.emit(RuntimeEvent::StateChanged);
         Ok(())
@@ -435,11 +467,13 @@ impl Runtime {
     /// Ao remover o perfil ativo, mantém a escolha protegida até a autenticação.
     pub fn choose_after_profile_removal(&self, next: i64) -> Result<()> {
         let gate = lock(&self.inner.profile_gate);
+        let change = self.inner.begin_access_change();
         if !lock(&self.inner.reader).has_profile_pin(next)? { return Err(iptv_store::StoreError::Invalid("perfil não protegido".into()).into()); }
         lock(&self.inner.writer).set_setting(SETTING_PROFILE, &next.to_string())?;
         *lock(&self.inner.locked_previous_profile) = None;
         let effects = lock(&self.inner.core).dispatch(Action::SelectProfile { id: "0".into(), name: String::new() });
         drop(gate);
+        drop(change);
         for effect in effects { if !matches!(effect, Effect::PersistActiveProfile { .. }) { self.inner.execute(effect); } }
         self.inner.emit(RuntimeEvent::StateChanged);
         Ok(())
@@ -456,6 +490,7 @@ impl Runtime {
 
     pub fn set_parental_pin(&self, pin: &str, proofs: Option<&[(i64, String)]>) -> Result<()> {
         let _gate = lock(&self.inner.profile_gate);
+        let _change = self.inner.begin_access_change();
         let mut writer = lock(&self.inner.writer);
         match proofs { Some(proofs) => writer.set_pin_with_profiles(pin, proofs)?, None => writer.set_pin(pin)? }
         Ok(())
@@ -464,6 +499,7 @@ impl Runtime {
     /// Serializa alterações de PIN com todas as rotas de troca de perfil.
     pub fn set_profile_pin(&self, id: i64, auth: &str, new_pin: &str, ask_on_open: bool) -> Result<()> {
         let _gate = lock(&self.inner.profile_gate);
+        let _change = self.inner.begin_access_change();
         let current = self.snapshot().profile.id.parse().unwrap_or(0);
         lock(&self.inner.writer).set_profile_pin(id, current, auth, new_pin, ask_on_open)?;
         Ok(())
@@ -471,6 +507,7 @@ impl Runtime {
 
     pub fn set_child_policy(&self, id: i64, policy: &ChildPolicy, pin: &str) -> Result<()> {
         let gate = lock(&self.inner.profile_gate);
+        let change = self.inner.begin_access_change();
         lock(&self.inner.writer).set_child_policy(id, policy, pin)?;
         let current = self.snapshot().profile.id.parse().unwrap_or(1);
         let mut effects = Vec::new();
@@ -485,6 +522,7 @@ impl Runtime {
             effects.extend(lock(&self.inner.core).dispatch(Action::SetSearchQuery(query)));
         }
         drop(gate);
+        drop(change);
         for effect in effects { self.inner.execute(effect); }
         self.inner.emit(RuntimeEvent::StateChanged);
         Ok(())
@@ -1029,6 +1067,23 @@ impl Inner {
         s
     }
 
+    fn access_ticket(&self) -> u64 {
+        let before = self.access_generation.load(Ordering::SeqCst);
+        let changing = self.access_changing.load(Ordering::SeqCst);
+        if changing != 0 || before != self.access_generation.load(Ordering::SeqCst) { return u64::MAX; }
+        before
+    }
+
+    fn access_ticket_valid(&self, ticket: u64) -> bool {
+        self.access_changing.load(Ordering::SeqCst) == 0 && self.access_generation.load(Ordering::SeqCst) == ticket
+    }
+
+    fn begin_access_change(self: &Arc<Self>) -> AccessChangeGuard {
+        self.access_changing.fetch_add(1, Ordering::SeqCst);
+        self.access_generation.fetch_add(1, Ordering::SeqCst);
+        AccessChangeGuard { inner: Arc::clone(self) }
+    }
+
     fn emit(&self, ev: RuntimeEvent) {
         let l = lock(&self.listener).clone();
         if let Some(l) = l {
@@ -1211,9 +1266,14 @@ impl Inner {
                 }
             }
             Effect::Play { session, request } => {
+                // O ticket é capturado antes de validar; a confirmação ocorre no ponto de entrega,
+                // sem nenhuma trava, logo antes de o evento sair.
+                let ticket = self.access_ticket();
                 let snap = lock(&self.core).snapshot();
-                if snap.sessions.items().iter().find(|s| s.id == session).is_some_and(|s| self.can_play(&s.channel)) {
-                    self.emit(RuntimeEvent::PlayRequested(request));
+                if snap.sessions.items().iter().find(|s| s.id == session).is_some_and(|s| self.can_play(&s.channel))
+                    && self.access_ticket_valid(ticket)
+                {
+                    self.emit(RuntimeEvent::PlayRequested(request, ticket));
                 } else {
                     self.dispatch(Action::CloseSession(session));
                 }

@@ -83,19 +83,26 @@ pub struct Engine {
     active: Arc<Mutex<Option<String>>>,
     dns: iptv_net::DnsHandle,
     epg_bindings: SourceBindingsCache,
-    access_revision: AtomicU64,
+        access_revision: AtomicU64,
     access_listener: Mutex<Option<Arc<dyn AccessListener>>>,
     access_gate: Mutex<()>,
 }
 
+/// Mudança de acesso em andamento no motor. Ao ser criada invalida os tickets em voo; ao ser
+/// solta conclui a invalidação, libera `access_gate` e só então avisa o ouvinte, de modo que
+/// a parada da reprodução nunca roda sob trava.
 struct AccessChange<'a> {
     revision: &'a AtomicU64,
+    guard: Option<iptv_runtime::AccessChangeGuard>,
+    gate: Option<MutexGuard<'a, ()>>,
     listener: Option<Arc<dyn AccessListener>>,
     changed: bool,
 }
 impl Drop for AccessChange<'_> {
     fn drop(&mut self) {
         let revision = if self.changed { self.revision.fetch_add(1, Ordering::SeqCst) + 1 } else { self.revision.load(Ordering::SeqCst) };
+        drop(self.guard.take());
+        drop(self.gate.take());
         if let Some(listener) = &self.listener { listener.after_access_change(revision, self.changed); }
     }
 }
@@ -160,13 +167,17 @@ fn build_snapshot(rt: &Runtime, active: &Mutex<Option<String>>) -> AppSnapshot {
 }
 
 impl Engine {
-    fn begin_access_change(&self, restricting: bool) -> Res<AccessChange<'_>> {
+    /// Assume `access_gate` (já adquirida pelo chamador) e invalida os tickets em voo.
+    fn begin_access_change<'a>(&'a self, restricting: bool, gate: MutexGuard<'a, ()>) -> Res<AccessChange<'a>> {
+        let guard = self.rt.begin_access_change();
         let listener = lock(&self.access_listener).clone();
+        let mut change = AccessChange { revision: &self.access_revision, guard: Some(guard), gate: Some(gate), listener: None, changed: false };
         if listener.as_ref().is_some_and(|l| !l.before_access_change()) {
-            if restricting { return Ok(AccessChange { revision: &self.access_revision, listener: None, changed: false }); }
+            if restricting { return Ok(change); }
             return Err(FfiError::HomeClearFailed);
         }
-        Ok(AccessChange { revision: &self.access_revision, listener, changed: false })
+        change.listener = listener;
+        Ok(change)
     }
 
     fn require_adult(&self) -> Res<()> {
@@ -271,7 +282,7 @@ impl Engine {
     ) -> Res<PlaybackInfo> {
         let s = self.rt.snapshot();
         Ok(PlaybackInfo {
-            access_ticket: self.access_revision.load(Ordering::SeqCst),
+            access_ticket: self.rt.access_ticket(),
             url: self.rt.resolve_url(source_id, url)?,
             headers: self.headers(source_id, opts),
             title,
@@ -532,8 +543,8 @@ impl Engine {
             active: Arc::new(Mutex::new(active)),
             dns,
             epg_bindings: Arc::new(Mutex::new(HashMap::new())),
-            access_revision: AtomicU64::new(0),
             access_listener: Mutex::new(None),
+            access_revision: AtomicU64::new(0),
             access_gate: Mutex::new(()),
         }))
     }
@@ -807,9 +818,9 @@ impl Engine {
     }
 
     pub fn remove_source(&self, source_id: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
+        let access_gate = lock(&self.access_gate);
         self.require_adult()?;
-        let mut access_change = self.begin_access_change(true)?;
+        let mut access_change = self.begin_access_change(true, access_gate)?;
         self.rt.dispatch(Action::RemoveSource(source_id));
         access_change.changed = true;
         Ok(())
@@ -855,8 +866,8 @@ impl Engine {
     }
 
     pub fn set_source_enabled(&self, source_id: String, enabled: bool) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(!enabled)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(!enabled, access_gate)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -871,8 +882,8 @@ impl Engine {
     }
 
     pub fn use_only_source(&self, source_id: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -887,8 +898,8 @@ impl Engine {
     }
 
     pub fn enable_all_sources(&self) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -990,8 +1001,8 @@ impl Engine {
     }
 
     pub fn hide_category(&self, kind: MediaKind, category_id: String, hidden: bool) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(hidden)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(hidden, access_gate)?;
         let src = self.active_source()?;
         let result = self
             .rt
@@ -1008,8 +1019,8 @@ impl Engine {
     }
 
     pub fn hide_categories(&self, source_id: String, kind: MediaKind, ids: Vec<String>, hidden: bool) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(hidden)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(hidden, access_gate)?;
         let _guard = self.rt.profile_guard();
         let result = self.rt.write(|st| {
             if st.child_policy(self.profile_id())?.child { return Err(iptv_store::StoreError::Locked); }
@@ -2125,7 +2136,7 @@ impl Engine {
         source_id: String,
         item_id: String,
     ) -> Res<PlaybackInfo> {
-        let ticket = self.access_revision.load(Ordering::SeqCst);
+        let ticket = self.rt.access_ticket();
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
         let not_found = |what: &str| FfiError::NotFound {
@@ -2204,10 +2215,9 @@ impl Engine {
 
     /// Confirma o ticket imediatamente antes de iniciar o player externo.
     pub fn confirm_playback(&self, kind: MediaKind, source_id: String, item_id: String, ticket: u64) -> bool {
-        let r1 = self.access_revision.load(Ordering::SeqCst);
-        if r1 != ticket { return false; }
+        if !self.rt.access_ticket_valid(ticket) { return false; }
         let allowed = self.playback_allowed(kind, &source_id, &item_id);
-        r1 == self.access_revision.load(Ordering::SeqCst) && allowed
+        allowed && self.rt.access_ticket_valid(ticket)
     }
 
     /// URL de catch-up de um programa passado de um canal (instantes Unix UTC).
@@ -2218,7 +2228,7 @@ impl Engine {
         start: i64,
         stop: i64,
     ) -> Res<PlaybackInfo> {
-        let ticket = self.access_revision.load(Ordering::SeqCst);
+        let ticket = self.rt.access_ticket();
         let _profile_guard = self.rt.profile_guard();
         let ch = self
             .rt
@@ -2806,10 +2816,10 @@ impl Engine {
     }
 
     pub fn set_child_policy(&self, id: i64, policy: ChildProfilePolicy, pin: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
+        let access_gate = lock(&self.access_gate);
         let old = self.rt.read(|st| st.child_policy(id))?;
         let restricting = policy.child && (!old.child || policy.allowed.iter().all(|g| old.allowed.iter().any(|v| v.source_id == g.source_id && v.kind == g.kind.store_kind() && v.category_id == g.category_id)));
-        let mut access_change = self.begin_access_change(restricting)?;
+        let mut access_change = self.begin_access_change(restricting, access_gate)?;
         if policy.allowed.iter().any(|g| g.kind == MediaKind::Episode) {
             return Err(FfiError::Invalid { detail: "episódios usam a categoria da série".into() });
         }
@@ -2841,8 +2851,8 @@ impl Engine {
     }
 
     pub fn remove_profile(&self, id: i64) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         self.require_adult()?;
         if self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }
         if self.profile_id() == id {
@@ -2861,8 +2871,8 @@ impl Engine {
     }
 
     pub fn select_profile(&self, id: i64) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         let name = self
             .rt
             .read(|st| st.profiles())?
@@ -2878,8 +2888,8 @@ impl Engine {
     }
 
     pub fn select_profile_with_pin(&self, id: i64, pin: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
             .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
         self.rt.select_profile(id, name, Some(&pin))?;
@@ -2892,8 +2902,8 @@ impl Engine {
     pub fn profile_pin_wait_seconds(&self, id: i64) -> Res<u64> { Ok(self.rt.read(|st| st.profile_pin_wait_seconds(id))?) }
 
     pub fn set_profile_pin(&self, id: i64, auth: String, new_pin: String, ask_on_open: bool) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false, access_gate)?;
         self.rt.set_profile_pin(id, &auth, &new_pin, ask_on_open)?;
         change.changed = true;
         Ok(())
@@ -2904,8 +2914,8 @@ impl Engine {
     }
 
     pub fn set_pin(&self, pin: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut change = self.begin_access_change(true)?;
+        let access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(true, access_gate)?;
         self.rt.set_parental_pin(&pin, None)?;
         change.changed = true;
         Ok(())
@@ -2913,16 +2923,16 @@ impl Engine {
 
     pub fn set_pin_with_profiles(&self, pin: String, proofs_json: String) -> Res<()> {
         let proofs: Vec<(i64, String)> = serde_json::from_str(&proofs_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
-        let _access_gate = lock(&self.access_gate);
-        let mut change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false, access_gate)?;
         self.rt.set_parental_pin(&pin, Some(&proofs))?;
         change.changed = true;
         Ok(())
     }
 
     pub fn change_pin(&self, current: String, new_pin: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false, access_gate)?;
         self.rt.write(|st| st.change_pin(&current, &new_pin))?;
         change.changed = true;
         Ok(())
@@ -2933,16 +2943,16 @@ impl Engine {
     }
 
     pub fn clear_pin(&self, pin: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut change = self.begin_access_change(false)?;
+        let access_gate = lock(&self.access_gate);
+        let mut change = self.begin_access_change(false, access_gate)?;
         self.rt.write(|st| st.clear_pin(&pin))?;
         change.changed = true;
         Ok(())
     }
 
     pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {
-        let _access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(true)?;
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(true, access_gate)?;
         let src = self.active_source()?;
         self.rt.write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?;
         access_change.changed = true;
@@ -3082,9 +3092,9 @@ impl Engine {
 
     /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
     pub fn import_config(&self, json: String) -> Res<ImportReport> {
-        let _access_gate = lock(&self.access_gate);
+        let access_gate = lock(&self.access_gate);
         self.require_adult()?;
-        let mut access_change = self.begin_access_change(false)?;
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;
