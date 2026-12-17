@@ -3,6 +3,7 @@
 import { Core } from '../core/engine';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
+import { MaintenanceStamp } from '../core/maintenance-stamp';
 import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
 import { BootStageWatchdog } from '../core/boot-watchdog';
@@ -21,7 +22,7 @@ import { finishImdbAttempt, ImdbManager } from '../core/imdb';
 import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
-import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
+import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer } from '../player';
 import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
@@ -115,6 +116,19 @@ export class App implements Ctx {
     if (this.statusProgress) this.statusProgress.style.width = stage?.percent === undefined ? '100%' : Math.max(0, Math.min(100, stage.percent)) + '%';
   });
   private t0 = Date.now();
+  /** Instante da "abertura" para a atualização "ao abrir"; renovado quando o app residente volta depois de oculto. */
+  private openedAt = Date.now();
+  private hiddenAt = 0;
+
+  /** App residente (multitarefa/Instant On) que volta depois de ficar oculto por mais que o intervalo mínimo = nova abertura. */
+  private reopenIfLong(now = Date.now()): boolean {
+    const hidden = this.hiddenAt;
+    this.hiddenAt = 0;
+    if (!isReopen(hidden, now) || !this.bootReady) return false;
+    this.openedAt = now;
+    this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
+    return true;
+  }
   private readonly bootClock = performance.now();
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
@@ -534,8 +548,11 @@ export class App implements Ctx {
     // segurança dos dados: grava a posição ao sair/esconder o app (síncrono)
     const flush = () => this.playback.saveProgress(true);
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) flush();
-      else this.fit();
+      if (document.hidden) { flush(); this.hiddenAt = Date.now(); }
+      else {
+        this.fit();
+        this.reopenIfLong();
+      }
     });
     window.addEventListener('pagehide', flush);
     window.addEventListener('beforeunload', flush);
@@ -610,7 +627,7 @@ export class App implements Ctx {
         if (__TN_TEST__.playlistUrl)
           this.dispatch({
             type: 'add_source',
-            source: { id: 'stest', name: 'Playlist de teste', kind: 'm3u_url', url: __TN_TEST__.playlistUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: null },
+            source: { id: 'stest', name: 'Playlist de teste', kind: 'm3u_url', url: __TN_TEST__.playlistUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN },
           });
       }
     }).catch((error) => {
@@ -683,7 +700,7 @@ export class App implements Ctx {
   private autoRefresh(sources: SourceRecord[]): void {
     // "ao abrir": a lista é revalidada logo depois do boot (a 304 não baixa nada), sem esperar o minuto de folga
     const openFetched = this.store.load<Record<string, number>>('fetched', {});
-    const openPending = sources.some(s => s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.t0);
+    const openPending = sources.some(s => s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.openedAt);
     const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running || this.maintenanceRunning || this.exec.isLoading(), openPending ? 3000 : 60_000);
     if (delay > 0) {
       if (this.autoRefreshTimer) clearTimeout(this.autoRefreshTimer);
@@ -707,7 +724,7 @@ export class App implements Ctx {
     const dueSources: SourceRecord[] = [];
     for (const record of sources) {
       // "ao abrir" vale uma vez por sessão: depois de atualizada nesta abertura, a fonte fica sem agenda
-      const source = record.refresh_hours === REFRESH_ON_OPEN && (fetched[record.id] ?? 0) * 1000 >= this.t0 ? { ...record, refresh_hours: 0 } : record;
+      const source = { ...record, refresh_hours: effectiveRefreshHours(record.refresh_hours, fetched[record.id], this.openedAt) };
       const last = fetched[source.id];
       const lastMs = last === undefined ? undefined : last * 1000;
       const worker = isTizen() && typeof Worker !== 'undefined' && source.kind === 'm3u_url';
@@ -730,9 +747,11 @@ export class App implements Ctx {
     const notesDue = notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, this.imdb.hasResume() ? 0 : meta.updatedAt * 1000, this.imdb.hasResume() ? 0 : meta.checkedAt * 1000, Date.now(), activity, idleMs, buffering, true, worker) ?? false);
     if (activity === 'menu' && idleMs < 180_000 && this.core.raw.maintenance_notes_due?.(meta.auto, meta.updatedAt * 1000, meta.checkedAt * 1000, Date.now(), activity, 180_000, false, true, worker)) retryIdle = true;
     if (meta.auto && this.imdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
+    // itens novos ainda sem conferência (marca vencida ou playlist mudou): volta quando o menu ficar ocioso
+    if ((meta.auto || this.tmdb.meta.auto) && !this.maintenanceFresh() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     if (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs < 180_000) retryIdle = true;
     // Casamento de títulos e conferência de capas só rodam quando a playlist mudou (ou a marca venceu).
-    const queueDue = !this.maintenanceFresh() && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
+    const queueDue = (!this.maintenanceFresh() || this.imdb.hasResume()) && notesRetry && (this.core.raw.maintenance_notes_due?.(meta.auto, 0, 0, now, activity, idleMs, buffering, true, worker) ?? false);
     if (dueSources.length || notesDue || queueDue || (this.tmdb.meta.auto && this.tmdb.hasResume() && activity === 'menu' && idleMs >= 180_000)) void this.runMaintenance(dueSources, notesDue, queueDue);
     if (retryIdle) nextCheckMs = Math.min(nextCheckMs, Math.max(1000, 180_000 - idleMs));
     this.autoRefreshTimer = window.setTimeout(() => {
@@ -745,55 +764,52 @@ export class App implements Ctx {
   private async runMaintenance(sources: SourceRecord[], notesDue: boolean, queueDue: boolean): Promise<void> {
     if (this.maintenanceRunning) return;
     this.maintenanceRunning = true;
-    let started = false;
+    this.maint.begin();
     try {
       for (const source of sources) await this.exec.fetchSource(source, false);
       while (this.exec.isLoading() || this.imdb.state.running || this.tmdb.state.running) await new Promise(resolve => setTimeout(resolve, 1000));
-      if ((notesDue || queueDue) && this.imdb.meta.auto && await this.tmdb.startBeforeImdb()) { started = true; this.maintenanceWanted = true; return; }
-      const startingNotes = (notesDue || queueDue) && this.imdb.meta.auto && this.imdb.autoCheck(this.tmdb.canUseImdbFallback(), this.tmdb.hasKey() && this.tmdb.meta.auto ? 25 : 0);
-      const startingCovers = !startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && !this.maintenanceFresh() && this.tmdb.autoCheck();
-      started = !!startingNotes || startingCovers;
-      if (started) this.maintenanceWanted = true;
+      const resume = this.tmdb.hasResume() || this.imdb.hasResume();
+      if ((notesDue || queueDue) && this.imdb.meta.auto) {
+        this.maint.evaluate('tmdb');
+        if (await this.tmdb.startBeforeImdb()) return;
+      }
+      const imdbCalled = (notesDue || queueDue) && this.imdb.meta.auto;
+      const startingNotes = imdbCalled && this.imdb.autoCheck(this.tmdb.canUseImdbFallback(), this.tmdb.hasKey() && this.tmdb.meta.auto ? 25 : 0);
+      if (imdbCalled) this.maint.evaluate('imdb');
+      if (!startingNotes && !this.imdb.state.running && this.core.snapshot().screen !== 'player' && !this.exec.isLoading() && (!this.maint.fresh() || resume)) {
+        this.maint.evaluate('tmdb');
+        this.tmdb.autoCheck();
+      }
     } catch {
-      // Uma próxima janela tenta novamente; o último estado válido continua guardado.
+      // Uma próxima janela tenta novamente; o último estado válido continua guardado (sem carimbo).
+      this.maint.begin();
     } finally {
       this.maintenanceRunning = false;
-      // nada a conferir (fila vazia): registra a marca para não varrer o catálogo de novo até a playlist mudar
-      if (!started) this.markMaintained();
+      // as filas foram medidas e estão vazias (ou a execução terminou limpa): grava a marca da chave do início
+      this.maint.settle();
     }
   }
 
-  private maintenanceWanted = false;
-  private maintainTimer: number | undefined;
-  /** Dá tempo da conferência de capas (agendada ao fim das notas) começar antes de decidir. */
-  private markMaintainedSoon(): void {
-    if (this.maintainTimer) clearTimeout(this.maintainTimer);
-    this.maintainTimer = window.setTimeout(() => { this.maintainTimer = undefined; if (this.maintenanceWanted) this.markMaintained(); }, 5000);
-  }
+  private readonly maint = ((app: App) => new MaintenanceStamp({
+    store: { load: (k, f) => this.store.load(k, f), save: (k, v) => this.store.save(k, v) },
+    key: () => this.maintenanceKey(),
+    nowSec: () => this.nowSec(),
+    ready: () => this.bootCatalogReady,
+    get imdb() { return app.imdb; },
+    get tmdb() { return app.tmdb; },
+  }))(this);
 
-  /** Identidade do que a conferência de capas/casamento de notas depende: playlist e opções. */
+  /** Identidade do que a conferência de capas/casamento de notas depende: playlist, idioma, chave e opções. */
   private maintenanceKey(): string {
     const snap = this.core.snapshot();
     const http = this.store.load<Record<string, { fingerprint?: string }>>('source_http', {});
     const sources = snap.sources.map(s => `${s.id}:${http[s.id]?.fingerprint ?? ''}`).join(',');
     const c = snap.counts;
-    return [this.store.load<number>('catalog_rev', 0), `${c.live}/${c.vod}/${c.series}`, sources,
-      this.tmdb.hasKey() ? 1 : 0, this.tmdb.meta.auto ? 1 : 0, this.tmdb.meta.all ? 1 : 0, this.imdb.meta.auto ? 1 : 0].join('|');
+    return [this.store.load<number>('catalog_rev', 0), `${c.live}/${c.vod}/${c.series}`, sources, getLang(), this.tmdb.keyId(),
+      this.tmdb.meta.auto ? 1 : 0, this.tmdb.meta.all ? 1 : 0, this.imdb.meta.auto ? 1 : 0].join('|');
   }
 
-  /** A última conferência concluída vale para esta playlist por até 7 dias (os caches por item vencem antes). */
-  private maintenanceFresh(): boolean {
-    if (!this.bootCatalogReady) return true;
-    const stamp = this.store.load<{ key: string; at: number } | null>('maint_stamp', null);
-    return !!stamp && stamp.key === this.maintenanceKey() && this.nowSec() - stamp.at < 7 * 86400;
-  }
-
-  private markMaintained(): void {
-    if (!this.bootCatalogReady || this.imdb.state.running || this.tmdb.state.running || this.imdb.hasResume() || this.tmdb.hasResume()) return;
-    if (this.imdb.state.error || this.tmdb.state.error) return;
-    this.maintenanceWanted = false;
-    this.store.save('maint_stamp', { key: this.maintenanceKey(), at: this.nowSec() });
-  }
+  private maintenanceFresh(): boolean { return this.maint.fresh(); }
 
   private tick(): void {
     this.fit();
@@ -899,7 +915,6 @@ export class App implements Ctx {
       this.autoImdbRunning = false;
     }
     if (justFinished) { this.userRev++; this.refresh(); }
-    if (!s.running && this.maintenanceWanted && !this.tmdb.state.running) this.markMaintainedSoon();
     this.lastImdbRunning = s.running;
     if (!s.running && this.imdb.meta.auto && this.imdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onImdb?: () => void } | null)?.onImdb?.();
@@ -915,7 +930,6 @@ export class App implements Ctx {
       const label = s.phase === 'ratings' ? tr('tmdb.running_ratings') : tr('tmdb.running_checking', s.done, s.total);
       this.backgroundStages.begin('tmdb', label, s.phase === 'checking' && s.total ? Math.round(s.done * 100 / s.total) : undefined);
     } else this.backgroundStages.end('tmdb');
-    if (!s.running && this.maintenanceWanted) this.markMaintainedSoon();
     if (!s.running && this.tmdb.meta.auto && this.tmdb.hasResume()) this.autoRefresh(this.store.load<SourceRecord[]>('sources', []));
     if (s.running) (this.screen as unknown as { onTmdb?: () => void } | null)?.onTmdb?.();
     else if (this.lastTmdbRunning) { this.refresh(); this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])); }
@@ -1391,7 +1405,7 @@ export class App implements Ctx {
     }
     if (m.type !== 'source' || child) return;
     const id = 'r' + base64url(randomBytes(12));
-    const common = { id, name: tr('relay.source'), username: null, secret_ref: null, user_agent: null, refresh_hours: 12 };
+    const common = { id, name: tr('relay.source'), username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN };
     let source: SourceRecord, upload: string | null = null, password: string | null = null;
     if (m.kind === 'm3u' && typeof m.value === 'string' && /^https?:\/\//i.test(m.value)) source = { ...common, kind: 'm3u_url', url: m.value };
     else if (m.kind === 'm3u' && typeof m.value === 'string' && !isTizen() && m.value.trimStart().startsWith('#EXTM3U')) { source = { ...common, kind: 'm3u_file', url: 'relay.m3u' }; upload = m.value; }

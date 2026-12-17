@@ -4,6 +4,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, LOGO_SVG } from '../dom';
 import { setLang, tr, type Lang } from '../strings';
+import { REFRESH_ON_OPEN } from '../../core/storage';
 
 /** Numeração como texto: TVs antigas podem não pintar marcadores ou pseudo-elementos. */
 export function onboardingSteps(text: string): string[] {
@@ -43,7 +44,7 @@ export class OnboardingScreen implements Screen {
     }
     const demoUrl = import.meta.env.VITE_DEMO_PLAYLIST_URL as string | undefined;
     if (snap.onboarding.step === 'welcome' && demoUrl && /^https?:\/\//i.test(demoUrl)) {
-      a.push({ label: tr('onb.demo'), run: () => this.ctx.dispatch({ type: 'add_source', source: { id: 'demo', name: tr('onb.demo'), kind: 'm3u_url', url: demoUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: null } }) });
+      a.push({ label: tr('onb.demo'), run: () => this.ctx.dispatch({ type: 'add_source', source: { id: 'demo', name: tr('onb.demo'), kind: 'm3u_url', url: demoUrl, username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN } }) });
     }
     if (snap.onboarding.step === 'addsource') {
       a.push({ label: tr('empty.cta'), run: this.openAddSource, primary: true });

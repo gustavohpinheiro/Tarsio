@@ -14,7 +14,7 @@ import type { BlobStore, Secrets, Store } from './storage';
 import type { ImdbManager } from './imdb';
 import { abortable, cancellation, type Net } from './net';
 import type { Core } from './engine';
-import type { EngineApi, MediaMetadata } from '../types';
+import type { AutoOutcome, EngineApi, MediaMetadata } from '../types';
 import { tr } from '../ui/strings';
 import { diagnosticKey } from './errors';
 import { recordTiming, timeSync, TimingSamples } from './timings';
@@ -383,7 +383,10 @@ export class TmdbManager {
 
   /** Política automática (momentos ociosos): só com chave do usuário. Devolve `true` se iniciou. */
   autoCheck(): boolean {
+    this.autoOutcome = 'blocked';
     if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec()) return false;
+    // sem chave, desligado ou sem suporte: não há o que conferir (a chave de manutenção muda se isso mudar)
+    if (!this.supported || !this.hasKey() || !this.meta.auto) { this.autoOutcome = 'empty'; return false; }
     const preflight = this.raw.tmdb_auto_eligible(this.supported, this.state.running || this.autoQueuePending, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, true, false, 1, 0);
     if (!preflight) return false;
     const im = this.d.imdb;
@@ -392,16 +395,32 @@ export class TmdbManager {
     if (!eligible(1, 0)) return false;
     if (this.raw.tmdb_queue_begin && this.raw.tmdb_queue_step) {
       this.autoQueuePending = true;
+      this.autoOutcome = 'pending';
       void this.checkAutoQueue();
       return true;
     }
     const queue = this.queueCount(this.meta.all);
     // A fila não vazia já basta: consultar contagens pode percorrer todo o catálogo.
     const unapplied = queue > 0 ? 0 : this.counts.unapplied;
-    if (!eligible(queue || (this.hasResume() ? 1 : 0), unapplied)) return false;
+    if (!eligible(queue || (this.hasResume() ? 1 : 0), unapplied)) { this.autoOutcome = 'empty'; return false; }
+    this.autoOutcome = 'started';
     void this.run(false);
     return true;
   }
+
+  /** Resultado da última avaliação automática (`pending` enquanto a fila é medida). */
+  autoOutcome: AutoOutcome = 'empty';
+
+  /** Identificador estável da chave usada (nunca a chave em si), para invalidar a marca de manutenção. */
+  keyId(): string {
+    const uk = this.userKey();
+    let hash = 2166136261;
+    const value = uk + '|' + (this.relayUrl ? 'relay' : '');
+    for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+    return (uk || this.relayUrl ? (hash >>> 0).toString(16) : '');
+  }
+
+  isAutoPending(): boolean { return this.autoQueuePending; }
 
   /** Refaz a identificação pelo TMDb quando há acesso configurado. */
   async redoForImdb(): Promise<boolean> {
@@ -413,15 +432,22 @@ export class TmdbManager {
 
   /** Tenta identificar primeiro os itens novos, antes de baixar as bases grandes do IMDb. */
   async startBeforeImdb(wait = false): Promise<boolean> {
-    if (!this.supported || !this.hasKey() || !this.meta.auto || this.state.running || this.autoQueuePending || this.d.imdb.state.running || this.authFailed || this.userAuthFailed || this.d.autoAllowed?.() === false || this.stopUntil() > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec()) return false;
+    this.autoOutcome = 'blocked';
+    if (!this.supported || !this.hasKey() || !this.meta.auto) { this.autoOutcome = 'empty'; return false; }
+    if (this.state.running || this.autoQueuePending || this.d.imdb.state.running || this.authFailed || this.userAuthFailed || this.d.autoAllowed?.() === false || this.stopUntil() > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec()) return false;
     this.autoQueuePending = true;
+    this.autoOutcome = 'pending';
     try {
       const queue = await this.queueItemsSliced(this.meta.all || this.d.store.load(RESUME_FORCE_KEY, false));
-      if (!queue.length && !this.counts.unapplied) return false;
-      if (this.d.autoAllowed?.() === false) return false;
+      if (!queue.length && !this.counts.unapplied) { this.autoOutcome = this.hasResume() ? 'blocked' : 'empty'; return false; }
+      if (this.d.autoAllowed?.() === false) { this.autoOutcome = 'blocked'; return false; }
+      this.autoOutcome = 'started';
       if (wait) await this.run(false, queue);
       else void this.run(false, queue);
       return true;
+    } catch (e) {
+      this.autoOutcome = 'blocked';
+      throw e;
     } finally { this.autoQueuePending = false; }
   }
 
@@ -455,9 +481,12 @@ export class TmdbManager {
       const queue = await this.queueItemsSliced(all);
       const im = this.d.imdb;
       const unapplied = queue.length > 0 ? 0 : this.counts.unapplied;
-      if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec() || all !== (this.meta.all || this.d.store.load(RESUME_FORCE_KEY, false)) || !this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, true, im.state.running, queue.length || (this.hasResume() ? 1 : 0), unapplied)) return;
+      if (this.d.autoAllowed?.() === false || this.d.store.load(CANCEL_UNTIL_KEY, 0) > this.d.nowSec() || this.d.store.load(RETRY_KEY, 0) > this.d.nowSec() || all !== (this.meta.all || this.d.store.load(RESUME_FORCE_KEY, false)) || this.state.running || im.state.running || this.authFailed || this.userAuthFailed) { this.autoOutcome = 'blocked'; return; }
+      if (!this.raw.tmdb_auto_eligible(this.supported, this.state.running, this.authFailed || this.userAuthFailed, this.hasKey(), this.meta.auto, true, im.state.running, queue.length || (this.hasResume() ? 1 : 0), unapplied)) { this.autoOutcome = 'empty'; return; }
+      this.autoOutcome = 'started';
       void this.run(false, queue);
     } catch {
+      this.autoOutcome = 'blocked';
       // O catálogo ou as notas podem mudar durante a contagem; tenta no próximo ciclo.
     } finally { this.autoQueuePending = false; }
   }

@@ -585,6 +585,7 @@ export class DetailScreen implements Screen {
       this.seriesWrap = null;
     }
     const it = this.item;
+    if (this.playedMarkAt < 0) this.followLastPlayed(); // marca de partida: só o que for tocado depois move o foco
     this.renderBackdrop(it);
 
     const cover = h('div', { class: 'cover' });
@@ -1008,6 +1009,27 @@ export class DetailScreen implements Screen {
       this.info = this.ctx.core.seriesInfo(this.item.id);
     }
     this.meta = this.ctx.core.metadataGet(this.item.id, this.ctx.nowSec()) ?? this.meta;
+    this.followLastPlayed();
     this.render();
+  }
+
+  private playedMarkAt = -1;
+
+  /** Depois de assistir (inclusive o "próximo episódio" do player), o foco vai para o último episódio tocado. */
+  private followLastPlayed(): void {
+    if (this.item.kind !== 'series' || this.loadingEps) return;
+    const seasons = this.seasonList();
+    let best = this.playedMarkAt < 0 ? 0 : this.playedMarkAt, si = -1, ei = -1;
+    seasons.forEach((s, i) => s.episodes.forEach((e, j) => {
+      const at = this.ctx.resume.get(e.id)?.at ?? 0;
+      if (at > best) { best = at; si = i; ei = j; }
+    }));
+    if (this.playedMarkAt < 0) { this.playedMarkAt = Math.max(best, 0); return; }
+    this.playedMarkAt = Math.max(this.playedMarkAt, best, 0);
+    if (si < 0) return;
+    if (si !== this.seasonIdx) this.seriesWrapSig = '';
+    this.seasonIdx = si;
+    this.epFocus = ei;
+    this.zone = 'episodes';
   }
 }

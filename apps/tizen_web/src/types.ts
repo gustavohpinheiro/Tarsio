@@ -221,6 +221,9 @@ export interface SourceInfo {
 }
 
 /** Fonte como o núcleo Rust a modela (cruza a ponte em `add_source`). */
+/** Resultado da última política automática: `empty` = fila medida e vazia; `blocked` = não pôde avaliar. */
+export type AutoOutcome = 'started' | 'empty' | 'blocked' | 'pending';
+
 export interface SourceRecord extends SourceInfo {
   secret_ref: string | null;
 }

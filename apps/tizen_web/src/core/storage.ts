@@ -194,6 +194,18 @@ export const DEFAULT_PREFS: Prefs = {
 
 /** `refresh_hours` = 1 significa "ao abrir o app" (igual a `REFRESH_ON_OPEN` do núcleo). */
 export const REFRESH_ON_OPEN = 1;
+/** Intervalo mínimo entre duas atualizações "ao abrir" (igual a `ON_OPEN_MIN_GAP_MS` do núcleo). */
+export const ON_OPEN_MIN_GAP_MS = 10 * 60_000;
+
+/** "Ao abrir" vale uma vez por abertura: atualizada depois de `openedAt`, a fonte fica sem agenda (0 = manual). */
+export function effectiveRefreshHours(hours: number | null | undefined, fetchedSec: number | undefined, openedAtMs: number): number | null | undefined {
+  return hours === REFRESH_ON_OPEN && (fetchedSec ?? 0) * 1000 >= openedAtMs ? 0 : hours;
+}
+
+/** App residente que volta depois de oculto por mais que o intervalo mínimo conta como nova abertura. */
+export function isReopen(hiddenAtMs: number, nowMs: number): boolean {
+  return hiddenAtMs > 0 && nowMs - hiddenAtMs >= ON_OPEN_MIN_GAP_MS;
+}
 
 /** Aplica a transição do antigo padrão uma única vez, antes de editar fontes. */
 export function migrateSourceRefresh(store: Store): import('../types').SourceRecord[] {

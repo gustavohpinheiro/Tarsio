@@ -717,17 +717,46 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
   it('autoCheck: exige chave, automático e algo a conferir', async () => {
     const s = setup(goodTmdb);
     expect(s.tm.autoCheck()).toBe(false); // sem chave
+    expect(s.tm.autoOutcome).toBe('empty');
     s.tm.setKey(KEY);
     s.tm.setAuto(false);
     expect(s.tm.autoCheck()).toBe(false);
+    expect(s.tm.autoOutcome).toBe('empty');
     s.tm.setAuto(true);
     s.tm.setAll(true);
     s.imdb.state.running = true;
     expect(s.tm.autoCheck()).toBe(false); // IMDb em andamento
+    expect(s.tm.autoOutcome).toBe('blocked');
     s.imdb.state.running = false;
     expect(s.tm.autoCheck()).toBe(true);
+    expect(s.tm.autoOutcome).toBe('pending');
+    expect(s.tm.isAutoPending()).toBe(true);
     expect(s.tm.autoCheck()).toBe(false); // já em execução
+    expect(s.tm.autoOutcome).toBe('blocked');
     await vi.waitFor(() => expect(s.tm.counts.confirmed).toBe(1));
+  });
+
+  it('autoCheck: espera por falha ou cancelamento é bloqueio (não carimba); fila medida e vazia é vazio', async () => {
+    const s = setup(goodTmdb);
+    s.tm.setKey(KEY);
+    s.store.save('tmdb-retry-at', NOW + 600);
+    expect(s.tm.autoCheck()).toBe(false);
+    expect(s.tm.autoOutcome).toBe('blocked');
+    s.store.save('tmdb-retry-at', 0);
+    vi.spyOn(s.tm, 'queueItems').mockReturnValue([]);
+    Object.assign(s.e, { tmdb_queue_begin: undefined, tmdb_queue_step: undefined });
+    vi.spyOn(s.tm, 'counts', 'get').mockReturnValue({ confirmed: 0, checked: 0, unapplied: 0 });
+    vi.spyOn(s.tm, 'queueCount').mockReturnValue(0);
+    expect(s.tm.autoCheck()).toBe(false);
+    expect(s.tm.autoOutcome).toBe('empty');
+  });
+
+  it('keyId identifica a chave sem expô-la', () => {
+    const s = setup(goodTmdb);
+    expect(s.tm.keyId()).toBe('');
+    s.tm.setKey(KEY);
+    expect(s.tm.keyId()).not.toBe('');
+    expect(s.tm.keyId()).not.toContain(KEY);
   });
 
   it('autoCheck processa a fila em lotes sem chamar a varredura integral', async () => {

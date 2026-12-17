@@ -8,6 +8,7 @@
 
 import type { SourceRecord } from '../types';
 import type { SourceLoader } from './sources';
+import { REFRESH_ON_OPEN } from './storage';
 import type { TmdbManager } from './tmdb';
 
 export interface DevBootstrapHost {
@@ -48,7 +49,7 @@ export async function devBootstrap(host: DevBootstrapHost): Promise<void> {
       username: null,
       secret_ref: null,
       user_agent: null,
-      refresh_hours: null,
+      refresh_hours: REFRESH_ON_OPEN,
     });
   } catch {
     /* sem servidor de DEV ou sem arquivo de configuração: segue normalmente */

@@ -573,4 +573,19 @@ describe('parada do AVPlay sem travar a interface', () => {
       expect(calls.slice(3)).toEqual(['open', 'stop', 'close', 'open']);
     } finally { vi.useRealTimers(); }
   });
+
+  it('app oculto durante a janela do adiamento conclui a parada na hora', async () => {
+    const listeners: (() => void)[] = [];
+    const doc = { hidden: false, addEventListener: (_: string, f: () => void) => { listeners.push(f); } };
+    (globalThis as unknown as { document?: unknown }).document = doc;
+    try {
+      const api = { open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(), prepareAsync: (ok: () => void) => ok(), getTotalTrackInfo: () => [] } as unknown as AvPlayApi;
+      const a = new AvPlayAdapter(api, videoCore);
+      await a.open('a.mp4', { live: false, bufferMs: 1000 });
+      a.stop();
+      expect(api.close).not.toHaveBeenCalled();
+      doc.hidden = true; listeners.forEach(f => f());
+      expect(api.stop).toHaveBeenCalledTimes(1); expect(api.close).toHaveBeenCalledTimes(1);
+    } finally { delete (globalThis as unknown as { document?: unknown }).document; }
+  });
 });

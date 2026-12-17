@@ -96,7 +96,12 @@ export class AvPlayAdapter implements PlayerAdapter {
   private qualityCheckedAt = -Infinity;
   private bufferingPercent: number | null = null;
 
-  constructor(private readonly api: AvPlayApi, private readonly core: VideoRules) {}
+  constructor(private readonly api: AvPlayApi, private readonly core: VideoRules) {
+    // app oculto durante a janela do adiamento: conclui a parada nativa na hora
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => { if (document.hidden) this.flushTeardown(); });
+    }
+  }
 
   init(_host: HTMLElement): void {
     // a camada de vídeo é o <object type="application/avplayer"> declarado em index.html
@@ -261,7 +266,7 @@ export class AvPlayAdapter implements PlayerAdapter {
     this.teardownPending = true;
     const run = () => { if (this.teardownPending) this.flushTeardown(); };
     // depois do desenho; o prazo curto garante a parada mesmo sem quadros (aba oculta)
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => this.teardownTimers.push(setTimeout(run, 0)));
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { if (this.teardownPending) this.teardownTimers.push(setTimeout(run, 0)); });
     this.teardownTimers.push(setTimeout(run, 300));
   }
 

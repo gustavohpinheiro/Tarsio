@@ -413,8 +413,10 @@ describe('ImdbManager', () => {
     store.save('imdb_attempt', { last: now * 1000, failures: 1 });
     const m = new ImdbManager({ core: c.core, net: fakeNet().net, store, blobs: new MemoryBlobStore(), nowSec: () => now, localDir: () => '' });
     expect(m.autoCheck()).toBe(false);
+    expect(m.autoOutcome).toBe('blocked'); // espera por falha não é "fila vazia"
     now += 899; expect(m.autoCheck()).toBe(false);
     now++; expect(m.autoCheck()).toBe(true);
+    expect(m.autoOutcome).toBe('started');
     m.cancel();
   });
 

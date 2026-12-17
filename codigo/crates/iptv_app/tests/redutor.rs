@@ -608,3 +608,14 @@ fn agenda_padrao_de_vinte_e_quatro_horas_aguarda_fechar_player() {
     );
     assert!(matches!(&effects[..], [Effect::FetchSource { source }] if source.id == "auto"));
 }
+
+#[test]
+fn tick_ignora_atualizacao_ao_abrir() {
+    // "ao abrir" (refresh_hours = 1) é decidido pela casca na abertura; o tick nunca a repete
+    let mut s = pronto(1, 1);
+    reduce(&mut s, Action::SourcesLoaded(vec![fonte("o", Some(iptv_app::refresh::REFRESH_ON_OPEN))]));
+    let t0 = s.now_ms;
+    for horas in [1_i64, 24, 100] {
+        assert!(reduce(&mut s, Action::Tick { now_ms: t0 + horas * 3_600_000 }).is_empty());
+    }
+}
