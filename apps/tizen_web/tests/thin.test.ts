@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createThinRaw, loadThinCore, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
+import { createThinRaw, loadThinCore, thinDevice, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
 import { parseDeviceClass, perfProfile } from '../src/core/perf';
 import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
 
@@ -52,6 +52,7 @@ describe('modo economia (aparelho de pouca RAM)', () => {
     expect(thinDeviceClass(bridge({ device_profile: 'snormal' }))).toBe('normal');
     expect(thinDeviceClass(bridge({}))).toBe('normal');
     expect(parseDeviceClass('qualquer')).toBe('normal');
+    expect(thinDevice(bridge({ device_profile: 'seconomy;noproxy' }))).toEqual({ cls: 'economy', flags: ['noproxy'] });
   });
 
   it('economia usa orçamento menor e sem prévia; o normal não muda', () => {

@@ -75,13 +75,18 @@ export function loadThinCore(bridge: ThinBridge): Core {
   return new Core(createThinRaw(bridge), () => '');
 }
 
-/** Perfil de memória do aparelho informado pelo casco nativo (`economy` em TV de pouca RAM). */
-export function thinDeviceClass(bridge: ThinBridge): DeviceClass {
+/** Perfil de memória do aparelho informado pelo casco nativo (`economy` em TV de pouca RAM) e sinalizadores de medição. */
+export function thinDevice(bridge: ThinBridge): { cls: DeviceClass; flags: string[] } {
   try {
-    return parseDeviceClass(decode(bridge.call('device_profile', '[]')));
+    const [cls, ...flags] = String(decode(bridge.call('device_profile', '[]')) ?? '').split(';');
+    return { cls: parseDeviceClass(cls), flags };
   } catch {
-    return 'normal';
+    return { cls: 'normal', flags: [] };
   }
+}
+
+export function thinDeviceClass(bridge: ThinBridge): DeviceClass {
+  return thinDevice(bridge).cls;
 }
 
 /**
@@ -92,4 +97,9 @@ export function thinImageUrl(url: string, w: number, dpr: number, scale: number)
   if (!/^https?:\/\//i.test(url)) return url;
   const px = Math.max(16, Math.round(w * Math.max(1, dpr) * scale));
   return '/__proxy?url=' + encodeURIComponent(url) + '&w=' + px;
+}
+
+/** Marco de tempo para o logcat nativo (medição de abertura; o console da página não sai no build release). */
+export function thinMark(name: string): void {
+  try { thinBridge()?.call('mark', JSON.stringify([name])); } catch { /* sem ponte: nada a marcar */ }
 }

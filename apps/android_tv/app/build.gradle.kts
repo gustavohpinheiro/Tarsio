@@ -96,7 +96,10 @@ android {
             ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
         }
         release {
-            isMinifyEnabled = false
+            // R8 só com `-Pminificar` (medição do ; ainda sem a bateria completa de testes em release).
+            isMinifyEnabled = project.hasProperty("minificar")
+            isShrinkResources = project.hasProperty("minificar")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Loja: só aparelhos reais. O libjnidispatch.so x86_64 do JNA 5.14.0 está alinhado a 4 KB e
             // o Google Play exige 16 KB nas libs de 64 bits (veja o README, "Alinhamento de 16 KB").
             ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
@@ -112,6 +115,17 @@ android {
                 }
             }
         }
+        // MEDIÇÃO: como o release (R8, não depurável), mas só x86 (emulador), assinado com a chave de
+        // debug local e com os parâmetros de teste do casco fino (src/debug). Nunca é publicado.
+        create("medicao") {
+            initWith(getByName("release"))
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            ndk { abiFilters.clear(); abiFilters += listOf("x86") }
+        }
     }
 
     compileOptions {
@@ -126,6 +140,7 @@ android {
     }
 
     sourceSets["main"].kotlin.srcDir(bindingsDir)
+    sourceSets.maybeCreate("medicao").kotlin.srcDir("src/debug/kotlin")
     // Protótipo WebView: o build web (apps/tizen_web/dist) é copiado para assets/web (veja syncWebShellAssets).
     sourceSets["main"].assets.srcDir(webShellAssetsDir)
 

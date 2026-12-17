@@ -7,4 +7,12 @@ import uniffi.iptv_ffi.Engine
 object ThinDebugHooks {
     @Suppress("UNUSED_PARAMETER")
     fun apply(activity: android.app.Activity, engine: Engine, intent: Intent) {}
+
+    /** Sinalizador de medição: nunca ligado no release. */
+    @Suppress("UNUSED_PARAMETER")
+    fun flag(name: String): Boolean = false
+
+    /** Medição: caminho antigo (núcleo completo do app Compose). Nunca no release. */
+    @Suppress("UNUSED_PARAMETER")
+    fun attachFullCore(activity: android.app.Activity, web: android.webkit.WebView, engine: Engine): Boolean = false
 }

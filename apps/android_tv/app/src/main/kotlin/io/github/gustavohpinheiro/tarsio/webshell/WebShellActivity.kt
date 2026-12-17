@@ -172,7 +172,19 @@ open class WebShellActivity : ComponentActivity() {
         else -> null
     }
 
+    /**
+     * Devolve a memória ao sistema quando o app fica parado: sem isso o Java heap fica com ~20 MB de lixo ainda não
+     * coletado (a coleta explícita deixa ~3 MB vivos), o que pesa em TV de 1 GB. Roda uma vez, 4 s depois da última tecla.
+     */
+    private val idleTrim = Runnable { Runtime.getRuntime().gc() }
+    protected fun scheduleIdleTrim() {
+        if (ThinDebugHooks.flag("noidle")) return
+        root.removeCallbacks(idleTrim)
+        root.postDelayed(idleTrim, IDLE_TRIM_MS)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        scheduleIdleTrim()
         val code = forwardedCode(event.keyCode)
         if (code != null) {
             if (event.action == KeyEvent.ACTION_DOWN) web.evaluateJavascript("window.__tnKey&&window.__tnKey($code)", null)
@@ -201,6 +213,7 @@ open class WebShellActivity : ComponentActivity() {
 
     companion object {
         const val TAG = "TarsioWeb"
+        private const val IDLE_TRIM_MS = 4_000L
 
         fun isAppUri(u: Uri): Boolean = u.scheme == "https" && u.host == "appassets.androidplatform.net" && u.port == -1
     }

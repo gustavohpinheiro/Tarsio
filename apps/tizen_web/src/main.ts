@@ -4,7 +4,7 @@ import { bootTimeout, BootTimeoutError } from './core/boot-watchdog';
 import { installAndroidKeys } from './input/android-keys';
 import { createKV, loadPrefs, Store, type Prefs } from './core/storage';
 import { loadCore } from './core/wasm';
-import { loadThinCore, thinBridge, thinDeviceClass, thinImageUrl } from './core/thin';
+import { loadThinCore, thinBridge, thinDevice, thinImageUrl } from './core/thin';
 import { setImageUrlRewriter } from './ui/img';
 import { profile, setEconomy } from './ui/perfstate';
 import { App } from './ui/app';
@@ -38,8 +38,9 @@ async function boot(): Promise<void> {
     const bridge = thinBridge();
     if (bridge) {
       // orçamento de memória antes de criar a interface (tamanho de página, cache e capas)
-      setEconomy(thinDeviceClass(bridge) === 'economy');
-      setImageUrlRewriter((u, w) => thinImageUrl(u, w, window.devicePixelRatio || 1, profile().coverScale));
+      const dev = thinDevice(bridge);
+      setEconomy(dev.cls === 'economy');
+      if (!dev.flags.includes('noproxy')) setImageUrlRewriter((u, w) => thinImageUrl(u, w, window.devicePixelRatio || 1, profile().coverScale));
     }
     const core = bridge ? loadThinCore(bridge) : await bootTimeout(loadCore(false, { warmup: true }));
     bootMeasure(bridge ? 'núcleo nativo' : 'carregar wasm', wasmStart);

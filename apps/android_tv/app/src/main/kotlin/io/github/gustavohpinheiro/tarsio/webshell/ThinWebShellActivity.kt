@@ -2,10 +2,7 @@ package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.util.Log
 import android.webkit.WebView
-import androidx.lifecycle.lifecycleScope
 import io.github.gustavohpinheiro.tarsio.TarsioApp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import uniffi.iptv_ffi.EngineEvent
 
 /**
@@ -15,6 +12,14 @@ import uniffi.iptv_ffi.EngineEvent
  * Os parâmetros de teste (`--es m3u`, `--ez semAuto`) só existem no build debug ([ThinDebugHooks]).
  */
 class ThinWebShellActivity : WebShellActivity() {
+    private var engineRef: uniffi.iptv_ffi.Engine? = null
+
+    override fun onDestroy() {
+        // solta o ouvinte que guarda a página (um núcleo por processo, a Activity pode ser recriada)
+        engineRef?.setListener(null)
+        super.onDestroy()
+    }
+
     override fun onWebReady(web: WebView) {
         val app = application as TarsioApp
         val engine = try {
@@ -24,18 +29,24 @@ class ThinWebShellActivity : WebShellActivity() {
             Log.e(TAG, "núcleo nativo indisponível: ${e.javaClass.simpleName}")
             return
         }
-        web.addJavascriptInterface(ThinCoreBridge(engine, ::isTrusted) { DeviceProfile.of(this) }, "TarsioCore")
+        engineRef = engine
         ThinDebugHooks.apply(this, engine, intent)
+        web.addJavascriptInterface(ThinCoreBridge(engine, ::isTrusted, { DeviceProfile.descriptor(this) }) { runOnUiThread { scheduleIdleTrim() } }, "TarsioCore")
 
-        // A página redesenha quando a importação termina ou o estado do núcleo muda.
-        lifecycleScope.launch(Dispatchers.Main) {
-            app.core.events.collect { ev ->
-                if (ev is EngineEvent.SourceRefreshed || ev is EngineEvent.SourceRefreshFailed) {
-                    Log.i(TAG, "evento do núcleo: ${ev.javaClass.simpleName}" + if (ev is EngineEvent.SourceRefreshFailed) " (${ev.code})" else "")
+        // A página redesenha quando a importação termina. Ouvinte mínimo: não converte o estado do núcleo em
+        // objetos Kotlin a cada tecla (o `EngineCore` do app Compose faz isso; aqui a página pede o que exibe).
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        if (ThinDebugHooks.attachFullCore(this, web, engine)) return
+        engine.setListener(object : uniffi.iptv_ffi.StateListener {
+            override fun onState(state: uniffi.iptv_ffi.AppSnapshot) {}
+
+            override fun onEvent(event: EngineEvent) {
+                if (event is EngineEvent.SourceRefreshed || event is EngineEvent.SourceRefreshFailed) {
+                    Log.i(TAG, "evento do núcleo: ${event.javaClass.simpleName}" + if (event is EngineEvent.SourceRefreshFailed) " (${event.code})" else "")
                     engine.webCall("invalidate", "[]")
-                    web.evaluateJavascript("window.__tnThinChanged&&window.__tnThinChanged()", null)
+                    main.post { web.evaluateJavascript("window.__tnThinChanged&&window.__tnThinChanged()", null) }
                 }
             }
-        }
+        })
     }
 }

@@ -19,11 +19,18 @@ class ThinCoreBridge(
     private val trusted: () -> Boolean,
     /** Perfil de aparelho (`economy`, RAM) para a página escolher o orçamento de memória. */
     private val deviceProfile: () -> String,
+    /** Marco da página (ex.: catálogo pronto): o casco aproveita para devolver memória quando ela ficar parada. */
+    private val onMark: (String) -> Unit = {},
 ) {
     @JavascriptInterface
     fun call(method: String, argsJson: String): String {
         if (!trusted()) return "u"
         if (method == "device_profile") return "s" + deviceProfile()
+        if (method == "mark") {
+            Log.i("TarsioMark", argsJson.take(80))
+            onMark(argsJson)
+            return "u"
+        }
         val reply = try {
             engine.webCall(method, argsJson)
         } catch (e: Exception) {

@@ -23,7 +23,7 @@ import { TmdbManager } from '../core/tmdb';
 import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
-import { isThinShell } from '../core/thin';
+import { isThinShell, thinMark } from '../core/thin';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
@@ -584,6 +584,7 @@ export class App implements Ctx {
       this.bootReady = true;
       this.refresh();
       console.info('[thin] catálogo pronto na página');
+      thinMark('catalog_ready');
       finishBootOverlay();
       offerAfterProfile();
       return;

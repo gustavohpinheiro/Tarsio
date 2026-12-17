@@ -8,7 +8,17 @@ object DeviceProfile {
     /** Abaixo disso (RAM total do sistema) o aparelho entra no modo economia. */
     const val ECONOMY_BELOW_BYTES = 1_600_000_000L
 
+    /** Só debug/medição: força `normal` ou `economy` (`--es perfil`), para comparar os dois no mesmo aparelho. */
+    @Volatile var override: String? = null
+
+    /** Só debug/medição: sinalizadores extras para a página (ex.: `noproxy`), separados por `;` no perfil. */
+    @Volatile var flags: String = ""
+
+    /** Perfil + sinalizadores, no formato que a página lê (`economy;noproxy`). */
+    fun descriptor(context: Context): String = of(context) + flags.split(',').filter { it.isNotBlank() }.joinToString("") { ";$it" }
+
     fun of(context: Context): String {
+        override?.let { return it }
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         return if (isEconomy(am.isLowRamDevice, info.totalMem)) "economy" else "normal"

@@ -20,18 +20,25 @@ class TarsioApp : Application(), ImageLoaderFactory {
     /** Cliente HTTP único (player e imagens), com o DNS escolhido pelo usuário. */
     val http: HttpClients by lazy { HttpClients() }
 
-    /** Núcleo nativo cru: o casco web fino (`webshell/ThinCoreBridge`) fala direto com ele. */
-    @Volatile private var nativeEngine: Engine? = null
-    fun engine(): Engine { core; return nativeEngine!! }
+    private val secretStore: KeystoreSecretStore by lazy { KeystoreSecretStore(this) }
 
-    val core: TvCore by lazy {
-        val secrets = KeystoreSecretStore(this)
-        val engine = Engine(
+    /**
+     * Núcleo nativo cru, um só por processo (SQLite em disco). O casco web fino (`webshell/ThinCoreBridge`) usa
+     * só ele: não monta o `EngineCore` (estado Kotlin do app Compose), a publicação da Home do launcher nem o
+     * cliente de reprodução, que só existem se o app Compose for aberto.
+     */
+    private val nativeEngine: Engine by lazy {
+        Engine(
             filesDir.resolve("nucleo").absolutePath,
-            secrets,
+            secretStore,
             "Tarsio/${BuildConfig.VERSION_NAME} (Android TV)",
         )
-        nativeEngine = engine
+    }
+    fun engine(): Engine = nativeEngine
+
+    val core: TvCore by lazy {
+        val secrets = secretStore
+        val engine = nativeEngine
         io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine) { failed ->
             if (playbackDelegate.isInitialized()) {
                 if (failed) playback.stop() else playback.revalidateAccess()
