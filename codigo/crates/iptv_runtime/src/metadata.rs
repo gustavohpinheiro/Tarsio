@@ -25,6 +25,7 @@ impl Runtime {
         lang: &str,
     ) -> Result<Option<MediaMetadata>> {
         let now = unix_now();
+        let started_anonymous = self.is_anonymous();
         let mut current = lock(&self.inner.reader).get_media_metadata(kind, source_id, item_id, Some(now))?;
         if current
             .as_ref()
@@ -99,13 +100,7 @@ impl Runtime {
                 if tmdb_id.is_none() {
                     let mut missed = current.clone().unwrap_or_else(|| base.clone());
                     missed.tmdb_search_missed_at = Some(now);
-                    let _ = lock(&self.inner.writer).save_media_metadata(
-                        kind,
-                        source_id,
-                        item_id,
-                        &missed,
-                        Some(now),
-                    );
+                    let _ = self.save_metadata(started_anonymous, kind, source_id, item_id, &missed, now);
                     return Ok(Some(missed));
                 }
             }
@@ -116,8 +111,7 @@ impl Runtime {
             if let Some(body) = self.tmdb_fetch_details(&path) {
                 if let Ok(incoming) = parse_tmdb_details(kind, &body, now) {
                     let merged = merge_metadata(current.or(Some(base)), incoming);
-                    let _ = lock(&self.inner.writer)
-                        .save_media_metadata(kind, source_id, item_id, &merged, Some(now));
+                    let _ = self.save_metadata(started_anonymous, kind, source_id, item_id, &merged, now);
                     return Ok(Some(merged));
                 }
             }
@@ -182,6 +176,7 @@ impl Runtime {
         lang: &str,
     ) -> Result<Option<MediaMetadata>> {
         let now = unix_now();
+        let started_anonymous = self.is_anonymous();
         let current = lock(&self.inner.reader).get_media_metadata(
             MetadataKind::Series,
             source_id,
@@ -206,13 +201,7 @@ impl Runtime {
         if let Some(body) = self.tmdb_fetch_details(&path) {
             if let Ok(sm) = parse_tmdb_season(&body) {
                 apply_season_metadata(&mut meta, sm, now);
-                let _ = lock(&self.inner.writer).save_media_metadata(
-                    MetadataKind::Series,
-                    source_id,
-                    series_id,
-                    &meta,
-                    Some(now),
-                );
+                let _ = self.save_metadata(started_anonymous, MetadataKind::Series, source_id, series_id, &meta, now);
             }
         }
         Ok(Some(meta))

@@ -144,6 +144,8 @@ struct Inner {
     tmdb_key: Mutex<Option<String>>,
     tmdb_embedded_key: Mutex<Option<String>>,
     tmdb_user_key_rejected: AtomicBool,
+    /// Modo anônimo ligado: os detalhes abertos não alimentam o gosto por título.
+    anonymous: AtomicBool,
     tmdb_embedded_key_rejected: AtomicBool,
     /// Índice local compacto do IMDb (ao lado do banco).
     index_path: PathBuf,
@@ -205,6 +207,7 @@ impl Runtime {
             tmdb_key: Mutex::new(None),
             tmdb_embedded_key: Mutex::new(None),
             tmdb_user_key_rejected: AtomicBool::new(false),
+            anonymous: AtomicBool::new(false),
             tmdb_embedded_key_rejected: AtomicBool::new(false),
             index_path: db_path.with_file_name("imdb_index.tsv.gz"),
             epg_hold_until: AtomicI64::new(0),
@@ -319,7 +322,32 @@ impl Runtime {
         lock(&self.inner.core).snapshot()
     }
 
-    pub fn set_anonymous(&self, enabled: bool) { lock(&self.inner.core).set_anonymous(enabled); }
+    pub fn set_anonymous(&self, enabled: bool) {
+        self.inner.anonymous.store(enabled, Ordering::SeqCst);
+        lock(&self.inner.core).set_anonymous(enabled);
+        // Detalhes abertos em sessão anônima não alimentam o gosto por título nem os candidatos.
+        lock(&self.inner.writer).set_record_taste(!enabled);
+    }
+
+    /// Estado anônimo agora; quem inicia uma busca de detalhes o captura e o repassa a
+    /// `save_metadata`, para que sair do anônimo no meio dela não grave o gosto.
+    pub(crate) fn is_anonymous(&self) -> bool {
+        self.inner.anonymous.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn save_metadata(
+        &self,
+        started_anonymous: bool,
+        kind: iptv_core::metadata::MetadataKind,
+        source_id: &str,
+        item_id: &str,
+        meta: &iptv_core::metadata::MediaMetadata,
+        now: i64,
+    ) -> Result<()> {
+        let record = !started_anonymous && !self.is_anonymous();
+        lock(&self.inner.writer).save_media_metadata_opts(kind, source_id, item_id, meta, Some(now), record)?;
+        Ok(())
+    }
 
     pub fn take_last_channel(&self, source: &str, id: &str) -> Option<iptv_core::model::Channel> {
         lock(&self.inner.core).take_last_channel(source, id)
@@ -810,6 +838,7 @@ impl Runtime {
 
     /// Carrega episódios (e sinopse) de uma série Xtream sob demanda e grava no catálogo.
     pub fn load_series_info_blocking(&self, source_id: &str, series_id: &str) -> Result<()> {
+        let started_anonymous = self.is_anonymous();
         let source = lock(&self.inner.reader)
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
@@ -836,12 +865,13 @@ impl Runtime {
                 Some(now),
             )?;
             let merged = iptv_core::metadata::merge_metadata(prev, m);
-            let _ = w.save_media_metadata(
+            let _ = w.save_media_metadata_opts(
                 iptv_core::metadata::MetadataKind::Series,
                 source_id,
                 series_id,
                 &merged,
                 Some(now),
+                !started_anonymous && !self.is_anonymous(),
             );
         }
         Ok(())
@@ -849,6 +879,7 @@ impl Runtime {
 
     /// Carrega detalhes (sinopse, ano...) de um filme Xtream sob demanda.
     pub fn load_vod_info_blocking(&self, source_id: &str, vod_id: &str) -> Result<()> {
+        let started_anonymous = self.is_anonymous();
         let source = lock(&self.inner.reader)
             .source(source_id)?
             .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
@@ -876,12 +907,13 @@ impl Runtime {
                 Some(now),
             )?;
             let merged = iptv_core::metadata::merge_metadata(prev, m);
-            let _ = w.save_media_metadata(
+            let _ = w.save_media_metadata_opts(
                 iptv_core::metadata::MetadataKind::Vod,
                 source_id,
                 vod_id,
                 &merged,
                 Some(now),
+                !started_anonymous && !self.is_anonymous(),
             );
         }
         Ok(())
@@ -1539,5 +1571,20 @@ mod source_signature_tests {
         assert_eq!(first, source_http_signature(&source));
         let mut other = source.clone(); other.user_agent = Some("agent".into());
         assert_ne!(first, source_http_signature(&other));
+    }
+}
+
+#[cfg(test)]
+mod anonymous_tests {
+    use super::*;
+    #[test]
+    fn set_anonymous_e_lido_por_quem_inicia_buscas() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(iptv_core::secrets::MemorySecretStore::new()), iptv_net::NetConfig::default()).unwrap();
+        assert!(!rt.is_anonymous());
+        rt.set_anonymous(true);
+        assert!(rt.is_anonymous());
+        rt.set_anonymous(false);
+        assert!(!rt.is_anonymous());
     }
 }
