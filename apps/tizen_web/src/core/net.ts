@@ -81,22 +81,36 @@ export function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T>
   });
 }
 
+/**
+ * No casco Android (WebView) a rede sem CORS é a rota `/__proxy` da própria origem do app, atendida
+ * pelo `shouldInterceptRequest` nativo (OkHttp em fluxo; vale também dentro dos workers).
+ */
+export function isAndroidShell(): boolean {
+  try {
+    return typeof location !== 'undefined' && location.origin === 'https://appassets.androidplatform.net';
+  } catch {
+    return false;
+  }
+}
+
 export class Net {
   private readonly fetchImpl: FetchLike;
   readonly dev: boolean;
+  private readonly proxy: boolean;
   private readonly defaultTimeoutMs: number;
   private readonly dnsOf: () => string;
 
   constructor(opts: NetOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? ((u, i) => fetch(u, i as RequestInit) as unknown as Promise<ResponseLike>);
     this.dev = !!opts.dev;
+    this.proxy = this.dev || isAndroidShell();
     this.defaultTimeoutMs = opts.defaultTimeoutMs ?? 30_000;
     this.dnsOf = opts.dns ?? (() => '');
   }
 
   /** URL efetiva: em DEV, http(s) externo passa pelo proxy do Vite (com o DNS escolhido nas configurações). */
   resolve(url: string, userAgent?: string): string {
-    if (this.dev && /^https?:\/\//i.test(url)) {
+    if (this.proxy && /^https?:\/\//i.test(url)) {
       let p = '/__proxy?url=' + encodeURIComponent(url);
       if (userAgent) p += '&ua=' + encodeURIComponent(userAgent);
       const dns = this.dnsOf();
@@ -108,6 +122,7 @@ export class Net {
 
   /** URL para tocar um stream: igual a `resolve`, mas não proxifica quando fora de DEV. */
   playbackUrl(url: string, userAgent?: string): string {
+    if (!this.dev) return url;
     return this.resolve(url, userAgent);
   }
 

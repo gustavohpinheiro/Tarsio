@@ -20,6 +20,7 @@ val cargoWorkspace: File = rootDir.resolve("../../codigo").canonicalFile
 val jniLibsDir: File = file("src/main/jniLibs")
 val bindingsDir = layout.buildDirectory.dir("generated/uniffi/kotlin")
 val skipRust = project.hasProperty("skipRust")
+val webShellAssetsDir: File = layout.buildDirectory.dir("generated/webshell-assets").get().asFile
 
 // Android SDK/NDK usados pelo cargo-ndk (local.properties ou variáveis de ambiente).
 val sdkDir: String = run {
@@ -125,6 +126,8 @@ android {
     }
 
     sourceSets["main"].kotlin.srcDir(bindingsDir)
+    // Protótipo WebView: o build web (apps/tizen_web/dist) é copiado para assets/web (veja syncWebShellAssets).
+    sourceSets["main"].assets.srcDir(webShellAssetsDir)
 
     // O lint vital do release baixa o `lint-gradle`, ausente do cache offline; sem isso `assembleRelease`
     // e `bundleRelease` não rodam com `--offline`. Rode `./gradlew lint` com rede quando quiser a análise.
@@ -146,6 +149,18 @@ android {
 composeCompiler {
     stabilityConfigurationFile.set(layout.projectDirectory.file("compose_stability.conf"))
 }
+
+// ------------------------------------------------- protótipo WebView (interface web nos assets)
+
+// Copia `apps/tizen_web/dist` (gerado por `npm run build`) para `assets/web/`. Sem o `dist` o app Compose
+// compila igual (a Activity web só mostraria uma página vazia). Não roda o npm: gere o dist antes.
+val syncWebShellAssets = tasks.register<Sync>("syncWebShellAssets") {
+    group = "webshell"
+    description = "Copia o build web (apps/tizen_web/dist) para os assets do protótipo WebView."
+    from(rootDir.resolve("../tizen_web/dist"))
+    into(webShellAssetsDir.resolve("web"))
+}
+tasks.matching { it.name.matches(Regex("merge.*Assets")) }.configureEach { dependsOn(syncWebShellAssets) }
 
 // ---------------------------------------------------------------- Rust (cargo-ndk)
 

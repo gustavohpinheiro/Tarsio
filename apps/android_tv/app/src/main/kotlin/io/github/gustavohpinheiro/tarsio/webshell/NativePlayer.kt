@@ -1,0 +1,209 @@
+package io.github.gustavohpinheiro.tarsio.webshell
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.view.SurfaceView
+import android.webkit.JavascriptInterface
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Ponte `window.TarsioNative`: ExoPlayer desenhando numa SurfaceView ATRÁS do WebView transparente,
+ * no mesmo modelo do AVPlay (abrir/tocar/pausar/buscar/retângulo/faixas/eventos). Os métodos
+ * `@JavascriptInterface` chegam numa thread do WebView e saltam para a principal; os eventos voltam
+ * por `window.__tnNative.onPlayer(...)` (via `emit`, que recebe o JSON do evento).
+ */
+class NativePlayer(
+    private val context: Context,
+    private val surface: SurfaceView,
+    private val http: OkHttpClient,
+    private val emit: (String) -> Unit,
+    private val moveSurface: (Int, Int, Int, Int) -> Unit,
+    private val viewWidth: () -> Int,
+    private val exit: () -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private var player: ExoPlayer? = null
+    private var generation = 0
+    private var lastState = ""
+    private var lastQualityKey = ""
+
+    /** Instante (uptimeMillis) do pedido de abertura e do primeiro quadro, para as medições. */
+    @Volatile var openedAt = 0L
+    @Volatile var firstFrameMs = -1L
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            if (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING) {
+                val dur = if (p.duration == C.TIME_UNSET || p.isCurrentMediaItemLive) 0 else p.duration
+                emitEvent("time", "\"p\":${p.currentPosition},\"d\":$dur")
+            }
+            main.postDelayed(this, 500)
+        }
+    }
+
+    private fun emitEvent(type: String, body: String) {
+        emit("{\"t\":\"$type\",\"g\":$generation,$body}")
+    }
+
+    private fun state(v: String) {
+        if (v != lastState) {
+            lastState = v
+            emitEvent("state", "\"v\":\"$v\"")
+        }
+    }
+
+    private val listener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val p = player ?: return
+            when (playbackState) {
+                Player.STATE_BUFFERING -> state("buffering")
+                Player.STATE_READY -> {
+                    emitEvent("ready", "\"x\":0")
+                    state(if (p.playWhenReady) "playing" else "paused")
+                }
+                Player.STATE_ENDED -> state("ended")
+                else -> {}
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val p = player ?: return
+            if (p.playbackState == Player.STATE_READY) state(if (playWhenReady) "playing" else "paused")
+        }
+
+        override fun onRenderedFirstFrame() {
+            firstFrameMs = android.os.SystemClock.uptimeMillis() - openedAt
+            emitEvent("frame", "\"ms\":$firstFrameMs")
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            emitEvent("error", "\"msg\":${JSONObject.quote(error.errorCodeName)}")
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val list = JSONArray()
+            var idx = 0
+            for (g in tracks.groups) {
+                val kind = when (g.type) {
+                    C.TRACK_TYPE_AUDIO -> "audio"
+                    C.TRACK_TYPE_TEXT -> "subtitle"
+                    else -> { idx += g.length; continue }
+                }
+                for (i in 0 until g.length) {
+                    val f = g.getTrackFormat(i)
+                    list.put(
+                        JSONObject().put("index", idx).put("kind", kind).put("lang", f.language ?: "")
+                            .put("label", f.label ?: f.language ?: "").put("selected", g.isTrackSelected(i)),
+                    )
+                    idx++
+                }
+            }
+            emitEvent("tracks", "\"list\":$list")
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            val f = player?.videoFormat
+            val key = "${videoSize.width}x${videoSize.height}"
+            if (videoSize.width > 0 && key != lastQualityKey) {
+                lastQualityKey = key
+                emitEvent(
+                    "quality",
+                    "\"w\":${videoSize.width},\"h\":${videoSize.height},\"sar\":${videoSize.pixelWidthHeightRatio}," +
+                        "\"bitrate\":${f?.bitrate?.takeIf { it > 0 } ?: 0},\"codec\":${JSONObject.quote(f?.sampleMimeType ?: "")}",
+                )
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun playerOpen(gen: Int, url: String, optsJson: String) {
+        main.post {
+            release()
+            generation = gen
+            lastState = ""
+            lastQualityKey = ""
+            openedAt = android.os.SystemClock.uptimeMillis()
+            firstFrameMs = -1
+            val o = try { JSONObject(optsJson) } catch (_: Exception) { JSONObject() }
+            val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
+            val live = o.optBoolean("live", false)
+            val bufMs = o.optInt("bufferMs", 0).coerceIn(0, 60_000)
+            val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(http).setUserAgent(ua))
+            val minBuf = if (live && bufMs > 0) bufMs.coerceAtLeast(1500) else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
+            val load = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(minBuf, maxOf(minBuf, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS), 1000, 2000)
+                .build()
+            val p = ExoPlayer.Builder(context).setMediaSourceFactory(factory).setLoadControl(load).build()
+            p.addListener(listener)
+            p.setVideoSurfaceView(surface)
+            p.setMediaItem(MediaItem.fromUri(url))
+            val start = o.optLong("startMs", 0)
+            if (start > 0) p.seekTo(start)
+            p.playWhenReady = true
+            p.prepare()
+            player = p
+            state("loading")
+            main.postDelayed(ticker, 500)
+        }
+    }
+
+    @JavascriptInterface fun playerPlay() { main.post { player?.play() } }
+    @JavascriptInterface fun playerPause() { main.post { player?.pause() } }
+    @JavascriptInterface fun playerStop() { main.post { release() } }
+    @JavascriptInterface fun playerSeek(ms: Double) { main.post { player?.seekTo(ms.toLong()) } }
+
+    @JavascriptInterface
+    fun playerRect(x: Int, y: Int, w: Int, h: Int, cssWidth: Int) {
+        main.post {
+            // pixels CSS -> pixels reais: a largura do WebView dividida pela largura CSS do viewport
+            val f = if (cssWidth > 0) viewWidth().toFloat() / cssWidth else 1f
+            moveSurface(Math.round(x * f), Math.round(y * f), Math.round(w * f), Math.round(h * f))
+        }
+    }
+
+    @JavascriptInterface
+    fun playerSelectTrack(kind: String, index: Int) {
+        main.post {
+            val p = player ?: return@post
+            val want = if (kind == "audio") C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+            var idx = 0
+            for (g in p.currentTracks.groups) {
+                if (g.type != C.TRACK_TYPE_AUDIO && g.type != C.TRACK_TYPE_TEXT) { idx += g.length; continue }
+                for (i in 0 until g.length) {
+                    if (idx == index && g.type == want) {
+                        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i)).build()
+                        return@post
+                    }
+                    idx++
+                }
+            }
+        }
+    }
+
+    @JavascriptInterface fun exitApp() { main.post { exit() } }
+
+    fun release() {
+        main.removeCallbacks(ticker)
+        player?.let {
+            it.removeListener(listener)
+            it.release()
+        }
+        player = null
+    }
+}

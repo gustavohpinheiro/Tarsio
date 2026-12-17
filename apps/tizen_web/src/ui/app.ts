@@ -24,7 +24,8 @@ import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
-import { createPlayer } from '../player';
+import { createPlayer, isNativeVideo } from '../player';
+import { androidBridge } from '../player/android';
 import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
@@ -379,12 +380,12 @@ export class App implements Ctx {
     const host = document.getElementById('video-host') as HTMLElement;
     adapter.init(host);
     adapter.setVideoPosition?.(this.prefs().videoPosition ?? 'auto');
-    document.body.classList.toggle('native-video', adapter.name === 'avplay');
+    document.body.classList.toggle('native-video', isNativeVideo(adapter.name));
     this.playback = new PlaybackController({
       core,
       net: this.net,
       adapter,
-      onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', adapter.name === 'avplay' && visible),
+      onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', isNativeVideo(adapter.name) && visible),
       ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
@@ -1538,7 +1539,9 @@ export class App implements Ctx {
     this.playback.saveProgress(true);
     const t = (window as unknown as { tizen?: { application?: { getCurrentApplication(): { exit(): void } } } }).tizen;
     try {
-      if (t?.application) t.application.getCurrentApplication().exit();
+      const native = androidBridge();
+      if (native?.exitApp) native.exitApp();
+      else if (t?.application) t.application.getCurrentApplication().exit();
       else if (!isTizen()) window.close();
     } catch {
       /* ignorado */

@@ -1,6 +1,6 @@
 /** Escala do palco 1920x1080 para o viewport e conversão de coordenadas para o vídeo nativo. */
 
-import type { Rect } from '../player/adapter';
+import { isNativeVideo, type Rect } from '../player/adapter';
 
 export const BASE_W = 1920;
 export const BASE_H = 1080;
@@ -80,7 +80,7 @@ export function toScreenRect(r: Rect, m: StageMetrics = metrics): Rect {
  * já recebe coordenadas base (converter de novo escalaria duas vezes).
  */
 export function rectMapperFor(adapterName: string, m?: () => StageMetrics): (r: Rect) => Rect {
-  return adapterName === 'avplay' ? (r) => toScreenRect(r, m ? m() : metrics) : (r) => r;
+  return isNativeVideo(adapterName) ? (r) => toScreenRect(r, m ? m() : metrics) : (r) => r;
 }
 
 /** Retângulo de um elemento em coordenadas base do palco. */
