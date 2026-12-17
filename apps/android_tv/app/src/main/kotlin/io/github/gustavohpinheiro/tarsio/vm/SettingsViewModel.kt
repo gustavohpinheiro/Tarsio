@@ -302,12 +302,15 @@ class SettingsViewModel(
         val source = core.state.value.sources.firstOrNull { it.id == id }
         val kind = source?.kind
         // a URL mostrada vem mascarada: igual ao mostrado = mantém a guardada; parcial com *** = recusa
-        val finalUrl = if (source != null && kind != uniffi.iptv_ffi.SourceType.M3U_FILE) {
-            resolveEditedUrl(source.url, url) ?: run { showMessage(CoreError.SOURCE_URL_MASKED); return }
-        } else url
+        val finalUrl: String
+        if (source != null && kind != uniffi.iptv_ffi.SourceType.M3U_FILE) {
+            val resolved = resolveEditedUrl(source.url, url)
+            if (resolved == null) { showMessage(CoreError.SOURCE_URL_MASKED); return }
+            finalUrl = resolved
+        } else finalUrl = url
         if (kind != uniffi.iptv_ffi.SourceType.M3U_FILE && rejectInvalidUrl(finalUrl)) return
         if (kind == uniffi.iptv_ffi.SourceType.XTREAM && user != null && user.isBlank()) { showMessage(CoreError.SOURCE_USER_MISSING); return }
-        if (kind == uniffi.iptv_ffi.SourceType.XTREAM && passwordRequired(source.username, user, password)) { showMessage(CoreError.SOURCE_PASSWORD_NEEDED); return }
+        if (kind == uniffi.iptv_ffi.SourceType.XTREAM && passwordRequired(source?.username, user, password)) { showMessage(CoreError.SOURCE_PASSWORD_NEEDED); return }
         updateSourceChecked(id, name, finalUrl, user, password, userAgent, ok, altServer, refreshHours)
     }
 
