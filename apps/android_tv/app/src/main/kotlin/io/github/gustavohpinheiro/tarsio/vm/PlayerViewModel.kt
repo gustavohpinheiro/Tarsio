@@ -13,6 +13,8 @@ import io.github.gustavohpinheiro.tarsio.player.PlayerFault
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,6 +85,8 @@ data class PlayerUiState(
     val diagnosticKind: String = "unknown",
     val connectionWarning: Boolean = false,
     val accessDenied: Boolean = false,
+    /** Aviso de borda de série (último/primeiro episódio, lista indisponível). */
+    val episodeNote: EpisodeNote = EpisodeNote.None,
 ) {
     val isLive: Boolean get() = item?.kind == MediaKind.LIVE && !catchup
 }
@@ -143,6 +147,26 @@ class PlayerViewModel(
     /** Abre [item] com a [queue] de onde ele veio (CH± e próximo episódio). */
     fun open(item: MediaItem, queue: List<MediaItem> = listOf(item), resume: ResumeChoice = ResumeChoice.Ask) {
         _state.update { it.copy(invertChannels = core.prefGet("player.invert_channels") == "1", autoNextEpisode = core.autoNextEpisode()) }
+        openJob?.cancel()
+        stepJob?.cancel()
+        pendingIndex = null
+        val series = item.parentId
+        if (item.kind == MediaKind.EPISODE && queue.size <= 1 && series != null) {
+            // Episódio solto (continuar/Home): busca a lista ANTES de tocar, em sequência e com nada tocando (1 conexão).
+            port.stop()
+            _state.update { it.copy(item = item, loading = true, message = null, fault = null, queueSize = 1) }
+            openJob = viewModelScope.launch {
+                val pending = async(io) { runCatching { core.seriesInfo(item.sourceId, series) }.getOrNull() }
+                val info = withTimeoutOrNull(EPISODE_LIST_TIMEOUT_MS) { pending.await() }
+                val list = info?.seasons?.let { s -> orderedEpisodes(s.map { it.number.toInt() to it.episodes }) }.orEmpty()
+                openQueue(item, if (list.any { it.id == item.id }) list else listOf(item), resume)
+            }
+            return
+        }
+        openQueue(item, queue, resume)
+    }
+
+    private fun openQueue(item: MediaItem, queue: List<MediaItem>, resume: ResumeChoice) {
         this.queue = queue.ifEmpty { listOf(item) }
         index = this.queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
         _state.update { it.copy(queueSize = this.queue.size, message = null) }
@@ -349,6 +373,40 @@ class PlayerViewModel(
     }
 
     fun skipIntro() { _state.value.introTargetMs?.let(port::seekTo) }
+
+    private var noteJob: Job? = null
+    private var stepJob: Job? = null
+    private var pendingIndex: Int? = null
+    private var openJob: Job? = null
+
+    private fun note(code: EpisodeNote) {
+        _state.update { it.copy(episodeNote = code) }
+        noteJob?.cancel()
+        noteJob = viewModelScope.launch { delay(2_500); _state.update { it.copy(episodeNote = EpisodeNote.None) } }
+    }
+
+    /**
+     * CH±/Cima/Baixo em série: episódio vizinho sem dar a volta; nas bordas só avisa. Usa só a fila já carregada
+     * (nenhuma conexão extra) e junta toques rápidos num único episódio, aberto após [EPISODE_STEP_DEBOUNCE_MS].
+     */
+    fun stepSeries(forward: Boolean) {
+        val delta = if (forward != _state.value.invertChannels) 1 else -1
+        if (queue.size <= 1) { note(EpisodeNote.Unavailable); return }
+        when (val r = stepEpisode(queue.size, pendingIndex ?: index, delta)) {
+            is EpisodeStep.To -> {
+                pendingIndex = r.index
+                stepJob?.cancel()
+                stepJob = viewModelScope.launch {
+                    delay(EPISODE_STEP_DEBOUNCE_MS)
+                    val i = pendingIndex
+                    pendingIndex = null
+                    if (i != null && i != index && i in queue.indices) { index = i; start(queue[i], null) }
+                }
+            }
+            EpisodeStep.Last -> note(EpisodeNote.Last)
+            EpisodeStep.First -> note(EpisodeNote.First)
+        }
+    }
 
     private fun step(delta: Int) {
         if (queue.size <= 1) return
@@ -718,6 +776,9 @@ class PlayerViewModel(
         if (!keepLivePreview || _state.value.item?.kind != MediaKind.LIVE) port.stop()
         _state.value = PlayerUiState(reconnectMax = core.playbackRetryCount())
         queue = emptyList()
+        openJob?.cancel()
+        stepJob?.cancel()
+        pendingIndex = null
         retryAttempt = 0
     }
 

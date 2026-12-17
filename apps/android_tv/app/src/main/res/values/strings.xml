@@ -135,6 +135,9 @@
     <string name="resume_title">Continuar assistindo?</string>
     <string name="resume_start">Do início</string>
     <string name="player_reconnecting" formatted="true">Reconectando… (tentativa %1$d de %2$d)</string>
+    <string name="player_last_episode">Último episódio</string>
+    <string name="player_first_episode">Primeiro episódio</string>
+    <string name="player_episodes_unavailable">Lista de episódios indisponível</string>
     <string name="player_next_episode">Próximo episódio</string>
     <string name="player_close">Fechar</string>
     <string name="player_play_pause">Pausar / continuar</string>

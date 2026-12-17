@@ -108,7 +108,7 @@ function setup() {
   const adapter = { position: () => 100000, duration: () => 1000000, seekTo, selectTrack };
   let hasNext = false;
   const nextEpisodeOf = vi.fn(async () => hasNext ? { id: 'next' } : null);
-  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
+  const playback = { live: false, state: 'playing', reconnecting: 0, currentId: 'id', adapter, tracks: () => tracks, stepEpisodeCached: (id: string, dir: 1 | -1) => { const ids = ['ep:series:1', 'ep:series:2', 'ep:series:3']; const j = ids.indexOf(id) + dir; return j < 0 ? { item: null, edge: 'first' } : j >= ids.length ? { item: null, edge: 'last' } : { item: { id: ids[j] }, edge: null }; }, nextEpisodeCached: () => hasNext ? { id: 'next' } : null, providerBusy: () => ['playing', 'paused', 'buffering', 'loading'].includes(playback.state), nextEpisodeOf: nextEpisodeOf, onChange: () => () => {}, onFinished: () => () => {}, togglePause: vi.fn(), seekBy, saveProgress: vi.fn(), stopAll: vi.fn() };
   const ctx = { playback, modal, dispatch, core: { raw: seekEngine, item: (id: string) => id === 'series' ? {} : null }, playItem: vi.fn(), prefs: () => prefs, savePrefs, snap: () => ({ session: { channel: { id: 'id', name: 'Filme', live: false, catchup_days: 0 } } }), nowSec: () => 0, resume: { get: () => undefined }, toast: vi.fn() } as unknown as Ctx;
   const screen = new PlayerScreen(ctx); screen.onShow();
   const key = (k: Parameters<PlayerScreen['onKey']>[0]) => { if (modal.open) { screen.modalKey(); modal.onKey(k); } else screen.onKey(k); };
@@ -125,6 +125,21 @@ describe('próximo episódio durante a reprodução', () => {
     expect(t.playback.nextEpisodeOf).toHaveBeenCalled();
   });
 });
+describe('CH+/CH− em série', () => {
+  it('junta toques rápidos num só episódio, respeita inverter teclas e avisa na borda', () => {
+    const t = setup(); t.playback.currentId = 'ep:series:1';
+    t.key('ch_up'); t.key('ch_up');
+    expect(t.ctx.playItem).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(600);
+    expect(t.ctx.playItem).toHaveBeenCalledTimes(1);
+    expect(t.ctx.playItem).toHaveBeenCalledWith('ep:series:3');
+    t.playback.currentId = 'ep:series:3'; t.key('ch_up');
+    expect(t.ctx.playItem).toHaveBeenCalledTimes(1);
+    expect((t.screen.el as unknown as FakeElement).querySelector('.player-corner-note')?.textContent).toBe('Último episódio');
+    t.prefs.invertChannelKeys = true; t.key('ch_up'); vi.advanceTimersByTime(600);
+    expect(t.ctx.playItem).toHaveBeenLastCalledWith('ep:series:2');
+  });
+});
 describe('OSD com player falso', () => {
   it('reutiliza o indicador ao mudar o percentual de buffer', () => {
     vi.stubGlobal('requestAnimationFrame', () => 0);
@@ -134,7 +149,7 @@ describe('OSD com player falso', () => {
     const status = (t.screen.el as unknown as FakeElement).querySelector('.player-status')!;
     const indicator = status.querySelector('.loading-indicator');
     expect(indicator).not.toBeNull();
-    percent = 35; t.screen.refresh();
+    percent = 35; vi.setSystemTime(Date.now() + 600); t.screen.refresh();
     expect(status.querySelector('.loading-indicator')).toBe(indicator);
     expect(indicator?.querySelector('.loading-label')?.textContent).toContain('35%');
     t.screen.onHide();

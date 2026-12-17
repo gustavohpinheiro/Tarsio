@@ -42,6 +42,8 @@ data class PlayerStatus(
     val textEnabled: Boolean = false,
     val quality: String = "",
     val statistics: String = "",
+    /** Carregamento estimado (0 a 100) enquanto `buffering`; `null` sem estimativa. */
+    val bufferPercent: Int? = null,
 )
 
 /**
@@ -61,6 +63,23 @@ class PlaybackController(
     private var exo: ExoPlayer? = null
     private var currentInfo: PlaybackInfo? = null
     private var currentBufferMs = 0
+    private var rendered = false
+    private val percentThrottle = PercentThrottle(500)
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var polling = false
+    private val pollPercent = object : Runnable {
+        override fun run() {
+            polling = false
+            val p = exo ?: return
+            if (p.playbackState != Player.STATE_BUFFERING) return
+            val target = if (rendered) currentBufferMs.toLong() * 2 else currentBufferMs.toLong().coerceAtLeast(500)
+            // Ainda carregando: nunca mostra 100% (limite de 99% até sair do buffering).
+            val pct = percentThrottle.next(bufferPercent(p.bufferedPosition - p.currentPosition, target.coerceAtLeast(1_000)).coerceAtMost(99), android.os.SystemClock.uptimeMillis())
+            if (_status.value.bufferPercent != pct) _status.value = _status.value.copy(bufferPercent = pct)
+            schedulePoll()
+        }
+    }
+    private fun schedulePoll() { if (!polling) { polling = true; handler.postDelayed(pollPercent, 500) } }
     private val subtitleOffsetUs = AtomicLong(0)
 
     private val _status = MutableStateFlow(PlayerStatus())
@@ -169,12 +188,15 @@ class PlaybackController(
         }
         val hdr = if (core.videoHdr("{\"transfer\":\"$transfer\"}")) "HDR" else ""
         val quality = listOf(resolution, codec, hdr).filter { it.isNotBlank() }.joinToString(" · ")
+        if (p.isPlaying) rendered = true
+        if (p.playbackState == Player.STATE_BUFFERING) schedulePoll() else percentThrottle.next(null, 0)
         _status.value = PlayerStatus(
             active = currentInfo != null,
             quality = quality,
             statistics = listOf("${size.width} × ${size.height}", format?.sampleMimeType ?: "", "${format?.bitrate ?: 0} bit/s").joinToString(" · "),
             playing = p.isPlaying,
             buffering = p.playbackState == Player.STATE_BUFFERING,
+            bufferPercent = _status.value.bufferPercent.takeIf { p.playbackState == Player.STATE_BUFFERING },
             ended = p.playbackState == Player.STATE_ENDED,
             fault = _status.value.fault.takeIf { p.playerError != null },
             audio = opts(C.TRACK_TYPE_AUDIO),
@@ -208,7 +230,10 @@ class PlaybackController(
             .setDefaultRequestProperties(extra)
             .apply { if (ua != null) setUserAgent(ua) }
         p.setMediaSource(DefaultMediaSourceFactory(context).setDataSourceFactory(http).createMediaSource(MediaItem.fromUri(info.url)))
+        rendered = false
+        percentThrottle.next(null, 0)
         _status.value = PlayerStatus(active = true, buffering = true)
+        schedulePoll()
         if (!runCatching { core.confirmPlayback(info.kind, info.sourceId, info.itemId, info.accessTicket) }.getOrDefault(false)) { stop(); return false }
         p.prepare()
         if (info.resumeSecs > 0) p.seekTo(info.resumeSecs * 1000)

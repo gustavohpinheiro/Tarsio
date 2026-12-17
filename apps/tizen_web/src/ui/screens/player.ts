@@ -10,6 +10,7 @@ import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
+import { PercentThrottle, STEP_DEBOUNCE_MS } from '../../player/buffering';
 import { streamType, type AspectMode } from '../../player/adapter';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import type { Ctx, Screen } from '../ctx';
@@ -70,6 +71,11 @@ export class PlayerScreen implements Screen {
   private subtitleLastPos = 0;
   private subtitleEnabled = true;
   private subtitleStyleKey = '';
+  private stepTarget: string | null = null;
+  private stepTimer: ReturnType<typeof setTimeout> | undefined;
+  private cornerNote = h('div', { class: 'player-corner-note' });
+  private cornerTimer: ReturnType<typeof setTimeout> | undefined;
+  private pctThrottle = new PercentThrottle(500);
   private skipHint = h('div', { class: 'intro-skip-hint', text: tr('series.skip_hint') });
   private nextCard = h('div', { class: 'next-episode-card' });
   private nextText = h('div');
@@ -161,13 +167,14 @@ export class PlayerScreen implements Screen {
     this.nextCard.appendChild(this.nextText); this.nextCard.appendChild(this.nextNow); this.nextCard.appendChild(this.nextCancel);
     this.nextCard.style.display = 'none';
     this.skipHint.addEventListener('click', e => { e.stopPropagation(); this.skipIntro(); });
-    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.skipHint, this.nextCard, this.osd);
+    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.osd);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
     this.el.addEventListener('mousemove', () => this.pokeOsd());
     this.el.addEventListener('click', () => {
       if (!ctx.playback.live) ctx.playback.togglePause();
       this.showOsd();
     });
+    this.cornerNote.style.display = 'none';
     this.draw();
   }
 
@@ -188,6 +195,10 @@ export class PlayerScreen implements Screen {
     if (this.tick && !this.sleepDeadline && !this.sleepAtEnd) { clearInterval(this.tick); this.tick = undefined; }
     if (this.subtitleTick) clearInterval(this.subtitleTick);
     this.subtitleQueue.clear();
+    if (this.cornerTimer) clearTimeout(this.cornerTimer);
+    if (this.stepTimer) clearTimeout(this.stepTimer);
+    this.stepTimer = undefined; this.stepTarget = null;
+    this.cornerNote.style.display = 'none';
     this.nextId = null; this.nextFor = null; this.nextCard.style.display = 'none';
     if (this.seekTimer) clearTimeout(this.seekTimer);
     if (this.osdTimer) clearTimeout(this.osdTimer);
@@ -234,16 +245,21 @@ export class PlayerScreen implements Screen {
     if (st === 'error' && this.last.errorState !== st) this.showOsd();
     this.last.errorState = st;
     let msg = '';
+    let base = '';
     if (pb.reconnecting > 0) msg = tr('player.reconnecting', pb.reconnecting, pb.maxRetries);
     else if (st === 'error') msg = pb.errorMessage();
-    else if (st === 'loading') msg = tr('player.connecting');
-    else if (st === 'buffering') {
-      const pct = pb.adapter.bufferPercent?.();
-      msg = tr('player.buffering') + (pct == null ? '' : ' ' + Math.round(pct) + '%');
-    }
+    else if (st === 'loading' || st === 'buffering') {
+      const pct = this.pctThrottle.next(pb.adapter.bufferPercent?.() ?? null, Date.now());
+      base = tr(st === 'loading' ? 'player.connecting' : 'player.buffering');
+      msg = base + (pct == null ? '' : ' ' + pct + '%');
+    } else this.pctThrottle.reset();
     this.status.style.display = msg ? 'block' : 'none';
-    const statusKey = msg + ':' + st + ':' + pb.reconnecting;
-    if (this.last.status !== statusKey) {
+    const statusKey = (base || msg) + ':' + st + ':' + pb.reconnecting;
+    if (base && this.statusIndicator && this.last.status === statusKey) {
+      // só a porcentagem mudou: troca o texto sem refazer o indicador nem a animação do rótulo
+      const label = this.statusIndicator.querySelector('.loading-label');
+      if (label && label.textContent !== msg) label.textContent = msg;
+    } else if (this.last.status !== statusKey) {
       this.last.status = statusKey;
       if (msg && (st !== 'error' || pb.reconnecting > 0)) {
         if (!this.statusIndicator) {
@@ -487,6 +503,7 @@ export class PlayerScreen implements Screen {
       case 'pause': pb.adapter.pause(); return true;
       case 'ch_up': case 'ch_down':
         if (live) this.channelStep(k);
+        else if (this.seriesId()) this.stepEpisode(k);
         this.showOsd(); return true;
       case 'up': case 'down':
         if (k === 'down' && this.osdVisible && !live && !this.timeline && (this.focusedButton === this.btnRew || this.focusedButton === this.btnFwd)) { this.openSeekMenu(); return true; }
@@ -533,6 +550,38 @@ export class PlayerScreen implements Screen {
       default:
         return false;
     }
+  }
+
+  private noteCorner(text: string): void {
+    this.cornerNote.textContent = text;
+    this.cornerNote.style.display = 'block';
+    if (this.cornerTimer) clearTimeout(this.cornerTimer);
+    this.cornerTimer = setTimeout(() => { this.cornerNote.style.display = 'none'; }, 2500);
+  }
+
+  /**
+   * CH+/CH− no player de série: episódio seguinte/anterior (atravessa temporadas) com a lista já carregada, respeitando
+   * "inverter teclas de canal". Toques rápidos viram um só episódio, aberto após 500 ms (contas com 1 conexão).
+   */
+  private stepEpisode(key: 'ch_up' | 'ch_down'): void {
+    const pb = this.ctx.playback;
+    const from = this.stepTarget ?? pb.currentId;
+    if (!from) return;
+    const reversed = !!this.ctx.prefs?.().invertChannelKeys;
+    const dir: 1 | -1 = (key === 'ch_up') !== reversed ? 1 : -1;
+    const r = pb.stepEpisodeCached(from, dir);
+    if (r.item) {
+      this.stepTarget = r.item.id;
+      if (this.stepTimer) clearTimeout(this.stepTimer);
+      this.stepTimer = setTimeout(() => {
+        const id = this.stepTarget; this.stepTarget = null; this.stepTimer = undefined;
+        if (id && id !== pb.currentId) this.ctx.playItem(id);
+      }, STEP_DEBOUNCE_MS);
+      return;
+    }
+    if (r.edge === 'last') this.noteCorner(tr('player.last_episode'));
+    else if (r.edge === 'first') this.noteCorner(tr('player.first_episode'));
+    else this.noteCorner(tr('player.episodes_unavailable'));
   }
 
   private channelStep(key: 'ch_up' | 'ch_down'): void {

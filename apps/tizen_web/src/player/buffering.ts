@@ -20,3 +20,29 @@ export function bufferPlan(live: boolean, bufferMs: number): BufferPlan {
 export function modelFirstFrameSec(o: { connectSec: number; bitrateMbps: number; bandwidthMbps: number; playSec: number }): number {
   return o.connectSec + (o.playSec * o.bitrateMbps) / Math.max(0.1, o.bandwidthMbps);
 }
+
+/** Porcentagem de carregamento estimada: segundos já guardados à frente da posição contra o alvo do buffer (0 a 99: 100% só quando sai do buffering). */
+export function estimateBufferPercent(aheadSec: number, targetSec: number): number {
+  if (!(targetSec > 0) || !Number.isFinite(aheadSec)) return 0;
+  return Math.max(0, Math.min(99, Math.round((aheadSec / targetSec) * 100)));
+}
+
+/**
+ * Limita a frequência do número mostrado na tela: só troca depois de `minMs` desde a última troca, e só se o
+ * valor mudou. `null` (sem informação) zera e some o número.
+ */
+export class PercentThrottle {
+  private shown: number | null = null;
+  private at = 0;
+  constructor(private readonly minMs = 500) {}
+  next(pct: number | null, nowMs: number): number | null {
+    if (pct === null || !Number.isFinite(pct)) { this.shown = null; return null; }
+    const v = Math.max(0, Math.min(100, Math.round(pct)));
+    if (this.shown === null || (v !== this.shown && (nowMs - this.at >= this.minMs || v === 100))) { this.shown = v; this.at = nowMs; }
+    return this.shown;
+  }
+  reset(): void { this.shown = null; this.at = 0; }
+}
+
+/** Toques rápidos de CH+/CH− no player de série viram um só episódio, aberto depois deste intervalo (ms). */
+export const STEP_DEBOUNCE_MS = 500;
