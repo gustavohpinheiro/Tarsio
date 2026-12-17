@@ -42,6 +42,8 @@ object CoreError {
     const val GENERIC = "ERR:GENERIC"
     const val SOURCE_URL_INVALID = "ERR:SOURCE_URL_INVALID"
     const val SOURCE_USER_MISSING = "ERR:SOURCE_USER_MISSING"
+    const val SOURCE_URL_MASKED = "ERR:SOURCE_URL_MASKED"
+    const val SOURCE_PASSWORD_NEEDED = "ERR:SOURCE_PASSWORD_NEEDED"
 }
 
 /** Mapeia exceções tipadas da UniFFI para códigos de erro localizáveis sem ler texto português cru. */

@@ -24,6 +24,12 @@ export function nextVersion<T extends { id: string }>(versions: T[], tried: Set<
  * por sessão, e de novo só na próxima falha depois de um sucesso. Atualização que deu certo (inclusive
  * por um servidor alternativo que funciona) nunca avisa e zera a marca.
  */
+/** Diagnósticos em que um servidor alternativo pode ajudar. */
+const REACHABILITY = new Set(['dns', 'timeout', 'network', 'forbidden', 'provider_down', 'server_closed']);
+export function isReachabilityFailure(code: string | null | undefined): boolean {
+  return !!code && REACHABILITY.has(code);
+}
+
 export class AltOfferGate {
   private offered = new Set<string>();
 
@@ -32,9 +38,13 @@ export class AltOfferGate {
     this.offered.delete(id);
   }
 
-  /** A atualização falhou: `true` se deve avisar agora (marca como avisada). `busy` adia sem marcar. */
-  failed(id: string, enabled: boolean, busy: boolean): boolean {
-    if (!enabled || busy || this.offered.has(id)) return false;
+  /**
+   * A atualização falhou: `true` se deve avisar agora (marca como avisada). `busy` adia sem marcar.
+   * Só vale para falha de alcance do provedor (rede, DNS, tempo esgotado, 403, 5xx, bloqueio) e com
+   * internet: conta vencida, senha errada, lista inválida etc. não se resolvem com outro servidor.
+   */
+  failed(id: string, enabled: boolean, busy: boolean, code: string | null, online = true): boolean {
+    if (!enabled || busy || !online || !isReachabilityFailure(code) || this.offered.has(id)) return false;
     this.offered.add(id);
     return true;
   }

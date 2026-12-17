@@ -2000,13 +2000,16 @@ impl Engine {
             if st.first && m3u::invalid_payload_prefix(part) {
                 st.fatal = true;
             }
-            if st.first {
+            if st.first && last {
+                // arquivo inteiro: único caso em que vale detectar HLS
                 m3u::parse(part, st.base.as_ref())
+            } else if st.first {
+                m3u::parse_plain(part, st.base.as_ref())
             } else {
                 let mut buf = Vec::with_capacity(part.len() + 8);
                 buf.extend_from_slice(b"#EXTM3U\n");
                 buf.extend_from_slice(part);
-                m3u::parse(&buf, st.base.as_ref())
+                m3u::parse_plain(&buf, st.base.as_ref())
             }
         };
         st.carry.drain(..cut);

@@ -23,24 +23,53 @@ pub enum HlsKind {
     Media,
 }
 
-/// Decide pelo conteúdo se os bytes são uma playlist HLS.
+/// Começa com `prefix`, sem diferenciar maiúsculas e sem alocar.
+fn starts_ci(line: &str, prefix: &str) -> bool {
+    line.len() >= prefix.len() && line.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+/// Contém `needle` (ASCII), sem diferenciar maiúsculas e sem alocar.
+fn contains_ci(line: &str, needle: &str) -> bool {
+    line.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// `#EXTINF` típico de lista de canais: duração ≤ 0 (ao vivo) ou atributos `tvg-`/`group-title=`.
+/// Segmento HLS tem duração positiva e nenhum atributo.
+fn channel_style_extinf(line: &str) -> bool {
+    let rest = &line["#EXTINF:".len()..];
+    let token = rest.split([',', ' ', '\t']).next().unwrap_or("");
+    if token.trim().is_empty() {
+        return false; // linha cortada no fim do trecho lido: nada a concluir
+    }
+    let live = token.trim().parse::<f64>().map_or(true, |d| d <= 0.0);
+    live || contains_ci(rest, "tvg-") || contains_ci(rest, "group-title=")
+}
+
+/// Decide pelo conteúdo se os bytes são uma playlist HLS. Uma lista de canais (`#EXTINF` de
+/// canal) nunca é HLS, mesmo com uma etiqueta `#EXT-X-...` solta no meio.
 pub fn detect(bytes: &[u8]) -> Option<HlsKind> {
     let head = &bytes[..bytes.len().min(SNIFF)];
     let text = String::from_utf8_lossy(head);
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = lines.next()?.trim_start_matches('\u{feff}');
-    if !first.to_ascii_uppercase().starts_with("#EXTM3U") {
+    if !starts_ci(first, "#EXTM3U") {
         return None;
     }
+    let mut master = false;
     let mut media = false;
     for line in lines {
-        let up = line.to_ascii_uppercase();
-        if up.starts_with("#EXT-X-STREAM-INF") || up.starts_with("#EXT-X-I-FRAME-STREAM-INF") {
-            return Some(HlsKind::Master);
-        }
-        if up.starts_with("#EXT-X-TARGETDURATION") || up.starts_with("#EXT-X-MEDIA-SEQUENCE") {
+        if starts_ci(line, "#EXTINF:") {
+            if channel_style_extinf(line) {
+                return None;
+            }
+        } else if starts_ci(line, "#EXT-X-STREAM-INF") || starts_ci(line, "#EXT-X-I-FRAME-STREAM-INF") {
+            master = true;
+        } else if starts_ci(line, "#EXT-X-TARGETDURATION") || starts_ci(line, "#EXT-X-MEDIA-SEQUENCE") {
             media = true;
         }
+    }
+    if master {
+        return Some(HlsKind::Master);
     }
     media.then_some(HlsKind::Media)
 }

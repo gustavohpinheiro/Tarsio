@@ -1549,3 +1549,19 @@ fn lista_hls_vira_um_canal_mesmo_em_blocos_pequenos() {
     let r = e.load_m3u("m", master.as_bytes(), Some("http://cdn.invalid/tv/arena.m3u8")).unwrap();
     assert_eq!(r["live"], 1);
 }
+
+#[test]
+fn etiqueta_hls_solta_em_lista_de_canais_nao_derruba_a_carga_em_blocos() {
+    for at in [1usize, 5, 120] {
+        let mut t = String::from("#EXTM3U\n");
+        for i in 0..200 {
+            if i == at {
+                t.push_str("#EXT-X-TARGETDURATION:10\n");
+            }
+            t.push_str(&format!("#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"G\",Canal {i}\nhttp://s.invalid/live/{i}.ts\n"));
+        }
+        let mut e = Engine::new();
+        let r = e.load_m3u_chunked("l", t.as_bytes(), Some("http://cdn.invalid/lista.m3u"), 256).unwrap();
+        assert_eq!(r["live"], 200, "etiqueta em {at}");
+    }
+}

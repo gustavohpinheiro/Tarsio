@@ -1,5 +1,8 @@
 package io.github.gustavohpinheiro.tarsio
 
+import io.github.gustavohpinheiro.tarsio.core.CoreError
+import uniffi.iptv_ffi.SourceInfo
+import uniffi.iptv_ffi.SourceType
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.parseRecents
 import io.github.gustavohpinheiro.tarsio.core.pushRecent
@@ -535,14 +538,52 @@ class HomeContinueSettingsTest : VmTest() {
 
     @Test fun avisoDeServidorAlternativoUmaVezPorFonteAteUmSucesso() {
         val gate = io.github.gustavohpinheiro.tarsio.vm.AltOfferGate()
-        assertTrue(gate.failed("a", enabled = true, busy = false))
-        assertFalse(gate.failed("a", enabled = true, busy = false))
-        assertTrue(gate.failed("b", enabled = true, busy = false))
+        assertTrue(gate.failed("a", enabled = true, busy = false, code = "timeout"))
+        assertFalse(gate.failed("a", enabled = true, busy = false, code = "timeout"))
+        assertTrue(gate.failed("b", enabled = true, busy = false, code = "dns"))
         gate.ok("a") // atualizou (inclusive por servidor alternativo que funciona): nunca avisa
-        assertTrue(gate.failed("a", enabled = true, busy = false))
-        assertFalse(gate.failed("c", enabled = false, busy = false)) // lista desligada
-        assertFalse(gate.failed("c", enabled = true, busy = true)) // player aberto: adia sem gastar
-        assertTrue(gate.failed("c", enabled = true, busy = false))
+        assertTrue(gate.failed("a", enabled = true, busy = false, code = "forbidden"))
+        gate.forget("a") // fonte removida
+        assertTrue(gate.failed("a", enabled = true, busy = false, code = "network"))
+        assertFalse(gate.failed("c", enabled = false, busy = false, code = "timeout")) // lista desligada
+        assertFalse(gate.failed("c", enabled = true, busy = true, code = "timeout")) // player/diálogo: adia sem gastar
+        assertTrue(gate.failed("c", enabled = true, busy = false, code = "timeout"))
+    }
+
+    @Test fun avisoSoParaFalhaDeAlcanceEComInternet() {
+        val g = io.github.gustavohpinheiro.tarsio.vm.AltOfferGate()
+        for (code in listOf("dns", "timeout", "network", "forbidden", "provider_down", "server_closed")) assertTrue(code, io.github.gustavohpinheiro.tarsio.vm.isReachabilityFailure(code))
+        for (code in listOf("auth", "account_expired", "playlist_invalid", "offline", "unknown", "rate_limited", "removed", null)) {
+            assertFalse("$code", io.github.gustavohpinheiro.tarsio.vm.isReachabilityFailure(code))
+            assertFalse("$code", g.failed("x", enabled = true, busy = false, code = code))
+        }
+        assertFalse(g.failed("a", enabled = true, busy = false, code = "timeout", online = false)) // sem internet
+        assertTrue(g.failed("a", enabled = true, busy = false, code = "timeout", online = true))
+    }
+
+    @Test fun urlMascaraSegredosEMantemAGuardadaSeNaoMudou() {
+        val get = "http://l.invalid/get.php?username=ana&password=SEGREDO&type=m3u"
+        assertEquals("http://l.invalid/get.php?username=ana&password=***&type=m3u", io.github.gustavohpinheiro.tarsio.vm.maskUrl(get))
+        assertEquals("http://ana:***@l.invalid/a.m3u", io.github.gustavohpinheiro.tarsio.vm.maskUrl("http://ana:SEGREDO@l.invalid/a.m3u"))
+        assertEquals("http://l.invalid:80/live/ana/***/12.ts", io.github.gustavohpinheiro.tarsio.vm.maskUrl("http://l.invalid:80/live/ana/SEGREDO/12.ts"))
+        assertEquals("http://l.invalid/a.m3u", io.github.gustavohpinheiro.tarsio.vm.maskUrl("http://l.invalid/a.m3u"))
+        assertEquals(get, io.github.gustavohpinheiro.tarsio.vm.resolveEditedUrl(get, io.github.gustavohpinheiro.tarsio.vm.maskUrl(get)))
+        assertNull(io.github.gustavohpinheiro.tarsio.vm.resolveEditedUrl(get, "http://outro.invalid/get.php?password=***"))
+        assertEquals("http://outro.invalid/x?password=NOVA", io.github.gustavohpinheiro.tarsio.vm.resolveEditedUrl(get, "http://outro.invalid/x?password=NOVA"))
+    }
+
+    @Test fun trocarUsuarioExigeSenhaMasTrocarSoOHostMantem() = runTest(dispatcher) {
+        assertTrue(io.github.gustavohpinheiro.tarsio.vm.passwordRequired("ana", "bia", null))
+        assertFalse(io.github.gustavohpinheiro.tarsio.vm.passwordRequired("ana", "bia", "nova"))
+        assertFalse(io.github.gustavohpinheiro.tarsio.vm.passwordRequired("ana", "ana", null))
+        val c = StubCore()
+        c.state.value = snapshot().copy(sources = listOf(SourceInfo("s", "Painel", SourceType.XTREAM, "https://p.invalid", "ana", null, null, false, null, null)))
+        val vm = SettingsViewModel(c, dispatcher)
+        vm.updateSource("s", "Painel", "https://p.invalid", "bia", null, null, "ok"); advanceUntilIdle()
+        assertEquals(CoreError.SOURCE_PASSWORD_NEEDED, vm.ui.value.message)
+        assertFalse(c.calls.any { it.startsWith("updateSource:") })
+        vm.updateSource("s", "Painel", "https://novo-dns.invalid", "ana", null, null, "ok"); advanceUntilIdle() // só o host
+        assertTrue(c.calls.any { it.startsWith("updateSource:s") })
     }
 }
 

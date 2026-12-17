@@ -454,11 +454,13 @@
     <string name="player_statistics">Statistics</string>
     <string name="source_url_invalid">Enter a valid http(s) URL.</string>
     <string name="fault_server_closed">The server closed the connection before the download finished. Try again.</string>
+    <string name="source_url_masked">The URL has hidden parts (***): leave it as is or type the full URL.</string>
+    <string name="source_password_needed">When changing the user, also type the password.</string>
     <string name="source_user_missing">Enter the source username.</string>
     <string name="source_edit_title">Edit list</string>
     <string name="field_refresh_hours">Refresh (1 = on open, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>
     <string name="alt_offer_later">Not now</string>
     <string name="alt_offer_none">Could not update the list (%1$s). If the indisponível, add an alternative server.</string>
-    <string name="alt_offer_have">Could not update the list (%1$s), not even through the saved alternative server. Check its address.</string>
+    <string name="alt_offer_have">Could not update the list (%1$s), not even through the saved alternative server. Check its address or remove the alternative.</string>
 </resources>

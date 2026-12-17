@@ -70,7 +70,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.core.CoreError
 import io.github.gustavohpinheiro.tarsio.vm.AltOffer
-import io.github.gustavohpinheiro.tarsio.vm.AltOfferGate
+import io.github.gustavohpinheiro.tarsio.vm.isReachabilityFailure
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.readThemePref
@@ -374,25 +374,29 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
     }
 
     // lista que não recarregou: aviso sugerindo servidor alternativo (uma vez por fonte até um sucesso)
-    val altGate = remember { AltOfferGate() }
+    val altGate = settingsVm.altOffers
     var altOffer by remember { mutableStateOf<AltOffer?>(null) }
+    var altCandidate by remember { mutableStateOf<AltOffer?>(null) }
+    val appContext = LocalContext.current.applicationContext
     LaunchedEffect(core) {
         var wasRunning = false
         var imdbUpdate: kotlinx.coroutines.Job? = null
         var tmdbUpdate: kotlinx.coroutines.Job? = null
         core.events.collect { event ->
-            if (event is uniffi.iptv_ffi.EngineEvent.SourceRefreshed) altGate.ok(event.sourceId)
-            if (event is uniffi.iptv_ffi.EngineEvent.SourceRefreshFailed) {
-                val offer = withContext(Dispatchers.IO) {
+            if (event is uniffi.iptv_ffi.EngineEvent.SourceRefreshed) {
+                altGate.ok(event.sourceId)
+                if (altCandidate?.sourceId == event.sourceId) altCandidate = null
+            }
+            if (event is uniffi.iptv_ffi.EngineEvent.SourceRefreshFailed && isReachabilityFailure(event.code)) {
+                // candidato: quem decide (e adia se houver outro diálogo/player) é o efeito mais abaixo
+                altCandidate = withContext(Dispatchers.IO) {
                     runCatching {
-                        val enabled = core.sourceEnabled(event.sourceId)
                         val name = core.state.value.sources.firstOrNull { it.id == event.sourceId }?.name
-                        if (name != null && altGate.failed(event.sourceId, enabled, busy = route == Route.Player || altOffer != null)) {
-                            AltOffer(event.sourceId, name, core.altServer(event.sourceId) != null, event.code, core.sanitizeSourceError(event.message).take(160))
+                        if (name != null && core.sourceEnabled(event.sourceId)) {
+                            AltOffer(event.sourceId, name, core.altServer(event.sourceId) != null, event.code, core.sanitizeSourceError(event.message).take(160), isOnline(appContext))
                         } else null
                     }.getOrNull()
                 }
-                if (offer != null) altOffer = offer
             }
             if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged && imdbUpdate?.isActive != true) {
                 imdbUpdate = launch {
@@ -594,6 +598,16 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         )
     }
 
+    val settingsFormOpen by settingsVm.formOpen.collectAsState()
+    val altBusy = route == Route.Player || altOffer != null || homePinLink != null || profilePickerOpen ||
+        (!offered && home.loaded && last != null && route == Route.Home) || settingsFormOpen
+    LaunchedEffect(altCandidate, altBusy) {
+        val c = altCandidate ?: return@LaunchedEffect
+        if (altGate.failed(c.sourceId, enabled = true, busy = altBusy, code = c.code, online = c.online)) {
+            altOffer = c
+            altCandidate = null
+        } else if (!altBusy) altCandidate = null // não elegível (offline/já avisado): descarta
+    }
     altOffer?.let { offer ->
         val reason = sourceFailureResource(offer.code)?.let { stringResource(it) } ?: offer.reason
         ChoiceDialog(
@@ -868,3 +882,10 @@ private fun ProfilePickerDialog(
         }
     }
 }
+
+/** Há internet? (sem rede, falha de lista não sugere servidor alternativo). Sem permissão/serviço: assume que há. */
+private fun isOnline(context: android.content.Context): Boolean = runCatching {
+    val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching true
+    val network = cm.activeNetwork ?: return@runCatching false
+    cm.getNetworkCapabilities(network)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+}.getOrDefault(true)

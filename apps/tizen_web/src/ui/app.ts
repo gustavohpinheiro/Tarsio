@@ -844,23 +844,26 @@ export class App implements Ctx {
   }
   private lastEntry = false;
   private altOffers = new AltOfferGate();
+  sourceRemoved(id: string): void { this.altOffers.forget(id); }
 
   /**
    * Playlist não recarregou: aviso sugerindo servidor alternativo (uma vez por fonte até a próxima falha
    * depois de um sucesso). OK (padrão) abre a edição da fonte já no campo do servidor alternativo.
    * O texto usa só o diagnóstico/erro já sem credenciais.
    */
-  private offerAltServer(id: string, sanitized: string): void {
+  private offerAltServer(id: string, sanitized: string, raw: string): void {
     const source = this.core.snapshot().sources.find((s) => s.id === id);
     if (!source) return;
     const busy = this.core.snapshot().screen === 'player' || this.modal.open;
-    if (!this.altOffers.failed(id, isListEnabled(this.core.raw, id), busy)) return;
+    const diagnosis = diagnosticKey(this.core.raw, raw);
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (!this.altOffers.failed(id, isListEnabled(this.core.raw, id), busy, diagnosis, online)) return;
     const hasAlt = !!this.prefs().altServers?.[id];
-    const diagnosis = diagnosticKey(this.core.raw, sanitized);
     const reason = diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(sanitized);
     this.modal.confirm(tr(hasAlt ? 'altoffer.have' : 'altoffer.none', source.name, reason), () => {
       this.go('settings');
-      new SettingsScreen(this).editSource(id, 'alt');
+      const screen = this.screen;
+      if (screen instanceof SettingsScreen) screen.editSource(id, 'alt');
     }, tr('common.ok'), true, tr('altoffer.later'));
   }
   private wasPlaying = false;
@@ -909,7 +912,7 @@ export class App implements Ctx {
         const errors = this.store.load<Record<string, string>>('source_errors', {});
         errors[e.sourceId] = this.core.raw.sanitize_source_error?.(e.message) ?? e.message;
         this.store.save('source_errors', errors);
-        this.offerAltServer(e.sourceId, errors[e.sourceId]);
+        this.offerAltServer(e.sourceId, errors[e.sourceId], e.message);
         this.refresh();
       }
     }

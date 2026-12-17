@@ -1116,6 +1116,7 @@ export class SettingsScreen extends MainScreen {
       for (const key of Object.keys(channels)) if (key.startsWith(id + ':')) delete channels[key];
       this.ctx.savePrefs({ xtreamFormats: formats, xtreamChannelFormats: channels });
       this.ctx.dispatch({ type: 'remove_source', id });
+      this.ctx.sourceRemoved?.(id);
       this.ctx.loader.forget(id);
       const fetched = this.ctx.store.load<Record<string, number>>('fetched', {});
       if (id in fetched) {

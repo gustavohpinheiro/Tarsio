@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -78,6 +79,7 @@ import kotlinx.coroutines.launch
 import uniffi.iptv_ffi.CategoryInfo
 import uniffi.iptv_ffi.ChildCategoryGrant
 import uniffi.iptv_ffi.ChildCategoryOption
+import io.github.gustavohpinheiro.tarsio.vm.maskUrl
 import uniffi.iptv_ffi.EngineEvent
 import uniffi.iptv_ffi.MediaKind
 import uniffi.iptv_ffi.ProfileInfo
@@ -156,6 +158,8 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             if (it is EngineEvent.SourceRefreshed || it is EngineEvent.SourceRefreshFailed) vm.load()
         }
     }
+    LaunchedEffect(form) { vm.formOpen.value = form != Form.None }
+    DisposableEffect(Unit) { onDispose { vm.formOpen.value = false } }
     // aviso de falha da lista (OK): abre a edição da fonte já no campo do servidor alternativo
     val pendingEdit by vm.pendingEdit.collectAsState()
     LaunchedEffect(pendingEdit, snap.sources) {
@@ -1231,7 +1235,7 @@ private fun SourceDialog(
 ) {
     val colors = TarsioTheme.colors
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
-    var url by remember { mutableStateOf(source?.url.orEmpty()) }
+    var url by remember { mutableStateOf(source?.url?.let { maskUrl(it) }.orEmpty()) }
     var user by remember { mutableStateOf(source?.username.orEmpty()) }
     var pw by remember { mutableStateOf("") }
     var ua by remember { mutableStateOf(source?.userAgent.orEmpty()) }

@@ -454,11 +454,13 @@
     <string name="player_statistics">Estadísticas</string>
     <string name="source_url_invalid">Introduce una URL http(s) válida.</string>
     <string name="fault_server_closed">El servidor cerró la conexión antes de terminar la descarga. Inténtalo de nuevo.</string>
+    <string name="source_url_masked">La URL tiene partes ocultas (***): déjela igual o escriba la URL completa.</string>
+    <string name="source_password_needed">Al cambiar el usuario, escriba también la contraseña.</string>
     <string name="source_user_missing">Introduce el usuario de la fuente.</string>
     <string name="source_edit_title">Editar lista</string>
     <string name="field_refresh_hours">Actualizar (1 = al abrir, 6/12/24/48 h, 0 = manual)</string>
     <string name="common_ok">OK</string>
     <string name="alt_offer_later">Ahora no</string>
     <string name="alt_offer_none">No se pudo actualizar la lista (%1$s). Si la dirección del proveedor está bloqueada, añada un servidor alternativo.</string>
-    <string name="alt_offer_have">No se pudo actualizar la lista (%1$s), ni por el servidor alternativo guardado. Revise su dirección.</string>
+    <string name="alt_offer_have">No se pudo actualizar la lista (%1$s), ni por el servidor alternativo guardado. Revise su dirección o quite el alternativo.</string>
 </resources>

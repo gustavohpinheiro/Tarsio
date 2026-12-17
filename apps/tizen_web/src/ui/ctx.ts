@@ -37,6 +37,8 @@ export interface Ctx {
   savePrefs(p: Partial<Prefs>): void;
   nowSec(): number;
   persistUser(): void;
+  /** Uma fonte foi removida: esquece estados por fonte da casca (ex.: aviso de servidor alternativo). */
+  sourceRemoved?(id: string): void;
   unlockPin(pin: string): boolean;
   selectProfile(id: string): void;
   setAnonymous?(enabled: boolean): void;

@@ -74,6 +74,12 @@ class SettingsViewModel(
     private val _ui = MutableStateFlow(SettingsUi())
     val ui: StateFlow<SettingsUi> get() = _ui
 
+    /** Aviso de servidor alternativo (uma vez por fonte até um sucesso). */
+    val altOffers = AltOfferGate()
+
+    /** Algum diálogo da tela de configurações está aberto (o aviso espera). */
+    val formOpen = MutableStateFlow(false)
+
     /** Fonte cuja edição deve abrir assim que a tela de configurações aparecer (vem do aviso de falha). */
     private val _pendingEdit = MutableStateFlow<String?>(null)
     val pendingEdit: StateFlow<String?> get() = _pendingEdit
@@ -293,10 +299,16 @@ class SettingsViewModel(
         altServer: String? = null,
         refreshHours: UInt? = null,
     ) {
-        val kind = core.state.value.sources.firstOrNull { it.id == id }?.kind
-        if (kind != uniffi.iptv_ffi.SourceType.M3U_FILE && rejectInvalidUrl(url)) return
+        val source = core.state.value.sources.firstOrNull { it.id == id }
+        val kind = source?.kind
+        // a URL mostrada vem mascarada: igual ao mostrado = mantém a guardada; parcial com *** = recusa
+        val finalUrl = if (source != null && kind != uniffi.iptv_ffi.SourceType.M3U_FILE) {
+            resolveEditedUrl(source.url, url) ?: run { showMessage(CoreError.SOURCE_URL_MASKED); return }
+        } else url
+        if (kind != uniffi.iptv_ffi.SourceType.M3U_FILE && rejectInvalidUrl(finalUrl)) return
         if (kind == uniffi.iptv_ffi.SourceType.XTREAM && user != null && user.isBlank()) { showMessage(CoreError.SOURCE_USER_MISSING); return }
-        updateSourceChecked(id, name, url, user, password, userAgent, ok, altServer, refreshHours)
+        if (kind == uniffi.iptv_ffi.SourceType.XTREAM && passwordRequired(source.username, user, password)) { showMessage(CoreError.SOURCE_PASSWORD_NEEDED); return }
+        updateSourceChecked(id, name, finalUrl, user, password, userAgent, ok, altServer, refreshHours)
     }
 
     private fun updateSourceChecked(
@@ -314,7 +326,7 @@ class SettingsViewModel(
         applyAltServer(id, altServer, current = core.altServer(id))
     }
 
-    fun removeSource(id: String) = run(reload = true) { core.removeSource(id) }
+    fun removeSource(id: String) = run(reload = true) { core.removeSource(id); altOffers.forget(id) }
     fun selectSource(id: String) { core.setActiveSource(id) }
     fun refreshSource(id: String) = run { core.refreshSource(id) }
     fun cancelRefresh(id: String) = run { core.cancelRefresh(id) }

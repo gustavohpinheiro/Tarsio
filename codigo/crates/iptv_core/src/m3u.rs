@@ -347,13 +347,14 @@ fn scan_chunks(
                 .map_or(bytes.len(), |p| target + p + 1)
         };
         let part = &bytes[start..end];
+        // HLS já foi decidido sobre o arquivo inteiro acima: aqui nunca mais
         let pl = if first {
-            parse(part, base)
+            parse_plain(part, base)
         } else {
             let mut buf = Vec::with_capacity(part.len() + 8);
             buf.extend_from_slice(b"#EXTM3U\n");
             buf.extend_from_slice(part);
-            parse(&buf, base)
+            parse_plain(&buf, base)
         };
         f(&pl, first, end == bytes.len());
         first = false;
@@ -551,9 +552,15 @@ pub fn invalid_payload_prefix(bytes: &[u8]) -> bool {
 
 /// Faz o parsing de uma playlist M3U. `base` (URL da playlist) resolve URLs relativas.
 pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
-    if let Some(hls) = crate::hls::parse(bytes, base) {
-        return hls;
+    match crate::hls::parse(bytes, base) {
+        Some(hls) => hls,
+        None => parse_plain(bytes, base),
     }
+}
+
+/// Como [`parse`], mas sem detectar HLS: para blocos de continuação de uma lista de canais
+/// (uma etiqueta `#EXT-X-...` perdida no meio nunca pode transformar o bloco em um canal).
+pub fn parse_plain(bytes: &[u8], base: Option<&Url>) -> Playlist {
     let (text, fallback) = decode_text(bytes);
     let mut pl = Playlist::default();
     if fallback {
@@ -756,5 +763,43 @@ http://s.invalid/band.ts
         assert!(pl.warnings.is_empty());
         // o caminho em blocos dá o mesmo resultado
         assert_eq!(parse_channels(txt.as_bytes(), None, "s").channels.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod hls_nao_confunde_tests {
+    use super::*;
+
+    fn canais(n: usize, tag_em: Option<(usize, &str)>) -> String {
+        let mut t = String::from("#EXTM3U\n");
+        for i in 0..n {
+            if let Some((at, tag)) = tag_em {
+                if at == i {
+                    t.push_str(tag);
+                    t.push('\n');
+                }
+            }
+            t.push_str(&format!(
+                "#EXTINF:-1 tvg-id=\"c{i}\" group-title=\"G\",Canal {i}\nhttp://s.invalid/live/{i}.ts\n"
+            ));
+        }
+        t
+    }
+
+    /// Etiqueta HLS perdida no 1º bloco, no 2º ou no meio nunca vira "um canal só".
+    #[test]
+    fn etiqueta_hls_perdida_em_lista_de_canais_mantem_todos_os_canais() {
+        let base = Url::parse("http://l.invalid/lista.m3u").unwrap();
+        for tag in ["#EXT-X-TARGETDURATION:10", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-STREAM-INF:BANDWIDTH=1"] {
+            for at in [1usize, 40, 150, 290] {
+                let txt = canais(300, Some((at, tag)));
+                assert_eq!(parse(txt.as_bytes(), Some(&base)).entries.len(), 300, "inteiro {tag} em {at}");
+                for chunk in [64, 700, 4000, 1 << 20] {
+                    let got = parse_channels_with(txt.as_bytes(), Some(&base), "s", chunk);
+                    assert_eq!(got.channels.len(), 300, "{tag} em {at}, bloco {chunk}");
+                }
+                assert_eq!(parse_catalog(txt.as_bytes(), Some(&base), "s").catalog.channels.len(), 300);
+            }
+        }
     }
 }
