@@ -74,8 +74,8 @@ export class ModalHost {
 
   // ---------------------------------------------------------------- atalhos
 
-  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false): void {
-    const items = [yesLabel, tr('common.cancel')];
+  confirm(text: string, onYes: () => void, yesLabel = tr('common.ok'), defaultYes = false, noLabel = tr('common.cancel')): void {
+    const items = [yesLabel, noLabel];
     let idx = defaultYes ? 0 : 1; // padrão: cancelar (ação destrutiva exige escolher)
     const btns = items.map((t, i) => h('span', { class: 'btn focusable' + (i === 0 && !defaultYes ? ' danger' : i === 0 ? ' primary' : ''), text: t }));
     const paint = () => btns.forEach((b, i) => b.classList.toggle('focus', i === idx));
@@ -193,6 +193,7 @@ export class ModalHost {
     submitLabel: string,
     onSubmit: (values: Record<string, string>) => string | void,
     note?: string,
+    initialKey?: string,
   ): void {
     const inputs: (HTMLInputElement | HTMLSelectElement)[] = [];
     const wraps: HTMLElement[] = [];
@@ -224,7 +225,7 @@ export class ModalHost {
     const cancelBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
     const msg = h('div', { class: 'warn' });
     const total = fields.length + 2; // campos + enviar + cancelar
-    let idx = 0;
+    let idx = Math.max(0, fields.findIndex((f) => f.key === initialKey));
     let editing = false;
     const paint = () => {
       wraps.forEach((w, i) => w.classList.toggle('focus', i === idx));

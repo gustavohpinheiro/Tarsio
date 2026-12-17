@@ -455,4 +455,10 @@
     <string name="source_url_invalid">Informe uma URL http(s) válida.</string>
     <string name="fault_server_closed">O servidor encerrou a conexão antes de terminar o download. Tente novamente.</string>
     <string name="source_user_missing">Informe o usuário da fonte.</string>
+    <string name="source_edit_title">Editar lista</string>
+    <string name="field_refresh_hours">Atualizar (1 = ao abrir, 6/12/24/48 h, 0 = manual)</string>
+    <string name="common_ok">OK</string>
+    <string name="alt_offer_later">Agora não</string>
+    <string name="alt_offer_none">Não foi possível atualizar a lista (%1$s). Se o endereço do indisponível, cadastre um servidor alternativo.</string>
+    <string name="alt_offer_have">Não foi possível atualizar a lista (%1$s), nem pelo servidor alternativo cadastrado. Confira o endereço dele.</string>
 </resources>

@@ -330,7 +330,7 @@ open class StubCore : TvCore {
     val sourceCats = mutableMapOf<Pair<String, MediaKind>, MutableList<CategoryInfo>>()
     override fun addSourceM3u(name: String, url: String, userAgent: String?) = "id"
     override fun addSourceXtream(name: String, baseUrl: String, username: String, password: String, userAgent: String?) = "id"
-    override fun updateSource(sourceId: String, name: String, url: String, username: String?, password: String?, userAgent: String?) {}
+    override fun updateSource(sourceId: String, name: String, url: String, username: String?, password: String?, userAgent: String?, refreshHours: UInt?) { calls += "updateSource:$sourceId:$refreshHours" }
     override fun removeSource(sourceId: String) {}
     override fun refreshSource(sourceId: String) {}
     override fun cancelRefresh(sourceId: String) { calls += "cancelRefresh:$sourceId" }

@@ -92,7 +92,7 @@ private sealed interface Form {
     data object None : Form
     data object NewM3u : Form
     data object NewXtream : Form
-    data class Edit(val source: SourceInfo) : Form
+    data class Edit(val source: SourceInfo, val focusAlt: Boolean = false) : Form
     data class SourceMenu(val source: SourceInfo) : Form
     data class OrganizeCategoriesKind(val source: SourceInfo) : Form
     data class OrganizeCategories(val source: SourceInfo, val kind: MediaKind) : Form
@@ -155,6 +155,14 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
         core.events.collect {
             if (it is EngineEvent.SourceRefreshed || it is EngineEvent.SourceRefreshFailed) vm.load()
         }
+    }
+    // aviso de falha da lista (OK): abre a edição da fonte já no campo do servidor alternativo
+    val pendingEdit by vm.pendingEdit.collectAsState()
+    LaunchedEffect(pendingEdit, snap.sources) {
+        val id = pendingEdit ?: return@LaunchedEffect
+        val source = snap.sources.firstOrNull { it.id == id } ?: return@LaunchedEffect
+        if (!snap.child) form = Form.Edit(source, focusAlt = true)
+        vm.clearPendingEdit()
     }
 
     val settingsListState = rememberLazyListState()
@@ -862,14 +870,15 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
             vm = vm,
             onDismiss = { form = Form.None; onCatalogChanged() },
         )
-        Form.NewM3u -> SourceDialog(null, false, "", { form = Form.None }) { name, url, _, _, ua, alt ->
+        Form.NewM3u -> SourceDialog(null, false, "", null, false, { form = Form.None }) { name, url, _, _, ua, alt, _ ->
             vm.addM3u(name, url, ua, ctx.getString(R.string.settings_added), alt); form = Form.None
         }
-        Form.NewXtream -> SourceDialog(null, true, "", { form = Form.None }) { name, url, user, pw, ua, alt ->
+        Form.NewXtream -> SourceDialog(null, true, "", null, false, { form = Form.None }) { name, url, user, pw, ua, alt, _ ->
             vm.addXtream(name, url, user, pw, ua, ctx.getString(R.string.settings_added), alt); form = Form.None
         }
-        is Form.Edit -> SourceDialog(f.source, f.source.kind == SourceType.XTREAM, ui.altServers[f.source.id].orEmpty(), { form = Form.None }) { name, url, user, pw, ua, alt ->
-            vm.updateSource(f.source.id, name, url, user.ifBlank { null }, pw.ifBlank { null }, ua, ctx.getString(R.string.settings_saved), alt ?: ""); form = Form.None
+        is Form.Edit -> SourceDialog(f.source, f.source.kind == SourceType.XTREAM, ui.altServers[f.source.id].orEmpty(), (f.source.refreshHours ?: 1u).toString(), f.focusAlt, { form = Form.None }) { name, url, user, pw, ua, alt, hours ->
+            vm.updateSource(f.source.id, name, url, user.ifBlank { null }, pw.ifBlank { null }, ua, ctx.getString(R.string.settings_saved), alt ?: "", hours)
+            form = Form.None
         }
         is Form.TmdbKey -> TmdbKeyDialog(
             onDismiss = { form = Form.None },
@@ -1215,8 +1224,10 @@ private fun SourceDialog(
     source: SourceInfo?,
     xtream: Boolean,
     initialAlt: String,
+    initialHours: String?,
+    focusAlt: Boolean,
     onDismiss: () -> Unit,
-    onSave: (name: String, url: String, user: String, password: String, userAgent: String?, altServer: String?) -> Unit,
+    onSave: (name: String, url: String, user: String, password: String, userAgent: String?, altServer: String?, refreshHours: UInt?) -> Unit,
 ) {
     val colors = TarsioTheme.colors
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
@@ -1225,13 +1236,16 @@ private fun SourceDialog(
     var pw by remember { mutableStateOf("") }
     var ua by remember { mutableStateOf(source?.userAgent.orEmpty()) }
     var alt by remember { mutableStateOf(initialAlt) }
+    var hours by remember { mutableStateOf(initialHours.orEmpty()) }
+    val altFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(focusAlt) { if (focusAlt) runCatching { altFocus.requestFocus() } }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             Modifier.width(560.dp).heightIn(max = 560.dp).clip(RoundedCornerShape(TN.CardRadius)).background(colors.bg)
                 .border(1.dp, colors.surfaceBorder, RoundedCornerShape(TN.CardRadius))
                 .verticalScroll(rememberScrollState()).padding(24.dp),
         ) {
-            Text(stringResource(if (xtream) R.string.settings_add_xtream else R.string.settings_add_m3u), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(stringResource(if (source != null) R.string.source_edit_title else if (xtream) R.string.settings_add_xtream else R.string.settings_add_m3u), fontSize = 22.sp, fontWeight = FontWeight.Bold)
             TvTextField(stringResource(R.string.field_name), name, { name = it })
             TvTextField(stringResource(if (xtream) R.string.field_server else R.string.field_url), url, { url = it })
             if (xtream) {
@@ -1239,9 +1253,10 @@ private fun SourceDialog(
                 TvTextField(stringResource(if (source != null) R.string.field_password_keep else R.string.field_password), pw, { pw = it }, password = true)
             }
             TvTextField(stringResource(R.string.field_ua), ua, { ua = it })
-            TvTextField(stringResource(R.string.field_alt_server), alt, { alt = it })
+            TvTextField(stringResource(R.string.field_alt_server), alt, { alt = it }, focusRequester = altFocus)
+            if (initialHours != null) TvTextField(stringResource(R.string.field_refresh_hours), hours, { hours = it.filter(Char::isDigit).take(3) }, numeric = true)
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TvButton(stringResource(R.string.save), { onSave(name, url, user, pw, ua.ifBlank { null }, alt.trim()) }, primary = true)
+                TvButton(stringResource(R.string.save), { onSave(name, url, user, pw, ua.ifBlank { null }, alt.trim(), hours.toUIntOrNull()?.takeIf { it in setOf(0u, 1u, 6u, 12u, 24u, 48u) || it.toString() == initialHours } ?: initialHours?.toUIntOrNull()) }, primary = true)
                 TvButton(stringResource(R.string.cancel), onDismiss)
             }
         }

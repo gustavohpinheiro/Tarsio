@@ -189,6 +189,9 @@ pub struct Playlist {
     pub warnings: Vec<Warning>,
     /// A última diretiva EXTINF não tinha URL quando o texto terminou.
     pub trailing_orphan: bool,
+    /// SS IPTV: itens `content-type="playlist"` (atalho para outra lista). Não são canais e
+    /// nunca são baixados; ficam aqui só como registro.
+    pub nested: Vec<String>,
 }
 
 impl Playlist {
@@ -326,6 +329,11 @@ fn scan_chunks(
     mut f: impl FnMut(&Playlist, bool, bool),
 ) {
     const MARK: &[u8] = b"\n#EXTINF";
+    // HLS é um canal só e não pode ser cortado em blocos (as `#EXTINF` são segmentos)
+    if let Some(pl) = crate::hls::parse(bytes, base) {
+        f(&pl, true, true);
+        return;
+    }
     let mut start = 0usize;
     let mut first = true;
     while start < bytes.len() || first {
@@ -525,6 +533,11 @@ fn resolve_url(raw: &str, base: Option<&Url>) -> String {
     }
 }
 
+/// A lista é HLS (mestre ou de mídia)? Decide pelo conteúdo.
+pub fn hls_detect(bytes: &[u8]) -> bool {
+    crate::hls::detect(bytes).is_some()
+}
+
 /// Detecta respostas HTML/JSON de erro e conteúdo binário que não são playlists.
 pub fn invalid_payload_prefix(bytes: &[u8]) -> bool {
     let prefix = &bytes[..bytes.len().min(4096)];
@@ -538,6 +551,9 @@ pub fn invalid_payload_prefix(bytes: &[u8]) -> bool {
 
 /// Faz o parsing de uma playlist M3U. `base` (URL da playlist) resolve URLs relativas.
 pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
+    if let Some(hls) = crate::hls::parse(bytes, base) {
+        return hls;
+    }
     let (text, fallback) = decode_text(bytes);
     let mut pl = Playlist::default();
     if fallback {
@@ -606,6 +622,15 @@ pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
                         .filter(|g| !g.is_empty())
                         .cloned()
                         .or(p.ext_group);
+                    // SS IPTV: `content-type="playlist"` (ou `type="playlist"`) aponta para outra
+                    // lista, não para um stream tocável
+                    let nested = ["content-type", "type"]
+                        .iter()
+                        .any(|k| p.attrs.get(*k).is_some_and(|v| v.eq_ignore_ascii_case("playlist")));
+                    if nested {
+                        pl.nested.push(url);
+                        continue;
+                    }
                     pl.entries.push(M3uEntry {
                         attrs: p.attrs,
                         duration: p.duration,
@@ -695,5 +720,41 @@ mod chunked_tests {
             assert_eq!(got.warnings, whole.warnings.len());
         }
         assert!(parse_channels(b"", None, "s").channels.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ss_iptv_tests {
+    use super::*;
+
+    /// SS IPTV não tem formato próprio além de M3U estendido (docs públicas, "About M3U"):
+    /// `#EXTBG`, `#EXTSIZE`, `#EXTCTRL` e atributos de tile são só de interface e são ignorados;
+    /// `tvg-*`, `audio-track` e `aspect-ratio` seguem como atributos; `content-type="playlist"`
+    /// é atalho para outra lista e não vira canal.
+    #[test]
+    fn extensoes_do_ss_iptv_sao_tratadas() {
+        let txt = "#EXTM3U description=\"Minha lista\" size=\"medium\" background=\"#223344\"
+#EXTBG: http://img.invalid/fundo.png
+#EXTSIZE: big
+#EXTCTRL: http://c.invalid/trocar
+#EXTINF:-1 tvg-name=\"Canal Exemplo\" tvg-logo=\"http://i.invalid/g.png\" tvg-shift=\"+1\" audio-track=\"por,eng\" aspect-ratio=\"16:9\" description=\"Notícias\" content-type=\"stream\",Canal Exemplo
+http://s.invalid/Canal Exemplo.ts
+#EXTINF:0 content-type=\"playlist\" tvg-logo=\"http://i.invalid/p.png\",Outra lista
+http://l.invalid/outra.m3u
+#EXTINF:-1,Band
+http://s.invalid/band.ts
+";
+        let pl = parse(txt.as_bytes(), None);
+        assert_eq!(pl.entries.len(), 2, "o atalho de lista não é canal");
+        assert_eq!(pl.nested, vec!["http://l.invalid/outra.m3u".to_string()]);
+        assert_eq!(pl.header_attrs.get("size").map(String::as_str), Some("medium"));
+        let ch = pl.channels("s");
+        assert_eq!(ch[0].name, "Canal Exemplo");
+        assert_eq!(ch[0].logo.as_deref(), Some("http://i.invalid/g.png"));
+        assert_eq!(ch[0].tvg_shift, Some(1.0));
+        assert_eq!(ch[1].name, "Band");
+        assert!(pl.warnings.is_empty());
+        // o caminho em blocos dá o mesmo resultado
+        assert_eq!(parse_channels(txt.as_bytes(), None, "s").channels.len(), 2);
     }
 }

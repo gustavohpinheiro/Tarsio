@@ -239,6 +239,7 @@ interface TvCore {
         username: String?,
         password: String?,
         userAgent: String?,
+        refreshHours: UInt? = null,
     )
     fun removeSource(sourceId: String)
     fun refreshSource(sourceId: String)
@@ -588,7 +589,8 @@ class EngineCore(
         username: String?,
         password: String?,
         userAgent: String?,
-    ) = engine.updateSource(sourceId, name, url, username, password, userAgent, null)
+        refreshHours: UInt?,
+    ) = engine.updateSource(sourceId, name, url, username, password, userAgent, refreshHours)
 
     override fun removeSource(sourceId: String) = engine.removeSource(sourceId)
     override fun refreshSource(sourceId: String) = engine.refreshSource(sourceId)

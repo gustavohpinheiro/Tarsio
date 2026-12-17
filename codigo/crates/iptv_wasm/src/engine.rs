@@ -1974,6 +1974,10 @@ impl Engine {
     /// Analisa o que está no `carry` (tudo, se `last`; senão até o último `\n#EXTINF`).
     fn m3u_flush(&mut self, st: &mut M3uLoad, last: bool) {
         const MARK: &[u8] = b"\n#EXTINF";
+        // HLS é um canal só: espera o arquivo todo (as `#EXTINF` de um stream HLS são segmentos)
+        if !last && st.first && m3u::hls_detect(&st.carry) {
+            return;
+        }
         let cut = if last {
             st.carry.len()
         } else {

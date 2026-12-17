@@ -1528,3 +1528,24 @@ fn remover_restaurar_e_limpar_historico_nao_altera_outro_perfil() {
     assert_eq!(saved["progress"]["filme"], json!([40, 100, 10]));
     assert_eq!(saved["favorites"], json!(["favorito"]));
 }
+
+#[test]
+fn lista_hls_vira_um_canal_mesmo_em_blocos_pequenos() {
+    let mut media = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n");
+    for i in 0..200 {
+        media.push_str(&format!("#EXTINF:10.0,\nseg{i}.ts\n"));
+    }
+    media.push_str("#EXT-X-ENDLIST\n");
+    let mut e = Engine::new();
+    let r = e
+        .load_m3u_chunked("h", media.as_bytes(), Some("http://cdn.invalid/ao-vivo/Canal_Y.m3u8"), 64)
+        .unwrap();
+    assert_eq!(r["live"], 1);
+    let p = page(&e, "live", "", 0, 10);
+    assert_eq!(p["total"], 1);
+    assert_eq!(p["items"][0]["name"], "Canal Y");
+    let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2\nhigh/index.m3u8\n";
+    let mut e = Engine::new();
+    let r = e.load_m3u("m", master.as_bytes(), Some("http://cdn.invalid/tv/arena.m3u8")).unwrap();
+    assert_eq!(r["live"], 1);
+}

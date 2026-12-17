@@ -588,6 +588,7 @@ fun TvTextField(
     modifier: Modifier = Modifier,
     password: Boolean = false,
     numeric: Boolean = false,
+    focusRequester: androidx.compose.ui.focus.FocusRequester? = null,
 ) {
     val colors = TarsioTheme.colors
     var focused by remember { mutableStateOf(false) }
@@ -613,6 +614,7 @@ fun TvTextField(
             ),
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .clip(RoundedCornerShape(10.dp))
                 .background(colors.surface)
                 .border(if (focused) 3.dp else 1.dp, if (focused) colors.focusRing else colors.surfaceBorder, RoundedCornerShape(10.dp))

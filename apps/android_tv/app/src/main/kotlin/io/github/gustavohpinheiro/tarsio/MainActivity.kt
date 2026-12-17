@@ -69,9 +69,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
 import io.github.gustavohpinheiro.tarsio.core.CoreError
+import io.github.gustavohpinheiro.tarsio.vm.AltOffer
+import io.github.gustavohpinheiro.tarsio.vm.AltOfferGate
 import io.github.gustavohpinheiro.tarsio.core.LangMode
 import io.github.gustavohpinheiro.tarsio.core.PrefKeys
 import io.github.gustavohpinheiro.tarsio.core.readThemePref
+import io.github.gustavohpinheiro.tarsio.core.sourceFailureResource
 import io.github.gustavohpinheiro.tarsio.core.resolveLanguage
 import io.github.gustavohpinheiro.tarsio.nav.NavState
 import io.github.gustavohpinheiro.tarsio.nav.Route
@@ -370,11 +373,27 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
         liveVm.reload()
     }
 
+    // lista que não recarregou: aviso sugerindo servidor alternativo (uma vez por fonte até um sucesso)
+    val altGate = remember { AltOfferGate() }
+    var altOffer by remember { mutableStateOf<AltOffer?>(null) }
     LaunchedEffect(core) {
         var wasRunning = false
         var imdbUpdate: kotlinx.coroutines.Job? = null
         var tmdbUpdate: kotlinx.coroutines.Job? = null
         core.events.collect { event ->
+            if (event is uniffi.iptv_ffi.EngineEvent.SourceRefreshed) altGate.ok(event.sourceId)
+            if (event is uniffi.iptv_ffi.EngineEvent.SourceRefreshFailed) {
+                val offer = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val enabled = core.sourceEnabled(event.sourceId)
+                        val name = core.state.value.sources.firstOrNull { it.id == event.sourceId }?.name
+                        if (name != null && altGate.failed(event.sourceId, enabled, busy = route == Route.Player || altOffer != null)) {
+                            AltOffer(event.sourceId, name, core.altServer(event.sourceId) != null, event.code, core.sanitizeSourceError(event.message).take(160))
+                        } else null
+                    }.getOrNull()
+                }
+                if (offer != null) altOffer = offer
+            }
             if (event is uniffi.iptv_ffi.EngineEvent.ImdbChanged && imdbUpdate?.isActive != true) {
                 imdbUpdate = launch {
                     delay(1000)
@@ -572,6 +591,18 @@ private fun MainContent(app: TarsioApp, settingsVm: SettingsViewModel, homeLink:
             secondaryLabel = stringResource(R.string.last_live_no),
             onSecondary = { offered = true },
             defaultSecondaryFocus = true,
+        )
+    }
+
+    altOffer?.let { offer ->
+        val reason = sourceFailureResource(offer.code)?.let { stringResource(it) } ?: offer.reason
+        ChoiceDialog(
+            title = offer.name,
+            body = stringResource(if (offer.hasAlt) R.string.alt_offer_have else R.string.alt_offer_none, reason),
+            primaryLabel = stringResource(R.string.common_ok),
+            onPrimary = { altOffer = null; settingsVm.requestEdit(offer.sourceId); go(Route.Settings) },
+            secondaryLabel = stringResource(R.string.alt_offer_later),
+            onSecondary = { altOffer = null },
         )
     }
 

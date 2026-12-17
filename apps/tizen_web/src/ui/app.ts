@@ -27,7 +27,7 @@ import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey }
 import { createPlayer } from '../player';
 import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
 import type { Item, Snapshot, SourceRecord } from '../types';
-import { enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
+import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
 import { loadingIndicator, LoadingStages, setLoadingLabel, withLoading } from './loading';
@@ -46,7 +46,7 @@ import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
 import { SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
-import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceFailureText, tr, type Lang } from './strings';
+import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
 import { TvRelay, allowRelayMessage } from '../core/relay';
@@ -843,6 +843,26 @@ export class App implements Ctx {
     }
   }
   private lastEntry = false;
+  private altOffers = new AltOfferGate();
+
+  /**
+   * Playlist não recarregou: aviso sugerindo servidor alternativo (uma vez por fonte até a próxima falha
+   * depois de um sucesso). OK (padrão) abre a edição da fonte já no campo do servidor alternativo.
+   * O texto usa só o diagnóstico/erro já sem credenciais.
+   */
+  private offerAltServer(id: string, sanitized: string): void {
+    const source = this.core.snapshot().sources.find((s) => s.id === id);
+    if (!source) return;
+    const busy = this.core.snapshot().screen === 'player' || this.modal.open;
+    if (!this.altOffers.failed(id, isListEnabled(this.core.raw, id), busy)) return;
+    const hasAlt = !!this.prefs().altServers?.[id];
+    const diagnosis = diagnosticKey(this.core.raw, sanitized);
+    const reason = diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(sanitized);
+    this.modal.confirm(tr(hasAlt ? 'altoffer.have' : 'altoffer.none', source.name, reason), () => {
+      this.go('settings');
+      new SettingsScreen(this).editSource(id, 'alt');
+    }, tr('common.ok'), true, tr('altoffer.later'));
+  }
   private wasPlaying = false;
   private wasWatching = false;
 
@@ -871,6 +891,7 @@ export class App implements Ctx {
         const errors = this.store.load<Record<string, string>>('source_errors', {});
         delete errors[e.sourceId];
         this.store.save('source_errors', errors);
+        this.altOffers.ok(e.sourceId);
         if (e.diff) {
           // playlist realmente mudou: a conferência de capas/casamento volta a valer
           if (e.diff.added.some(n => n > 0) || e.diff.removed.some(n => n > 0)) this.store.save('catalog_rev', this.store.load<number>('catalog_rev', 0) + 1);
@@ -888,6 +909,7 @@ export class App implements Ctx {
         const errors = this.store.load<Record<string, string>>('source_errors', {});
         errors[e.sourceId] = this.core.raw.sanitize_source_error?.(e.message) ?? e.message;
         this.store.save('source_errors', errors);
+        this.offerAltServer(e.sourceId, errors[e.sourceId]);
         this.refresh();
       }
     }

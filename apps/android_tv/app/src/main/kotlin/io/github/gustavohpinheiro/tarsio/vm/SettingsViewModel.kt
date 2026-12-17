@@ -74,6 +74,12 @@ class SettingsViewModel(
     private val _ui = MutableStateFlow(SettingsUi())
     val ui: StateFlow<SettingsUi> get() = _ui
 
+    /** Fonte cuja edição deve abrir assim que a tela de configurações aparecer (vem do aviso de falha). */
+    private val _pendingEdit = MutableStateFlow<String?>(null)
+    val pendingEdit: StateFlow<String?> get() = _pendingEdit
+    fun requestEdit(sourceId: String) { _pendingEdit.value = sourceId }
+    fun clearPendingEdit() { _pendingEdit.value = null }
+
     fun load() {
         viewModelScope.launch {
             val s = withContext(io) {
@@ -285,11 +291,12 @@ class SettingsViewModel(
         userAgent: String?,
         ok: String,
         altServer: String? = null,
+        refreshHours: UInt? = null,
     ) {
         val kind = core.state.value.sources.firstOrNull { it.id == id }?.kind
         if (kind != uniffi.iptv_ffi.SourceType.M3U_FILE && rejectInvalidUrl(url)) return
         if (kind == uniffi.iptv_ffi.SourceType.XTREAM && user != null && user.isBlank()) { showMessage(CoreError.SOURCE_USER_MISSING); return }
-        updateSourceChecked(id, name, url, user, password, userAgent, ok, altServer)
+        updateSourceChecked(id, name, url, user, password, userAgent, ok, altServer, refreshHours)
     }
 
     private fun updateSourceChecked(
@@ -301,8 +308,9 @@ class SettingsViewModel(
         userAgent: String?,
         ok: String,
         altServer: String?,
+        refreshHours: UInt?,
     ) = run(ok, reload = true, invalidCode = CoreError.SOURCE_URL_INVALID) {
-        core.updateSource(id, name, url, user, password, userAgent?.ifBlank { null })
+        core.updateSource(id, name, url, user, password, userAgent?.ifBlank { null }, refreshHours)
         applyAltServer(id, altServer, current = core.altServer(id))
     }
 

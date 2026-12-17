@@ -520,6 +520,30 @@ class HomeContinueSettingsTest : VmTest() {
         vm.updateSource("id", "n", "http://x/l.m3u", null, null, null, "ok", altServer = ""); advanceUntilIdle()
         assertNull(c.alt["id"]) // vazio remove
     }
+
+    @Test fun editarFontePassaOIntervaloEPedeAEdicaoPeloAviso() = runTest(dispatcher) {
+        val c = StubCore()
+        val vm = SettingsViewModel(c, dispatcher)
+        vm.updateSource("id", "n", "http://x/l.m3u", null, null, null, "ok", altServer = "", refreshHours = 24u); advanceUntilIdle()
+        assertTrue(c.calls.contains("updateSource:id:24"))
+        assertNull(vm.pendingEdit.value)
+        vm.requestEdit("id")
+        assertEquals("id", vm.pendingEdit.value)
+        vm.clearPendingEdit()
+        assertNull(vm.pendingEdit.value)
+    }
+
+    @Test fun avisoDeServidorAlternativoUmaVezPorFonteAteUmSucesso() {
+        val gate = io.github.gustavohpinheiro.tarsio.vm.AltOfferGate()
+        assertTrue(gate.failed("a", enabled = true, busy = false))
+        assertFalse(gate.failed("a", enabled = true, busy = false))
+        assertTrue(gate.failed("b", enabled = true, busy = false))
+        gate.ok("a") // atualizou (inclusive por servidor alternativo que funciona): nunca avisa
+        assertTrue(gate.failed("a", enabled = true, busy = false))
+        assertFalse(gate.failed("c", enabled = false, busy = false)) // lista desligada
+        assertFalse(gate.failed("c", enabled = true, busy = true)) // player aberto: adia sem gastar
+        assertTrue(gate.failed("c", enabled = true, busy = false))
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)

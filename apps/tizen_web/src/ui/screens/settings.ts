@@ -5,6 +5,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { EpgSourceConfig, SourceRecord } from '../../types';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
+import { applyEdit, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
@@ -987,10 +988,11 @@ export class SettingsScreen extends MainScreen {
   /** OK na fonte: atualizar, servidor alternativo ou remover. */
   private sourceMenu(id: string, name: string): void {
     const alt = (this.ctx.prefs().altServers ?? {})[id];
-    this.ctx.modal.choose<'refresh' | 'interval' | 'alt' | 'format' | 'remove' | 'categories' | 'toggle' | 'only'>(
+    this.ctx.modal.choose<'refresh' | 'edit' | 'interval' | 'alt' | 'format' | 'remove' | 'categories' | 'toggle' | 'only'>(
       `${tr('set.source_menu')}: ${name}`,
       [
         { label: this.ctx.store.load<Record<string, string>>('source_errors', {})[id] ? tr('player.retry') : tr('set.refresh_now'), value: 'refresh' },
+        { label: tr('set.edit_source'), value: 'edit' },
         { label: tr('set.refresh_interval'), value: 'interval' },
         { label: tr('categories.organize'), value: 'categories' },
         { label: tr(this.ctx.core.raw.source_enabled(id) ? 'source.disable' : 'source.enable'), value: 'toggle' },
@@ -1001,6 +1003,7 @@ export class SettingsScreen extends MainScreen {
       ],
       (v) => {
         if (v === 'refresh') { if (this.ctx.core.raw.source_enabled(id)) this.ctx.dispatch({ type: 'refresh_source', id }); else this.ctx.toast(tr('source.off_notice')); }
+        else if (v === 'edit') this.editSource(id);
         else if (v === 'interval') this.editRefreshInterval(id, name);
         else if (v === 'categories') this.ctx.modal.choose(tr('categories.organize'), ['live', 'vod', 'series'].map(kind => ({ label: tr(kind === 'live' ? 'nav.live' : kind === 'vod' ? 'nav.movies' : 'nav.series'), value: kind })), kind => this.organizeCategories(id, kind, false, []));
         else if (v === 'toggle' || v === 'only') {
@@ -1053,6 +1056,26 @@ export class SettingsScreen extends MainScreen {
       this.ctx.dispatch({ type: 'sources_loaded', sources: next });
       this.refresh();
     });
+  }
+
+  /**
+   * Edita a lista cadastrada sem recadastrar: o formulário abre com os dados atuais. A senha guardada
+   * nunca volta para a tela (campo vazio): só é trocada se a pessoa digitar outra.
+   */
+  editSource(id: string, focusKey?: string): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
+    const rec = this.ctx.store.load<SourceRecord[]>('sources', []).find((s) => s.id === id);
+    if (!rec) return;
+    const hasPass = !!(rec.secret_ref && this.ctx.store.load<Secrets>('secrets', {})[rec.secret_ref]);
+    const fields = editFields(rec, hasPass, (this.ctx.prefs().altServers ?? {})[id]).map((f) => ({ key: f.key, label: tr(f.labelKey), type: f.type, value: f.value, required: f.required }));
+    this.ctx.modal.form(`${tr('set.edit_source')} — ${rec.name}`, fields, tr('common.save'), (v) => {
+      const r = applyEdit(rec, v, this.ctx.store.load<Secrets>('secrets', {}));
+      if ('error' in r) return tr(r.error);
+      if (r.next.secret_ref && r.secrets[r.next.secret_ref] !== undefined) this.ctx.store.save('secrets', r.secrets);
+      if (r.alt !== undefined) this.setAlt(id, r.alt);
+      this.commitSource(r.next);
+      this.ctx.toast(tr('set.source_saved'));
+    }, undefined, focusKey);
   }
 
   private setAlt(id: string, alt: string | null): void {
