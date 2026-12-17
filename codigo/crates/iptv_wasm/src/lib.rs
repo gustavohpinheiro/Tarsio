@@ -1356,16 +1356,38 @@ impl Engine {
     pub fn vote(&self, id: &str) -> i8 {
         self.inner.vote(id)
     }
-    pub fn toggle_vote(&mut self, id: &str, vote: i8) -> i8 {
-        self.inner.toggle_vote(id, vote)
+    /// `now`: segundos Unix; datam o voto para que ele envelheça nas recomendações.
+    pub fn toggle_vote(&mut self, id: &str, vote: i8, now: f64) -> i8 {
+        self.inner.toggle_vote(id, vote, now as i64)
+    }
+    /// Data as curtidas do formato antigo (migração); devolve quantas mudaram.
+    pub fn stamp_undated_votes(&mut self, now: f64) -> u32 {
+        self.inner.stamp_undated_votes(now as i64) as u32
     }
     pub fn clear_recommendation_history(&mut self, now: f64) {
         self.inner.clear_recommendation_history(now as i64);
     }
     pub fn recommendations_begin(&mut self, now: f64, watched_json: &str) -> Result<bool, JsError> {
-        let watched: Vec<String> =
+        // Cada assistido vem como "id" ou como ["id", data em segundos Unix].
+        let raw: Vec<serde_json::Value> =
             serde_json::from_str(watched_json).map_err(|e| js(e.to_string()))?;
-        Ok(self.inner.recommendations_begin(now as i64, &watched))
+        let mut watched = Vec::with_capacity(raw.len());
+        let mut dates = std::collections::HashMap::new();
+        for entry in raw {
+            match entry {
+                serde_json::Value::String(id) => watched.push(id),
+                serde_json::Value::Array(pair) => {
+                    if let Some(id) = pair.first().and_then(serde_json::Value::as_str) {
+                        if let Some(at) = pair.get(1).and_then(serde_json::Value::as_i64) {
+                            dates.insert(id.to_string(), at);
+                        }
+                        watched.push(id.to_string());
+                    }
+                }
+                _ => return Err(js("assistidos inválidos".to_string())),
+            }
+        }
+        Ok(self.inner.recommendations_begin_dated(now as i64, &watched, &dates))
     }
     pub fn recommendations_total(&self) -> u32 {
         self.inner.recommendations_total() as u32

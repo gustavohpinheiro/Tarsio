@@ -593,9 +593,13 @@ export interface EngineApi {
   access_revision?(): number;
   catchup_url(channel_id: string, start: number, stop: number, now: number): string;
   vote?(id: string): number;
-  toggle_vote?(id: string, vote: number): number;
+  /** `now`: segundos Unix; datam a curtida para que ela envelheça nas recomendações. */
+  toggle_vote?(id: string, vote: number, now: number): number;
+  /** Migração: data as curtidas do formato antigo; devolve quantas mudaram. */
+  stamp_undated_votes?(now: number): number;
   clear_recommendation_history?(now: number): void;
   recommendation_revision?(): string;
+  /** `watched`: JSON com ids assistidos, cada um `"id"` ou `["id", segundos Unix]`. */
   recommendations_begin?(now: number, watched: string): boolean;
   recommendations_total?(): number;
   recommendations_step?(offset: number, limit: number): number;

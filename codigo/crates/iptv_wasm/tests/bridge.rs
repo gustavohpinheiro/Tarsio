@@ -98,11 +98,11 @@ fn titulo_igual_em_duas_listas_vira_um_objeto_com_favorito_e_voto_compartilhados
     assert!(sources.contains(&"a") && sources.contains(&"b"));
     // favorito e voto gravados numa fonte valem para a outra; desfazer limpa as duas
     assert!(e.toggle_favorite(&ids[0]));
-    assert_eq!(e.toggle_vote(&ids[0], 1), 1);
+    assert_eq!(e.toggle_vote(&ids[0], 1, 1_700_000_000), 1);
     assert_eq!(e.vote(&ids[1]), 1);
     assert!(!e.toggle_favorite(&ids[1]));
     assert_eq!(e.favorites(10)["items"].as_array().map_or(0, |v| v.len()), 0);
-    assert_eq!(e.toggle_vote(&ids[1], 1), 0);
+    assert_eq!(e.toggle_vote(&ids[1], 1, 1_700_000_000), 0);
     assert_eq!(e.vote(&ids[0]), 0);
     // desligar uma lista tira a fonte do objeto sem apagar o catálogo
     e.set_source_enabled("b", false).unwrap();
@@ -130,9 +130,9 @@ fn favorito_e_voto_do_objeto_nao_dependem_do_indice_ja_pronto() {
     let mut fresh = Engine::new();
     fresh.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
     fresh.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
-    assert_eq!(fresh.toggle_vote(&all[0], 1), 1);
+    assert_eq!(fresh.toggle_vote(&all[0], 1, 1_700_000_000), 1);
     assert_eq!(fresh.vote(&all[1]), 1);
-    assert_eq!(fresh.toggle_vote(&all[1], 1), 0);
+    assert_eq!(fresh.toggle_vote(&all[1], 1, 1_700_000_000), 0);
     assert_eq!(fresh.vote(&all[0]), 0);
     assert!(fresh.toggle_favorite(&all[0]));
     assert!(!fresh.toggle_favorite(&all[1]), "desfavoritar pela outra fonte desfaz o objeto");
@@ -197,7 +197,7 @@ fn perfis_migram_dados_e_isolam_favoritos_e_progresso() {
     let original: Value = serde_json::from_str(&restored.user_json()).unwrap();
     assert_eq!(original["favorites"], json!(["filme"]));
     assert_eq!(original["progress"]["filme"], json!([40, 100, 1]));
-    assert_eq!(original["votes"]["filme"], 1);
+    assert_eq!(original["votes"]["filme"], json!([1, 0]), "formato antigo lido; sem data até a migração");
     restored.select_profile("ana").unwrap();
     assert_eq!(serde_json::from_str::<Value>(&restored.user_json()).unwrap()["favorites"], json!(["outro"]));
 }

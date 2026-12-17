@@ -18,7 +18,7 @@ const available = fs.existsSync(glue);
 interface Eng {
   load_m3u(id: string, bytes: Uint8Array, base?: string | null): string;
   prepare_search(): void;
-  toggle_vote(id: string, vote: number): number;
+  toggle_vote(id: string, vote: number, now: number): number;
   recommendations_begin(now: number, watched: string): boolean;
   recommendations_total(): number;
   recommendations_step(offset: number, limit: number): number;
@@ -82,7 +82,7 @@ describe.skipIf(!available)('benchmark: catálogo sintético de 300 mil itens', 
 
     // O cálculo usa janelas pequenas para ceder a thread entre chamadas.
     const seeds = page('vod')('', 0, 64).items;
-    for (const seed of seeds) e.toggle_vote(seed.id, 1);
+    for (const seed of seeds) e.toggle_vote(seed.id, 1, 1_700_000_000);
     const recStart = performance.now();
     const hasRecommendations = e.recommendations_begin(1_700_000_000, '[]');
     const beginMs = ms(recStart);

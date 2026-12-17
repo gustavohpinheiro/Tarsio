@@ -136,7 +136,7 @@ fn fluxo_vod_xtream_tmdb_recomendacoes_e_cache_wasm() {
     .to_string();
     eng.metadata_apply_tmdb("s:30", &tmdb_com, 1_007).unwrap();
 
-    eng.toggle_vote("s:10", 1);
+    eng.toggle_vote("s:10", 1, 1_700_000_000);
     assert!(eng.recommendations_begin(1_020, &[]));
     eng.recommendations_step(0, 10);
     let recs = eng.recommendations_finish();

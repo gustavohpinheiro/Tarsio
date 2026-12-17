@@ -11,8 +11,8 @@ fn votos_historico_e_explicacao_persistem_e_limpeza_ignora_historico_antigo() {
     let b = items[1]["id"].as_str().unwrap().to_owned();
     let c = items[2]["id"].as_str().unwrap().to_owned();
     e.set_progress(&a, 100, 100, 1000);
-    e.toggle_vote(&a, 1);
-    assert_eq!(e.toggle_vote(&c, -1), -1);
+    e.toggle_vote(&a, 1, 1_700_000_000);
+    assert_eq!(e.toggle_vote(&c, -1, 1_700_000_000), -1);
     let saved = e.user_json();
     e.set_anonymous(true);
     e.cache_record_use(&b, 1001);
@@ -31,7 +31,7 @@ fn votos_historico_e_explicacao_persistem_e_limpeza_ignora_historico_antigo() {
     e.recommendations_begin(1003, &[]);
     e.recommendations_step(0, 10);
     assert!(e.recommendations_finish().as_array().unwrap().is_empty());
-    e.toggle_vote(&b, 1);
+    e.toggle_vote(&b, 1, 1_700_000_000);
     assert!(e.recommendations_begin(1004, &[]));
     e.recommendations_step(0, 10);
     let after = e.recommendations_finish();
@@ -108,7 +108,7 @@ fn indice_normalizado_e_reconstruido_apos_recarga() {
         .as_str()
         .unwrap()
         .to_owned();
-    e.toggle_vote(&id, 1);
+    e.toggle_vote(&id, 1, 1_700_000_000);
     assert!(e.recommendations_begin(100, &[]));
     assert_eq!(e.recommendations_total(), 2);
     let second = first.replace("FILMES | Ação", "FILMES | Drama");
@@ -117,4 +117,258 @@ fn indice_normalizado_e_reconstruido_apos_recarga() {
     assert_eq!(e.recommendations_total(), 2);
     e.recommendations_step(0, 2);
     assert_eq!(e.recommendations_finish().as_array().unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------- ponte web 17/12
+
+use serde_json::{json, Value};
+
+const DIA: i64 = 86_400;
+
+fn xtream_filmes(e: &mut Engine, categorias: &[(&str, &str)], filmes: &[(u32, &str, &str)]) {
+    let cats: Vec<Value> = categorias
+        .iter()
+        .map(|(id, nome)| json!({"category_id": id, "category_name": nome}))
+        .collect();
+    let itens: Vec<Value> = filmes
+        .iter()
+        .map(|(id, nome, cat)| json!({"stream_id": id, "name": nome, "category_id": cat}))
+        .collect();
+    e.load_xtream("s", "http://tv.test", "u", "p", "vod", &json!(cats).to_string(), &json!(itens).to_string())
+        .unwrap();
+}
+
+fn detalhe(diretor: &str, elenco: &str) -> String {
+    json!({"info": {"director": diretor, "cast": elenco}}).to_string()
+}
+
+fn recomendar(e: &mut Engine, now: i64, assistidos: &[String]) -> Vec<Value> {
+    if !e.recommendations_begin(now, assistidos) {
+        return Vec::new();
+    }
+    let total = e.recommendations_total();
+    e.recommendations_step(0, total.max(1));
+    e.recommendations_finish().as_array().unwrap().clone()
+}
+
+fn ids(lista: &[Value]) -> Vec<&str> {
+    lista.iter().map(|v| v["id"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn votos_do_formato_antigo_migram_com_data_e_o_novo_formato_persiste() {
+    let mut e = Engine::new();
+    e.load_user_json(r#"{"votes":{"x":1,"y":-1}}"#).unwrap();
+    assert_eq!(e.stamp_undated_votes(5_000), 2);
+    assert_eq!(e.stamp_undated_votes(6_000), 0, "só datou uma vez");
+    let salvo: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(salvo["votes"], json!({"x": [1, 5000], "y": [-1, 5000]}));
+    let mut outro = Engine::new();
+    outro.load_user_json(&e.user_json()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&outro.user_json()).unwrap()["votes"], salvo["votes"]);
+}
+
+#[test]
+fn voto_novo_grava_a_data_e_o_modo_anonimo_nao_aprende() {
+    let mut e = Engine::new();
+    xtream_filmes(&mut e, &[("1", "Ação")], &[(1, "A", "1"), (2, "B", "1")]);
+    assert_eq!(e.toggle_vote("s:1", 1, 1_000), 1);
+    assert_eq!(serde_json::from_str::<Value>(&e.user_json()).unwrap()["votes"]["s:1"], json!([1, 1000]));
+    assert_eq!(e.toggle_vote("s:1", -1, 2_000), -1);
+    assert_eq!(serde_json::from_str::<Value>(&e.user_json()).unwrap()["votes"]["s:1"], json!([-1, 2000]));
+    e.set_anonymous(true);
+    let antes = e.user_json();
+    let revisao = e.recommendation_revision();
+    assert_eq!(e.toggle_vote("s:2", 1, 3_000), 0);
+    e.set_recommendation_watched("s:2", true, 3_000);
+    assert_eq!(e.user_json(), antes);
+    assert_eq!(e.recommendation_revision(), revisao, "nada mudou, nada a recalcular");
+    e.set_anonymous(false);
+    assert_eq!(e.toggle_vote("s:1", -1, 4_000), 0);
+    assert_ne!(e.recommendation_revision(), revisao);
+}
+
+#[test]
+fn curtida_antiga_pesa_menos_que_o_progresso_recente() {
+    let lista = "#EXTM3U\n#EXTINF:-1 group-title=\"Ação\",A1\nhttp://x.test/a1.mp4\n#EXTINF:-1 group-title=\"Ação\",A2\nhttp://x.test/a2.mp4\n#EXTINF:-1 group-title=\"Drama\",D1\nhttp://x.test/d1.mp4\n#EXTINF:-1 group-title=\"Drama\",D2\nhttp://x.test/d2.mp4\n";
+    let preparar = |voto_em: i64, progresso_em: i64| {
+        let mut e = Engine::new();
+        e.load_m3u("s", lista.as_bytes(), None).unwrap();
+        let page = e.items_page("vod", "", 0, 10).unwrap();
+        let id = |nome: &str| {
+            page["items"].as_array().unwrap().iter().find(|i| i["name"] == nome).unwrap()["id"].as_str().unwrap().to_owned()
+        };
+        e.toggle_vote(&id("A1"), 1, voto_em);
+        e.set_progress(&id("D1"), 100, 100, progresso_em);
+        e
+    };
+    let agora = 1_700_000_000;
+    let mut e = preparar(agora - 400 * DIA, agora);
+    let r = recomendar(&mut e, agora, &[]);
+    assert_eq!(r[0]["name"], "D2", "a curtida de mais de um ano quase não conta");
+    assert_eq!(r[0]["because"], "D1");
+    let mut e = preparar(agora, agora - 400 * DIA);
+    let r = recomendar(&mut e, agora, &[]);
+    assert_eq!(r[0]["name"], "A2", "o contrário vale: o recente manda");
+}
+
+#[test]
+fn elenco_e_direcao_dos_detalhes_trazem_candidatos_de_outra_categoria() {
+    let mut e = Engine::new();
+    xtream_filmes(
+        &mut e,
+        &[("1", "Ação"), ("2", "Drama"), ("3", "Terror")],
+        &[(1, "Visto", "1"), (2, "Outro de Ação", "1"), (3, "Mesmo diretor", "2"), (4, "Sem relação", "2"), (5, "Mesmo ator", "3")],
+    );
+    e.set_progress("s:1", 100, 100, 1_000);
+    // sem detalhes só a categoria do que foi visto entra
+    assert_eq!(ids(&recomendar(&mut e, 1_001, &[])), vec!["s:2"]);
+    e.load_vod_info("s:1", &detalhe("Maria Diretora", "Ana Atriz, Beto Ator"), 1_000).unwrap();
+    e.load_vod_info("s:3", &detalhe("maria diretora", "Fulano"), 1_000).unwrap();
+    e.load_vod_info("s:5", &detalhe("Outro", "BETO ATOR"), 1_000).unwrap();
+    e.load_vod_info("s:4", &detalhe("Desconhecido", "Ninguém"), 1_000).unwrap();
+    let r = recomendar(&mut e, 1_001, &[]);
+    let achados = ids(&r);
+    assert!(achados.contains(&"s:3"), "diretora em comum: {achados:?}");
+    assert!(achados.contains(&"s:5"), "ator em comum, sem acento/caixa: {achados:?}");
+    assert!(!achados.contains(&"s:4"));
+    assert!(!achados.contains(&"s:1"), "assistido nunca volta");
+    assert_eq!(r[0]["because"], "Visto");
+}
+
+#[test]
+fn detalhes_abertos_no_anonimo_nao_viram_gosto() {
+    let mut e = Engine::new();
+    xtream_filmes(
+        &mut e,
+        &[("1", "Ação"), ("2", "Drama")],
+        &[(1, "Visto", "1"), (2, "Outro de Ação", "1"), (3, "Mesmo diretor", "2")],
+    );
+    e.set_progress("s:1", 100, 100, 1_000);
+    e.load_vod_info("s:1", &detalhe("Maria Diretora", "Ana"), 1_000).unwrap();
+    e.set_anonymous(true);
+    e.load_vod_info("s:3", &detalhe("Maria Diretora", "Ana"), 1_000).unwrap();
+    assert_eq!(ids(&recomendar(&mut e, 1_001, &[])), vec!["s:2"], "o que se abriu no anônimo não aparece");
+    e.set_anonymous(false);
+    e.load_vod_info("s:3", &detalhe("Maria Diretora", "Ana"), 1_002).unwrap();
+    assert!(ids(&recomendar(&mut e, 1_003, &[])).contains(&"s:3"), "aberto fora do anônimo vale");
+}
+
+#[test]
+fn categorias_comparam_pelo_nome_exibido_sem_o_prefixo_comum() {
+    let mut e = Engine::new();
+    // "FILMES" é prefixo comum (3 de 6); "Esportes" aparece uma vez e fica inteiro.
+    xtream_filmes(
+        &mut e,
+        &[("1", "FILMES | Ação"), ("2", "FILMES | Drama"), ("3", "FILMES | Terror"), ("4", "Ação"), ("5", "Esportes: Futebol"), ("6", "Futebol")],
+        &[(1, "Visto", "1"), (2, "Mesmo nome sem prefixo", "4"), (3, "Drama", "2"), (4, "Jogo", "6"), (5, "Terror", "3"), (6, "Bola", "5")],
+    );
+    e.set_progress("s:1", 100, 100, 1_000);
+    let r = recomendar(&mut e, 1_001, &[]);
+    assert_eq!(ids(&r), vec!["s:2"], "Ação e FILMES | Ação são a mesma categoria");
+    // prefixo não comum: "Esportes: Futebol" não é "Futebol"
+    let mut e = Engine::new();
+    xtream_filmes(
+        &mut e,
+        &[("1", "FILMES | Ação"), ("2", "FILMES | Drama"), ("3", "FILMES | Terror"), ("5", "Esportes: Futebol"), ("6", "Futebol")],
+        &[(1, "Visto", "5"), (2, "Mesmo", "5"), (3, "Outro nome", "6"), (4, "A", "1"), (5, "B", "2"), (6, "C", "3")],
+    );
+    e.set_progress("s:1", 100, 100, 1_000);
+    assert_eq!(ids(&recomendar(&mut e, 1_001, &[])), vec!["s:2"]);
+}
+
+fn serie_xtream(e: &mut Engine, com_episodios: bool) -> Vec<String> {
+    let cats = json!([{"category_id": "1", "category_name": "Drama"}]).to_string();
+    let series = json!([
+        {"series_id": 10, "name": "Vista", "category_id": "1"},
+        {"series_id": 11, "name": "Parecida", "category_id": "1"},
+        {"series_id": 12, "name": "Outra", "category_id": "1"}
+    ])
+    .to_string();
+    e.load_xtream("s", "http://tv.test", "u", "p", "series", &cats, &series).unwrap();
+    if com_episodios {
+        let info = json!({
+            "info": {"name": "Vista"},
+            "episodes": {"1": [
+                {"id": "1", "episode_num": 1, "title": "E1", "container_extension": "mp4"},
+                {"id": "2", "episode_num": 2, "title": "E2", "container_extension": "mp4"},
+                {"id": "3", "episode_num": 3, "title": "E3", "container_extension": "mp4"},
+                {"id": "4", "episode_num": 4, "title": "E4", "container_extension": "mp4"}
+            ]}
+        })
+        .to_string();
+        assert_eq!(e.load_series_info("s:10", &info), Ok(4));
+    }
+    (1..=4).map(|n| format!("ep:s:10:{n}")).collect()
+}
+
+#[test]
+fn episodios_somam_no_progresso_da_serie_e_a_serie_vista_sai() {
+    let mut e = Engine::new();
+    let eps = serie_xtream(&mut e, true);
+    // dois de quatro episódios concluídos (marcados) alimentam o perfil da série
+    let r = recomendar(&mut e, 2_000, &[eps[0].clone(), eps[1].clone()]);
+    let achados = ids(&r);
+    assert!(achados.contains(&"s:11") && achados.contains(&"s:12"), "{achados:?}");
+    assert_eq!(r[0]["because"], "Vista");
+    assert!(!achados.contains(&"s:10"), "a própria série é o sinal");
+    // um filme/série vizinho assistido faz a série de episódios virar candidata, até concluí-la
+    e.set_progress("s:11", 100, 100, 1_000);
+    e.set_progress(&eps[2], 100, 100, 1_000);
+    e.set_progress(&eps[3], 30, 100, 1_000);
+    let parcial = recomendar(&mut e, 2_000, &[eps[0].clone(), eps[1].clone()]);
+    assert!(ids(&parcial).contains(&"s:12"), "{:?}", ids(&parcial));
+    e.set_progress(&eps[3], 100, 100, 1_000);
+    let r = recomendar(&mut e, 2_000, &eps);
+    assert!(!ids(&r).contains(&"s:10"), "série concluída por episódios sai: {:?}", ids(&r));
+}
+
+#[test]
+fn sem_a_lista_de_episodios_um_episodio_nao_conclui_a_serie() {
+    let mut e = Engine::new();
+    let eps = serie_xtream(&mut e, false);
+    let r = recomendar(&mut e, 2_000, std::slice::from_ref(&eps[0]));
+    // a série vista só em parte continua perfilando e as outras são sugeridas
+    assert_eq!(ids(&r), vec!["s:11", "s:12"]);
+}
+
+#[test]
+fn assistidos_e_votos_negativos_nunca_voltam_alem_do_limite_de_sinais() {
+    let mut e = Engine::new();
+    let mut lista = String::from("#EXTM3U\n");
+    for i in 0..300 {
+        lista.push_str(&format!("#EXTINF:-1 group-title=\"Ação\",F{i:03}\nhttp://x.test/f{i}.mp4\n"));
+    }
+    e.load_m3u("s", lista.as_bytes(), None).unwrap();
+    let page = e.items_page("vod", "", 0, 300).unwrap();
+    let todos: Vec<String> = page["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect();
+    for id in &todos[..280] {
+        e.set_progress(id, 100, 100, 1_000);
+    }
+    e.toggle_vote(&todos[280], -1, 1_000);
+    e.toggle_vote(&todos[281], 1, 1_000);
+    let r = recomendar(&mut e, 1_001, &[]);
+    let achados = ids(&r);
+    assert!(!achados.is_empty());
+    assert!(achados.iter().all(|id| todos[282..].iter().any(|t| t == id)), "só os não vistos: {achados:?}");
+}
+
+#[test]
+fn recomendacao_do_perfil_infantil_respeita_o_acesso() {
+    let mut e = Engine::new();
+    xtream_filmes(
+        &mut e,
+        &[("1", "Desenhos"), ("2", "Terror")],
+        &[(1, "Visto", "1"), (2, "Outro desenho", "1"), (3, "Filme adulto", "2")],
+    );
+    e.set_pin("1234", "sal").unwrap();
+    e.add_profile("kids", "Kids").unwrap();
+    e.configure_child("kids", true, "1234").unwrap();
+    let cat = e.categories("vod").unwrap().as_array().unwrap().iter().find(|c| c["name"] == "Desenhos").unwrap()["id"].as_str().unwrap().to_owned();
+    e.set_child_grant("kids", "s", "vod", &cat, true, "1234").unwrap();
+    e.select_profile("kids").unwrap();
+    e.set_progress("s:1", 100, 100, 1_000);
+    e.load_vod_info("s:1", &detalhe("D", "A"), 1_000).unwrap();
+    e.load_vod_info("s:2", &detalhe("D", "A"), 1_000).unwrap();
+    assert_eq!(ids(&recomendar(&mut e, 1_001, &[])), vec!["s:2"]);
 }

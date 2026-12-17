@@ -1103,6 +1103,11 @@ impl MetadataCache {
         self.entries.clear();
     }
 
+    /// Todas as entradas guardadas (ordem indefinida); não atualiza o LRU.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &MediaMetadata)> {
+        self.entries.iter()
+    }
+
     pub fn is_expired(&self, m: &MediaMetadata, now: i64) -> bool {
         m.fetched_at > 0 && now.saturating_sub(m.fetched_at) > self.ttl_secs
     }

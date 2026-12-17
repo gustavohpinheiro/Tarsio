@@ -469,6 +469,8 @@ export class App implements Ctx {
     this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
+    // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
+    if (this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
     const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
     this.resume.setProfile(activeProfile);
     this.seedCacheHistory(activeProfile);
