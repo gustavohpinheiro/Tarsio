@@ -82,7 +82,7 @@ export class EffectExecutor {
   fetchSource(source: SourceRecord, manual = true): Promise<void> {
     if (this.inflight.has(source.id)) return Promise.resolve();
     // lista desligada não atualiza nem fala com o provedor (o catálogo guardado fica intacto)
-    if (this.d.core.raw.source_enabled?.(source.id) === false) return Promise.resolve();
+    if (this.d.core.raw?.source_enabled?.(source.id) === false) return Promise.resolve();
     this.inflight.add(source.id);
     this.d.onSourceTask?.(source, 'queued');
     const run = async () => {
