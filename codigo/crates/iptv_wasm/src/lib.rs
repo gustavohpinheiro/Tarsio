@@ -1065,6 +1065,10 @@ impl Engine {
         self.inner.epg_dismissed_json()
     }
 
+    pub fn epg_infer_origins(&self, sources_json: &str) -> String {
+        self.inner.epg_infer_origins(sources_json)
+    }
+
     pub fn epg_rewrite_urls(&mut self, map_json: &str) -> Result<String, JsError> {
         self.inner.epg_rewrite_urls(map_json).map_err(js)
     }
