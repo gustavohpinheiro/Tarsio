@@ -323,6 +323,7 @@ impl Runtime {
     }
 
     pub fn set_anonymous(&self, enabled: bool) {
+        self.inner.anonymous.store(enabled, Ordering::SeqCst);
         lock(&self.inner.core).set_anonymous(enabled);
         // Detalhes abertos em sessão anônima não alimentam o gosto por título nem os candidatos.
         lock(&self.inner.writer).set_record_taste(!enabled);
@@ -1570,5 +1571,20 @@ mod source_signature_tests {
         assert_eq!(first, source_http_signature(&source));
         let mut other = source.clone(); other.user_agent = Some("agent".into());
         assert_ne!(first, source_http_signature(&other));
+    }
+}
+
+#[cfg(test)]
+mod anonymous_tests {
+    use super::*;
+    #[test]
+    fn set_anonymous_e_lido_por_quem_inicia_buscas() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(iptv_core::secrets::MemorySecretStore::new()), iptv_net::NetConfig::default()).unwrap();
+        assert!(!rt.is_anonymous());
+        rt.set_anonymous(true);
+        assert!(rt.is_anonymous());
+        rt.set_anonymous(false);
+        assert!(!rt.is_anonymous());
     }
 }

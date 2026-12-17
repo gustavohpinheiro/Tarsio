@@ -93,7 +93,9 @@ impl Store {
             )?;
         }
         // Sessão anônima não aprende: o título aberto não vira candidato de ninguém.
+        // O pedido de quem chama só restringe: com o escritor em modo anônimo nunca grava.
         if record_taste
+            && self.record_taste
             && taste::upsert(&tx, kind, source_id, item_id, &ItemTaste::from_metadata(meta), now)?
         {
             taste::prune(&tx)?;

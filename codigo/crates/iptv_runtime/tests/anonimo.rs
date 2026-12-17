@@ -25,3 +25,14 @@ fn set_anonymous_desliga_e_religa_a_gravacao_do_gosto() {
     save("normal");
     assert!(has("normal"));
 }
+
+#[test]
+fn pedido_explicito_de_gravar_nao_passa_por_cima_do_modo_anonimo() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), NetConfig::default()).unwrap();
+    let mut meta = MediaMetadata::empty(MetadataKind::Vod, 10);
+    meta.genre_ids = vec![28];
+    rt.set_anonymous(true);
+    rt.write(|st| st.save_media_metadata_opts(MetadataKind::Vod, "s", "x", &meta, Some(10), true).unwrap());
+    assert!(rt.read(|st| st.item_taste(MetadataKind::Vod, "s", "x").unwrap().is_none()));
+}
