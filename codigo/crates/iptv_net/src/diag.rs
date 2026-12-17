@@ -21,7 +21,7 @@ pub fn log(message: &str) {
     }
 }
 
-const SECRET_KEYS: [&str; 6] = ["username", "password", "user", "pass", "pwd", "token"];
+const SECRET_KEYS: [&str; 9] = ["username", "password", "user", "pass", "pwd", "token", "api_key", "apikey", "access_token"];
 
 /// Mascara o valor de `chave=valor` para as chaves sensíveis (em URL completa ou query solta).
 fn mask_query(text: &str) -> String {
@@ -75,6 +75,45 @@ fn mask_xtream_path(token: &str) -> String {
 /// (e afins) em consultas e o padrão Xtream `/live/USUÁRIO/SENHA/ID.ext` (defesa extra: as linhas
 /// de diagnóstico já não levam URL).
 pub fn mask_credentials(text: &str) -> String {
+    mask_json(&mask_tokens(text))
+}
+
+/// Mascara `"chave":"valor"` (JSON) para as chaves sensíveis.
+fn mask_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'outer: while !rest.is_empty() {
+        if rest.starts_with('"') {
+            for k in SECRET_KEYS {
+                let key = format!("\"{k}\"");
+                if rest.len() >= key.len() && rest[..key.len()].eq_ignore_ascii_case(&key) {
+                    let after = rest[key.len()..].trim_start();
+                    if let Some(v) = after.strip_prefix(':') {
+                        let v = v.trim_start();
+                        if let Some(v) = v.strip_prefix('"') {
+                            let mut end = v.len();
+                            let mut esc = false;
+                            for (i, c) in v.char_indices() {
+                                if esc { esc = false; continue; }
+                                if c == '\\' { esc = true; } else if c == '"' { end = i; break; }
+                            }
+                            out.push_str(&key);
+                            out.push_str(":\"***\"");
+                            rest = if end < v.len() { &v[end + 1..] } else { "" };
+                            continue 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+fn mask_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
@@ -176,6 +215,11 @@ mod tests {
         let q = mask_credentials("falhou ?username=joao&password=s3nha&action=x ou password=abc");
         assert!(!q.contains("joao") && !q.contains("s3nha") && !q.contains("abc"), "{q}");
         assert!(q.contains("action=x"), "{q}");
+        let k = mask_credentials("GET /x?api_key=ABC123&access_token=XYZ&a=1");
+        assert!(!k.contains("ABC123") && !k.contains("XYZ") && k.contains("a=1"), "{k}");
+        let j = mask_credentials(r#"corpo {"username":"joao","password": "s3\"nha","ok":true}"#);
+        assert!(!j.contains("joao") && !j.contains("s3"), "{j}");
+        assert!(j.contains(r#""ok":true"#), "{j}");
     }
 
     #[test]

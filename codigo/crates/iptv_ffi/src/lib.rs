@@ -782,6 +782,9 @@ impl Engine {
             return Err(FfiError::Invalid { detail: "informe uma URL http(s)".into() });
         }
         if src.kind == SourceKind::Xtream {
+            if username.as_deref().is_some_and(|u| u.trim().is_empty()) {
+                return Err(FfiError::Invalid { detail: "informe o usuário".into() });
+            }
             src.username = username.map(|u| u.trim().to_string());
             if let Some(p) = password.filter(|p| !p.is_empty()) {
                 let key = src
@@ -3313,5 +3316,20 @@ fn modality_to_ffi(m: iptv_core::epg_topics::SportModality) -> EpgSportModality 
         M::Golf => EpgSportModality::Golf,
         M::Cycling => EpgSportModality::Cycling,
         M::Esports => EpgSportModality::Esports,
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::url::is_http;
+
+    #[test]
+    fn is_http_alinha_com_o_app() {
+        for ok in ["http://a.com/l.m3u", " HTTPS://host:8080/get.php?username=u&password=p ", "http://u:p@host/x"] {
+            assert!(is_http(ok), "{ok}");
+        }
+        for bad in ["", "   ", "ftp://x.com/a", "exemplo.com/lista", "http://", "https:///x", "http://a b.com", "http://.x", "http://ab.com", "http://<x>"] {
+            assert!(!is_http(bad), "{bad:?}");
+        }
     }
 }

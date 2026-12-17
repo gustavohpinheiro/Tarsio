@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.iptv_ffi.SourceInfo
+import uniffi.iptv_ffi.SourceType
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FonteUrlTest : VmTest() {
@@ -39,6 +41,14 @@ class FonteUrlTest : VmTest() {
     @Test fun xtreamSemUsuarioTemMensagemPropria() = runTest(dispatcher) {
         val vm = SettingsViewModel(StubCore(), dispatcher)
         vm.addXtream("X", "http://exemplo.invalid", " ", "senha", null, "ok"); advanceUntilIdle()
+        assertEquals(CoreError.SOURCE_USER_MISSING, vm.ui.value.message)
+    }
+
+    @Test fun editarXtreamComUsuarioEmBrancoTemMensagemPropria() = runTest(dispatcher) {
+        val core = object : StubCore() { var chamadas = 0 }
+        core.state.value = snapshot().copy(sources = listOf(SourceInfo("s", "Painel", SourceType.XTREAM, "https://exemplo.invalid", null, null, null, false, null, null)))
+        val vm = SettingsViewModel(core, dispatcher)
+        vm.updateSource("s", "Painel", "https://exemplo.invalid", "  ", null, null, "ok"); advanceUntilIdle()
         assertEquals(CoreError.SOURCE_USER_MISSING, vm.ui.value.message)
     }
 }

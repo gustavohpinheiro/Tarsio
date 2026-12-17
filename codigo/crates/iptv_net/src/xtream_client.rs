@@ -17,6 +17,7 @@ pub struct XtreamClient<'a> {
     username: String,
     password: String,
     opts: RequestOpts,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl<'a> XtreamClient<'a> {
@@ -32,7 +33,14 @@ impl<'a> XtreamClient<'a> {
             username: source.username.clone().unwrap_or_default(),
             password: password.to_string(),
             opts: RequestOpts::for_source(source),
+            cancel: None,
         })
+    }
+
+    /// Com este sinalizador, cancelar interrompe os downloads de catálogo em andamento.
+    pub fn with_cancel(mut self, cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.cancel = Some(std::sync::Arc::clone(cancel));
+        self
     }
 
     /// Define o `Referer` enviado ao painel.
@@ -81,7 +89,7 @@ impl<'a> XtreamClient<'a> {
     ) -> Result<serde_json::Value, NetError> {
         let url = self.api_url(action, extra);
         let bytes = if bulk {
-            self.http.get_bytes_bulk(&url, &self.opts)?
+            self.http.get_bytes_bulk(&url, &self.opts, self.cancel.as_ref())?
         } else {
             self.http.get_bytes(&url, &self.opts)?
         };
@@ -94,7 +102,9 @@ impl<'a> XtreamClient<'a> {
         action: &str,
         extra: &[(&str, &str)],
     ) -> Result<Vec<T>, NetError> {
-        match self.fetch_value_with(Some(action), extra, true)? {
+        // Só os catálogos grandes (`*_streams`, `get_series`) usam o download longo.
+        let bulk = matches!(action, "get_live_streams" | "get_vod_streams" | "get_series");
+        match self.fetch_value_with(Some(action), extra, bulk)? {
             v @ serde_json::Value::Array(_) => {
                 serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
             }

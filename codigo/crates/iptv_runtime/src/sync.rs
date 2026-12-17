@@ -150,7 +150,7 @@ fn fetch_xtream(
         .ok_or(RuntimeError::MissingSecret)?;
     let password = secrets.get(key)?.ok_or(RuntimeError::MissingSecret)?;
     let http = client_for(source, cfg, extra_hosts);
-    let xt = XtreamClient::new(&http, source, &password)?;
+    let xt = XtreamClient::new(&http, source, &password)?.with_cancel(cancel);
     let net = |e| RuntimeError::from_net_cancelable(e, cancel);
 
     let auth = xt.authenticate().map_err(net)?;

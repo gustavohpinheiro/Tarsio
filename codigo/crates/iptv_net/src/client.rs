@@ -108,10 +108,9 @@ pub enum ConditionalM3u {
 }
 
 pub struct HttpClient {
-    /// Requisições pequenas (APIs): limite total curto.
+    /// Agente único (um só pool de conexões: provedores com limite de 1 conexão não contam duas).
+    /// Os prazos são por requisição: curto para APIs, por fase para downloads grandes.
     agent: ureq::Agent,
-    /// Downloads grandes: limite por fase (conexão, cabeçalhos) e um prazo longo só para o corpo.
-    bulk: ureq::Agent,
     policy: NetPolicy,
     /// Únicos hosts (qualquer esquema) com os quais o cliente conversa.
     hosts: BTreeSet<String>,
@@ -146,28 +145,16 @@ impl HttpClient {
                 // TLS: rustls com provedor `ring` (sem aws-lc-rs), para compilar para Android.
                 .tls_config(tls_config())
         };
-        let api_config = base().timeout_global(Some(cfg.timeout)).build();
-        // O limite global de 30 s também valia para ler o corpo: uma lista de ~80 MB em rede lenta
-        // (tablet) era cortada no meio. Aqui cada fase tem o seu prazo.
-        let bulk_config = base()
-            .timeout_send_request(Some(cfg.timeout))
-            .timeout_recv_response(Some(cfg.timeout))
-            .timeout_recv_body(Some(cfg.body_timeout))
-            .timeout_per_read(Some(cfg.idle_timeout))
-            .build();
+        // Sem limite global no agente: cada requisição define o seu (`short`/`bulk_timeouts`).
+        let config = base().build();
         // Resolvedor próprio: DNS do sistema ou DoH/UDP escolhido pelo usuário.
-        let make = |config| {
-            ureq::Agent::with_parts(
-                config,
-                ureq::unversioned::transport::DefaultConnector::default(),
-                ConfigurableResolver::new(cfg.dns.clone()),
-            )
-        };
-        let agent = make(api_config);
-        let bulk = make(bulk_config);
+        let agent = ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            ConfigurableResolver::new(cfg.dns.clone()),
+        );
         Self {
             agent,
-            bulk,
             policy: NetPolicy::from_sources(sources),
             hosts,
             cfg,
@@ -243,6 +230,22 @@ impl HttpClient {
         self.send(url, opts, false, prior, u64::MAX / 2, true)
     }
 
+    /// Prazos da requisição. Curto: limite total de `timeout`. `bulk` (listas, EPG, catálogos):
+    /// `timeout` para enviar e receber cabeçalhos, `body_timeout` para o corpo e `idle_timeout`
+    /// por espera sem dados.
+    fn with_timeouts(&self, req: ureq::RequestBuilder<ureq::typestate::WithoutBody>, bulk: bool) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+        if bulk {
+            req.config()
+                .timeout_send_request(Some(self.cfg.timeout))
+                .timeout_recv_response(Some(self.cfg.timeout))
+                .timeout_recv_body(Some(self.cfg.body_timeout))
+                .timeout_per_read(Some(self.cfg.idle_timeout))
+                .build()
+        } else {
+            req.config().timeout_global(Some(self.cfg.timeout)).build()
+        }
+    }
+
     fn send(
         &self,
         url: &str,
@@ -252,13 +255,12 @@ impl HttpClient {
         max_body: u64,
         bulk: bool,
     ) -> Result<Fetched, NetError> {
-        let agent = if bulk { &self.bulk } else { &self.agent };
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
             let mut req = if head {
-                agent.head(current.as_str())
+                self.with_timeouts(self.agent.head(current.as_str()), bulk)
             } else {
-                agent.get(current.as_str())
+                self.with_timeouts(self.agent.get(current.as_str()), bulk)
             };
             if let Some(ua) = &opts.user_agent {
                 req = req.header("User-Agent", ua);
@@ -323,7 +325,7 @@ impl HttpClient {
     /// (ex.: `Authorization`); nada deles aparece em mensagens de erro. Corpo limitado a 8 MiB.
     pub fn get_api(&self, url: &str, headers: &[(&str, &str)]) -> Result<ApiReply, NetError> {
         let u = self.check_url(url)?;
-        let mut req = self.agent.get(u.as_str());
+        let mut req = self.with_timeouts(self.agent.get(u.as_str()), false);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -356,9 +358,14 @@ impl HttpClient {
         Ok(buf)
     }
 
-    /// Como [`get_bytes`](Self::get_bytes), para catálogos grandes (lista de canais/filmes Xtream).
-    pub fn get_bytes_bulk(&self, url: &str, opts: &RequestOpts) -> Result<Vec<u8>, NetError> {
-        let mut r = self.get_bulk(url, opts)?;
+    /// Como [`get_bytes`](Self::get_bytes), para catálogos grandes. Com `cancel`, cancelar solta a
+    /// conexão na próxima leitura.
+    pub fn get_bytes_bulk(&self, url: &str, opts: &RequestOpts, cancel: Option<&Arc<AtomicBool>>) -> Result<Vec<u8>, NetError> {
+        let r = self.get_bulk(url, opts)?;
+        let mut r: Box<dyn Read + Send> = match cancel {
+            Some(flag) => Box::new(CancelReader::new(r, Arc::clone(flag))),
+            None => r,
+        };
         let mut buf = Vec::new();
         r.read_to_end(&mut buf).map_err(|e| map_io(&e))?;
         Ok(buf)

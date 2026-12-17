@@ -997,16 +997,16 @@ fun playerBackAction(optionsOpen: Boolean, osdVisible: Boolean): PlayerBack = wh
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: () -> Unit,
     mobile: Boolean = false, inPip: Boolean = false, onPip: (() -> Unit)? = null) {
+    val st by vm.state.collectAsState()
     val handleBack: () -> Unit = {
-        when (playerBackAction(vm.state.value.optionsOpen, vm.state.value.osdVisible)) {
+        when (playerBackAction(st.optionsOpen, st.osdVisible)) {
             PlayerBack.CloseOptions -> vm.closeOptions()
             PlayerBack.HideOsd -> vm.hideOsd()
             PlayerBack.Exit -> onExit()
         }
     }
     // Com o callback de voltar habilitado (API 33+), o Voltar não chega como tecla: trata aqui, em camadas.
-    BackHandler(enabled = vm.state.value.resumePrompt == null) { handleBack() }
-    val st by vm.state.collectAsState()
+    BackHandler(enabled = true) { if (st.resumePrompt != null) onExit() else handleBack() }
     val status by controller.status.collectAsState()
     val mapper = remember { KeyMapper() }
     val focus = remember { FocusRequester() }

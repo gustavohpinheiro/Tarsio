@@ -387,7 +387,7 @@ fn corpo_que_passa_do_prazo_do_corpo_vira_tempo_esgotado() {
     let (url, handle) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n#EXTM3U\n", Duration::from_millis(3000));
     let cfg = NetConfig { body_timeout: Duration::from_millis(800), ..NetConfig::default() };
     let http = HttpClient::new(&[source(url.clone())], cfg);
-    let err = http.get_bytes_bulk(&url, &RequestOpts::default()).unwrap_err();
+    let err = http.get_bytes_bulk(&url, &RequestOpts::default(), None).unwrap_err();
     assert_eq!(err, NetError::Timeout, "erro: {err:?}");
     handle.join().unwrap();
 }
@@ -421,12 +421,8 @@ fn corpo_parado_com_body_timeout_padrao_aborta_pelo_prazo_ocioso() {
     assert_eq!(cfg.body_timeout, Duration::from_secs(15 * 60));
     let http = HttpClient::new(&[source(url.clone())], cfg);
     let started = Instant::now();
-    let err = http.get_bulk(&url, &RequestOpts::default()).and_then(|mut r| {
-        let mut v = Vec::new();
-        r.read_to_end(&mut v).map_err(|e| NetError::Io(e.to_string()))?;
-        Ok(v)
-    });
-    assert!(err.is_err(), "deveria abortar: {err:?}");
+    let err = http.get_bytes_bulk(&url, &RequestOpts::default(), None).unwrap_err();
+    assert_eq!(err, NetError::Timeout, "erro: {err:?}");
     assert!(started.elapsed() < Duration::from_millis(4000), "demorou {:?}", started.elapsed());
     handle.join().unwrap();
 }
@@ -440,5 +436,30 @@ fn api_com_corpo_parado_respeita_o_timeout_curto() {
     let started = Instant::now();
     assert!(http.get_bytes(&url, &RequestOpts::default()).is_err());
     assert!(started.elapsed() < Duration::from_millis(4000));
+    handle.join().unwrap();
+}
+
+/// API e download grande compartilham o pool: a segunda requisição reutiliza a conexão keep-alive
+/// (provedores com limite de 1 conexão não podem ver duas).
+#[test]
+fn api_e_download_grande_reutilizam_a_mesma_conexao() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/lista", listener.local_addr().unwrap());
+    let handle = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        for _ in 0..2 {
+            let mut buf = [0u8; 2048];
+            let n = socket.read(&mut buf).expect("segunda requisição deve chegar na mesma conexão");
+            assert!(n > 0);
+            socket.write_all(b"HTTP/1.1 200 OK
+Content-Length: 2
+
+[]").unwrap();
+        }
+    });
+    let http = client(&url);
+    assert_eq!(http.get_bytes(&url, &RequestOpts::default()).unwrap(), b"[]");
+    assert_eq!(http.get_bytes_bulk(&url, &RequestOpts::default(), None).unwrap(), b"[]");
     handle.join().unwrap();
 }
