@@ -1137,8 +1137,8 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                     is TvKey.Digit -> vm.onDigit(k.value)
                     TvKey.ChannelUp -> if (st.item?.kind == uniffi.iptv_ffi.MediaKind.EPISODE) vm.stepSeries(true) else if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
                     TvKey.ChannelDown -> if (st.item?.kind == uniffi.iptv_ffi.MediaKind.EPISODE) vm.stepSeries(false) else if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
-                    TvKey.Up -> if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
-                    TvKey.Down -> if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
+                    TvKey.Up -> if (st.item?.kind == uniffi.iptv_ffi.MediaKind.EPISODE) vm.stepSeries(true) else if (st.isLive || st.queueSize > 1) vm.next() else vm.showOsd()
+                    TvKey.Down -> if (st.item?.kind == uniffi.iptv_ffi.MediaKind.EPISODE) vm.stepSeries(false) else if (st.isLive || st.queueSize > 1) vm.previous() else vm.showOsd()
                     TvKey.LastChannel -> vm.lastChannel()
                     TvKey.Left, TvKey.Rewind -> vm.acceleratedSeek(-1)
                     TvKey.Right, TvKey.FastForward -> vm.acceleratedSeek(1)
@@ -1170,9 +1170,9 @@ fun PlayerScreen(vm: PlayerViewModel, controller: PlaybackController, onExit: ()
                 fontSize = 18.sp, color = TarsioTheme.colors.accent,
             )
         }
-        if (st.episodeNote != 0) {
+        if (st.episodeNote != io.github.gustavohpinheiro.tarsio.vm.EpisodeNote.None) {
             Text(
-                stringResource(when (st.episodeNote) { 1 -> R.string.player_last_episode; -1 -> R.string.player_first_episode; else -> R.string.player_episodes_unavailable }),
+                stringResource(when (st.episodeNote) { io.github.gustavohpinheiro.tarsio.vm.EpisodeNote.Last -> R.string.player_last_episode; io.github.gustavohpinheiro.tarsio.vm.EpisodeNote.First -> R.string.player_first_episode; else -> R.string.player_episodes_unavailable }),
                 Modifier.align(Alignment.BottomStart).padding(32.dp)
                     .background(TN.Surface.copy(alpha = 0.92f)).padding(horizontal = 18.dp, vertical = 8.dp),
                 fontSize = 16.sp, color = TarsioTheme.colors.accent,

@@ -8,6 +8,15 @@ import io.github.gustavohpinheiro.tarsio.vm.stepEpisode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import io.github.gustavohpinheiro.tarsio.vm.EpisodeNote
+import io.github.gustavohpinheiro.tarsio.vm.PlayerViewModel
+import uniffi.iptv_ffi.MediaKind
+import uniffi.iptv_ffi.SeasonInfo
+import uniffi.iptv_ffi.SeriesDetails
 
 class PlayerPedidosTest {
     @Test fun temporadasEmOrdemEPassoAtravessaTemporada() {
@@ -37,5 +46,50 @@ class PlayerPedidosTest {
         assertEquals(100, t.next(100, 650))
         assertNull(t.next(null, 700))
         assertEquals(5, t.next(5, 701))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlayerSerieTest : VmTest() {
+    private fun ep(id: String, season: UInt) = item(id, MediaKind.EPISODE, id).copy(parentId = "ser", season = season, episode = 1u)
+    private val e1 = ep("e1", 1u)
+    private val e2 = ep("e2", 1u)
+    private val e3 = ep("e3", 2u)
+
+    private fun rig(lista: Boolean = true): Pair<StubCore, PlayerViewModel> {
+        val core = StubCore().apply {
+            seriesInfoImpl = { _, _ -> if (lista) SeriesDetails(item("ser", MediaKind.SERIES), listOf(SeasonInfo(2u, listOf(e3)), SeasonInfo(1u, listOf(e1, e2)))) else null }
+        }
+        return core to PlayerViewModel(core, FakePlayer(), dispatcher) { 0L }
+    }
+
+    @Test fun episodioSolto_buscaListaAntesDeTocar() = runTest(dispatcher) {
+        val (_, vm) = rig()
+        vm.open(e1)
+        advanceUntilIdle()
+        assertEquals(3, vm.state.value.queueSize)
+        assertEquals("e1", vm.state.value.item?.id)
+    }
+
+    @Test fun episodioSolto_semListaAbreSozinhoEAvisa() = runTest(dispatcher) {
+        val (_, vm) = rig(lista = false)
+        vm.open(e1)
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.queueSize)
+        vm.stepSeries(true)
+        assertEquals(EpisodeNote.Unavailable, vm.state.value.episodeNote)
+    }
+
+    @Test fun toquesRapidosViramUmSoEpisodioEBordaAvisa() = runTest(dispatcher) {
+        val (_, vm) = rig()
+        vm.open(e1); advanceUntilIdle()
+        vm.stepSeries(true); vm.stepSeries(true)
+        advanceTimeBy(100)
+        assertEquals("e1", vm.state.value.item?.id)
+        advanceUntilIdle()
+        assertEquals("e3", vm.state.value.item?.id)
+        vm.stepSeries(true)
+        assertEquals(EpisodeNote.Last, vm.state.value.episodeNote)
+        assertEquals("e3", vm.state.value.item?.id)
     }
 }

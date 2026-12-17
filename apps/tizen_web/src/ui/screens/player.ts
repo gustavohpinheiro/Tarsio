@@ -10,7 +10,7 @@ import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
-import { PercentThrottle } from '../../player/buffering';
+import { PercentThrottle, STEP_DEBOUNCE_MS } from '../../player/buffering';
 import { streamType, type AspectMode } from '../../player/adapter';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import type { Ctx, Screen } from '../ctx';
@@ -71,6 +71,8 @@ export class PlayerScreen implements Screen {
   private subtitleLastPos = 0;
   private subtitleEnabled = true;
   private subtitleStyleKey = '';
+  private stepTarget: string | null = null;
+  private stepTimer: ReturnType<typeof setTimeout> | undefined;
   private cornerNote = h('div', { class: 'player-corner-note' });
   private cornerTimer: ReturnType<typeof setTimeout> | undefined;
   private pctThrottle = new PercentThrottle(500);
@@ -194,6 +196,8 @@ export class PlayerScreen implements Screen {
     if (this.subtitleTick) clearInterval(this.subtitleTick);
     this.subtitleQueue.clear();
     if (this.cornerTimer) clearTimeout(this.cornerTimer);
+    if (this.stepTimer) clearTimeout(this.stepTimer);
+    this.stepTimer = undefined; this.stepTarget = null;
     this.cornerNote.style.display = 'none';
     this.nextId = null; this.nextFor = null; this.nextCard.style.display = 'none';
     if (this.seekTimer) clearTimeout(this.seekTimer);
@@ -499,7 +503,7 @@ export class PlayerScreen implements Screen {
       case 'pause': pb.adapter.pause(); return true;
       case 'ch_up': case 'ch_down':
         if (live) this.channelStep(k);
-        else if (this.seriesId()) this.stepEpisode(k === 'ch_up' ? 1 : -1);
+        else if (this.seriesId()) this.stepEpisode(k);
         this.showOsd(); return true;
       case 'up': case 'down':
         if (k === 'down' && this.osdVisible && !live && !this.timeline && (this.focusedButton === this.btnRew || this.focusedButton === this.btnFwd)) { this.openSeekMenu(); return true; }
@@ -555,13 +559,26 @@ export class PlayerScreen implements Screen {
     this.cornerTimer = setTimeout(() => { this.cornerNote.style.display = 'none'; }, 2500);
   }
 
-  /** CH+/CH− no player de série: episódio seguinte/anterior (atravessa temporadas) com a lista já carregada. */
-  private stepEpisode(dir: 1 | -1): void {
+  /**
+   * CH+/CH− no player de série: episódio seguinte/anterior (atravessa temporadas) com a lista já carregada, respeitando
+   * "inverter teclas de canal". Toques rápidos viram um só episódio, aberto após 500 ms (contas com 1 conexão).
+   */
+  private stepEpisode(key: 'ch_up' | 'ch_down'): void {
     const pb = this.ctx.playback;
-    const id = pb.currentId;
-    if (!id) return;
-    const r = pb.stepEpisodeCached(id, dir);
-    if (r.item) { this.ctx.playItem(r.item.id, 'start'); return; }
+    const from = this.stepTarget ?? pb.currentId;
+    if (!from) return;
+    const reversed = !!this.ctx.prefs?.().invertChannelKeys;
+    const dir: 1 | -1 = (key === 'ch_up') !== reversed ? 1 : -1;
+    const r = pb.stepEpisodeCached(from, dir);
+    if (r.item) {
+      this.stepTarget = r.item.id;
+      if (this.stepTimer) clearTimeout(this.stepTimer);
+      this.stepTimer = setTimeout(() => {
+        const id = this.stepTarget; this.stepTarget = null; this.stepTimer = undefined;
+        if (id && id !== pb.currentId) this.ctx.playItem(id);
+      }, STEP_DEBOUNCE_MS);
+      return;
+    }
     if (r.edge === 'last') this.noteCorner(tr('player.last_episode'));
     else if (r.edge === 'first') this.noteCorner(tr('player.first_episode'));
     else this.noteCorner(tr('player.episodes_unavailable'));

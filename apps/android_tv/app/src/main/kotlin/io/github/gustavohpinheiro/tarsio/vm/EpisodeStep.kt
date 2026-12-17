@@ -22,3 +22,12 @@ internal fun stepEpisode(size: Int, index: Int, delta: Int): EpisodeStep {
 /** Episódios de todas as temporadas na ordem de temporada crescente (a ordem dentro de cada uma é mantida). */
 internal fun <T> orderedEpisodes(seasons: List<Pair<Int, List<T>>>): List<T> =
     seasons.sortedBy { it.first }.flatMap { it.second }
+
+/** Aviso pequeno no canto do player de série. */
+enum class EpisodeNote { None, Last, First, Unavailable }
+
+/** Intervalo em que toques rápidos de CH±/Cima/Baixo viram um único episódio (contas com 1 conexão). */
+const val EPISODE_STEP_DEBOUNCE_MS = 500L
+
+/** Tempo máximo esperando a lista de episódios antes de abrir um episódio solto. */
+const val EPISODE_LIST_TIMEOUT_MS = 6_000L

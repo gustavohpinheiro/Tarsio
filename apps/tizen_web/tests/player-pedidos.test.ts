@@ -29,7 +29,7 @@ describe('CH+/CH− em série', () => {
 describe('porcentagem de carregamento', () => {
   it('estima pelo buffer contra o alvo, entre 0 e 100', () => {
     expect(estimateBufferPercent(1.5, 3)).toBe(50);
-    expect(estimateBufferPercent(10, 3)).toBe(100);
+    expect(estimateBufferPercent(10, 3)).toBe(99);
     expect(estimateBufferPercent(-1, 3)).toBe(0);
     expect(estimateBufferPercent(1, 0)).toBe(0);
   });

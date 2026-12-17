@@ -21,10 +21,10 @@ export function modelFirstFrameSec(o: { connectSec: number; bitrateMbps: number;
   return o.connectSec + (o.playSec * o.bitrateMbps) / Math.max(0.1, o.bandwidthMbps);
 }
 
-/** Porcentagem de carregamento estimada: segundos já guardados à frente da posição contra o alvo do buffer (0 a 100). */
+/** Porcentagem de carregamento estimada: segundos já guardados à frente da posição contra o alvo do buffer (0 a 99: 100% só quando sai do buffering). */
 export function estimateBufferPercent(aheadSec: number, targetSec: number): number {
   if (!(targetSec > 0) || !Number.isFinite(aheadSec)) return 0;
-  return Math.max(0, Math.min(100, Math.round((aheadSec / targetSec) * 100)));
+  return Math.max(0, Math.min(99, Math.round((aheadSec / targetSec) * 100)));
 }
 
 /**
@@ -43,3 +43,6 @@ export class PercentThrottle {
   }
   reset(): void { this.shown = null; this.at = 0; }
 }
+
+/** Toques rápidos de CH+/CH− no player de série viram um só episódio, aberto depois deste intervalo (ms). */
+export const STEP_DEBOUNCE_MS = 500;

@@ -73,7 +73,8 @@ class PlaybackController(
             val p = exo ?: return
             if (p.playbackState != Player.STATE_BUFFERING) return
             val target = if (rendered) currentBufferMs.toLong() * 2 else currentBufferMs.toLong().coerceAtLeast(500)
-            val pct = percentThrottle.next(bufferPercent(p.bufferedPosition - p.currentPosition, target.coerceAtLeast(1_000)), android.os.SystemClock.uptimeMillis())
+            // Ainda carregando: nunca mostra 100% (limite de 99% até sair do buffering).
+            val pct = percentThrottle.next(bufferPercent(p.bufferedPosition - p.currentPosition, target.coerceAtLeast(1_000)).coerceAtMost(99), android.os.SystemClock.uptimeMillis())
             if (_status.value.bufferPercent != pct) _status.value = _status.value.copy(bufferPercent = pct)
             schedulePoll()
         }
