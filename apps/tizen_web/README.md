@@ -240,6 +240,8 @@ Mesma regra do app Android (`crates/iptv_ratings`, compilada nos dois wasm): sel
 
 Servidor próprio: consulte o [guia do retransmissor](../relay/README.md).
 
+Endereço do Worker nos builds: se `VITE_RELAY_URL` (Tizen) ou `TARSIO_RELAY_URL` (Android) não estiver no ambiente, o build lê `<raiz do repositório>/.tarsio-local/relay.env` (fora do Git), com uma linha `VITE_RELAY_URL=<endereço>`. Sem variável nem arquivo, o build sai sem pareamento com o celular e sem TMDb automático. O endereço nunca é commitado nem impresso.
+
 ### Posição do vídeo AVPlay
 
 No Tizen 5.x, o modo automático divide x e y por dois antes de `setDisplayRect`, preservando largura e altura. Na QN50Q60T (Tizen 5.5, tela 1920×1080), a prévia (1313, 53, 546, 307) só tocava áudio; (657, 27, 546, 307) encaixou na TV, enquanto tela cheia permaneceu normal. Em Configurações > Player é possível escolher Automático, Normal ou Compatível (TV 2020).

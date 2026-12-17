@@ -32,7 +32,16 @@ val sdkDir: String = run {
 }
 val ndkVersion = "26.1.10909125"
 
-val relayUrlEscaped = (System.getenv("TARSIO_RELAY_URL") ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+// Sem TARSIO_RELAY_URL no ambiente, lê `.tarsio-local/relay.env` na raiz do repositório (fora do Git;
+// chave TARSIO_RELAY_URL ou VITE_RELAY_URL). O valor nunca é impresso.
+val relayFromFile: String = run {
+    val f = rootDir.resolve("../../../.tarsio-local/relay.env").normalize()
+    if (!f.exists()) "" else f.readLines().map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
+        .associate { it.substringBefore("=").trim() to it.substringAfter("=").trim().trim { c -> c == '"' || c == '\'' } }
+        .let { it["TARSIO_RELAY_URL"] ?: it["VITE_RELAY_URL"] ?: "" }
+}
+val relayUrlEscaped = (System.getenv("TARSIO_RELAY_URL")?.takeIf { it.isNotBlank() } ?: relayFromFile).trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
 // Dados de assinatura do release: variáveis de ambiente têm prioridade sobre `keystore.properties`.
 class ReleaseSigning(val storeFile: String, val storePassword: String, val keyAlias: String, val keyPassword: String)

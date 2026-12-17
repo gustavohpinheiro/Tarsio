@@ -186,7 +186,12 @@ impl Engine {
         let name = self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id == id)
             .map(|p| p.name).ok_or_else(|| FfiError::NotFound { detail: format!("perfil {id}") })?;
         if !self.rt.precheck_select_profile(id, pin)? {
-            return Ok(self.rt.select_profile(id, name, pin)?);
+            // Brecha residual: se o runtime relatar mudança de perfil, abre a mudança de acesso (conservador).
+            if self.rt.select_profile(id, name, pin)? {
+                let mut access_change = self.begin_access_change(false, access_gate)?;
+                access_change.changed = true;
+            }
+            return Ok(());
         }
         let mut access_change = self.begin_access_change(false, access_gate)?;
         self.rt.select_profile(id, name, pin)?;
@@ -2881,6 +2886,12 @@ impl Engine {
             Some(self.rt.read(|st| st.profiles())?.into_iter().find(|p| p.id != id)
                 .ok_or_else(|| FfiError::Invalid { detail: "não é possível remover o último perfil".into() })?)
         } else { None };
+        // Id inexistente ou perfil que não é o ativo: nada de acesso muda, não abre mudança.
+        let exists = self.rt.read(|st| st.profiles())?.iter().any(|p| p.id == id);
+        if next.is_none() {
+            if exists { self.rt.write(|st| st.remove_profile(id))?; }
+            return Ok(());
+        }
         let mut access_change = self.begin_access_change(false, access_gate)?;
         if let Some(next) = next {
             if self.rt.read(|st| st.has_profile_pin(next.id))? { self.rt.choose_after_profile_removal(next.id)?; }

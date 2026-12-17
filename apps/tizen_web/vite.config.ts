@@ -38,6 +38,16 @@ function readDevEnv(): Record<string, string> | null {
   return parseEnvFile(DEV_ENV_FILE);
 }
 
+/**
+ * Builds sempre com o endereço do Worker: sem `VITE_RELAY_URL` no ambiente, usa o valor de
+ * `.tarsio-local/relay.env` (fora do Git; chave `VITE_RELAY_URL` ou `TARSIO_RELAY_URL`). Nunca é impresso.
+ */
+if (!process.env.VITE_RELAY_URL) {
+  const relay = parseEnvFile(path.join(REPO_ROOT, '.tarsio-local', 'relay.env'));
+  const value = (relay?.VITE_RELAY_URL || relay?.TARSIO_RELAY_URL || '').trim();
+  if (value) process.env.VITE_RELAY_URL = value;
+}
+
 /** Só aceita pedidos vindos do próprio computador (socket local e cabeçalho Host local). */
 function isLocalRequest(req: http.IncomingMessage): boolean {
   const addr = req.socket.remoteAddress ?? '';

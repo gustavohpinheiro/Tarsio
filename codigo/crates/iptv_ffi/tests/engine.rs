@@ -1151,6 +1151,17 @@ fn tentativas_de_acesso_que_falham_ou_nao_mudam_nada_preservam_o_ticket() {
     assert!(!valido(&e));
 }
 
+#[test]
+fn remover_perfil_inexistente_ou_inativo_nao_abre_mudanca_de_acesso() {
+    let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
+    let other = e.add_profile("Ana".into()).unwrap();
+    let before = e.access_revision();
+    assert!(e.remove_profile(9999).is_err());
+    assert_eq!(e.access_revision(), before);
+    e.remove_profile(other).unwrap();
+    assert_eq!(e.access_revision(), before);
+}
+
 struct ProfileProbe { engine: std::sync::Weak<Engine>, events: Mutex<Vec<i64>> }
 
 #[test]

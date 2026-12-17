@@ -191,3 +191,5 @@ M3U classificada (lista sintética servida do PC em `http://10.0.2.2:8099/lista.
 
 
 Servidor próprio: consulte o [guia do retransmissor](../relay/README.md).
+
+Endereço do Worker nos builds: se `VITE_RELAY_URL` (Tizen) ou `TARSIO_RELAY_URL` (Android) não estiver no ambiente, o build lê `<raiz do repositório>/.tarsio-local/relay.env` (fora do Git), com uma linha `TARSIO_RELAY_URL=<endereço>`. Sem variável nem arquivo, o build sai sem pareamento com o celular e sem TMDb automático. O endereço nunca é commitado nem impresso.

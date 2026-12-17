@@ -273,6 +273,22 @@ describe('atualização de fonte com servidor HTTP real e núcleo WASM', () => {
     raw.free();
   });
 
+  it('servidor alternativo que falha: tenta o principal em sequência e a atualização dá certo', async () => {
+    const raw = new wasm.Engine(); const core = new Core(raw, () => '');
+    const store = new Store(new MemoryKV());
+    const hits: string[] = [];
+    const net = new Net({ fetchImpl: (url, init) => { hits.push(url); return fetch(url.startsWith('http://127.0.0.1:1/') ? refused : url, init as RequestInit) as never; } });
+    store.save('prefs', { altServers: { alt: '127.0.0.1:1' } });
+    const loader = new SourceLoader({ core, blobs: new MemoryBlobStore(), net, store, nowSec: () => 100, onStatus: () => {}, onEpgUrls: () => {} });
+    const source: SourceRecord = { id: 'alt', name: 'Teste', kind: 'm3u_url', url: `${base}/lista`, username: null, secret_ref: null, user_agent: null, refresh_hours: null };
+    mode = 'ok';
+    await expect(loader.refresh(source)).resolves.toMatchObject({ live: 1 });
+    expect(hits[0].startsWith('http://127.0.0.1:1/')).toBe(true);
+    expect(hits[hits.length - 1]).toBe(`${base}/lista`);
+    expect(hits.filter(u => u === `${base}/lista`)).toHaveLength(1);
+    raw.free();
+  }, 120000);
+
   it('aceita XMLTV com BOM preservando o cache válido', async () => {
     const raw = new wasm.Engine(); const core = new Core(raw, () => '');
     const blobs = new MemoryBlobStore(); mode = 'epg-bom';

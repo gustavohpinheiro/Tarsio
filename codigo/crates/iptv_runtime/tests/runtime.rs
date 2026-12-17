@@ -127,6 +127,25 @@ fn perfil_infantil_sem_pin_filtra_e_permite_sair() {
 }
 
 #[test]
+fn alternativo_falho_tenta_o_principal_em_sequencia() {
+    let principal = serve(|_| (200, M3U.to_string()));
+    let alt = serve(|_| (503, "indisponivel".to_string()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    let src = m3u_source("s1", &format!("{}/lista.m3u", principal.base));
+    rt.dispatch(Action::AddSource(src.clone()));
+    idle(&rt);
+    principal.hits.lock().unwrap().clear();
+    rt.set_alt_server("s1", Some(alt.base.trim_start_matches("http://"))).unwrap();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stats = rt.refresh_source_blocking(&src, &cancel).expect("o principal deve salvar a atualização");
+    assert_eq!(stats.channels, 3);
+    assert_eq!(alt.hits.lock().unwrap().len(), 1);
+    assert_eq!(principal.hits.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn adicionar_fonte_m3u_baixa_grava_e_reinjeta_actions() {
     let srv = serve(|_| (200, M3U.to_string()));
     let dir = tempfile::tempdir().unwrap();

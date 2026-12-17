@@ -93,10 +93,14 @@ fn src(kind: SourceKind, url: String) -> Source {
 }
 
 fn client_for(sources: &[Source]) -> HttpClient {
+    // Prazos folgados de propósito: com a suíte inteira em paralelo (CPU disputada, vários
+    // servidores de teste na mesma máquina), 5 s de cabeçalhos/leitura já falharam uma vez em
+    // `download_com_content_encoding_gzip`. Os testes de prazo usam configuração própria.
     HttpClient::new(
         sources,
         NetConfig {
-            timeout: Duration::from_secs(5),
+            timeout: Duration::from_secs(60),
+            idle_timeout: Duration::from_secs(60),
             ..NetConfig::default()
         },
     )

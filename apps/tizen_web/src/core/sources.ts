@@ -1112,7 +1112,7 @@ export class SourceLoader {
 
   /** Servidor alternativo da fonte (preferências da casca; o núcleo não conhece este campo). */
   private alt(s: SourceRecord): string | undefined {
-    return this.prefs().altServers?.[s.id];
+    return this.altBypass.has(s.id) ? undefined : this.prefs().altServers?.[s.id];
   }
 
   private baseOf(s: SourceRecord): string | null {
@@ -1397,7 +1397,22 @@ export class SourceLoader {
 
   /** Baixa/lê a fonte, atualiza o núcleo e (se houver) o EPG. */
   async refresh(source: SourceRecord, manual = true): Promise<{ live: number; vod: number; series: number }> {
-    return this.counted(() => this.refreshCatalog(source, manual));
+    return this.counted(() => this.refreshWithFallback(source, manual));
+  }
+
+  /** Fontes cujo servidor alternativo foi ignorado nesta tentativa (cai para o principal, em sequência). */
+  private altBypass = new Set<string>();
+
+  /** Tenta o alternativo; se falhar (e não foi cancelamento/remoção), tenta o principal depois, nunca em paralelo. */
+  private async refreshWithFallback(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {
+    try { return await this.refreshCatalog(source, manual); }
+    catch (e) {
+      const stop = this.d.isCancelled?.() || (e instanceof Error && (e.message === 'source_removed' || e.name === 'AbortError'));
+      if (stop || !this.alt(source) || this.altBypass.has(source.id)) throw e;
+      this.altBypass.add(source.id);
+      try { return await this.refreshCatalog(source, manual); }
+      finally { this.altBypass.delete(source.id); }
+    }
   }
 
   private async refreshCatalog(source: SourceRecord, manual: boolean): Promise<{ live: number; vod: number; series: number }> {

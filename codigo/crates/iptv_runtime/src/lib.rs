@@ -472,7 +472,8 @@ impl Runtime {
     }
 
     /// Troca de perfil com autenticação quando o perfil atual é infantil.
-    pub fn select_profile(&self, id: i64, name: String, pin: Option<&str>) -> Result<()> {
+    /// Devolve `true` se o perfil ativo mudou (ou seja, houve mudança de acesso).
+    pub fn select_profile(&self, id: i64, name: String, pin: Option<&str>) -> Result<bool> {
         let gate = lock(&self.inner.profile_gate);
         // Valida antes de abrir a mudança de acesso: falha ou perfil igual não invalidam tickets.
         let current = self.check_select_profile(id, pin)?;
@@ -497,7 +498,7 @@ impl Runtime {
         drop(change);
         for effect in effects { self.inner.execute(effect); }
         self.inner.emit(RuntimeEvent::StateChanged);
-        Ok(())
+        Ok(current != id)
     }
 
     /// Ao remover o perfil ativo, mantém a escolha protegida até a autenticação.
@@ -1422,13 +1423,27 @@ impl Inner {
         }
     }
 
+    /// Tenta o servidor alternativo; se falhar (e não for cancelamento), tenta o principal
+    /// depois, em sequência (uma conexão por vez ao provedor).
     fn refresh_source(&self, source: &Source, cancel: &Arc<AtomicBool>) -> Result<RefreshStats> {
+        match self.refresh_source_via(source, cancel, true) {
+            Err(e) if !matches!(e, RuntimeError::Cancelled)
+                && !cancel.load(Ordering::Relaxed)
+                && self.alt_server(&source.id).is_some() =>
+            {
+                self.refresh_source_via(source, cancel, false)
+            }
+            other => other,
+        }
+    }
+
+    fn refresh_source_via(&self, source: &Source, cancel: &Arc<AtomicBool>, use_alt: bool) -> Result<RefreshStats> {
         let hosts = lock(&self.core)
             .snapshot()
             .settings
             .allowed_cleartext_hosts
             .clone();
-        let effective = self.with_alt(source);
+        let effective = if use_alt { self.with_alt(source) } else { source.clone() };
         if effective.kind == SourceKind::M3uUrl {
             let key = format!("source_http:{}", source.id);
             let signature = source_http_signature(&effective);
