@@ -107,6 +107,9 @@ interface TvCore {
     fun nextSeconds(deadline: Double, now: Double): Double = 0.0
     fun sleepDeadline(now: Double, minutes: Double): Double = 0.0
     fun sleepDue(deadline: Double, now: Double, atEnd: Boolean, ended: Boolean): Boolean = false
+    /** `working`, `error`, `stale` ou `disabled` (regra única do núcleo Rust). */
+    fun sourceHealth(enabled: Boolean, lastOkSecs: Long?, hasError: Boolean, refreshHours: UInt?, nowSecs: Long): String =
+        if (!enabled) "disabled" else if (hasError) "error" else "working"
     fun introTarget(position: Double, start: Double, end: Double): Double? = null
     fun playerErrorKind(message: String, played: Boolean): String = "unknown"
     fun playbackDiagnostic(message: String, online: Boolean, played: Boolean, http: Int?): String = "unknown"
@@ -364,6 +367,8 @@ class EngineCore(
     override fun vodInfo(sourceId: String, id: String) = engine.vodInfo(sourceId, id)
     override fun seriesInfo(sourceId: String, id: String) = engine.seriesInfo(sourceId, id)
     override fun sourceStats(sourceId: String) = engine.sourceStats(sourceId)
+    override fun sourceHealth(enabled: Boolean, lastOkSecs: Long?, hasError: Boolean, refreshHours: UInt?, nowSecs: Long) =
+        uniffi.iptv_ffi.sourceHealth(enabled, lastOkSecs, hasError, refreshHours, nowSecs)
 
     override fun mediaDetails(kind: MediaKind, sourceId: String, itemId: String, lang: String) =
         engine.mediaDetails(kind, sourceId, itemId, lang)

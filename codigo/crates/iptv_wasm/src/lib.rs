@@ -337,6 +337,16 @@ impl Engine {
         self.inner.abort_source_staging();
     }
 
+    /// Estado legível da lista: `working`, `error`, `stale` ou `disabled` (regra do núcleo).
+    pub fn source_health(&self, enabled: bool, last_ok_secs: Option<f64>, has_error: bool, hours: Option<u32>, now_secs: f64) -> String {
+        iptv_core::source_status::health(enabled, last_ok_secs.map(|n| n as i64), has_error, hours, now_secs as i64).as_str().into()
+    }
+
+    /// Mensagem de erro de lista sem URL completa nem credenciais.
+    pub fn sanitize_source_error(&self, message: &str) -> String {
+        iptv_core::source_status::sanitize_error(message)
+    }
+
     /// Regra compartilhada de vencimento para a casca Tizen.
     pub fn refresh_due(
         &self,

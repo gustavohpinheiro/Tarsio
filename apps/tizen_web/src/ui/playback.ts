@@ -149,6 +149,9 @@ export class PlaybackController implements PlayerPort {
     return this.d.nowMs ? this.d.nowMs() : Date.now();
   }
 
+  /** A abertura atual é a prévia do menu (não uma reprodução do usuário)? */
+  isPreview(): boolean { return !!this.lastOpen?.preview; }
+
   /** Texto amigável do último erro (português). */
   errorMessage(): string {
     const kind = this.lastErrorKind ?? classifyPlayerError(this.d.core.raw, this.lastError, this.hasPlayed);

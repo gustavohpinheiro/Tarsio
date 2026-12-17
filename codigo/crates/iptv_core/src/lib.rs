@@ -9,6 +9,7 @@ pub mod avatar;
 pub mod catchup;
 pub mod categories;
 pub mod source_selection;
+pub mod source_status;
 pub mod versions;
 pub mod votes;
 pub mod pin_throttle;

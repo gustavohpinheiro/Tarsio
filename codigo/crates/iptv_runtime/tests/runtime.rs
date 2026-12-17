@@ -246,6 +246,35 @@ fn falha_http_gera_aviso_e_mantem_catalogo_anterior() {
 }
 
 #[test]
+fn lista_desligada_nao_conecta_ao_provedor_e_mantem_catalogo() {
+    let srv = serve(move |_| (200, M3U.to_string()));
+    let dir = tempfile::tempdir().unwrap();
+    let rt = open(dir.path(), Arc::new(MemorySecretStore::new()));
+    rt.dispatch(Action::AddSource(m3u_source("s1", &format!("{}/l.m3u", srv.base))));
+    idle(&rt);
+    let hits = srv.hits.lock().unwrap().len();
+    assert!(hits > 0);
+    rt.write(|st| {
+        let mut selection = st.source_selection().unwrap();
+        selection.set("s1", false);
+        st.save_source_selection(&selection).unwrap();
+    });
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    idle(&rt);
+    assert_eq!(srv.hits.lock().unwrap().len(), hits, "lista desligada não pode abrir conexão");
+    assert!(rt.busy_sources().is_empty());
+    assert_eq!(rt.read(|st| st.channel_count("s1", None).unwrap()), 3);
+    rt.write(|st| {
+        let mut selection = st.source_selection().unwrap();
+        selection.all();
+        st.save_source_selection(&selection).unwrap();
+    });
+    rt.dispatch(Action::RefreshSource("s1".into()));
+    idle(&rt);
+    assert!(srv.hits.lock().unwrap().len() > hits);
+}
+
+#[test]
 fn atualizacao_entrega_codigo_tipado_para_cada_http_sem_expor_segredo() {
     use std::sync::atomic::AtomicU16;
     use std::time::Instant;

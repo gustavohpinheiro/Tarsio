@@ -446,10 +446,12 @@ export class SettingsScreen extends MainScreen {
           const diagnosis = errors[s.id] ? diagnosticKey(this.ctx.core.raw, errors[s.id]) : null;
           const last = fetched[s.id] ? new Date(fetched[s.id] * 1000).toLocaleString() : tr('set.refresh_never');
           const counts = JSON.parse(this.ctx.core.raw.source_counts(s.id)) as { live: number; vod: number; series: number };
+          const enabled = this.ctx.core.raw.source_enabled(s.id);
+          const health = this.ctx.core.raw.source_health?.(enabled, fetched[s.id], !!errors[s.id], s.refresh_hours, Math.floor(Date.now() / 1000)) ?? (enabled ? 'working' : 'disabled');
           rows.push({
             label: s.name,
-            value: `${this.ctx.core.raw.source_enabled(s.id) ? tr('common.on') : tr('common.off')} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
-            hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
+            value: `${tr('source.health.' + health)} · ${s.kind === 'xtream' ? tr('set.kind_xtream') : s.kind === 'm3u_file' ? tr('set.kind_m3u_file') : tr('set.kind_m3u_url')} · ${s.refresh_hours === 0 ? tr('set.refresh_manual') : s.refresh_hours === REFRESH_ON_OPEN ? tr('set.refresh_on_open') : tr('set.refresh_every', s.refresh_hours ?? 24)}`,
+            hint: (errors[s.id] ? tr('set.source_error', diagnosis && diagnosis !== 'unknown' ? tr('diagnosis.' + diagnosis) : sourceErrorText(this.ctx.core.raw.sanitize_source_error?.(errors[s.id]) ?? errors[s.id])) : `${tr('set.last_refresh', last)}${results[s.id] ? ' · ' + tr('source.result', results[s.id].added, results[s.id].removed) : ''}`) + ` · ${tr('home.counts', counts)}. ${tr('set.source_actions', s.name)}`,
             run: () => this.sourceMenu(s.id, s.name),
             color: { yellow: () => this.removeSource(s.id, s.name) },
           });
@@ -461,7 +463,7 @@ export class SettingsScreen extends MainScreen {
         } });
         if (snap.sources.length > 0) rows.push({
           label: tr('set.refresh_all'),
-          run: () => { for (const source of snap.sources) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
+          run: () => { for (const source of snap.sources) if (this.ctx.core.raw.source_enabled(source.id)) this.ctx.dispatch({ type: 'refresh_source', id: source.id }); },
         });
         if (snap.sources.length > 0) rows.push({ label: tr('source.enable_all'), run: () => {
           try { this.ctx.core.raw.enable_all_sources(); this.ctx.persistUser(); this.ctx.refresh(); this.refresh(); } catch { this.ctx.toast(tr('profile.error')); }

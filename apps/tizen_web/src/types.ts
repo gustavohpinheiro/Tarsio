@@ -416,6 +416,8 @@ export interface EngineApi {
   load_m3u_push(chunk: Uint8Array): void;
   load_m3u_end(): string;
   refresh_retry_due?(hours: number | null | undefined, last_ms: number | null | undefined, failures: number, now_ms: number): boolean;
+  source_health?(enabled: boolean, last_ok_secs: number | null | undefined, has_error: boolean, hours: number | null | undefined, now_secs: number): 'working' | 'error' | 'stale' | 'disabled';
+  sanitize_source_error?(message: string): string;
   refresh_due?(hours: number | null | undefined, last_ms: number | null | undefined, now_ms: number, playing: boolean): boolean;
   refresh_in_window?(hours: number | null | undefined, last_ms: number | null | undefined, now_ms: number, activity: string, idle_ms: number, buffering: boolean, rate_limited: boolean, worker: boolean): boolean;
   maintenance_notes_due?(enabled: boolean, updated_ms: number, checked_ms: number, now_ms: number, activity: string, idle_ms: number, buffering: boolean, rate_limited: boolean, worker: boolean): boolean;

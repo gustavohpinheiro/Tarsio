@@ -17,6 +17,31 @@ pub fn title_key(kind: CategoryKind, title: &str, year: Option<i32>) -> Option<(
     (!normalized.is_empty()).then_some((kind, normalized, year))
 }
 
+/// Chave de agrupamento da versão compacta: 8 bytes por item em vez de uma `String` por título.
+/// Só serve para achar candidatos; quem agrupa de fato confere a chave exata (`split_exact`),
+/// então uma colisão de hash nunca junta títulos diferentes.
+pub fn key_hash(kind: CategoryKind, title: &str, year: Option<i32>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let key = title_key(kind, title, year)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// Confere um balde de candidatos com a chave exata e devolve só os grupos de 2 ou mais
+/// membros (ordem estável: pela primeira posição de cada grupo).
+pub fn split_exact<K: Eq + std::hash::Hash + Clone>(members: &[u32], key_of: impl Fn(u32) -> Option<K>) -> Vec<(K, Vec<u32>)> {
+    let mut order: Vec<K> = Vec::new();
+    let mut groups: std::collections::HashMap<K, Vec<u32>> = std::collections::HashMap::new();
+    for &m in members {
+        let Some(key) = key_of(m) else { continue };
+        let entry = groups.entry(key.clone()).or_default();
+        if entry.is_empty() { order.push(key); }
+        entry.push(m);
+    }
+    order.into_iter().filter_map(|k| groups.remove(&k).filter(|v| v.len() >= 2).map(|v| (k, v))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -30,5 +55,17 @@ mod tests {
         assert_eq!(title_key(CategoryKind::Vod, "Árvore HD", None), None);
         assert_eq!(title_key(CategoryKind::Vod, "Árvore (2020) HD", Some(2021)), None);
         assert_ne!(title_key(CategoryKind::Vod, "Blade Runner 2049", Some(2017)), title_key(CategoryKind::Vod, "Blade Runner", Some(2049)));
+    }
+
+    #[test]
+    fn hash_compacto_so_acha_candidatos_e_a_chave_exata_decide() {
+        let a = key_hash(CategoryKind::Vod, "Árvore (2020) HD", None);
+        assert_eq!(a, key_hash(CategoryKind::Vod, "Arvore (2020) DUB", None));
+        assert_ne!(a, key_hash(CategoryKind::Vod, "Árvore (2021) HD", None));
+        // balde com colisão forçada: a chave exata separa os títulos
+        let titles = ["Casa (2000)", "Casa (2001)", "Casa (2000) HD", "Rio (2000)"];
+        let groups = split_exact(&[0, 1, 2, 3], |i| title_key(CategoryKind::Vod, titles[i as usize], None));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].1, vec![0, 2]);
     }
 }

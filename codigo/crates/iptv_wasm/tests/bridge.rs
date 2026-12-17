@@ -78,6 +78,40 @@ fn versoes_exigem_ano_e_escolha_e_por_perfil() {
 }
 
 #[test]
+fn titulo_igual_em_duas_listas_vira_um_objeto_com_favorito_e_voto_compartilhados() {
+    let mut e = Engine::new();
+    let list = |u: &str| format!("#EXTM3U
+#EXTINF:-1 group-title=\"F\",Arvore (2020) HD
+{u}
+#EXTINF:-1 group-title=\"F\",Outro (2019)
+{u}2
+");
+    e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    // 4 itens, 2 objetos
+    assert_eq!(page(&e, "vod", "", 0, 10)["total"], 2);
+    let item = page(&e, "vod", "", 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
+    let versions = e.versions(&item).unwrap();
+    let ids: Vec<String> = versions.as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 2);
+    let sources: Vec<&str> = versions.as_array().unwrap().iter().map(|v| v["source"].as_str().unwrap()).collect();
+    assert!(sources.contains(&"a") && sources.contains(&"b"));
+    // favorito e voto gravados numa fonte valem para a outra; desfazer limpa as duas
+    assert!(e.toggle_favorite(&ids[0]));
+    assert_eq!(e.toggle_vote(&ids[0], 1), 1);
+    assert_eq!(e.vote(&ids[1]), 1);
+    assert!(!e.toggle_favorite(&ids[1]));
+    assert_eq!(e.favorites(10)["items"].as_array().map_or(0, |v| v.len()), 0);
+    assert_eq!(e.toggle_vote(&ids[1], 1), 0);
+    assert_eq!(e.vote(&ids[0]), 0);
+    // desligar uma lista tira a fonte do objeto sem apagar o catálogo
+    e.set_source_enabled("b", false).unwrap();
+    assert_eq!(page(&e, "vod", "", 0, 10)["total"], 2);
+    assert_eq!(e.versions(&item).unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(e.source_counts("b")["vod"], 2);
+}
+
+#[test]
 fn fontes_podem_ser_desligadas_sem_perder_catalogo() {
     let mut e = Engine::new();
     e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal A\nhttp://x/a.ts\n", None).unwrap();

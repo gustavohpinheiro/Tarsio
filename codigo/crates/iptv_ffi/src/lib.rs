@@ -3204,6 +3204,18 @@ mod url {
     }
 }
 
+/// Estado legível de uma lista: `working`, `error`, `stale` ou `disabled` (regra do núcleo).
+#[uniffi::export]
+pub fn source_health(enabled: bool, last_ok_secs: Option<i64>, has_error: bool, refresh_hours: Option<u32>, now_secs: i64) -> String {
+    iptv_core::source_status::health(enabled, last_ok_secs, has_error, refresh_hours, now_secs).as_str().into()
+}
+
+/// Mensagem de erro de lista sem URL completa nem credenciais.
+#[uniffi::export]
+pub fn sanitize_source_error(message: String) -> String {
+    iptv_core::source_status::sanitize_error(&message)
+}
+
 /// Regra compartilhada de agendamento, com horários Unix em milissegundos.
 #[uniffi::export]
 pub fn source_refresh_due(

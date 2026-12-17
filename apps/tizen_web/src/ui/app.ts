@@ -444,7 +444,7 @@ export class App implements Ctx {
     this.loader.onPreempt(() => this.nextUp?.abortProvider());
     images.setLowGate(url => !this.loader.isProviderUrl(url) || !this.loader.prefetchBusy());
     this.playingNow = isPlayingNow;
-    this.playback.onChange(() => { this.nextUp?.poke(); this.syncPlaying(); });
+    this.playback.onChange(() => { this.nextUp?.poke(); this.syncPlaying(); this.sourceOutcome(); });
     this.exec = new EffectExecutor({
       core,
       store: this.store,
@@ -700,7 +700,7 @@ export class App implements Ctx {
   private autoRefresh(sources: SourceRecord[]): void {
     // "ao abrir": a lista é revalidada logo depois do boot (a 304 não baixa nada), sem esperar o minuto de folga
     const openFetched = this.store.load<Record<string, number>>('fetched', {});
-    const openPending = sources.some(s => s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.openedAt);
+    const openPending = sources.some(s => this.core.raw.source_enabled?.(s.id) !== false && s.refresh_hours === REFRESH_ON_OPEN && (openFetched[s.id] ?? 0) * 1000 < this.openedAt);
     const delay = autoRefreshDelay(this.bootClock, performance.now(), this.bootReady, this.imdb.state.running || this.tmdb.state.running || this.maintenanceRunning || this.exec.isLoading(), openPending ? 3000 : 60_000);
     if (delay > 0) {
       if (this.autoRefreshTimer) clearTimeout(this.autoRefreshTimer);
@@ -723,6 +723,7 @@ export class App implements Ctx {
     const now = Date.now();
     const dueSources: SourceRecord[] = [];
     for (const record of sources) {
+      if (this.core.raw.source_enabled?.(record.id) === false) continue; // desligada: sem agenda e sem conexão
       // "ao abrir" vale uma vez por sessão: depois de atualizada nesta abertura, a fonte fica sem agenda
       const source = { ...record, refresh_hours: effectiveRefreshHours(record.refresh_hours, fetched[record.id], this.openedAt) };
       const last = fetched[source.id];
@@ -884,7 +885,7 @@ export class App implements Ctx {
       text = '';
       if (e.sourceId) {
         const errors = this.store.load<Record<string, string>>('source_errors', {});
-        errors[e.sourceId] = e.message;
+        errors[e.sourceId] = this.core.raw.sanitize_source_error?.(e.message) ?? e.message;
         this.store.save('source_errors', errors);
         this.refresh();
       }
@@ -1174,8 +1175,37 @@ export class App implements Ctx {
   }
 
   private playGeneration = 0;
+  /** Fontes do mesmo título já tentadas nesta reprodução (a oferta da próxima nunca repete). */
+  private versionsTried = new Set<string>();
+  private inVersionFallback = false;
+  private versionOutcomeFor = '';
+
+  /** Reprodução com sucesso grava a fonte como preferida; falha oferece a próxima fonte do título. */
+  private sourceOutcome(): void {
+    const id = this.playback.currentId;
+    const raw = this.core.raw;
+    if (!id || !raw.versions || !raw.choose_version || this.playback.isPreview()) return;
+    const state = this.playback.state;
+    if (state !== 'playing' && state !== 'error') return;
+    const mark = id + ':' + state;
+    if (this.versionOutcomeFor === mark) return;
+    this.versionOutcomeFor = mark;
+    let list: (Item & { source?: string })[];
+    try { list = JSON.parse(raw.versions(id)) as (Item & { source?: string })[]; } catch { return; }
+    if (list.length < 2) return;
+    if (state === 'playing') {
+      try { raw.choose_version(id); this.persistUser(); } catch { /* sem preferência gravada */ }
+      return;
+    }
+    this.versionsTried.add(id);
+    const next = list.find(v => !this.versionsTried.has(v.id));
+    if (!next) return;
+    const name = this.core.snapshot().sources.find(s => s.id === next.source)?.name ?? next.source ?? '';
+    this.modal.confirm(tr('source.fallback', name), () => { this.inVersionFallback = true; try { this.playItem(next.id); } finally { this.inVersionFallback = false; } });
+  }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
+    if (!this.inVersionFallback) this.versionsTried.clear();
     const generation = ++this.playGeneration;
     const sid = this.resume.get(id)?.seriesId ?? seriesIdOfEpisode(id, s => this.core.item(s) !== null);
     if (sid && !this.core.item(id)) {

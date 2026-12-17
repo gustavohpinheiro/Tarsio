@@ -1140,7 +1140,8 @@ impl Inner {
         if self.epg_on_hold() { return; }
         let work = {
             let st = lock(&self.reader);
-            st.sources().unwrap_or_default().into_iter().filter_map(|source| {
+            let selection = st.source_selection().unwrap_or_default();
+            st.sources().unwrap_or_default().into_iter().filter(|source| selection.enabled(&source.id)).filter_map(|source| {
                 let key = st.get_setting(&format!("epg_pending:{}", source.id)).ok().flatten()?;
                 if key.is_empty() { None } else { Some((source, key)) }
             }).collect::<Vec<_>>()
@@ -1194,6 +1195,10 @@ impl Inner {
     fn execute(self: &Arc<Self>, fx: Effect) {
         match fx {
             Effect::FetchSource { source } => {
+                // lista desligada não atualiza nem fala com o provedor (o catálogo guardado fica intacto)
+                if !lock(&self.reader).source_selection().map_or(true, |p| p.enabled(&source.id)) {
+                    return;
+                }
                 let me = Arc::clone(self);
                 let key = format!("fetch:{}", source.id);
                 lock(&self.busy).insert(source.id.clone());

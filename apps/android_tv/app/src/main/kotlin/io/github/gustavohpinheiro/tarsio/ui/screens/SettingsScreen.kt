@@ -255,7 +255,13 @@ fun SettingsScreen(core: TvCore, vm: SettingsViewModel, onCatalogChanged: () -> 
                 append(" · $syncText")
                 sourceError?.let { append("  ⚠ $it") }
             }
-            val statusBadge = if (enabled) stringResource(R.string.on) else stringResource(R.string.off)
+            val health = core.sourceHealth(enabled, stats?.lastRefresh, s.error != null, s.refreshHours, System.currentTimeMillis() / 1000)
+            val statusBadge = stringResource(when (health) {
+                "disabled" -> R.string.source_health_disabled
+                "error" -> R.string.source_health_error
+                "stale" -> R.string.source_health_stale
+                else -> R.string.source_health_working
+            })
             val trailingText = if (s.busy) stringResource(R.string.settings_updating) else "$statusBadge · ${s.kind.label()}"
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ListRow(

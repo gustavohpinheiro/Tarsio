@@ -381,6 +381,10 @@
     <string name="source_edit">Editar</string>
     <string name="source_stats_fmt" formatted="true">%1$s canais · %2$s filmes · %3$s séries</string>
     <string name="source_last_refresh" formatted="true">Atualizada em %1$s</string>
+    <string name="source_health_working">Funcionando</string>
+    <string name="source_health_error">Com erro</string>
+    <string name="source_health_stale">Desatualizada</string>
+    <string name="source_health_disabled">Desligada</string>
     <string name="source_never_refreshed">Ainda não sincronizada</string>
     <string name="source_kind_m3u_file">M3U (arquivo)</string>
 
