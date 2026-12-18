@@ -6,7 +6,7 @@
 
 `gerar` cria lista.m3u (nomes fictícios; capas em http://10.0.2.2:PORTA/c/<n>.jpg), 300 capas JPEG
 300x450 distintas, 40 logos de canal e um vídeo H.264 720p de 2 min (precisa do ffmpeg).
-`servir` atende a pasta com Range (vídeo) e responde /c/<n>.jpg com a capa n % 300, de modo que
+`servir` escuta so em 127.0.0.1 (o emulador alcanca por 10.0.2.2) e atende a pasta com Range (vídeo) e responde /c/<n>.jpg com a capa n % 300, de modo que
 cada item tem uma URL própria (cache e decodificação por URL, como num provedor real).
 """
 import argparse, os, random, re, subprocess, sys
@@ -76,10 +76,15 @@ class H(SimpleHTTPRequestHandler):
         path = self.translate_path(self.path)
         if not rng or not os.path.isfile(path):
             return super().send_head()
-        m = re.match(r"bytes=(\d+)-(\d*)", rng)
+        m = re.match(r"^bytes=(\d+)-(\d*)$", rng)
         size = os.path.getsize(path)
+        if not m:  # Range malformado ou nao suportado (varias faixas, sufixo): serve o arquivo inteiro
+            return super().send_head()
         a = int(m.group(1)); b = int(m.group(2)) if m.group(2) else size - 1
         b = min(b, size - 1)
+        if a > b or a >= size:
+            self.send_error(416, "Range Not Satisfiable")
+            return None
         f = open(path, "rb"); f.seek(a)
         self.send_response(206)
         self.send_header("Content-Type", self.guess_type(path))
@@ -120,4 +125,4 @@ if __name__ == "__main__":
         gerar(a.pasta, a.canais, a.filmes, a.series, a.porta, not a.sem_video)
     else:
         H.directory = os.path.abspath(a.pasta)
-        ThreadingHTTPServer(("0.0.0.0", a.porta), lambda *x, **k: H(*x, directory=a.pasta, **k)).serve_forever()
+        ThreadingHTTPServer(("127.0.0.1", a.porta), lambda *x, **k: H(*x, directory=a.pasta, **k)).serve_forever()

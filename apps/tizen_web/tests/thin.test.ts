@@ -77,3 +77,18 @@ describe('modo economia (aparelho de pouca RAM)', () => {
     setImageUrlRewriter(null);
   });
 });
+
+describe('perfil e PIN pela ponte', () => {
+  it('erro de método de perfil lança (nunca vira sucesso silencioso)', () => {
+    const raw = createThinRaw(bridge({ select_profile_with_pin: 'xPIN inválido', select_profile: 'u' }));
+    expect(() => raw.select_profile_with_pin('2', '0000')).toThrow('PIN inválido');
+    expect(raw.select_profile('1')).toBeUndefined();
+  });
+
+  it('envia os argumentos de troca de perfil em JSON', () => {
+    const calls: [string, string][] = [];
+    const raw = createThinRaw(bridge({ select_profile_with_pin: 'u' }, calls));
+    raw.select_profile_with_pin('3', '1234');
+    expect(calls[0]).toEqual(['select_profile_with_pin', '["3","1234"]']);
+  });
+});

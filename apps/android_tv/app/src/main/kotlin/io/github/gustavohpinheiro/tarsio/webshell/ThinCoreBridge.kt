@@ -38,11 +38,16 @@ class ThinCoreBridge(
             return "u"
         }
         if (reply.startsWith("e")) {
-            Log.w(TAG, reply.take(300))
+            Log.w(TAG, clean(reply))
             return "u"
         }
-        return reply
+        // `x`: erro de perfil/PIN; vai à página (que lança), sem argumentos nem segredos no log
+        if (reply.startsWith("x")) Log.w(TAG, "$method: " + clean(reply))
+        return if (reply.startsWith("x")) "x" + clean(reply.drop(1)) else reply
     }
+
+    /** Texto de log: sem quebras de linha nem caracteres de controle e curto (a resposta pode ecoar dados do usuário). */
+    private fun clean(t: String): String = t.take(120).map { if (it.isISOControl()) ' ' else it }.joinToString("")
 
     private companion object {
         const val TAG = "TarsioCore"

@@ -1016,6 +1016,13 @@ impl Store {
         self.page_after(CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), (source_id, category, after, limit), PageOpts::default(), allowed.as_deref(), channel_from_row)
     }
 
+    /// Como `channels_page_for_profile`, liberando categorias bloqueadas quando a sessão já foi desbloqueada pelo PIN.
+    #[allow(clippy::too_many_arguments)]
+    pub fn channels_page_for_profile_ex(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, allow_locked: bool) -> Result<Vec<Channel>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Live)?;
+        Ok(self.page(CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), source_id, category, Start::Offset(offset), limit, allow_locked, PageOpts::default(), allowed.as_deref(), channel_from_row)?.0)
+    }
+
     pub fn channels_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize) -> Result<Vec<Channel>> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Live)?;
         Ok(self.page(CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), source_id, category, Start::Offset(offset), limit, false, PageOpts::default(), allowed.as_deref(), channel_from_row)?.0)
@@ -1034,15 +1041,17 @@ impl Store {
     }
 
     /// Página de filmes por deslocamento, restrita às categorias liberadas ao perfil infantil.
-    pub fn vod_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, opts: PageOpts) -> Result<Vec<Vod>> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn vod_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool) -> Result<Vec<Vod>> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Vod)?;
-        Ok(self.page(CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), source_id, category, Start::Offset(offset), limit, false, opts, allowed.as_deref(), vod_from_row)?.0)
+        Ok(self.page(CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), source_id, category, Start::Offset(offset), limit, allow_locked, opts, allowed.as_deref(), vod_from_row)?.0)
     }
 
     /// Página de séries por deslocamento, restrita às categorias liberadas ao perfil infantil.
-    pub fn series_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, opts: PageOpts) -> Result<Vec<Series>> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn series_page_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool) -> Result<Vec<Series>> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
-        Ok(self.page(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), source_id, category, Start::Offset(offset), limit, false, opts, allowed.as_deref(), series_from_row)?.0)
+        Ok(self.page(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), source_id, category, Start::Offset(offset), limit, allow_locked, opts, allowed.as_deref(), series_from_row)?.0)
     }
 
     /// Página de canais ao vivo (`offset`/`limit`), na ordem do provedor. Sem `category`,
@@ -1217,6 +1226,13 @@ impl Store {
     }
 
     pub fn count_items_for_profile(&self, profile_id: Option<i64>, kind: CategoryKind, source_id: &str, category: Option<&str>, opts: PageOpts) -> Result<usize> {
+        self.count_items_for_profile_ex(profile_id, kind, source_id, category, opts, false)
+    }
+
+    /// `allow_locked`: conta também as categorias bloqueadas por PIN (sessão desbloqueada).
+    #[allow(clippy::too_many_arguments)]
+    pub fn count_items_for_profile_ex(&self, profile_id: Option<i64>, kind: CategoryKind, source_id: &str, category: Option<&str>, opts: PageOpts, allow_locked: bool) -> Result<usize> {
+        let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
         let allowed = profile_id.map(|id| self.profile_categories(id, source_id, kind)).transpose()?.flatten();
         let table = table_of(kind);
         let cat_filter = if category.is_some() {
@@ -1235,7 +1251,7 @@ impl Store {
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
-                       AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
+                       AND c.id = ch.category_id AND {blocked}))
                {rating_filter} {allowed_filter}",
             kind_s = cat_kind_str(kind)
         );

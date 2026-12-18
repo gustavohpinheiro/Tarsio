@@ -12,11 +12,11 @@ import uniffi.iptv_ffi.EngineEvent
  * Os parâmetros de teste (`--es m3u`, `--ez semAuto`) só existem no build debug ([ThinDebugHooks]).
  */
 class ThinWebShellActivity : WebShellActivity() {
-    private var engineRef: uniffi.iptv_ffi.Engine? = null
+    private var mux: io.github.gustavohpinheiro.tarsio.ListenerMux? = null
 
     override fun onDestroy() {
-        // solta o ouvinte que guarda a página (um núcleo por processo, a Activity pode ser recriada)
-        engineRef?.setListener(null)
+        // solta só o ouvinte desta Activity (o do app Compose continua; a Activity pode ser recriada)
+        mux?.set(LISTENER_KEY, null)
         super.onDestroy()
     }
 
@@ -24,12 +24,12 @@ class ThinWebShellActivity : WebShellActivity() {
         val app = application as TarsioApp
         val engine = try {
             app.engine()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // sem núcleo nativo a página cai no wasm (mais pesado, mas abre)
+            if (e is OutOfMemoryError) throw e
             Log.e(TAG, "núcleo nativo indisponível: ${e.javaClass.simpleName}")
             return
         }
-        engineRef = engine
         ThinDebugHooks.apply(this, engine, intent)
         web.addJavascriptInterface(ThinCoreBridge(engine, ::isTrusted, { DeviceProfile.descriptor(this) }) { runOnUiThread { scheduleIdleTrim() } }, "TarsioCore")
 
@@ -37,7 +37,9 @@ class ThinWebShellActivity : WebShellActivity() {
         // objetos Kotlin a cada tecla (o `EngineCore` do app Compose faz isso; aqui a página pede o que exibe).
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         if (ThinDebugHooks.attachFullCore(this, web, engine)) return
-        engine.setListener(object : uniffi.iptv_ffi.StateListener {
+        val listeners = app.engineListeners
+        mux = listeners
+        listeners.set(LISTENER_KEY, object : uniffi.iptv_ffi.StateListener {
             override fun onState(state: uniffi.iptv_ffi.AppSnapshot) {}
 
             override fun onEvent(event: EngineEvent) {
@@ -48,5 +50,9 @@ class ThinWebShellActivity : WebShellActivity() {
                 }
             }
         })
+    }
+
+    private companion object {
+        const val LISTENER_KEY = "web-fino"
     }
 }

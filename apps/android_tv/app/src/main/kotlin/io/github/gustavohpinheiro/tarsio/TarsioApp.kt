@@ -36,6 +36,13 @@ class TarsioApp : Application(), ImageLoaderFactory {
     }
     fun engine(): Engine = nativeEngine
 
+    /**
+     * O núcleo só tem UM ouvinte. O multiplexador deixa o app Compose (`EngineCore`) e o casco web fino coexistirem:
+     * cada um registra o seu por chave, e o ouvinte do núcleo só fica ligado enquanto houver alguém (sem ouvinte o
+     * núcleo não converte o estado em objetos Kotlin a cada mudança).
+     */
+    val engineListeners: ListenerMux by lazy { ListenerMux { active -> nativeEngine.setListener(if (active) engineListeners else null) } }
+
     val core: TvCore by lazy {
         val secrets = secretStore
         val engine = nativeEngine
@@ -44,7 +51,11 @@ class TarsioApp : Application(), ImageLoaderFactory {
                 if (failed) playback.stop() else playback.revalidateAccess()
             }
         }
-        EngineCore(engine, onDnsChanged = http::applyDns, secrets = secrets, onHistoryChanged = {
+        // o `EngineCore` registra o ouvinte dele pelo multiplexador (não toma o lugar do casco web)
+        val muxed = object : uniffi.iptv_ffi.EngineInterface by engine {
+            override fun setListener(listener: uniffi.iptv_ffi.StateListener?) = engineListeners.set("core", listener)
+        }
+        EngineCore(muxed, onDnsChanged = http::applyDns, secrets = secrets, onHistoryChanged = {
             runCatching { io.github.gustavohpinheiro.tarsio.home.HomePublisher.refresh(this, explicit = true) }
                 .onFailure { android.util.Log.w("TarsioHome", "Falha ao atualizar histórico", it) }
         }).also {
@@ -99,5 +110,26 @@ class TarsioApp : Application(), ImageLoaderFactory {
 
     private companion object {
         const val LOW_MEMORY_CLASS_MB = 96
+    }
+}
+
+/** Ouvinte único do núcleo repartido por chave; `onActiveChanged(true/false)` liga e desliga o ouvinte do núcleo. */
+class ListenerMux(private val onActiveChanged: (Boolean) -> Unit) : uniffi.iptv_ffi.StateListener {
+    private val slots = java.util.concurrent.ConcurrentHashMap<String, uniffi.iptv_ffi.StateListener>()
+
+    @Synchronized
+    fun set(key: String, listener: uniffi.iptv_ffi.StateListener?) {
+        val was = slots.isNotEmpty()
+        if (listener == null) slots.remove(key) else slots[key] = listener
+        val now = slots.isNotEmpty()
+        if (was != now) onActiveChanged(now)
+    }
+
+    override fun onState(state: uniffi.iptv_ffi.AppSnapshot) {
+        for (l in slots.values) l.onState(state)
+    }
+
+    override fun onEvent(event: uniffi.iptv_ffi.EngineEvent) {
+        for (l in slots.values) l.onEvent(event)
     }
 }

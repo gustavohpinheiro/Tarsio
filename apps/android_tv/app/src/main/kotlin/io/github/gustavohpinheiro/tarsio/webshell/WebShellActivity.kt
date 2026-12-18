@@ -105,9 +105,14 @@ open class WebShellActivity : ComponentActivity() {
 
                 // o renderizador foi morto (pouca memória): recria a tela em vez de derrubar o app
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    Log.w(TAG, "renderizador encerrado (crash=${detail.didCrash()}); recriando a tela")
                     trustedPage = false
-                    runOnUiThread { recreate() }
+                    // no máximo 3 recriações em 60 s; depois disso desiste (sem laço de reinício) e fecha a tela
+                    val now = SystemClock.uptimeMillis()
+                    renderGoneTimes.removeAll { now - it > 60_000 }
+                    renderGoneTimes.add(now)
+                    Log.w(TAG, "renderizador encerrado (crash=${detail.didCrash()}); vez ${renderGoneTimes.size}")
+                    if (renderGoneTimes.size > 3) runOnUiThread { finishAndRemoveTask() }
+                    else web.postDelayed({ recreate() }, 500L * renderGoneTimes.size)
                     return true
                 }
 
@@ -213,6 +218,8 @@ open class WebShellActivity : ComponentActivity() {
 
     companion object {
         const val TAG = "TarsioWeb"
+        /** Instantes das últimas mortes do renderizador (vale entre recriações da Activity). */
+        private val renderGoneTimes = ArrayList<Long>()
         private const val IDLE_TRIM_MS = 4_000L
 
         fun isAppUri(u: Uri): Boolean = u.scheme == "https" && u.host == "appassets.androidplatform.net" && u.port == -1

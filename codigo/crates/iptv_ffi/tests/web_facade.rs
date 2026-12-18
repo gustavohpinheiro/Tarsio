@@ -107,6 +107,8 @@ fn url_da_fonte_sai_sem_credenciais_no_snapshot() {
     e.set_active_source(id);
     e.add_source_m3u("Com senha".into(), "http://u:segredo@h.invalid/l.m3u?password=xyz&a=1".into(), None, None).ok();
     let txt = call(&e, "snapshot_json", "[]");
+    // a fonte com credenciais PRECISA estar no snapshot (senao o teste nao prova nada) e sair mascarada
+    assert!(txt.contains("Com senha") && txt.contains("h.invalid"), "{txt}");
     assert!(!txt.contains("segredo") && !txt.contains("xyz"), "{txt}");
 }
 
@@ -146,4 +148,67 @@ fn perfil_infantil_so_ve_as_categorias_liberadas_e_o_total_bate() {
     assert_eq!(json(&e, "items_page", r#"["series","",0,10]"#)["total"], 0);
     assert_eq!(call(&e, "sensitive_allowed", "[]"), "b0");
     assert_eq!(call(&e, "can_access_resume", r#"["x",""]"#), "b0");
+}
+
+fn engine_with_list() -> (tempfile::TempDir, Arc<Engine>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("Lista".into(), LIST.as_bytes().to_vec()).unwrap();
+    e.set_active_source(id.clone());
+    (dir, e, id)
+}
+
+#[test]
+fn troca_de_perfil_pela_ponte_e_volta_travado() {
+    let (_d, e, _id) = engine_with_list();
+    let adult = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "has_pin", "[]"), "b1");
+    assert_eq!(call(&e, "add_profile", r#"["novo","Crianca"]"#), "u");
+    let list = json(&e, "profiles", "[]");
+    let kid = list["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Crianca").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#)), "u");
+    // adulto desbloqueia, vai para a crianca: o perfil NATIVO muda e a sessao trava
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], true);
+    assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
+    assert_eq!(json(&e, "profiles", "[]")["active"], kid.as_str());
+    assert_eq!(call(&e, "sensitive_allowed", "[]"), "b0");
+    // voltar ao adulto pede o PIN e erra alto (x...) se for errado
+    assert!(call(&e, "select_profile_with_pin", &format!(r#"["{adult}","0000"]"#)).starts_with('x'));
+    assert!(call(&e, "select_profile", &format!(r#"["{adult}"]"#)).starts_with('x'));
+    assert_eq!(json(&e, "profiles", "[]")["active"], kid.as_str());
+    assert_eq!(call(&e, "select_profile_with_pin", &format!(r#"["{adult}","1234"]"#)), "u");
+    assert_eq!(json(&e, "profiles", "[]")["active"], adult.as_str());
+    // adulto -> crianca -> adulto volta TRAVADO
+    assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], false);
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], false);
+    // metodo de perfil/PIN desconhecido nunca vira sucesso silencioso
+    assert!(call(&e, "set_profile_inventado", "[]").starts_with('x'));
+    assert!(call(&e, "select_profile", r#"["999"]"#).starts_with('x'));
+    assert!(call(&e, "profile_pin_wait_seconds", &format!(r#"["{adult}"]"#)).starts_with('n'));
+}
+
+#[test]
+fn categoria_bloqueada_por_pin_devolve_locked_ate_desbloquear() {
+    let (_d, e, _id) = engine_with_list();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    let locked = json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#));
+    assert_eq!(locked["locked"], true);
+    assert_eq!(locked["total"], 0);
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let open = json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#));
+    assert_eq!(open["total"], 2);
+    assert_eq!(open["items"].as_array().unwrap().len(), 2);
+    // trancar de novo: volta o aviso, e o item some de `item`
+    let id = open["items"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(call(&e, "item", &format!(r#"["{id}"]"#)), "snull");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#))["locked"], true);
+    assert_eq!(call(&e, "item", &format!(r#"["{id}"]"#)), "snull");
+    assert_eq!(call(&e, "vod_info", &format!(r#"["{id}"]"#)), "snull");
 }

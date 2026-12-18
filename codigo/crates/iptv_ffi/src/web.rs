@@ -62,8 +62,18 @@ fn undef() -> String {
     "u".into()
 }
 
+/// Metodos de perfil, PIN e parental: um erro (ou metodo sem implementacao) NUNCA vira `undefined`, que a pagina
+/// leria como sucesso. A resposta `x<motivo>` faz a pagina lancar a excecao, como o `Engine` wasm.
+fn is_guarded(method: &str) -> bool {
+    ["pin", "profile", "child", "parental", "lock", "grant"].iter().any(|k| method.contains(k))
+        && !matches!(method, "has_pin" | "profiles" | "sensitive_allowed" | "can_access_resume" | "profile_pin_wait_seconds" | "anonymous")
+}
+
 fn arg_str(a: &[Value], i: usize) -> String {
     a.get(i).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+fn arg_pid(a: &[Value], i: usize) -> Result<i64, String> {
+    arg_str(a, i).parse().map_err(|_| "perfil inexistente".to_string())
 }
 fn arg_f64(a: &[Value], i: usize) -> f64 {
     a.get(i).and_then(Value::as_f64).unwrap_or(0.0)
@@ -181,6 +191,7 @@ impl Engine {
         let args: Vec<Value> = serde_json::from_str(&args_json).unwrap_or_default();
         match self.web_dispatch(&method, &args) {
             Ok(r) => r,
+            Err(e) if is_guarded(method.as_str()) => format!("x{e}"),
             Err(e) => format!("e{method}: {e}"),
         }
     }
@@ -240,6 +251,21 @@ impl Engine {
     /// Mesma regra do wasm: sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
     fn web_sensitive_allowed(&self) -> bool {
         self.rt.pending_profile_id().is_none() && (!self.web_active_child() || self.web_is_unlocked())
+    }
+
+    /// O item pode aparecer para o perfil (categoria liberada e, se bloqueada por PIN, sessao desbloqueada)? Como o `allowed_id` do wasm.
+    fn web_item_visible(&self, m: &MediaItem) -> bool {
+        if m.kind == MediaKind::Live {
+            let pid = self.profile_id();
+            return self.rt.read(|st| Self::category_allowed(st, pid, &m.source_id, CategoryKind::Live, m.category_id.as_deref())) && self.web_category_open(m);
+        }
+        self.web_can_access_resume(&m.id, "") && self.web_category_open(m)
+    }
+
+    fn web_category_open(&self, m: &MediaItem) -> bool {
+        let Some(c) = m.category_id.as_deref() else { return true };
+        let locked = self.rt.read(|st| st.is_locked(&m.source_id, m.kind.store_kind(), c)).unwrap_or(false);
+        !locked || (self.web_session_unlocked() && self.rt.read(|st| st.has_pin()).unwrap_or(false))
     }
 
     /// O item da retomada pode ser aberto pelo perfil? (episódio vale pela série; desconhecido só para adulto)
@@ -423,27 +449,34 @@ impl Engine {
         let rev = self.access_revision();
         let cat = category.as_deref();
         let _guard = self.rt.profile_guard();
+        // categoria bloqueada por PIN: sem desbloqueio a pagina recebe `locked` (abre o modal do PIN), como o wasm
+        let cat_locked = cat.is_some_and(|c| self.rt.read(|st| st.is_locked(&src, mk.store_kind(), c)).unwrap_or(false));
+        let session_open = self.web_session_unlocked() && self.rt.read(|st| st.has_pin()).unwrap_or(false);
+        if cat_locked && !session_open {
+            return Ok(json!({"total": 0, "items": [], "locked": true}).to_string());
+        }
+        let lk = cat_locked;
         let (items, total): (Vec<MediaItem>, usize) = self
             .rt
             .read(|st| -> Result<_, iptv_store::StoreError> {
                 Ok(match mk {
                     MediaKind::Live => {
                         let favs = self.fav_set(st, &src, CategoryKind::Live);
-                        let page = st.channels_page_for_profile(pid, &src, cat, offset, limit)?;
+                        let page = st.channels_page_for_profile_ex(pid, &src, cat, offset, limit, lk)?;
                         let items = page.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect();
-                        (items, cached_total(format!("{src}|{pid}|{rev}|l|{}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Live, &src, cat, PageOpts::default()))?)
+                        (items, cached_total(format!("{src}|{pid}|{rev}|{lk}|l|{}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), CategoryKind::Live, &src, cat, PageOpts::default(), lk))?)
                     }
                     MediaKind::Movie => {
                         let favs = self.fav_set(st, &src, CategoryKind::Vod);
-                        let page = st.vod_page_for_profile(pid, &src, cat, offset, limit, opts)?;
+                        let page = st.vod_page_for_profile(pid, &src, cat, offset, limit, opts, lk)?;
                         let items = page.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect();
-                        (items, cached_total(format!("{src}|{pid}|{rev}|v|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Vod, &src, cat, opts))?)
+                        (items, cached_total(format!("{src}|{pid}|{rev}|{lk}|v|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), CategoryKind::Vod, &src, cat, opts, lk))?)
                     }
                     _ => {
                         let favs = self.fav_set(st, &src, CategoryKind::Series);
-                        let page = st.series_page_for_profile(pid, &src, cat, offset, limit, opts)?;
+                        let page = st.series_page_for_profile(pid, &src, cat, offset, limit, opts, lk)?;
                         let items = page.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect();
-                        (items, cached_total(format!("{src}|{pid}|{rev}|s|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile(Some(pid), CategoryKind::Series, &src, cat, opts))?)
+                        (items, cached_total(format!("{src}|{pid}|{rev}|{lk}|s|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), CategoryKind::Series, &src, cat, opts, lk))?)
                     }
                 })
             })
@@ -489,13 +522,122 @@ impl Engine {
             "sensitive_allowed" => b(self.web_sensitive_allowed()),
             "unlock" => {
                 let ok = self.verify_pin(arg_str(a, 0)).map_err(|e| e.to_string())?;
-                if ok {
-                    self.web_unlocked.store(self.profile_id() as u64 + 1, Ordering::SeqCst);
-                }
+                self.web_unlocked.store(if ok { self.profile_id() as u64 + 1 } else { 0 }, Ordering::SeqCst);
                 b(ok)
             }
-            "lock" => {
+            "lock" | "lock_now" => {
                 self.web_unlocked.store(0, Ordering::SeqCst);
+                if self.web_active_child() && self.rt.snapshot().screen == Screen::Settings {
+                    self.rt.dispatch(Action::Navigate(Screen::Home));
+                }
+                undef()
+            }
+            "select_profile" | "select_profile_with_pin" => {
+                let id = arg_pid(a, 0)?;
+                let r = if method == "select_profile" { self.select_profile(id) } else { self.select_profile_with_pin(id, arg_str(a, 1)) };
+                r.map_err(|e| e.to_string())?;
+                // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> crianca -> adulto volta travado
+                self.web_unlocked.store(0, Ordering::SeqCst);
+                forget_counts();
+                undef()
+            }
+            "profile_pin_wait_seconds" => n(self.profile_pin_wait_seconds(arg_pid(a, 0)?).map_err(|e| e.to_string())? as f64),
+            "add_profile" => {
+                self.add_profile(arg_str(a, 1)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "rename_profile" => {
+                self.rename_profile(arg_pid(a, 0)?, arg_str(a, 1)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "remove_profile" => {
+                self.remove_profile(arg_pid(a, 0)?).map_err(|e| e.to_string())?;
+                self.web_unlocked.store(0, Ordering::SeqCst);
+                forget_counts();
+                undef()
+            }
+            "set_profile_avatar" => {
+                let path = a.get(2).and_then(Value::as_str).map(str::to_string);
+                self.set_profile_avatar(arg_pid(a, 0)?, arg_u32(a, 1).min(255) as u8, path).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "set_profile_pin" => {
+                self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "set_pin" => {
+                self.set_pin(arg_str(a, 0)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "set_pin_with_profiles" => {
+                let map: Map<String, Value> = serde_json::from_str(&arg_str(a, 1)).map_err(|e| format!("provas invalidas: {e}"))?;
+                let proofs: Vec<(i64, String)> = map.iter().map(|(k, v)| (k.parse().unwrap_or(-1), v.as_str().unwrap_or_default().to_string())).collect();
+                self.set_pin_with_profiles(arg_str(a, 0), serde_json::to_string(&proofs).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                undef()
+            }
+            "change_pin" => {
+                // PIN novo vazio = remover o PIN (como o wasm)
+                if arg_str(a, 1).is_empty() {
+                    self.clear_pin(arg_str(a, 0)).map_err(|e| e.to_string())?;
+                } else {
+                    self.change_pin(arg_str(a, 0), arg_str(a, 1)).map_err(|e| e.to_string())?;
+                }
+                self.web_unlocked.store(0, Ordering::SeqCst);
+                forget_counts();
+                undef()
+            }
+            "configure_child" => {
+                let (id, pin) = (arg_pid(a, 0)?, arg_str(a, 2));
+                let mut policy = self.child_policy(id, pin.clone()).map_err(|e| e.to_string())?;
+                policy.child = arg_bool(a, 1);
+                self.set_child_policy(id, policy, pin).map_err(|e| e.to_string())?;
+                forget_counts();
+                undef()
+            }
+            "set_child_grant" => {
+                let (id, pin) = (arg_pid(a, 0)?, arg_str(a, 5));
+                let kind = media_kind(&arg_str(a, 2)).ok_or("tipo desconhecido")?;
+                let (source, category) = (arg_str(a, 1), arg_str(a, 3));
+                if source.is_empty() || category.is_empty() {
+                    return Err("categoria invalida".into());
+                }
+                let mut policy = self.child_policy(id, pin.clone()).map_err(|e| e.to_string())?;
+                policy.allowed.retain(|g| !(g.source_id == source && g.kind == kind && g.category_id == category));
+                if arg_bool(a, 4) {
+                    policy.allowed.push(ChildCategoryGrant { source_id: source, kind, category_id: category });
+                }
+                self.set_child_policy(id, policy, pin).map_err(|e| e.to_string())?;
+                forget_counts();
+                undef()
+            }
+            "child_categories" => {
+                let (id, pin) = (arg_pid(a, 0)?, arg_str(a, 1));
+                let mut out: Vec<Value> = Vec::new();
+                for src in self.rt.snapshot().sources.iter().map(|x| x.id.clone()) {
+                    for (k, name) in [(MediaKind::Live, "live"), (MediaKind::Movie, "vod"), (MediaKind::Series, "series")] {
+                        for o in self.child_categories(id, src.clone(), k, pin.clone()).map_err(|e| e.to_string())? {
+                            out.push(json!({"source": src, "kind": name, "id": o.id, "name": o.name, "allowed": o.allowed}));
+                        }
+                    }
+                }
+                s(Value::Array(out).to_string())
+            }
+            "set_category_locked" => {
+                let id = arg_str(a, 0);
+                if !arg_bool(a, 1) {
+                    return Err("desbloquear categoria pede o PIN: ainda nao ha essa chamada no casco fino".into());
+                }
+                let mut done = false;
+                for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
+                    if self.categories(k).map_err(|e| e.to_string())?.iter().any(|c| c.id == id) {
+                        self.lock_category(k, id.clone()).map_err(|e| e.to_string())?;
+                        done = true;
+                    }
+                }
+                if !done {
+                    return Err("categoria inexistente".into());
+                }
+                forget_counts();
                 undef()
             }
             "can_access_resume" => b(self.web_can_access_resume(&arg_str(a, 0), &arg_str(a, 1))),
@@ -512,10 +654,10 @@ impl Engine {
             // ---- catálogo
             "categories" => s(self.web_categories(&arg_str(a, 0))?),
             "items_page" | "items_page_sorted" => s(self.web_page(a)?),
-            "item" | "vod_info" => nullable(self.web_lookup(&arg_str(a, 0)).map(|m| item_json(&m))),
+            "item" | "vod_info" => nullable(self.web_lookup(&arg_str(a, 0)).filter(|m| self.web_item_visible(m)).map(|m| item_json(&m))),
             // uma só versão por título (a medição não agrupa listas repetidas)
             "versions" => {
-                let m = self.web_lookup(&arg_str(a, 0)).ok_or("item inexistente")?;
+                let m = self.web_lookup(&arg_str(a, 0)).filter(|m| self.web_item_visible(m)).ok_or("item inexistente")?;
                 let mut v = item_json(&m);
                 v["source"] = json!(m.source_id);
                 s(Value::Array(vec![v]).to_string())
@@ -626,6 +768,7 @@ impl Engine {
             "alternate_live_format" => s(self.alternate_live_format(arg_bool(a, 0), arg_str(a, 1), arg_bool(a, 2), arg_bool(a, 3), arg_bool(a, 4), arg_str(a, 5), arg_bool(a, 6))),
             "remember_live_format" => s(self.remember_live_format(arg_str(a, 0), arg_str(a, 1), arg_str(a, 2), arg_str(a, 3)).map_err(|e| e.to_string())?),
 
+            m if is_guarded(m) => return Err(format!("{m}: nao implementado no casco fino")),
             _ => undef(),
         })
     }

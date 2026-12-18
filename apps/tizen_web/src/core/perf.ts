@@ -66,7 +66,7 @@ export function parseDeviceClass(v: unknown): DeviceClass {
 
 export function perfProfile(light: boolean, economy = false): PerfProfile {
   if (economy) {
-    // Mesmos tamanhos do Modo leve (páginas de 40, 6 páginas, 2 imagens, cache de 24) e capas menores, sem prévia de vídeo.
+    // Parte do Modo leve (páginas de 40, 2 imagens ao mesmo tempo) mas ainda mais enxuto: 4 páginas em cache (leve: 6), cache de 16 imagens (leve: 24), capas a 0,75x e sem prévia de vídeo.
     return { light, focusDetailDelay: 140, pageSize: 40, maxPages: 4, imgConcurrency: 2, imgCache: 16, economy: true, coverScale: 0.75, livePreview: false };
   }
   return light

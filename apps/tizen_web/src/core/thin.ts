@@ -30,6 +30,8 @@ function decode(reply: string): unknown {
     case 's': return reply.slice(1);
     case 'n': return Number(reply.slice(1));
     case 'b': return reply.charAt(1) === '1';
+    // `x`: erro de perfil/PIN/parental. Lança como o wasm: a página não pode tratar a falha como sucesso
+    case 'x': throw new Error(reply.slice(1));
     default: return undefined;
   }
 }
