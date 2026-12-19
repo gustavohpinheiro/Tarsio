@@ -40,7 +40,7 @@ and Maven Central):
 
 ## Web / Samsung Tizen app (npm, production dependencies)
 
-| Pacote | Versão | Licença |
+| Package | Version | License |
 | --- | --- | --- |
 | ansi-regex | 5.0.1 | MIT |
 | ansi-styles | 4.3.0 | MIT |
@@ -78,31 +78,31 @@ and Maven Central):
 
 Development-only dependencies (TypeScript, Vite, Vitest, binaryen, type packages) are not shipped:
 
-- MIT: 90 pacotes
-- Apache-2.0: 3 pacotes
-- ISC: 2 pacotes
-- BSD-3-Clause: 1 pacotes
+- MIT: 90 packages
+- Apache-2.0: 3 packages
+- ISC: 2 packages
+- BSD-3-Clause: 1 packages
 
 ## Relay (Cloudflare Worker, npm, development tooling only)
 
 The relay has no production npm dependencies. Its tooling (Wrangler, Miniflare, Vitest and their transitive
 packages) is used only to develop and deploy it and is not distributed with the apps:
 
-- MIT: 174 pacotes
-- Apache-2.0: 22 pacotes
-- LGPL-3.0-or-later: 10 pacotes
-- MIT OR Apache-2.0: 5 pacotes
-- Apache-2.0 AND LGPL-3.0-or-later: 3 pacotes
-- ISC: 3 pacotes
-- BSD-3-Clause: 2 pacotes
-- BSD-2-Clause: 2 pacotes
-- Apache-2.0 AND LGPL-3.0-or-later AND MIT: 1 pacotes
-- CC0-1.0: 1 pacotes
-- 0BSD: 1 pacotes
+- MIT: 174 packages
+- Apache-2.0: 22 packages
+- LGPL-3.0-or-later: 10 packages
+- MIT OR Apache-2.0: 5 packages
+- Apache-2.0 AND LGPL-3.0-or-later: 3 packages
+- ISC: 3 packages
+- BSD-3-Clause: 2 packages
+- BSD-2-Clause: 2 packages
+- Apache-2.0 AND LGPL-3.0-or-later AND MIT: 1 packages
+- CC0-1.0: 1 packages
+- 0BSD: 1 packages
 
 ## Rust core (Cargo, normal and build dependencies)
 
-| Pacote | Versão | Licença |
+| Package | Version | License |
 | --- | --- | --- |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 |

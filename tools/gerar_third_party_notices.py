@@ -39,16 +39,56 @@ OK = {
 }
 
 
-def licenca_ok(expr: str) -> bool:
-    """Uma expressão `A OR B` é aceitável se UMA alternativa for aceitável; `A AND B` exige todas."""
-    expr = expr.replace("/", " OR ").replace("(", " ").replace(")", " ")
-    for alt in re.split(r"\s+OR\s+", expr):
-        partes = [x for x in re.split(r"\s+AND\s+", alt.strip()) if x]
-        partes = [re.sub(r"\s+WITH\s+.*", "", x).strip() for x in partes]
-        if partes and all(x in OK for x in partes):
-            return True
-    return False
+def _tokens(expr: str) -> list[str]:
+    expr = expr.replace("/", " OR ")  # "MIT/Apache-2.0" (formato antigo do crates.io) significa OR
+    return re.findall(r"\(|\)|[^\s()]+", expr)
 
+
+def licenca_ok(expr: str) -> bool:
+    """Avalia uma expressão SPDX respeitando parênteses e precedência (AND antes de OR).
+
+    `A OR B` é aceitável se UMA alternativa for aceitável; `A AND B` exige as duas;
+    `X WITH exceção` vale como X.
+    """
+    toks = _tokens(expr)
+    pos = 0
+
+    def ou() -> bool:
+        nonlocal pos
+        ok = e()
+        while pos < len(toks) and toks[pos] == "OR":
+            pos += 1
+            outro = e()
+            ok = ok or outro
+        return ok
+
+    def e() -> bool:
+        nonlocal pos
+        ok = atomo()
+        while pos < len(toks) and toks[pos] == "AND":
+            pos += 1
+            outro = atomo()
+            ok = ok and outro
+        return ok
+
+    def atomo() -> bool:
+        nonlocal pos
+        if pos >= len(toks):
+            return False
+        t = toks[pos]
+        pos += 1
+        if t == "(":
+            ok = ou()
+            if pos < len(toks) and toks[pos] == ")":
+                pos += 1
+            return ok
+        ok = t in OK
+        if pos < len(toks) and toks[pos] == "WITH":
+            pos += 2  # WITH <exceção>
+        return ok
+
+    resultado = ou()
+    return resultado and pos == len(toks)
 
 def rust() -> list[tuple[str, str, str]]:
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
@@ -70,7 +110,7 @@ def rust() -> list[tuple[str, str, str]]:
     saida = []
     for pid in vistos - ws:
         p = pacotes[pid]
-        saida.append((p["name"], p["version"], p.get("license") or "VER-ARQUIVO-DE-LICENCA"))
+        saida.append((p["name"], p["version"], p.get("license") or "SEE-LICENSE-FILE"))
     return sorted(saida)
 
 
@@ -81,19 +121,19 @@ def npm(caminho: Path, producao: bool) -> list[tuple[str, str, str]]:
         if not chave or (producao and v.get("dev")):
             continue
         nome = chave.split("node_modules/")[-1]
-        saida.append((nome, v.get("version", "?"), v.get("license") or "VER-ARQUIVO-DE-LICENCA"))
+        saida.append((nome, v.get("version", "?"), v.get("license") or "SEE-LICENSE-FILE"))
     return sorted(saida)
 
 
 def tabela(itens: list[tuple[str, str, str]]) -> str:
-    linhas = ["| Pacote | Versão | Licença |", "| --- | --- | --- |"]
+    linhas = ["| Package | Version | License |", "| --- | --- | --- |"]
     linhas += [f"| {n} | {v} | {l} |" for n, v, l in itens]
     return "\n".join(linhas)
 
 
 def resumo(itens: list[tuple[str, str, str]]) -> str:
     c = collections.Counter(l for _, _, l in itens)
-    return "\n".join(f"- {l}: {n} pacotes" for l, n in c.most_common())
+    return "\n".join(f"- {l}: {n} packages" for l, n in c.most_common())
 
 
 CABECALHO = """# Third-party notices
