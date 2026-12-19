@@ -905,6 +905,7 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('imdb.noncommercial'), note: true });
         rows.push({ label: tr('tmdb.attribution'), note: true });
         rows.push({ label: tr('tmdb.link'), value: tr('tmdb.link_hint'), note: true });
+        rows.push({ label: tr('voice.about'), note: true });
         break;
       }
     }

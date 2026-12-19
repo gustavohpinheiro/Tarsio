@@ -60,6 +60,8 @@ export interface Ctx {
   isLoading(): boolean;
   /** Cache inicial ainda está sendo restaurado. */
   isBootLoading?(): boolean;
+  /** A Busca recém-aberta pergunta (uma vez) se foi aberta pela tecla de voz do controle (começa a ouvir). */
+  takeVoiceRequest?(): boolean;
 }
 
 export interface Screen {

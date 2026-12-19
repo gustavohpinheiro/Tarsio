@@ -4,7 +4,9 @@
  */
 
 import type { LogicalKey } from '../../input/keys';
-import { isTizen } from '../../core/platform';
+import { usesSystemKeyboard } from '../../core/platform';
+import { dictate, voiceSupported } from '../../input/dictation';
+import { withVoiceNotice } from '../voice-notice';
 import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
 import { cardOfItem, fillCard } from '../cards';
@@ -14,7 +16,7 @@ import { loadingIndicator } from '../loading';
 import type { ModalBase } from '../modal';
 import { SearchField } from '../searchfield';
 import { MainScreen } from '../shell';
-import { tr } from '../strings';
+import { getLang, tr } from '../strings';
 import { moveInGrid, VirtualView } from '../virtual';
 import { toggleWatched, watchToggleClick } from '../watched';
 import { activateItem } from './home';
@@ -33,7 +35,7 @@ export function searchKey(q: string, counts: { live: number; vod: number; series
 /** Espera (ms) após a última tecla antes de buscar: evita enfileirar buscas a cada letra. */
 export const SEARCH_DEBOUNCE_MS = 180;
 
-type Zone2 = 'field' | 'kbd' | 'results';
+type Zone2 = 'field' | 'kbd' | 'mic' | 'results';
 
 export class SearchScreen extends MainScreen {
   private lastQueryKey: string | null = null;
@@ -41,6 +43,7 @@ export class SearchScreen extends MainScreen {
   private zone2: Zone2 = 'field';
   private field: SearchField;
   private kbdBtn: HTMLElement;
+  private micBtn: HTMLElement | null = null;
   private info: HTMLElement;
   private view: VirtualView<Item>;
   private results: Item[] = [];
@@ -65,6 +68,16 @@ export class SearchScreen extends MainScreen {
       this.setZone2('kbd');
     });
     this.kbdBtn.addEventListener('click', () => this.openKeyboard());
+    // microfone: só onde o casco tem reconhecedor (Android); na Samsung o microfone vem do teclado do sistema
+    if (voiceSupported()) {
+      const mic = h('span', { class: 'chip focusable', text: tr('voice.speak') });
+      mic.addEventListener('mouseenter', () => {
+        this.enterContent();
+        this.setZone2('mic');
+      });
+      mic.addEventListener('click', () => this.speak());
+      this.micBtn = mic;
+    }
     this.info = h('div', { class: 'muted bar-count', text: tr('search.type_hint') });
     this.loadingNotice = h('div', { class: 'muted', text: tr('search.loading_catalog') });
     this.unsubscribeLoading = subscribeBootStages(stages => {
@@ -98,7 +111,7 @@ export class SearchScreen extends MainScreen {
         this.open(i);
       },
     });
-    const bar = h('div', { class: 'search-bar big' }, this.field.el, this.kbdBtn, this.info);
+    const bar = h('div', { class: 'search-bar big' }, this.field.el, this.kbdBtn, this.micBtn, this.info);
     watchToggleClick(this.view.el, (n) => this.view.indexOf(n), (i) => this.toggleAt(i));
     this.content.appendChild(bar);
     this.content.appendChild(this.loadingNotice);
@@ -109,7 +122,8 @@ export class SearchScreen extends MainScreen {
   onShow(): void {
     super.onShow();
     // PC: o cursor já está no campo, dá para digitar sem apertar nada
-    if (!isTizen() && this.zone === 'content') this.field.edit();
+    if (!usesSystemKeyboard() && this.zone === 'content') this.field.edit();
+    if (this.ctx.takeVoiceRequest?.()) this.speak();
   }
 
   onHide(): void {
@@ -121,6 +135,7 @@ export class SearchScreen extends MainScreen {
     const on = this.zone === 'content';
     this.field.setFocused(on && this.zone2 === 'field');
     this.kbdBtn.classList.toggle('focus', on && this.zone2 === 'kbd');
+    this.micBtn?.classList.toggle('focus', on && this.zone2 === 'mic');
     this.view.setActive(on && this.zone2 === 'results');
   }
 
@@ -133,7 +148,7 @@ export class SearchScreen extends MainScreen {
     if (this.zone2 === 'field') this.field.stopEdit();
     this.zone2 = z;
     this.paint();
-    if (z === 'field' && edit && !isTizen()) this.field.edit();
+    if (z === 'field' && edit && !usesSystemKeyboard()) this.field.edit();
   }
 
   refresh(): void {
@@ -167,6 +182,26 @@ export class SearchScreen extends MainScreen {
     this.field.edit();
     this.field.flush();
     return true;
+  }
+
+  /**
+   * Busca por voz: aviso de privacidade na primeira vez, depois o reconhecedor do sistema; o texto entra no campo como
+   * se tivesse sido digitado (mesmo caminho da busca).
+   */
+  speak(): void {
+    if (!this.micBtn) return;
+    this.field.stopEdit();
+    withVoiceNotice(this.ctx.store, this.ctx.modal, () => {
+      void dictate(getLang()).then((r) => {
+        if (r.status === 'ok') {
+          this.setZone2('field', false);
+          this.field.setValue(r.text);
+          if (this.results.length) this.setZone2('results');
+        } else if (r.status === 'denied') this.ctx.toast(tr('voice.denied'));
+        else if (r.status === 'unavailable') this.ctx.toast(tr('voice.unavailable'));
+        else if (r.status === 'error') this.ctx.toast(tr('voice.error'));
+      });
+    });
   }
 
   private toggleAt(i: number): void {
@@ -297,6 +332,23 @@ export class SearchScreen extends MainScreen {
             return true;
           case 'left':
             this.setZone2('field', false);
+            return true;
+          case 'right':
+            if (this.micBtn) this.setZone2('mic');
+            return true;
+          case 'down':
+            if (this.results.length) this.setZone2('results');
+            return true;
+          default:
+            return k !== 'back';
+        }
+      case 'mic':
+        switch (k) {
+          case 'ok':
+            this.speak();
+            return true;
+          case 'left':
+            this.setZone2('kbd');
             return true;
           case 'down':
             if (this.results.length) this.setZone2('results');

@@ -1,5 +1,7 @@
 /** Detecção de plataforma e ambiente (TV Samsung x navegador de desenvolvimento). */
 
+import { isAndroidShell } from './net';
+
 interface TizenWindow {
   tizen?: unknown;
   webapis?: { avplay?: unknown };
@@ -24,4 +26,12 @@ export function isDevBrowser(): boolean {
     dev = false;
   }
   return dev && !isTizen();
+}
+
+/**
+ * TV com teclado do sistema aberto sob demanda (IME do Tizen, teclado do Android no WebView): o campo só recebe o foco de
+ * digitação quando o usuário aperta OK. No navegador de PC o campo já fica em foco (o teclado físico digita direto).
+ */
+export function usesSystemKeyboard(): boolean {
+  return isTizen() || isAndroidShell();
 }
