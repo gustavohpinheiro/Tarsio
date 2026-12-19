@@ -1,6 +1,8 @@
 /** Reprodutor para navegador (desenvolvimento/testes): <video> + hls.js + mpegts.js. */
 
+import { audioPlan, DEFAULT_AUDIO, type AudioPrefs, type AudioSupport } from '../core/audio';
 import { DNS_MARK } from '../core/errors';
+import { hasWebAudio, sameOriginMedia, WebAudioChain } from './webaudio';
 import { bufferPlan, estimateBufferPercent } from './buffering';
 import {
   Emitter,
@@ -81,8 +83,15 @@ async function probeProxyError(url: string): Promise<string | null> {
 
 export class Html5Adapter implements PlayerAdapter {
   readonly name = 'html5';
+  /** Navegador/webOS: o áudio passa pelo Web Audio (`webaudio.ts`). */
+  readonly audioSupport: AudioSupport = hasWebAudio() ? 'web' : 'none';
   private ev = new Emitter();
   private video: HTMLVideoElement | null = null;
+  private host: HTMLElement | null = null;
+  private chain: WebAudioChain | null = null;
+  private audio: AudioPrefs = DEFAULT_AUDIO;
+  /** O fluxo atual pode passar pelo Web Audio. */
+  private audioOk = false;
   private hls: HlsLike | null = null;
   private ts: MpegtsLike | null = null;
   private state: PlayerState = 'idle';
@@ -104,7 +113,9 @@ export class Html5Adapter implements PlayerAdapter {
     v.style.position = 'absolute';
     v.style.background = '#000';
     host.appendChild(v);
+    this.host = host;
     this.video = v;
+    this.chain = this.audioSupport === 'web' ? new WebAudioChain(v) : null;
     this.applyRect();
     const attach = (track: TextTrack) => {
       if (track.kind !== 'subtitles' && track.kind !== 'captions') return;
@@ -122,7 +133,7 @@ export class Html5Adapter implements PlayerAdapter {
       for (let i = 0; i < v.textTracks.length; i++) attach(v.textTracks[i]);
       v.textTracks.addEventListener?.('addtrack', (event) => { if (event.track) attach(event.track); });
     }
-    v.addEventListener('playing', () => { if (!this.started) { this.started = true; this.bufferTargetSec = this.resumeSec; } this.setState('playing'); });
+    v.addEventListener('playing', () => { this.chain?.resume(); if (!this.started) { this.started = true; this.bufferTargetSec = this.resumeSec; } this.setState('playing'); });
     v.addEventListener('pause', () => {
       if (!v.ended) this.setState('paused');
     });
@@ -164,9 +175,30 @@ export class Html5Adapter implements PlayerAdapter {
     }
   }
 
+  /** Cadeia de áudio já aplicada a este fluxo; `ok` = o fluxo pode passar pelo Web Audio sem ficar mudo. */
+  private gateAudio(ok: boolean): HTMLVideoElement {
+    if (!ok && this.chain?.captured() && this.host) {
+      // o `<video>` capturado pelo Web Audio não toca mídia de outra origem: usa um novo, sem a cadeia
+      const old = this.video;
+      this.chain.destroy();
+      old?.remove();
+      this.init(this.host);
+    }
+    this.chain?.setAllowed(ok);
+    this.audioOk = ok;
+    this.chain?.setPlan(ok ? audioPlan(this.audio) : null);
+    return this.video as HTMLVideoElement;
+  }
+
+  setAudio(audio: AudioPrefs): void {
+    this.audio = audio;
+    // só mexe na cadeia se o fluxo atual foi liberado; sem fluxo, a cadeia nasce na abertura
+    if (this.audioOk) this.chain?.setPlan(audioPlan(audio));
+  }
+
   async open(url: string, o: OpenOptions): Promise<void> {
-    const v = this.video;
-    if (!v) throw new Error('player não inicializado');
+    if (!this.video) throw new Error('player não inicializado');
+    let v: HTMLVideoElement = this.video;
     const gen = ++this.gen;
     this.teardown();
     this.setState('loading');
@@ -196,6 +228,7 @@ export class Html5Adapter implements PlayerAdapter {
       };
       if (gen !== this.gen) return;
       if (Hls.isSupported()) {
+        v = this.gateAudio(true);
         const hls = new Hls({ maxBufferLength: Math.max(2, o.bufferMs / 1000), lowLatencyMode: false });
         this.hls = hls;
         hls.on('hlsManifestParsed', () => {
@@ -210,6 +243,7 @@ export class Html5Adapter implements PlayerAdapter {
         hls.loadSource(url);
         return;
       }
+      v = this.gateAudio(sameOriginMedia(url, this.origin()));
       v.src = url; // HLS nativo (Safari)
       begin();
       return;
@@ -224,6 +258,7 @@ export class Html5Adapter implements PlayerAdapter {
       if (gen !== this.gen) return;
       const M = mod.default;
       if (M.isSupported()) {
+        v = this.gateAudio(true);
         const p = M.createPlayer({ type: 'mpegts', isLive: o.live, url }, { enableWorker: false, liveBufferLatencyChasing: o.live });
         this.ts = p;
         p.on('error', (...a: unknown[]) => { if (gen === this.gen) this.fail(String(a[1] ?? 'erro MPEG-TS')); });
@@ -235,6 +270,7 @@ export class Html5Adapter implements PlayerAdapter {
         return;
       }
     }
+    v = this.gateAudio(sameOriginMedia(url, this.origin()));
     v.src = url;
     v.addEventListener('loadedmetadata', begin, { once: true });
     v.load();
@@ -364,8 +400,14 @@ export class Html5Adapter implements PlayerAdapter {
     this.ev.on(ev, cb);
   }
 
+  private origin(): string {
+    return typeof location !== 'undefined' && location.origin ? location.origin : '';
+  }
+
   destroy(): void {
     this.teardown();
+    this.chain?.destroy();
+    this.chain = null;
     this.video?.remove();
     this.video = null;
   }

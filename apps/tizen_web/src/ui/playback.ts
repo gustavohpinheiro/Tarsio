@@ -31,6 +31,8 @@ export interface PlaybackDeps {
   net: Net;
   adapter: PlayerAdapter;
   initialAspect?: AspectMode;
+  /** Preferência de áudio do perfil ativo (aplicada antes de cada abertura). */
+  audio?: () => import('../core/audio').AudioPrefs;
   onAspectChanged?: (mode: AspectMode) => void;
   onOpenLive?: (id: string) => void;
   /** Avisa antes de abrir vídeo e depois de pará-lo, inclusive prévias e mini player. */
@@ -443,6 +445,7 @@ export class PlaybackController implements PlayerPort {
     this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(a.rect));
     this.d.adapter.setAspect(this.aspect);
+    if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
     try {
       await this.d.adapter.open(url, {
         canStart,
@@ -611,6 +614,16 @@ export class PlaybackController implements PlayerPort {
 
   setVideoPosition(mode: import('../player/avplay').AvplayPositionMode): void {
     this.d.adapter.setVideoPosition?.(mode);
+  }
+
+  /** Quem processa o áudio neste aparelho (decide o que a tela de Configurações mostra). */
+  audioSupport(): import('../core/audio').AudioSupport {
+    return this.d.adapter.audioSupport ?? 'none';
+  }
+
+  /** Reaplica a preferência de áudio na hora (sem reiniciar o vídeo). */
+  applyAudio(): void {
+    if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
   }
 
   setAspect(m: AspectMode): void {

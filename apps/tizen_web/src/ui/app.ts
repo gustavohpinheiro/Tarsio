@@ -1,6 +1,7 @@
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';
+import { audioFor, withAudio, type AudioPrefs } from '../core/audio';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
@@ -389,6 +390,7 @@ export class App implements Ctx {
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', isNativeVideo(adapter.name) && visible),
       ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
+      audio: () => this.audioPrefs(),
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
         const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
@@ -1091,6 +1093,16 @@ export class App implements Ctx {
 
   savePrefs(p: Partial<Prefs>): void {
     this.store.save('prefs', { ...this.prefs(), ...p });
+  }
+
+  /** Áudio (normalização, equalizador, amplificador) do perfil ativo. */
+  audioPrefs(): AudioPrefs {
+    return audioFor(this.prefs().audioByProfile, this.resume.activeProfile());
+  }
+
+  setAudio(a: AudioPrefs): void {
+    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, this.resume.activeProfile(), a) });
+    this.playback.applyAudio();
   }
 
   setAnonymous(enabled: boolean): void {

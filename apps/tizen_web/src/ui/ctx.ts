@@ -35,6 +35,9 @@ export interface Ctx {
   offerUndo?(undo: () => void): void;
   prefs(): Prefs;
   savePrefs(p: Partial<Prefs>): void;
+  /** Áudio do perfil ativo e sua troca (salva e vale na hora). */
+  audioPrefs(): import('../core/audio').AudioPrefs;
+  setAudio(audio: import('../core/audio').AudioPrefs): void;
   nowSec(): number;
   persistUser(): void;
   /** Uma fonte foi removida: esquece estados por fonte da casca (ex.: aviso de servidor alternativo). */

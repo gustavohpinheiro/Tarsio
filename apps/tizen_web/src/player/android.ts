@@ -4,6 +4,7 @@
  * abrir/tocar/pausar/buscar/retângulo/estado/eventos). Os eventos voltam por `window.__tnNative.onPlayer`.
  */
 
+import { audioPlanJson, type AudioPrefs, type AudioSupport } from '../core/audio';
 import {
   Emitter,
   videoLayout,
@@ -28,6 +29,8 @@ export interface NativeBridge {
   /** Retângulo em pixels CSS do viewport; `cssWidth` = largura CSS do viewport (o casco converte para pixels reais). */
   playerRect(x: number, y: number, w: number, h: number, cssWidth: number): void;
   playerSelectTrack(kind: string, index: number): void;
+  /** Plano de áudio (JSON de `audioPlanJson`; `{}` = sem processamento); vale na hora e nas próximas aberturas. Cascos antigos não têm. */
+  playerAudio?(planJson: string): void;
   exitApp?(): void;
 }
 
@@ -51,6 +54,8 @@ export function androidBridge(): NativeBridge | null {
 
 export class AndroidPlayerAdapter implements PlayerAdapter {
   readonly name = 'android';
+  /** `native` quando o casco traz o processador de áudio do ExoPlayer (`playerAudio`); cascos antigos não processam. */
+  readonly audioSupport: AudioSupport;
   private ev = new Emitter();
   private state: PlayerState = 'idle';
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };
@@ -64,8 +69,14 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private pending: { resolve: () => void; reject: (e: Error) => void; generation: number } | null = null;
 
   constructor(private readonly bridge: NativeBridge, private readonly core: VideoRules) {
+    this.audioSupport = typeof bridge.playerAudio === 'function' ? 'native' : 'none';
     const host = ((window as unknown as { __tnNative?: NativeHost }).__tnNative ??= {});
     host.onPlayer = (e) => this.onNative(e);
+  }
+
+  setAudio(audio: AudioPrefs): void {
+    if (this.audioSupport !== 'native') return;
+    try { this.bridge.playerAudio?.(audioPlanJson(audio)); } catch { /* sem ponte */ }
   }
 
   init(_host: HTMLElement): void {
