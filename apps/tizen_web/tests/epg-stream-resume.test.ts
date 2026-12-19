@@ -26,7 +26,13 @@ class MapStore implements PartialStore {
 }
 
 interface Connection { range?: string; ifRange?: string; status: number; delivered: number; aborted: boolean }
-interface ServerOptions { body: Uint8Array; ranges?: boolean; etag: () => string }
+interface ServerOptions {
+  body: Uint8Array; ranges?: boolean; etag: () => string;
+  /** Troca o `Content-Range` do 206 (para simular resposta incoerente). */
+  contentRange?: (from: number, total: number) => string;
+  /** Na conexão de número `connection` (1 = a primeira) derruba o corpo depois de `bytes` bytes. */
+  drop?: { connection: number; bytes: number };
+}
 function server(options: ServerOptions) {
   const connections: Connection[] = [];
   const fetchImpl: FetchLike = async (_url, init) => {
@@ -43,6 +49,7 @@ function server(options: ServerOptions) {
       pull(controller) {
         if (init?.signal?.aborted) { connection.aborted = true; controller.error(new DOMException('abort', 'AbortError')); return; }
         if (position >= options.body.length) { controller.close(); return; }
+        if (options.drop && options.drop.connection === connections.length && connection.delivered >= options.drop.bytes) { controller.error(new TypeError('network error')); return; }
         const part = options.body.slice(position, position + 4000); position += part.length; connection.delivered += part.length;
         controller.enqueue(part);
       },
@@ -50,7 +57,7 @@ function server(options: ServerOptions) {
     });
     init?.signal?.addEventListener('abort', () => { connection.aborted = true; });
     const headers: Record<string, string> = { ETag: etag, 'Content-Length': String(options.body.length - from) };
-    if (connection.status === 206) headers['Content-Range'] = `bytes ${from}-${options.body.length - 1}/${options.body.length}`;
+    if (connection.status === 206) headers['Content-Range'] = options.contentRange ? options.contentRange(from, options.body.length) : `bytes ${from}-${options.body.length - 1}/${options.body.length}`;
     return new Response(stream, { status: connection.status, headers }) as never;
   };
   return { connections, net: new Net({ fetchImpl }) };
@@ -110,7 +117,7 @@ describe('retomada do guia entre chamadas (Range/If-Range)', () => {
     expect(result.resumedBytes).toBe(0);
     expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
     expect(channelsOf(raw, id)).toBe(CHANNELS);
-    expect(store.map.size).toBe(0);
+    expect(Array.from(store.map.keys()).filter(key => key.startsWith(partialPrefix(id)))).toEqual([]);
     raw.free();
   });
 
@@ -206,6 +213,91 @@ describe('retomada do guia entre chamadas (Range/If-Range)', () => {
     expect(isPausedForPlayback(blocked)).toBe(true);
     expect(connections).toHaveLength(1);
     expect(store.map.size).toBeGreaterThan(0);
+    raw.free();
+  });
+
+  it('o manifesto guarda só a impressão da URL (nada de usuário e senha) e o validador completo volta no resultado', async () => {
+    const secretUrl = 'http://guia.invalid/xmltv.php?username=fulano&password=segredo';
+    const { raw, id } = setup(); const store = new MapStore();
+    const { net } = server({ body: plain, ranges: true, etag: () => '"v1"' });
+    const state = { paused: false }; let pushed = 0;
+    const original = raw.epg_stream_push!.bind(raw);
+    raw.epg_stream_push = (chunk: Uint8Array) => { original(chunk); pushed += chunk.length; if (pushed > 300_000) state.paused = true; };
+    await importGuideStream(raw, net, { id, url: secretUrl, now }, hooksFor(store, state)).catch(e => e);
+    raw.epg_stream_push = original;
+    const stored = Array.from(store.map.keys()).filter(key => key.endsWith(':meta')).map(key => new TextDecoder().decode(store.map.get(key)!)).join('');
+    expect(stored).not.toMatch(/segredo|fulano|guia\.invalid/);
+    const meta = await savedMeta(store, id);
+    expect(meta).toMatchObject({ etag: '"v1"', size: plain.length });
+    const result = await importGuideStream(raw, net, { id, url: secretUrl, now }, hooksFor(store, { paused: false }));
+    expect(result.resumedBytes).toBeGreaterThan(0);
+    // Depois da retomada (206 sem validadores próprios) o resultado ainda carrega os da primeira resposta.
+    expect(result.meta).toMatchObject({ etag: '"v1"', size: plain.length });
+    raw.free();
+  });
+
+  it('Content-Range incompleto ou incoerente é erro: guia não publicado e parcial descartado', async () => {
+    const cases: Array<(from: number, total: number) => string> = [
+      (from, total) => `bytes ${from}-${total - 2}/${total}`, // termina antes do fim
+      (from, total) => `bytes ${from}-${total - 1}/${total + 10}`, // total diferente do da primeira resposta
+      (from, total) => `bytes ${from}-${total - 1}/*`, // total desconhecido
+      (from, total) => `bytes ${from + 5}-${total - 1}/${total}`, // início diferente do pedido
+    ];
+    for (const contentRange of cases) {
+      const { raw, id } = setup(); const store = new MapStore();
+      const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"', contentRange });
+      await firstAttemptPaused(raw, id, net, store, 300_000);
+      const error = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false })).catch(e => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(isPausedForPlayback(error)).toBe(false);
+      expect(connections).toHaveLength(2);
+      expect(store.map.size).toBe(0);
+      // Na próxima vez recomeça limpo e completo.
+      const again = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+      expect(again.stats).toMatchObject({ epg_channels: CHANNELS });
+      expect(connections[2].range).toBeUndefined();
+      raw.free();
+    }
+  });
+
+  it('queda de rede no meio do corpo do 206 mantém o parcial e a próxima vez continua dele', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"', drop: { connection: 2, bytes: 120_000 } });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    const first = await savedMeta(store, id);
+    const failure = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false })).catch(e => e);
+    expect(failure).toBeInstanceOf(Error);
+    expect(connections).toHaveLength(2);
+    const second = await savedMeta(store, id);
+    expect(second.bytes).toBeGreaterThan(first.bytes);
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[2]).toMatchObject({ status: 206, range: `bytes=${second.bytes}-` });
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS });
+    expect(store.map.size).toBe(0);
+    raw.free();
+  });
+
+  it('servidor que ignora a faixa é lembrado: nas interrupções seguintes nada é guardado nem relido', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: false, etag: () => '"v1"' });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1].status).toBe(200);
+    expect(store.map.has(`epg-norange:${id}`)).toBe(true);
+    expect(Array.from(store.map.keys()).some(key => key.startsWith(partialPrefix(id)))).toBe(false);
+    const error = await firstAttemptPaused(raw, id, net, store, 300_000);
+    expect(isPausedForPlayback(error)).toBe(true);
+    expect(Array.from(store.map.keys()).some(key => key.startsWith(partialPrefix(id)))).toBe(false);
+    raw.free();
+  });
+
+  it('ETag mudado (arquivo novo) não marca o servidor como "sem faixa"', async () => {
+    const { raw, id } = setup(); const store = new MapStore(); let etag = '"v1"';
+    const { net } = server({ body: plain, ranges: true, etag: () => etag });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    etag = '"v2"';
+    await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(store.map.has(`epg-norange:${id}`)).toBe(false);
     raw.free();
   });
 

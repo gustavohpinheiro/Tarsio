@@ -12,7 +12,7 @@ import { cancellation, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
 import { concatAsync, isPackedStore } from './blobs';
 import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
-import { clearPartial, sweepPartials, type PartialStore } from './epg-partial';
+import { clearNoRange, clearPartial, sweepPartials, type PartialStore } from './epg-partial';
 import { importGuideStream, isPausedForPlayback, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
 
 /** O catálogo ou a configuração mudou durante um casamento: um novo casamento já foi (ou será) pedido por quem mudou. */
@@ -325,6 +325,7 @@ export class EpgManager {
     await this.d.blobs.delete(`epg:${id}`);
     await this.deleteWindow(id);
     await clearPartial(this.partialStore(), id).catch(() => undefined);
+    await clearNoRange(this.partialStore(), id);
     this.d.onUserDataChanged();
     return this.enqueue(async () => {
       const pruned = this.prunedSources();
@@ -871,6 +872,8 @@ export class EpgManager {
   }
 
   async autoRefreshDue(force = false): Promise<void> {
+    // Parciais vencidos ou de fontes removidas não ficam ocupando o armazenamento da TV (atualização automática e manual).
+    await sweepPartials(this.partialStore(), this.sources().map(s => s.id), Date.now()).catch(() => undefined);
     this.inferOrigins();
     if (!force && this.d.isPlaying()) return;
     const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
@@ -921,8 +924,6 @@ export class EpgManager {
     this.d.store.save('epg_refresh_backoff', all);
   }
   async refreshAllEnabled(): Promise<void> {
-    // Parciais vencidos ou de fontes removidas não ficam ocupando o armazenamento da TV.
-    await sweepPartials(this.partialStore(), this.sources().map(s => s.id), Date.now()).catch(() => undefined);
     await this.autoRefreshDue(true);
   }
 

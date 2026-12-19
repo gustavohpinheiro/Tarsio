@@ -112,3 +112,17 @@ it('recua após falha ao atualizar o guia e não insiste a cada abertura', async
   expect(fetchStream).toHaveBeenCalledTimes(3);
   expect(JSON.stringify(store.load('epg_refresh_backoff', {}))).not.toContain('provider');
 });
+
+it('a atualização automática também varre parciais de fontes removidas e vencidos', async () => {
+  const blobs = new MemoryBlobStore();
+  const src = { id: 'epg:vivo', url: 'https://provider.invalid/xmltv', enabled: true, last_loaded_at: 1, name: 'Guia' };
+  const meta = (savedAt: number) => new TextEncoder().encode(JSON.stringify({ urlHash: 'x', validator: 'v', bytes: 1, segments: 1, savedAt }));
+  await blobs.put('epg-partial:epg:removido:meta', meta(Date.now()));
+  await blobs.put('epg-partial:epg:removido:seg:0', new Uint8Array(1));
+  await blobs.put('epg-partial:epg:vivo:meta', meta(Date.now() - 9 * 3600 * 1000));
+  await blobs.put('epg-partial:epg:vivo:seg:0', new Uint8Array(1));
+  const manager = new EpgManager({ core: { raw: { epg_sources_json: () => JSON.stringify([src]) } } as never,
+    net: {} as never, store: new Store(new MemoryKV()), blobs, nowSec: () => 1, isPlaying: () => true, onUserDataChanged: () => {} } as never);
+  await manager.autoRefreshDue();
+  expect(await blobs.listKeys('epg-partial:')).toEqual([]);
+});

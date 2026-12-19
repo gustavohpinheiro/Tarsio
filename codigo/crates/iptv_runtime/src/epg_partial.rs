@@ -10,7 +10,10 @@ use iptv_net::RemoteMeta;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// Acima disto o parcial deixa de ser guardado (espaço da TV) e a retomada some.
 pub const MAX_BYTES: u64 = 96 * 1024 * 1024;
@@ -99,19 +102,76 @@ pub fn load(dir: &Path, id: &str, url: &str, now: i64) -> Option<PartialInfo> {
     }
 }
 
-/// Apaga parciais vencidos ou de fontes que não existem mais.
+/// Apaga parciais de fontes removidas ou vencidos. Nunca apaga um `.bin` recente só por não ter `.json`: ele pode ser
+/// o download em andamento de outra fonte (o `.json` só é gravado ao fim). A idade vem do `.json` quando existe,
+/// senão da data de modificação do arquivo.
 pub fn sweep(dir: &Path, live_ids: &[String], now: i64) {
     let live: Vec<String> = live_ids.iter().map(|id| safe(id)).collect();
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(rest) = name.strip_prefix("epg_partial_") else { continue };
-        let Some(id) = rest.strip_suffix(".bin").or_else(|| rest.strip_suffix(".json")) else { continue };
-        let expired = read_info(dir, id).map(|info| now - info.saved_at > MAX_AGE_SECS).unwrap_or(true);
+        let Some(id) = [".bin", ".json", ".norange"].iter().find_map(|suffix| rest.strip_suffix(suffix)) else { continue };
+        let modified = entry.metadata().and_then(|m| m.modified()).ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_secs() as i64);
+        let saved_at = read_info(dir, id).map(|info| info.saved_at).or(modified);
+        let expired = saved_at.is_none_or(|at| now - at > MAX_AGE_SECS);
         if !live.iter().any(|known| known == id) || expired {
-            let _ = std::fs::remove_file(bin_path(dir, id));
-            let _ = std::fs::remove_file(info_path(dir, id));
+            let _ = std::fs::remove_file(entry.path());
         }
+    }
+}
+
+fn norange_path(dir: &Path, id: &str) -> PathBuf { dir.join(format!("epg_partial_{}.norange", safe(id))) }
+
+/// Lembra que o servidor desta fonte ignora `Range` (responde 200 ao mesmo arquivo): não se guarda parcial nela.
+pub fn mark_no_range(dir: &Path, id: &str, url: &str, now: i64) {
+    let _ = std::fs::write(norange_path(dir, id), serde_json::json!({ "url": fingerprint(url), "at": now }).to_string());
+}
+
+pub fn is_no_range(dir: &Path, id: &str, url: &str, now: i64) -> bool {
+    let Ok(text) = std::fs::read_to_string(norange_path(dir, id)) else { return false };
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let current = value.get("url").and_then(|v| v.as_str()) == Some(fingerprint(url).as_str())
+        && value.get("at").and_then(|v| v.as_i64()).is_some_and(|at| now - at <= NO_RANGE_TTL_SECS);
+    if !current { let _ = std::fs::remove_file(norange_path(dir, id)); }
+    current
+}
+
+/// Duração da lembrança de que o servidor ignora `Range`.
+pub const NO_RANGE_TTL_SECS: i64 = 7 * 86_400;
+
+/// Trava por fonte: dois downloads da mesma fonte nunca escrevem no mesmo `.bin` ao mesmo tempo
+/// (o runtime cancela o job antigo sem esperar que ele termine).
+#[derive(Default)]
+pub struct SourceLocks {
+    held: Mutex<HashSet<String>>,
+    released: Condvar,
+}
+
+pub struct SourceGuard {
+    locks: Arc<SourceLocks>,
+    id: String,
+}
+
+impl SourceLocks {
+    /// Espera a fonte ficar livre (até `max_wait`), ou desiste se `cancel` for acionado. `None` = não obteve.
+    pub fn acquire(self: &Arc<Self>, id: &str, cancel: &AtomicBool, max_wait: Duration) -> Option<SourceGuard> {
+        let started = std::time::Instant::now();
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        while held.contains(id) {
+            if cancel.load(Ordering::Relaxed) || started.elapsed() >= max_wait { return None; }
+            held = self.released.wait_timeout(held, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        held.insert(id.to_string());
+        Some(SourceGuard { locks: Arc::clone(self), id: id.to_string() })
+    }
+}
+
+impl Drop for SourceGuard {
+    fn drop(&mut self) {
+        self.locks.held.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        self.locks.released.notify_all();
     }
 }
 
@@ -124,6 +184,8 @@ struct TeeState {
     file: Option<BufWriter<File>>,
     /// Bytes entregues ao arquivo (incluindo o prefixo antigo, no caso de retomada).
     bytes: u64,
+    /// Bytes que passaram pelo leitor (mais o prefixo antigo), tenham ou não ido para o arquivo.
+    seen: u64,
 }
 
 fn state(shared: &Mutex<TeeState>) -> MutexGuard<'_, TeeState> {
@@ -159,7 +221,7 @@ pub fn tee<R: Read>(dir: &Path, id: &str, url: &str, http: &RemoteMeta, resume_f
         None => { clear(dir, id); File::create(bin_path(dir, id)) }
     };
     let Ok(file) = opened else { clear(dir, id); return Err(reader) };
-    let shared = Arc::new(Mutex::new(TeeState { file: Some(BufWriter::with_capacity(64 * 1024, file)), bytes: resume_from.unwrap_or(0) }));
+    let shared = Arc::new(Mutex::new(TeeState { file: Some(BufWriter::with_capacity(64 * 1024, file)), bytes: resume_from.unwrap_or(0), seen: resume_from.unwrap_or(0) }));
     let handle = TeeHandle { dir: dir.to_path_buf(), id: id.to_string(), url_fingerprint: fingerprint(url), http: http.clone(), shared: Arc::clone(&shared) };
     Ok((Tee { inner: reader, shared }, handle))
 }
@@ -169,6 +231,7 @@ impl<R: Read> Read for Tee<R> {
         let count = self.inner.read(buf)?;
         if count > 0 {
             let mut st = state(&self.shared);
+            st.seen += count as u64;
             if st.bytes + count as u64 > MAX_BYTES {
                 st.file = None;
             } else if let Some(file) = st.file.as_mut() {
@@ -181,6 +244,9 @@ impl<R: Read> Read for Tee<R> {
 }
 
 impl TeeHandle {
+    /// Total de bytes do documento já lidos nesta tentativa (prefixo reaproveitado incluído).
+    pub fn seen_bytes(&self) -> u64 { state(&self.shared).seen }
+
     /// Termina: com `keep` o parcial fica pronto para a retomada; sem ele (download concluído ou erro que a
     /// retomada não resolve) tudo é apagado.
     pub fn finish(self, keep: bool, now: i64) {
@@ -257,5 +323,44 @@ mod tests {
         assert!(bin_path(dir.path(), "vivo").exists());
         assert!(!bin_path(dir.path(), "velho").exists());
         assert!(!bin_path(dir.path(), "removido").exists());
+    }
+
+    #[test]
+    fn varredura_preserva_bin_recente_sem_json_de_fonte_viva() {
+        let dir = tempfile::tempdir().unwrap();
+        // Download em andamento de outra fonte: `.bin` novo e ainda sem `.json`.
+        std::fs::write(bin_path(dir.path(), "outra"), b"abc").unwrap();
+        std::fs::write(bin_path(dir.path(), "removida"), b"abc").unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        sweep(dir.path(), &["outra".to_string()], now);
+        assert!(bin_path(dir.path(), "outra").exists());
+        assert!(!bin_path(dir.path(), "removida").exists());
+        // Só com idade do arquivo acima do limite o `.bin` solto de fonte viva sai.
+        sweep(dir.path(), &["outra".to_string()], now + MAX_AGE_SECS + 120);
+        assert!(!bin_path(dir.path(), "outra").exists());
+    }
+
+    #[test]
+    fn trava_por_fonte_espera_o_job_antigo_e_respeita_cancelamento() {
+        let locks = Arc::new(SourceLocks::default());
+        let never = AtomicBool::new(false);
+        let first = locks.acquire("a", &never, Duration::from_secs(1)).unwrap();
+        assert!(locks.acquire("b", &never, Duration::from_secs(1)).is_some(), "outra fonte não espera");
+        let cancelled = AtomicBool::new(true);
+        assert!(locks.acquire("a", &cancelled, Duration::from_secs(1)).is_none());
+        let waiter = { let locks = Arc::clone(&locks); std::thread::spawn(move || locks.acquire("a", &AtomicBool::new(false), Duration::from_secs(5)).is_some()) };
+        std::thread::sleep(Duration::from_millis(150));
+        drop(first);
+        assert!(waiter.join().unwrap());
+    }
+
+    #[test]
+    fn marca_de_sem_faixa_vale_para_a_url_e_expira() {
+        let dir = tempfile::tempdir().unwrap();
+        mark_no_range(dir.path(), "a", "http://x/", 100);
+        assert!(is_no_range(dir.path(), "a", "http://x/", 200));
+        assert!(!is_no_range(dir.path(), "a", "http://y/", 200));
+        mark_no_range(dir.path(), "a", "http://x/", 100);
+        assert!(!is_no_range(dir.path(), "a", "http://x/", 100 + NO_RANGE_TTL_SECS + 1));
     }
 }

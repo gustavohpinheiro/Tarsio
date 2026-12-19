@@ -23,13 +23,29 @@ export const PARTIAL_MAX_BYTES = 96 * 1024 * 1024;
 export const PARTIAL_MAX_AGE_MS = 8 * 3600 * 1000;
 
 export interface PartialMeta {
-  url: string;
+  /** Impressão da URL (nunca a URL: ela pode ter usuário e senha do painel). */
+  urlHash: string;
   /** ETag ou Last-Modified da primeira resposta (vai em `If-Range`). */
   validator: string;
   /** Bytes brutos já guardados em segmentos. */
   bytes: number;
   segments: number;
   savedAt: number;
+  /** Metadados HTTP da PRIMEIRA resposta (valem para o guia inteiro; a resposta 206 não os repete). */
+  etag?: string;
+  modified?: string;
+  size?: number;
+}
+
+/** Impressão estável da URL (dois FNV-1a de 32 bits com sementes diferentes): só detecta troca, não é segurança. */
+export function urlFingerprint(url: string): string {
+  let first = 0x811c9dc5; let second = 0x01000193 ^ 0x9e3779b9;
+  for (let index = 0; index < url.length; index++) {
+    const code = url.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ code, 0x85ebca6b) >>> 0;
+  }
+  return ('00000000' + first.toString(16)).slice(-8) + ('00000000' + second.toString(16)).slice(-8);
 }
 
 const enc = new TextEncoder(); const dec = new TextDecoder();
@@ -54,7 +70,7 @@ async function readMeta(store: PartialStore, id: string): Promise<PartialMeta | 
 /** Parcial válido para esta URL e idade, ou `null` (e o que sobrou em disco é apagado). */
 export async function loadPartial(store: PartialStore, id: string, url: string, now: number): Promise<PartialMeta | null> {
   const meta = await readMeta(store, id);
-  const valid = !!meta && meta.url === url && !!meta.validator && Number.isSafeInteger(meta.bytes) && meta.bytes > 0
+  const valid = !!meta && meta.urlHash === urlFingerprint(url) && !!meta.validator && Number.isSafeInteger(meta.bytes) && meta.bytes > 0
     && Number.isSafeInteger(meta.segments) && meta.segments > 0 && meta.bytes <= PARTIAL_MAX_BYTES
     && meta.savedAt <= now + 60_000 && now - meta.savedAt <= PARTIAL_MAX_AGE_MS;
   if (!valid) { await clearPartial(store, id, meta); return null; }
@@ -75,6 +91,7 @@ export function readPartialSegment(store: PartialStore, id: string, index: numbe
 /** Apaga parciais vencidos ou de fontes que não existem mais. */
 export async function sweepPartials(store: PartialStore, liveIds: string[], now: number): Promise<void> {
   if (!store.listKeys) return;
+  for (const key of await store.listKeys('epg-norange:')) if (liveIds.indexOf(key.slice('epg-norange:'.length)) < 0) await store.delete(key).catch(() => undefined);
   const ids = new Set<string>();
   for (const key of await store.listKeys('epg-partial:')) { const found = /^epg-partial:(.+?):(?:meta|seg:\d+)$/.exec(key); if (found) ids.add(found[1]); }
   for (const id of Array.from(ids)) {
@@ -82,4 +99,28 @@ export async function sweepPartials(store: PartialStore, liveIds: string[], now:
     const meta = await readMeta(store, id);
     if (!meta || now - meta.savedAt > PARTIAL_MAX_AGE_MS) await clearPartial(store, id, meta);
   }
+}
+
+/** Duração da lembrança de que um servidor ignora `Range`. */
+export const NO_RANGE_TTL_MS = 7 * 86400 * 1000;
+const noRangeKey = (id: string): string => `epg-norange:${id}`;
+
+/** Marca a fonte como "servidor que não atende faixas": o parcial não é guardado nem relido nela. */
+export async function markNoRange(store: PartialStore, id: string, url: string, now: number): Promise<void> {
+  try { await store.put(noRangeKey(id), enc.encode(JSON.stringify({ urlHash: urlFingerprint(url), at: now }))); } catch { /* sem a marca, só se tenta de novo */ }
+}
+
+export async function isNoRange(store: PartialStore, id: string, url: string, now: number): Promise<boolean> {
+  try {
+    const bytes = await store.get(noRangeKey(id));
+    if (!bytes) return false;
+    const value = JSON.parse(dec.decode(bytes)) as { urlHash?: string; at?: number };
+    if (value.urlHash === urlFingerprint(url) && typeof value.at === 'number' && now - value.at <= NO_RANGE_TTL_MS) return true;
+    await store.delete(noRangeKey(id));
+  } catch { /* ilegível: ignora */ }
+  return false;
+}
+
+export async function clearNoRange(store: PartialStore, id: string): Promise<void> {
+  try { await store.delete(noRangeKey(id)); } catch { /* limpeza posterior */ }
 }

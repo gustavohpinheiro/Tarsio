@@ -170,6 +170,8 @@ struct Inner {
     index_path: PathBuf,
     /// Até quando (unix) o guia fica em espera por haver reprodução.
     epg_hold_until: AtomicI64,
+    /// Trava por fonte do parcial do guia.
+    epg_locks: Arc<epg_partial::SourceLocks>,
 }
 
 /// Executor. Barato de clonar (contagem de referências).
@@ -232,6 +234,7 @@ impl Runtime {
             tmdb_embedded_key_rejected: AtomicBool::new(false),
             index_path: db_path.with_file_name("imdb_index.tsv.gz"),
             epg_hold_until: AtomicI64::new(0),
+            epg_locks: Arc::new(epg_partial::SourceLocks::default()),
         });
         // Fila de persistência: uma thread, ordem preservada; encerra quando o executor some.
         let weak = Arc::downgrade(&inner);
@@ -729,6 +732,10 @@ impl Runtime {
         let src = lock(&self.inner.reader)
             .epg_source(epg_source_id)?
             .ok_or_else(|| RuntimeError::Invalid(iptv_core::epg::epg_err::UNKNOWN_SOURCE.into()))?;
+        // Dois jobs da mesma fonte nunca escrevem no mesmo parcial ao mesmo tempo (o job antigo é cancelado sem espera).
+        let Some(_source_guard) = self.inner.epg_locks.acquire(epg_source_id, cancel, Duration::from_secs(60)) else {
+            return Err(if cancel.load(Ordering::Relaxed) { RuntimeError::Cancelled } else { RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into()) });
+        };
         // Fim da gravação do parcial (com `true` quando este download foi uma retomada).
         let mut tee_handle: Option<(epg_partial::TeeHandle, bool)> = None;
         let res = (|| -> Result<u64> {
@@ -752,36 +759,63 @@ impl Runtime {
             } else { None };
             // Parcial do download interrompido (pela reprodução, p.ex.): retoma com `Range`/`If-Range` em UMA conexão.
             let partial_dir = self.inner.index_path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let known_ids: Vec<String> = lock(&self.inner.reader).epg_sources().unwrap_or_default().into_iter().map(|s| s.id).collect();
-            epg_partial::sweep(&partial_dir, &known_ids, unix_now());
-            let resume_info = epg_partial::load(&partial_dir, epg_source_id, &epg_url, unix_now());
-            let resume = resume_info.as_ref().and_then(|info| info.validator().map(|v| (v, info.bytes)));
+            // Se a lista de fontes não pôde ser lida, não se varre nada (poderia apagar o parcial de outra fonte).
+            if let Ok(known) = lock(&self.inner.reader).epg_sources() {
+                let known_ids: Vec<String> = known.into_iter().map(|s| s.id).collect();
+                epg_partial::sweep(&partial_dir, &known_ids, unix_now());
+            }
+            // Servidor que ignora `Range`: sem parcial nesta fonte (nada a reler nem a guardar).
+            let no_range = epg_partial::is_no_range(&partial_dir, epg_source_id, &epg_url, unix_now());
+            if no_range { epg_partial::clear(&partial_dir, epg_source_id); }
+            let resume_info = if no_range { None } else { epg_partial::load(&partial_dir, epg_source_id, &epg_url, unix_now()) };
+            let resume = resume_info.as_ref().and_then(|info| info.validator().map(|validator| iptv_net::ResumePoint { validator, offset: info.bytes, total: info.http.length }));
             let opts = RequestOpts::default();
-            let fetched = match http.fetch_xmltv_raw(&epg_url, &opts, prior.as_ref(), resume) {
+            let attempt = match http.fetch_xmltv_raw(&epg_url, &opts, prior.as_ref(), resume) {
                 Err(iptv_net::NetError::Connect | iptv_net::NetError::ConnectionClosed) if !cancel.load(Ordering::Relaxed) && !self.inner.epg_on_hold() => {
                     // Uma conexão interrompida antes dos cabeçalhos pode ser transitória.
                     // Repete uma única vez, sem repetir autenticação ou erros de formato.
                     std::thread::sleep(Duration::from_millis(100));
                     if cancel.load(Ordering::Relaxed) || self.inner.epg_on_hold() { return Err(RuntimeError::Cancelled); }
                     http.fetch_xmltv_raw(&epg_url, &opts, prior.as_ref(), resume)
-                        .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?
+                        .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))
                 }
-                result => result.map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?,
+                result => result.map_err(|e| RuntimeError::from_net_cancelable(e, cancel)),
             };
+            // Retomada recusada ou resposta de faixa incoerente: o parcial não serve mais e a próxima vez começa limpa.
+            if resume.is_some() && matches!(&attempt, Err(RuntimeError::Net(iptv_net::NetError::Http(_) | iptv_net::NetError::Parse(_)))) {
+                epg_partial::clear(&partial_dir, epg_source_id);
+            }
+            let fetched = attempt?;
+            let mut expected_total: Option<u64> = None;
             let (raw_body, meta): (Box<dyn std::io::Read + Send>, iptv_net::RemoteMeta) = match fetched {
                 iptv_net::RawXmltv::NotModified => {
                     epg_partial::clear(&partial_dir, epg_source_id);
                     let _ = lock(&self.inner.writer).set_setting(&format!("epg_checked:{epg_source_id}"), &unix_now().to_string());
                     return Ok(src.programme_count);
                 }
-                iptv_net::RawXmltv::Full { reader, meta } => {
+                iptv_net::RawXmltv::Full { reader, meta, encoded } => {
                     // Guia novo inteiro (200): o parcial antigo não vale mais.
-                    match epg_partial::tee(&partial_dir, epg_source_id, &epg_url, &meta, None, reader) {
-                        Ok((tee, handle)) => { tee_handle = Some((handle, false)); (Box::new(tee), meta) }
-                        Err(reader) => (Box::new(reader), meta),
+                    if let Some(point) = resume {
+                        // 200 ao mesmo arquivo (mesmo validador) = o servidor ignora `Range`: não guardar parcial aqui.
+                        if meta.etag.as_deref() == Some(point.validator) || meta.last_modified.as_deref() == Some(point.validator) {
+                            epg_partial::mark_no_range(&partial_dir, epg_source_id, &epg_url, unix_now());
+                        }
+                    }
+                    let ranges_ignored = epg_partial::is_no_range(&partial_dir, epg_source_id, &epg_url, unix_now());
+                    if !encoded { expected_total = meta.length; }
+                    // Resposta com `Content-Encoding`: os bytes lidos não são os do arquivo, então não há retomada.
+                    if encoded || ranges_ignored {
+                        epg_partial::clear(&partial_dir, epg_source_id);
+                        (reader, meta)
+                    } else {
+                        match epg_partial::tee(&partial_dir, epg_source_id, &epg_url, &meta, None, reader) {
+                            Ok((tee, handle)) => { tee_handle = Some((handle, false)); (Box::new(tee), meta) }
+                            Err(reader) => (reader, meta),
+                        }
                     }
                 }
-                iptv_net::RawXmltv::Resumed { reader, meta: _ } => {
+                iptv_net::RawXmltv::Resumed { reader, meta: _, total } => {
+                    expected_total = Some(total);
                     let Some(info) = resume_info.as_ref() else { return Err(RuntimeError::Invalid(iptv_core::epg::epg_err::IO_ERROR.into())) };
                     let prefix = epg_partial::prefix_reader(&partial_dir, epg_source_id, info.bytes).map_err(|_| RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into()))?;
                     let http_meta = info.http.clone();
@@ -792,7 +826,7 @@ impl Runtime {
                 }
             };
             let body = iptv_net::decode_xmltv(raw_body).map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
-            let r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
+            let mut r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
             let now = unix_now();
             let offset_secs = i64::from(src.offset_minutes) * 60;
             let keep_from = (now - 6 * 3600) - offset_secs;
@@ -800,7 +834,7 @@ impl Runtime {
             let mut channels = Vec::new();
             let mut by_ch: HashMap<String, Vec<iptv_core::model::Programme>> = HashMap::new();
             let mut failure: Option<RuntimeError> = None;
-            let parsed = xmltv::for_each(r, |item| {
+            let parsed = xmltv::for_each(&mut r, |item| {
                 if failure.is_some() {
                     return;
                 }
@@ -829,6 +863,11 @@ impl Runtime {
             if cancel.load(Ordering::Relaxed) {
                 return Err(RuntimeError::Cancelled);
             }
+            // Lê o que sobrou (cauda do gzip) para que a contagem de bytes seja a do documento inteiro.
+            let _ = std::io::copy(&mut r, &mut std::io::sink());
+            if cancel.load(Ordering::Relaxed) {
+                return Err(RuntimeError::Cancelled);
+            }
             let stats = parsed.map_err(|e| match e {
                 xmltv::XmltvError::Xml(_) => {
                     RuntimeError::Invalid(iptv_core::epg::epg_err::INVALID_XML.into())
@@ -837,6 +876,12 @@ impl Runtime {
                     RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into())
                 }
             })?;
+            // Guia truncado (menos bytes que o total anunciado) nunca é publicado.
+            if let (Some(total), Some((handle, _))) = (expected_total, tee_handle.as_ref()) {
+                if handle.seen_bytes() != total {
+                    return Err(RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into()));
+                }
+            }
             let mut declared: HashSet<String> = channels.iter().map(|c| c.id.clone()).collect();
             for cid in by_ch.keys() {
                 if declared.insert(cid.clone()) {

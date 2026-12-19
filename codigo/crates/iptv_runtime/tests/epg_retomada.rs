@@ -104,7 +104,17 @@ impl Guide {
     }
 }
 
-fn start(body: Vec<u8>, honor_range: bool) -> Guide {
+#[derive(Clone, Copy, Default)]
+struct Tweaks {
+    /// Troca o `Content-Range` do 206 (resposta incoerente).
+    content_range: Option<fn(usize, usize) -> String>,
+    /// Anuncia `Content-Encoding` na resposta.
+    content_encoding: Option<&'static str>,
+}
+
+fn start(body: Vec<u8>, honor_range: bool) -> Guide { start_with(body, honor_range, Tweaks::default()) }
+
+fn start_with(body: Vec<u8>, honor_range: bool, tweaks: Tweaks) -> Guide {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}/xmltv.php", server.server_addr().to_ip().unwrap().port());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -126,13 +136,17 @@ fn start(body: Vec<u8>, honor_range: bool) -> Guide {
             let status: u16 = if from > 0 { 206 } else { 200 };
             let mut headers = vec![tiny_http::Header::from_bytes("ETag", current.as_str()).unwrap()];
             if status == 206 {
-                headers.push(tiny_http::Header::from_bytes("Content-Range", format!("bytes {from}-{}/{}", body.len() - 1, body.len())).unwrap());
+                let value = tweaks.content_range.map_or_else(|| format!("bytes {from}-{}/{}", body.len() - 1, body.len()), |make| make(from, body.len()));
+                headers.push(tiny_http::Header::from_bytes("Content-Range", value).unwrap());
+            }
+            if let Some(encoding) = tweaks.content_encoding {
+                headers.push(tiny_http::Header::from_bytes("Content-Encoding", encoding).unwrap());
             }
             let stop_at = if first { Some(body.len() / 2) } else { None };
             first = false;
             seen2.lock().unwrap().push(Seen { range, if_range, status, sent: body.len() - from });
             let reader = Gated { data: body.clone(), pos: from, stop_at, gate: Arc::clone(&gate2), reached: Arc::clone(&reached2) };
-            let _ = request.respond(tiny_http::Response::new(tiny_http::StatusCode(status), headers, reader, Some(body.len() - from), None));
+            let _ = request.respond(tiny_http::Response::new(tiny_http::StatusCode(status), headers, reader, Some(body.len() - from), None).with_chunked_threshold(usize::MAX));
         }
     });
     Guide { url, seen, gate, reached, etag, total }
@@ -254,4 +268,81 @@ fn parcial_vencido_e_ignorado_e_apagado() {
     let seen = guide.seen.lock().unwrap().clone();
     assert_eq!(seen[1].range, None);
     assert_eq!(seen[1].status, 200);
+}
+
+#[test]
+fn o_json_do_parcial_nao_guarda_a_url_com_credenciais() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start(xml(), true);
+    let url = format!("{}?username=fulano&password=segredo", guide.url);
+    let id = add(&rt, &url);
+    interrupted(&rt, &guide, &id);
+    let text = std::fs::read_to_string(dir.path().join(format!("epg_partial_{}.json", safe(&id)))).unwrap();
+    assert!(!text.contains("segredo") && !text.contains("fulano") && !text.contains("127.0.0.1"), "{text}");
+    // E o validador e o tamanho da primeira resposta voltam depois da retomada: o próximo refresh vê o guia igual.
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    let seen = guide.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[2].range, None);
+}
+
+#[test]
+fn content_range_incompleto_ou_com_inicio_errado_e_erro_e_descarta_o_parcial() {
+    let cases: [fn(usize, usize) -> String; 3] = [
+        |from, total| format!("bytes {from}-{}/{total}", total - 2),
+        |from, total| format!("bytes {from}-{}/{}", total - 1, total + 7),
+        |from, total| format!("bytes {}-{}/{total}", from + 5, total - 1),
+    ];
+    for content_range in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime(dir.path());
+        let guide = start_with(xml(), true, Tweaks { content_range: Some(content_range), ..Tweaks::default() });
+        let id = add(&rt, &guide.url);
+        interrupted(&rt, &guide, &id);
+        let failed = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false)));
+        assert!(failed.is_err(), "faixa incoerente não pode virar guia");
+        assert!(rt.read(|store| store.epg_source(&id).unwrap().unwrap()).programme_count == 0, "nada publicado");
+        assert!(partial_bytes(dir.path(), &id).is_none());
+        assert!(!dir.path().join(format!("epg_partial_{}.bin", safe(&id))).exists());
+        // Na próxima vez recomeça limpo e completo.
+        assert_eq!(finish(&rt, &id), CHANNELS as u64);
+        assert_eq!(guide.seen.lock().unwrap()[2].range, None);
+    }
+}
+
+#[test]
+fn resposta_com_content_encoding_nao_guarda_parcial() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start_with(gzip(&xml()), true, Tweaks { content_encoding: Some("gzip"), ..Tweaks::default() });
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    assert!(partial_bytes(dir.path(), &id).is_none(), "offsets de corpo decodificado não servem para Range");
+    assert!(!dir.path().join(format!("epg_partial_{}.bin", safe(&id))).exists());
+}
+
+#[test]
+fn fonte_marcada_como_sem_faixa_nao_guarda_nem_le_parcial() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start(xml(), true);
+    let id = add(&rt, &guide.url);
+    iptv_runtime::epg_partial::mark_no_range(dir.path(), &id, &guide.url, SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64);
+    interrupted(&rt, &guide, &id);
+    assert!(partial_bytes(dir.path(), &id).is_none());
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    assert_eq!(guide.seen.lock().unwrap()[1].range, None);
+}
+
+#[test]
+fn servidor_que_ignora_a_faixa_no_mesmo_arquivo_vira_sem_faixa() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start(xml(), false);
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    assert!(dir.path().join(format!("epg_partial_{}.norange", safe(&id))).exists());
 }
