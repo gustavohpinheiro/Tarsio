@@ -4,7 +4,8 @@
  */
 
 import type { LogicalKey } from '../../input/keys';
-import { isTizen } from '../../core/platform';
+import { usesSystemKeyboard } from '../../core/platform';
+import { focusForTyping } from '../../input/dictation';
 import { ScopedSearch } from '../../core/catsearch';
 import type { CategoryInfo, EpgChannelCandidate, Item, NowNext } from '../../types';
 import { epgErrorText, fmtClock, tr } from '../strings';
@@ -305,7 +306,7 @@ export class LiveScreen extends MainScreen {
     this.sub = s;
     if (wasPreview && s !== 'channels' && s !== 'epg_pick') this.ctx.playback.stopPreview();
     this.paintFocus();
-    if (s === 'search' && edit && !isTizen()) this.field.edit();
+    if (s === 'search' && edit && !usesSystemKeyboard()) this.field.edit();
     if (s === 'channels') this.schedulePreview();
   }
 
@@ -523,7 +524,7 @@ export class LiveScreen extends MainScreen {
             if (idx <= 0) {
               focusZone = 'input';
               paint();
-              setTimeout(() => input.focus(), 0);
+              setTimeout(() => focusForTyping(input), 0);
             } else {
               idx--;
               paint();

@@ -4,7 +4,7 @@
  */
 
 import type { LogicalKey } from '../../input/keys';
-import { isTizen } from '../../core/platform';
+import { usesSystemKeyboard } from '../../core/platform';
 import { ScopedSearch } from '../../core/catsearch';
 import { moveInGrid, PageCache, VirtualView } from '../virtual';
 import type { Item, Kind } from '../../types';
@@ -302,7 +302,7 @@ export class CatalogScreen extends MainScreen {
     this.sub = s;
     this.paintFocus();
     // PC: o cursor já fica no campo (digita direto); na TV o IME só abre com OK
-    if (s === 'search' && edit && !isTizen()) this.field.edit();
+    if (s === 'search' && edit && !usesSystemKeyboard()) this.field.edit();
   }
 
   private paintFocus(): void {

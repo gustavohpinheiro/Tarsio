@@ -2,6 +2,7 @@
 
 import type { LogicalKey } from '../input/keys';
 import { isDigit } from '../input/keys';
+import { focusForTyping } from '../input/dictation';
 import { h } from './dom';
 import { tr } from './strings';
 import { avatarImage, moveAvatarFocus, type Avatar } from './avatar';
@@ -322,7 +323,7 @@ export class ModalHost {
               input.selectedIndex = (input.selectedIndex + 1) % Math.max(1, opts.length);
             } else {
               editing = true;
-              input.focus();
+              focusForTyping(input);
             }
           } else if (idx === fields.length) submit();
           else this.closeTop();

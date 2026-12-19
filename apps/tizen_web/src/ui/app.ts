@@ -28,7 +28,10 @@ import { isThinShell, thinMark } from '../core/thin';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
-import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
+import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
+import { routeVoiceCommand } from '../input/voice';
+import { voiceSupported } from '../input/dictation';
+import { withVoiceNotice } from './voice-notice';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
@@ -88,6 +91,7 @@ export class App implements Ctx {
   private ui = document.getElementById('ui') as HTMLElement;
   private screen: Screen | null = null;
   private screenKey = '';
+  private voiceGeneration = -1;
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private detailHistory: Screen[] = [];
@@ -519,23 +523,19 @@ export class App implements Ctx {
     this.lightApplied = core.snapshot().settings.light_mode;
     setLight(this.lightApplied);
 
-    let voice: VoiceInteraction | undefined;
-    try { voice = (window as unknown as { webapis?: { voiceinteraction?: VoiceInteraction } }).webapis?.voiceinteraction; }
-    catch { /* aparelho ou privilégio indisponível */ }
-    installSamsungVoice(voice, {
+    // Samsung (Tizen 6+): comandos do assistente da TV; sem a API (TV de 2020, outra marca) nada acontece.
+    installSamsungVoice(samsungVoiceApi(), {
       isPlayer: () => this.core.snapshot().screen === 'player',
-      authorize: action => {
-        if (this.store.load('voice.notice', false)) { action(); return; }
-        this.modal.confirm(tr('voice.notice'), () => { this.store.save('voice.notice', true); action(); });
-      },
-      run: action => {
-        if (action === 'search') this.go('search');
-        else if (action === 'play' && this.playback.state === 'paused') this.playback.togglePause();
-        else if (action === 'pause' && this.playback.state === 'playing') this.playback.togglePause();
-        else if (action === 'forward') this.playback.seekBy(30000);
-        else if (action === 'rewind') this.playback.seekBy(-30000);
-      },
+      authorize: action => withVoiceNotice(this.store, this.modal, action),
+      run: cmd => { routeVoiceCommand(cmd, {
+        openSearch: () => this.openVoiceSearch(),
+        playerState: () => this.playback.state,
+        togglePause: () => this.playback.togglePause(),
+        seekBy: ms => this.playback.seekBy(ms),
+      }); },
     });
+    // Android (casco web): a tecla de voz/busca do controle chega por aqui (a Samsung usa a API acima).
+    (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => { this.openVoiceSearch(); return true; };
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
@@ -1044,6 +1044,26 @@ export class App implements Ctx {
       return;
     }
     this.navigateTo(route);
+  }
+
+  /** Abre a Busca e, onde há microfone (casco Android), já começa a ouvir; nos demais, só abre a Busca. */
+  openVoiceSearch(): void {
+    if (this.modal.open) return;
+    // com o player aberto a tecla de voz/comando de busca não tira o usuário do vídeo
+    if (this.core.snapshot().screen === 'player') return;
+    const sc = this.screen as (Screen & { speak?: () => void }) | null;
+    if (!voiceSupported()) { this.go('search'); return; }
+    if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return; }
+    // o pedido vale só para a navegação que o criou: outra navegação (ou abertura manual da Busca) o invalida
+    this.voiceGeneration = this.navigationGeneration + 1;
+    this.go('search');
+  }
+
+  /** A Busca recém-aberta consulta (uma vez) se foi aberta por voz. */
+  takeVoiceRequest(): boolean {
+    const r = this.voiceGeneration === this.navigationGeneration;
+    this.voiceGeneration = -1;
+    return r;
   }
 
   private navigateTo(route: Route): void {

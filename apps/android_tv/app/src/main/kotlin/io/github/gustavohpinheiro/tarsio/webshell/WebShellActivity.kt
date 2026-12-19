@@ -39,6 +39,7 @@ open class WebShellActivity : ComponentActivity() {
     private lateinit var video: SurfaceView
     protected lateinit var web: WebView
     private lateinit var player: NativePlayer
+    private lateinit var voice: VoiceController
     private val assets by lazy { WebAssets(applicationContext.assets) }
     private val proxy by lazy {
         val economy = DeviceProfile.of(this) == "economy"
@@ -141,6 +142,9 @@ open class WebShellActivity : ComponentActivity() {
             trusted = { trustedPage },
         )
         web.addJavascriptInterface(player, "TarsioNative")
+        // voz (ditado pelo reconhecedor do sistema) e teclado do sistema; a página só recebe o texto
+        voice = VoiceController(this, { web }) { id, outcome -> web.evaluateJavascript(VoiceJs.result(id, outcome), null) }
+        web.addJavascriptInterface(VoiceBridge({ trustedPage }, voice) { run -> runOnUiThread(run) }, "TarsioVoice")
         onWebReady(web)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -190,6 +194,11 @@ open class WebShellActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         scheduleIdleTrim()
+        // tecla de voz/busca do controle: abre a busca por voz da página (o sistema pode reservá-la ao assistente da TV)
+        if (VoiceKeys.isVoiceKey(event.keyCode)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) web.evaluateJavascript("window.__tnVoiceKey&&window.__tnVoiceKey()", null)
+            return true
+        }
         val code = forwardedCode(event.keyCode)
         if (code != null) {
             if (event.action == KeyEvent.ACTION_DOWN) web.evaluateJavascript("window.__tnKey&&window.__tnKey($code)", null)
@@ -200,16 +209,19 @@ open class WebShellActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        voice.onActivityStop()
         web.onPause()
         player.release()
     }
 
     override fun onStart() {
         super.onStart()
+        voice.refreshAvailability()
         web.onResume()
     }
 
     override fun onDestroy() {
+        voice.release()
         player.release()
         root.removeAllViews()
         web.destroy()
