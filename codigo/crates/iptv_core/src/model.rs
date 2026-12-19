@@ -1,4 +1,4 @@
-//! Modelo de domínio comum a M3U e Xtream (ver `referência interna02_ontologia_de_dados.md`).
+//! Modelo de domínio comum a M3U e Xtream.
 
 use serde::{Deserialize, Serialize};
 

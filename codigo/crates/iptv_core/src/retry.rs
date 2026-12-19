@@ -1,4 +1,4 @@
-//! A7 — Política de nova tentativa com recuo exponencial limitado e *jitter* (referência interna05 §5.5).
+//! A7 — Política de nova tentativa com recuo exponencial limitado e *jitter*.
 
 use std::time::Duration;
 

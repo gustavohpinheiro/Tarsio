@@ -1293,9 +1293,9 @@ fn perfil_padrao_e_traduzido_uma_vez_conforme_o_idioma() {
 #[test]
 fn perfil_padrao_renomeado_pelo_usuario_nao_e_tocado() {
     let dir = tempfile::tempdir().unwrap(); let e = engine(dir.path());
-    e.rename_profile(1, "Pessoa".into()).unwrap();
+    e.rename_profile(1, "Ana".into()).unwrap();
     assert!(!e.localize_default_profile("en-US".into()).unwrap());
-    assert_eq!(e.profiles().unwrap()[0].name, "Pessoa");
+    assert_eq!(e.profiles().unwrap()[0].name, "Ana");
 }
 
 struct CorridaProbe {

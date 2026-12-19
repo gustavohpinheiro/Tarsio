@@ -240,15 +240,15 @@ fn bench(store: &Store, src: &str) {
         println!("página por nota de {label:8}: {ms:7.2} ms");
     }
     for q in [
-        "Canal Exemplo",
+        "aurora",
         "ação",
         "acao",
         "amor",
         "a",
         "the",
-        "naruto",
-        "pokémon",
-        "senhor dos aneis",
+        "ninja",
+        "dragão",
+        "senhor das marés",
         "zzzzqx",
     ] {
         let (ms, n) = med(|| {

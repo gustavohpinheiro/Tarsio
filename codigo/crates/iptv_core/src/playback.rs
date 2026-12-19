@@ -39,7 +39,7 @@ impl PlaybackRequest {
     }
 }
 
-/// Teto do buffer inicial (ms), conforme referência interna05 §5.5.
+/// Teto do buffer inicial (ms).
 pub const MAX_BUFFER_MS: u32 = 50_000;
 
 /// Preferências de reprodução persistidas pelo usuário.

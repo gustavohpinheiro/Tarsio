@@ -10,7 +10,7 @@ fn salva_le_expira_em_30_dias_e_limpa_cache() {
     let mut meta = MediaMetadata::empty(MetadataKind::Vod, 1_000);
     meta.origin = MetadataOrigin::Merged;
     meta.tmdb_id = Some(603);
-    meta.title = Some("The Matrix".into());
+    meta.title = Some("The Grid".into());
     meta.genres = vec!["Ação".into(), "Ficção científica".into()];
     meta.genre_ids = vec![28, 878];
     meta.directors = vec!["Lana Wachowski".into(), "Lilly Wachowski".into()];

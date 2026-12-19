@@ -5,9 +5,9 @@ use iptv_wasm::engine::Engine;
 
 fn sample_m3u() -> &'static str {
     "#EXTM3U url-tvg=\"http://auto.invalid/epg.xml\"\n\
-#EXTINF:-1 tvg-id=\"Canal Exemplo.rj\",BR | Canal Exemplo RJ HD\nhttp://srv.invalid/1.ts\n\
-#EXTINF:-1 tvg-id=\"\",Canal Exemplo\nhttp://srv.invalid/2.ts\n\
-#EXTINF:-1,Canal Exemplo +1\nhttp://srv.invalid/3.ts\n\
+#EXTINF:-1 tvg-id=\"aurora.rj\",BR | Aurora RJ HD\nhttp://srv.invalid/1.ts\n\
+#EXTINF:-1 tvg-id=\"\",ARENA\nhttp://srv.invalid/2.ts\n\
+#EXTINF:-1,Aurora +1\nhttp://srv.invalid/3.ts\n\
 #EXTINF:-1,Canal Mistura\nhttp://srv.invalid/4.ts\n"
 }
 
@@ -58,7 +58,7 @@ fn importacao_em_fluxo_casa_janela_sem_reter_xmltv() {
     let sources: Vec<serde_json::Value> = serde_json::from_str(&e.epg_sources_json()).unwrap();
     let id = sources[0]["id"].as_str().unwrap();
     let now = 1_750_000_000;
-    let xml = format!("<tv><channel id='Canal Exemplo.rj'><display-name>Canal Exemplo RJ</display-name></channel><programme channel='Canal Exemplo.rj' start='{}' stop='{}'><title>Agora</title></programme></tv>", ts_utc(now - 60), ts_utc(now + 600));
+    let xml = format!("<tv><channel id='aurora.rj'><display-name>Aurora RJ</display-name></channel><programme channel='aurora.rj' start='{}' stop='{}'><title>Agora</title></programme></tv>", ts_utc(now - 60), ts_utc(now + 600));
     e.epg_stream_begin(id, now - 3600, now + 86400, now).unwrap();
     for part in xml.as_bytes().chunks(3) { e.epg_stream_push(part).unwrap(); }
     e.epg_stream_end().unwrap();
@@ -113,13 +113,13 @@ fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
     e.epg_set_source_offset(&manual_id, -180).unwrap();
     let xml_manual = format!(
         "<tv>\
-          <channel id=\"Canal Exemplo.rj\"><display-name>Canal Exemplo RJ</display-name></channel>\
-          <channel id=\"Canal Exemplo.br\"><display-name>Canal Exemplo</display-name></channel>\
-          <channel id=\"Canal Exemplo.base\"><display-name>Canal Exemplo</display-name></channel>\
-          <programme channel=\"Canal Exemplo.rj\" start=\"{}\" stop=\"{}\"><title>Jornal Hoje</title><category>Noticias</category></programme>\
-          <programme channel=\"Canal Exemplo.rj\" start=\"{}\" stop=\"{}\"><title>Fora da Janela</title></programme>\
-          <programme channel=\"Canal Exemplo.br\" start=\"{}\" stop=\"{}\"><title>Flamengo x Palmeiras</title><category>Sports</category></programme>\
-          <programme channel=\"Canal Exemplo.base\" start=\"{}\" stop=\"{}\"><title>Novela +1</title></programme>\
+          <channel id=\"aurora.rj\"><display-name>Aurora RJ</display-name></channel>\
+          <channel id=\"arena.br\"><display-name>ARENA</display-name></channel>\
+          <channel id=\"aurora.base\"><display-name>Aurora</display-name></channel>\
+          <programme channel=\"aurora.rj\" start=\"{}\" stop=\"{}\"><title>Jornal Hoje</title><category>Noticias</category></programme>\
+          <programme channel=\"aurora.rj\" start=\"{}\" stop=\"{}\"><title>Fora da Janela</title></programme>\
+          <programme channel=\"arena.br\" start=\"{}\" stop=\"{}\"><title>Time Azul x Time Verde</title><category>Sports</category></programme>\
+          <programme channel=\"aurora.base\" start=\"{}\" stop=\"{}\"><title>Novela +1</title></programme>\
         </tv>",
         ts_utc(base + 10_800 - 300),
         ts_utc(base + 10_800 + 3_300),
@@ -144,12 +144,12 @@ fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
     // 4 programas no XML, 1 descartado por estar antes da janela exata (sem +33%)
     assert_eq!(st_m["kept"].as_u64(), Some(3));
 
-    // Segunda fonte (menor prioridade) tem Canal Exemplo RJ (já coberta) e Canal Extra
+    // Segunda fonte (menor prioridade) tem Aurora RJ (já coberta) e Canal Extra
     let xml_auto = format!(
         "<tv>\
-          <channel id=\"Canal Exemplo.rj\"><display-name>Canal Exemplo RJ</display-name></channel>\
+          <channel id=\"aurora.rj\"><display-name>Aurora RJ</display-name></channel>\
           <channel id=\"mistura\"><display-name>Canal Mistura</display-name></channel>\
-          <programme channel=\"Canal Exemplo.rj\" start=\"{}\" stop=\"{}\"><title>Duplicado Baixa Prio</title></programme>\
+          <programme channel=\"aurora.rj\" start=\"{}\" stop=\"{}\"><title>Duplicado Baixa Prio</title></programme>\
           <programme channel=\"mistura\" start=\"{}\" stop=\"{}\"><title>Filme Especial</title><category>Filmes</category></programme>\
         </tv>",
         ts_utc(base - 300),
@@ -185,16 +185,16 @@ fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
         .collect();
     assert_eq!(ids.len(), 4);
 
-    // Canal Exemplo RJ usa fonte manual + offset -3h => Jornal Hoje passa em `base`
+    // Aurora RJ usa fonte manual + offset -3h => Jornal Hoje passa em `base`
     let nn = e.now_next(&ids, base);
     assert_eq!(nn[&ids[0]]["now"]["t"].as_str(), Some("Jornal Hoje"));
-    // Timeshift "Canal Exemplo +1" recebeu +3600s sobre o offset (-10800 + 3600 = -7200)
+    // Timeshift "Aurora +1" recebeu +3600s sobre o offset (-10800 + 3600 = -7200)
     assert_eq!(nn[&ids[2]]["now"]["t"].as_str(), Some("Novela +1"));
     // Canal Mistura caiu para a segunda fonte
     assert_eq!(nn[&ids[3]]["now"]["t"].as_str(), Some("Filme Especial"));
 
     // Vínculo manual incremental em 1 canal sem refazer todo o catálogo
-    e.set_channel_epg_override(&ids[3], "Canal Exemplo.br", Some(&manual_id))
+    e.set_channel_epg_override(&ids[3], "arena.br", Some(&manual_id))
         .unwrap();
     assert_eq!(
         e.epg_channel_binding(&ids[3])["is_manual"].as_bool(),
@@ -202,7 +202,7 @@ fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
     );
     assert_eq!(
         e.now_next(&[ids[3].clone()], base)[&ids[3]]["now"]["t"].as_str(),
-        Some("Flamengo x Palmeiras")
+        Some("Time Azul x Time Verde")
     );
     e.clear_channel_epg_override(&ids[3]);
     assert_eq!(
@@ -215,9 +215,9 @@ fn fontes_multiplas_fuso_exato_podas_e_vinculo_fatiado() {
 fn temas_janela_6h_desejos_agrupados_visto_e_codigos_de_erro() {
     let mut e = Engine::new();
     let m3u = "#EXTM3U\n\
-#EXTINF:-1 group-title=\"Permitido\",Canal Exemplo 1\nhttp://srv.invalid/s1.ts\n\
-#EXTINF:-1 group-title=\"Restrito\",Canal Exemplo 2\nhttp://srv.invalid/s2.ts\n\
-#EXTINF:-1 group-title=\"Restrito\",Canal Exemplo\nhttp://srv.invalid/e1.ts\n";
+#EXTINF:-1 group-title=\"Permitido\",Quadra 1\nhttp://srv.invalid/s1.ts\n\
+#EXTINF:-1 group-title=\"Restrito\",Quadra 2\nhttp://srv.invalid/s2.ts\n\
+#EXTINF:-1 group-title=\"Restrito\",ARENA\nhttp://srv.invalid/e1.ts\n";
     e.load_m3u("src1", m3u.as_bytes(), None).unwrap();
     e.epg_add_source("Guia", "http://g.invalid/epg.xml")
         .unwrap();
@@ -227,12 +227,12 @@ fn temas_janela_6h_desejos_agrupados_visto_e_codigos_de_erro() {
     let now = 1_750_000_000i64;
     let xml = format!(
         "<tv>\
-          <channel id=\"s1\"><display-name>Canal Exemplo 1</display-name></channel>\
-          <channel id=\"s2\"><display-name>Canal Exemplo 2</display-name></channel>\
-          <channel id=\"e1\"><display-name>Canal Exemplo</display-name></channel>\
-          <programme channel=\"s1\" start=\"{}\" stop=\"{}\"><title>Flamengo x Vasco</title><category>Futebol</category></programme>\
-          <programme channel=\"s2\" start=\"{}\" stop=\"{}\"><title>Flamengo x Vasco</title><category>Futebol</category></programme>\
-          <programme channel=\"e1\" start=\"{}\" stop=\"{}\"><title>Flamengo x Vasco</title><category>Futebol</category></programme>\
+          <channel id=\"s1\"><display-name>Quadra 1</display-name></channel>\
+          <channel id=\"s2\"><display-name>Quadra 2</display-name></channel>\
+          <channel id=\"e1\"><display-name>ARENA</display-name></channel>\
+          <programme channel=\"s1\" start=\"{}\" stop=\"{}\"><title>Time Azul x Time Verde</title><category>Futebol</category></programme>\
+          <programme channel=\"s2\" start=\"{}\" stop=\"{}\"><title>Time Azul x Time Verde</title><category>Futebol</category></programme>\
+          <programme channel=\"e1\" start=\"{}\" stop=\"{}\"><title>Time Azul x Time Verde</title><category>Futebol</category></programme>\
           <programme channel=\"e1\" start=\"{}\" stop=\"{}\"><title>Jogo Amanha</title><category>Futebol</category></programme>\
         </tv>",
         ts_utc(now - 300),
@@ -267,7 +267,7 @@ fn temas_janela_6h_desejos_agrupados_visto_e_codigos_de_erro() {
     assert_eq!(future["total"].as_u64(), Some(0));
 
     // Lista de desejos agrupada (3 canais = 1 alerta) + persistência do "já avisado"
-    e.epg_add_wishlist("Flamengo").unwrap();
+    e.epg_add_wishlist("Time Azul").unwrap();
     let wl = e.epg_wishlist_matches(now);
     let arr = wl.as_array().unwrap();
     assert_eq!(arr.len(), 1);
@@ -334,7 +334,7 @@ fn temas_janela_6h_desejos_agrupados_visto_e_codigos_de_erro() {
 #[test]
 fn canal_renomeado_com_o_mesmo_id_nao_restaura_o_vinculo_antigo() {
     let now = 1_750_000_000;
-    let xml = format!("<tv><channel id='Canal Exemplo.rj'><display-name>Canal Exemplo RJ</display-name></channel><programme channel='Canal Exemplo.rj' start='{}' stop='{}'><title>Agora</title></programme></tv>", ts_utc(now - 60), ts_utc(now + 600));
+    let xml = format!("<tv><channel id='aurora.rj'><display-name>Aurora RJ</display-name></channel><programme channel='aurora.rj' start='{}' stop='{}'><title>Agora</title></programme></tv>", ts_utc(now - 60), ts_utc(now + 600));
     let mut e = Engine::new();
     e.load_m3u("src", sample_m3u().as_bytes(), None).unwrap();
     e.epg_add_source("Guia", "http://guia.invalid/").unwrap();
@@ -350,7 +350,7 @@ fn canal_renomeado_com_o_mesmo_id_nao_restaura_o_vinculo_antigo() {
     let rows = e.epg_match_channel_batch(&all["channels"].to_string()).unwrap();
 
     // Mesma playlist, mas o primeiro canal foi renomeado mantendo tvg-id/URL.
-    let renamed = sample_m3u().replace("BR | Canal Exemplo RJ HD", "BR | Outro Nome HD");
+    let renamed = sample_m3u().replace("BR | Aurora RJ HD", "BR | Outro Nome HD");
     let mut d = Engine::new();
     d.load_m3u("src", renamed.as_bytes(), None).unwrap();
     d.epg_add_source("Guia", "http://guia.invalid/").unwrap();

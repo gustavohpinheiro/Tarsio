@@ -204,11 +204,11 @@ mod tests {
     #[test]
     fn mestre_e_midia_viram_um_canal_com_a_url_da_lista() {
         for txt in [MESTRA, MIDIA] {
-            let base = u("http://cdn.invalid/canais/Canal Exemplo/index.m3u8");
+            let base = u("http://cdn.invalid/canais/Aurora_News/index.m3u8");
             let pl = parse(txt.as_bytes(), Some(&base)).unwrap();
             assert_eq!(pl.entries.len(), 1, "um canal só, sem os segmentos");
             assert_eq!(pl.entries[0].url, base.as_str());
-            assert_eq!(pl.entries[0].title, "Canal Exemplo News");
+            assert_eq!(pl.entries[0].title, "Aurora News");
             assert_eq!(pl.channels("s").len(), 1);
         }
     }

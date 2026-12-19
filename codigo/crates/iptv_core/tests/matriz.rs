@@ -845,16 +845,16 @@ fn t_busca_ranking() {
         number: n,
     };
     let idx = SearchIndex::build(vec![
-        it("subseq", "Grande Lobo Bom", Some(1)),
-        it("qualquer", "Rede Canal Exemplo News", Some(2)),
-        it("primeiro_b", "Canal Exemplo Esportes", Some(20)),
-        it("exato", "Canal Exemplo", Some(30)),
-        it("primeiro_a", "Canal Exemplo Minas", Some(10)),
-        it("sem_numero", "Canal Exemplo Filmes", None),
-        it("nada", "Canal Exemplo", Some(3)),
+        it("subseq", "A Uva Roxo Rara", Some(1)),
+        it("qualquer", "Rede Aurora News", Some(2)),
+        it("primeiro_b", "Aurora Esportes", Some(20)),
+        it("exato", "AURORA", Some(30)),
+        it("primeiro_a", "Aurora Minas", Some(10)),
+        it("sem_numero", "Auroraplay Filmes", None),
+        it("nada", "Explorer", Some(3)),
     ]);
     let ids: Vec<&str> = idx
-        .search("Canal Exemplo", 10)
+        .search("aurora", 10)
         .iter()
         .map(|h| h.item.id.as_str())
         .collect();
@@ -866,11 +866,11 @@ fn t_busca_ranking() {
             "primeiro_b", //                      número 20
             "sem_numero", //                      sem número por último
             "qualquer",   // prefixo de qualquer token
-            "subseq",     // subsequência (g-l-o-b-o em "grande lobo bom")
+            "subseq",     // subsequência (a-u-r-o-r-a em "a uva roxo rara")
         ]
     );
     // limite respeitado
-    assert_eq!(idx.search("Canal Exemplo", 2).len(), 2);
+    assert_eq!(idx.search("aurora", 2).len(), 2);
     // insensível a acentos e caixa
     let acentos = SearchIndex::build(vec![it("a", "São Paulo", None)]);
     assert_eq!(acentos.search("SAO pau", 5).len(), 1);

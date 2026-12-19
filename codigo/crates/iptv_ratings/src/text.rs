@@ -221,13 +221,13 @@ mod tests {
 
     #[test]
     fn limpa_tags_ano_e_parenteses() {
-        let c = clean_title("Matrix (1999) [L] [HDR]");
-        assert_eq!(c.key, "matrix");
+        let c = clean_title("Grid (1999) [L] [HDR]");
+        assert_eq!(c.key, "grid");
         assert_eq!(c.year, Some(1999));
-        let c = clean_title("Os Vingadores 2012 4K");
-        assert_eq!(c.key, "os vingadores 2012");
+        let c = clean_title("Os Sentinelas 2012 4K");
+        assert_eq!(c.key, "os sentinelas 2012");
         assert_eq!(c.year, None, "ano seguido de tag nao e ano final");
-        let c = clean_title("Os Vingadores 2012");
+        let c = clean_title("Os Sentinelas 2012");
         assert_eq!(c.year, Some(2012));
         let c = clean_title("Filme Qualquer (Dublado) - 2019");
         assert_eq!(c.key, "filme qualquer");

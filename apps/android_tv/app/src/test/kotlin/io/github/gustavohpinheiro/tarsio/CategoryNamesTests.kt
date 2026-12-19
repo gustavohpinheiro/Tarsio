@@ -16,6 +16,6 @@ class CategoryNamesTests {
     }
 
     @Test fun mantemSiglas() {
-        assertEquals("Canais UFC e Canal Exemplo 24H", CategoryNames.softCase("CANAIS UFC E Canal Exemplo 24H"))
+        assertEquals("Canais MMA e ZETA 24H", CategoryNames.softCase("CANAIS MMA E ZETA 24H"))
     }
 }

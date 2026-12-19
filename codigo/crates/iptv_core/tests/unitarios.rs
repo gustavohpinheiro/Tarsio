@@ -340,7 +340,7 @@ fn t_a2_texto_simples_nao_e_decodificado() {
         "Noticias",
         "Esportes",
         "Filme",
-        "Jornal Nacional",
+        "jornal local",
         "ABCD",
         "",
     ] {
@@ -440,12 +440,12 @@ fn t_a3_maybe_gzip_nao_consome_entrada_comum() {
 #[test]
 fn t_a4_normalize_tabela() {
     let casos = [
-        ("BR: Canal Exemplo HD", "Canal Exemplo"),
+        ("BR: Aurora HD", "aurora"),
         ("|BR| São Paulo FHD +1", "sao paulo"),
         ("[PT] Canal   4K UHD", "canal"),
         ("Canal  Exemplo -- H265", "canal exemplo"),
-        ("Canal Exemplo SD", "Canal Exemplo"),
-        ("Canal Exemplo 2", "Canal Exemplo 2"),
+        ("Toon Planet SD", "toon planet"),
+        ("ZETA 2", "zeta 2"),
         ("Açaí+Café", "acai cafe"),
         ("HD", ""),
     ];
@@ -458,14 +458,14 @@ fn t_a4_normalize_tabela() {
 #[test]
 fn t_a4_prioridade_tvg_id_sobre_nome() {
     let canais = vec![chan(
-        "Canal Exemplo HD",
+        "Aurora HD",
         Some("outro.id"),
         "http://exemplo.invalid/1",
     )];
     let epg = vec![
         EpgChannel {
-            id: "Canal Exemplo".into(),
-            display_names: vec!["Canal Exemplo".into()],
+            id: "aurora".into(),
+            display_names: vec!["Aurora".into()],
             future_programs: 10,
         },
         EpgChannel {
@@ -784,15 +784,15 @@ fn t_a6_acentos_limite_e_vazio() {
 #[test]
 fn t_a6_multiplos_termos_e_subsequencia() {
     let idx = SearchIndex::build(vec![
-        item("1", "Canal Exemplo", None),
-        item("2", "Network Cartoon Kids", None),
-        item("3", "Canal Exemplo", None),
+        item("1", "Cinema Network", None),
+        item("2", "Network Cinema Kids", None),
+        item("3", "Explorer Channel", None),
     ]);
-    let r = idx.search("cart net", 10);
+    let r = idx.search("cin net", 10);
     assert_eq!(r[0].item.id, "1");
     assert_eq!(r[0].tier, MatchTier::PrefixFirstToken);
     assert_eq!(r[1].tier, MatchTier::PrefixAnyToken);
-    let r = idx.search("dscvry", 10);
+    let r = idx.search("xplrr", 10);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].tier, MatchTier::Subsequence);
 }

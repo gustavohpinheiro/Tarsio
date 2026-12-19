@@ -58,42 +58,42 @@ fn identificador_xtream_precede_nome_mas_nao_tvg_id() {
 
 #[test]
 fn nome_limpo_descarta_marcadores_e_recusa_duplicatas() {
-    for name in ["001 - Canal Exemplo FHD", "Glóbo HD", "Canal Exemplo SD", "Canal Exemplo 4K", "Canal Exemplo H265", "Canal Exemplo H.265", "Canal Exemplo ²", "Canal Exemplo [L]", "Canal Exemplo LEG", "Canal Exemplo TV"] {
-        assert_eq!(normalize(name), "Canal Exemplo", "{name}");
+    for name in ["001 - Aurora FHD", "Aurora HD", "Aurora SD", "Aurora 4K", "Aurora H265", "Aurora H.265", "Aurora ²", "Aurora [L]", "Aurora LEG", "Aurora TV"] {
+        assert_eq!(normalize(name), "aurora", "{name}");
     }
-    let indice = EpgIndex::new(&[epg_ch("um", &["Canal Exemplo"], 9), epg_ch("dois", &["Canal Exemplo"], 1)]);
-    assert!(indice.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).is_none());
-    let paises = EpgIndex::new(&[epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 1), epg_ch("Canal Exemplo.us", &["Canal Exemplo"], 1)]);
-    let mut brasileiro = chan("c", "Canal Exemplo FHD", None, None);
+    let indice = EpgIndex::new(&[epg_ch("um", &["Aurora"], 9), epg_ch("dois", &["Aurora"], 1)]);
+    assert!(indice.match_one(&chan("c", "Aurora HD", None, None), &HashMap::new()).is_none());
+    let paises = EpgIndex::new(&[epg_ch("aurora.br", &["Aurora"], 1), epg_ch("aurora.us", &["Aurora"], 1)]);
+    let mut brasileiro = chan("c", "Aurora FHD", None, None);
     brasileiro.group = Some("BR | Abertos".into());
-    assert_eq!(paises.match_one(&brasileiro, &HashMap::new()).unwrap().epg_id, "Canal Exemplo.br");
+    assert_eq!(paises.match_one(&brasileiro, &HashMap::new()).unwrap().epg_id, "aurora.br");
 }
 
 #[test]
 fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
     let casos = [
-        ("BR | Canal Exemplo FHD", "Canal Exemplo"),
-        ("BR: Canal Exemplo HD", "Canal Exemplo"),
-        ("[BR] Canal Exemplo (Alt)", "Canal Exemplo"),
+        ("BR | Aurora FHD", "aurora"),
+        ("BR: Aurora HD", "aurora"),
+        ("[BR] Aurora (Alt)", "aurora"),
         ("|BR| São Paulo FHD +1", "sao paulo"),
-        ("ESPORTES | Canal Exemplo 2 4K", "Canal Exemplo 2"),
+        ("ESPORTES | Quadra 2 4K", "quadra 2"),
         ("001 - BR | Canal Exemplo H265", "band"),
-        ("012. Canal Exemplo [FHD]", "Canal Exemplo"),
-        ("CH 50 - Canal Exemplo H.265", "record"),
+        ("012. VEGA [FHD]", "vega"),
+        ("CH 50 - Orion TV H.265", "orion"),
         ("#07 [PT] RTP 1 HEVC", "rtp 1"),
-        ("US - Canal Exemplo 2 (Backup)", "Canal Exemplo 2"),
-        ("Canal Exemplo Premium 1080p 60fps", "Canal Exemplo premium"),
-        ("Canal Exemplo Turbo Ultra HD", "Canal Exemplo turbo"),
-        ("Canal Exemplo 2", "Canal Exemplo 2"),
+        ("US - ARENA 2 (Backup)", "arena 2"),
+        ("Cineteca Premium 1080p 60fps", "cineteca premium"),
+        ("Explorer Turbo Ultra HD", "explorer turbo"),
+        ("ZETA 2", "zeta 2"),
         ("24 Horas", "24 horas"),
         // Auditoria #4: UFs brasileiras e nomes compostos com `|` / `[...]` não se perdem
-        ("SP - Canal Exemplo", "sp Canal Exemplo"),
-        ("RJ - Canal Exemplo HD", "rj record"),
-        ("MG - Canal Exemplo Alterosa", "mg Canal Exemplo alterosa"),
-        ("(RJ) Canal Exemplo", "rj Canal Exemplo"),
+        ("SP - Aurora", "sp aurora"),
+        ("RJ - Orion TV HD", "rj orion"),
+        ("MG - VEGA Montanhas", "mg vega montanhas"),
+        ("(RJ) Aurora", "rj aurora"),
         ("(SP) Band", "sp band"),
-        ("BR | Canal Exemplo | 2", "Canal Exemplo 2"),
-        ("[Canal Exemplo 2] Canal Exemplo", "Canal Exemplo 2 Canal Exemplo"),
+        ("BR | ARENA | 2", "arena 2"),
+        ("[ZETA 2] ZETA", "zeta 2 zeta"),
     ];
     for (raw, expected) in casos {
         assert_eq!(normalize(raw), expected, "entrada: {raw}");
@@ -104,8 +104,8 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
 #[test]
 fn regras_em_ordem_e_registro_da_regra_casada() {
     let epg = vec![
-        epg_ch("Canal Exemplo.BR", &["Canal Exemplo"], 10),
-        epg_ch("Canal Exemplo.hd.br", &["Canal Exemplo"], 10),
+        epg_ch("Aurora.BR", &["Aurora"], 10),
+        epg_ch("vega.hd.br", &["VEGA"], 10),
         epg_ch("band_exato", &["Canal Exemplo"], 10),
         epg_ch("band_limpo", &["Band"], 10),
         epg_ch("record_sp", &["Record Sao Paulo"], 10),
@@ -115,11 +115,11 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
 
     let canais = vec![
         // 0: manual tem prioridade sobre tudo
-        chan("c_manual", "Canal Exemplo HD", Some("Canal Exemplo.BR"), None),
+        chan("c_manual", "Aurora HD", Some("Aurora.BR"), None),
         // 1: tvg-id exato
-        chan("c_id_exact", "Qualquer Coisa", Some("Canal Exemplo.BR"), None),
+        chan("c_id_exact", "Qualquer Coisa", Some("Aurora.BR"), None),
         // 2: tvg-id normalizado (case + pontuação + sufixo HD no tvg-id)
-        chan("c_id_norm", "Outro Nome", Some("Canal Exemplo.BR"), None),
+        chan("c_id_norm", "Outro Nome", Some("VEGA.BR"), None),
         // 3: nome normalizado exato (prefere "Canal Exemplo" antes de "Band" sem sufixo)
         chan("c_name_exact", "Canal Exemplo", None, None),
         // 4: nome normalizado sem prefixos/sufixos ("BR | Canal Exemplo (Alt)" -> "band")
@@ -145,11 +145,11 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
     );
     assert_eq!(
         by_ch["c_id_exact"],
-        ("Canal Exemplo.BR", MatchKind::TvgId, MatchRule::TvgIdExact)
+        ("Aurora.BR", MatchKind::TvgId, MatchRule::TvgIdExact)
     );
     assert_eq!(
         by_ch["c_id_norm"],
-        ("Canal Exemplo.hd.br", MatchKind::TvgId, MatchRule::TvgIdNormalized)
+        ("vega.hd.br", MatchKind::TvgId, MatchRule::TvgIdNormalized)
     );
     assert_eq!(
         by_ch["c_name_exact"],
@@ -169,33 +169,33 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
 #[test]
 fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
     let epg = vec![
-        epg_ch("Canal Exemplo.sp", &["Canal Exemplo SP", "TV Canal Exemplo São Paulo"], 20),
-        epg_ch("Canal Exemplo.gen", &["Canal Exemplo"], 20),
-        epg_ch("espn2.br", &["Canal Exemplo 2", "Canal Exemplo 2 HD"], 20),
-        epg_ch("espn1.br", &["Canal Exemplo"], 20),
-        epg_ch("sportv3.br", &["Canal Exemplo 3"], 20),
-        epg_ch("Canal Exemplo.pipoca", &["Canal Exemplo Pipoca"], 20),
+        epg_ch("aurora.sp", &["Aurora SP", "TV Aurora São Paulo"], 20),
+        epg_ch("aurora.gen", &["Aurora"], 20),
+        epg_ch("arena2.br", &["ARENA 2", "ARENA 2 HD"], 20),
+        epg_ch("arena1.br", &["ARENA"], 20),
+        epg_ch("quadra3.br", &["Quadra 3"], 20),
+        epg_ch("cineteca.pipoca", &["Cineteca Pipoca"], 20),
         epg_ch("premium.ch", &["Premium"], 20),
-        epg_ch("Canal Exemplo.kids", &["Canal Exemplo"], 20),
-        epg_ch("Canal Exemplo.plus", &["Canal Exemplo Plus"], 20),
-        epg_ch("Canal Exemplo.base", &["Canal Exemplo"], 20),
+        epg_ch("explorer.kids", &["Explorer Kids"], 20),
+        epg_ch("zeta.plus", &["ZETA Plus"], 20),
+        epg_ch("zeta.base", &["ZETA"], 20),
         epg_ch("Canal Exemplo.series", &["Canal Exemplo"], 20),
         epg_ch("canal.longo.sp", &["Canal Regional Muito Longo SP"], 20),
         epg_ch("canal.conhecido", &["Canal Conhecido"], 20),
     ];
 
     let canais = vec![
-        chan("Canal Exemplo", "BR | Canal Exemplo RJ HD", Some("Canal Exemplo.rj"), None),
-        chan("sp_Canal Exemplo", "SP - Canal Exemplo", None, None),
-        chan("rj_Canal Exemplo", "RJ - Canal Exemplo", None, None),
-        chan("Canal Exemplo_1", "ESPORTES | Canal Exemplo FHD", Some("Canal Exemplo.br"), None),
-        chan("br_Canal Exemplo_2", "BR | Canal Exemplo | 2", None, None),
-        chan("Canal Exemplo_2_box", "[Canal Exemplo 2] Canal Exemplo", None, None),
-        chan("Canal Exemplo_1", "Canal Exemplo HD", None, None),
-        chan("Canal Exemplo_2", "Canal Exemplo 2 HD", None, None),
-        chan("tc_action", "Canal Exemplo Action HD", None, None),
-        chan("disc_ch", "Canal Exemplo HD", None, None),
-        chan("Canal Exemplo_fam", "Canal Exemplo Family HD", None, None),
+        chan("aurora_rj", "BR | Aurora RJ HD", Some("aurora.rj"), None),
+        chan("sp_aurora", "SP - Aurora", None, None),
+        chan("rj_aurora", "RJ - Aurora", None, None),
+        chan("arena_1", "ESPORTES | ARENA FHD", Some("arena.br"), None),
+        chan("br_arena_2", "BR | ARENA | 2", None, None),
+        chan("Canal Exemplo_2_box", "[ZETA 2] ZETA", None, None),
+        chan("quadra_1", "Quadra HD", None, None),
+        chan("quadra_2", "Quadra 2 HD", None, None),
+        chan("tc_action", "Cineteca Action HD", None, None),
+        chan("disc_ch", "Explorer Channel HD", None, None),
+        chan("Canal Exemplo_fam", "ZETA Family HD", None, None),
         chan("Canal Exemplo_sports", "Canal Exemplo HD", None, None),
         chan("canal_longo_rj", "Canal Regional Muito Longo RJ HD", None, None),
         chan("canal_desconhecido", "Canal Desconhecido", None, None),
@@ -207,20 +207,20 @@ fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
         .map(|m| (m.channel_id.as_str(), m.epg_id.as_str()))
         .collect();
 
-    // "BR | Canal Exemplo | 2" casa com "Canal Exemplo 2" (não com Canal Exemplo)
-    assert_eq!(by_ch.get("br_Canal Exemplo_2"), Some(&"espn2.br"));
-    // "ESPORTES | Canal Exemplo FHD" casa com "Canal Exemplo" (não com Canal Exemplo 2)
-    assert_eq!(by_ch.get("Canal Exemplo_1"), Some(&"espn1.br"));
-    // "SP - Canal Exemplo" casa com "Canal Exemplo SP" (não vira "Canal Exemplo" genérico) e "RJ - Canal Exemplo" não casa com "Canal Exemplo" nem "Canal Exemplo SP"
-    assert_eq!(by_ch.get("sp_Canal Exemplo"), Some(&"Canal Exemplo.sp"));
+    // "BR | ARENA | 2" casa com "ARENA 2" (não com ARENA)
+    assert_eq!(by_ch.get("br_arena_2"), Some(&"arena2.br"));
+    // "ESPORTES | ARENA FHD" casa com "ARENA" (não com ARENA 2)
+    assert_eq!(by_ch.get("arena_1"), Some(&"arena1.br"));
+    // "SP - Aurora" casa com "Aurora SP" (não vira "aurora" genérico) e "RJ - Aurora" não casa com "Aurora" nem "Aurora SP"
+    assert_eq!(by_ch.get("sp_aurora"), Some(&"aurora.sp"));
 
     // Todos os demais NÃO podem gerar falso positivo
     for forbidden in [
-        "Canal Exemplo",
-        "rj_Canal Exemplo",
+        "aurora_rj",
+        "rj_aurora",
         "Canal Exemplo_2_box",
-        "Canal Exemplo_1",
-        "Canal Exemplo_2",
+        "quadra_1",
+        "quadra_2",
         "tc_action",
         "disc_ch",
         "Canal Exemplo_fam",
@@ -235,39 +235,39 @@ fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
         );
     }
 
-    assert_eq!(normalize_tvg_id("Canal Exemplo.rj"), "Canal Exemplo rj");
-    assert_ne!(normalize_tvg_id("Canal Exemplo.rj"), normalize_tvg_id("Canal Exemplo.sp"));
-    assert!(conservative_similarity("Canal Exemplo rj", "Canal Exemplo sp").is_none());
-    assert!(conservative_similarity("Canal Exemplo", "Canal Exemplo 2").is_none());
+    assert_eq!(normalize_tvg_id("aurora.rj"), "aurora rj");
+    assert_ne!(normalize_tvg_id("aurora.rj"), normalize_tvg_id("aurora.sp"));
+    assert!(conservative_similarity("aurora rj", "aurora sp").is_none());
+    assert!(conservative_similarity("arena", "arena 2").is_none());
     assert!(conservative_similarity("canal desconhecido", "canal conhecido").is_none());
-    assert!(conservative_similarity("Canal Exemplo action", "premium").is_none());
+    assert!(conservative_similarity("cineteca action", "premium").is_none());
     assert!(conservative_similarity("canal exemplo esportes", "canal exemplo esporte").is_some());
 }
 
 #[test]
 fn timeshift_aplica_deslocamento_ou_nao_casa_sem_atraso() {
-    assert_eq!(extract_timeshift_secs("Canal Exemplo +1"), 3600);
-    assert_eq!(extract_timeshift_secs("Canal Exemplo +2 HD"), 7200);
-    assert_eq!(extract_timeshift_secs("Canal Exemplo HD"), 0);
+    assert_eq!(extract_timeshift_secs("Aurora +1"), 3600);
+    assert_eq!(extract_timeshift_secs("Aurora +2 HD"), 7200);
+    assert_eq!(extract_timeshift_secs("Aurora HD"), 0);
 
-    // Caso 1: EPG tem só "Canal Exemplo" -> "Canal Exemplo +1" casa aplicando +3600 s e "Canal Exemplo +2" aplica +7200 s
-    let epg_base = vec![epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 10)];
+    // Caso 1: EPG tem só "Aurora" -> "Aurora +1" casa aplicando +3600 s e "Aurora +2" aplica +7200 s
+    let epg_base = vec![epg_ch("aurora.br", &["Aurora"], 10)];
     let canais = vec![
-        chan("c0", "Canal Exemplo HD", None, None),
-        chan("c1", "Canal Exemplo +1", None, None),
-        chan("c2", "Canal Exemplo +2 FHD", None, None),
+        chan("c0", "Aurora HD", None, None),
+        chan("c1", "Aurora +1", None, None),
+        chan("c2", "Aurora +2 FHD", None, None),
     ];
     let m = match_channels(&canais, &epg_base);
     let by_ch: HashMap<_, _> = m
         .iter()
         .map(|x| (x.channel_id.as_str(), (x.epg_id.as_str(), x.timeshift_secs)))
         .collect();
-    assert_eq!(by_ch["c0"], ("Canal Exemplo.br", 0));
-    assert_eq!(by_ch["c1"], ("Canal Exemplo.br", 3600));
-    assert_eq!(by_ch["c2"], ("Canal Exemplo.br", 7200));
+    assert_eq!(by_ch["c0"], ("aurora.br", 0));
+    assert_eq!(by_ch["c1"], ("aurora.br", 3600));
+    assert_eq!(by_ch["c2"], ("aurora.br", 7200));
 
-    // Caso 2: EPG tem só "Canal Exemplo +1" -> "Canal Exemplo" (0) NÃO casa com "Canal Exemplo +1" e "Canal Exemplo +2" NÃO casa com "Canal Exemplo +1"
-    let epg_ts = vec![epg_ch("Canal Exemplo.plus1", &["Canal Exemplo +1"], 10)];
+    // Caso 2: EPG tem só "Aurora +1" -> "Aurora" (0) NÃO casa com "Aurora +1" e "Aurora +2" NÃO casa com "Aurora +1"
+    let epg_ts = vec![epg_ch("aurora.plus1", &["Aurora +1"], 10)];
     let m2 = match_channels(&canais, &epg_ts);
     assert_eq!(m2.len(), 1);
     assert_eq!(m2[0].channel_id, "c1");
@@ -275,14 +275,14 @@ fn timeshift_aplica_deslocamento_ou_nao_casa_sem_atraso() {
 
     // Caso 3 (Auditoria revisão #1): tvg-id exato/normalizado não aplica +N duas vezes quando EPG já é +N
     let epg_multi = vec![
-        epg_ch("Canal Exemplo.base", &["Canal Exemplo"], 10),
-        epg_ch("Canal Exemplo.plus1", &["Canal Exemplo +1"], 10),
-        epg_ch("Canal Exemplo+2", &["Canal Exemplo"], 10),
+        epg_ch("aurora.base", &["Aurora"], 10),
+        epg_ch("aurora.plus1", &["Aurora +1"], 10),
+        epg_ch("aurora+2", &["Aurora"], 10),
     ];
     let chs_tvg = vec![
-        chan("t_exact_plus1", "Canal Exemplo +1", Some("Canal Exemplo.plus1"), None),
-        chan("t_norm_plus2", "Canal Exemplo +2 FHD", Some("Canal Exemplo+2.hd"), None),
-        chan("t_base_plus1", "Canal Exemplo +1", Some("Canal Exemplo.base"), None),
+        chan("t_exact_plus1", "Aurora +1", Some("aurora.plus1"), None),
+        chan("t_norm_plus2", "Aurora +2 FHD", Some("aurora+2.hd"), None),
+        chan("t_base_plus1", "Aurora +1", Some("aurora.base"), None),
     ];
     let m3 = match_channels(&chs_tvg, &epg_multi);
     let by_tvg: HashMap<_, _> = m3
@@ -291,15 +291,15 @@ fn timeshift_aplica_deslocamento_ou_nao_casa_sem_atraso() {
         .collect();
     assert_eq!(
         by_tvg["t_exact_plus1"],
-        ("Canal Exemplo.plus1", MatchRule::TvgIdExact, 0)
+        ("aurora.plus1", MatchRule::TvgIdExact, 0)
     );
     assert_eq!(
         by_tvg["t_norm_plus2"],
-        ("Canal Exemplo+2", MatchRule::TvgIdNormalized, 0)
+        ("aurora+2", MatchRule::TvgIdNormalized, 0)
     );
     assert_eq!(
         by_tvg["t_base_plus1"],
-        ("Canal Exemplo.base", MatchRule::TvgIdExact, 3600)
+        ("aurora.base", MatchRule::TvgIdExact, 3600)
     );
 }
 
@@ -308,19 +308,19 @@ fn cabecalhos_espanhois_e_uf_ambigua() {
     assert_eq!(normalize("ES: Movistar"), "movistar");
     assert_eq!(normalize("ES | La 1"), "la 1");
     assert_eq!(normalize("[ES] Antena 3"), "antena 3");
-    assert_eq!(normalize("ES - Canal Exemplo"), "es Canal Exemplo");
-    assert_eq!(normalize("(ES) Canal Exemplo"), "es Canal Exemplo");
-    assert_eq!(normalize("SP - Canal Exemplo"), "sp Canal Exemplo");
+    assert_eq!(normalize("ES - Aurora"), "es aurora");
+    assert_eq!(normalize("(ES) Aurora"), "es aurora");
+    assert_eq!(normalize("SP - Aurora"), "sp aurora");
 }
 
 #[test]
 fn busca_candidatos_epg_por_semelhanca_e_consulta() {
-    let ch = chan("c1", "BR | Canal Exemplo 2 FHD", Some("sportv2.br"), None);
+    let ch = chan("c1", "BR | Quadra 2 FHD", Some("quadra2.br"), None);
     let epg_list = [
-        epg_ch("Canal Exemplo.sp", &["Canal Exemplo SP"], 10),
-        epg_ch("sportv2.hd", &["Canal Exemplo 2 HD"], 25),
-        epg_ch("Canal Exemplo.hd", &["Canal Exemplo"], 25),
-        epg_ch("Canal Exemplo.br", &["Canal Exemplo Brasil"], 25),
+        epg_ch("aurora.sp", &["Aurora SP"], 10),
+        epg_ch("quadra2.hd", &["Quadra 2 HD"], 25),
+        epg_ch("quadra.hd", &["Quadra"], 25),
+        epg_ch("arena.br", &["ARENA Brasil"], 25),
     ];
     let refs: Vec<_> = epg_list
         .iter()
@@ -328,16 +328,16 @@ fn busca_candidatos_epg_por_semelhanca_e_consulta() {
         .collect();
 
     let by_sim = search_epg_channels(&ch, None, &refs, 10);
-    assert_eq!(by_sim[0].epg_id, "sportv2.hd");
+    assert_eq!(by_sim[0].epg_id, "quadra2.hd");
 
-    let by_query = search_epg_channels(&ch, Some("Canal Exemplo"), &refs, 10);
+    let by_query = search_epg_channels(&ch, Some("arena"), &refs, 10);
     assert_eq!(by_query.len(), 1);
-    assert_eq!(by_query[0].epg_id, "Canal Exemplo.br");
+    assert_eq!(by_query[0].epg_id, "arena.br");
 }
 
 #[test]
 fn classificacao_multilingue_e_regras_conservadoras_sem_categoria() {
-    let c1 = classify_programme("Flamengo x Palmeiras", Some("Sports, Football"));
+    let c1 = classify_programme("Time Azul x Time Verde", Some("Sports, Football"));
     assert!(c1.has_topic(Topic::Sports));
     assert_eq!(c1.sport_modality, Some(SportModality::Football));
 
@@ -372,7 +372,7 @@ fn classificacao_multilingue_e_regras_conservadoras_sem_categoria() {
 
     assert!(classify_programme("Qualquer Coisa", Some("Películas")).has_topic(Topic::Movies));
     assert!(classify_programme("The Bear S02E03", None).has_topic(Topic::Series));
-    assert!(classify_programme("Jornal Nacional", None).has_topic(Topic::News));
+    assert!(classify_programme("jornal local", None).has_topic(Topic::News));
     assert!(classify_programme("Patrulha Canina", None).has_topic(Topic::Kids));
     assert!(classify_programme("Planeta Terra II", Some("Documentales")).has_topic(Topic::Documentaries));
 }
@@ -381,9 +381,9 @@ fn classificacao_multilingue_e_regras_conservadoras_sem_categoria() {
 fn lista_de_desejos_agrupa_por_titulo_e_horario() {
     let now = 1_700_000_000;
     let canais = vec![
-        Channel { number: Some(10), ..chan("ch1", "Canal Exemplo", None, None) },
-        Channel { number: Some(20), ..chan("ch2", "Canal Exemplo", None, None) },
-        Channel { number: Some(4), ..chan("ch3", "Canal Exemplo", None, None) },
+        Channel { number: Some(10), ..chan("ch1", "Quadra", None, None) },
+        Channel { number: Some(20), ..chan("ch2", "Estreia", None, None) },
+        Channel { number: Some(4), ..chan("ch3", "Aurora", None, None) },
         Channel { number: Some(30), ..chan("ch4", "Band", None, None) },
     ];
     let jogo = |cid: &str| {
@@ -391,7 +391,7 @@ fn lista_de_desejos_agrupa_por_titulo_e_horario() {
             channel_id: cid.into(),
             start: now - 600,
             stop: now + 1800,
-            title: "Flamengo x Vasco - Copa do Brasil".into(),
+            title: "Time Azul x Time Verde - Copa do Brasil".into(),
             desc: None,
             category: Some("Esportes".into()),
         }]
@@ -419,7 +419,7 @@ fn lista_de_desejos_agrupa_por_titulo_e_horario() {
         },
     ];
     let kws = vec![
-        "Flamengo".to_string(),
+        "Time Azul".to_string(),
         "Fórmula 1".to_string(),
         "F1".to_string(),
     ];
@@ -603,15 +603,15 @@ fn benchmark_casamento_e_classificacao_3k_x_2k_7d() {
 #[test]
 fn indice_epg_em_lotes_preserva_regras_e_desempates() {
     let epg = vec![
-        epg_ch("a", &["Canal Exemplo HD", "Canal Exemplo HD"], 1),
-        epg_ch("b", &["Canal Exemplo"], 9),
+        epg_ch("a", &["Aurora HD", "Aurora HD"], 1),
+        epg_ch("b", &["Aurora"], 9),
         epg_ch("c", &["Canal Esporte Premium +1"], 3),
     ];
     let inteiro = EpgIndex::new(&epg);
     let mut fatiado = EpgIndex::with_capacity(epg.len());
     for pos in 0..epg.len() { fatiado.add_range(&epg, pos, 1); }
     let overrides = HashMap::new();
-    for c in [chan("x", "Canal Exemplo", None, None), chan("y", "Canal Esporte Premium +1", None, None), chan("z", "nada", Some("a"), None)] {
+    for c in [chan("x", "Aurora", None, None), chan("y", "Canal Esporte Premium +1", None, None), chan("z", "nada", Some("a"), None)] {
         assert_eq!(inteiro.match_one(&c, &overrides), fatiado.match_one(&c, &overrides));
     }
 }
@@ -651,16 +651,16 @@ fn chave_do_painel_nao_expoe_usuario_nem_senha() {
 
 #[test]
 fn duplicata_sem_programacao_nao_gera_ambiguidade() {
-    let indice = EpgIndex::new(&[epg_ch("vazio", &["Canal Exemplo"], 0), epg_ch("cheio", &["Canal Exemplo"], 5)]);
-    assert_eq!(indice.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).unwrap().epg_id, "cheio");
-    let todos_vazios = EpgIndex::new(&[epg_ch("a", &["Canal Exemplo"], 0), epg_ch("b", &["Canal Exemplo"], 0)]);
-    assert!(todos_vazios.match_one(&chan("c", "Canal Exemplo HD", None, None), &HashMap::new()).is_none());
+    let indice = EpgIndex::new(&[epg_ch("vazio", &["Aurora"], 0), epg_ch("cheio", &["Aurora"], 5)]);
+    assert_eq!(indice.match_one(&chan("c", "Aurora HD", None, None), &HashMap::new()).unwrap().epg_id, "cheio");
+    let todos_vazios = EpgIndex::new(&[epg_ch("a", &["Aurora"], 0), epg_ch("b", &["Aurora"], 0)]);
+    assert!(todos_vazios.match_one(&chan("c", "Aurora HD", None, None), &HashMap::new()).is_none());
 }
 
 #[test]
 fn pais_e_idioma_tambem_saem_do_nome_do_canal() {
-    let indice = EpgIndex::new(&[epg_ch("Canal Exemplo.br", &["Canal Exemplo"], 1), epg_ch("Canal Exemplo.us", &["Canal Exemplo"], 1)]);
-    assert_eq!(indice.match_one(&chan("c", "BR: Canal Exemplo FHD", None, None), &HashMap::new()).unwrap().epg_id, "Canal Exemplo.br");
+    let indice = EpgIndex::new(&[epg_ch("aurora.br", &["Aurora"], 1), epg_ch("aurora.us", &["Aurora"], 1)]);
+    assert_eq!(indice.match_one(&chan("c", "BR: Aurora FHD", None, None), &HashMap::new()).unwrap().epg_id, "aurora.br");
     let dois = EpgIndex::new(&[epg_ch("canal5.mx", &["Canal 5"], 1), epg_ch("canal5.fr", &["Canal 5"], 1)]);
     let mut mexicano = chan("c", "Canal 5", None, None);
     mexicano.group = Some("LATINO | Mexico".into());

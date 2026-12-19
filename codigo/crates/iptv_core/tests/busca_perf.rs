@@ -1,4 +1,4 @@
-//! Desempenho da busca com 300 mil nomes sintéticos (meta: < 50 ms por consulta, referência interna05 §5.4).
+//! Desempenho da busca com 300 mil nomes sintéticos (meta: < 50 ms por consulta).
 //! Roda em `--release`: `cargo test -p iptv_core --release --test busca_perf -- --ignored`.
 
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ fn corpus(n: usize) -> Vec<SearchItem> {
     const PAL: [&str; 24] = [
         "Casa",
         "Grande",
-        "Vingadores",
+        "Sentinelas",
         "Estrada",
         "Noite",
         "Dia",
@@ -53,7 +53,7 @@ fn corpus(n: usize) -> Vec<SearchItem> {
 #[test]
 fn correcao_em_corpus_pequeno() {
     let idx = SearchIndex::build(corpus(5_000));
-    let r = idx.search("vingadores grande", 20);
+    let r = idx.search("sentinelas grande", 20);
     assert!(!r.is_empty());
     assert!(r.iter().all(|h| h.tier >= MatchTier::PrefixAnyToken));
     let r = idx.search("titulo 4999", 5);
@@ -67,7 +67,7 @@ fn busca_300_mil_em_menos_de_50ms() {
     let idx = SearchIndex::build(corpus(300_000));
     eprintln!("build 300k: {:?}", t0.elapsed());
     for q in [
-        "vingadores",
+        "sentinelas",
         "a",
         "ca",
         "casa gra",
@@ -97,7 +97,7 @@ fn indice_incremental_equivale_ao_convencional() {
     while !builder.step(113) {}
     let incremental = builder.finish().unwrap();
     for query in [
-        "vingadores",
+        "sentinelas",
         "casa gra",
         "titulo 4999",
         "zzzz",

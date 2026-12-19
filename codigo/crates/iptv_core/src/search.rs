@@ -1,4 +1,4 @@
-//! A6 — Busca em memória com índice pré-computado (referência interna05 §5.4).
+//! A6 — Busca em memória com índice pré-computado.
 //!
 //! Ranking: correspondência exata > prefixo do primeiro token > prefixo de qualquer
 //! token > subsequência (inclui substring). Desempate: número do canal e depois ordem

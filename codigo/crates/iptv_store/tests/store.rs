@@ -84,13 +84,13 @@ fn store_with(src: &str, cat: &Catalog) -> Store {
 
 #[test]
 fn guia_reaproveita_vinculos_e_so_compara_canais_novos() {
-    let initial = Catalog { channels: vec![channel("s", "a", "Canal Exemplo", None), channel("s", "b", "Sem guia", None)], ..Catalog::default() };
+    let initial = Catalog { channels: vec![channel("s", "a", "Aurora", None), channel("s", "b", "Sem guia", None)], ..Catalog::default() };
     let mut st = store_with("s", &initial);
     let guide = st.add_manual_epg_source("guia", "https://example.invalid/guide").unwrap();
-    let xml_channels = vec![XmltvChannel { id: "g".into(), display_names: vec!["Canal Exemplo".into()], icon: None }];
+    let xml_channels = vec![XmltvChannel { id: "g".into(), display_names: vec!["Aurora".into()], icon: None }];
     st.replace_epg_source_data(&guide.id, xml_channels, vec![], 100).unwrap();
     assert_eq!(st.cached_epg_bindings("s").unwrap().len(), 1);
-    let changed = Catalog { channels: vec![channel("s", "a", "Outro", None), channel("s", "b", "Canal Exemplo", None), channel("s", "c", "Canal Exemplo FHD", None)], ..Catalog::default() };
+    let changed = Catalog { channels: vec![channel("s", "a", "Outro", None), channel("s", "b", "Aurora", None), channel("s", "c", "Aurora FHD", None)], ..Catalog::default() };
     st.refresh_source("s", &changed).unwrap();
     st.update_epg_bindings("s", 100).unwrap();
     let bindings = st.cached_epg_bindings("s").unwrap();
@@ -496,19 +496,19 @@ fn import_programmes_em_lote_e_idempotente() {
 fn epg_channels_para_casamento() {
     let mut st = Store::open_in_memory().unwrap();
     st.import_epg_channels(vec![XmltvChannel {
-        id: "Canal Exemplo.br".into(),
-        display_names: vec!["Canal Exemplo".into(), "Rede Canal Exemplo".into()],
+        id: "aurora.br".into(),
+        display_names: vec!["Aurora".into(), "Rede Aurora".into()],
         icon: None,
     }])
     .unwrap();
     st.import_programmes(vec![
-        prog("Canal Exemplo.br", 100, 200, "X"),
-        prog("Canal Exemplo.br", 300, 400, "Y"),
+        prog("aurora.br", 100, 200, "X"),
+        prog("aurora.br", 300, 400, "Y"),
     ])
     .unwrap();
     let ch = st.epg_channels(250).unwrap();
     assert_eq!(ch.len(), 1);
-    assert_eq!(ch[0].display_names, ["Canal Exemplo", "Rede Canal Exemplo"]);
+    assert_eq!(ch[0].display_names, ["Aurora", "Rede Aurora"]);
     assert_eq!(ch[0].future_programs, 1);
 }
 

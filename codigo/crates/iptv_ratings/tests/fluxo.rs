@@ -14,20 +14,20 @@ fn gz(text: &str) -> Vec<u8> {
 
 const AKAS: &str =
     "titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n\
-tt0000001\t1\tO Poderoso Chef\u{e3}o\tBR\tpt\t\\N\t\\N\t0\n\
-tt0000002\t1\tVingadores\tBR\tpt\t\\N\t\\N\t0\n\
-tt0000003\t1\tThe Dark Knight\tUS\ten\t\\N\t\\N\t0\n\
-tt0000004\t1\tDuna\tBR\tpt\t\\N\t\\N\t0\n\
-tt0000005\t1\tDuna\tBR\tpt\t\\N\t\\N\t0\n";
+tt0000001\t1\tO Grande Farol\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000002\t1\tSentinelas\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000003\t1\tThe Silver Falcon\tUS\ten\t\\N\t\\N\t0\n\
+tt0000004\t1\tAreia\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000005\t1\tAreia\tBR\tpt\t\\N\t\\N\t0\n";
 
 const BASICS: &str = "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n\
-tt0000001\tmovie\tThe Godfather\tThe Godfather\t0\t1972\t\\N\t175\tCrime,Drama\n\
-tt0000002\tmovie\tThe Avengers\tThe Avengers\t0\t2012\t\\N\t143\tAction,Adventure\n\
-tt0000003\tmovie\tThe Dark Knight\tThe Dark Knight\t0\t2008\t\\N\t152\tAction,Crime\n\
-tt0000004\tmovie\tDune\tDune\t0\t1984\t\\N\t137\tAdventure,Sci-Fi\n\
-tt0000005\tmovie\tDune\tDune\t0\t2021\t\\N\t155\tAdventure,Sci-Fi\n\
-tt0000006\ttvEpisode\tDune\tDune\t0\t2021\t\\N\t10\tDrama\n\
-tt0000007\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t45\tCrime,Drama\n\
+tt0000001\tmovie\tThe Lighthouse Keeper\tThe Lighthouse Keeper\t0\t1972\t\\N\t175\tCrime,Drama\n\
+tt0000002\tmovie\tThe Sentinels\tThe Sentinels\t0\t2012\t\\N\t143\tAction,Adventure\n\
+tt0000003\tmovie\tThe Silver Falcon\tThe Silver Falcon\t0\t2008\t\\N\t152\tAction,Crime\n\
+tt0000004\tmovie\tSand\tSand\t0\t1984\t\\N\t137\tAdventure,Sci-Fi\n\
+tt0000005\tmovie\tSand\tSand\t0\t2021\t\\N\t155\tAdventure,Sci-Fi\n\
+tt0000006\ttvEpisode\tSand\tSand\t0\t2021\t\\N\t10\tDrama\n\
+tt0000007\ttvSeries\tDesert Road\tDesert Road\t0\t2008\t2013\t45\tCrime,Drama\n\
 tt0000008\tmovie\tSem Nota\tSem Nota\t0\t2000\t\\N\t90\tDrama\n";
 
 const RATINGS: &str = "tconst\taverageRating\tnumVotes\n\
@@ -58,15 +58,15 @@ fn needed() -> NeededSet {
     let mut n = NeededSet::new();
     n.add(
         Kind::Movie,
-        "O Poderoso Chefão (1972) [L]",
+        "O Grande Farol (1972) [L]",
         None,
         "FILMES | DRAMA",
     );
-    n.add(Kind::Movie, "Vingadores [HDR]", None, "FILMES | AÇÃO");
-    n.add(Kind::Movie, "The Dark Knight", None, "FILMES | AÇÃO");
-    n.add(Kind::Movie, "Duna 2021", None, "FILMES | FICÇÃO E FANTASIA");
-    n.add(Kind::Movie, "Duna 2005", None, "FILMES | FICÇÃO E FANTASIA");
-    n.add(Kind::Series, "Breaking Bad", None, "SÉRIES | DRAMA");
+    n.add(Kind::Movie, "Sentinelas [HDR]", None, "FILMES | AÇÃO");
+    n.add(Kind::Movie, "The Silver Falcon", None, "FILMES | AÇÃO");
+    n.add(Kind::Movie, "Areia 2021", None, "FILMES | FICÇÃO E FANTASIA");
+    n.add(Kind::Movie, "Areia 2005", None, "FILMES | FICÇÃO E FANTASIA");
+    n.add(Kind::Series, "Desert Road", None, "SÉRIES | DRAMA");
     n.add(Kind::Movie, "Filme Adulto", None, "FILMES | ADULTOS");
     n.add(Kind::Movie, "Sem Nota", None, "FILMES | DRAMA");
     n
@@ -77,21 +77,21 @@ fn casa_por_titulo_original_aka_e_ano() {
     let r = run(needed(), 1 << 20);
     let get = |k: &str| r.records.iter().find(|x| x.key == k).cloned();
     // aka BR + ano 1972
-    let g = get("o poderoso chefao|1972").unwrap();
+    let g = get("o grande farol|1972").unwrap();
     assert_eq!(
         (g.imdb_id.as_str(), g.rating10, g.votes),
         ("tt0000001", 92, 2_000_000)
     );
     // sem ano: único candidato (aka)
-    assert_eq!(get("vingadores|0").unwrap().imdb_id, "tt0000002");
+    assert_eq!(get("sentinelas|0").unwrap().imdb_id, "tt0000002");
     // título original em inglês
-    assert_eq!(get("the dark knight|0").unwrap().rating10, 90);
+    assert_eq!(get("the silver falcon|0").unwrap().rating10, 90);
     // ano escolhe entre duas versões
-    assert_eq!(get("duna|2021").unwrap().imdb_id, "tt0000005");
+    assert_eq!(get("areia|2021").unwrap().imdb_id, "tt0000005");
     // 2005 não bate com nenhuma (1984/2021): recusa
-    assert!(get("duna|2005").is_none());
+    assert!(get("areia|2005").is_none());
     // série e item sem nota / adulto fora
-    assert_eq!(get("breaking bad|0").unwrap().rating10, 95);
+    assert_eq!(get("desert road|0").unwrap().rating10, 95);
     assert!(get("sem nota|0").is_none());
     assert!(get("filme adulto|0").is_none());
     assert_eq!(r.stats.movies_matched, 3 + 1);
@@ -200,8 +200,8 @@ fn matched_len_acompanha_progresso_durante_basics() {
     job.begin(DataFile::Basics).unwrap();
     job.push(&gz(BASICS)).unwrap();
     job.end().unwrap();
-    // Poderoso Chefao (1972), Vingadores, The Dark Knight, Duna (2021), Breaking Bad, Sem Nota -> 6;
-    // Duna 2005 é rejeitada pelo ano (1984/2021) e Filme Adulto foi filtrado.
+    // Grande Farol (1972), Sentinelas, The Silver Falcon, Areia (2021), Desert Road, Sem Nota -> 6;
+    // Areia 2005 é rejeitada pelo ano (1984/2021) e Filme Adulto foi filtrado.
     assert_eq!(job.matched_len(), 6);
     assert!(job.matched_len() <= job.needed_len());
 }

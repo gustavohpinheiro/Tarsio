@@ -744,8 +744,8 @@ mod ss_iptv_tests {
 #EXTBG: http://img.invalid/fundo.png
 #EXTSIZE: big
 #EXTCTRL: http://c.invalid/trocar
-#EXTINF:-1 tvg-name=\"Canal Exemplo\" tvg-logo=\"http://i.invalid/g.png\" tvg-shift=\"+1\" audio-track=\"por,eng\" aspect-ratio=\"16:9\" description=\"Notícias\" content-type=\"stream\",Canal Exemplo
-http://s.invalid/Canal Exemplo.ts
+#EXTINF:-1 tvg-name=\"aurora\" tvg-logo=\"http://i.invalid/g.png\" tvg-shift=\"+1\" audio-track=\"por,eng\" aspect-ratio=\"16:9\" description=\"Notícias\" content-type=\"stream\",Aurora
+http://s.invalid/aurora.ts
 #EXTINF:0 content-type=\"playlist\" tvg-logo=\"http://i.invalid/p.png\",Outra lista
 http://l.invalid/outra.m3u
 #EXTINF:-1,Band
@@ -756,7 +756,7 @@ http://s.invalid/band.ts
         assert_eq!(pl.nested, vec!["http://l.invalid/outra.m3u".to_string()]);
         assert_eq!(pl.header_attrs.get("size").map(String::as_str), Some("medium"));
         let ch = pl.channels("s");
-        assert_eq!(ch[0].name, "Canal Exemplo");
+        assert_eq!(ch[0].name, "Aurora");
         assert_eq!(ch[0].logo.as_deref(), Some("http://i.invalid/g.png"));
         assert_eq!(ch[0].tvg_shift, Some(1.0));
         assert_eq!(ch[1].name, "Band");

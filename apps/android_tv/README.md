@@ -169,7 +169,7 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 | Página do meio / última (`OFFSET` 150 mil+) | 6.900 / 6.500 ms | 0,6 / 0,5 ms (filmes: `OFFSET` levaria 144 / 215 ms) |
 | Página de uma categoria | n/d | 0,2 a 0,5 ms |
 | Página por nota (31 mil filmes; 7 mil séries) | n/d | 37 ms; 7 ms |
-| Busca "Canal Exemplo" / "ação" / "naruto" (canais+filmes+séries) | 646 / 719 / 862 ms | 1,5 / 0,7 / 0,7 ms |
+| Busca "<nome de canal>" / "ação" / "<título de série>" (canais+filmes+séries) | 646 / 719 / 862 ms | 1,5 / 0,7 / 0,7 ms |
 | Busca "amor" / "the" / 1 letra | 778 / 831 / 1.435 ms | 14 / 11 / 51 ms |
 
 ## Limitações conhecidas

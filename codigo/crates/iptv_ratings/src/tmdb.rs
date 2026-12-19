@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(search_title("Chão (2019) [L] 4K"), "Chão");
         assert_eq!(search_title("O Espelho - 2015"), "O Espelho");
         assert_eq!(search_title("Amélie Dublado"), "Amélie");
-        assert_eq!(search_title("Matrix [HDR]"), "Matrix");
+        assert_eq!(search_title("Grid [HDR]"), "Grid");
     }
 
     #[test]

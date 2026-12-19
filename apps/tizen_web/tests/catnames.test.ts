@@ -10,6 +10,6 @@ describe('nomes de categoria', () => {
     expect(displayCategoryNames(['Esportes: Futebol', 'Notícias', 'Filmes HD'])).toEqual(['Esportes: Futebol', 'Notícias', 'Filmes HD']);
   });
   it('mantém siglas', () => {
-    expect(softCase('CANAIS UFC E Canal Exemplo 24H')).toBe('Canais UFC e Canal Exemplo 24H');
+    expect(softCase('CANAIS MMA E ZETA 24H')).toBe('Canais MMA e ZETA 24H');
   });
 });

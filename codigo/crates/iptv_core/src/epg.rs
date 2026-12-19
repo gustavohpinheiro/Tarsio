@@ -35,7 +35,7 @@ const QUALITY_TOKENS: [&str; 28] = [
 ];
 
 /// UFs brasileiras: nunca devem ser removidas como código de país antes de `-` ou entre parênteses
-/// (ex.: "SP - Canal Exemplo" não vira "Canal Exemplo", "(RJ) Record" mantém "rj").
+/// (ex.: "SP - Aurora" não vira "aurora", "(RJ) Orion" mantém "rj").
 const BR_UFS: [&str; 27] = [
     "ac", "al", "am", "ap", "ba", "ce", "df", "es", "go", "ma", "mg", "ms", "mt", "pa", "pb",
     "pe", "pi", "pr", "rj", "rn", "ro", "rr", "rs", "sc", "se", "sp", "to",
@@ -62,7 +62,7 @@ const CATEGORY_PREFIXES: [&str; 31] = [
 ];
 
 /// Tokens diferenciadores (regiões, sufixos editoriais, variantes): se um lado possui e o outro não,
-/// o casamento aproximado é vetado para evitar falsos positivos (ex.: Canal Exemplo RJ vs Canal Exemplo SP).
+/// o casamento aproximado é vetado para evitar falsos positivos (ex.: Aurora RJ vs Aurora SP).
 const DISTINGUISHING_TOKENS: [&str; 71] = [
     "rj", "sp", "mg", "rs", "ba", "pr", "pe", "ce", "df", "go", "sc", "pa", "am", "es", "ma",
     "pb", "rn", "al", "se", "pi", "mt", "ms", "to", "ro", "ac", "ap", "rr", "uk", "us", "ca",
@@ -173,15 +173,15 @@ fn is_prefix_tag(t: &str, allow_header_country: bool) -> bool {
 
 /// Remove prefixos de país/categoria (`BR:`, `BR |`, `|BR|`, `[BR]`, `ESPORTES |`, etc.)
 /// e números de canal no início (`001 - `, `10. `, `CH 12 `).
-/// Preserva UFs brasileiras antes de `-` ou entre parênteses (`SP - Canal Exemplo`, `(RJ) Canal Exemplo`),
-/// nomes entre colchetes (`[Canal Exemplo 2] Canal Exemplo`) e sufixos numéricos após `|` (`BR | Canal Exemplo | 2`).
+/// Preserva UFs brasileiras antes de `-` ou entre parênteses (`SP - Aurora`, `(RJ) Aurora`),
+/// nomes entre colchetes (`[ZETA 2] ZETA`) e sufixos numéricos após `|` (`BR | ARENA | 2`).
 fn strip_channel_prefixes(mut s: &str) -> &str {
     for _ in 0..4 {
         let prev = s;
         s = s.trim_start();
 
         // 1) Prefixos explícitos entre delimitadores: |BR|, [BR], (BR), [ESPORTES], [FHD]
-        //    Nunca remove UFs brasileiras entre parênteses nem nomes de canal como [Canal Exemplo 2].
+        //    Nunca remove UFs brasileiras entre parênteses nem nomes de canal como [ZETA 2].
         let mut stripped_bracket = false;
         for (open, close) in [('|', '|'), ('[', ']'), ('(', ')')] {
             if let Some(rest) = s.strip_prefix(open) {
@@ -201,8 +201,8 @@ fn strip_channel_prefixes(mut s: &str) -> &str {
             continue;
         }
 
-        // 2) Prefixos antes de `|` (ex.: "BR | Canal Exemplo", "ESPORTES | Canal Exemplo").
-        //    Nunca remove nomes de canal ("BR | Canal Exemplo | 2" remove "BR |", mas preserva "Canal Exemplo | 2").
+        // 2) Prefixos antes de `|` (ex.: "BR | Aurora", "ESPORTES | Quadra").
+        //    Nunca remove nomes de canal ("BR | ARENA | 2" remove "BR |", mas preserva "ARENA | 2").
         if let Some(i) = s.find('|') {
             let left = s[..i].trim();
             let right = s[i + 1..].trim_start();
@@ -220,7 +220,7 @@ fn strip_channel_prefixes(mut s: &str) -> &str {
             }
         }
 
-        // 3) Prefixos antes de `:` (ex.: "BR: Canal Exemplo", "ESPORTES: Canal Exemplo")
+        // 3) Prefixos antes de `:` (ex.: "BR: Aurora", "ESPORTES: ARENA")
         if let Some(i) = s.find(':') {
             let left = s[..i].trim();
             let right = s[i + 1..].trim_start();
@@ -230,7 +230,7 @@ fn strip_channel_prefixes(mut s: &str) -> &str {
             }
         }
 
-        // 4) Prefixo de país antes de `-` (ex.: "BR - Canal Exemplo", "US - Canal Exemplo").
+        // 4) Prefixo de país antes de `-` (ex.: "BR - Aurora", "US - ARENA").
         //    Duas letras que sejam UF brasileira (SP, RJ, MG...) ou palavra do nome NÃO são removidas.
         if let Some(i) = s.find('-') {
             let left = s[..i].trim();
@@ -244,7 +244,7 @@ fn strip_channel_prefixes(mut s: &str) -> &str {
             }
         }
 
-        // 5) Número de canal no início: "CH 12 Canal Exemplo", "#12 Canal Exemplo", "01 - Canal Exemplo", "10. Canal Exemplo", "001 Canal Exemplo"
+        // 5) Número de canal no início: "CH 12 Aurora", "#12 Aurora", "01 - Aurora", "10. Aurora", "001 Aurora"
         if let Some(rest) = s.strip_prefix('#') {
             let d = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
             if d > 0 {
@@ -349,7 +349,7 @@ fn normalize_once(s: &str) -> String {
     normalize_lowered(&lowered)
 }
 
-/// Normalização de nome de canal (referência interna05 §5.2 + auditoria v2): minúsculas, sem acentos (NFKD),
+/// Normalização de nome de canal: minúsculas, sem acentos (NFKD),
 /// sem prefixo de país/categoria, sem número de canal inicial, sem sufixos de qualidade
 /// (`HD`, `FHD`, `4K`, `UHD`, `SD`, `H265`, `(Alt)`, `+1`), sem pontuação e com espaços
 /// colapsados. É idempotente: `N(N(x)) = N(x)`.
@@ -392,7 +392,7 @@ pub fn extract_timeshift_secs(name: &str) -> i64 {
 
 /// Normalização de `tvg-id`: minúsculas, sem acentos, separadores (`.`, `_`, `-`) viram espaço e
 /// tokens puros de qualidade (`hd`, `fhd`, `4k`, `sd`, `h265`, `hevc`, `alt`) são removidos.
-/// Preserva números e identificadores regionais (`Canal Exemplo.rj` != `Canal Exemplo.sp`, `Canal Exemplo` != `espn2`).
+/// Preserva números e identificadores regionais (`aurora.rj` != `aurora.sp`, `arena` != `arena2`).
 pub fn normalize_tvg_id(id: &str) -> String {
     let folded = fold(id);
     let tokens: Vec<&str> = folded.split_whitespace().collect();
@@ -465,7 +465,7 @@ pub fn jaccard(a: &str, b: &str) -> f64 {
     jaccard_sorted(&sorted_trigrams(a), &sorted_trigrams(b))
 }
 
-/// Extrai números presentes no nome (tokens numéricos ou dígitos no fim de um token como `espn2`).
+/// Extrai números presentes no nome (tokens numéricos ou dígitos no fim de um token como `arena2`).
 fn extract_numbers(norm: &str) -> Vec<String> {
     let mut nums = Vec::new();
     for tok in norm.split_whitespace() {
@@ -538,7 +538,7 @@ fn is_singular_plural(a: &str, b: &str) -> bool {
 }
 
 /// Verifica se dois nomes normalizados são compatíveis para casamento aproximado (evita falsos
-/// positivos como "Canal Exemplo RJ" <-> "Canal Exemplo SP", "Canal Exemplo" <-> "Canal Exemplo 2", "Canal Desconhecido" <->
+/// positivos como "Aurora RJ" <-> "Aurora SP", "ARENA" <-> "ARENA 2", "Canal Desconhecido" <->
 /// "Canal Conhecido") e calcula o score combinado.
 pub fn conservative_similarity(a: &str, b: &str) -> Option<f64> {
     if a.is_empty() || b.is_empty() {
@@ -547,7 +547,7 @@ pub fn conservative_similarity(a: &str, b: &str) -> Option<f64> {
     if a == b {
         return Some(1.0);
     }
-    // 1) Números diferentes vetam o casamento aproximado ("Canal Exemplo" vs "Canal Exemplo 2", "Canal Exemplo 2" vs "Canal Exemplo 3")
+    // 1) Números diferentes vetam o casamento aproximado ("ARENA" vs "ARENA 2", "Quadra 2" vs "Quadra 3")
     if extract_numbers(a) != extract_numbers(b) {
         return None;
     }
@@ -1305,7 +1305,7 @@ impl EpgIndex {
             (None, None) => {}
         }
 
-        // Forma compacta sem espaços (ex.: "Canal Exemplo" <-> "Canal Exemplo News")
+        // Forma compacta sem espaços (ex.: "AuroraNews" <-> "Aurora News")
         let compact_matches = norm_cands.iter().flat_map(|c| {
             let compact: String = c.chars().filter(|ch| *ch != ' ').collect();
             if compact.chars().count() < 4 {
@@ -1532,12 +1532,12 @@ mod tests {
 
     #[test]
     fn t_a4_normalize_basico() {
-        assert_eq!(normalize("BR: Canal Exemplo HD"), "Canal Exemplo");
+        assert_eq!(normalize("BR: Aurora HD"), "aurora");
         assert_eq!(normalize("|BR| São Paulo FHD +1"), "sao paulo");
-        assert_eq!(normalize("BR | Canal Exemplo (Alt) H265"), "Canal Exemplo");
-        assert_eq!(normalize("012 - ESPORTES | Canal Exemplo 2 4K"), "Canal Exemplo 2");
-        assert_eq!(normalize("SP - Canal Exemplo"), "sp Canal Exemplo");
-        assert_eq!(normalize("BR | Canal Exemplo | 2"), "Canal Exemplo 2");
-        assert_eq!(normalize("[Canal Exemplo 2] Canal Exemplo"), "Canal Exemplo 2 Canal Exemplo");
+        assert_eq!(normalize("BR | Aurora (Alt) H265"), "aurora");
+        assert_eq!(normalize("012 - ESPORTES | Quadra 2 4K"), "quadra 2");
+        assert_eq!(normalize("SP - Aurora"), "sp aurora");
+        assert_eq!(normalize("BR | ARENA | 2"), "arena 2");
+        assert_eq!(normalize("[ZETA 2] ZETA"), "zeta 2 zeta");
     }
 }

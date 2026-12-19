@@ -24,10 +24,10 @@ vi.mock('../src/core/storage', async (original) => {
 
 const ts = (sec: number) => new Date(sec * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';
 const now = 1_750_000_000;
-const xml = `<tv><channel id="42"><display-name>Canal Exemplo</display-name></channel><channel id="99"><display-name>Canal Exemplo</display-name></channel>`
+const xml = `<tv><channel id="42"><display-name>Aurora</display-name></channel><channel id="99"><display-name>VEGA</display-name></channel>`
   + `<programme channel="42" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Jornal</title></programme>`
   + `<programme channel="99" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Novela</title></programme></tv>`;
-const playlist = '#EXTM3U\n#EXTINF:-1,Canal Exemplo FHD [L]\nhttps://painel.invalid/live/usuario/senha/42.ts\n#EXTINF:-1,Canal Exemplo HD\nhttps://painel.invalid/live/usuario/senha/99.ts\n';
+const playlist = '#EXTM3U\n#EXTINF:-1,Aurora FHD [L]\nhttps://painel.invalid/live/usuario/senha/42.ts\n#EXTINF:-1,VEGA HD\nhttps://painel.invalid/live/usuario/senha/99.ts\n';
 const guideUrl = 'https://guia.invalid/xmltv.xml';
 
 /** Worker de mentira que executa os handlers reais do core worker no mesmo processo. */

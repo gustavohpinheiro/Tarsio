@@ -24,10 +24,10 @@ fn gz(text: &str) -> Vec<u8> {
 
 const AKAS: &str =
     "titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n\
-tt0000001\t1\tO Poderoso Chefão\tBR\tpt\t\\N\t\\N\t0\n";
+tt0000001\t1\tO Grande Farol\tBR\tpt\t\\N\t\\N\t0\n";
 const BASICS: &str = "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n\
-tt0000001\tmovie\tThe Godfather\tThe Godfather\t0\t1972\t\\N\t175\tCrime,Drama\n\
-tt0000002\tmovie\tHeat\tHeat\t0\t1995\t\\N\t170\tCrime\n\
+tt0000001\tmovie\tThe Lighthouse Keeper\tThe Lighthouse Keeper\t0\t1972\t\\N\t175\tCrime,Drama\n\
+tt0000002\tmovie\tFrost\tFrost\t0\t1995\t\\N\t170\tCrime\n\
 tt0000003\tmovie\tAlien\tAlien\t0\t1979\t\\N\t117\tHorror\n";
 
 fn ratings(v: u32) -> String {
@@ -144,8 +144,8 @@ fn open_with_catalog(dir: &std::path::Path, base: &str) -> Runtime {
         st.refresh_source(
             "s",
             &catalog(&[
-                ("1", "O Poderoso Chefão (1972)"),
-                ("2", "Heat"),
+                ("1", "O Grande Farol (1972)"),
+                ("2", "Frost"),
                 ("3", "Sem Nada"),
             ]),
         )
@@ -197,7 +197,7 @@ fn primeira_vez_completa_depois_so_notas_e_novos_pelo_indice() {
     assert_eq!(state.full_gets.load(Ordering::SeqCst), 2, "akas + basics");
     assert_eq!(state.ratings_gets.load(Ordering::SeqCst), 1);
     assert_eq!(
-        rating_of(&rt, "O Poderoso Chefão (1972)"),
+        rating_of(&rt, "O Grande Farol (1972)"),
         Some((92, 2_000_000))
     );
     assert_eq!(rating_of(&rt, "Sem Nada"), None);
@@ -215,8 +215,8 @@ fn primeira_vez_completa_depois_so_notas_e_novos_pelo_indice() {
         s.refresh_source(
             "s",
             &catalog(&[
-                ("1", "O Poderoso Chefão (1972)"),
-                ("2", "Heat"),
+                ("1", "O Grande Farol (1972)"),
+                ("2", "Frost"),
                 ("3", "Sem Nada"),
                 ("4", "Alien"),
             ]),
@@ -236,7 +236,7 @@ fn primeira_vez_completa_depois_so_notas_e_novos_pelo_indice() {
         "nenhum download grande"
     );
     // já casado antes: continua igual (nunca re-casa sozinho)
-    assert_eq!(rating_of(&rt, "Heat"), Some((83, 700_000)));
+    assert_eq!(rating_of(&rt, "Frost"), Some((83, 700_000)));
 
     // 4) as notas mudam no IMDb: só title.ratings é baixado e só nota/votos mudam
     *state.version.lock().unwrap() = 7;
@@ -245,7 +245,7 @@ fn primeira_vez_completa_depois_so_notas_e_novos_pelo_indice() {
     assert_eq!(state.ratings_gets.load(Ordering::SeqCst), 2);
     assert_eq!(state.full_gets.load(Ordering::SeqCst), 2);
     assert_eq!(
-        rating_of(&rt, "O Poderoso Chefão (1972)"),
+        rating_of(&rt, "O Grande Farol (1972)"),
         Some((92, 2_000_007))
     );
 
@@ -433,7 +433,7 @@ fn casa_agora_o_que_esta_na_tela_com_o_indice() {
         s.refresh_source(
             "s",
             &catalog(&[
-                ("1", "O Poderoso Chefão (1972)"),
+                ("1", "O Grande Farol (1972)"),
                 ("4", "Alien"),
                 ("5", "Outro Novo Filme"),
             ]),

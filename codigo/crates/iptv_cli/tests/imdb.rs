@@ -17,11 +17,11 @@ fn iptv(args: &[&str]) -> Output {
 }
 
 const M3U: &str = "#EXTM3U\n\
-#EXTINF:-1 group-title=\"FILMES | DRAMA\",O Poderoso Chefão (1972)\nhttp://x.invalid/movie/u/p/1.mp4\n\
+#EXTINF:-1 group-title=\"FILMES | DRAMA\",O Grande Farol (1972)\nhttp://x.invalid/movie/u/p/1.mp4\n\
 #EXTINF:-1 group-title=\"FILMES | DRAMA\",Sem Nada\nhttp://x.invalid/movie/u/p/2.mp4\n\
 #EXTINF:-1 group-title=\"FILMES | ADULTOS\",Proibido\nhttp://x.invalid/movie/u/p/3.mp4\n\
-#EXTINF:-1 group-title=\"SÉRIES | DRAMA\",Breaking Bad S01E01\nhttp://x.invalid/series/u/p/4.mkv\n\
-#EXTINF:-1 group-title=\"SÉRIES | DRAMA\",Breaking Bad S01E02\nhttp://x.invalid/series/u/p/5.mkv\n";
+#EXTINF:-1 group-title=\"SÉRIES | DRAMA\",Desert Road S01E01\nhttp://x.invalid/series/u/p/4.mkv\n\
+#EXTINF:-1 group-title=\"SÉRIES | DRAMA\",Desert Road S01E02\nhttp://x.invalid/series/u/p/5.mkv\n";
 
 #[test]
 fn cobertura_json_indice_e_casamento_local() {
@@ -29,12 +29,12 @@ fn cobertura_json_indice_e_casamento_local() {
     let p = dir.path();
     std::fs::write(
         p.join("title.akas.tsv.gz"),
-        gz("titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\ntt0000001\t1\tO Poderoso Chefão\tBR\tpt\t\\N\t\\N\t0\n"),
+        gz("titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\ntt0000001\t1\tO Grande Farol\tBR\tpt\t\\N\t\\N\t0\n"),
     )
     .unwrap();
     std::fs::write(
         p.join("title.basics.tsv.gz"),
-        gz("tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\ntt0000001\tmovie\tThe Godfather\tThe Godfather\t0\t1972\t\\N\t175\tCrime,Drama\ntt0000007\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t45\tCrime,Drama\n"),
+        gz("tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\ntt0000001\tmovie\tThe Lighthouse Keeper\tThe Lighthouse Keeper\t0\t1972\t\\N\t175\tCrime,Drama\ntt0000007\ttvSeries\tDesert Road\tDesert Road\t0\t2008\t2013\t45\tCrime,Drama\n"),
     )
     .unwrap();
     std::fs::write(

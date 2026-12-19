@@ -231,10 +231,10 @@ class Part1To4ViewModelTests : VmTest() {
     }
 
     @Test fun movieDetailCarregaMetadadosEVotoEVersao() = runTest(dispatcher) {
-        val m1 = item("m1", MediaKind.MOVIE, "Matrix").copy(year = 1999)
-        val m2 = item("m2", MediaKind.MOVIE, "Matrix 4K").copy(sourceId = "s2", year = 1999)
+        val m1 = item("m1", MediaKind.MOVIE, "Grid").copy(year = 1999)
+        val m2 = item("m2", MediaKind.MOVIE, "Grid 4K").copy(sourceId = "s2", year = 1999)
         val rich = MediaDetails(
-            usesTmdb = true, tmdbId = 603uL, imdbId = "tt0133093", title = "Matrix",
+            usesTmdb = true, tmdbId = 603uL, imdbId = "tt0133093", title = "Grid",
             plot = "Sinopse rica", genres = listOf("Ficção", "Ação"), durationSecs = 8160L,
             releaseDate = "1999-03-31", year = 1999, tmdbRating = 8.7, providerRating = null,
             poster = "/p.jpg", backdrop = "/b.jpg",

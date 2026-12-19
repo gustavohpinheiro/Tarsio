@@ -35,10 +35,10 @@ describe('EPG robusto v2 (wasm + EpgManager)', () => {
   it('descobre guia do painel e associa XMLTV sintético sem tvg-id', async () => {
     const raw = new wasm.Engine(); const core = new Core(raw, () => '');
     const now = 1_750_000_000;
-    const parsed = JSON.parse(raw.load_m3u('painel', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1,Canal Exemplo FHD [L]\nhttps://painel.invalid/live/usuario/senha/123.ts\n'), null)) as { epg_urls: string[]; provider_epg_url: string };
+    const parsed = JSON.parse(raw.load_m3u('painel', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1,Aurora FHD [L]\nhttps://painel.invalid/live/usuario/senha/123.ts\n'), null)) as { epg_urls: string[]; provider_epg_url: string };
     expect(parsed.epg_urls).toEqual([]);
     expect(parsed.provider_epg_url).toBe('https://painel.invalid/xmltv.php?username=usuario&password=senha');
-    const xml = `<tv><channel id="guia"><display-name>Canal Exemplo</display-name></channel><programme channel="guia" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Jornal</title></programme></tv>`;
+    const xml = `<tv><channel id="guia"><display-name>Aurora</display-name></channel><programme channel="guia" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Jornal</title></programme></tv>`;
     const store = new Store(new MemoryKV());
     const mgr = new EpgManager({ core, store, blobs: new MemBlobs(), nowSec: () => now, isPlaying: () => false,
       onUserDataChanged: () => {}, net: { open: async () => ({ ok: true, body: { getReader: () => ({ cancel: async () => {} }) } }), fetchBytes: async () => new TextEncoder().encode(xml) } as unknown as Net });
@@ -96,22 +96,22 @@ describe('EPG robusto v2 (wasm + EpgManager)', () => {
 
     const m3u =
       '#EXTM3U\n' +
-      '#EXTINF:-1 tvg-id="Canal Exemplo.sp",SP - Canal Exemplo\nhttp://srv.invalid/1.ts\n' +
-      '#EXTINF:-1,Canal Exemplo +1\nhttp://srv.invalid/2.ts\n' +
-      '#EXTINF:-1,BR | Canal Exemplo | 2\nhttp://srv.invalid/3.ts\n' +
+      '#EXTINF:-1 tvg-id="aurora.sp",SP - Aurora\nhttp://srv.invalid/1.ts\n' +
+      '#EXTINF:-1,Aurora +1\nhttp://srv.invalid/2.ts\n' +
+      '#EXTINF:-1,BR | ARENA | 2\nhttp://srv.invalid/3.ts\n' +
       '#EXTINF:-1,Canal Desconhecido\nhttp://srv.invalid/4.ts\n' +
       '#EXTINF:-1,Extra Mix\nhttp://srv.invalid/5.ts\n';
     raw.load_m3u('s1', new TextEncoder().encode(m3u), null);
 
     // Simula blob legado antes da migração
     const xmlLegacy = `<tv>
-      <channel id="Canal Exemplo.sp"><display-name>Canal Exemplo SP</display-name></channel>
-      <channel id="Canal Exemplo.base"><display-name>Canal Exemplo</display-name></channel>
-      <channel id="espn2"><display-name>Canal Exemplo 2</display-name></channel>
+      <channel id="aurora.sp"><display-name>Aurora SP</display-name></channel>
+      <channel id="aurora.base"><display-name>Aurora</display-name></channel>
+      <channel id="arena2"><display-name>ARENA 2</display-name></channel>
       <channel id="conhecido"><display-name>Canal Conhecido</display-name></channel>
-      <programme channel="Canal Exemplo.sp" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>SP TV</title><category>Noticias</category></programme>
-      <programme channel="Canal Exemplo.base" start="${xmltvTs(now - 3900)}" stop="${xmltvTs(now - 300)}"><title>Novela Base</title></programme>
-      <programme channel="espn2" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Basquete NBA</title><category>Basquete</category></programme>
+      <programme channel="aurora.sp" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>SP TV</title><category>Noticias</category></programme>
+      <programme channel="aurora.base" start="${xmltvTs(now - 3900)}" stop="${xmltvTs(now - 300)}"><title>Novela Base</title></programme>
+      <programme channel="arena2" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Basquete NBA</title><category>Basquete</category></programme>
       <programme channel="conhecido" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Falso Positivo Jamais</title></programme>
     </tv>`;
     await blobs.put('epg', new TextEncoder().encode(xmlLegacy));
@@ -157,11 +157,11 @@ describe('EPG robusto v2 (wasm + EpgManager)', () => {
     // Canal Desconhecido NÃO casa com Canal Conhecido
     expect(nn[items[3].id]).toBeUndefined();
 
-    // Segunda fonte de menor prioridade: Canal Exemplo SP redundante é podada, Extra Mix é mantida
+    // Segunda fonte de menor prioridade: Aurora SP redundante é podada, Extra Mix é mantida
     const xmlLow = `<tv>
-      <channel id="Canal Exemplo.sp"><display-name>Canal Exemplo SP</display-name></channel>
+      <channel id="aurora.sp"><display-name>Aurora SP</display-name></channel>
       <channel id="extra"><display-name>Extra Mix</display-name></channel>
-      <programme channel="Canal Exemplo.sp" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Duplicada</title></programme>
+      <programme channel="aurora.sp" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Duplicada</title></programme>
       <programme channel="extra" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Documentario Cosmos</title></programme>
     </tv>`;
     const netLow = {
@@ -208,18 +208,18 @@ describe('EPG robusto v2 (wasm + EpgManager)', () => {
     const blobs = new MemBlobs();
     const now = 1_750_000_000;
 
-    // Playlist v1 tem apenas Canal Exemplo; Extra Low ainda nao esta na playlist
-    const m3u1 = '#EXTM3U\n#EXTINF:-1,Canal Exemplo\nhttp://srv.invalid/1.ts\n';
+    // Playlist v1 tem apenas Aurora; Extra Low ainda nao esta na playlist
+    const m3u1 = '#EXTM3U\n#EXTINF:-1,Aurora\nhttp://srv.invalid/1.ts\n';
     raw.load_m3u('s1', new TextEncoder().encode(m3u1), null);
 
     const xmlHigh = `<tv>
-      <channel id="Canal Exemplo"><display-name>Canal Exemplo</display-name></channel>
-      <programme channel="Canal Exemplo" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Grade Alta Canal Exemplo</title></programme>
+      <channel id="aurora"><display-name>Aurora</display-name></channel>
+      <programme channel="aurora" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Grade Alta Aurora</title></programme>
     </tv>`;
     const xmlLow = `<tv>
-      <channel id="Canal Exemplo"><display-name>Canal Exemplo</display-name></channel>
+      <channel id="aurora"><display-name>Aurora</display-name></channel>
       <channel id="extra.low"><display-name>Extra Low</display-name></channel>
-      <programme channel="Canal Exemplo" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Duplicado Baixo</title></programme>
+      <programme channel="aurora" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Duplicado Baixo</title></programme>
       <programme channel="extra.low" start="${xmltvTs(now - 300)}" stop="${xmltvTs(now + 3300)}"><title>Programa Exclusivo Secundaria</title></programme>
     </tv>`;
 
@@ -246,7 +246,7 @@ describe('EPG robusto v2 (wasm + EpgManager)', () => {
 
     // Playlist atualizada passa a incluir Extra Low -> rematch() recarrega a fonte podada do blob
     const m3u2 =
-      '#EXTM3U\n#EXTINF:-1,Canal Exemplo\nhttp://srv.invalid/1.ts\n#EXTINF:-1,Extra Low\nhttp://srv.invalid/2.ts\n';
+      '#EXTM3U\n#EXTINF:-1,Aurora\nhttp://srv.invalid/1.ts\n#EXTINF:-1,Extra Low\nhttp://srv.invalid/2.ts\n';
     raw.load_m3u('s1', new TextEncoder().encode(m3u2), null);
     await mgr.rematch();
 
@@ -256,7 +256,7 @@ describe('EPG robusto v2 (wasm + EpgManager)', () => {
       items.map((x) => x.id),
       now,
     );
-    expect(nn[items[0].id]?.now?.t).toBe('Grade Alta Canal Exemplo');
+    expect(nn[items[0].id]?.now?.t).toBe('Grade Alta Aurora');
     expect(nn[items[1].id]?.now?.t).toBe('Programa Exclusivo Secundaria');
 
     mgr.dispose();

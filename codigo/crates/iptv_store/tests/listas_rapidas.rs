@@ -30,9 +30,9 @@ fn lista(filmes: usize) -> String {
     }
     for i in 0..filmes {
         let (grupo, nome) = match i % 3 {
-            0 => ("Ação", format!("Amélie Poulain {i}")),
-            1 => ("Drama", format!("Senhor dos Anéis {i}")),
-            _ => ("Ação", format!("Pokémon Filme {i}")),
+            0 => ("Ação", format!("Mélodie Marais {i}")),
+            1 => ("Drama", format!("Senhor das Marés {i}")),
+            _ => ("Ação", format!("Dragão Filme {i}")),
         };
         s += &format!(
             "#EXTINF:-1 tvg-logo=\"http://i.invalid/c/{i}.jpg\" group-title=\"{grupo}\",{nome}\nhttp://h.invalid/movie/u/p/{}.mp4\n",
@@ -144,11 +144,11 @@ fn cursor_na_ordem_por_nota() {
     };
     st.merge_imdb_matches(
         &[
-            rec("amelie poulain 0|0", "tt1", 80, 100),
-            rec("senhor dos aneis 1|0", "tt2", 90, 50),
-            rec("pokemon filme 2|0", "tt3", 80, 900),
+            rec("melodie marais 0|0", "tt1", 80, 100),
+            rec("senhor das mares 1|0", "tt2", 90, 50),
+            rec("dragao filme 2|0", "tt3", 80, 900),
         ],
-        &[(Kind::Movie, "amelie poulain 3|0".into())],
+        &[(Kind::Movie, "melodie marais 3|0".into())],
         1,
     )
     .unwrap();
@@ -164,7 +164,7 @@ fn cursor_na_ordem_por_nota() {
         .collect();
     assert_eq!(
         &esperado[..3],
-        ["Senhor dos Anéis 1", "Pokémon Filme 2", "Amélie Poulain 0"]
+        ["Senhor das Marés 1", "Dragão Filme 2", "Mélodie Marais 0"]
     );
     let mut vistos = Vec::new();
     let mut cursor: Option<String> = None;
@@ -193,16 +193,16 @@ fn busca_fts_com_acentos_e_prefixos() {
             .collect()
     };
     // sem acento acha com acento, e vice-versa; prefixo de palavra; todas as palavras
-    assert_eq!(titulos("amelie").len(), 10);
-    assert_eq!(titulos("AMÉLIE poul").len(), 10);
-    assert_eq!(titulos("pokemon")[0], "Pokémon Filme 2");
-    assert_eq!(titulos("senhor aneis").len(), 10);
-    assert_eq!(titulos("aneis senhor").len(), 10);
+    assert_eq!(titulos("melodie").len(), 10);
+    assert_eq!(titulos("MÉLODIE mara").len(), 10);
+    assert_eq!(titulos("dragao")[0], "Dragão Filme 2");
+    assert_eq!(titulos("senhor mares").len(), 10);
+    assert_eq!(titulos("mares senhor").len(), 10);
     assert!(titulos("zzz").is_empty());
     assert!(titulos("%").is_empty());
     assert!(titulos("  ").is_empty());
-    // o que começa pela busca vem antes: "poulain" não é início de nome, "amelie" é
-    assert!(titulos("poulain")[0].starts_with("Amélie"));
+    // o que começa pela busca vem antes: "marais" não é início de nome, "melodie" é
+    assert!(titulos("marais")[0].starts_with("Mélodie"));
     // séries, canais e categoria
     assert_eq!(st.search_series("s", "casa pap", 5).unwrap().len(), 1);
     assert_eq!(st.search_channels("s", "noticias", 10).unwrap().len(), 3);
@@ -213,7 +213,7 @@ fn busca_fts_com_acentos_e_prefixos() {
         10
     );
     assert!(st
-        .search_vod_in("s", Some("Drama"), "amelie", 100)
+        .search_vod_in("s", Some("Drama"), "melodie", 100)
         .unwrap()
         .is_empty());
     // limite
@@ -231,22 +231,22 @@ fn indice_de_busca_acompanha_a_geracao_e_a_remocao() {
     importar(
         &mut st,
         "outra",
-        "#EXTM3U\n#EXTINF:-1,Amélie Outra\nhttp://h.invalid/movie/u/p/1.mp4\n",
+        "#EXTM3U\n#EXTINF:-1,Mélodie Outra\nhttp://h.invalid/movie/u/p/1.mp4\n",
     );
-    assert_eq!(st.search_vod("s", "amelie", 10).unwrap().len(), 2);
-    assert_eq!(st.search_vod("outra", "amelie", 10).unwrap().len(), 1);
+    assert_eq!(st.search_vod("s", "melodie", 10).unwrap().len(), 2);
+    assert_eq!(st.search_vod("outra", "melodie", 10).unwrap().len(), 1);
     // nova geração sem esses filmes: a busca não devolve mais nada
     importar(
         &mut st,
         "s",
         "#EXTM3U\n#EXTINF:-1,Novo Filme\nhttp://h.invalid/movie/u/p/9.mp4\n",
     );
-    assert!(st.search_vod("s", "amelie", 10).unwrap().is_empty());
+    assert!(st.search_vod("s", "melodie", 10).unwrap().is_empty());
     assert_eq!(st.search_vod("s", "novo", 10).unwrap().len(), 1);
-    assert_eq!(st.search_vod("outra", "amelie", 10).unwrap().len(), 1);
+    assert_eq!(st.search_vod("outra", "melodie", 10).unwrap().len(), 1);
     st.remove_source("outra").unwrap();
     st.add_source(&fonte("outra")).unwrap();
-    assert!(st.search_vod("outra", "amelie", 10).unwrap().is_empty());
+    assert!(st.search_vod("outra", "melodie", 10).unwrap().is_empty());
 }
 
 /// Id do filme "m1": hash da URL completa, como na importação.

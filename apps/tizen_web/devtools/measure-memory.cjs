@@ -38,7 +38,7 @@ else if (mode === 'stream') {
 console.log('load ms', (performance.now() - t0).toFixed(0), res.slice(0, 160));
 console.log('wasm mem após load MB', (mem() / 1048576).toFixed(1));
 const ts = [];
-for (const q of ['Canal Exemplo', 'the', 'filme acao', 'breaking bad', 'xyz', 'jornal nacional']) {
+for (const q of ['aurora', 'the', 'filme acao', 'desert road', 'xyz', 'jornal local']) {
   const a = performance.now(); const r = e.search(q, 50);
   ts.push(q + ': ' + (performance.now() - a).toFixed(2) + 'ms n=' + JSON.parse(r).length);
 }

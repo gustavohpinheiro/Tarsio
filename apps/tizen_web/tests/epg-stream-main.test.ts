@@ -20,8 +20,8 @@ const ts = (sec: number) => new Date(sec * 1000).toISOString().replace(/[-:T]/g,
 describe('guia em fluxo sem Worker (fallback na thread principal)', () => {
   it('importa sem acumular o XMLTV, guarda a janela e reaproveita vínculos após reiniciar', async () => {
     const now = 1_750_000_000;
-    const playlist = '#EXTM3U\n#EXTINF:-1,Canal Exemplo FHD [L]\nhttps://painel.invalid/live/usuario/senha/42.ts\n#EXTINF:-1,Canal Exemplo HD\nhttps://painel.invalid/live/usuario/senha/99.ts\n';
-    const xml = `<tv><channel id="42"><display-name>Canal Exemplo</display-name></channel><channel id="99"><display-name>Canal Exemplo</display-name></channel>`
+    const playlist = '#EXTM3U\n#EXTINF:-1,Aurora FHD [L]\nhttps://painel.invalid/live/usuario/senha/42.ts\n#EXTINF:-1,VEGA HD\nhttps://painel.invalid/live/usuario/senha/99.ts\n';
+    const xml = `<tv><channel id="42"><display-name>Aurora</display-name></channel><channel id="99"><display-name>VEGA</display-name></channel>`
       + `<programme channel="42" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Jornal</title></programme>`
       + `<programme channel="99" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Novela</title></programme></tv>`;
     const bytes = new TextEncoder().encode(xml);
@@ -67,8 +67,8 @@ describe('guia em fluxo sem Worker (fallback na thread principal)', () => {
 
   it('download pausado pela reprodução não prende a fila: o recasamento termina e o download recomeça depois', async () => {
     const now = 1_750_000_000;
-    const playlist = '#EXTM3U' + String.fromCharCode(10) + '#EXTINF:-1,Canal Exemplo FHD [L]' + String.fromCharCode(10) + 'https://painel.invalid/live/usuario/senha/42.ts' + String.fromCharCode(10);
-    const xml = `<tv><channel id="42"><display-name>Canal Exemplo</display-name></channel>`
+    const playlist = '#EXTM3U' + String.fromCharCode(10) + '#EXTINF:-1,Aurora FHD [L]' + String.fromCharCode(10) + 'https://painel.invalid/live/usuario/senha/42.ts' + String.fromCharCode(10);
+    const xml = `<tv><channel id="42"><display-name>Aurora</display-name></channel>`
       + `<programme channel="42" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Jornal</title></programme></tv>`;
     const bytes = new TextEncoder().encode(xml);
     let playing = false; let calls = 0; let callsWhilePlaying = 0; let endless = false;

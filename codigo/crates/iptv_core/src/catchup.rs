@@ -72,7 +72,7 @@ fn eval_placeholder(inner: &str, start: i64, stop: i64, now: i64) -> Option<Stri
     }
 }
 
-/// Substitui marcadores `{x}` e `${x}` (referência interna05 §5.3). Marcadores desconhecidos
+/// Substitui marcadores `{x}` e `${x}`. Marcadores desconhecidos
 /// (por exemplo `{catchup-id}`) são mantidos como estão.
 pub fn render_template(tpl: &str, start: i64, stop: i64, now: i64) -> String {
     let mut out = String::with_capacity(tpl.len() + 16);

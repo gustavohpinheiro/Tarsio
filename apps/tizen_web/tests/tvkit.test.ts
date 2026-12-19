@@ -150,12 +150,12 @@ describe('kit de TV: mapa de teclas e script de despacho', () => {
 
 describe('kit de TV: máscara da chave TMDb', () => {
   it('mascara ocorrências diretas e URL-encoded sem revelar prefixo', () => {
-    const fakeKey = 'SEGREDO_REMOVIDO+abc';
+    const fakeKey = 'cafe0000-1111-2222-3333-44445555+abc';
     expect(maskSecretValue(fakeKey)).toBe('***');
     const out = maskText(`url=https://api.example?k=${fakeKey}&enc=${encodeURIComponent(fakeKey)}`, [fakeKey]);
     expect(out).not.toContain(fakeKey);
     expect(out).not.toContain(encodeURIComponent(fakeKey));
-    expect(out).not.toContain('5441');
+    expect(out).not.toContain('cafe');
     expect(out).toBe('url=https://api.example?k=***&enc=***');
   });
 });

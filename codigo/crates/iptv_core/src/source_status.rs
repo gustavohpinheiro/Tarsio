@@ -177,8 +177,8 @@ mod tests {
         assert_eq!(sanitize_error("erro em srv.com:8080/live/joao/segredo/12.ts"), "erro em srv.com:8080/live/***/***/12.ts");
         assert_eq!(sanitize_error("/movie/joao/segredo/9.mkv"), "/movie/***/***/9.mkv");
         assert_eq!(sanitize_error("/timeshift/u/p/60/2026/7.ts"), "/timeshift/***/***/60/2026/7.ts");
-        let m = sanitize_error("GET http://u:pa/ss?pessoa@example.org:80/live/u/p/1.ts falhou");
-        assert!(!m.contains("pa/ss") && !m.contains("u/p") && m.contains("http://host.com:80"), "{m}");
+        let m = sanitize_error("GET http://u:pa/ss?w@host.invalid:80/live/u/p/1.ts falhou");
+        assert!(!m.contains("pa/ss") && !m.contains("u/p") && m.contains("http://host.invalid:80"), "{m}");
         let m = sanitize_error("http://a@b:c@host/x");
         assert_eq!(m, "http://host");
     }

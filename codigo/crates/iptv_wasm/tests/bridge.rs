@@ -260,7 +260,7 @@ fn favorito_ambiguo_nao_e_religado_ao_primeiro_candidato() {
 }
 
 const M3U: &str = "#EXTM3U url-tvg=\"http://epg.example/guide.xml\"\n\
-#EXTINF:-1 tvg-id=\"Canal Exemplo.br\" tvg-chno=\"5\" group-title=\"Abertos\" catchup=\"append\" catchup-days=\"3\" catchup-source=\"?utc={utc}\",Canal Cinco\n\
+#EXTINF:-1 tvg-id=\"aurora.br\" tvg-chno=\"5\" group-title=\"Abertos\" catchup=\"append\" catchup-days=\"3\" catchup-source=\"?utc={utc}\",Canal Cinco\n\
 http://srv.example/live/5.m3u8\n\
 #EXTINF:-1 tvg-id=\"news.br\" group-title=\"Notícias\",Canal Notícias\n\
 http://srv.example/live/6.m3u8\n\
@@ -270,10 +270,10 @@ http://srv.example/live/7.m3u8\n\
 http://srv.example/movie/u/p/10.mp4\n";
 
 const XMLTV: &str = r#"<?xml version="1.0"?><tv>
-<channel id="Canal Exemplo.br"><display-name>Canal Cinco</display-name></channel>
+<channel id="aurora.br"><display-name>Canal Cinco</display-name></channel>
 <channel id="news.br"><display-name>Canal Noticias</display-name></channel>
-<programme start="20250101100000 +0000" stop="20250101110000 +0000" channel="Canal Exemplo.br"><title>Jornal</title><desc>Resumo</desc></programme>
-<programme start="20250101110000 +0000" stop="20250101120000 +0000" channel="Canal Exemplo.br"><title>Novela</title></programme>
+<programme start="20250101100000 +0000" stop="20250101110000 +0000" channel="aurora.br"><title>Jornal</title><desc>Resumo</desc></programme>
+<programme start="20250101110000 +0000" stop="20250101120000 +0000" channel="aurora.br"><title>Novela</title></programme>
 </tv>"#;
 
 fn page(e: &Engine, kind: &str, cat: &str, off: usize, lim: usize) -> Value {

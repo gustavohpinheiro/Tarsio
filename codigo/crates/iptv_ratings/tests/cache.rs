@@ -16,14 +16,14 @@ fn gz(text: &str) -> Vec<u8> {
 
 const AKAS: &str =
     "titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n\
-tt0000001\t1\tO Poderoso Chefão\tBR\tpt\t\\N\t\\N\t0\n\
+tt0000001\t1\tO Grande Farol\tBR\tpt\t\\N\t\\N\t0\n\
 tt0000009\t1\tFilme Raro\tBR\tpt\t\\N\t\\N\t0\n";
 
 const BASICS: &str = "tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\n\
-tt0000001\tmovie\tThe Godfather\tThe Godfather\t0\t1972\t\\N\t175\tCrime,Drama\n\
-tt0000002\tmovie\tHeat\tHeat\t0\t1995\t\\N\t170\tCrime\n\
+tt0000001\tmovie\tThe Lighthouse Keeper\tThe Lighthouse Keeper\t0\t1972\t\\N\t175\tCrime,Drama\n\
+tt0000002\tmovie\tFrost\tFrost\t0\t1995\t\\N\t170\tCrime\n\
 tt0000009\tmovie\tRare Film\tRare Film\t0\t2001\t\\N\t90\tDrama\n\
-tt0000007\ttvSeries\tBreaking Bad\tBreaking Bad\t0\t2008\t2013\t45\tCrime,Drama\n";
+tt0000007\ttvSeries\tDesert Road\tDesert Road\t0\t2008\t2013\t45\tCrime,Drama\n";
 
 const RATINGS: &str = "tconst\taverageRating\tnumVotes\n\
 tt0000001\t9.2\t2000000\n\
@@ -99,25 +99,25 @@ fn diferencial_truncado_falha() {
 
 #[test]
 fn indice_local_casa_itens_novos_sem_rede() {
-    let (r, idx, st) = index_run(needed(&[(Kind::Movie, "O Poderoso Chefão (1972)")]));
+    let (r, idx, st) = index_run(needed(&[(Kind::Movie, "O Grande Farol (1972)")]));
     assert_eq!(r.records.len(), 1);
     assert_eq!(r.records[0].matched_at, 42);
     // só títulos com >= INDEX_MIN_VOTES votos entram (o de 50 votos fica de fora)
     const { assert!(INDEX_MIN_VOTES > 50) };
-    assert_eq!(st.titles, 3, "godfather, heat, breaking bad");
+    assert_eq!(st.titles, 3, "lighthouse keeper, frost, desert road");
     assert_eq!(st.bytes as usize, idx.len());
 
     // itens novos: um existente no índice (por aka e por título original), um fora (poucos votos)
     let n = needed(&[
-        (Kind::Movie, "Heat"),
+        (Kind::Movie, "Frost"),
         (Kind::Movie, "Filme Raro"),
-        (Kind::Series, "Breaking Bad"),
+        (Kind::Series, "Desert Road"),
         (Kind::Movie, "Não Existe"),
     ]);
     let m = match_index(&idx[..], n, 2026, 100).unwrap();
     let keys: Vec<_> = m.records.iter().map(|r| r.key.as_str()).collect();
     assert_eq!(keys.len(), 2, "{keys:?}");
-    assert!(keys.contains(&"heat|0") && keys.contains(&"breaking bad|0"));
+    assert!(keys.contains(&"frost|0") && keys.contains(&"desert road|0"));
     assert_eq!(
         m.processed.len(),
         4,
@@ -125,8 +125,8 @@ fn indice_local_casa_itens_novos_sem_rede() {
     );
     assert!(m.records.iter().all(|r| r.matched_at == 100));
     // a nota guardada no índice é a da época da geração
-    let heat = m.records.iter().find(|r| r.key == "heat|0").unwrap();
-    assert_eq!((heat.rating10, heat.votes), (83, 700_000));
+    let frost = m.records.iter().find(|r| r.key == "frost|0").unwrap();
+    assert_eq!((frost.rating10, frost.votes), (83, 700_000));
 }
 
 #[test]
@@ -139,12 +139,12 @@ fn indice_corrompido_ou_de_outra_versao_e_recusado() {
 #[test]
 fn fila_so_com_chaves_novas() {
     let mut n = needed(&[
-        (Kind::Movie, "Heat"),
+        (Kind::Movie, "Frost"),
         (Kind::Movie, "Alien"),
         (Kind::Series, "Dark"),
     ]);
     let seen: std::collections::HashSet<(Kind, String)> =
-        [(Kind::Movie, "heat|0".to_string())].into();
+        [(Kind::Movie, "frost|0".to_string())].into();
     n.retain(|k, key| !seen.contains(&(k, key.to_string())));
     let mut left: Vec<_> = n.keys().map(|(_, k)| k).collect();
     left.sort();

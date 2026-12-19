@@ -135,8 +135,8 @@ fn ffi_expoe_fontes_fuso_vinculo_temas_e_desejos() {
     .unwrap();
 
     let m3u = b"#EXTM3U url-tvg=\"http://auto.invalid/epg.xml\"\n\
-#EXTINF:-1 tvg-id=\"Canal Exemplo.rj\",BR | Canal Exemplo RJ HD\nhttp://srv.invalid/1.ts\n\
-#EXTINF:-1,Canal Exemplo\nhttp://srv.invalid/2.ts\n";
+#EXTINF:-1 tvg-id=\"aurora.rj\",BR | Aurora RJ HD\nhttp://srv.invalid/1.ts\n\
+#EXTINF:-1,ARENA\nhttp://srv.invalid/2.ts\n";
     let src_id = eng
         .add_source_m3u_bytes("Lista".into(), m3u.to_vec())
         .unwrap();
@@ -156,11 +156,11 @@ fn ffi_expoe_fontes_fuso_vinculo_temas_e_desejos() {
     assert_eq!(eng.epg_sources().unwrap()[0].id, manual.id);
 
     // Lista de desejos + persistência de alerta já visto
-    let wl = eng.add_epg_wishlist("Flamengo".into()).unwrap();
-    assert_eq!(wl, vec!["Flamengo"]);
-    assert_eq!(eng.epg_wishlist().unwrap(), vec!["Flamengo"]);
-    eng.mark_epg_wishlist_seen("flamengo|100".into()).unwrap();
-    assert!(eng.remove_epg_wishlist("Flamengo".into()).unwrap().is_empty());
+    let wl = eng.add_epg_wishlist("Time Azul".into()).unwrap();
+    assert_eq!(wl, vec!["Time Azul"]);
+    assert_eq!(eng.epg_wishlist().unwrap(), vec!["Time Azul"]);
+    eng.mark_epg_wishlist_seen("time azul|100".into()).unwrap();
+    assert!(eng.remove_epg_wishlist("Time Azul".into()).unwrap().is_empty());
 
     // Tradução de códigos de erro (idioma atual e alternância via set_language)
     let pt = eng.epg_error_text("epg_invalid_url".into());
@@ -198,11 +198,11 @@ fn ffi_android_set_epg_url_legacy_popula_guia_e_cache_ao_reabrir() {
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
         <tv>\
-          <channel id=\"Canal Exemplo.rj\"><display-name>Canal Exemplo RJ</display-name></channel>\
-          <channel id=\"Canal Exemplo.br\"><display-name>Canal Exemplo</display-name></channel>\
-          <programme channel=\"Canal Exemplo.rj\" start=\"{}\" stop=\"{}\"><title>Jornal Ao Vivo</title><category>Noticias</category></programme>\
-          <programme channel=\"Canal Exemplo.rj\" start=\"{}\" stop=\"{}\"><title>Novela das Nove</title><category>Series</category></programme>\
-          <programme channel=\"Canal Exemplo.br\" start=\"{}\" stop=\"{}\"><title>Flamengo x Vasco</title><category>Futebol</category></programme>\
+          <channel id=\"aurora.rj\"><display-name>Aurora RJ</display-name></channel>\
+          <channel id=\"arena.br\"><display-name>ARENA</display-name></channel>\
+          <programme channel=\"aurora.rj\" start=\"{}\" stop=\"{}\"><title>Jornal Ao Vivo</title><category>Noticias</category></programme>\
+          <programme channel=\"aurora.rj\" start=\"{}\" stop=\"{}\"><title>Novela das Nove</title><category>Series</category></programme>\
+          <programme channel=\"arena.br\" start=\"{}\" stop=\"{}\"><title>Time Azul x Time Verde</title><category>Futebol</category></programme>\
         </tv>",
         xmltv_timestamp_utc(start_s),
         xmltv_timestamp_utc(stop_s),
@@ -221,8 +221,8 @@ fn ffi_android_set_epg_url_legacy_popula_guia_e_cache_ao_reabrir() {
     .unwrap();
 
     let m3u = b"#EXTM3U\n\
-#EXTINF:-1 tvg-id=\"Canal Exemplo.rj\" group-title=\"Permitido\",BR | Canal Exemplo RJ HD\nhttp://srv.invalid/1.ts\n\
-#EXTINF:-1 group-title=\"Restrito\",BR | Canal Exemplo HD\nhttp://srv.invalid/2.ts\n";
+#EXTINF:-1 tvg-id=\"aurora.rj\" group-title=\"Permitido\",BR | Aurora RJ HD\nhttp://srv.invalid/1.ts\n\
+#EXTINF:-1 group-title=\"Restrito\",BR | ARENA HD\nhttp://srv.invalid/2.ts\n";
     let src_id = eng
         .add_source_m3u_bytes("Lista Android".into(), m3u.to_vec())
         .unwrap();
@@ -264,7 +264,7 @@ fn ffi_android_set_epg_url_legacy_popula_guia_e_cache_ao_reabrir() {
     );
     assert_eq!(
         nn[1].now.as_ref().map(|p| p.title.as_str()),
-        Some("Flamengo x Vasco")
+        Some("Time Azul x Time Verde")
     );
 
     let win = eng.epg_window(ids.clone(), now - 1200, now + 7200).unwrap();
@@ -276,17 +276,17 @@ fn ffi_android_set_epg_url_legacy_popula_guia_e_cache_ao_reabrir() {
         .epg_topic_now(EpgTopic::Sports, Some(EpgSportModality::Football), 0, 20)
         .unwrap();
     assert_eq!(sports.total, 1);
-    eng.add_epg_wishlist("Flamengo".into()).unwrap();
+    eng.add_epg_wishlist("Time Azul".into()).unwrap();
     let wl = eng.epg_wishlist_matches().unwrap();
     assert_eq!(wl.len(), 1);
-    assert_eq!(wl[0].programme_title, "Flamengo x Vasco");
+    assert_eq!(wl[0].programme_title, "Time Azul x Time Verde");
     eng.set_pin("1234".into()).unwrap();
     let kid = eng.add_profile("Criança".into()).unwrap();
     let adult = eng.snapshot().profile_id;
     let cat = eng.categories_for_source(src_id.clone(), MediaKind::Live, true).unwrap().into_iter().find(|c| c.name == "Permitido").unwrap();
     eng.set_child_policy(kid, ChildProfilePolicy { child: true, allowed: vec![ChildCategoryGrant { source_id: src_id, kind: MediaKind::Live, category_id: cat.id }] }, "1234".into()).unwrap();
     eng.select_profile(kid).unwrap();
-    eng.add_epg_wishlist("Flamengo".into()).unwrap();
+    eng.add_epg_wishlist("Time Azul".into()).unwrap();
     assert_eq!(eng.epg_topic_now(EpgTopic::Sports, None, 0, 20).unwrap().total, 0);
     assert!(eng.epg_wishlist_matches().unwrap().is_empty());
     eng.select_profile_with_pin(adult, "1234".into()).unwrap();

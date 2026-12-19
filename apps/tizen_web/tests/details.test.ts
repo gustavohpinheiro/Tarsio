@@ -46,8 +46,8 @@ function makeMockCore() {
         needed: true,
         kind: 'vod',
         details_path: cur?.tmdb_id ? `/movie/${cur.tmdb_id}?language=${lang}&append_to_response=credits,videos,external_ids` : null,
-        search_path: cur?.tmdb_id ? null : `/search/movie?query=Matrix&year=1999&language=${lang}`,
-        title: 'The Matrix',
+        search_path: cur?.tmdb_id ? null : `/search/movie?query=Grid&year=1999&language=${lang}`,
+        title: 'The Grid',
         year: 1999,
       });
     },
@@ -148,7 +148,7 @@ function makeMockCore() {
     imdb_job: () => ({}),
     imdb_ratings_job: () => ({}),
     imdb_ratings_job_for: () => ({}),
-    tmdb_queue_json: () => JSON.stringify([{ k: 1, key: 'm|matrix|1999', title: 'Matrix', year: 1999, poster: 'a.jpg' }]),
+    tmdb_queue_json: () => JSON.stringify([{ k: 1, key: 'm|grid|1999', title: 'Grid', year: 1999, poster: 'a.jpg' }]),
     tmdb_counts_json: () => JSON.stringify({ confirmed: 0, checked: 0, unapplied: 0 }),
     tmdb_merge: () => 0,
     tmdb_ids_without_rating_json: () => '[]',
@@ -274,7 +274,7 @@ describe('chave embutida TMDb, prioridade do usuário, cache e falha de rede', (
           }
           return makeJsonRes({
             id: 603,
-            title: 'Matrix',
+            title: 'Grid',
             overview: 'Hacker descobre a verdade.',
             runtime: 136,
             release_date: '1999-03-31',
@@ -345,7 +345,7 @@ describe('chave embutida TMDb, prioridade do usuário, cache e falha de rede', (
         async fetchImpl(url: string) {
           calls.push(url);
           if (url.includes('user-bad-key')) return makeRes(401, { status_code: 7 });
-          if (url.includes('query=Matrix')) return makeRes(200, { results: [] });
+          if (url.includes('query=Grid')) return makeRes(200, { results: [] });
           return makeRes(200, { id: 99, title: 'Ok' });
         },
       }),

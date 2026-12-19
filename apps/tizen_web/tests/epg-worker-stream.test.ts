@@ -23,14 +23,14 @@ const signal = new AbortController().signal;
 const progress = () => undefined;
 const ts = (sec: number) => new Date(sec * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';
 const now = 1_750_000_000;
-const xml = `<?xml version="1.0"?><tv><channel id="42"><display-name>Canal Exemplo</display-name></channel><channel id="99"><display-name>Canal Exemplo</display-name></channel>`
+const xml = `<?xml version="1.0"?><tv><channel id="42"><display-name>Aurora</display-name></channel><channel id="99"><display-name>VEGA</display-name></channel>`
   + `<programme channel="42" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Jornal</title></programme>`
   + `<programme channel="42" start="${ts(now - 9 * 86400)}" stop="${ts(now - 9 * 86400 + 600)}"><title>Antigo demais</title></programme>`
   + `<programme channel="99" start="${ts(now + 4 * 86400)}" stop="${ts(now + 4 * 86400 + 600)}"><title>Futuro demais</title></programme></tv>`;
 const streamOf = (bytes: Uint8Array, size: number) => new ReadableStream<Uint8Array>({
   start(controller) { for (let i = 0; i < bytes.length; i += size) controller.enqueue(bytes.slice(i, i + size)); controller.close(); },
 });
-const playlist = '#EXTM3U\n#EXTINF:-1,Canal Exemplo FHD [L]\nhttps://painel.invalid/live/usuario/senha/42.ts\n#EXTINF:-1,Canal Qualquer\nhttps://outro.invalid/live/outrouser/senha/99.ts\n';
+const playlist = '#EXTM3U\n#EXTINF:-1,Aurora FHD [L]\nhttps://painel.invalid/live/usuario/senha/42.ts\n#EXTINF:-1,Canal Qualquer\nhttps://outro.invalid/live/outrouser/senha/99.ts\n';
 const listUrl = 'https://painel.invalid/xmltv.php?username=usuario&password=senha';
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -80,7 +80,7 @@ describe('guia XMLTV em fluxo no Worker', () => {
     const rows = JSON.parse(await state.handlers.epgMatch([bytes.buffer], signal, progress) as string) as Array<{ channel_id: string; binding: { epg_id: string; method: string } | null }>;
     expect(rows).toHaveLength(2);
     expect(rows[0].binding).toMatchObject({ epg_id: '42' });
-    // O canal de outro painel (id 99 coincidente com o Canal Exemplo do guia) não é ligado por coincidência numérica.
+    // O canal de outro painel (id 99 coincidente com o VEGA do guia) não é ligado por coincidência numérica.
     expect(rows[1].binding).toBeNull();
     // Revalidação: o servidor responde 304 e nada é reimportado.
     const again = await state.handlers.epgStream([{ ...input, cached: true, prior: { etag: '"v1"', size: body.length }, generation: '2-b' }], signal, progress) as { unchanged: boolean };

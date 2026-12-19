@@ -640,7 +640,7 @@ const S: Record<string, Row> = {
   'epg.wishlist_title': ['Lista de desejos (alertas)', 'Wishlist alerts', 'Lista de deseos (alertas)'],
   'epg.wishlist_hint': ['Avise quando passar um time, programa ou palavra-chave.', 'Alert when a team, show or keyword is airing soon.', 'Avisar cuando emitan un equipo, programa o palabra clave.'],
   'epg.wishlist_add': ['Adicionar alerta…', 'Add alert…', 'Añadir alerta…'],
-  'epg.wishlist_prompt': ['Palavra-chave (ex.: Flamengo, Jornal Nacional)', 'Keyword (e.g. Champions, News)', 'Palabra clave (p. ej. Champions, Noticias)'],
+  'epg.wishlist_prompt': ['Palavra-chave (ex.: Futebol, Jornal)', 'Keyword (e.g. Champions, News)', 'Palabra clave (p. ej. Champions, Noticias)'],
   'epg.wishlist_empty': ['Nenhum alerta na lista de desejos.', 'No wishlist alerts configured.', 'Ningún alerta en la lista de deseos.'],
   'epg.bind_title': ['Programação deste canal', 'Programme guide for this channel', 'Programación de este canal'],
   'epg.bind_btn': ['Escolher programação…', 'Choose guide channel…', 'Elegir programación…'],
