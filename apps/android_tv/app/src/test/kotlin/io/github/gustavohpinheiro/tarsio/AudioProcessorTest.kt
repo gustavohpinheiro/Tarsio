@@ -9,16 +9,15 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -170,21 +169,105 @@ class AudioProcessorTest {
         assertEquals(-1000, same.short.toInt())
 
         p.plan = AudioPlan(null, emptyList(), emptyList(), 6f, -1f) // trocado ao vivo, sem novo flush
-        p.queueInput(pcm16(1000, -1000))
+        val frames = 3000
+        p.queueInput(pcm16(*IntArray(frames * 2) { if (it % 2 == 0) 1000 else -1000 }))
         val out = p.output
-        val l = out.short.toInt(); val r = out.short.toInt()
-        assertTrue("esquerdo $l", abs(l - 1995) < 60) // +6 dB ≈ x1,995
+        assertEquals(frames * 4, out.remaining())
+        var l = 0; var r = 0
+        while (out.hasRemaining()) { l = out.short.toInt(); r = out.short.toInt() }
+        assertTrue("esquerdo $l", abs(l - 1995) < 60) // +6 dB ≈ x1,995 (depois do atraso do limitador)
         assertTrue("direito $r", abs(r + 1995) < 60)
-        assertFalse(out.hasRemaining())
     }
 
-    @Test fun processorRejectsEncodedAudio() {
+    @Test fun processorReadsAndWritesFloatBlocks() {
         val p = TarsioAudioProcessor()
-        try {
-            p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_AC3))
-            fail("AC-3 não é PCM: deve ficar de fora da cadeia")
-        } catch (e: AudioProcessor.UnhandledAudioFormatException) {
-            assertNotNull(e)
+        p.configure(AudioProcessor.AudioFormat(rate, 1, C.ENCODING_PCM_FLOAT))
+        p.flush()
+        p.plan = AudioPlan(null, emptyList(), emptyList(), 6f, -1f)
+        val frames = 2500
+        val b = ByteBuffer.allocate(frames * 4).order(ByteOrder.nativeOrder())
+        repeat(frames) { b.putFloat(0.1f) }
+        b.flip()
+        p.queueInput(b)
+        val out = p.output.order(ByteOrder.nativeOrder())
+        assertEquals(frames * 4, out.remaining())
+        var last = 0f
+        while (out.hasRemaining()) last = out.float
+        assertEquals(0.1995f, last, 0.005f)
+        assertFalse(b.hasRemaining())
+    }
+
+    @Test fun unsupportedFormatsLeaveTheProcessorInactiveInsteadOfThrowing() {
+        val p = TarsioAudioProcessor()
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_AC3)))
+        assertFalse(p.isActive)
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, p.configure(AudioProcessor.AudioFormat(rate, 9, C.ENCODING_PCM_16BIT)))
+        assertFalse(p.isActive)
+        assertEquals(AudioProcessor.AudioFormat.NOT_SET, p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_24BIT)))
+        assertFalse(p.isActive)
+        p.configure(AudioProcessor.AudioFormat(rate, 6, C.ENCODING_PCM_16BIT))
+        assertTrue(p.isActive)
+    }
+
+    @Test fun limiterLooksAheadAndRampsDownBeforeTheLoudPartArrives() {
+        val dsp = AudioDsp()
+        dsp.configure(rate, 2, AudioPlan(null, emptyList(), emptyList(), 12f, -1f))
+        val d = dsp.lookaheadFrames
+        assertTrue("atraso $d", d in 100..200) // ≈ 3 ms a 48 kHz
+        // quase mudo e, de repente, forte (+12 dB estouraria 4x)
+        val quiet = 9600
+        val x = FloatArray(2 * 24_000) { i -> val f = i / 2; (if (f < quiet) 0.05 else 0.9) .let { a -> (a * sin(2 * PI * 440 * f / rate)).toFloat() } }
+        val input = x.copyOf()
+        dsp.process(x, 24_000)
+        val ceiling = Math.pow(10.0, -1.0 / 20)
+        assertTrue("estourou ${x.maxOf { abs(it) }}", x.all { abs(it) <= ceiling + 1e-4 })
+        // o ganho já está descendo ANTES de o trecho forte sair do atraso (rampa, não degrau)
+        fun gainAt(frame: Int): Double {
+            var best = 0.0
+            for (f in frame - 20 until frame) { val i = input[2 * (f - d)].toDouble(); if (abs(i) > 0.02) best = max(best, abs(x[2 * f]) / abs(i)) }
+            return best
         }
+        val before = gainAt(quiet + d - 2 * d / 3) // a rampa começa ao longo de ~3 ms antes do pico
+        val atPeak = gainAt(quiet + d + 40)
+        assertTrue("antes $before no pico $atPeak", before > atPeak)
+    }
+
+    @Test fun limiterHoldsASteadyGainSoTheWaveformIsNotDistorted() {
+        val dsp = AudioDsp()
+        dsp.configure(rate, 2, AudioPlan(null, emptyList(), emptyList(), 12f, -1f))
+        val d = dsp.lookaheadFrames
+        val frames = 48_000
+        val x = sine(50.0, 0.9, frames) // grave: o limitador de ataque instantâneo distorcia aqui
+        val input = x.copyOf()
+        dsp.process(x, frames)
+        val gains = ArrayList<Double>()
+        for (f in 24_000 until frames) {
+            val i = input[2 * (f - d)].toDouble()
+            if (abs(i) > 0.3) gains += x[2 * f] / i
+        }
+        val mean = gains.average()
+        // ganho total (amplificador +12 dB x limitador) = teto / pico de entrada: o pico de 0,9 sai no teto de -1 dBFS
+        assertEquals(Math.pow(10.0, -1.0 / 20) / 0.9, mean, 0.01)
+        assertTrue("variação ${(gains.max() - gains.min()) / mean}", (gains.max() - gains.min()) / mean < 0.04)
+    }
+
+    @Test fun compressorGainIsInterpolatedWithinBlocksSoThereAreNoSteps() {
+        val comp = CompressorSpec(-32f, 12f, 6f, 0.005f, 0.3f)
+        val dsp = AudioDsp()
+        dsp.configure(rate, 1, AudioPlan(comp, emptyList(), emptyList(), 0f, 0f))
+        val d = dsp.lookaheadFrames
+        val frames = 12_000
+        val x = FloatArray(frames) { f -> ((if (f < 4800) 0.02 else 0.7) * sin(2 * PI * 200 * f / rate)).toFloat() }
+        val input = x.copyOf()
+        dsp.process(x, frames)
+        var maxStep = 0.0; var prev = -1.0
+        for (f in 4700 until 7000) {
+            val i = input[f - d].toDouble()
+            if (abs(i) < 0.05) { prev = -1.0; continue }
+            val g = x[f] / i
+            if (prev > 0 && abs(g - prev) > maxStep) maxStep = abs(g - prev)
+            prev = g
+        }
+        assertTrue("degrau $maxStep", maxStep < 0.02)
     }
 }

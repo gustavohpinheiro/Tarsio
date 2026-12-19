@@ -13,9 +13,15 @@ import kotlin.math.sqrt
 
 /**
  * Processamento de áudio em ponto flutuante (PCM entrelaçado), sem nada do Android: compressor de faixa
- * dinâmica → equalizador (biquads do "Audio EQ Cookbook") → ganho → limitador. É a mesma ordem e os
- * mesmos filtros da cadeia Web Audio do navegador (`player/webaudio.ts`), para o som ser igual.
- * O limitador tem ataque instantâneo no próprio quadro, então a saída nunca passa do teto (nem estoura).
+ * dinâmica → equalizador (biquads do "Audio EQ Cookbook") → ganho → limitador com antecipação. É a mesma
+ * ordem e os mesmos filtros da cadeia Web Audio do navegador (`player/webaudio.ts`).
+ *
+ * - O ganho do compressor é recalculado a cada [BLOCK] quadros e interpolado linearmente dentro do bloco
+ *   (sem log/pow por amostra, e sem degraus no ganho).
+ * - O limitador enxerga [lookaheadFrames] quadros à frente (≈ 3 ms): o ganho desce com rampa suave antes
+ *   do pico chegar, segura o ganho mais baixo por ≈ 25 ms (meio ciclo de graves) e sobe devagar (100 ms),
+ *   então nem o +12 dB distorce a forma de onda; a saída nunca
+ *   passa do teto. O custo é esse atraso fixo de ≈ 3 ms (imperceptível em sincronia labial).
  */
 class AudioDsp {
     private var rate = 48_000f
@@ -27,13 +33,32 @@ class AudioDsp {
     private var z1 = FloatArray(0)
     private var z2 = FloatArray(0)
 
+    // compressor
     private var compGrDb = 0f
-    private var attackCoef = 0f
-    private var releaseCoef = 0f
-    private var limGain = 1f
-    private var limRelease = 0f
-    private var ceiling = 0.891f
+    private var compGain = 1f
     private var gainLin = 1f
+
+    // limitador com antecipação
+    private var ceiling = 0.891f
+    private var limRelease = 0f
+    /** Quadros da janela do limitador (mínimo deslizante e média); o atraso do áudio é `window - 1`. */
+    private var window = 0
+    /** Quadros em que o ganho mais baixo se mantém (≈ 25 ms): cobre meio ciclo de graves sem o ganho "respirar" dentro da onda. */
+    private var hold = 0
+    private var delay = FloatArray(0)
+    private var delayPos = 0
+    private var dqVal = FloatArray(0)
+    private var dqIdx = LongArray(0)
+    private var dqHead = 0
+    private var dqSize = 0
+    private var frameNo = 0L
+    private var relState = 1f
+    private var avgBuf = FloatArray(0)
+    private var avgPos = 0
+    private var avgSum = 0.0
+
+    /** Atraso (quadros) que o limitador introduz. */
+    val lookaheadFrames: Int get() = max(0, window - 1)
 
     fun configure(sampleRate: Int, channelCount: Int, newPlan: AudioPlan) {
         val resized = channelCount != channels || sampleRate.toFloat() != rate
@@ -46,63 +71,121 @@ class AudioDsp {
             z1 = FloatArray(coeffs.size * channels)
             z2 = FloatArray(coeffs.size * channels)
             compGrDb = 0f
-            limGain = 1f
+            compGain = 1f
         }
-        newPlan.comp?.let {
-            attackCoef = exp(-1f / (it.attackSec * rate))
-            releaseCoef = exp(-1f / (it.releaseSec * rate))
-        }
+        if (newPlan.comp == null) { compGrDb = 0f; compGain = 1f }
         limRelease = exp(-1f / (LIMITER_RELEASE_SEC * rate))
         ceiling = 10f.pow(newPlan.limitDb / 20f)
         gainLin = 10f.pow(newPlan.gainDb / 20f)
+        val w = max(2, (rate * LOOKAHEAD_SEC).toInt())
+        if (resized || w != window) allocLimiter(w)
+    }
+
+    private fun allocLimiter(w: Int) {
+        window = w
+        hold = max(w, (rate * HOLD_SEC).toInt())
+        delay = FloatArray((w - 1) * channels)
+        dqVal = FloatArray(hold + 1)
+        dqIdx = LongArray(hold + 1)
+        avgBuf = FloatArray(w)
+        resetLimiter()
+    }
+
+    private fun resetLimiter() {
+        delay.fill(0f)
+        delayPos = 0
+        dqHead = 0; dqSize = 0; frameNo = 0
+        relState = 1f
+        avgBuf.fill(1f)
+        avgPos = 0
+        avgSum = window.toDouble()
     }
 
     /** Zera os estados (troca de faixa/seek): a cauda do filtro anterior não vaza para o novo trecho. */
     fun reset() {
         z1.fill(0f); z2.fill(0f)
         compGrDb = 0f
-        limGain = 1f
+        compGain = 1f
+        resetLimiter()
     }
 
     /** Processa `frames` quadros entrelaçados de `x` no lugar. */
     fun process(x: FloatArray, frames: Int) {
         val ch = channels
         val comp = plan.comp
-        for (f in 0 until frames) {
-            val base = f * ch
-            var cg = 1f
+        var f = 0
+        while (f < frames) {
+            val n = min(BLOCK, frames - f)
+            val startGain = compGain
             if (comp != null) {
                 var peak = 0f
-                for (c in 0 until ch) peak = max(peak, abs(x[base + c]))
+                for (i in f * ch until (f + n) * ch) peak = max(peak, abs(x[i]))
                 val levelDb = if (peak < 1e-6f) -120f else 20f * ln(peak) * INV_LN10
                 val target = levelDb - outputLevel(levelDb, comp)
-                val coef = if (target > compGrDb) attackCoef else releaseCoef
+                val coef = exp(-n / ((if (target > compGrDb) comp.attackSec else comp.releaseSec) * rate))
                 compGrDb = coef * compGrDb + (1f - coef) * target
-                cg = 10f.pow(-compGrDb / 20f)
+                compGain = 10f.pow(-compGrDb / 20f)
             }
-            var peakOut = 0f
-            for (c in 0 until ch) {
-                var s = x[base + c] * cg
-                for (b in coeffs.indices) {
-                    val k = coeffs[b]
-                    val zi = b * ch + c
-                    val y = k[0] * s + z1[zi]
-                    z1[zi] = k[1] * s - k[3] * y + z2[zi]
-                    z2[zi] = k[2] * s - k[4] * y
-                    s = y
+            val step = (compGain - startGain) / n
+            var cg = startGain
+            for (i in 0 until n) {
+                cg += step
+                val base = (f + i) * ch
+                var peakOut = 0f
+                for (c in 0 until ch) {
+                    var s = x[base + c] * cg
+                    for (b in coeffs.indices) {
+                        val k = coeffs[b]
+                        val zi = b * ch + c
+                        val y = k[0] * s + z1[zi]
+                        z1[zi] = k[1] * s - k[3] * y + z2[zi]
+                        z2[zi] = k[2] * s - k[4] * y
+                        s = y
+                    }
+                    s *= gainLin
+                    x[base + c] = s
+                    peakOut = max(peakOut, abs(s))
                 }
-                s *= gainLin
-                x[base + c] = s
-                peakOut = max(peakOut, abs(s))
+                limit(x, base, peakOut)
             }
-            val needed = if (peakOut > ceiling) ceiling / peakOut else 1f
-            limGain = if (needed < limGain) needed else min(needed, limRelease * limGain + (1f - limRelease))
-            for (c in 0 until ch) x[base + c] = (x[base + c] * limGain).coerceIn(-1f, 1f)
+            f += n
         }
     }
 
+    /** Um quadro: calcula o ganho do limitador (mínimo deslizante + liberação + média) e troca pelo quadro atrasado. */
+    private fun limit(x: FloatArray, base: Int, peak: Float) {
+        val ch = channels
+        val needed = if (peak > ceiling) ceiling / peak else 1f
+        // mínimo deslizante dos últimos `hold` quadros (fila monotônica; hold ≥ window mantém a garantia do teto)
+        while (dqSize > 0 && dqVal[(dqHead + dqSize - 1) % dqVal.size] >= needed) dqSize--
+        val tail = (dqHead + dqSize) % dqVal.size
+        dqVal[tail] = needed; dqIdx[tail] = frameNo; dqSize++
+        if (dqIdx[dqHead] <= frameNo - hold) { dqHead = (dqHead + 1) % dqVal.size; dqSize-- }
+        val m = dqVal[dqHead]
+        frameNo++
+        // desce na hora até o mínimo; sobe devagar
+        relState = min(m, limRelease * relState + (1f - limRelease))
+        // média da janela: a descida vira rampa de `window` quadros que termina quando o pico sai do atraso
+        avgSum += relState - avgBuf[avgPos]
+        avgBuf[avgPos] = relState
+        avgPos = (avgPos + 1) % window
+        val g = (avgSum / window).toFloat()
+        val d = delay.size / ch
+        for (c in 0 until ch) {
+            val i = x[base + c]
+            val out = if (d > 0) delay[delayPos * ch + c] else i
+            if (d > 0) delay[delayPos * ch + c] = i
+            x[base + c] = (out * g).coerceIn(-1f, 1f)
+        }
+        if (d > 0) delayPos = (delayPos + 1) % d
+    }
+
     companion object {
+        /** Quadros por bloco do ganho do compressor (≈ 0,3 ms a 48 kHz). */
+        const val BLOCK = 16
         private const val LIMITER_RELEASE_SEC = 0.1f
+        private const val LOOKAHEAD_SEC = 0.003f
+        private const val HOLD_SEC = 0.025f
         private const val INV_LN10 = 0.4342945f
 
         /** Nível de saída (dB) do compressor com joelho suave para um nível de entrada (dB). */

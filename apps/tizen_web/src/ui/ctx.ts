@@ -38,6 +38,8 @@ export interface Ctx {
   /** Áudio do perfil ativo e sua troca (salva e vale na hora). */
   audioPrefs(): import('../core/audio').AudioPrefs;
   setAudio(audio: import('../core/audio').AudioPrefs): void;
+  /** Perfil removido: apaga a preferência de áudio dele. */
+  forgetAudio?(profile: string): void;
   nowSec(): number;
   persistUser(): void;
   /** Uma fonte foi removida: esquece estados por fonte da casca (ex.: aviso de servidor alternativo). */

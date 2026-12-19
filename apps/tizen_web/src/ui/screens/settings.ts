@@ -319,7 +319,7 @@ export class SettingsScreen extends MainScreen {
     const a = this.ctx.audioPrefs();
     const change = (patch: Partial<AudioPrefs>) => { this.ctx.setAudio({ ...this.ctx.audioPrefs(), ...patch }); this.refresh(); };
     rows.push({
-      label: tr('audio.norm'), value: tr('audio.norm_' + a.normalization), hint: tr('audio.norm_hint'),
+      label: tr('audio.norm'), value: tr('audio.norm_' + a.normalization), hint: tr('audio.norm_hint') + (support === 'native' ? ' ' + tr('audio.direct_hint') : ''),
       run: () => this.ctx.modal.choose(tr('audio.norm'), NORMALIZATIONS.map(value => ({ label: tr('audio.norm_' + value), value, selected: value === a.normalization })), value => change({ normalization: value })),
     });
     rows.push({
@@ -451,6 +451,7 @@ export class SettingsScreen extends MainScreen {
                 try {
                   this.ctx.core.raw.remove_profile(profile.id);
                   this.ctx.resume.removeProfile(profile.id);
+                  this.ctx.forgetAudio?.(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
                 } catch { this.ctx.toast(tr('profile.error')); }

@@ -2,7 +2,7 @@
 
 import { audioPlan, DEFAULT_AUDIO, type AudioPrefs, type AudioSupport } from '../core/audio';
 import { DNS_MARK } from '../core/errors';
-import { hasWebAudio, sameOriginMedia, WebAudioChain } from './webaudio';
+import { currentUserAgent, desktopBrowser, hasWebAudio, sameOriginMedia, WebAudioChain } from './webaudio';
 import { bufferPlan, estimateBufferPercent } from './buffering';
 import {
   Emitter,
@@ -84,7 +84,7 @@ async function probeProxyError(url: string): Promise<string | null> {
 export class Html5Adapter implements PlayerAdapter {
   readonly name = 'html5';
   /** Navegador/webOS: o áudio passa pelo Web Audio (`webaudio.ts`). */
-  readonly audioSupport: AudioSupport = hasWebAudio() ? 'web' : 'none';
+  readonly audioSupport: AudioSupport = hasWebAudio() && desktopBrowser(currentUserAgent()) ? 'web' : 'none';
   private ev = new Emitter();
   private video: HTMLVideoElement | null = null;
   private host: HTMLElement | null = null;
@@ -106,13 +106,14 @@ export class Html5Adapter implements PlayerAdapter {
 
   constructor(private readonly core: VideoRules) {}
 
-  init(host: HTMLElement): void {
+  init(host: HTMLElement, before?: Node | null): void {
     const v = document.createElement('video');
     v.className = 'html5-video';
     v.setAttribute('playsinline', '');
     v.style.position = 'absolute';
     v.style.background = '#000';
-    host.appendChild(v);
+    if (before && before.parentNode === host) host.insertBefore(v, before);
+    else host.appendChild(v);
     this.host = host;
     this.video = v;
     this.chain = this.audioSupport === 'web' ? new WebAudioChain(v) : null;
@@ -175,18 +176,27 @@ export class Html5Adapter implements PlayerAdapter {
     }
   }
 
-  /** Cadeia de áudio já aplicada a este fluxo; `ok` = o fluxo pode passar pelo Web Audio sem ficar mudo. */
+  /** Troca o `<video>` por um novo na MESMA posição do contêiner (o antigo fica preso ao Web Audio) e fecha a cadeia. */
+  private renewVideo(): void {
+    const host = this.host;
+    if (!host) return;
+    const old = this.video;
+    const before = old ? old.nextSibling : null;
+    this.chain?.destroy();
+    old?.remove();
+    this.init(host, before);
+  }
+
+  /** Cadeia de áudio deste fluxo; `ok` = o fluxo pode passar pelo Web Audio sem ficar mudo. */
   private gateAudio(ok: boolean): HTMLVideoElement {
-    if (!ok && this.chain?.captured() && this.host) {
-      // o `<video>` capturado pelo Web Audio não toca mídia de outra origem: usa um novo, sem a cadeia
-      const old = this.video;
-      this.chain.destroy();
-      old?.remove();
-      this.init(this.host);
-    }
+    const plan = ok ? audioPlan(this.audio) : null;
+    // vídeo já capturado e este fluxo não usa a cadeia (outra origem ou áudio desligado): vídeo novo, contexto fechado
+    if (this.chain?.captured() && !plan) this.renewVideo();
     this.chain?.setAllowed(ok);
     this.audioOk = ok;
-    this.chain?.setPlan(ok ? audioPlan(this.audio) : null);
+    this.chain?.setPlan(plan);
+    // falhou depois de capturar e nem o desvio ligou: o vídeo ficaria mudo
+    if (this.chain?.broken()) this.renewVideo();
     return this.video as HTMLVideoElement;
   }
 

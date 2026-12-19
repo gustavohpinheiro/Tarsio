@@ -1,7 +1,7 @@
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';
-import { audioFor, withAudio, type AudioPrefs } from '../core/audio';
+import { audioFor, DEFAULT_AUDIO, withAudio, type AudioPrefs } from '../core/audio';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
@@ -1105,6 +1105,11 @@ export class App implements Ctx {
     this.playback.applyAudio();
   }
 
+  /** Perfil removido: apaga a preferência de áudio dele. */
+  forgetAudio(profile: string): void {
+    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, profile, DEFAULT_AUDIO) });
+  }
+
   setAnonymous(enabled: boolean): void {
     const state = JSON.parse(this.core.raw.profiles()) as { auth_pending: boolean };
     if (state.auth_pending || !this.core.raw.set_anonymous || !this.core.raw.anonymous) return;
@@ -1115,13 +1120,14 @@ export class App implements Ctx {
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
-    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
+    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.playback.applyAudio(); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       try { this.core.raw.select_profile_with_pin(id, pin); }
       finally { this.persistUser(); }
       this.resume.setProfile(id);
+      this.playback.applyAudio();
       this.nextUp?.reset();
       this.seedCacheHistory(id);
       this.persistUser();
