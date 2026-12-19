@@ -184,7 +184,7 @@ def main() -> int:
     texto = gerar()
     alvo = RAIZ / "THIRD_PARTY_NOTICES.md"
     if a.verificar:
-        if not alvo.is_file() or alvo.read_text(encoding="utf-8") != texto:
+        if not alvo.is_file() or alvo.read_text(encoding="utf-8").replace("\r\n", "\n") != texto:
             print("THIRD_PARTY_NOTICES.md está desatualizado", file=sys.stderr)
             return 2
         return 0
