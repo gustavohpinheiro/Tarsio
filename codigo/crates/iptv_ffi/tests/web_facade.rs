@@ -308,3 +308,26 @@ fn ticket_e_favoritos_respeitam_a_sessao_travada() {
     assert_eq!(call(&e, "unlock", r#"["0000"]"#), "b0");
     assert_eq!(call(&e, "confirm_playback", &format!(r#"["{id}",{ticket}]"#)), "b0");
 }
+
+#[test]
+fn sessao_liberada_inclui_categoria_bloqueada_sem_categoria_e_em_continuar_assistindo() {
+    let (_d, e, src) = engine_with_list();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    let id = json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#))["items"][0]["id"].as_str().unwrap().to_string();
+    e.save_progress(iptv_ffi::MediaKind::Movie, src, id.clone(), 40, Some(100)).unwrap();
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    // sessão travada: fora das duas listas
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 0);
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 0);
+    // liberada: entram, como no wasm
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let page = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(json(&e, "continue_watching", "[10]").as_array().unwrap().len(), 1);
+    // travada de novo: somem outra vez; o app Compose (função nativa) nunca os inclui
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 0);
+    assert!(e.continue_watching(10).unwrap().is_empty());
+}

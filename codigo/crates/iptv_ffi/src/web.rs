@@ -498,7 +498,8 @@ impl Engine {
         if cat_locked && !self.web_session_unlocked() {
             return Ok(json!({"total": 0, "items": [], "locked": true}).to_string());
         }
-        let lk = cat_locked;
+        // sem categoria e com a sessão liberada, inclui os itens de categorias bloqueadas (como o wasm)
+        let lk = cat_locked || (cat.is_none() && self.web_session_unlocked());
         let (items, total): (Vec<MediaItem>, usize) = self
             .rt
             .read(|st| -> Result<_, iptv_store::StoreError> {
@@ -739,7 +740,7 @@ impl Engine {
                 s(Value::Array(all).to_string())
             }
             "continue_watching" => {
-                let list = self.continue_watching(arg_u32(a, 0)).map_err(|e| e.to_string())?;
+                let list = self.continue_watching_ex(arg_u32(a, 0), self.web_session_unlocked()).map_err(|e| e.to_string())?;
                 s(Value::Array(list.iter().map(item_json).collect()).to_string())
             }
             "favorites" => {

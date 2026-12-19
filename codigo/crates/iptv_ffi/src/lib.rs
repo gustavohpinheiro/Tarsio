@@ -2739,6 +2739,11 @@ impl Engine {
     }
 
     pub fn continue_watching(&self, limit: u32) -> Res<Vec<MediaItem>> {
+        self.continue_watching_ex(limit, false)
+    }
+
+    /// Como `continue_watching`; com `include_locked` (sessão liberada pelo PIN, casco web) também traz os itens de categorias bloqueadas.
+    pub fn continue_watching_ex(&self, limit: u32, include_locked: bool) -> Res<Vec<MediaItem>> {
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
         self.rt.read(|st| {
@@ -2754,7 +2759,7 @@ impl Engine {
                     CategoryKind::Vod => {
                         if let Some(v) = st.vod(&r.source_id, &r.item_key)? {
                             if !Self::category_allowed(st, pid, &r.source_id, CategoryKind::Vod, v.category_id.as_deref()) { continue; }
-                            if let Some(cat) = v.category_id.as_deref() { if st.is_locked(&r.source_id, CategoryKind::Vod, cat)? { continue; } }
+                            if let Some(cat) = v.category_id.as_deref().filter(|_| !include_locked) { if st.is_locked(&r.source_id, CategoryKind::Vod, cat)? { continue; } }
                             out.push(MediaItem::from_vod(v, false, r.position_secs));
                         }
                     }
@@ -2762,7 +2767,7 @@ impl Engine {
                         if let Some(e) = st.episode(&r.source_id, &r.item_key)? {
                             let series = st.series(&r.source_id, &e.series_id)?;
                             if !series.as_ref().map_or(!st.child_policy(pid)?.child, |s| Self::category_allowed(st, pid, &r.source_id, CategoryKind::Series, s.category_id.as_deref())) { continue; }
-                            if let Some(cat) = series.as_ref().and_then(|s| s.category_id.as_deref()) { if st.is_locked(&r.source_id, CategoryKind::Series, cat)? { continue; } }
+                            if let Some(cat) = series.as_ref().and_then(|s| s.category_id.as_deref()).filter(|_| !include_locked) { if st.is_locked(&r.source_id, CategoryKind::Series, cat)? { continue; } }
                             let mut m = MediaItem::from_episode(e, &r.source_id, r.position_secs);
                             if let Some(s) = series {
                                 m.subtitle = Some(s.title);
