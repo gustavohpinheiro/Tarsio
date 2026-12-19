@@ -4,10 +4,19 @@
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Voz: só usada pelo caminho direto (SpeechRecognizer) quando o sistema não tem a tela de voz; pedida no primeiro uso, com explicação. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Funciona em Android TV (sem toque) e também em telefones/tablets. -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Visibilidade de pacotes (Android 11+): detectar a tela de voz e o serviço de reconhecimento do sistema. -->
+    <queries>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+    </queries>
 
     <application
         android:name=".TarsioApp"

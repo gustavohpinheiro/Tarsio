@@ -1,6 +1,7 @@
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';
+import { audioFor, DEFAULT_AUDIO, withAudio, type AudioPrefs } from '../core/audio';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
@@ -27,7 +28,10 @@ import { isThinShell, thinMark } from '../core/thin';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
-import { installSamsungVoice, type VoiceInteraction } from '../input/samsung-voice';
+import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
+import { routeVoiceCommand } from '../input/voice';
+import { voiceSupported } from '../input/dictation';
+import { withVoiceNotice } from './voice-notice';
 import type { Item, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
@@ -87,6 +91,7 @@ export class App implements Ctx {
   private ui = document.getElementById('ui') as HTMLElement;
   private screen: Screen | null = null;
   private screenKey = '';
+  private voiceGeneration = -1;
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private detailHistory: Screen[] = [];
@@ -389,6 +394,7 @@ export class App implements Ctx {
       onVideoVisibilityChanged: visible => document.body.classList.toggle('native-video-visible', isNativeVideo(adapter.name) && visible),
       ensureSeriesInfo: (id, signal) => this.loader.ensureSeriesInfo(id, signal),
       initialAspect: this.prefs().aspect,
+      audio: () => this.audioPrefs(),
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
         const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
@@ -517,23 +523,19 @@ export class App implements Ctx {
     this.lightApplied = core.snapshot().settings.light_mode;
     setLight(this.lightApplied);
 
-    let voice: VoiceInteraction | undefined;
-    try { voice = (window as unknown as { webapis?: { voiceinteraction?: VoiceInteraction } }).webapis?.voiceinteraction; }
-    catch { /* aparelho ou privilégio indisponível */ }
-    installSamsungVoice(voice, {
+    // Samsung (Tizen 6+): comandos do assistente da TV; sem a API (TV de 2020, outra marca) nada acontece.
+    installSamsungVoice(samsungVoiceApi(), {
       isPlayer: () => this.core.snapshot().screen === 'player',
-      authorize: action => {
-        if (this.store.load('voice.notice', false)) { action(); return; }
-        this.modal.confirm(tr('voice.notice'), () => { this.store.save('voice.notice', true); action(); });
-      },
-      run: action => {
-        if (action === 'search') this.go('search');
-        else if (action === 'play' && this.playback.state === 'paused') this.playback.togglePause();
-        else if (action === 'pause' && this.playback.state === 'playing') this.playback.togglePause();
-        else if (action === 'forward') this.playback.seekBy(30000);
-        else if (action === 'rewind') this.playback.seekBy(-30000);
-      },
+      authorize: action => withVoiceNotice(this.store, this.modal, action),
+      run: cmd => { routeVoiceCommand(cmd, {
+        openSearch: () => this.openVoiceSearch(),
+        playerState: () => this.playback.state,
+        togglePause: () => this.playback.togglePause(),
+        seekBy: ms => this.playback.seekBy(ms),
+      }); },
     });
+    // Android (casco web): a tecla de voz/busca do controle chega por aqui (a Samsung usa a API acima).
+    (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => { this.openVoiceSearch(); return true; };
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
@@ -1044,6 +1046,26 @@ export class App implements Ctx {
     this.navigateTo(route);
   }
 
+  /** Abre a Busca e, onde há microfone (casco Android), já começa a ouvir; nos demais, só abre a Busca. */
+  openVoiceSearch(): void {
+    if (this.modal.open) return;
+    // com o player aberto a tecla de voz/comando de busca não tira o usuário do vídeo
+    if (this.core.snapshot().screen === 'player') return;
+    const sc = this.screen as (Screen & { speak?: () => void }) | null;
+    if (!voiceSupported()) { this.go('search'); return; }
+    if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return; }
+    // o pedido vale só para a navegação que o criou: outra navegação (ou abertura manual da Busca) o invalida
+    this.voiceGeneration = this.navigationGeneration + 1;
+    this.go('search');
+  }
+
+  /** A Busca recém-aberta consulta (uma vez) se foi aberta por voz. */
+  takeVoiceRequest(): boolean {
+    const r = this.voiceGeneration === this.navigationGeneration;
+    this.voiceGeneration = -1;
+    return r;
+  }
+
   private navigateTo(route: Route): void {
     this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
     if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
@@ -1093,6 +1115,21 @@ export class App implements Ctx {
     this.store.save('prefs', { ...this.prefs(), ...p });
   }
 
+  /** Áudio (normalização, equalizador, amplificador) do perfil ativo. */
+  audioPrefs(): AudioPrefs {
+    return audioFor(this.prefs().audioByProfile, this.resume.activeProfile());
+  }
+
+  setAudio(a: AudioPrefs): void {
+    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, this.resume.activeProfile(), a) });
+    this.playback.applyAudio();
+  }
+
+  /** Perfil removido: apaga a preferência de áudio dele. */
+  forgetAudio(profile: string): void {
+    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, profile, DEFAULT_AUDIO) });
+  }
+
   setAnonymous(enabled: boolean): void {
     const state = JSON.parse(this.core.raw.profiles()) as { auth_pending: boolean };
     if (state.auth_pending || !this.core.raw.set_anonymous || !this.core.raw.anonymous) return;
@@ -1103,13 +1140,14 @@ export class App implements Ctx {
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
-    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
+    if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.playback.applyAudio(); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = (pin: string) => {
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       try { this.core.raw.select_profile_with_pin(id, pin); }
       finally { this.persistUser(); }
       this.resume.setProfile(id);
+      this.playback.applyAudio();
       this.nextUp?.reset();
       this.seedCacheHistory(id);
       this.persistUser();

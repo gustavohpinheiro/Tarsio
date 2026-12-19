@@ -83,6 +83,8 @@ function parseLang(extra: string): string {
 
 export class AvPlayAdapter implements PlayerAdapter {
   readonly name = 'avplay';
+  /** O AVPlay decodifica e emite o áudio direto na TV: o app não processa (só o "Volume automático" da TV). */
+  readonly audioSupport = 'tv' as const;
   private ev = new Emitter();
   private state: PlayerState = 'idle';
   private rect: Rect = { x: 0, y: 0, w: 1920, h: 1080 };

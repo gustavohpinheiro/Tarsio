@@ -14,8 +14,13 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import io.github.gustavohpinheiro.tarsio.player.AudioPlan
+import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +48,10 @@ class NativePlayer(
     private var lastState = ""
     private var lastQualityKey = ""
 
+    /** Plano de áudio da interface web (normalização, equalizador, amplificador); vale para o vídeo atual e os próximos. */
+    @Volatile private var audioPlan: AudioPlan = AudioPlan.NEUTRAL
+    /** Processador do ExoPlayer atual: criado junto com ele e solto com ele ao trocar de item. */
+    @Volatile private var audioProcessor: TarsioAudioProcessor? = null
     /** Instante (uptimeMillis) do pedido de abertura e do primeiro quadro, para as medições. */
     @Volatile var openedAt = 0L
     @Volatile var firstFrameMs = -1L
@@ -151,7 +160,18 @@ class NativePlayer(
             val load = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(minBuf, maxOf(minBuf, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS), 1000, 2000)
                 .build()
-            val p = ExoPlayer.Builder(context).setMediaSourceFactory(factory).setLoadControl(load).build()
+            val processor = TarsioAudioProcessor().also { it.plan = audioPlan }
+            audioProcessor = processor
+            val renderers = object : DefaultRenderersFactory(context) {
+                // o processador entra na cadeia do sink de áudio (PCM); o resto é o padrão do ExoPlayer
+                override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                    DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf(processor))
+                        .build()
+            }
+            val p = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).setLoadControl(load).build()
             p.addListener(listener)
             p.setVideoSurfaceView(surface)
             p.setMediaItem(MediaItem.fromUri(url))
@@ -169,6 +189,18 @@ class NativePlayer(
     @JavascriptInterface fun playerPause() { if (!trusted()) return; main.post { player?.pause() } }
     @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release() } }
     @JavascriptInterface fun playerSeek(ms: Double) { if (!trusted()) return; main.post { player?.seekTo(ms.toLong()) } }
+
+    /**
+     * Plano de áudio (JSON de `audioPlanJson`, ver `core/audio.ts`). Troca ao vivo, sem reiniciar o vídeo,
+     * e fica guardado para os próximos itens. JSON inválido = sem processamento.
+     */
+    @JavascriptInterface
+    fun playerAudio(planJson: String) {
+        if (!trusted()) return
+        val plan = AudioPlan.parse(planJson.take(4096))
+        audioPlan = plan
+        audioProcessor?.plan = plan
+    }
 
     @JavascriptInterface
     fun playerRect(x: Int, y: Int, w: Int, h: Int, cssWidth: Int) {
@@ -210,5 +242,6 @@ class NativePlayer(
             it.release()
         }
         player = null
+        audioProcessor = null
     }
 }

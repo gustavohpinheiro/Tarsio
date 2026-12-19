@@ -61,6 +61,10 @@ export interface PlayerAdapter {
   setRect(r: Rect): void;
   setAspect(mode: AspectMode): void;
   setVideoPosition?(mode: import('./avplay').AvplayPositionMode): void;
+  /** Quem processa o áudio: Web Audio (`web`), o casco Android (`native`), só a TV (`tv`, AVPlay) ou ninguém (`none`). */
+  readonly audioSupport: import('../core/audio').AudioSupport;
+  /** Normalização, equalizador e amplificador; vale na hora, sem reiniciar o vídeo. */
+  setAudio?(audio: import('../core/audio').AudioPrefs): void;
   on<K extends keyof PlayerEvents>(ev: K, cb: PlayerEvents[K]): void;
   destroy(): void;
 }

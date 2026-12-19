@@ -4,6 +4,7 @@
  */
 
 import { h } from './dom';
+import { focusForTyping } from '../input/dictation';
 
 export class SearchField {
   readonly el: HTMLElement;
@@ -66,9 +67,9 @@ export class SearchField {
     else this.flush();
   }
 
-  /** Coloca o cursor no campo (na TV, abre o IME). */
+  /** Coloca o cursor no campo (na TV, abre o teclado do sistema, com o microfone dele onde houver). */
   edit(): void {
-    this.input.focus();
+    focusForTyping(this.input);
   }
 
   stopEdit(): void {

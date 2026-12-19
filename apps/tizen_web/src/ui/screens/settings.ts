@@ -10,6 +10,7 @@ import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
+import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
 import { avatarImage, type Avatar } from '../avatar';
@@ -25,6 +26,11 @@ import { isRelayConfigured } from '../../core/relay';
 import { enabledOnly } from '../../core/source-gate';
 
 export const APP_VERSION = '0.1.0';
+
+/** Texto do amplificador: "Desligada" em 0 dB, senão "+6 dB". */
+export function gainLabel(db: number): string {
+  return db > 0 ? '+' + db + ' dB' : tr('audio.norm_off');
+}
 
 interface Row {
   label: string;
@@ -302,6 +308,30 @@ export class SettingsScreen extends MainScreen {
     this.paint();
   }
 
+  /** Normalização, equalizador e amplificação do perfil; na TV Samsung (AVPlay) só a orientação para o som da TV. */
+  private audioRows(rows: Row[]): void {
+    const support = this.ctx.playback.audioSupport();
+    if (support !== 'web' && support !== 'native') {
+      if (support === 'tv') { rows.push({ label: tr('audio.tv_help1'), note: true }); rows.push({ label: tr('audio.tv_help2'), note: true }); }
+      else rows.push({ label: tr('audio.none_help'), note: true });
+      return;
+    }
+    const a = this.ctx.audioPrefs();
+    const change = (patch: Partial<AudioPrefs>) => { this.ctx.setAudio({ ...this.ctx.audioPrefs(), ...patch }); this.refresh(); };
+    rows.push({
+      label: tr('audio.norm'), value: tr('audio.norm_' + a.normalization), hint: tr('audio.norm_hint') + (support === 'native' ? ' ' + tr('audio.direct_hint') : ''),
+      run: () => this.ctx.modal.choose(tr('audio.norm'), NORMALIZATIONS.map(value => ({ label: tr('audio.norm_' + value), value, selected: value === a.normalization })), value => change({ normalization: value })),
+    });
+    rows.push({
+      label: tr('audio.eq'), value: tr('audio.eq_' + a.equalizer),
+      run: () => this.ctx.modal.choose(tr('audio.eq'), EQ_PRESETS.map(value => ({ label: tr('audio.eq_' + value), value, selected: value === a.equalizer })), value => change({ equalizer: value })),
+    });
+    rows.push({
+      label: tr('audio.gain'), value: gainLabel(a.gainDb), hint: tr('audio.gain_hint'),
+      run: () => this.ctx.modal.choose(tr('audio.gain'), GAIN_STEPS.map(value => ({ label: gainLabel(value), value, selected: value === a.gainDb })), value => change({ gainDb: value })),
+    });
+  }
+
   // ------------------------------------------------------------------ linhas
 
   private buildRows(): void {
@@ -421,6 +451,7 @@ export class SettingsScreen extends MainScreen {
                 try {
                   this.ctx.core.raw.remove_profile(profile.id);
                   this.ctx.resume.removeProfile(profile.id);
+                  this.ctx.forgetAudio?.(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
                 } catch { this.ctx.toast(tr('profile.error')); }
@@ -751,6 +782,7 @@ export class SettingsScreen extends MainScreen {
             this.ctx.refresh();
           },
         });
+        this.audioRows(rows);
         const ua = this.ctx.prefs().userAgent;
         rows.push({
           label: tr('set.user_agent'),
@@ -905,6 +937,7 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('imdb.noncommercial'), note: true });
         rows.push({ label: tr('tmdb.attribution'), note: true });
         rows.push({ label: tr('tmdb.link'), value: tr('tmdb.link_hint'), note: true });
+        rows.push({ label: tr('voice.about'), note: true });
         break;
       }
     }
