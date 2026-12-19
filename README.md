@@ -61,7 +61,7 @@ flowchart LR
     R --> N
   end
   Core -- "iptv_wasm (WASM)" --> T["apps/tizen_web<br/>TypeScript UI + AVPlay"]
-  Core -- "iptv_ffi (UniFFI)" --> D["apps/android_tv<br/>Kotlin, Compose + Media3"]
+  Core -- "iptv_ffi (UniFFI)" --> D["apps/android_tv<br/>Kotlin shell, WebView + Media3"]
   P["Phone page"] <-. "E2E-encrypted frames" .-> W["apps/relay<br/>Cloudflare Worker (optional)"]
   W <-.-> T
 ```
@@ -74,7 +74,7 @@ video. Adding a platform means writing a new shell, not new logic.
 | --- | --- |
 | `codigo/` | Rust workspace: `iptv_core`, `iptv_app`, `iptv_store`, `iptv_net`, `iptv_runtime`, `iptv_ratings`, `iptv_wasm`, `iptv_ffi`, `iptv_cli` |
 | `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
-| `apps/android_tv/` | Android TV / phone / tablet app (Kotlin, Jetpack Compose) |
+| `apps/android_tv/` | Android TV / phone / tablet app: thin Kotlin shell running the same web UI in a WebView, native Rust core behind a bridge (the original Compose UI is frozen) |
 | `apps/relay/` | Optional pairing relay (Cloudflare Worker + Durable Objects) |
 | `site/` | Static support site (terms, privacy) |
 | `docs/images/` | Screenshots used in this README |
@@ -186,10 +186,11 @@ Tarsio is only a media player. It does not provide, host, sell or recommend chan
   shown when you enable the TMDb option are provided by [TMDB](https://www.themoviedb.org/).
 - Ratings come from the [IMDb non-commercial datasets](https://developer.imdb.com/non-commercial-datasets/), used
   here for personal, non-commercial purposes in line with the IMDb terms. Information courtesy of IMDb
-  (<https://www.imdb.com>).
+  (<https://www.imdb.com>). Used with permission. The datasets are downloaded by each user and are never
+  redistributed by this project.
 - Demo playlist: open movies by the [Blender Foundation](https://www.blender.org/about/projects/) (CC BY) and
   public-domain films are referenced by title only; all artwork is original. See
   [`CREDITS.md`](apps/tizen_web/demo/CREDITS.md).
 - Interface font: Nunito, SIL Open Font License 1.1.
-- Third-party libraries (hls.js, mpegts.js, qrcode, Media3, Jetpack Compose, rustls and others) keep their own
+- Third-party libraries (hls.js, mpegts.js, qrcode, Media3, AndroidX, rustls and others) keep their own
   licenses.

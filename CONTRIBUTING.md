@@ -11,7 +11,7 @@ please open an issue first so we can agree on the approach.
 | --- | --- |
 | `codigo/` | Rust workspace (core, storage, network, WASM and UniFFI bindings) |
 | `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
-| `apps/android_tv/` | Android TV / phone / tablet app (Kotlin, Jetpack Compose) |
+| `apps/android_tv/` | Android TV / phone / tablet app: a thin Kotlin shell that runs the same web UI in a WebView, with the native Rust core behind a bridge (the original Compose UI is frozen) |
 | `apps/relay/` | Optional pairing relay (Cloudflare Worker) |
 
 Business rules live in the Rust core; the shells (Tizen, Android) only draw and execute effects. If a rule must
@@ -113,7 +113,7 @@ These are not negotiable, because they protect users and providers:
 
 - Rust: `cargo fmt`, no `clippy` warnings (`-D warnings`), tests next to the code they cover.
 - TypeScript: strict mode, no new dependencies without discussion; the bundle must stay small.
-- Kotlin: follow the existing Compose structure; keep logic out of composables and in the Rust core or ViewModels.
+- Kotlin: keep the shell thin; UI and rules belong to the shared web UI and the Rust core. The Compose screens are frozen: do not add features to them.
 - Comments explain *why*, not *what*. New user-facing strings need English, Portuguese and Spanish entries (a
   machine translation is fine as a starting point; mark it in the PR so a native speaker can review).
 
