@@ -3,6 +3,7 @@ import type { EngineApi } from '../types';
 import { cancellation, Net, NetError, type ResponseLike } from './net';
 import { recordTiming, TimingSamples } from './timings';
 import { tick } from './blobs';
+import { clearPartial, loadPartial, PARTIAL_MAX_BYTES, PARTIAL_SEGMENT_BYTES, readPartialSegment, savePartialSegment, type PartialMeta, type PartialStore } from './epg-partial';
 
 export const EPG_RETENTION_PAST_SECS = 6 * 3600;
 export const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
@@ -32,10 +33,15 @@ export interface GuideStreamHooks {
   /** Resolve quando pode continuar (fim da reprodução) ou rejeita se cancelado. */
   waitResume: () => Promise<void>;
   onProgress?: (loaded: number, total: number) => void;
+  /**
+   * Armazenamento do parcial: o que já foi baixado fica em disco (bytes brutos, em segmentos) e a próxima chamada
+   * retoma com `Range`/`If-Range` em vez de recomeçar do zero. Sem ele, a pausa descarta o parcial como antes.
+   */
+  partial?: PartialStore;
   /** Prefixo dos nomes de medição (`epg.` no Worker, `background.epg.` na thread principal). */
   prefix: string;
 }
-export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: { epg_channels: number; kept: number }; reconnects: number }
+export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: { epg_channels: number; kept: number }; reconnects: number; /** Bytes reaproveitados do parcial em disco (retomada entre chamadas). */ resumedBytes?: number }
 
 type Raw = Pick<EngineApi, 'epg_stream_begin' | 'epg_stream_push' | 'epg_stream_end' | 'epg_import_source_step' | 'epg_import_source_finish' | 'epg_import_source_abort' | 'epg_memory_bytes'>;
 
@@ -73,10 +79,71 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
     if (yielding) throw new PausedForPlayback();
     await hooks.waitResume();
   };
+  // Persistência do parcial (só com `hooks.partial`): segmentos brutos de 256 KB, sem segurar o guia na memória.
+  const store = hooks.partial;
+  let persist = false; let needsClear = false; let parserFailed = false; let resumedBytes = 0; let fromDisk = false;
+  let partialMeta: PartialMeta | null = null;
+  const segment = new Uint8Array(store ? PARTIAL_SEGMENT_BYTES : 0); let segmentFill = 0;
+  /** Nova resposta completa (200): o que havia em disco não vale mais; a gravação recomeça do segmento 0. */
+  const resetPersist = () => {
+    if (!store) return;
+    segmentFill = 0; needsClear = true;
+    persist = !!validator && !encoded && !(meta.size && meta.size > PARTIAL_MAX_BYTES);
+    partialMeta = persist ? { url: input.url, validator, bytes: 0, segments: 0, savedAt: Date.now() } : null;
+  };
+  const flushSegment = async () => {
+    if (!store || !persist || !partialMeta || segmentFill === 0) return;
+    try {
+      if (needsClear) { await clearPartial(store, input.id); needsClear = false; }
+      const bytes = segment.slice(0, segmentFill); segmentFill = 0;
+      await savePartialSegment(store, input.id, partialMeta, bytes);
+    } catch {
+      // Cota cheia ou disco ruim: o download segue sem retomada futura.
+      persist = false; segmentFill = 0; needsClear = true;
+    }
+  };
+  const keep = (part: Uint8Array) => {
+    if (!persist) return Promise.resolve();
+    if (received + part.length > PARTIAL_MAX_BYTES) { persist = false; segmentFill = 0; needsClear = true; return Promise.resolve(); }
+    segment.set(part, segmentFill); segmentFill += part.length;
+    return segmentFill + PUSH_BYTES > PARTIAL_SEGMENT_BYTES ? flushSegment() : Promise.resolve();
+  };
   const begin = () => raw.epg_stream_begin!(input.id, input.now - EPG_RETENTION_PAST_SECS, input.now + EPG_RETENTION_FUTURE_SECS, input.now);
   try {
     begin();
     const start = performance.now();
+    if (store) {
+      const found = await loadPartial(store, input.id, input.url, Date.now());
+      if (found && input.cached && !!input.prior && (found.validator === input.prior.etag || found.validator === input.prior.modified)) await clearPartial(store, input.id, found);
+      else if (found) {
+        // Reabastece o descompressor e o parser com o prefixo guardado, um segmento por vez.
+        let replayed = 0; let ok = true;
+        try {
+          for (let index = 0; index < found.segments && ok; index++) {
+            if (signal.aborted) throw cancelled();
+            await cpuGate();
+            const bytes = await readPartialSegment(store, input.id, index);
+            if (!bytes || !bytes.length) { ok = false; break; }
+            let sliceStarted = performance.now();
+            for (let offset = 0; offset < bytes.length; offset += PUSH_BYTES) {
+              if (signal.aborted) throw cancelled();
+              const part = bytes.subarray(offset, offset + PUSH_BYTES);
+              samples.sample(() => raw.epg_stream_push!(part));
+              replayed += part.length;
+              if (performance.now() - sliceStarted >= SLICE_MS) { await tick(); sliceStarted = performance.now(); }
+            }
+            peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
+          }
+        } catch (error) {
+          if (signal.aborted || isPausedForPlayback(error)) throw error;
+          ok = false;
+        }
+        if (ok && replayed === found.bytes) {
+          received = replayed; resumedBytes = replayed; fromDisk = true; validator = found.validator;
+          partialMeta = found; persist = true; segmentFill = 0;
+        } else { raw.epg_import_source_abort?.(); begin(); received = 0; await clearPartial(store, input.id, found); }
+      }
+    }
     let attempt = 0;
     for (;;) {
       if (signal.aborted) throw cancelled();
@@ -99,12 +166,12 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
         onProgress: hooks.onProgress };
       const onResponse = (res: ResponseLike) => {
         status = res.status;
-        if (resumeAt === 0) readMeta(res);
+        if (resumeAt === 0) { readMeta(res); resetPersist(); }
         else if (res.status !== 206 || !new RegExp(`^bytes ${resumeAt}-`).test(res.headers.get('content-range') ?? '')) {
           // O servidor ignorou a faixa e mandou o documento inteiro (200): recomeça do zero com o parser limpo
           // e com os validadores e a codificação DESTA resposta, que é a que passa a valer.
           raw.epg_import_source_abort?.(); begin(); received = 0;
-          readMeta(res);
+          readMeta(res); resetPersist(); resumedBytes = 0; fromDisk = false;
         }
       };
       const consume = async (chunk: Uint8Array) => {
@@ -113,8 +180,9 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
           if (signal.aborted) throw cancelled();
           if (hooks.isPaused()) { if (rangeMode && !yielding) await hooks.waitResume(); else pauseNow(); }
           const part = chunk.subarray(offset, offset + PUSH_BYTES);
-          samples.sample(() => raw.epg_stream_push!(part));
+          try { samples.sample(() => raw.epg_stream_push!(part)); } catch (error) { parserFailed = true; throw error; }
           peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
+          await keep(part);
           received += part.length;
           if (performance.now() - sliceStarted >= SLICE_MS) { await tick(); sliceStarted = performance.now(); }
         }
@@ -145,10 +213,19 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
           if (encoded || !validator || attempt > 50) { raw.epg_import_source_abort?.(); begin(); received = 0; }
           continue;
         }
+        if (fromDisk && resumeAt > 0 && error instanceof NetError && !signal.aborted && !parserFailed) {
+          // A retomada foi recusada (p.ex. 416: o arquivo encolheu): recomeça limpo, uma vez só.
+          fromDisk = false; resumedBytes = 0; reconnects++;
+          raw.epg_import_source_abort?.(); begin(); received = 0; persist = false; needsClear = true; segmentFill = 0;
+          continue;
+        }
         throw error;
       } finally { signal.removeEventListener('abort', outer); }
     }
+    persist = false;
+    if (store) await clearPartial(store, input.id, partialMeta);
     recordTiming(prefix + 'download', performance.now() - start, received, 0);
+    if (resumedBytes) recordTiming(prefix + 'resumed_bytes', 0, resumedBytes, 0);
     if (reconnects) recordTiming(prefix + 'reconnects', 0, reconnects, 0);
     samples.flush(prefix + 'parse');
     if ((status === 304 || same) && input.cached) { raw.epg_import_source_abort?.(); return { unchanged: true, meta, received: 0, reconnects }; }
@@ -169,6 +246,14 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
     const stats = JSON.parse(raw.epg_import_source_finish(input.now)) as { epg_channels: number; kept: number };
     const memory = (performance as unknown as { memory?: { usedJSHeapSize?: number } }).memory?.usedJSHeapSize;
     if (typeof memory === 'number') recordTiming(prefix + 'js_heap_bytes', memory);
-    return { unchanged: false, stats, meta, received, reconnects };
-  } catch (error) { raw.epg_import_source_abort?.(); throw error; }
+    return { unchanged: false, stats, meta, received, reconnects, resumedBytes };
+  } catch (error) {
+    raw.epg_import_source_abort?.();
+    if (store) {
+      // Pausa ou falha de rede mantêm o que já veio (fica em disco para a retomada); cancelamento não grava mais nada.
+      if (parserFailed) await clearPartial(store, input.id, partialMeta);
+      else if (!signal.aborted) await flushSegment();
+    }
+    throw error;
+  }
 }

@@ -1,0 +1,223 @@
+import { describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import { gzipSync } from 'node:zlib';
+import { importGuideStream, isPausedForPlayback, type GuideStreamHooks } from '../src/core/epg-stream';
+import { PARTIAL_MAX_AGE_MS, PARTIAL_SEGMENT_BYTES, partialPrefix, sweepPartials, type PartialMeta, type PartialStore } from '../src/core/epg-partial';
+import { Net, type FetchLike } from '../src/core/net';
+import type { EngineApi } from '../src/types';
+
+const require = createRequire(import.meta.url);
+const wasm = require('./wasm-node/iptv_wasm.js') as { Engine: new () => EngineApi & { free(): void } };
+const now = 1_750_000_000;
+const URL_GUIDE = 'http://guia.invalid/xmltv.php';
+const ts = (sec: number) => new Date(sec * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';
+const buildXml = (channels: number) => '<tv>' + Array.from({ length: channels }, (_, i) => `<channel id="c${i}"><display-name>Canal ${i}</display-name></channel>`
+  + `<programme channel="c${i}" start="${ts(now - 300)}" stop="${ts(now + 3300)}"><title>Programa ${i} ${'x'.repeat(40)}</title></programme>`).join('') + '</tv>';
+const CHANNELS = 3000;
+const plain = new TextEncoder().encode(buildXml(CHANNELS));
+const compressed = new Uint8Array(gzipSync(plain, { level: 1 }));
+
+class MapStore implements PartialStore {
+  map = new Map<string, Uint8Array>();
+  async put(key: string, bytes: Uint8Array) { this.map.set(key, bytes); }
+  async get(key: string) { return this.map.get(key) ?? null; }
+  async delete(key: string) { this.map.delete(key); }
+  async listKeys(prefix: string) { return Array.from(this.map.keys()).filter(key => key.startsWith(prefix)); }
+}
+
+interface Connection { range?: string; ifRange?: string; status: number; delivered: number; aborted: boolean }
+interface ServerOptions { body: Uint8Array; ranges?: boolean; etag: () => string }
+function server(options: ServerOptions) {
+  const connections: Connection[] = [];
+  const fetchImpl: FetchLike = async (_url, init) => {
+    const range = init?.headers?.Range; const ifRange = init?.headers?.['If-Range'];
+    const match = range ? /^bytes=(\d+)-$/.exec(range) : null;
+    const etag = options.etag();
+    // Regra do protocolo: If-Range diferente do validador atual manda o documento inteiro.
+    const honor = !!options.ranges && !!match && (!ifRange || ifRange === etag);
+    const from = honor ? Number(match![1]) : 0;
+    const connection: Connection = { range, ifRange, status: from > 0 ? 206 : 200, delivered: 0, aborted: false };
+    connections.push(connection);
+    let position = from;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (init?.signal?.aborted) { connection.aborted = true; controller.error(new DOMException('abort', 'AbortError')); return; }
+        if (position >= options.body.length) { controller.close(); return; }
+        const part = options.body.slice(position, position + 4000); position += part.length; connection.delivered += part.length;
+        controller.enqueue(part);
+      },
+      cancel() { connection.aborted = true; },
+    });
+    init?.signal?.addEventListener('abort', () => { connection.aborted = true; });
+    const headers: Record<string, string> = { ETag: etag, 'Content-Length': String(options.body.length - from) };
+    if (connection.status === 206) headers['Content-Range'] = `bytes ${from}-${options.body.length - 1}/${options.body.length}`;
+    return new Response(stream, { status: connection.status, headers }) as never;
+  };
+  return { connections, net: new Net({ fetchImpl }) };
+}
+
+function setup() {
+  const raw = new wasm.Engine();
+  raw.epg_add_source!('Guia', URL_GUIDE);
+  const id = (JSON.parse(raw.epg_sources_json!()) as Array<{ id: string }>)[0].id;
+  return { raw, id };
+}
+const hooksFor = (store: PartialStore, state: { paused: boolean }, signal = new AbortController().signal): GuideStreamHooks => ({
+  signal, prefix: 'teste.', isPaused: () => state.paused, waitResume: async () => undefined, yieldOnPause: true, partial: store });
+
+/** Primeira chamada: pausa quando passam `after` bytes enviados ao parser; devolve o erro de pausa. */
+async function firstAttemptPaused(raw: EngineApi, id: string, net: Net, store: PartialStore, after: number) {
+  const state = { paused: false }; let pushed = 0;
+  const original = raw.epg_stream_push!.bind(raw);
+  raw.epg_stream_push = (chunk: Uint8Array) => { original(chunk); pushed += chunk.length; if (pushed > after) state.paused = true; };
+  const error = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, state)).catch(e => e);
+  raw.epg_stream_push = original;
+  return error;
+}
+const savedMeta = async (store: MapStore, id: string) => JSON.parse(new TextDecoder().decode(store.map.get(`${partialPrefix(id)}meta`)!)) as PartialMeta;
+const channelsOf = (raw: EngineApi, id: string) => {
+  let total = 0;
+  for (;;) { const page = (JSON.parse(raw.epg_source_page!(id, total, 8)) as unknown[]).length; if (!page) return total; total += page; }
+};
+
+describe('retomada do guia entre chamadas (Range/If-Range)', () => {
+  it('206: o prefixo vem do disco e a rede só traz o resto, sem repetir bytes', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"' });
+    expect(isPausedForPlayback(await firstAttemptPaused(raw, id, net, store, 300_000))).toBe(true);
+    const meta = await savedMeta(store, id);
+    expect(meta.bytes).toBeGreaterThan(PARTIAL_SEGMENT_BYTES);
+    expect(meta.bytes).toBeLessThanOrEqual(connections[0].delivered);
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections).toHaveLength(2);
+    expect(connections[1]).toMatchObject({ status: 206, range: `bytes=${meta.bytes}-`, ifRange: '"v1"' });
+    expect(connections[1].delivered).toBe(plain.length - meta.bytes);
+    expect(result.resumedBytes).toBe(meta.bytes);
+    expect(result.received).toBe(plain.length);
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    expect(store.map.size).toBe(0);
+    raw.free();
+  });
+
+  it('200 que reinicia: servidor ignora a faixa e o guia recomeça limpo, sem duplicar canais', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: false, etag: () => '"v1"' });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1].range).toBeDefined();
+    expect(connections[1]).toMatchObject({ status: 200, delivered: plain.length });
+    expect(result.resumedBytes).toBe(0);
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    expect(store.map.size).toBe(0);
+    raw.free();
+  });
+
+  it('ETag mudou: If-Range não bate, o servidor manda o arquivo novo inteiro e o parcial é descartado', async () => {
+    const { raw, id } = setup(); const store = new MapStore(); let etag = '"v1"';
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => etag });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    etag = '"v2"';
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1]).toMatchObject({ status: 200, ifRange: '"v1"', delivered: plain.length });
+    expect(result.meta.etag).toBe('"v2"');
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS });
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    expect(store.map.size).toBe(0);
+    raw.free();
+  });
+
+  it('gzip: reabastece o descompressor do começo e o guia sai completo', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    expect(compressed.length).toBeGreaterThan(2 * 4000);
+    const { connections, net } = server({ body: compressed, ranges: true, etag: () => '"gz1"' });
+    // Pausa por bytes brutos já entregues pela rede (o parser vê bytes descomprimidos).
+    const state = { paused: false }; const original = raw.epg_stream_push!.bind(raw);
+    raw.epg_stream_push = (chunk: Uint8Array) => { original(chunk); if (connections[0].delivered > compressed.length / 2) state.paused = true; };
+    const error = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, state)).catch(e => e);
+    raw.epg_stream_push = original;
+    expect(isPausedForPlayback(error)).toBe(true);
+    const meta = await savedMeta(store, id);
+    expect(meta.bytes).toBeGreaterThan(0);
+    expect(meta.bytes).toBeLessThan(compressed.length);
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1]).toMatchObject({ status: 206, range: `bytes=${meta.bytes}-` });
+    expect(connections[1].delivered).toBe(compressed.length - meta.bytes);
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    raw.free();
+  });
+
+  it('abortar no meio (cancelamento) e retomar: o que já estava em segmentos é reaproveitado', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"' });
+    const controller = new AbortController(); let pushed = 0;
+    const original = raw.epg_stream_push!.bind(raw);
+    raw.epg_stream_push = (chunk: Uint8Array) => { original(chunk); pushed += chunk.length; if (pushed > 300_000) controller.abort(); };
+    await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }, controller.signal)).catch(e => e);
+    raw.epg_stream_push = original;
+    const meta = await savedMeta(store, id);
+    expect(meta.bytes).toBeGreaterThan(0);
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1].range).toBe(`bytes=${meta.bytes}-`);
+    expect(result.received).toBe(plain.length);
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    raw.free();
+  });
+
+  it('parcial vencido ou de outra URL é ignorado e apagado; a conexão nova começa sem Range', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"' });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    const meta = await savedMeta(store, id);
+    store.map.set(`${partialPrefix(id)}meta`, new TextEncoder().encode(JSON.stringify({ ...meta, savedAt: Date.now() - PARTIAL_MAX_AGE_MS - 1000 })));
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1].range).toBeUndefined();
+    expect(result.resumedBytes).toBe(0);
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    raw.free();
+    const other = setup();
+    await firstAttemptPaused(other.raw, other.id, net, store, 300_000);
+    const again = await importGuideStream(other.raw, net, { id: other.id, url: 'http://outro.invalid/x.xml', now }, hooksFor(store, { paused: false }));
+    expect(again.resumedBytes).toBe(0);
+    expect(store.map.size).toBe(0);
+    other.raw.free();
+  });
+
+  it('segmento ausente no disco: recomeça do zero sem erro', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"' });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    store.map.delete(`${partialPrefix(id)}seg:0`);
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false }));
+    expect(connections[1].range).toBeUndefined();
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS });
+    expect(channelsOf(raw, id)).toBe(CHANNELS);
+    raw.free();
+  });
+
+  it('nunca abre conexão extra: nenhuma enquanto pausado, uma por tentativa depois', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"' });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    expect(connections).toHaveLength(1);
+    const blocked = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: true })).catch(e => e);
+    expect(isPausedForPlayback(blocked)).toBe(true);
+    expect(connections).toHaveLength(1);
+    expect(store.map.size).toBeGreaterThan(0);
+    raw.free();
+  });
+
+  it('sweepPartials apaga parcial de fonte removida e vencido, e mantém o vivo', async () => {
+    const store = new MapStore(); const enc = new TextEncoder();
+    const put = (id: string, savedAt: number) => {
+      store.map.set(`${partialPrefix(id)}meta`, enc.encode(JSON.stringify({ url: 'u', validator: 'v', bytes: 1, segments: 1, savedAt })));
+      store.map.set(`${partialPrefix(id)}seg:0`, new Uint8Array(1));
+    };
+    put('vivo', Date.now()); put('velho', Date.now() - PARTIAL_MAX_AGE_MS - 5000); put('removido', Date.now());
+    await sweepPartials(store, ['vivo', 'velho'], Date.now());
+    expect(Array.from(store.map.keys()).every(key => key.startsWith(partialPrefix('vivo')))).toBe(true);
+    expect(store.map.size).toBe(2);
+  });
+});
