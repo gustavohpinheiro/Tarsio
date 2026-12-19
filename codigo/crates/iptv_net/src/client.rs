@@ -57,6 +57,12 @@ pub struct RequestOpts {
     pub referer: Option<String>,
     /// Cabeçalho `Range` (ex.: `bytes=0-1023`) para sondagens leves.
     pub range: Option<String>,
+    /// Cabeçalho `If-Range` (validador da primeira resposta): com `range`, o servidor só responde 206
+    /// se o arquivo continua o mesmo; senão manda o documento inteiro (200).
+    pub if_range: Option<String>,
+    /// Pede `Accept-Encoding: identity`: o corpo chega como o arquivo é (os offsets de `Range` valem para ele) em vez
+    /// de ser comprimido e descomprimido de forma transparente pelo cliente.
+    pub identity_encoding: bool,
 }
 
 impl RequestOpts {
@@ -66,6 +72,8 @@ impl RequestOpts {
             user_agent: source.user_agent.clone(),
             referer: None,
             range: None,
+            if_range: None,
+            identity_encoding: false,
         }
     }
 
@@ -99,6 +107,36 @@ pub enum Fetched {
         reader: Box<dyn Read + Send>,
         meta: RemoteMeta,
     },
+}
+
+/// Resposta com o que a retomada precisa saber (status e `Content-Range`).
+struct Sent {
+    status: u16,
+    content_range: Option<String>,
+    /// O corpo lido pode não ser o arquivo cru (descomprimido pelo cliente ou de tamanho desconhecido).
+    encoded: bool,
+    reader: Box<dyn Read + Send>,
+    meta: RemoteMeta,
+}
+
+/// Corpo cru de um XMLTV (ainda sem descompressão gzip), para quem precisa guardar os bytes como chegaram.
+pub enum RawXmltv {
+    NotModified,
+    /// Documento inteiro (200). `encoded`: veio com `Content-Encoding`, então os bytes lidos não são os do arquivo
+    /// e não servem para retomada.
+    Full { reader: Box<dyn Read + Send>, meta: RemoteMeta, encoded: bool },
+    /// `206` completo e coerente: começa no byte pedido, termina no último e `total` é o tamanho do arquivo.
+    Resumed { reader: Box<dyn Read + Send>, meta: RemoteMeta, total: u64 },
+}
+
+/// Ponto de retomada de um download interrompido.
+#[derive(Debug, Clone, Copy)]
+pub struct ResumePoint<'a> {
+    /// ETag ou Last-Modified da primeira resposta (vai em `If-Range`).
+    pub validator: &'a str,
+    pub offset: u64,
+    /// Tamanho total do arquivo na primeira resposta, quando conhecido.
+    pub total: Option<u64>,
 }
 
 /// Resultado condicional de uma lista, com resumo dos bytes descomprimidos.
@@ -255,6 +293,23 @@ impl HttpClient {
         max_body: u64,
         bulk: bool,
     ) -> Result<Fetched, NetError> {
+        let sent = self.send_detailed(url, opts, head, prior, max_body, bulk)?;
+        if sent.status == 304 {
+            return Ok(Fetched::NotModified);
+        }
+        Ok(Fetched::Body { reader: sent.reader, meta: sent.meta })
+    }
+
+    /// Como `send`, mas devolve também o status e o `Content-Range` (a retomada precisa saber se veio 206).
+    fn send_detailed(
+        &self,
+        url: &str,
+        opts: &RequestOpts,
+        head: bool,
+        prior: Option<&RemoteMeta>,
+        max_body: u64,
+        bulk: bool,
+    ) -> Result<Sent, NetError> {
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
             let mut req = if head {
@@ -268,8 +323,14 @@ impl HttpClient {
             if let Some(r) = &opts.referer {
                 req = req.header("Referer", r);
             }
+            if opts.identity_encoding {
+                req = req.header("Accept-Encoding", "identity");
+            }
             if let Some(r) = &opts.range {
                 req = req.header("Range", r);
+                if let Some(validator) = &opts.if_range {
+                    req = req.header("If-Range", validator);
+                }
             }
             if let Some(p) = prior {
                 if let Some(e) = &p.etag {
@@ -294,7 +355,7 @@ impl HttpClient {
                 continue;
             }
             if status == 304 {
-                return Ok(Fetched::NotModified);
+                return Ok(Sent { status, content_range: None, encoded: false, reader: Box::new(std::io::empty()), meta: RemoteMeta::default() });
             }
             if !(200..300).contains(&status) {
                 return Err(NetError::Http(status));
@@ -310,12 +371,18 @@ impl HttpClient {
                 last_modified: h("last-modified"),
                 length: h("content-length").and_then(|v| v.parse().ok()),
             };
+            let content_range = h("content-range");
+            // O ureq descomprime sozinho e, quando o faz, REMOVE `Content-Encoding` e `Content-Length` da resposta; então
+            // a falta de `Content-Length` (ou um `Content-Encoding` que sobrou) indica corpo cujos bytes não são os do
+            // arquivo. Retomada só com tamanho conhecido e corpo cru.
+            let encoded = h("content-encoding").is_some_and(|value| !value.trim().eq_ignore_ascii_case("identity"))
+                || h("content-length").is_none();
             let reader: Box<dyn Read + Send> = if head {
                 Box::new(std::io::empty())
             } else {
                 Box::new(resp.into_body().into_with_config().limit(max_body).reader())
             };
-            return Ok(Fetched::Body { reader, meta });
+            return Ok(Sent { status, content_range, encoded, reader, meta });
         }
         Err(NetError::TooManyRedirects)
     }
@@ -499,19 +566,63 @@ impl HttpClient {
     }
 
     pub fn fetch_xmltv_conditional(&self, url: &str, opts: &RequestOpts, prior: Option<&RemoteMeta>) -> Result<Fetched, NetError> {
-        match self.get_large(url, opts, prior)? {
-            Fetched::NotModified => Ok(Fetched::NotModified),
-            Fetched::Body { reader, meta } => {
-                if prior.is_some_and(|old| (old.etag.is_some() && old.etag == meta.etag)
-                    || (old.last_modified.is_some() && old.last_modified == meta.last_modified
-                        && old.length.is_some() && old.length == meta.length)) {
-                    return Ok(Fetched::NotModified);
-                }
-                let decoded = maybe_gzip_send(BufReader::new(reader)).map_err(|e| map_io(&e))?;
-                Ok(Fetched::Body { reader: decoded, meta })
+        match self.fetch_xmltv_raw(url, opts, prior, None)? {
+            RawXmltv::NotModified => Ok(Fetched::NotModified),
+            RawXmltv::Full { reader, meta, .. } | RawXmltv::Resumed { reader, meta, .. } => {
+                Ok(Fetched::Body { reader: decode_xmltv(reader)?, meta })
             }
         }
     }
+
+    /// GET do XMLTV sem descompressão. Com `resume` pede `Range: bytes=offset-` com `If-Range`: um 206 com
+    /// `Content-Range` completo e coerente (início = offset, fim = total - 1, total igual ao conhecido) vira
+    /// `Resumed`; um 200 (servidor ignorou a faixa ou o arquivo mudou) vira `Full`, para o chamador recomeçar do
+    /// zero; um 206 incoerente é ERRO (nunca vira documento). É sempre UMA conexão por chamada. Pede
+    /// `Accept-Encoding: identity` para que os offsets sejam os do arquivo.
+    pub fn fetch_xmltv_raw(&self, url: &str, opts: &RequestOpts, prior: Option<&RemoteMeta>, resume: Option<ResumePoint<'_>>) -> Result<RawXmltv, NetError> {
+        let mut opts = opts.clone();
+        opts.identity_encoding = true;
+        if let Some(point) = resume {
+            opts.range = Some(format!("bytes={}-", point.offset));
+            opts.if_range = Some(point.validator.to_string());
+        }
+        let sent = self.send_detailed(url, &opts, false, if resume.is_some() { None } else { prior }, u64::MAX / 2, true)?;
+        if sent.status == 304 {
+            return Ok(RawXmltv::NotModified);
+        }
+        if let Some(point) = resume {
+            if sent.status == 206 {
+                let range = sent.content_range.as_deref().and_then(parse_content_range);
+                return match range {
+                    Some((first, last, total)) if first == point.offset && last + 1 == total && !sent.encoded
+                        && point.total.is_none_or(|known| known == total) => Ok(RawXmltv::Resumed { reader: sent.reader, meta: sent.meta, total }),
+                    _ => Err(NetError::Parse("Content-Range incoerente".into())),
+                };
+            }
+        }
+        let meta = sent.meta;
+        // Mesmo guia que o já importado (inclusive depois de um 200 em resposta a uma retomada): nada a reprocessar.
+        if prior.is_some_and(|old| (old.etag.is_some() && old.etag == meta.etag)
+            || (old.last_modified.is_some() && old.last_modified == meta.last_modified
+                && old.length.is_some() && old.length == meta.length)) {
+            return Ok(RawXmltv::NotModified);
+        }
+        Ok(RawXmltv::Full { reader: sent.reader, meta, encoded: sent.encoded })
+    }
+}
+
+/// `Content-Range: bytes A-B/T` completo (total numérico) como `(A, B, T)`.
+fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
+    let rest = value.trim().strip_prefix("bytes")?.trim_start();
+    let (range, total) = rest.split_once('/')?;
+    let (first, last) = range.split_once('-')?;
+    let (first, last, total) = (first.trim().parse().ok()?, last.trim().parse().ok()?, total.trim().parse().ok()?);
+    (first <= last && last < total).then_some((first, last, total))
+}
+
+/// Detecta gzip pelos bytes mágicos e devolve o texto XML.
+pub fn decode_xmltv(reader: Box<dyn Read + Send>) -> Result<Box<dyn BufRead + Send>, NetError> {
+    maybe_gzip_send(BufReader::new(reader)).map_err(|e| map_io(&e))
 }
 
 /// Leitor que falha assim que o sinalizador de cancelamento é acionado.

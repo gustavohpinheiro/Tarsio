@@ -10,8 +10,9 @@ import { loadPrefs, type BlobStore, type Prefs, type Secrets, type Store } from 
 import type { Core } from './engine';
 import { cancellation, type Net } from './net';
 import { recordTiming, timeSync, timingsEnabled, TimingSamples } from './timings';
-import { concatAsync } from './blobs';
+import { concatAsync, isPackedStore } from './blobs';
 import { GuideWorkerPool, type GuideWorkers } from './epg-worker';
+import { clearNoRange, clearPartial, sweepPartials, type PartialStore } from './epg-partial';
 import { importGuideStream, isPausedForPlayback, windowPageKey, EPG_PAGE_SIZE, EPG_RETENTION_FUTURE_SECS, EPG_RETENTION_PAST_SECS } from './epg-stream';
 
 /** O catálogo ou a configuração mudou durante um casamento: um novo casamento já foi (ou será) pedido por quem mudou. */
@@ -323,6 +324,8 @@ export class EpgManager {
     }
     await this.d.blobs.delete(`epg:${id}`);
     await this.deleteWindow(id);
+    await clearPartial(this.partialStore(), id).catch(() => undefined);
+    await clearNoRange(this.partialStore(), id);
     this.d.onUserDataChanged();
     return this.enqueue(async () => {
       const pruned = this.prunedSources();
@@ -343,6 +346,7 @@ export class EpgManager {
     fn.call(this.raw(), id);
     await this.d.blobs.delete(`epg:${id}`);
     await this.deleteWindow(id);
+    await clearPartial(this.partialStore(), id).catch(() => undefined);
     this.d.onUserDataChanged();
     return this.enqueue(async () => {
       await this.rematchSliced();
@@ -576,8 +580,15 @@ export class EpgManager {
    * Pausa do guia: qualquer atualização (também a manual) cede à reprodução. O download solta a conexão
    * e recomeça depois (`yieldOnPause`), sem segurar worker nem a fila do gerenciador.
    */
-  private playbackHooks(signal: AbortSignal): { isPaused: () => boolean; waitResume: () => Promise<void>; yieldOnPause: boolean } {
-    return { isPaused: () => this.d.isPlaying(), waitResume: () => this.untilIdle(signal), yieldOnPause: true };
+  private playbackHooks(signal: AbortSignal): { isPaused: () => boolean; waitResume: () => Promise<void>; yieldOnPause: boolean; partial: PartialStore } {
+    return { isPaused: () => this.d.isPlaying(), waitResume: () => this.untilIdle(signal), yieldOnPause: true, partial: this.partialStore() };
+  }
+
+  /** Parcial do download em disco (bytes crus, sem recompressão do armazenamento empacotado). */
+  private partialStore(): PartialStore {
+    const blobs = this.d.blobs;
+    if (isPackedStore(blobs)) return { put: (key, bytes, signal) => blobs.putStored(key, bytes, signal), get: key => blobs.getStored(key), delete: key => blobs.delete(key), listKeys: prefix => blobs.listKeys(prefix) };
+    return blobs;
   }
 
   /** Espera o fim da reprodução (fora de worker e fila). */
@@ -861,6 +872,8 @@ export class EpgManager {
   }
 
   async autoRefreshDue(force = false): Promise<void> {
+    // Parciais vencidos ou de fontes removidas não ficam ocupando o armazenamento da TV (atualização automática e manual).
+    await sweepPartials(this.partialStore(), this.sources().map(s => s.id), Date.now()).catch(() => undefined);
     this.inferOrigins();
     if (!force && this.d.isPlaying()) return;
     const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});

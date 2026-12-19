@@ -26,6 +26,9 @@ let refreshEpgUrls: string[] = [];
 let refreshProviderEpgUrl: string | null = null;
 let shrinkId = 0;
 const shrinkPending = new Map<number, (allowed: boolean) => void>();
+let guidePartial: IdbBlobStore | null = null;
+/** Parcial do download do guia: bytes brutos direto no IndexedDB (já são gzip/XML; sem recompressão). */
+function partialStore(): IdbBlobStore { if (!guidePartial) guidePartial = new IdbBlobStore(); return guidePartial; }
 if (typeof self.addEventListener === 'function') self.addEventListener('message', (event: MessageEvent) => {
   const m = event.data as { type?: string; id?: number; allowed?: boolean };
   if (m?.type !== 'shrink_response' || typeof m.id !== 'number') return;
@@ -159,7 +162,7 @@ serveWorker(self as unknown as HostPort, {
     epgMaintenance = true;
     try {
       const result = await importGuideStream(raw, new Net({ dev: input.dev }), input, { signal, prefix: 'epg.',
-        isPaused: () => refreshPaused, waitResume: waitRefreshReady, yieldOnPause: true, pauseCpu: false,
+        isPaused: () => refreshPaused, waitResume: waitRefreshReady, yieldOnPause: true, pauseCpu: false, partial: partialStore(),
         onProgress: (loaded, total) => progress('download', total ? 100 * loaded / total : 0) });
       if (result.unchanged || !result.stats || !raw.epg_source_page) return result;
       // A janela útil vai direto do worker para o IndexedDB: não passa pela interface.
