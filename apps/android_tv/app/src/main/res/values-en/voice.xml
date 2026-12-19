@@ -2,4 +2,6 @@
     <string name="voice_search">Voice search</string>
     <string name="voice_notice">Voice recognition is performed by the TV system service. The app receives only the recognized text.</string>
     <string name="voice_unavailable">Voice search is unavailable on this device.</string>
+    <string name="voice_listening">Listening…</string>
+    <string name="voice_permission_rationale">To hear your search, the system needs to use the microphone. Tarsio does not record audio: recognition is done by the device voice service and the app receives only the text.</string>
 </resources>

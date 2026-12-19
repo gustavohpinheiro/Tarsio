@@ -2,4 +2,6 @@
     <string name="voice_search">Búsqueda por voz</string>
     <string name="voice_notice">El reconocimiento de voz lo realiza el servicio del sistema del televisor. La aplicación solo recibe el texto reconocido.</string>
     <string name="voice_unavailable">La búsqueda por voz no está disponible en este dispositivo.</string>
+    <string name="voice_listening">Escuchando…</string>
+    <string name="voice_permission_rationale">Para escuchar tu búsqueda, el sistema necesita usar el micrófono. Tarsio no graba audio: el reconocimiento lo hace el servicio de voz del dispositivo y la aplicación solo recibe el texto.</string>
 </resources>
