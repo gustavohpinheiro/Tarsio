@@ -28,7 +28,7 @@ export function installSamsungVoice(api: VoiceInteraction | undefined, actions: 
       onplay: media('play'), onpause: media('pause'),
       onfastforward: media('forward'), onrewind: media('rewind'),
       onchangeappstate: ((state: string) => {
-        if (state !== 'Search') return false;
+        if (state !== 'Search' || actions.isPlayer()) return false; // no player a busca não tira o usuário do vídeo
         actions.authorize(() => actions.run('search'));
         return true;
       }) as (...args: never[]) => boolean,

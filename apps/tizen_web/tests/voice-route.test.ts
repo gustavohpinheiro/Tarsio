@@ -57,13 +57,20 @@ describe('detecção da voz Samsung', () => {
     const api = { setCallback: (c: typeof callbacks) => { callbacks = c; }, listen: vi.fn() };
     expect(samsungVoiceApi({ webapis: { voiceinteraction: api } })).toBe(api);
     const d = deps('playing');
+    let inPlayer = true;
+    const authorize = vi.fn((a: () => void) => a());
     expect(installSamsungVoice(api, {
-      isPlayer: () => true,
-      authorize: (a) => a(),
+      isPlayer: () => inPlayer,
+      authorize,
       run: (cmd) => { routeVoiceCommand(cmd, d); },
     })).toBe(true);
     expect(callbacks.onpause()).toBe(true);
     expect(callbacks.onrewind()).toBe(true);
+    // no player "procurar" não tira do vídeo (nem mostra o aviso)
+    authorize.mockClear();
+    expect((callbacks.onchangeappstate as (s: string) => boolean)('Search')).toBe(false);
+    expect(authorize).not.toHaveBeenCalled();
+    inPlayer = false;
     expect((callbacks.onchangeappstate as (s: string) => boolean)('Search')).toBe(true);
     expect((callbacks.onchangeappstate as (s: string) => boolean)('Home')).toBe(false);
     expect(d.calls).toEqual(['toggle', `seek:${-VOICE_SEEK_MS}`, 'search']);

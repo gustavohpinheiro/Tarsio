@@ -4,4 +4,6 @@
     <string name="voice_unavailable">Voice search is unavailable on this device.</string>
     <string name="voice_listening">Listening…</string>
     <string name="voice_permission_rationale">To hear your search, the system needs to use the microphone. Tarsio does not record audio: recognition is done by the device voice service and the app receives only the text.</string>
+    <string name="voice_open_settings">Settings</string>
+    <string name="voice_permission_settings">Microphone permission was denied. To use voice search, allow the microphone in the app settings.</string>
 </resources>

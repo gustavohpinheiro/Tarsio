@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  dictate, dictationPending, focusForTyping, langTag, normalizeDictation, nativeVoice,
+  cancelDictation, dictate, dictationPending, focusForTyping, langTag, normalizeDictation, nativeVoice,
   resetDictationForTests, voiceSupported, type NativeVoice, type VoiceHost,
 } from '../src/input/dictation';
 
@@ -92,6 +92,23 @@ describe('ponte do ditado', () => {
     vi.advanceTimersByTime(1000);
     expect(await p).toEqual({ status: 'error', text: '' });
     expect(cancel).toHaveBeenCalledOnce();
+  });
+});
+
+describe('cancelamento do ditado', () => {
+  it('cancelDictation avisa o casco e encerra o pedido como cancel', async () => {
+    const cancel = vi.fn();
+    const { win } = fakeHost({ cancel });
+    const p = dictate('en', win);
+    cancelDictation(win);
+    expect(await p).toEqual({ status: 'cancel', text: '' });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(dictationPending()).toBe(false);
+  });
+  it('sem ditado em andamento não faz nada', () => {
+    const cancel = vi.fn();
+    cancelDictation(fakeHost({ cancel }).win);
+    expect(cancel).not.toHaveBeenCalled();
   });
 });
 

@@ -118,6 +118,13 @@ export function dictate(lang: Lang, win: VoiceHost | undefined = host(), timeout
   });
 }
 
+/** Desiste do ditado em andamento (a tela da Busca saiu de cena, o app foi para segundo plano): avisa o casco e encerra como `cancel`. */
+export function cancelDictation(win: VoiceHost | undefined = host()): void {
+  if (!pending) return;
+  try { nativeVoice(win)?.cancel?.(); } catch { /* casco sem cancelamento */ }
+  pending?.done({ status: 'cancel', text: '' });
+}
+
 /** Há um ditado em andamento? (a tela evita abrir o aviso/duplicar o pedido) */
 export function dictationPending(): boolean {
   return pending !== null;

@@ -4,4 +4,6 @@
     <string name="voice_unavailable">Busca por voz indisponível neste aparelho.</string>
     <string name="voice_listening">Ouvindo…</string>
     <string name="voice_permission_rationale">Para ouvir sua busca, o sistema precisa usar o microfone. O Tarsio não grava áudio: o reconhecimento é do serviço de voz do aparelho e o aplicativo recebe somente o texto.</string>
+    <string name="voice_open_settings">Configurações</string>
+    <string name="voice_permission_settings">A permissão do microfone foi negada. Para usar a busca por voz, libere o microfone nas configurações do aplicativo.</string>
 </resources>

@@ -4,8 +4,11 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -34,6 +37,8 @@ class VoiceController(
     private var pendingLang = "en-US"
     private var recognizer: SpeechRecognizer? = null
     private var rationale: AlertDialog? = null
+    private var viaIntent = false
+    @Volatile private var cachedRoute: VoiceRoute? = null
 
     private val intentLauncher = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val id = pendingId ?: return@registerForActivityResult
@@ -49,10 +54,17 @@ class VoiceController(
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
         .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
 
-    private fun route(): VoiceRoute = VoicePlan.choose(
+    private fun computeRoute(): VoiceRoute = VoicePlan.choose(
         hasIntentActivity = speechIntent(pendingLang).resolveActivity(activity.packageManager) != null,
         recognizerAvailable = SpeechRecognizer.isRecognitionAvailable(activity),
     )
+
+    /** Consulta o sistema uma vez e guarda (a página pergunta ao abrir a Busca; [refreshAvailability] renova ao voltar ao app). */
+    private fun route(): VoiceRoute = cachedRoute ?: computeRoute().also { cachedRoute = it }
+
+    fun refreshAvailability() {
+        cachedRoute = null
+    }
 
     override fun isAvailable(): Boolean = route() != VoiceRoute.NONE
 
@@ -62,8 +74,10 @@ class VoiceController(
         pendingLang = lang
         when (route()) {
             VoiceRoute.INTENT -> try {
+                viaIntent = true
                 intentLauncher.launch(speechIntent(lang))
             } catch (_: ActivityNotFoundException) {
+                cachedRoute = null
                 finish(id, VoiceOutcome.UNAVAILABLE)
             }
             VoiceRoute.RECOGNIZER -> ensurePermissionThenListen(id)
@@ -75,19 +89,52 @@ class VoiceController(
         pendingId?.let { finish(it, VoiceOutcome.CANCEL) }
     }
 
-    /** Primeiro uso do caminho direto: explica, só então pede o microfone. */
+    /**
+     * O app saiu de cena: encerra o ditado direto e a explicação de permissão. A tela de voz do sistema fica de fora, pois
+     * ela mesma coloca o app em segundo plano e devolve o resultado depois.
+     */
+    fun onActivityStop() {
+        if (!viaIntent) cancel()
+    }
+
+    /** Primeiro uso do caminho direto: explica, só então pede o microfone; negado de vez, oferece as configurações. */
     private fun ensurePermissionThenListen(id: Int) {
-        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            listen(id)
-            return
+        val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val step = VoicePlan.micStep(
+            granted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+            askedBefore = prefs.getBoolean(KEY_MIC_ASKED, false),
+            canAskAgain = activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO),
+        )
+        when (step) {
+            MicStep.LISTEN -> listen(id)
+            MicStep.EXPLAIN_AND_ASK -> rationale = AlertDialog.Builder(activity)
+                .setTitle(R.string.voice_search)
+                .setMessage(R.string.voice_permission_rationale)
+                .setPositiveButton(android.R.string.ok) { _, _ ->
+                    prefs.edit().putBoolean(KEY_MIC_ASKED, true).apply()
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> finish(id, VoiceOutcome.CANCEL) }
+                .setOnCancelListener { finish(id, VoiceOutcome.CANCEL) }
+                .show()
+            MicStep.OPEN_SETTINGS -> rationale = AlertDialog.Builder(activity)
+                .setTitle(R.string.voice_search)
+                .setMessage(R.string.voice_permission_settings)
+                .setPositiveButton(R.string.voice_open_settings) { _, _ ->
+                    try {
+                        activity.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)),
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        // TV sem a tela de configurações do app: a página avisa que falta a permissão
+                        finish(id, VoiceOutcome.DENIED)
+                    }
+                    finish(id, VoiceOutcome.CANCEL)
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> finish(id, VoiceOutcome.DENIED) }
+                .setOnCancelListener { finish(id, VoiceOutcome.DENIED) }
+                .show()
         }
-        rationale = AlertDialog.Builder(activity)
-            .setTitle(R.string.voice_search)
-            .setMessage(R.string.voice_permission_rationale)
-            .setPositiveButton(android.R.string.ok) { _, _ -> permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> finish(id, VoiceOutcome.CANCEL) }
-            .setOnCancelListener { finish(id, VoiceOutcome.CANCEL) }
-            .show()
     }
 
     private fun listen(id: Int) {
@@ -122,6 +169,7 @@ class VoiceController(
     private fun finish(id: Int, outcome: VoiceOutcome) {
         if (pendingId != id) return
         pendingId = null
+        viaIntent = false
         dismissRecognizer()
         emit(id, outcome)
     }
@@ -155,5 +203,7 @@ class VoiceController(
 
     private companion object {
         const val KEYBOARD_DELAY_MS = 120L
+        const val PREFS = "voice"
+        const val KEY_MIC_ASKED = "mic_asked"
     }
 }

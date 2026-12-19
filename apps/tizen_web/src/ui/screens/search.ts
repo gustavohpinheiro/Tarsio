@@ -5,7 +5,7 @@
 
 import type { LogicalKey } from '../../input/keys';
 import { usesSystemKeyboard } from '../../core/platform';
-import { dictate, voiceSupported } from '../../input/dictation';
+import { cancelDictation, dictate, voiceSupported } from '../../input/dictation';
 import { withVoiceNotice } from '../voice-notice';
 import { subscribeBootStages } from '../../core/boot-metrics';
 import type { Item } from '../../types';
@@ -127,6 +127,7 @@ export class SearchScreen extends MainScreen {
   }
 
   onHide(): void {
+    cancelDictation();
     this.field.stopEdit();
     this.unsubscribeLoading?.();
   }

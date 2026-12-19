@@ -209,12 +209,14 @@ open class WebShellActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        voice.onActivityStop()
         web.onPause()
         player.release()
     }
 
     override fun onStart() {
         super.onStart()
+        voice.refreshAvailability()
         web.onResume()
     }
 

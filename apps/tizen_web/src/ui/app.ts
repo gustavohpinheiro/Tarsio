@@ -90,7 +90,7 @@ export class App implements Ctx {
   private ui = document.getElementById('ui') as HTMLElement;
   private screen: Screen | null = null;
   private screenKey = '';
-  private voiceRequested = false;
+  private voiceGeneration = -1;
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private detailHistory: Screen[] = [];
@@ -1047,17 +1047,20 @@ export class App implements Ctx {
   /** Abre a Busca e, onde há microfone (casco Android), já começa a ouvir; nos demais, só abre a Busca. */
   openVoiceSearch(): void {
     if (this.modal.open) return;
+    // com o player aberto a tecla de voz/comando de busca não tira o usuário do vídeo
+    if (this.core.snapshot().screen === 'player') return;
     const sc = this.screen as (Screen & { speak?: () => void }) | null;
     if (!voiceSupported()) { this.go('search'); return; }
     if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return; }
-    this.voiceRequested = true;
+    // o pedido vale só para a navegação que o criou: outra navegação (ou abertura manual da Busca) o invalida
+    this.voiceGeneration = this.navigationGeneration + 1;
     this.go('search');
   }
 
   /** A Busca recém-aberta consulta (uma vez) se foi aberta por voz. */
   takeVoiceRequest(): boolean {
-    const r = this.voiceRequested;
-    this.voiceRequested = false;
+    const r = this.voiceGeneration === this.navigationGeneration;
+    this.voiceGeneration = -1;
     return r;
   }
 

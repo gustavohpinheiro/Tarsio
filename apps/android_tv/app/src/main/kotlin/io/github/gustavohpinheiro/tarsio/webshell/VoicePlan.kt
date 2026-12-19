@@ -24,8 +24,27 @@ enum class VoiceRoute {
     NONE,
 }
 
+/** Passo para obter o microfone no caminho direto. */
+enum class MicStep {
+    /** Já concedida. */
+    LISTEN,
+
+    /** Primeira vez (ou o sistema ainda aceita perguntar): explica e pede. */
+    EXPLAIN_AND_ASK,
+
+    /** Negada de vez (o sistema não mostra mais o pedido): oferece abrir as configurações do app. */
+    OPEN_SETTINGS,
+}
+
 /** Decisões puras da voz do casco web (testáveis na JVM). */
 object VoicePlan {
+    /** `askedBefore`: o app já pediu a permissão alguma vez; `canAskAgain`: `shouldShowRequestPermissionRationale`. */
+    fun micStep(granted: Boolean, askedBefore: Boolean, canAskAgain: Boolean): MicStep = when {
+        granted -> MicStep.LISTEN
+        askedBefore && !canAskAgain -> MicStep.OPEN_SETTINGS
+        else -> MicStep.EXPLAIN_AND_ASK
+    }
+
     /** A tela do sistema é preferida: sem permissão de microfone no app e com a interface de voz da TV. */
     fun choose(hasIntentActivity: Boolean, recognizerAvailable: Boolean): VoiceRoute = when {
         hasIntentActivity -> VoiceRoute.INTENT

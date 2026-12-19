@@ -18,8 +18,15 @@ class VoiceTest {
     }
 
     @Test
-    fun `idioma so aceita etiqueta simples`() {
-        assertEquals("pt-BR", VoicePlan.cleanLang("pt-BR"))
+    fun `permissao do microfone, explica na primeira vez e oferece as configuracoes quando negada de vez`() {
+        assertEquals(MicStep.LISTEN, VoicePlan.micStep(granted = true, askedBefore = true, canAskAgain = false))
+        assertEquals(MicStep.EXPLAIN_AND_ASK, VoicePlan.micStep(granted = false, askedBefore = false, canAskAgain = false))
+        assertEquals(MicStep.EXPLAIN_AND_ASK, VoicePlan.micStep(granted = false, askedBefore = true, canAskAgain = true))
+        assertEquals(MicStep.OPEN_SETTINGS, VoicePlan.micStep(granted = false, askedBefore = true, canAskAgain = false))
+    }
+
+    @Test
+    fun `idioma so aceita etiqueta simples`() {        assertEquals("pt-BR", VoicePlan.cleanLang("pt-BR"))
         assertEquals("es", VoicePlan.cleanLang("es"))
         assertEquals("en-US", VoicePlan.cleanLang("\"; alert(1)//"))
         assertEquals("en-US", VoicePlan.cleanLang(""))
