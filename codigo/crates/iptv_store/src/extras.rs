@@ -152,14 +152,22 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// O índice de busca está pronto e serve para achar títulos? (`needs_fts` pendente = ainda não.)
+    pub fn title_index_ready(&self) -> Result<bool> {
+        Ok(self.get_setting("needs_fts")?.as_deref() != Some("1"))
+    }
+
     /// Candidatos a "outra versão" de um título: itens da geração atual cujo nome (dobrado) contém
-    /// todas as palavras de `folded_title`, pela ordem do provedor. Usa o índice FTS5 (nenhuma
-    /// varredura do catálogo); quem chama confere a chave exata do título (`versions::title_key`).
-    /// Categorias ocultas ou bloqueadas ficam de fora, como nas páginas.
-    fn title_candidates<T>(&self, kind: CategoryKind, cols: &str, (source_id, folded_title, limit): (&str, &str, usize), map: RowMap<T>) -> Result<Vec<T>> {
-        let Some(m) = fts_match(folded_title) else {
+    /// as palavras de `folded_title` inteiras e em sequência (consulta de frase, sem prefixos), pela
+    /// ordem do provedor, em páginas (`limit`/`offset`). Usa o índice FTS5 (nenhuma varredura do
+    /// catálogo); quem chama confere a chave exata do título (`versions::title_key`) e continua
+    /// paginando enquanto a página vier cheia. Categorias ocultas ou bloqueadas ficam de fora.
+    fn title_candidates<T>(&self, kind: CategoryKind, cols: &str, (source_id, folded_title, limit, offset): (&str, &str, usize, usize), map: RowMap<T>) -> Result<Vec<T>> {
+        let words: Vec<String> = fold(folded_title).split_whitespace().map(str::to_owned).collect();
+        if words.is_empty() {
             return Ok(Vec::new());
-        };
+        }
+        let m = format!("\"{}\"", words.join(" "));
         let table = table_of(kind);
         let fts = fts_table(kind);
         let inner = format!(
@@ -173,28 +181,28 @@ impl Store {
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
                        AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
              ORDER BY ch.position
-             LIMIT ?3",
+             LIMIT ?3 OFFSET ?4",
             kind_s = cat_kind_str(kind)
         );
         let sql = expanded(cols, &inner);
         let mut st = self.conn.prepare_cached(&sql)?;
-        let rows = st.query_map(params![source_id, m, limit as i64], map)?;
+        let rows = st.query_map(params![source_id, m, limit as i64, offset as i64], map)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Canais cujo nome tem todas as palavras de `folded_title` (ver `title_candidates`).
-    pub fn channels_matching_title(&self, source_id: &str, folded_title: &str, limit: usize) -> Result<Vec<Channel>> {
-        self.title_candidates(CategoryKind::Live, CHANNEL_COLS, (source_id, folded_title, limit), channel_from_row)
+    pub fn channels_matching_title(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize) -> Result<Vec<Channel>> {
+        self.title_candidates(CategoryKind::Live, CHANNEL_COLS, (source_id, folded_title, limit, offset), channel_from_row)
     }
 
     /// Filmes cujo título tem todas as palavras de `folded_title` (ver `title_candidates`).
-    pub fn vod_matching_title(&self, source_id: &str, folded_title: &str, limit: usize) -> Result<Vec<Vod>> {
-        self.title_candidates(CategoryKind::Vod, VOD_COLS, (source_id, folded_title, limit), vod_from_row)
+    pub fn vod_matching_title(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize) -> Result<Vec<Vod>> {
+        self.title_candidates(CategoryKind::Vod, VOD_COLS, (source_id, folded_title, limit, offset), vod_from_row)
     }
 
     /// Séries cujo título tem todas as palavras de `folded_title` (ver `title_candidates`).
-    pub fn series_matching_title(&self, source_id: &str, folded_title: &str, limit: usize) -> Result<Vec<Series>> {
-        self.title_candidates(CategoryKind::Series, SERIES_COLS, (source_id, folded_title, limit), series_from_row)
+    pub fn series_matching_title(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize) -> Result<Vec<Series>> {
+        self.title_candidates(CategoryKind::Series, SERIES_COLS, (source_id, folded_title, limit, offset), series_from_row)
     }
 
     /// Busca canais por nome (sem acentos/caixa); prefixos primeiro, depois pela ordem da lista.

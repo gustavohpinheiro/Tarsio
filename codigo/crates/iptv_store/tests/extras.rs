@@ -195,3 +195,30 @@ fn busca_em_categoria_oculta_continua_vazia() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn candidatos_de_titulo_sao_a_frase_exata_e_paginam() {
+    let mut st = Store::open_in_memory().unwrap();
+    st.add_source(&source()).unwrap();
+    let mut cat = Catalog::from_m3u_channels(Vec::new());
+    let vod = |id: String, title: String| Vod {
+        id, source_id: "s1".into(), title, cover: None, plot: None, year: Some(2001), rating: None,
+        duration_secs: None, container: None, category_id: None, url: "http://exemplo.invalid/v".into(),
+    };
+    for n in 0..700 {
+        cat.vod.push(vod(format!("v{n}"), format!("Casa Azul {n}")));
+    }
+    cat.vod.push(vod("alvo".into(), "Casa Azul".into()));
+    cat.vod.push(vod("outro".into(), "Azul Casa".into()));
+    st.refresh_source("s1", &cat).unwrap();
+    assert!(st.title_index_ready().unwrap());
+    // a frase "casa azul" casa 701 linhas, em páginas ordenadas por posição
+    let first = st.vod_matching_title("s1", "casa azul", 500, 0).unwrap();
+    assert_eq!(first.len(), 500);
+    let second = st.vod_matching_title("s1", "casa azul", 500, 500).unwrap();
+    assert_eq!(second.len(), 201);
+    assert_eq!(second.last().unwrap().id, "alvo");
+    // palavra incompleta (prefixo) e texto sem palavras não casam
+    assert!(st.vod_matching_title("s1", "cas", 500, 0).unwrap().is_empty());
+    assert!(st.vod_matching_title("s1", "   ", 500, 0).unwrap().is_empty());
+}

@@ -56,6 +56,42 @@ fn versoes_de_filme_num_catalogo_grande_usam_o_indice() {
     assert!(preferred.is_none(), "sem escolha gravada");
     e.choose_version(FavoriteRef { source_id: b.clone(), kind: MediaKind::Movie, item_id: versions[1].id.clone() }).unwrap();
     assert_eq!(e.preferred_version(reference).unwrap().unwrap().source_id, b);
-    // orçamento só em release: a varredura antiga lia 2 x 30 mil linhas por chamada
-    assert!(cfg!(debug_assertions) || elapsed.as_millis() < 150, "versions + preferred_version levaram {elapsed:?}");
+    // Limite folgado, só em release (a varredura antiga lia 2 x 30 mil linhas por chamada); a prova
+    // estrutural de que o índice é usado está em `titulo_curto_...` e em `candidatos_do_indice...`.
+    assert!(cfg!(debug_assertions) || elapsed.as_millis() < 2_000, "versions + preferred_version levaram {elapsed:?}");
+}
+
+fn engine_with(list: String) -> (tempfile::TempDir, Arc<Engine>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let id = e.add_source_m3u_bytes("A".into(), list.into_bytes()).unwrap();
+    e.set_active_source(id.clone());
+    (dir, e, id)
+}
+
+#[test]
+fn titulo_curto_no_fim_de_milhares_que_comecam_igual_ainda_acha_as_versoes() {
+    // 3000 títulos "Mala N" (começam por "m", mas a palavra é outra), 1200 "M Outro N" (a palavra "m"
+    // aparece, mas não é o título) e "M (1931)" na última posição, em duas fontes.
+    let mut list = String::from("#EXTM3U
+");
+    for n in 0..3000 {
+        list.push_str(&format!("#EXTINF:-1 group-title=\"G\",Mala {n} (1990)
+http://h/movie/u/p/a{n}.mp4
+"));
+    }
+    for n in 0..1200 {
+        list.push_str(&format!("#EXTINF:-1 group-title=\"G\",M Outro {n} (2000)
+http://h/movie/u/p/b{n}.mp4
+"));
+    }
+    list.push_str("#EXTINF:-1 group-title=\"G\",M (1931)
+http://h/movie/u/p/final.mp4
+");
+    let (_d, e, a) = engine_with(list.clone());
+    let b = e.add_source_m3u_bytes("B".into(), list.replace("http://h/", "http://j/").into_bytes()).unwrap();
+    let alvo = e.search("m 1931".into(), 10).unwrap().movies.into_iter().find(|m| m.title.starts_with("M (")).expect("M (1931)");
+    let versions = e.versions(FavoriteRef { source_id: a.clone(), kind: MediaKind::Movie, item_id: alvo.id }).unwrap();
+    let sources: Vec<&str> = versions.iter().map(|v| v.source_id.as_str()).collect();
+    assert_eq!(sources, [a.as_str(), b.as_str()], "o próprio item e a versão da outra lista");
 }

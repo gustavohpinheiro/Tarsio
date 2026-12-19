@@ -49,8 +49,8 @@ pub use types::*;
 
 uniffi::setup_scaffolding!();
 
-/// Teto de candidatos que o índice de busca devolve por fonte ao procurar outras versões de um título.
-const VERSION_CANDIDATES_LIMIT: usize = 2000;
+/// Tamanho da página ao procurar outras versões de um título (índice ou varredura).
+const VERSION_PAGE: usize = 500;
 
 const SETTING_ACTIVE_SOURCE: &str = "active_source";
 const SETTING_EPG_URL: &str = "epg_url";
@@ -954,16 +954,33 @@ impl Engine {
             let Some(key) = key else { return Ok(Vec::new()); };
             let mut result = Vec::new();
             let selection = st.source_selection()?;
+            // frase do índice de busca; sem índice pronto ou com título vazio após o fold, varre como antes
+            let indexed = st.title_index_ready()? && key.1.chars().any(char::is_alphanumeric);
             for source in st.sources()? {
                 if !selection.enabled(&source.id) { continue; }
-                // candidatos pelo índice de busca (palavras do título); a chave exata confere depois
-                let values: Vec<MediaItem> = match item.kind {
-                    MediaKind::Live => st.channels_matching_title(&source.id, &key.1, VERSION_CANDIDATES_LIMIT)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Live, &v.name, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Live, v.category_id.as_deref())).map(|v| MediaItem::from_channel(v, false)).collect(),
-                    MediaKind::Movie => st.vod_matching_title(&source.id, &key.1, VERSION_CANDIDATES_LIMIT)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Vod, &v.title, v.year).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Vod, v.category_id.as_deref())).map(|v| MediaItem::from_vod(v, false, 0)).collect(),
-                    MediaKind::Series => st.series_matching_title(&source.id, &key.1, VERSION_CANDIDATES_LIMIT)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Series, &v.title, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Series, v.category_id.as_deref())).map(|v| MediaItem::from_series(v, false)).collect(),
-                    MediaKind::Episode => Vec::new(),
-                };
-                result.extend(values);
+                let mut offset = 0;
+                loop {
+                    // (linhas lidas, versões que passam na chave exata e no filtro de categoria)
+                    let (read, values): (usize, Vec<MediaItem>) = match item.kind {
+                        MediaKind::Live => {
+                            let rows = if indexed { st.channels_matching_title(&source.id, &key.1, VERSION_PAGE, offset)? } else { st.channels_page(&source.id, None, offset, VERSION_PAGE)? };
+                            (rows.len(), rows.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Live, &v.name, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Live, v.category_id.as_deref())).map(|v| MediaItem::from_channel(v, false)).collect())
+                        }
+                        MediaKind::Movie => {
+                            let rows = if indexed { st.vod_matching_title(&source.id, &key.1, VERSION_PAGE, offset)? } else { st.vod_page(&source.id, None, offset, VERSION_PAGE)? };
+                            (rows.len(), rows.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Vod, &v.title, v.year).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Vod, v.category_id.as_deref())).map(|v| MediaItem::from_vod(v, false, 0)).collect())
+                        }
+                        MediaKind::Series => {
+                            let rows = if indexed { st.series_matching_title(&source.id, &key.1, VERSION_PAGE, offset)? } else { st.series_page(&source.id, None, offset, VERSION_PAGE)? };
+                            (rows.len(), rows.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Series, &v.title, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Series, v.category_id.as_deref())).map(|v| MediaItem::from_series(v, false)).collect())
+                        }
+                        MediaKind::Episode => (0, Vec::new()),
+                    };
+                    result.extend(values);
+                    // o índice pagina até a página não encher; a varredura, até o fim do catálogo
+                    if read < VERSION_PAGE { break; }
+                    offset += VERSION_PAGE;
+                }
             }
             Ok(result)
         }).map_err(Into::into)
