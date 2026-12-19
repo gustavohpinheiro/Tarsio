@@ -372,3 +372,67 @@ fn recomendacao_do_perfil_infantil_respeita_o_acesso() {
     e.load_vod_info("s:2", &detalhe("D", "A"), 1_000).unwrap();
     assert_eq!(ids(&recomendar(&mut e, 1_001, &[])), vec!["s:2"]);
 }
+
+#[test]
+fn votos_antigos_de_outros_perfis_migram_com_data_em_profile_data() {
+    let mut e = Engine::new();
+    e.load_user_json(
+        r#"{"votes":{"x":1},"profile_data":{"ana":{"votes":{"a":1,"b":-1}},"bia":{"votes":{"c":[1,777]}}}}"#,
+    )
+    .unwrap();
+    // x (perfil ativo) + a, b (ana, formato antigo); c já tem data
+    assert_eq!(e.stamp_undated_votes(5_000), 3);
+    assert_eq!(e.stamp_undated_votes(6_000), 0, "só datou uma vez");
+    let salvo: Value = serde_json::from_str(&e.user_json()).unwrap();
+    assert_eq!(salvo["votes"], json!({"x": [1, 5000]}));
+    assert_eq!(salvo["profile_data"]["ana"]["votes"], json!({"a": [1, 5000], "b": [-1, 5000]}));
+    assert_eq!(salvo["profile_data"]["bia"]["votes"], json!({"c": [1, 777]}), "voto com data não muda");
+    let mut outro = Engine::new();
+    outro.load_user_json(&e.user_json()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&outro.user_json()).unwrap()["profile_data"], salvo["profile_data"]);
+}
+
+#[test]
+fn deslike_numa_versao_exclui_as_outras_versoes_do_titulo() {
+    let lista = |host: &str, extra: &str| {
+        format!("#EXTM3U\n#EXTINF:-1 group-title=\"F\",Arvore (2020) HD\nhttp://{host}/movie/arvore.mp4\n#EXTINF:-1 group-title=\"F\",Floresta (2019)\nhttp://{host}/movie/floresta.mp4\n{extra}")
+    };
+    let gosto = "#EXTINF:-1 group-title=\"F\",Alfa (2018)
+http://x.test/movie/alfa.mp4
+#EXTINF:-1 group-title=\"F\",Beta (2017)
+http://x.test/movie/beta.mp4
+#EXTINF:-1 group-title=\"F\",Gama (2016)
+http://x.test/movie/gama.mp4
+";
+    let preparar = || {
+        let mut e = Engine::new();
+        e.load_m3u("a", lista("x.test", gosto).as_bytes(), None).unwrap();
+        e.load_m3u("b", lista("y.test", "").as_bytes(), None).unwrap();
+        e
+    };
+    let id_de = |e: &Engine, nome: &str| {
+        e.items_page("vod", "", 0, 10).unwrap()["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().starts_with(nome)).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let recomendar = |e: &mut Engine| {
+        e.recommendations_begin(2_000, &[]);
+        let total = e.recommendations_total();
+        e.recommendations_step(0, total.max(1));
+        e.recommendations_finish().as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // controle: sem o 👎 a árvore aparece entre as recomendações
+    let mut e = preparar();
+    for nome in ["Alfa", "Beta", "Gama"] {
+        let gosto_id = id_de(&e, nome);
+        e.toggle_vote(&gosto_id, 1, 1_000);
+    }
+    assert!(recomendar(&mut e).iter().any(|n| n.starts_with("Arvore")));
+    // 👎 numa versão (lista a): nenhuma versão da árvore volta, nem a da lista b
+    let arvore = id_de(&e, "Arvore");
+    let versoes = e.versions(&arvore).unwrap();
+    assert_eq!(versoes.as_array().unwrap().len(), 2);
+    let da_lista_a = versoes.as_array().unwrap().iter().find(|v| v["source"] == "a").unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(e.toggle_vote(&da_lista_a, -1, 1_500), -1);
+    let nomes = recomendar(&mut e);
+    assert!(!nomes.iter().any(|n| n.starts_with("Arvore")), "{nomes:?}");
+    assert!(nomes.iter().any(|n| n.starts_with("Floresta")), "o resto continua: {nomes:?}");
+}

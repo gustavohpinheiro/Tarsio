@@ -72,6 +72,25 @@ mod access_cache_tests {
     use super::*;
 
     #[test]
+    fn poda_lru_do_cache_de_metadados_limpa_os_creditos_do_titulo_expulso() {
+        let mut e = Engine::new();
+        let with_director = || {
+            let mut meta = MediaMetadata::empty(iptv_core::metadata::MetadataKind::Vod, 1);
+            meta.directors = vec!["Diretora Exemplo".into()];
+            meta
+        };
+        e.put_metadata("primeiro".into(), with_director(), 1);
+        assert!(!e.credits_of("primeiro", false).is_empty());
+        assert!(e.taste_credits.borrow().contains_key("primeiro"));
+        // o mais antigo (acesso em 1) sai quando o cache passa do limite
+        for n in 0..iptv_core::metadata::METADATA_MAX_ENTRIES {
+            e.put_metadata(format!("outro{n}"), with_director(), 10 + n as i64);
+        }
+        assert!(e.metadata_cache.peek("primeiro", None).is_none(), "expulso pela poda LRU");
+        assert!(!e.taste_credits.borrow().contains_key("primeiro"), "créditos do expulso saem junto");
+    }
+
+    #[test]
     fn avatar_perfil_antigo_e_serializacao() {
         let old: Profile = serde_json::from_str(r#"{"id":"old","name":"Antigo"}"#).unwrap();
         assert!(old.avatar.is_none());
@@ -5214,7 +5233,10 @@ impl Engine {
         } else {
             self.anonymous_metadata.remove(&id);
         }
-        self.metadata_cache.put(id, meta, now);
+        // o título que a poda LRU expulsou também perde os créditos guardados
+        let evicted = self.metadata_cache.put_evicting(id, meta, now);
+        let credits = self.taste_credits.get_mut();
+        for gone in &evicted { credits.remove(gone); }
     }
 
     /// Elenco e direção do título, vindos do que o TMDb/provedor já entregou (nenhuma consulta).
@@ -5410,6 +5432,11 @@ impl Engine {
             .chain(self.user.recommendation_history.keys())
         {
             ranker.exclude(id.clone());
+        }
+        // 👎 numa versão vale para o título: as outras versões (outras listas) também ficam fora
+        let disliked: Vec<String> = self.user.votes.iter().filter(|(_, v)| v.value < 0).map(|(id, _)| id.clone()).collect();
+        for id in &disliked {
+            for sibling in self.version_siblings(id) { ranker.exclude(sibling); }
         }
         for (id, p) in &self.user.progress {
             if p.dur > 0 && p.pos as f64 / p.dur as f64 >= 0.9 {

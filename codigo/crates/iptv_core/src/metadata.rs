@@ -1125,13 +1125,18 @@ impl MetadataCache {
         self.entries.get(id)
     }
 
-    pub fn put(&mut self, id: String, mut meta: MediaMetadata, now: i64) {
+    pub fn put(&mut self, id: String, meta: MediaMetadata, now: i64) {
+        self.put_evicting(id, meta, now);
+    }
+
+    /// Como `put`, devolvendo os ids que a poda LRU expulsou (para quem guarda dados derivados deles).
+    pub fn put_evicting(&mut self, id: String, mut meta: MediaMetadata, now: i64) -> Vec<String> {
         meta.last_accessed = now;
         if meta.fetched_at <= 0 {
             meta.fetched_at = now;
         }
         self.entries.insert(id, meta);
-        self.prune();
+        self.prune()
     }
 
     pub fn remove_prefix(&mut self, source_prefix: &str) {
@@ -1142,11 +1147,12 @@ impl MetadataCache {
         serde_json::to_string(m).map_or(256, |s| s.len() + 32)
     }
 
-    fn prune(&mut self) {
+    fn prune(&mut self) -> Vec<String> {
+        let mut evicted = Vec::new();
         if self.entries.len() <= self.max_entries {
             let total: usize = self.entries.values().map(Self::approx_bytes).sum();
             if total <= self.max_bytes {
-                return;
+                return evicted;
             }
         }
         let mut order: Vec<(String, i64, usize)> = self
@@ -1163,9 +1169,11 @@ impl MetadataCache {
                 break;
             }
             self.entries.remove(&k);
+            evicted.push(k);
             count = count.saturating_sub(1);
             total = total.saturating_sub(b);
         }
+        evicted
     }
 
     pub fn export_json(&self) -> String {
