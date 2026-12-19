@@ -133,7 +133,7 @@ class ThemeLocaleFormattingTests {
         assertEquals("MS", initialsOf("Maria Silva"))
         assertEquals("MA", initialsOf("Madonna"))
         assertEquals("https://image.tmdb.org/t/p/w185/abc.jpg", tmdbImageUrl("/abc.jpg", "w185"))
-        assertEquals("https://exemplo/x.png", tmdbImageUrl("https://exemplo/x.png", "w185"))
+        assertEquals("https://cdn.invalid/x.png", tmdbImageUrl("https://cdn.invalid/x.png", "w185"))
 
         val src = SourceInfo("s1", "Minha Lista", SourceType.M3U_URL, "http://x", null, null, null, false, null, null)
         val never = formatHomeSync(listOf(src), emptyMap(), "pt-BR", "nunca", { "em $it" }, { it }, { "+$it" })

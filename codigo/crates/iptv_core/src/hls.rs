@@ -229,7 +229,7 @@ mod tests {
     fn nome_da_url_pula_nomes_genericos_e_cai_no_host() {
         assert_eq!(name_from_url(&u("http://c.invalid/live/Canal%20Um/master.m3u8")), "Canal Um");
         assert_eq!(name_from_url(&u("http://c.invalid/index.m3u8")), "c.invalid");
-        assert_eq!(name_from_url(&u("http://c.invalid/tv_cultura-hd.m3u8?token=x")), "Canal Exemplo hd");
+        assert_eq!(name_from_url(&u("http://c.invalid/tv_serra-hd.m3u8?token=x")), "tv serra hd");
     }
 
     #[test]

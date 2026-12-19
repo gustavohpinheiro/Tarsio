@@ -77,7 +77,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("[BR] Aurora (Alt)", "aurora"),
         ("|BR| São Paulo FHD +1", "sao paulo"),
         ("ESPORTES | Quadra 2 4K", "quadra 2"),
-        ("001 - BR | Canal Exemplo H265", "band"),
+        ("001 - BR | Faixa HD H265", "faixa"),
         ("012. VEGA [FHD]", "vega"),
         ("CH 50 - Orion TV H.265", "orion"),
         ("#07 [PT] RTP 1 HEVC", "rtp 1"),
@@ -91,7 +91,7 @@ fn normalizacao_cobre_prefixos_sufixos_ufs_e_preserva_nomes() {
         ("RJ - Orion TV HD", "rj orion"),
         ("MG - VEGA Montanhas", "mg vega montanhas"),
         ("(RJ) Aurora", "rj aurora"),
-        ("(SP) Band", "sp band"),
+        ("(SP) Faixa", "sp faixa"),
         ("BR | ARENA | 2", "arena 2"),
         ("[ZETA 2] ZETA", "zeta 2 zeta"),
     ];
@@ -106,8 +106,8 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
     let epg = vec![
         epg_ch("Aurora.BR", &["Aurora"], 10),
         epg_ch("vega.hd.br", &["VEGA"], 10),
-        epg_ch("band_exato", &["Canal Exemplo"], 10),
-        epg_ch("band_limpo", &["Band"], 10),
+        epg_ch("faixa_exato", &["Faixa HD"], 10),
+        epg_ch("faixa_limpo", &["Faixa"], 10),
         epg_ch("record_sp", &["Record Sao Paulo"], 10),
         epg_ch("esporte_fuzzy", &["Canal Exemplo Esporte Premium"], 10),
         epg_ch("manual_target", &["Alvo Manual"], 5),
@@ -120,10 +120,10 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
         chan("c_id_exact", "Qualquer Coisa", Some("Aurora.BR"), None),
         // 2: tvg-id normalizado (case + pontuação + sufixo HD no tvg-id)
         chan("c_id_norm", "Outro Nome", Some("VEGA.BR"), None),
-        // 3: nome normalizado exato (prefere "Canal Exemplo" antes de "Band" sem sufixo)
-        chan("c_name_exact", "Canal Exemplo", None, None),
-        // 4: nome normalizado sem prefixos/sufixos ("BR | Canal Exemplo (Alt)" -> "band")
-        chan("c_name_stripped", "BR | Canal Exemplo (Alt)", None, None),
+        // 3: nome normalizado exato (prefere "Faixa HD" antes de "Faixa" sem sufixo)
+        chan("c_name_exact", "Faixa HD", None, None),
+        // 4: nome normalizado sem prefixos/sufixos ("BR | Faixa FHD (Alt)" -> "faixa")
+        chan("c_name_stripped", "BR | Faixa FHD (Alt)", None, None),
         // 5: nome sem acento/prefixo/número -> "record sao paulo"
         chan("c_name_stripped2", "015 - [BR] Record São Paulo H265", None, None),
         // 6: fuzzy conservador (singular/plural)
@@ -153,7 +153,7 @@ fn regras_em_ordem_e_registro_da_regra_casada() {
     );
     assert_eq!(
         by_ch["c_name_exact"],
-        ("band_exato", MatchKind::Name, MatchRule::NameExact)
+        ("faixa_exato", MatchKind::Name, MatchRule::NameExact)
     );
     assert!(!by_ch.contains_key("c_name_stripped")); // duas grades igualmente compatíveis
     assert_eq!(
@@ -179,7 +179,7 @@ fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
         epg_ch("explorer.kids", &["Explorer Kids"], 20),
         epg_ch("zeta.plus", &["ZETA Plus"], 20),
         epg_ch("zeta.base", &["ZETA"], 20),
-        epg_ch("Canal Exemplo.series", &["Canal Exemplo"], 20),
+        epg_ch("delta.series", &["DELTA Series"], 20),
         epg_ch("canal.longo.sp", &["Canal Regional Muito Longo SP"], 20),
         epg_ch("canal.conhecido", &["Canal Conhecido"], 20),
     ];
@@ -190,13 +190,13 @@ fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
         chan("rj_aurora", "RJ - Aurora", None, None),
         chan("arena_1", "ESPORTES | ARENA FHD", Some("arena.br"), None),
         chan("br_arena_2", "BR | ARENA | 2", None, None),
-        chan("Canal Exemplo_2_box", "[ZETA 2] ZETA", None, None),
+        chan("zeta_2_box", "[ZETA 2] ZETA", None, None),
         chan("quadra_1", "Quadra HD", None, None),
         chan("quadra_2", "Quadra 2 HD", None, None),
         chan("tc_action", "Cineteca Action HD", None, None),
         chan("disc_ch", "Explorer Channel HD", None, None),
-        chan("Canal Exemplo_fam", "ZETA Family HD", None, None),
-        chan("Canal Exemplo_sports", "Canal Exemplo HD", None, None),
+        chan("zeta_fam", "ZETA Family HD", None, None),
+        chan("delta_sports", "DELTA Sports HD", None, None),
         chan("canal_longo_rj", "Canal Regional Muito Longo RJ HD", None, None),
         chan("canal_desconhecido", "Canal Desconhecido", None, None),
     ];
@@ -218,13 +218,13 @@ fn evita_falsos_positivos_em_listas_comuns_e_auditoria_v2() {
     for forbidden in [
         "aurora_rj",
         "rj_aurora",
-        "Canal Exemplo_2_box",
+        "zeta_2_box",
         "quadra_1",
         "quadra_2",
         "tc_action",
         "disc_ch",
-        "Canal Exemplo_fam",
-        "Canal Exemplo_sports",
+        "zeta_fam",
+        "delta_sports",
         "canal_longo_rj",
         "canal_desconhecido",
     ] {
@@ -384,7 +384,7 @@ fn lista_de_desejos_agrupa_por_titulo_e_horario() {
         Channel { number: Some(10), ..chan("ch1", "Quadra", None, None) },
         Channel { number: Some(20), ..chan("ch2", "Estreia", None, None) },
         Channel { number: Some(4), ..chan("ch3", "Aurora", None, None) },
-        Channel { number: Some(30), ..chan("ch4", "Band", None, None) },
+        Channel { number: Some(30), ..chan("ch4", "Faixa", None, None) },
     ];
     let jogo = |cid: &str| {
         vec![Programme {

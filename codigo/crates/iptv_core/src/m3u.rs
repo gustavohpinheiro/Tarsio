@@ -748,8 +748,8 @@ mod ss_iptv_tests {
 http://s.invalid/aurora.ts
 #EXTINF:0 content-type=\"playlist\" tvg-logo=\"http://i.invalid/p.png\",Outra lista
 http://l.invalid/outra.m3u
-#EXTINF:-1,Band
-http://s.invalid/band.ts
+#EXTINF:-1,Faixa
+http://s.invalid/faixa.ts
 ";
         let pl = parse(txt.as_bytes(), None);
         assert_eq!(pl.entries.len(), 2, "o atalho de lista não é canal");
@@ -759,7 +759,7 @@ http://s.invalid/band.ts
         assert_eq!(ch[0].name, "Aurora");
         assert_eq!(ch[0].logo.as_deref(), Some("http://i.invalid/g.png"));
         assert_eq!(ch[0].tvg_shift, Some(1.0));
-        assert_eq!(ch[1].name, "Band");
+        assert_eq!(ch[1].name, "Faixa");
         assert!(pl.warnings.is_empty());
         // o caminho em blocos dá o mesmo resultado
         assert_eq!(parse_channels(txt.as_bytes(), None, "s").channels.len(), 2);
