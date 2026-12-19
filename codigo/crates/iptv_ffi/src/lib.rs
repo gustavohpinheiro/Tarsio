@@ -49,6 +49,9 @@ pub use types::*;
 
 uniffi::setup_scaffolding!();
 
+/// Teto de candidatos que o índice de busca devolve por fonte ao procurar outras versões de um título.
+const VERSION_CANDIDATES_LIMIT: usize = 2000;
+
 const SETTING_ACTIVE_SOURCE: &str = "active_source";
 const SETTING_EPG_URL: &str = "epg_url";
 const SETTING_EPG_LAST: &str = "epg_last_import";
@@ -936,7 +939,7 @@ impl Engine {
         result
     }
 
-    /// Lista versões visíveis com mesmo título, tipo e ano conhecido.
+    /// Lista versões visíveis com mesmo título, tipo e ano conhecido (consulta indexada pelo FTS, sem varrer o catálogo).
     pub fn versions(&self, item: FavoriteRef) -> Res<Vec<MediaItem>> {
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
@@ -950,21 +953,17 @@ impl Engine {
             if !Self::favorite_ref_allowed(st, pid, &item) { return Err(iptv_store::StoreError::Locked); }
             let Some(key) = key else { return Ok(Vec::new()); };
             let mut result = Vec::new();
+            let selection = st.source_selection()?;
             for source in st.sources()? {
-                if !st.source_selection()?.enabled(&source.id) { continue; }
-                let mut offset = 0;
-                loop {
-                    let values: Vec<MediaItem> = match item.kind {
-                        MediaKind::Live => st.channels_page(&source.id, None, offset, 500)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Live, &v.name, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Live, v.category_id.as_deref())).map(|v| MediaItem::from_channel(v, false)).collect(),
-                        MediaKind::Movie => st.vod_page(&source.id, None, offset, 500)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Vod, &v.title, v.year).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Vod, v.category_id.as_deref())).map(|v| MediaItem::from_vod(v, false, 0)).collect(),
-                        MediaKind::Series => st.series_page(&source.id, None, offset, 500)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Series, &v.title, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Series, v.category_id.as_deref())).map(|v| MediaItem::from_series(v, false)).collect(),
-                        MediaKind::Episode => Vec::new(),
-                    };
-                    result.extend(values);
-                    offset += 500;
-                    let count = match item.kind { MediaKind::Live => st.channel_count(&source.id, None)?, MediaKind::Movie => st.vod_count(&source.id, None)?, MediaKind::Series => st.series_count(&source.id, None)?, MediaKind::Episode => 0 };
-                    if offset >= count { break; }
-                }
+                if !selection.enabled(&source.id) { continue; }
+                // candidatos pelo índice de busca (palavras do título); a chave exata confere depois
+                let values: Vec<MediaItem> = match item.kind {
+                    MediaKind::Live => st.channels_matching_title(&source.id, &key.1, VERSION_CANDIDATES_LIMIT)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Live, &v.name, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Live, v.category_id.as_deref())).map(|v| MediaItem::from_channel(v, false)).collect(),
+                    MediaKind::Movie => st.vod_matching_title(&source.id, &key.1, VERSION_CANDIDATES_LIMIT)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Vod, &v.title, v.year).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Vod, v.category_id.as_deref())).map(|v| MediaItem::from_vod(v, false, 0)).collect(),
+                    MediaKind::Series => st.series_matching_title(&source.id, &key.1, VERSION_CANDIDATES_LIMIT)?.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Series, &v.title, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Series, v.category_id.as_deref())).map(|v| MediaItem::from_series(v, false)).collect(),
+                    MediaKind::Episode => Vec::new(),
+                };
+                result.extend(values);
             }
             Ok(result)
         }).map_err(Into::into)
