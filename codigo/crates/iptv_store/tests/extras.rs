@@ -197,7 +197,7 @@ fn busca_em_categoria_oculta_continua_vazia() {
 }
 
 #[test]
-fn candidatos_de_titulo_sao_a_frase_exata_e_paginam() {
+fn candidatos_de_titulo_sao_palavras_inteiras_e_paginam() {
     let mut st = Store::open_in_memory().unwrap();
     st.add_source(&source()).unwrap();
     let mut cat = Catalog::from_m3u_channels(Vec::new());
@@ -212,12 +212,12 @@ fn candidatos_de_titulo_sao_a_frase_exata_e_paginam() {
     cat.vod.push(vod("outro".into(), "Azul Casa".into()));
     st.refresh_source("s1", &cat).unwrap();
     assert!(st.title_index_ready().unwrap());
-    // a frase "casa azul" casa 701 linhas, em páginas ordenadas por posição
+    // "casa azul" casa as 702 linhas com as duas palavras inteiras (em qualquer ordem), em páginas por posição
     let first = st.vod_matching_title("s1", "casa azul", 500, 0).unwrap();
     assert_eq!(first.len(), 500);
     let second = st.vod_matching_title("s1", "casa azul", 500, 500).unwrap();
-    assert_eq!(second.len(), 201);
-    assert_eq!(second.last().unwrap().id, "alvo");
+    assert_eq!(second.len(), 202);
+    assert_eq!(second.last().unwrap().id, "outro");
     // palavra incompleta (prefixo) e texto sem palavras não casam
     assert!(st.vod_matching_title("s1", "cas", 500, 0).unwrap().is_empty());
     assert!(st.vod_matching_title("s1", "   ", 500, 0).unwrap().is_empty());

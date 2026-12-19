@@ -158,7 +158,7 @@ impl Store {
     }
 
     /// Candidatos a "outra versão" de um título: itens da geração atual cujo nome (dobrado) contém
-    /// as palavras de `folded_title` inteiras e em sequência (consulta de frase, sem prefixos), pela
+    /// todas as palavras de `folded_title` inteiras (sem prefixos, em qualquer ordem), pela
     /// ordem do provedor, em páginas (`limit`/`offset`). Usa o índice FTS5 (nenhuma varredura do
     /// catálogo); quem chama confere a chave exata do título (`versions::title_key`) e continua
     /// paginando enquanto a página vier cheia. Categorias ocultas ou bloqueadas ficam de fora.
@@ -167,7 +167,8 @@ impl Store {
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let m = format!("\"{}\"", words.join(" "));
+        // cada palavra inteira, em qualquer ordem: a chave pode ter tirado algo do meio do título
+        let m = words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
         let table = table_of(kind);
         let fts = fts_table(kind);
         let inner = format!(
