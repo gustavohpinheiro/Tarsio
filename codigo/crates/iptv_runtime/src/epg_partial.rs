@@ -31,10 +31,13 @@ pub struct PartialInfo {
 }
 
 impl PartialInfo {
-    /// Validador para `If-Range`: ETag, senão Last-Modified.
-    pub fn validator(&self) -> Option<&str> {
-        self.http.etag.as_deref().or(self.http.last_modified.as_deref())
-    }
+    /// Validador para `If-Range`: ETag forte, senão Last-Modified. ETag fraco (`W/`) nunca serve.
+    pub fn validator(&self) -> Option<&str> { strong_validator(&self.http) }
+}
+
+/// ETag forte, senão Last-Modified; `None` quando só há ETag fraco ou nada (sem validador forte não há retomada).
+pub fn strong_validator(http: &RemoteMeta) -> Option<&str> {
+    http.etag.as_deref().filter(|etag| !etag.trim_start().starts_with("W/")).or(http.last_modified.as_deref())
 }
 
 fn safe(id: &str) -> String {
@@ -115,7 +118,10 @@ pub fn sweep(dir: &Path, live_ids: &[String], now: i64) {
         let modified = entry.metadata().and_then(|m| m.modified()).ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_secs() as i64);
         let saved_at = read_info(dir, id).map(|info| info.saved_at).or(modified);
-        let expired = saved_at.is_none_or(|at| now - at > MAX_AGE_SECS);
+        // O `.norange` vale 7 dias; parcial e metadados, 8 h.
+        let max_age = if name.ends_with(".norange") { NO_RANGE_TTL_SECS } else { MAX_AGE_SECS };
+        let saved_at = if name.ends_with(".norange") { modified } else { saved_at };
+        let expired = saved_at.is_none_or(|at| now - at > max_age);
         if !live.iter().any(|known| known == id) || expired {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -186,6 +192,10 @@ struct TeeState {
     bytes: u64,
     /// Bytes que passaram pelo leitor (mais o prefixo antigo), tenham ou não ido para o arquivo.
     seen: u64,
+    /// O leitor de baixo (a rede) devolveu erro: o que veio até aqui continua válido para a retomada.
+    network_failed: bool,
+    /// O leitor de baixo chegou ao fim (EOF).
+    eof: bool,
 }
 
 fn state(shared: &Mutex<TeeState>) -> MutexGuard<'_, TeeState> {
@@ -211,8 +221,7 @@ pub struct TeeHandle {
 /// senão recomeça o arquivo. `None` quando não há como retomar depois (sem validador, tamanho acima do limite ou
 /// disco indisponível): devolve o leitor intacto em `Err` e o download segue normalmente, sem parcial.
 pub fn tee<R: Read>(dir: &Path, id: &str, url: &str, http: &RemoteMeta, resume_from: Option<u64>, reader: R) -> Result<(Tee<R>, TeeHandle), R> {
-    let has_validator = http.etag.is_some() || http.last_modified.is_some();
-    if !has_validator || http.length.is_some_and(|length| length > MAX_BYTES) {
+    if strong_validator(http).is_none() || http.length.is_some_and(|length| length > MAX_BYTES) {
         clear(dir, id);
         return Err(reader);
     }
@@ -221,14 +230,17 @@ pub fn tee<R: Read>(dir: &Path, id: &str, url: &str, http: &RemoteMeta, resume_f
         None => { clear(dir, id); File::create(bin_path(dir, id)) }
     };
     let Ok(file) = opened else { clear(dir, id); return Err(reader) };
-    let shared = Arc::new(Mutex::new(TeeState { file: Some(BufWriter::with_capacity(64 * 1024, file)), bytes: resume_from.unwrap_or(0), seen: resume_from.unwrap_or(0) }));
+    let shared = Arc::new(Mutex::new(TeeState { file: Some(BufWriter::with_capacity(64 * 1024, file)), bytes: resume_from.unwrap_or(0), seen: resume_from.unwrap_or(0), network_failed: false, eof: false }));
     let handle = TeeHandle { dir: dir.to_path_buf(), id: id.to_string(), url_fingerprint: fingerprint(url), http: http.clone(), shared: Arc::clone(&shared) };
     Ok((Tee { inner: reader, shared }, handle))
 }
 
 impl<R: Read> Read for Tee<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.inner.read(buf)?;
+        let count = match self.inner.read(buf) {
+            Ok(count) => { if count == 0 { state(&self.shared).eof = true; } count }
+            Err(error) => { state(&self.shared).network_failed = true; return Err(error); }
+        };
         if count > 0 {
             let mut st = state(&self.shared);
             st.seen += count as u64;
@@ -246,6 +258,16 @@ impl<R: Read> Read for Tee<R> {
 impl TeeHandle {
     /// Total de bytes do documento já lidos nesta tentativa (prefixo reaproveitado incluído).
     pub fn seen_bytes(&self) -> u64 { state(&self.shared).seen }
+
+    /// A leitura da rede falhou no meio do corpo (queda, tempo esgotado): o parcial vale para retomar.
+    pub fn network_failed(&self) -> bool { state(&self.shared).network_failed }
+
+    /// O corpo acabou (EOF) antes do tamanho anunciado: conexão caída sem erro. Um erro de XML no meio do corpo
+    /// não é isso (o leitor nem chegou ao fim).
+    pub fn ended_early(&self, total: u64) -> bool {
+        let st = state(&self.shared);
+        st.eof && st.seen < total
+    }
 
     /// Termina: com `keep` o parcial fica pronto para a retomada; sem ele (download concluído ou erro que a
     /// retomada não resolve) tudo é apagado.
@@ -362,5 +384,21 @@ mod tests {
         assert!(!is_no_range(dir.path(), "a", "http://y/", 200));
         mark_no_range(dir.path(), "a", "http://x/", 100);
         assert!(!is_no_range(dir.path(), "a", "http://x/", 100 + NO_RANGE_TTL_SECS + 1));
+    }
+
+    #[test]
+    fn varredura_mantem_norange_por_sete_dias_e_nao_trata_etag_fraco_como_validador() {
+        let dir = tempfile::tempdir().unwrap();
+        mark_no_range(dir.path(), "a", "u", 0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        // Arquivo recém-criado: com 9 h de "agora" ainda existe (vale 7 dias), com 8 dias some.
+        sweep(dir.path(), &["a".to_string()], now + 9 * 3600);
+        assert!(norange_path(dir.path(), "a").exists());
+        sweep(dir.path(), &["a".to_string()], now + 8 * 86_400);
+        assert!(!norange_path(dir.path(), "a").exists());
+        let weak = RemoteMeta { etag: Some("W/\"x\"".into()), last_modified: None, length: Some(1) };
+        assert_eq!(strong_validator(&weak), None);
+        let both = RemoteMeta { etag: Some("W/\"x\"".into()), last_modified: Some("data".into()), length: Some(1) };
+        assert_eq!(strong_validator(&both), Some("data"));
     }
 }

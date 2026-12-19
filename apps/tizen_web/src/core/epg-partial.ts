@@ -37,6 +37,12 @@ export interface PartialMeta {
   size?: number;
 }
 
+/** ETag forte, senão Last-Modified. ETag fraco (`W/`) não serve em `If-Range`; sem validador forte não há retomada. */
+export function strongValidator(etag?: string, modified?: string): string {
+  if (etag && !/^\s*W\//.test(etag)) return etag;
+  return modified || '';
+}
+
 /** Impressão estável da URL (dois FNV-1a de 32 bits com sementes diferentes): só detecta troca, não é segurança. */
 export function urlFingerprint(url: string): string {
   let first = 0x811c9dc5; let second = 0x01000193 ^ 0x9e3779b9;
@@ -95,9 +101,13 @@ export async function sweepPartials(store: PartialStore, liveIds: string[], now:
   const ids = new Set<string>();
   for (const key of await store.listKeys('epg-partial:')) { const found = /^epg-partial:(.+?):(?:meta|seg:\d+)$/.exec(key); if (found) ids.add(found[1]); }
   for (const id of Array.from(ids)) {
-    if (liveIds.indexOf(id) < 0) { await clearPartial(store, id); continue; }
     const meta = await readMeta(store, id);
-    if (!meta || now - meta.savedAt > PARTIAL_MAX_AGE_MS) await clearPartial(store, id, meta);
+    // Atividade recente (segmento gravado há instantes por um download em andamento): não mexer.
+    if (meta && Math.abs(now - meta.savedAt) < 2 * 60_000) continue;
+    if (liveIds.indexOf(id) < 0) { await clearPartial(store, id, meta); continue; }
+    // Fonte viva sem manifesto: pode ser o primeiro segmento de um download em andamento (o manifesto vem logo
+    // depois do segmento). O próximo download dessa fonte limpa o que sobrar.
+    if (meta && now - meta.savedAt > PARTIAL_MAX_AGE_MS) await clearPartial(store, id, meta);
   }
 }
 

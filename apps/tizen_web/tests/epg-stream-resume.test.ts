@@ -32,6 +32,9 @@ interface ServerOptions {
   contentRange?: (from: number, total: number) => string;
   /** Na conexão de número `connection` (1 = a primeira) derruba o corpo depois de `bytes` bytes. */
   drop?: { connection: number; bytes: number };
+  lastModified?: string;
+  /** Pedidos com Range recebem este status (sem corpo). */
+  statusOnRange?: number;
 }
 function server(options: ServerOptions) {
   const connections: Connection[] = [];
@@ -40,8 +43,12 @@ function server(options: ServerOptions) {
     const match = range ? /^bytes=(\d+)-$/.exec(range) : null;
     const etag = options.etag();
     // Regra do protocolo: If-Range diferente do validador atual manda o documento inteiro.
-    const honor = !!options.ranges && !!match && (!ifRange || ifRange === etag);
+    const honor = !!options.ranges && !!match && (!ifRange || ifRange === etag || ifRange === options.lastModified);
     const from = honor ? Number(match![1]) : 0;
+    if (range && options.statusOnRange) {
+      connections.push({ range, ifRange, status: options.statusOnRange, delivered: 0, aborted: false });
+      return new Response('', { status: options.statusOnRange }) as never;
+    }
     const connection: Connection = { range, ifRange, status: from > 0 ? 206 : 200, delivered: 0, aborted: false };
     connections.push(connection);
     let position = from;
@@ -57,6 +64,7 @@ function server(options: ServerOptions) {
     });
     init?.signal?.addEventListener('abort', () => { connection.aborted = true; });
     const headers: Record<string, string> = { ETag: etag, 'Content-Length': String(options.body.length - from) };
+    if (options.lastModified) headers['Last-Modified'] = options.lastModified;
     if (connection.status === 206) headers['Content-Range'] = options.contentRange ? options.contentRange(from, options.body.length) : `bytes ${from}-${options.body.length - 1}/${options.body.length}`;
     return new Response(stream, { status: connection.status, headers }) as never;
   };
@@ -301,13 +309,63 @@ describe('retomada do guia entre chamadas (Range/If-Range)', () => {
     raw.free();
   });
 
+  it('ETag fraco: o Last-Modified vai no If-Range; só com ETag fraco não há parcial nem marca de "sem faixa"', async () => {
+    const modified = 'Wed, 21 Oct 2026 07:28:00 GMT';
+    const withDate = setup(); const storeA = new MapStore();
+    const serverA = server({ body: plain, ranges: true, etag: () => 'W/"v1"', lastModified: modified });
+    await firstAttemptPaused(withDate.raw, withDate.id, serverA.net, storeA, 300_000);
+    const resultA = await importGuideStream(withDate.raw, serverA.net, { id: withDate.id, url: URL_GUIDE, now }, hooksFor(storeA, { paused: false }));
+    expect(serverA.connections[1]).toMatchObject({ status: 206, ifRange: modified });
+    expect(resultA.stats).toMatchObject({ epg_channels: CHANNELS });
+    withDate.raw.free();
+    const weakOnly = setup(); const storeB = new MapStore();
+    const serverB = server({ body: plain, ranges: true, etag: () => 'W/"v1"' });
+    await firstAttemptPaused(weakOnly.raw, weakOnly.id, serverB.net, storeB, 300_000);
+    expect(storeB.map.size).toBe(0);
+    const resultB = await importGuideStream(weakOnly.raw, serverB.net, { id: weakOnly.id, url: URL_GUIDE, now }, hooksFor(storeB, { paused: false }));
+    expect(serverB.connections[1].range).toBeUndefined();
+    expect(resultB.stats).toMatchObject({ epg_channels: CHANNELS });
+    expect(storeB.map.has(`epg-norange:${weakOnly.id}`)).toBe(false);
+    weakOnly.raw.free();
+  });
+
+  it('erro HTTP passageiro na retomada (503, 429) mantém o parcial; 416 e 412 recomeçam limpo', async () => {
+    for (const [status, kept] of [[503, true], [429, true], [416, false], [412, false]] as Array<[number, boolean]>) {
+      const { raw, id } = setup(); const store = new MapStore();
+      const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"', statusOnRange: status });
+      await firstAttemptPaused(raw, id, net, store, 300_000);
+      const meta = await savedMeta(store, id);
+      const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false })).catch(e => e);
+      expect(connections.length).toBeGreaterThanOrEqual(2);
+      if (kept) {
+        expect(result).toBeInstanceOf(Error);
+        expect((await savedMeta(store, id)).bytes).toBe(meta.bytes);
+      } else {
+        if (result instanceof Error) throw result;
+        // Recusa da faixa: parcial descartado e o guia sai completo na mesma chamada (uma conexão nova, sem Range).
+        expect((result as { stats?: unknown }).stats).toMatchObject({ epg_channels: CHANNELS });
+        expect(connections[connections.length - 1].range).toBeUndefined();
+      }
+      raw.free();
+    }
+  });
+
+  it('sweepPartials não apaga segmento sem manifesto de fonte viva nem parcial com atividade recente', async () => {
+    const store = new MapStore(); const enc = new TextEncoder();
+    store.map.set(`${partialPrefix('vivo')}seg:0`, new Uint8Array(1)); // primeiro segmento, manifesto ainda não gravado
+    store.map.set(`${partialPrefix('recente')}meta`, enc.encode(JSON.stringify({ urlHash: 'x', validator: 'v', bytes: 1, segments: 1, savedAt: Date.now() - 5000 })));
+    store.map.set(`${partialPrefix('recente')}seg:0`, new Uint8Array(1));
+    await sweepPartials(store, ['vivo'], Date.now());
+    expect(store.map.size).toBe(3);
+  });
+
   it('sweepPartials apaga parcial de fonte removida e vencido, e mantém o vivo', async () => {
     const store = new MapStore(); const enc = new TextEncoder();
     const put = (id: string, savedAt: number) => {
       store.map.set(`${partialPrefix(id)}meta`, enc.encode(JSON.stringify({ url: 'u', validator: 'v', bytes: 1, segments: 1, savedAt })));
       store.map.set(`${partialPrefix(id)}seg:0`, new Uint8Array(1));
     };
-    put('vivo', Date.now()); put('velho', Date.now() - PARTIAL_MAX_AGE_MS - 5000); put('removido', Date.now());
+    put('vivo', Date.now()); put('velho', Date.now() - PARTIAL_MAX_AGE_MS - 5000); put('removido', Date.now() - 10 * 60_000);
     await sweepPartials(store, ['vivo', 'velho'], Date.now());
     expect(Array.from(store.map.keys()).every(key => key.startsWith(partialPrefix('vivo')))).toBe(true);
     expect(store.map.size).toBe(2);

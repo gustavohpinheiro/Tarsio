@@ -1,7 +1,7 @@
 //! Retomada do download do guia (Range/If-Range) depois de interrompido pela reprodução.
 
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -57,11 +57,16 @@ struct Gated {
     stop_at: Option<usize>,
     gate: Arc<(Mutex<bool>, Condvar)>,
     reached: Arc<AtomicBool>,
+    /// Derruba o corpo (erro de leitura no servidor) depois de tantos bytes desta resposta.
+    fail_after: Option<usize>,
+    start: usize,
+    delivered: Arc<AtomicUsize>,
 }
 
 impl Read for Gated {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.pos >= self.data.len() { return Ok(0); }
+        if self.fail_after.is_some_and(|limit| self.pos - self.start >= limit) { return Err(std::io::Error::other("queda simulada")); }
         let mut end = (self.pos + 4096).min(self.data.len());
         if let Some(stop) = self.stop_at {
             if self.pos >= stop {
@@ -81,12 +86,13 @@ impl Read for Gated {
         let count = (end - self.pos).min(buf.len());
         buf[..count].copy_from_slice(&self.data[self.pos..self.pos + count]);
         self.pos += count;
+        self.delivered.fetch_add(count, Ordering::SeqCst);
         Ok(count)
     }
 }
 
 #[derive(Debug, Clone)]
-struct Seen { range: Option<String>, if_range: Option<String>, status: u16, sent: usize }
+struct Seen { range: Option<String>, if_range: Option<String>, status: u16, sent: usize, accept_encoding: Option<String> }
 
 struct Guide {
     url: String,
@@ -94,6 +100,7 @@ struct Guide {
     gate: Arc<(Mutex<bool>, Condvar)>,
     reached: Arc<AtomicBool>,
     etag: Arc<Mutex<String>>,
+    delivered: Arc<AtomicUsize>,
     total: usize,
 }
 
@@ -110,6 +117,12 @@ struct Tweaks {
     content_range: Option<fn(usize, usize) -> String>,
     /// Anuncia `Content-Encoding` na resposta.
     content_encoding: Option<&'static str>,
+    /// Anuncia `Last-Modified` (e o aceita em `If-Range`).
+    last_modified: Option<&'static str>,
+    /// Na segunda resposta o corpo cai depois de tantos bytes.
+    drop_second_after: Option<usize>,
+    /// Pedidos com `Range` recebem este status (503, 416...) sem corpo.
+    status_on_range: Option<u16>,
 }
 
 fn start(body: Vec<u8>, honor_range: bool) -> Guide { start_with(body, honor_range, Tweaks::default()) }
@@ -122,15 +135,23 @@ fn start_with(body: Vec<u8>, honor_range: bool, tweaks: Tweaks) -> Guide {
     let reached = Arc::new(AtomicBool::new(false));
     let etag = Arc::new(Mutex::new("\"v1\"".to_string()));
     let total = body.len();
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let delivered2 = Arc::clone(&delivered);
     let (seen2, gate2, reached2, etag2) = (Arc::clone(&seen), Arc::clone(&gate), Arc::clone(&reached), Arc::clone(&etag));
     thread::spawn(move || {
-        let mut first = true;
+        let mut first = true; let mut count = 0usize;
         for request in server.incoming_requests() {
             let header = |name: &'static str| request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string());
-            let range = header("Range"); let if_range = header("If-Range");
+            let range = header("Range"); let if_range = header("If-Range"); let accept_encoding = header("Accept-Encoding");
+            count += 1;
+            if let (Some(status), Some(_)) = (tweaks.status_on_range, &range) {
+                seen2.lock().unwrap().push(Seen { range, if_range, status, sent: 0, accept_encoding });
+                let _ = request.respond(tiny_http::Response::from_string("").with_status_code(status));
+                continue;
+            }
             let current = etag2.lock().unwrap().clone();
             let from = match (&range, honor_range) {
-                (Some(value), true) if if_range.as_deref().is_none_or(|v| v == current) => value.trim_start_matches("bytes=").trim_end_matches('-').parse::<usize>().unwrap_or(0),
+                (Some(value), true) if if_range.as_deref().is_none_or(|v| v == current || Some(v) == tweaks.last_modified) => value.trim_start_matches("bytes=").trim_end_matches('-').parse::<usize>().unwrap_or(0),
                 _ => 0,
             };
             let status: u16 = if from > 0 { 206 } else { 200 };
@@ -139,17 +160,27 @@ fn start_with(body: Vec<u8>, honor_range: bool, tweaks: Tweaks) -> Guide {
                 let value = tweaks.content_range.map_or_else(|| format!("bytes {from}-{}/{}", body.len() - 1, body.len()), |make| make(from, body.len()));
                 headers.push(tiny_http::Header::from_bytes("Content-Range", value).unwrap());
             }
+            if let Some(modified) = tweaks.last_modified {
+                headers.push(tiny_http::Header::from_bytes("Last-Modified", modified).unwrap());
+            }
             if let Some(encoding) = tweaks.content_encoding {
                 headers.push(tiny_http::Header::from_bytes("Content-Encoding", encoding).unwrap());
             }
             let stop_at = if first { Some(body.len() / 2) } else { None };
             first = false;
-            seen2.lock().unwrap().push(Seen { range, if_range, status, sent: body.len() - from });
-            let reader = Gated { data: body.clone(), pos: from, stop_at, gate: Arc::clone(&gate2), reached: Arc::clone(&reached2) };
+            seen2.lock().unwrap().push(Seen { range, if_range, status, sent: body.len() - from, accept_encoding });
+            let reader = Gated { data: body.clone(), pos: from, stop_at, gate: Arc::clone(&gate2), reached: Arc::clone(&reached2),
+                fail_after: if count == 2 { tweaks.drop_second_after } else { None }, start: from, delivered: Arc::clone(&delivered2) };
             let _ = request.respond(tiny_http::Response::new(tiny_http::StatusCode(status), headers, reader, Some(body.len() - from), None).with_chunked_threshold(usize::MAX));
         }
     });
-    Guide { url, seen, gate, reached, etag, total }
+    Guide { url, seen, gate, reached, etag, delivered, total }
+}
+
+/// Como `runtime`, mas com espera curta por dados (a queda simulada deixa a conexão aberta e muda).
+fn runtime_impatient(dir: &std::path::Path) -> Runtime {
+    let cfg = NetConfig { idle_timeout: Duration::from_secs(2), ..NetConfig::default() };
+    Runtime::open(&Runtime::db_path_in(dir), Arc::new(MemorySecretStore::new()), cfg).unwrap()
 }
 
 fn runtime(dir: &std::path::Path) -> Runtime {
@@ -345,4 +376,101 @@ fn servidor_que_ignora_a_faixa_no_mesmo_arquivo_vira_sem_faixa() {
     interrupted(&rt, &guide, &id);
     assert_eq!(finish(&rt, &id), CHANNELS as u64);
     assert!(dir.path().join(format!("epg_partial_{}.norange", safe(&id))).exists());
+}
+
+#[test]
+fn download_completo_aceita_compressao_e_so_a_retomada_pede_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start(xml(), true);
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    let seen = guide.seen.lock().unwrap().clone();
+    assert_ne!(seen[0].accept_encoding.as_deref(), Some("identity"), "o guia inteiro pode vir comprimido");
+    assert_eq!(seen[1].accept_encoding.as_deref(), Some("identity"));
+}
+
+#[test]
+fn queda_de_rede_no_meio_do_206_mantem_o_parcial_e_continua_da_proxima_vez() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_impatient(dir.path());
+    let guide = start_with(xml(), true, Tweaks { drop_second_after: Some(60_000), ..Tweaks::default() });
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    let first = partial_bytes(dir.path(), &id).unwrap();
+    let outcome = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false)));
+    assert!(outcome.is_err(), "{outcome:?}");
+    let second = partial_bytes(dir.path(), &id).expect("parcial mantido depois da queda no 206");
+    assert!(second > first, "{second} > {first}");
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    let seen = guide.seen.lock().unwrap().clone();
+    assert_eq!((seen[2].status, seen[2].range.clone()), (206, Some(format!("bytes={second}-"))));
+}
+
+#[test]
+fn erro_http_passageiro_na_retomada_mantem_o_parcial_e_416_descarta() {
+    for (status, kept) in [(503u16, true), (429, true), (416, false), (412, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime(dir.path());
+        let guide = start_with(xml(), true, Tweaks { status_on_range: Some(status), ..Tweaks::default() });
+        let id = add(&rt, &guide.url);
+        interrupted(&rt, &guide, &id);
+        assert!(rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false))).is_err());
+        assert_eq!(partial_bytes(dir.path(), &id).is_some(), kept, "status {status}");
+    }
+}
+
+#[test]
+fn erro_de_xml_para_sem_drenar_o_resto_do_corpo() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let mut body = b"<tv><channel id=\"a\"><display-name>A</display-name></wrong>".to_vec();
+    body.extend(std::iter::repeat_n(b'a', 40 * 1024 * 1024));
+    let guide = start(body, false);
+    let id = add(&rt, &guide.url);
+    let first = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false)));
+    assert!(first.is_err());
+    thread::sleep(Duration::from_millis(300));
+    assert!(guide.delivered.load(Ordering::SeqCst) < guide.total / 2, "o corpo não foi lido até o fim");
+}
+
+#[test]
+fn gzip_com_varios_membros_e_aceito() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let plain = xml();
+    let (head, tail) = plain.split_at(plain.len() / 2);
+    let mut body = gzip(head);
+    body.extend(gzip(tail));
+    let guide = start(body, false);
+    let id = add(&rt, &guide.url);
+    // Sem o gate da primeira conexão: abre antes.
+    guide.open_gate();
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+}
+
+#[test]
+fn etag_fraco_usa_last_modified_no_if_range_e_sem_validador_forte_nao_retoma() {
+    let modified = "Wed, 21 Oct 2026 07:28:00 GMT";
+    // Fraco + Last-Modified: retoma com o Last-Modified.
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start_with(xml(), true, Tweaks { last_modified: Some(modified), ..Tweaks::default() });
+    *guide.etag.lock().unwrap() = "W/\"v1\"".into();
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    let seen = guide.seen.lock().unwrap().clone();
+    assert_eq!((seen[1].status, seen[1].if_range.as_deref()), (206, Some(modified)));
+    // Só ETag fraco: sem parcial e sem marcar "sem faixa".
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start(xml(), true);
+    *guide.etag.lock().unwrap() = "W/\"v1\"".into();
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    assert!(partial_bytes(dir.path(), &id).is_none());
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    assert!(!dir.path().join(format!("epg_partial_{}.norange", safe(&id))).exists());
 }

@@ -738,6 +738,7 @@ impl Runtime {
         };
         // Fim da gravação do parcial (com `true` quando este download foi uma retomada).
         let mut tee_handle: Option<(epg_partial::TeeHandle, bool)> = None;
+        let mut expected_total: Option<u64> = None;
         let res = (|| -> Result<u64> {
             let sources = lock(&self.inner.reader).sources()?;
             let mut http = iptv_net::HttpClient::new(&sources, self.inner.net_cfg.clone());
@@ -782,11 +783,11 @@ impl Runtime {
                 result => result.map_err(|e| RuntimeError::from_net_cancelable(e, cancel)),
             };
             // Retomada recusada ou resposta de faixa incoerente: o parcial não serve mais e a próxima vez começa limpa.
-            if resume.is_some() && matches!(&attempt, Err(RuntimeError::Net(iptv_net::NetError::Http(_) | iptv_net::NetError::Parse(_)))) {
+            // Erro HTTP passageiro (429, 5xx) não apaga: só 416/412, validador mudado (200) e faixa incoerente.
+            if resume.is_some() && matches!(&attempt, Err(RuntimeError::Net(iptv_net::NetError::Http(412 | 416) | iptv_net::NetError::Parse(_)))) {
                 epg_partial::clear(&partial_dir, epg_source_id);
             }
             let fetched = attempt?;
-            let mut expected_total: Option<u64> = None;
             let (raw_body, meta): (Box<dyn std::io::Read + Send>, iptv_net::RemoteMeta) = match fetched {
                 iptv_net::RawXmltv::NotModified => {
                     epg_partial::clear(&partial_dir, epg_source_id);
@@ -863,8 +864,11 @@ impl Runtime {
             if cancel.load(Ordering::Relaxed) {
                 return Err(RuntimeError::Cancelled);
             }
-            // Lê o que sobrou (cauda do gzip) para que a contagem de bytes seja a do documento inteiro.
-            let _ = std::io::copy(&mut r, &mut std::io::sink());
+            // Lê o que sobrou (cauda do gzip) para que a contagem de bytes seja a do documento inteiro. Depois de
+            // erro de XML não drena: para e fecha a conexão.
+            if parsed.is_ok() {
+                let _ = std::io::copy(&mut r, &mut std::io::sink());
+            }
             if cancel.load(Ordering::Relaxed) {
                 return Err(RuntimeError::Cancelled);
             }
@@ -913,14 +917,15 @@ impl Runtime {
             }
             Ok(prog_count as u64)
         })();
-        if let Some((handle, resumed)) = tee_handle {
-            // Reprodução (cancelamento) ou falha de rede deixam o parcial para a retomada; uma retomada que falha por
-            // outro motivo (arquivo ruim) e qualquer erro de formato o apagam, para não repetir o mesmo erro.
+        if let Some((handle, _resumed)) = tee_handle {
+            // Reprodução (cancelamento) e queda de rede no meio do corpo (também de um 206) deixam o parcial para
+            // a próxima vez continuar; erro de formato ou de descompressão o apaga, para não repetir o mesmo erro.
             let keep = match &res {
                 Ok(_) => false,
                 Err(RuntimeError::Cancelled) => true,
-                Err(RuntimeError::Io(_) | RuntimeError::Net(_)) => !resumed,
-                Err(_) => false,
+                // O erro de leitura da rede chega do parser como `Io`, `Net` ou até `Invalid` (XML cortado): o que decide é
+                // o leitor de baixo ter falhado ou acabado antes do tamanho anunciado.
+                Err(_) => handle.network_failed() || expected_total.is_some_and(|total| handle.ended_early(total)),
             };
             handle.finish(keep, unix_now());
         }

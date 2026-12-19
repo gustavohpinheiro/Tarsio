@@ -577,12 +577,15 @@ impl HttpClient {
     /// GET do XMLTV sem descompressão. Com `resume` pede `Range: bytes=offset-` com `If-Range`: um 206 com
     /// `Content-Range` completo e coerente (início = offset, fim = total - 1, total igual ao conhecido) vira
     /// `Resumed`; um 200 (servidor ignorou a faixa ou o arquivo mudou) vira `Full`, para o chamador recomeçar do
-    /// zero; um 206 incoerente é ERRO (nunca vira documento). É sempre UMA conexão por chamada. Pede
-    /// `Accept-Encoding: identity` para que os offsets sejam os do arquivo.
+    /// zero; um 206 incoerente é ERRO (nunca vira documento). É sempre UMA conexão por chamada. Só a
+    /// retomada pede `Accept-Encoding: identity` (os offsets têm de ser os do arquivo).
     pub fn fetch_xmltv_raw(&self, url: &str, opts: &RequestOpts, prior: Option<&RemoteMeta>, resume: Option<ResumePoint<'_>>) -> Result<RawXmltv, NetError> {
         let mut opts = opts.clone();
-        opts.identity_encoding = true;
         if let Some(point) = resume {
+            // Só na retomada: a primeira resposta veio crua (com `Content-Length`, sem codificação), então o
+            // `identity` garante a mesma representação para os offsets. No download completo o servidor pode
+            // comprimir na hora (guias 5-10x menores); o cliente descomprime sozinho e, sem tamanho, não há parcial.
+            opts.identity_encoding = true;
             opts.range = Some(format!("bytes={}-", point.offset));
             opts.if_range = Some(point.validator.to_string());
         }
@@ -656,7 +659,7 @@ fn maybe_gzip_send<R: BufRead + Send + 'static>(
         head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
     };
     if is_gz {
-        Ok(Box::new(BufReader::new(flate2::read::GzDecoder::new(r))))
+        Ok(Box::new(BufReader::new(flate2::read::MultiGzDecoder::new(r))))
     } else {
         Ok(Box::new(r))
     }

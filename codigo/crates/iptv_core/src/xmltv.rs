@@ -5,7 +5,7 @@
 
 use std::io::{self, BufRead, BufReader};
 
-use flate2::bufread::GzDecoder;
+use flate2::bufread::MultiGzDecoder;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use thiserror::Error;
@@ -198,7 +198,7 @@ pub fn maybe_gzip<'a, R: BufRead + 'a>(mut r: R) -> io::Result<Box<dyn BufRead +
         head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
     };
     if is_gz {
-        Ok(Box::new(BufReader::new(GzDecoder::new(r))))
+        Ok(Box::new(BufReader::new(MultiGzDecoder::new(r))))
     } else {
         Ok(Box::new(r))
     }

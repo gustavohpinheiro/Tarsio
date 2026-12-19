@@ -3,7 +3,7 @@ import type { EngineApi } from '../types';
 import { cancellation, Net, NetError, type ResponseLike } from './net';
 import { recordTiming, TimingSamples } from './timings';
 import { tick } from './blobs';
-import { clearPartial, isNoRange, loadPartial, markNoRange, urlFingerprint, PARTIAL_MAX_BYTES, PARTIAL_SEGMENT_BYTES, readPartialSegment, savePartialSegment, type PartialMeta, type PartialStore } from './epg-partial';
+import { clearPartial, isNoRange, strongValidator, loadPartial, markNoRange, urlFingerprint, PARTIAL_MAX_BYTES, PARTIAL_SEGMENT_BYTES, readPartialSegment, savePartialSegment, type PartialMeta, type PartialStore } from './epg-partial';
 
 export const EPG_RETENTION_PAST_SECS = 6 * 3600;
 export const EPG_RETENTION_FUTURE_SECS = 3 * 86400;
@@ -71,7 +71,7 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
   const cancelled = () => new DOMException('Cancelado', 'AbortError');
   const readMeta = (res: ResponseLike) => {
     meta = { etag: res.headers.get('etag') || undefined, modified: res.headers.get('last-modified') || undefined, size: Number(res.headers.get('content-length')) || undefined };
-    validator = meta.etag || meta.modified || '';
+    validator = strongValidator(meta.etag, meta.modified);
     encoded = !!res.headers.get('content-encoding');
   };
   const yielding = !!hooks.yieldOnPause;
@@ -184,6 +184,8 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
           rangeTotal = total; responseOk = true;
           return;
         }
+        // Erro HTTP (416, 5xx...): o `net` lança logo depois; nada do estado é mexido aqui (o parcial pode continuar valendo).
+        if (res.status !== 200) return;
         // 200: o servidor ignorou a faixa (mesmo arquivo) ou o arquivo mudou. Recomeça do zero com o parser limpo
         // e com os validadores e a codificação DESTA resposta, que é a que passa a valer.
         const sameFile = !!validator && (res.headers.get('etag') === validator || res.headers.get('last-modified') === validator);
@@ -232,9 +234,9 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
           if (encoded || !validator || attempt > 50) { raw.epg_import_source_abort?.(); begin(); received = 0; }
           continue;
         }
-        if (fromDisk && resumeAt > 0 && error instanceof NetError && error.kind === 'http' && !responseOk && !signal.aborted && !parserFailed) {
-          // A retomada foi recusada pelo servidor (p.ex. 416: o arquivo encolheu): recomeça limpo, uma vez só.
-          // Queda de rede no meio do corpo NÃO entra aqui: o parcial fica e a próxima tentativa continua dele.
+        if (fromDisk && resumeAt > 0 && error instanceof NetError && error.kind === 'http' && (error.status === 416 || error.status === 412) && !responseOk && !signal.aborted && !parserFailed) {
+          // A retomada foi recusada pelo servidor (416/412: o arquivo encolheu ou mudou): recomeça limpo, uma vez só.
+          // Erro passageiro (429, 5xx) e queda de rede no meio do corpo NÃO entra aqui: o parcial fica e a próxima tentativa continua dele.
           fromDisk = false; resumedBytes = 0; reconnects++;
           raw.epg_import_source_abort?.(); begin(); received = 0; persist = false; needsClear = true; segmentFill = 0;
           continue;

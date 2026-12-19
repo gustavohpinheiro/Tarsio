@@ -117,7 +117,7 @@ it('a atualização automática também varre parciais de fontes removidas e ven
   const blobs = new MemoryBlobStore();
   const src = { id: 'epg:vivo', url: 'https://provider.invalid/xmltv', enabled: true, last_loaded_at: 1, name: 'Guia' };
   const meta = (savedAt: number) => new TextEncoder().encode(JSON.stringify({ urlHash: 'x', validator: 'v', bytes: 1, segments: 1, savedAt }));
-  await blobs.put('epg-partial:epg:removido:meta', meta(Date.now()));
+  await blobs.put('epg-partial:epg:removido:meta', meta(Date.now() - 10 * 60_000));
   await blobs.put('epg-partial:epg:removido:seg:0', new Uint8Array(1));
   await blobs.put('epg-partial:epg:vivo:meta', meta(Date.now() - 9 * 3600 * 1000));
   await blobs.put('epg-partial:epg:vivo:seg:0', new Uint8Array(1));
@@ -125,4 +125,15 @@ it('a atualização automática também varre parciais de fontes removidas e ven
     net: {} as never, store: new Store(new MemoryKV()), blobs, nowSec: () => 1, isPlaying: () => true, onUserDataChanged: () => {} } as never);
   await manager.autoRefreshDue();
   expect(await blobs.listKeys('epg-partial:')).toEqual([]);
+});
+
+it('a atualização automática não varre parciais quando a lista de fontes não pôde ser lida', async () => {
+  const blobs = new MemoryBlobStore();
+  const meta = new TextEncoder().encode(JSON.stringify({ urlHash: 'x', validator: 'v', bytes: 1, segments: 1, savedAt: 1 }));
+  await blobs.put('epg-partial:epg:a:meta', meta);
+  await blobs.put('epg-partial:epg:a:seg:0', new Uint8Array(1));
+  const manager = new EpgManager({ core: { raw: { epg_sources_json: () => { throw new Error('núcleo indisponível'); } } } as never,
+    net: {} as never, store: new Store(new MemoryKV()), blobs, nowSec: () => 1, isPlaying: () => true, onUserDataChanged: () => {} } as never);
+  await manager.autoRefreshDue();
+  expect((await blobs.listKeys('epg-partial:')).length).toBe(2);
 });

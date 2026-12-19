@@ -92,6 +92,13 @@ export class EpgManager {
     return p;
   }
 
+  /** Como `sources()`, mas `null` quando a leitura falha (para quem não pode confundir erro com lista vazia). */
+  private sourcesStrict(): EpgSourceConfig[] | null {
+    const fn = this.raw().epg_sources_json;
+    if (!fn) return null;
+    try { return JSON.parse(fn.call(this.raw())) as EpgSourceConfig[]; } catch { return null; }
+  }
+
   sources(): EpgSourceConfig[] {
     const fn = this.raw().epg_sources_json;
     if (!fn) return [];
@@ -873,7 +880,9 @@ export class EpgManager {
 
   async autoRefreshDue(force = false): Promise<void> {
     // Parciais vencidos ou de fontes removidas não ficam ocupando o armazenamento da TV (atualização automática e manual).
-    await sweepPartials(this.partialStore(), this.sources().map(s => s.id), Date.now()).catch(() => undefined);
+    // Não varre se a lista de fontes não pôde ser lida (erro não é "nenhuma fonte").
+    const live = this.sourcesStrict();
+    if (live) await sweepPartials(this.partialStore(), live.map(s => s.id), Date.now()).catch(() => undefined);
     this.inferOrigins();
     if (!force && this.d.isPlaying()) return;
     const pending = this.d.store.load<Record<string, string>>('epg_pending_providers', {});
