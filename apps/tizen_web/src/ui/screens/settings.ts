@@ -1331,8 +1331,14 @@ export class SettingsScreen extends MainScreen {
         if (k === 'up') idx = Math.max(0, idx - 1);
         else if (k === 'down') idx = Math.min(all.length - 1, idx + 1);
         else if (k === 'ok' && all[idx]) {
-          all[idx].locked = !all[idx].locked;
-          this.ctx.core.raw.set_category_locked(all[idx].id, all[idx].locked);
+          const want = !all[idx].locked;
+          try {
+            this.ctx.core.raw.set_category_locked(all[idx].id, want);
+            all[idx].locked = want;
+          } catch {
+            // falhou: o estado exibido continua o real
+            this.ctx.toast(tr('profile.error'));
+          }
           this.ctx.persistUser();
           view.refreshVisible();
         } else if (k === 'back') {

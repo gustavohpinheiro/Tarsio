@@ -62,11 +62,37 @@ fn undef() -> String {
     "u".into()
 }
 
-/// Metodos de perfil, PIN e parental: um erro (ou metodo sem implementacao) NUNCA vira `undefined`, que a pagina
-/// leria como sucesso. A resposta `x<motivo>` faz a pagina lancar a excecao, como o `Engine` wasm.
+/// Métodos de perfil, PIN e parental: um erro (ou método sem implementação) NUNCA vira `undefined`, que a página
+/// leria como sucesso. A resposta `x<motivo>` faz a página lançar a exceção, como o `Engine` wasm.
+const GUARDED_METHODS: &[&str] = &[
+    "select_profile",
+    "select_profile_with_pin",
+    "add_profile",
+    "rename_profile",
+    "remove_profile",
+    "set_profile_avatar",
+    "set_profile_pin",
+    "set_pin",
+    "set_pin_with_profiles",
+    "change_pin",
+    "configure_child",
+    "set_child_grant",
+    "child_categories",
+    "set_category_locked",
+    "lock",
+    "lock_now",
+];
+
+/// Final do erro de método sem implementação no casco fino.
+const NOT_IMPLEMENTED: &str = "não implementado no casco fino";
+
 fn is_guarded(method: &str) -> bool {
+    GUARDED_METHODS.contains(&method)
+}
+
+/// Só para método que o casco não conhece: nome de perfil, PIN ou parental lança em vez de virar `undefined`.
+fn looks_guarded(method: &str) -> bool {
     ["pin", "profile", "child", "parental", "lock", "grant"].iter().any(|k| method.contains(k))
-        && !matches!(method, "has_pin" | "profiles" | "sensitive_allowed" | "can_access_resume" | "profile_pin_wait_seconds" | "anonymous")
 }
 
 fn arg_str(a: &[Value], i: usize) -> String {
@@ -191,7 +217,7 @@ impl Engine {
         let args: Vec<Value> = serde_json::from_str(&args_json).unwrap_or_default();
         match self.web_dispatch(&method, &args) {
             Ok(r) => r,
-            Err(e) if is_guarded(method.as_str()) => format!("x{e}"),
+            Err(e) if is_guarded(method.as_str()) || e.ends_with(NOT_IMPLEMENTED) => format!("x{e}"),
             Err(e) => format!("e{method}: {e}"),
         }
     }
@@ -253,7 +279,7 @@ impl Engine {
         self.rt.pending_profile_id().is_none() && (!self.web_active_child() || self.web_is_unlocked())
     }
 
-    /// O item pode aparecer para o perfil (categoria liberada e, se bloqueada por PIN, sessao desbloqueada)? Como o `allowed_id` do wasm.
+    /// O item pode aparecer para o perfil (categoria liberada e, se bloqueada por PIN, sessão desbloqueada)? Como o `allowed_id` do wasm.
     fn web_item_visible(&self, m: &MediaItem) -> bool {
         if m.kind == MediaKind::Live {
             let pid = self.profile_id();
@@ -262,10 +288,28 @@ impl Engine {
         self.web_can_access_resume(&m.id, "") && self.web_category_open(m)
     }
 
+    /// Guia só dos canais abertos: com a sessão travada, canal de categoria bloqueada por PIN fica de fora.
+    fn web_open_channel_ids(&self, ids: Vec<String>) -> Vec<String> {
+        if self.web_session_unlocked() {
+            return ids;
+        }
+        ids.into_iter().filter(|id| self.web_lookup(id).is_none_or(|m| self.web_category_open(&m))).collect()
+    }
+
+    /// Categoria bloqueada por PIN só abre com a sessão liberada; sem PIN cadastrado tudo abre, como o wasm.
+    /// Episódio vale pela categoria da série.
     fn web_category_open(&self, m: &MediaItem) -> bool {
-        let Some(c) = m.category_id.as_deref() else { return true };
-        let locked = self.rt.read(|st| st.is_locked(&m.source_id, m.kind.store_kind(), c)).unwrap_or(false);
-        !locked || (self.web_session_unlocked() && self.rt.read(|st| st.has_pin()).unwrap_or(false))
+        let locked = self.rt.read(|st| {
+            let (kind, category) = match m.kind {
+                MediaKind::Episode => {
+                    let Some(series_id) = m.parent_id.as_deref() else { return false };
+                    (CategoryKind::Series, st.series(&m.source_id, series_id).ok().flatten().and_then(|s| s.category_id))
+                }
+                kind => (kind.store_kind(), m.category_id.clone()),
+            };
+            category.is_some_and(|c| st.is_locked(&m.source_id, kind, &c).unwrap_or(false))
+        });
+        !locked || self.web_session_unlocked()
     }
 
     /// O item da retomada pode ser aberto pelo perfil? (episódio vale pela série; desconhecido só para adulto)
@@ -384,7 +428,7 @@ impl Engine {
             "close_session" => Some(Action::CloseSession(iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32))),
             "play" | "play_item" => {
                 let id = text("id").to_string();
-                let m = self.web_lookup(&id).ok_or("item não reproduzível")?;
+                let m = self.web_lookup(&id).filter(|m| self.web_item_visible(m)).ok_or("item não reproduzível")?;
                 let kind = m.kind;
                 let info = self.playback_request(kind, m.source_id.clone(), id.clone()).map_err(|e| e.to_string())?;
                 let channel = iptv_core::model::Channel {
@@ -449,10 +493,9 @@ impl Engine {
         let rev = self.access_revision();
         let cat = category.as_deref();
         let _guard = self.rt.profile_guard();
-        // categoria bloqueada por PIN: sem desbloqueio a pagina recebe `locked` (abre o modal do PIN), como o wasm
+        // categoria bloqueada por PIN: sem desbloqueio a página recebe `locked` (abre o modal do PIN), como o wasm
         let cat_locked = cat.is_some_and(|c| self.rt.read(|st| st.is_locked(&src, mk.store_kind(), c)).unwrap_or(false));
-        let session_open = self.web_session_unlocked() && self.rt.read(|st| st.has_pin()).unwrap_or(false);
-        if cat_locked && !session_open {
+        if cat_locked && !self.web_session_unlocked() {
             return Ok(json!({"total": 0, "items": [], "locked": true}).to_string());
         }
         let lk = cat_locked;
@@ -485,7 +528,7 @@ impl Engine {
     }
 
     fn web_series_info(&self, id: &str) -> Result<String, String> {
-        let m = self.web_lookup(id).filter(|m| m.kind == MediaKind::Series);
+        let m = self.web_lookup(id).filter(|m| m.kind == MediaKind::Series && self.web_item_visible(m));
         let Some(m) = m else { return Ok(s("null")) };
         let det = self.series_info(m.source_id.clone(), id.to_string()).map_err(|e| e.to_string())?;
         let Some(det) = det else { return Ok(s("null")) };
@@ -521,12 +564,15 @@ impl Engine {
             "source_enabled" => b(true),
             "sensitive_allowed" => b(self.web_sensitive_allowed()),
             "unlock" => {
-                let ok = self.verify_pin(arg_str(a, 0)).map_err(|e| e.to_string())?;
+                let ok = self.verify_pin(arg_str(a, 0)).unwrap_or(false);
                 self.web_unlocked.store(if ok { self.profile_id() as u64 + 1 } else { 0 }, Ordering::SeqCst);
+                // PIN errado também fecha a sessão: o que estiver tocando precisa ser conferido de novo (como o wasm)
+                self.web_access_changed();
                 b(ok)
             }
             "lock" | "lock_now" => {
                 self.web_unlocked.store(0, Ordering::SeqCst);
+                self.web_access_changed();
                 if self.web_active_child() && self.rt.snapshot().screen == Screen::Settings {
                     self.rt.dispatch(Action::Navigate(Screen::Home));
                 }
@@ -536,8 +582,9 @@ impl Engine {
                 let id = arg_pid(a, 0)?;
                 let r = if method == "select_profile" { self.select_profile(id) } else { self.select_profile_with_pin(id, arg_str(a, 1)) };
                 r.map_err(|e| e.to_string())?;
-                // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> crianca -> adulto volta travado
+                // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> criança -> adulto volta travado
                 self.web_unlocked.store(0, Ordering::SeqCst);
+                self.web_access_changed();
                 forget_counts();
                 undef()
             }
@@ -553,6 +600,7 @@ impl Engine {
             "remove_profile" => {
                 self.remove_profile(arg_pid(a, 0)?).map_err(|e| e.to_string())?;
                 self.web_unlocked.store(0, Ordering::SeqCst);
+                self.web_access_changed();
                 forget_counts();
                 undef()
             }
@@ -583,6 +631,7 @@ impl Engine {
                     self.change_pin(arg_str(a, 0), arg_str(a, 1)).map_err(|e| e.to_string())?;
                 }
                 self.web_unlocked.store(0, Ordering::SeqCst);
+                self.web_access_changed();
                 forget_counts();
                 undef()
             }
@@ -624,13 +673,19 @@ impl Engine {
             }
             "set_category_locked" => {
                 let id = arg_str(a, 0);
-                if !arg_bool(a, 1) {
-                    return Err("desbloquear categoria pede o PIN: ainda nao ha essa chamada no casco fino".into());
+                let lock_it = arg_bool(a, 1);
+                // desbloquear exige a sessão liberada pelo PIN (sem PIN cadastrado a sessão já está liberada)
+                if !lock_it && !self.web_session_unlocked() {
+                    return Err("desbloquear categoria exige o PIN".into());
                 }
                 let mut done = false;
                 for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
                     if self.categories(k).map_err(|e| e.to_string())?.iter().any(|c| c.id == id) {
-                        self.lock_category(k, id.clone()).map_err(|e| e.to_string())?;
+                        if lock_it {
+                            self.lock_category(k, id.clone()).map_err(|e| e.to_string())?;
+                        } else {
+                            self.unlock_category_session(k, &id).map_err(|e| e.to_string())?;
+                        }
                         done = true;
                     }
                 }
@@ -649,7 +704,18 @@ impl Engine {
             // passos de preparo do catálogo na página: no casco fino não há o que preparar (terminado)
             "prepare_access_step" | "retired_cleanup_step" => b(true),
             "access_revision" => n(self.access_revision() as f64),
-            "confirm_playback" => b(true),
+            // como o wasm: ticket inteiro, ainda válido, e o item ainda visível para a sessão (PIN, categoria, perfil)
+            "confirm_playback" => {
+                let ticket = arg_f64(a, 1);
+                if !(ticket.is_finite() && ticket >= 0.0 && ticket.fract() == 0.0) {
+                    return Ok(b(false));
+                }
+                let ticket = ticket as u64;
+                let ok = self.web_lookup(&arg_str(a, 0)).is_some_and(|m| {
+                    self.confirm_playback(m.kind, m.source_id.clone(), m.id.clone(), ticket) && self.web_item_visible(&m)
+                }) && self.rt.access_ticket_valid(ticket);
+                b(ok)
+            }
 
             // ---- catálogo
             "categories" => s(self.web_categories(&arg_str(a, 0))?),
@@ -682,6 +748,8 @@ impl Engine {
                 for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
                     all.extend(self.favorites(k).map_err(|e| e.to_string())?);
                 }
+                // favorito de categoria bloqueada por PIN some com a sessão travada (como o wasm)
+                all.retain(|m| self.web_category_open(m));
                 all.truncate(limit);
                 s(Value::Array(all.iter().map(item_json).collect()).to_string())
             }
@@ -689,7 +757,7 @@ impl Engine {
             // ---- reprodução
             "playback_request" => {
                 let id = arg_str(a, 0);
-                let m = self.web_lookup(&id).ok_or("item não reproduzível")?;
+                let m = self.web_lookup(&id).filter(|m| self.web_item_visible(m)).ok_or("item não reproduzível")?;
                 let info = self.playback_request(m.kind, m.source_id.clone(), id).map_err(|e| e.to_string())?;
                 let headers: Map<String, Value> = info.headers.iter().map(|h| (h.name.clone(), json!(h.value))).collect();
                 s(json!({"url": info.url, "headers": headers, "name": info.title, "live": info.is_live,
@@ -698,7 +766,7 @@ impl Engine {
 
             // ---- EPG
             "now_next" => {
-                let ids: Vec<String> = serde_json::from_str(&arg_str(a, 0)).unwrap_or_default();
+                let ids = self.web_open_channel_ids(serde_json::from_str(&arg_str(a, 0)).unwrap_or_default());
                 let list = Engine::now_next(self, ids).map_err(|e| e.to_string())?;
                 let mut out = Map::new();
                 for nn in list {
@@ -711,7 +779,7 @@ impl Engine {
                 s(Value::Object(out).to_string())
             }
             "epg_window" => {
-                let ids: Vec<String> = serde_json::from_str(&arg_str(a, 0)).unwrap_or_default();
+                let ids = self.web_open_channel_ids(serde_json::from_str(&arg_str(a, 0)).unwrap_or_default());
                 let list = Engine::epg_window(self, ids, arg_f64(a, 1) as i64, arg_f64(a, 2) as i64).map_err(|e| e.to_string())?;
                 let mut out: Map<String, Value> = Map::new();
                 for p in list {
@@ -768,7 +836,7 @@ impl Engine {
             "alternate_live_format" => s(self.alternate_live_format(arg_bool(a, 0), arg_str(a, 1), arg_bool(a, 2), arg_bool(a, 3), arg_bool(a, 4), arg_str(a, 5), arg_bool(a, 6))),
             "remember_live_format" => s(self.remember_live_format(arg_str(a, 0), arg_str(a, 1), arg_str(a, 2), arg_str(a, 3)).map_err(|e| e.to_string())?),
 
-            m if is_guarded(m) => return Err(format!("{m}: nao implementado no casco fino")),
+            m if looks_guarded(m) => return Err(format!("{m}: {NOT_IMPLEMENTED}")),
             _ => undef(),
         })
     }

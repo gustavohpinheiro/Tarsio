@@ -107,7 +107,7 @@ fn url_da_fonte_sai_sem_credenciais_no_snapshot() {
     e.set_active_source(id);
     e.add_source_m3u("Com senha".into(), "http://u:segredo@h.invalid/l.m3u?password=xyz&a=1".into(), None, None).ok();
     let txt = call(&e, "snapshot_json", "[]");
-    // a fonte com credenciais PRECISA estar no snapshot (senao o teste nao prova nada) e sair mascarada
+    // a fonte com credenciais PRECISA estar no snapshot (senão o teste não prova nada) e sair mascarada
     assert!(txt.contains("Com senha") && txt.contains("h.invalid"), "{txt}");
     assert!(!txt.contains("segredo") && !txt.contains("xyz"), "{txt}");
 }
@@ -168,7 +168,7 @@ fn troca_de_perfil_pela_ponte_e_volta_travado() {
     let list = json(&e, "profiles", "[]");
     let kid = list["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Crianca").unwrap()["id"].as_str().unwrap().to_string();
     assert_eq!(call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#)), "u");
-    // adulto desbloqueia, vai para a crianca: o perfil NATIVO muda e a sessao trava
+    // adulto desbloqueia, vai para a criança: o perfil NATIVO muda e a sessão trava
     assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
     assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], true);
     assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
@@ -180,12 +180,12 @@ fn troca_de_perfil_pela_ponte_e_volta_travado() {
     assert_eq!(json(&e, "profiles", "[]")["active"], kid.as_str());
     assert_eq!(call(&e, "select_profile_with_pin", &format!(r#"["{adult}","1234"]"#)), "u");
     assert_eq!(json(&e, "profiles", "[]")["active"], adult.as_str());
-    // adulto -> crianca -> adulto volta TRAVADO
+    // adulto -> criança -> adulto volta TRAVADO
     assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], false);
     assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
     assert_eq!(call(&e, "lock_now", "[]"), "u");
     assert_eq!(json(&e, "snapshot_json", "[]")["unlocked"], false);
-    // metodo de perfil/PIN desconhecido nunca vira sucesso silencioso
+    // método de perfil/PIN desconhecido nunca vira sucesso silencioso
     assert!(call(&e, "set_profile_inventado", "[]").starts_with('x'));
     assert!(call(&e, "select_profile", r#"["999"]"#).starts_with('x'));
     assert!(call(&e, "profile_pin_wait_seconds", &format!(r#"["{adult}"]"#)).starts_with('n'));
@@ -211,4 +211,100 @@ fn categoria_bloqueada_por_pin_devolve_locked_ate_desbloquear() {
     assert_eq!(json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#))["locked"], true);
     assert_eq!(call(&e, "item", &format!(r#"["{id}"]"#)), "snull");
     assert_eq!(call(&e, "vod_info", &format!(r#"["{id}"]"#)), "snull");
+}
+
+#[test]
+fn desbloqueio_de_categoria_pela_ponte_e_revisao_de_acesso() {
+    let (_d, e, _id) = engine_with_list();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    // PIN errado devolve falso (não lança) e não libera nada
+    assert_eq!(call(&e, "unlock", r#"["0000"]"#), "b0");
+    // desbloquear sem a sessão liberada lança: a página mantém o estado real
+    assert!(call(&e, "set_category_locked", &format!(r#"["{cat}",false]"#)).starts_with('x'));
+    let rev = |e: &Engine| call(e, "access_revision", "[]")[1..].parse::<f64>().unwrap();
+    let before = rev(&e);
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let after_unlock = rev(&e);
+    assert!(after_unlock > before, "unlock deve invalidar tickets em voo");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert!(rev(&e) > after_unlock, "lock_now deve invalidar tickets em voo");
+    // liberada a sessão, o desbloqueio fica gravado: depois de travar de novo a categoria continua aberta
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",false]"#)), "u");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    let page = json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#));
+    assert_eq!(page["locked"], Value::Null);
+    assert_eq!(page["total"], 2);
+}
+
+#[test]
+fn sem_pin_categoria_bloqueada_fica_aberta_como_no_wasm() {
+    let (_d, e, _id) = engine_with_list();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    // PIN removido (novo vazio): a categoria segue marcada, mas sem PIN tudo abre
+    assert_eq!(call(&e, "change_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "has_pin", "[]"), "b0");
+    let page = json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#));
+    assert_eq!(page["total"], 2);
+    let id = page["items"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(call(&e, "item", &format!(r#"["{id}"]"#)), "snull");
+    // e dá para tirar a marca sem PIN
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",false]"#)), "u");
+}
+
+#[test]
+fn episodio_de_serie_em_categoria_bloqueada_segue_a_serie() {
+    let (_d, e, _id) = engine_with_list();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["series"]"#)[0]["id"].as_str().unwrap().to_string();
+    let series = json(&e, "items_page", &format!(r#"["series","{cat}",0,10]"#))["items"][0]["id"].as_str().unwrap().to_string();
+    let info = json(&e, "series_info", &format!(r#"["{series}"]"#));
+    let episode = info["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(call(&e, "item", &format!(r#"["{episode}"]"#)), "snull");
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    assert_eq!(call(&e, "item", &format!(r#"["{episode}"]"#)), "snull");
+    assert_eq!(call(&e, "series_info", &format!(r#"["{series}"]"#)), "snull");
+    assert!(!call(&e, "playback_request", &format!(r#"["{episode}"]"#)).starts_with('s'));
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_ne!(call(&e, "item", &format!(r#"["{episode}"]"#)), "snull");
+}
+
+#[test]
+fn metodo_guardado_e_lista_explicita() {
+    let (_d, e, _id) = engine_with_list();
+    // `unlock` não é guardado: erro vira falso, nunca exceção
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b0");
+    // método de perfil desconhecido continua lançando
+    assert!(call(&e, "set_profile_inventado", "[]").starts_with('x'));
+}
+
+#[test]
+fn ticket_e_favoritos_respeitam_a_sessao_travada() {
+    let (_d, e, src) = engine_with_list();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    let id = json(&e, "items_page", &format!(r#"["vod","{cat}",0,10]"#))["items"][0]["id"].as_str().unwrap().to_string();
+    e.set_favorite(iptv_ffi::MediaKind::Movie, src, id.clone(), true).unwrap();
+    assert_eq!(json(&e, "favorites", "[50]").as_array().unwrap().len(), 1);
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    // sessão travada: o favorito some
+    assert_eq!(json(&e, "favorites", "[50]").as_array().unwrap().len(), 0);
+    // liberada: aparece, toca, e o ticket vale até travar de novo
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(json(&e, "favorites", "[50]").as_array().unwrap().len(), 1);
+    let req = json(&e, "playback_request", &format!(r#"["{id}"]"#));
+    let ticket = req["access_ticket"].as_u64().unwrap();
+    assert_eq!(call(&e, "confirm_playback", &format!(r#"["{id}",{ticket}]"#)), "b1");
+    assert_eq!(call(&e, "confirm_playback", &format!(r#"["{id}",1.5]"#)), "b0");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(call(&e, "confirm_playback", &format!(r#"["{id}",{ticket}]"#)), "b0");
+    // PIN errado também invalida o ticket de uma sessão que estava liberada
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let ticket = json(&e, "playback_request", &format!(r#"["{id}"]"#))["access_ticket"].as_u64().unwrap();
+    assert_eq!(call(&e, "unlock", r#"["0000"]"#), "b0");
+    assert_eq!(call(&e, "confirm_playback", &format!(r#"["{id}",{ticket}]"#)), "b0");
 }

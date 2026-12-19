@@ -119,6 +119,23 @@ class NativeProxy(
             source.request(MAX_IMAGE_BYTES + 1)
             if (source.buffer.size > MAX_IMAGE_BYTES) return null
             val bytes = source.readByteArray()
+            // a partir daqui o corpo já foi consumido: qualquer falha serve o original (nunca `null`, que levaria a um corpo vazio)
+            try {
+                scaleBytes(bytes, type, key, width, dir)
+            } catch (_: OutOfMemoryError) {
+                imageResponse(type, bytes.inputStream())
+            } catch (_: Exception) {
+                imageResponse(type, bytes.inputStream())
+            }
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun scaleBytes(bytes: ByteArray, type: String, key: String, width: Int, dir: File): WebResourceResponse {
+        run {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return imageResponse(type, bytes.inputStream())
@@ -131,26 +148,32 @@ class NativeProxy(
             }
             var sample = 1
             while (bounds.outWidth / (sample * 2) >= width) sample *= 2
+            // imagem muito alta: limita também os pixels decodificados (o bitmap final nunca passa deste tamanho)
+            while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > MAX_DECODED_PIXELS) sample *= 2
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = if (alpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return imageResponse(type, bytes.inputStream())
-            val scaled = if (decoded.width > width) {
-                Bitmap.createScaledBitmap(decoded, width, (decoded.height.toLong() * width / decoded.width).toInt().coerceAtLeast(1), true)
-            } else decoded
-            if (scaled !== decoded) decoded.recycle()
-            val out = ByteArrayOutputStream(64 * 1024)
-            val hasAlpha = alpha && scaled.hasAlpha()
-            scaled.compress(if (hasAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 82, out)
-            scaled.recycle()
-            val data = out.toByteArray()
+            // poucas decodificações ao mesmo tempo: as requisições da WebView chegam em várias threads
+            decodeSlots.acquire()
+            val data: ByteArray
+            val hasAlpha: Boolean
+            try {
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return imageResponse(type, bytes.inputStream())
+                val scaled = if (decoded.width > width) {
+                    Bitmap.createScaledBitmap(decoded, width, (decoded.height.toLong() * width / decoded.width).toInt().coerceAtLeast(1), true)
+                } else decoded
+                if (scaled !== decoded) decoded.recycle()
+                val out = ByteArrayOutputStream(64 * 1024)
+                hasAlpha = alpha && scaled.hasAlpha()
+                scaled.compress(if (hasAlpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 82, out)
+                scaled.recycle()
+                data = out.toByteArray()
+            } finally {
+                decodeSlots.release()
+            }
             store(dir, File(dir, key + if (hasAlpha) ".p" else ".j"), data)
-            imageResponse(if (hasAlpha) "image/png" else "image/jpeg", data.inputStream())
-        } catch (_: OutOfMemoryError) {
-            null
-        } catch (_: Exception) {
-            null
+            return imageResponse(if (hasAlpha) "image/png" else "image/jpeg", data.inputStream())
         }
     }
 
@@ -192,7 +215,13 @@ class NativeProxy(
 
     companion object {
         private const val MAX_IMAGE_BYTES = 8L * 1024 * 1024
-        private const val MAX_WIDTH = 600
+        private const val MAX_WIDTH = 1920
+
+        /** Teto de pixels de um bitmap decodificado (≈ 16 MB em ARGB_8888). */
+        private const val MAX_DECODED_PIXELS = 4_000_000L
+
+        /** Decodificações simultâneas no proxy de capas. */
+        private val decodeSlots = java.util.concurrent.Semaphore(2)
 
         /** Acima disso (≈ 36 MP) não decodifica: serve o original. */
         private const val MAX_PIXELS = 36_000_000L

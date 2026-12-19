@@ -732,4 +732,15 @@ impl Store {
         }
         self.set_category_locked(source_id, kind, category_id, false)
     }
+
+    /// Remove o bloqueio sem pedir o PIN de novo: o chamador já provou o PIN na sessão (casco web fino) ou não
+    /// há PIN cadastrado (categoria que ficou bloqueada depois de o PIN ser removido).
+    pub fn unlock_category_authorized(
+        &mut self,
+        source_id: &str,
+        kind: CategoryKind,
+        category_id: &str,
+    ) -> Result<()> {
+        self.set_category_locked(source_id, kind, category_id, false)
+    }
 }

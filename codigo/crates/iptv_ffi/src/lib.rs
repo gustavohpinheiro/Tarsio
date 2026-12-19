@@ -2980,6 +2980,24 @@ impl Engine {
             .write(|st| st.unlock_category(&src, kind.store_kind(), &category_id, &pin))?)
     }
 
+    /// Casco web fino: desbloqueia a categoria com a sessão já liberada pelo PIN (a página não reenvia o PIN).
+    pub(crate) fn unlock_category_session(&self, kind: MediaKind, category_id: &str) -> Res<()> {
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
+        let src = self.active_source()?;
+        self.rt.write(|st| st.unlock_category_authorized(&src, kind.store_kind(), category_id))?;
+        access_change.changed = true;
+        Ok(())
+    }
+
+    /// Casco web fino: sessão bloqueada ou liberada invalida os tickets de reprodução em voo.
+    pub(crate) fn web_access_changed(&self) {
+        let access_gate = lock(&self.access_gate);
+        if let Ok(mut change) = self.begin_access_change(true, access_gate) {
+            change.changed = true;
+        }
+    }
+
     // ----------------------------------------------------------------- configurações
 
     // ------------------------------------------------- DNS, servidor alternativo, ajustes
