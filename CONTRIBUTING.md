@@ -65,7 +65,7 @@ the package, so no certificate is needed.
 **Android app** (`cd apps/android_tv`)
 
 ```bash
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug   # runs unit tests and builds APKs for both flavors (gms + foss)
 ```
 
 Use `-PskipRust` to reuse previously built native libraries when you only touched Kotlin. If you changed

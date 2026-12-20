@@ -109,9 +109,9 @@ Packaging, certificate and `sdb` steps are described in [`apps/tizen_web/README.
 
 ```bash
 cd apps/android_tv
-./gradlew assembleDebug        # builds Rust for 4 ABIs (cargo-ndk), Kotlin bindings and the APK
-./gradlew testDebugUnitTest    # JVM unit tests
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug        # builds Rust for 4 ABIs (cargo-ndk), Kotlin bindings and both APKs (gms + foss)
+./gradlew testDebugUnitTest    # JVM unit tests for both flavors
+adb install -r app/build/outputs/apk/gms/debug/app-gms-debug.apk   # or foss/debug/app-foss-debug.apk (no Play Services)
 ```
 
 Needs JDK 17, Android SDK 35, NDK 26.1.10909125, `cargo install cargo-ndk --locked` and the four Android Rust

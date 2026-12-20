@@ -1105,27 +1105,44 @@ impl Runtime {
         Ok(auth.user_info.active_cons.zip(auth.user_info.max_connections))
     }
 
+    fn resolve_secret(&self, source_id: &str, url: &str) -> Result<String> {
+        if !url.contains(PASSWORD_PLACEHOLDER) {
+            return Ok(url.to_string());
+        }
+        let source = lock(&self.inner.reader)
+            .source(source_id)?
+            .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
+        let secret = self
+            .inner
+            .secrets
+            .get(&key)?
+            .ok_or(RuntimeError::MissingSecret)?;
+        Ok(resolve_secret_url(url, &secret))
+    }
+
     /// Completa a URL de reprodução com a senha do cofre (catálogos Xtream) e aplica o
     /// "servidor alternativo" da fonte, se houver.
     pub fn resolve_url(&self, source_id: &str, url: &str) -> Result<String> {
-        let url = if url.contains(PASSWORD_PLACEHOLDER) {
-            let source = lock(&self.inner.reader)
-                .source(source_id)?
-                .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
-            let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
-            let secret = self
-                .inner
-                .secrets
-                .get(&key)?
-                .ok_or(RuntimeError::MissingSecret)?;
-            resolve_secret_url(url, &secret)
-        } else {
-            url.to_string()
-        };
+        let base = self.resolve_secret(source_id, url)?;
         Ok(iptv_core::altserver::apply_alt_server_or_same(
-            &url,
+            &base,
             self.alt_server(source_id).as_deref(),
         ))
+    }
+
+    /// Variantes permitidas pelo núcleo para um item (servidor alternativo configurado + URL principal).
+    pub fn allowed_urls(&self, source_id: &str, url: &str) -> Result<Vec<String>> {
+        let base = self.resolve_secret(source_id, url)?;
+        let alt = iptv_core::altserver::apply_alt_server_or_same(
+            &base,
+            self.alt_server(source_id).as_deref(),
+        );
+        let mut out = vec![alt];
+        if !out.contains(&base) {
+            out.push(base);
+        }
+        Ok(out)
     }
 
     /// Servidor alternativo configurado para a fonte (`host[:porta]` ou URL base).

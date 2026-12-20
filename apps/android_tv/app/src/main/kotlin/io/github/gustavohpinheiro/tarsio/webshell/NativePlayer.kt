@@ -41,8 +41,8 @@ class NativePlayer(
     private val exit: () -> Unit,
     /** `true` só enquanto a página carregada é a do app (origem `appassets`); senão a ponte recusa tudo. */
     private val trusted: () -> Boolean = { true },
-    /** Antes de abrir vídeo local (thread principal): quem transmite para o Chromecast se encerra (uma conexão só ao provedor). */
-    private val beforeOpen: () -> Unit = {},
+    /** Antes de abrir vídeo local (thread principal): encerra eventual sessão Chromecast e avisa quando pronta. */
+    private val beforeOpen: (() -> Unit) -> Unit = { it() },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var player: ExoPlayer? = null
@@ -147,7 +147,20 @@ class NativePlayer(
     fun playerOpen(gen: Int, url: String, optsJson: String) {
         if (!trusted()) return
         main.post {
-            try { beforeOpen() } catch (_: Exception) { /* a transmissão que não parou não impede o vídeo local */ }
+            generation = gen
+            val openNow = {
+                if (generation == gen) openLocal(gen, url, optsJson)
+            }
+            try {
+                beforeOpen(openNow)
+            } catch (_: Exception) {
+                /* a transmissão que não parou não impede o vídeo local */
+                openNow()
+            }
+        }
+    }
+
+    private fun openLocal(gen: Int, url: String, optsJson: String) {
             release()
             generation = gen
             lastState = ""
@@ -185,7 +198,6 @@ class NativePlayer(
             player = p
             state("loading")
             main.postDelayed(ticker, 500)
-        }
     }
 
     @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { player?.play() } }
@@ -239,6 +251,7 @@ class NativePlayer(
     @JavascriptInterface fun exitApp() { if (!trusted()) return; main.post { exit() } }
 
     fun release() {
+        generation++
         main.removeCallbacks(ticker)
         player?.let {
             it.removeListener(listener)

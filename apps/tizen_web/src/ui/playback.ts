@@ -93,6 +93,8 @@ export class PlaybackController implements PlayerPort {
   reconnectTotal = 0;
   openingMs: number | null = null;
   currentFormat: 'ts' | 'hls' | null = null;
+  /** O stream atual exigiu cabeçalhos próprios (`User-Agent`/`Referer`)? O receptor padrão do Cast não os envia. */
+  hasCustomHeaders = false;
   private openStarted = 0;
   private trialFormat: 'ts' | 'hls' | null = null;
   private formatFallbackTried = false;
@@ -424,6 +426,7 @@ export class PlaybackController implements PlayerPort {
     if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
+    this.hasCustomHeaders = Object.keys(a.req.headers ?? {}).length > 0;
     if (!reconnect) { this.trialFormat = null; this.formatFallbackTried = false; }
     const format = a.live ? (reconnect ? this.trialFormat ?? this.currentFormat : this.d.formatFor?.(a.id)) ?? null : null;
     const formatted = format ? this.d.core.raw?.xtream_live_format?.(a.req.url, format) : undefined;
@@ -576,6 +579,7 @@ export class PlaybackController implements PlayerPort {
     this.d.onVideoVisibilityChanged?.(false);
     this.currentId = null;
     this.currentUrl = null;
+    this.hasCustomHeaders = false;
     this.lastOpen = null;
     this.pending = null;
     this.pendingArgs = null;

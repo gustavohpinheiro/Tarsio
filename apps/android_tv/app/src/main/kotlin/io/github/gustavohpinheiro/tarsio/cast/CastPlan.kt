@@ -11,29 +11,24 @@ object CastPlan {
     const val MAX_START_MS = 3L * 24 * 3600 * 1000
 
     private val URL_RE = Regex("^(https?)://[^/?#]*([^?#]*)(\\?[^#]*)?", RegexOption.IGNORE_CASE)
-    private val EXT_RE = Regex("\\.[A-Za-z0-9]{1,5}$")
-
-    /** Caminho sem a extensão final + consulta: o que identifica o stream, não o servidor nem o formato. */
-    internal fun stem(url: String): String? {
-        val m = URL_RE.find(url.trim()) ?: return null
-        val path = m.groupValues[2].let { p ->
-            val slash = p.lastIndexOf('/')
-            val name = p.substring(slash + 1)
-            p.substring(0, slash + 1) + name.replace(EXT_RE, "")
-        }
-        return path + m.groupValues[3]
-    }
 
     /**
-     * URL a transmitir. Parte sempre do URL que o NÚCLEO autorizou ([coreUrl]); a variante da página ([pageUrl]: servidor
-     * alternativo da fonte, formato HLS) só vale se for o mesmo stream (mesmo caminho e consulta, só muda esquema/servidor
-     * e a extensão). Qualquer outra coisa é ignorada.
+     * URL a transmitir. Só aceita a variante sugerida pela página ([pageUrl]) se ela pertencer exatamente à lista
+     * devolvida pelo núcleo ([allowedUrls]: URL principal, servidor alternativo da fonte e variante HLS). Qualquer host
+     * ou URL fora da lista é ignorado (protege credenciais em URLs Xtream contra uma página comprometida).
+     *
+     * Para canais ao vivo sem sugestão da página, prefere a primeira variante não-TS (HLS/DASH) autorizada pelo núcleo.
      */
-    fun pickUrl(coreUrl: String, pageUrl: String): String {
-        if (pageUrl.isBlank() || pageUrl.length > MAX_URL) return coreUrl
-        val a = stem(coreUrl) ?: return coreUrl
-        val b = stem(pageUrl) ?: return coreUrl
-        return if (a == b) pageUrl.trim() else coreUrl
+    fun pickUrl(coreUrl: String, allowedUrls: List<String>, pageUrl: String, live: Boolean = false): String {
+        val candidate = pageUrl.trim()
+        if (candidate.isNotEmpty() && candidate.length <= MAX_URL && candidate in allowedUrls) {
+            return candidate
+        }
+        if (live) {
+            val hls = allowedUrls.firstOrNull { mimeFor(it, true) != "video/mp2t" }
+            if (hls != null) return hls
+        }
+        return coreUrl
     }
 
     /** Tipo de mídia que o receptor padrão precisa saber (o Media3 exige um). */

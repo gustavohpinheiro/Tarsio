@@ -331,3 +331,23 @@ fn sessao_liberada_inclui_categoria_bloqueada_sem_categoria_e_em_continuar_assis
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 0);
     assert!(e.continue_watching(10).unwrap().is_empty());
 }
+
+#[test]
+fn playback_request_devolve_variantes_permitidas_e_formato_hls() {
+    let (_d, e, src) = engine_with_list();
+    let live_id = json(&e, "items_page", r#"["live","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+
+    // formato HLS para canal ao vivo Xtream
+    assert_eq!(call(&e, "xtream_live_format", r#"["http://h.invalid/live/u/p/1.ts","hls"]"#), "shttp://h.invalid/live/u/p/1.m3u8");
+    assert_eq!(call(&e, "xtream_live_format", r#"["http://h.invalid/movie/u/p/3.mp4","hls"]"#), "u");
+
+    // com servidor alternativo na fonte: `urls` traz o alternativo, o principal e os HLS correspondentes
+    assert_eq!(call(&e, "set_alt_server", &format!(r#"["{src}","espelho.invalid:8080"]"#)), "u");
+    let req = json(&e, "playback_request", &format!(r#"["{live_id}"]"#));
+    let urls: Vec<String> = req["urls"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert_eq!(req["url"].as_str().unwrap(), "http://espelho.invalid:8080/live/u/p/1.ts");
+    assert!(urls.contains(&"http://espelho.invalid:8080/live/u/p/1.ts".to_string()));
+    assert!(urls.contains(&"http://h.invalid/live/u/p/1.ts".to_string()));
+    assert!(urls.contains(&"http://espelho.invalid:8080/live/u/p/1.m3u8".to_string()));
+    assert!(urls.contains(&"http://h.invalid/live/u/p/1.m3u8".to_string()));
+}

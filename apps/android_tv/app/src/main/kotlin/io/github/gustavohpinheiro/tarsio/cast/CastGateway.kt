@@ -35,14 +35,14 @@ enum class CastResult(val wire: String) {
     /** Nenhuma sessão com um aparelho: a página abre a escolha de aparelho e repete o pedido. */
     NO_SESSION("nosession"),
 
-    /** Sem Play Services (ou sem o framework) neste aparelho. */
+    /** Sem Play Services, sem suporte de transmissão neste aparelho ou mídia incompatível (MPEG-TS cru / cabeçalhos). */
     UNAVAILABLE("unavailable"),
     ERROR("error"),
 }
 
 /**
  * Pedido da página para transmitir. O URL do stream NÃO vem daqui: a transmissão usa o do núcleo; [pageUrl] é só uma
- * variante do mesmo stream (servidor alternativo, formato) que [CastPlan.pickUrl] valida contra o do núcleo.
+ * variante que [CastPlan.pickUrl] valida por pertinência exata à lista devolvida pelo núcleo.
  */
 class CastRequest(
     val itemId: String,
@@ -56,7 +56,7 @@ class CastRequest(
 
 /**
  * Fronteira da transmissão para Chromecast (Media3 Cast + Play Services Cast). A implementação é
- * [CastController]; [UnavailableCastGateway] serve onde não há suporte.
+ * [CastController]; [UnavailableCastGateway] serve no flavor `foss` e onde não há suporte.
  */
 interface CastGateway {
     /** O framework de transmissão está pronto (Play Services presentes e iniciados)? Nunca lança. */
@@ -74,8 +74,11 @@ interface CastGateway {
     /** Para a transmissão e encerra a sessão (o Chromecast solta o stream). */
     fun stop()
 
-    /** Vai tocar vídeo no aparelho: se há transmissão em andamento ela é encerrada (nunca duas conexões ao provedor). */
-    fun stopForLocalPlayer()
+    /**
+     * Vai tocar vídeo no aparelho: se há sessão Cast conectada ou em curso, encerra-a e chama [onSettled] quando
+     * a sessão terminar (ou expirar o prazo curto), evitando duas conexões simultâneas ao provedor.
+     */
+    fun stopForLocalPlayer(onSettled: () -> Unit = {})
 
     /** Reconfere o acesso do item em transmissão agora (troca de perfil, trava). */
     fun revalidate()
@@ -90,7 +93,7 @@ object UnavailableCastGateway : CastGateway {
     override fun startSession(): Boolean = false
     override fun cast(request: CastRequest): CastResult = CastResult.UNAVAILABLE
     override fun stop() {}
-    override fun stopForLocalPlayer() {}
+    override fun stopForLocalPlayer(onSettled: () -> Unit) { onSettled() }
     override fun revalidate() {}
     override fun release() {}
 }

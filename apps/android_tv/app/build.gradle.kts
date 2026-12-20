@@ -90,6 +90,16 @@ android {
         }
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("gms") {
+            dimension = "edition"
+        }
+        create("foss") {
+            dimension = "edition"
+        }
+    }
+
     buildTypes {
         debug {
             // Debug/emulador: as 4 ABIs (x86 e x86_64 só rodam em emulador).
@@ -239,12 +249,12 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     // Reprodução pela pilha OkHttp: permite DNS próprio (DoH/UDP) e redirecionamentos entre hosts.
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
-    // Chromecast: CastPlayer do Media3 + framework de transmissão do Play Services (Maven do Google).
-    // O CastContext só é criado sob demanda e tolera aparelho sem Play Services (ver `cast/`).
-    implementation("androidx.media3:media3-cast:$media3")
-    implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
+    // Chromecast: CastPlayer do Media3 + Play Services Cast Framework (proprietário) só no flavor `gms`.
+    // O flavor `foss` não inclui dependências proprietárias e usa `UnavailableCastGateway`.
+    "gmsImplementation"("androidx.media3:media3-cast:$media3")
+    "gmsImplementation"("com.google.android.gms:play-services-cast-framework:21.5.0")
     // Superclasse AppCompatDialog do MediaRouteChooserDialog (já vem no runtime pelo mediarouter).
-    implementation("androidx.appcompat:appcompat:1.6.1")
+    "gmsImplementation"("androidx.appcompat:appcompat:1.6.1")
     val okhttp = "4.12.0"
     implementation("com.squareup.okhttp3:okhttp:$okhttp")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:$okhttp")
@@ -280,8 +290,10 @@ val verificarAlinhamentoNativo = tasks.register("verificarAlinhamentoNativo") {
     doLast {
         val minimo = 16L * 1024
         val alvos: List<File> = alvoExplicito.orNull?.split(";")?.filter { it.isNotBlank() }?.map { raiz.resolve(it.trim()) }
-            ?: listOf("outputs/apk/release", "outputs/bundle/release").flatMap { sub ->
-                saidas.dir(sub).get().asFile.listFiles { f -> f.extension == "apk" || f.extension == "aab" }?.toList().orEmpty()
+            ?: listOf("outputs/apk", "outputs/bundle").flatMap { base ->
+                saidas.dir(base).get().asFile.walkTopDown()
+                    .filter { f -> f.isFile && (f.extension == "apk" || f.extension == "aab") && f.parentFile.name.contains("release", ignoreCase = true) }
+                    .toList()
             }
         if (alvos.isEmpty()) throw GradleException("Nenhum APK/AAB de release encontrado para verificar (rode assembleRelease/bundleRelease).")
         val falhas = mutableListOf<String>()
@@ -328,9 +340,24 @@ val verificarAlinhamentoNativo = tasks.register("verificarAlinhamentoNativo") {
     }
 }
 
-// Todo APK/AAB de release gerado passa pela verificação.
+// Mantém os comandos históricos (`testDebugUnitTest`, `assembleDebug`, `assembleRelease`, `bundleRelease`) rodando os dois flavors (`gms` e `foss`)
+// e garante que todo APK/AAB de release gerado passe pela verificação de 16 KB.
 afterEvaluate {
-    tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    fun ensureAggregate(name: String, groupName: String, vararg targets: String) {
+        if (tasks.findByName(name) == null) {
+            tasks.register(name) {
+                group = groupName
+                dependsOn(targets.toList())
+            }
+        }
+    }
+    ensureAggregate("testDebugUnitTest", "verification", "testGmsDebugUnitTest", "testFossDebugUnitTest")
+    ensureAggregate("assembleDebug", "build", "assembleGmsDebug", "assembleFossDebug")
+    ensureAggregate("assembleRelease", "build", "assembleGmsRelease", "assembleFossRelease")
+    ensureAggregate("bundleRelease", "build", "bundleGmsRelease", "bundleFossRelease")
+    tasks.matching {
+        it.name in setOf("assembleRelease", "assembleGmsRelease", "assembleFossRelease", "bundleRelease", "bundleGmsRelease", "bundleFossRelease")
+    }.configureEach {
         finalizedBy(verificarAlinhamentoNativo)
     }
 }

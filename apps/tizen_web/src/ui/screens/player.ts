@@ -8,7 +8,7 @@ import { verticalElement } from '../spatial';
 
 import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
-import { castButtonMode } from '../../core/cast';
+import { castButtonMode, castItemEligible } from '../../core/cast';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
 import { PercentThrottle, STEP_DEBOUNCE_MS } from '../../player/buffering';
@@ -282,8 +282,9 @@ export class PlayerScreen implements Screen {
     const live = pb.live && ch.live;
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
-    // Transmitir: só com a ponte do casco, aparelho na rede e item próprio (catch-up não tem URL do núcleo)
-    const castMode = castButtonMode(this.ctx.cast, pb.currentId, !pb.isCatchup?.());
+    // Transmitir: só com a ponte do casco, aparelho na rede e mídia compatível (sem cabeçalhos próprios nem MPEG-TS cru)
+    const castOk = !pb.isCatchup?.() && castItemEligible(live, pb.currentUrl, pb.hasCustomHeaders, pb.currentFormat, u => this.ctx.core.raw?.xtream_live_format?.(u, 'hls'));
+    const castMode = castButtonMode(this.ctx.cast, pb.currentId, castOk);
     this.btnCast.style.display = castMode === 'hidden' ? 'none' : '';
     this.setCastLabel(castMode === 'stop');
     this.btnFormat.style.display = live && pb.currentFormat ? '' : 'none';
@@ -583,6 +584,8 @@ export class PlayerScreen implements Screen {
     const startMs = pb.live ? 0 : Math.max(0, Math.floor(pb.adapter.position()));
     this.ctx.castItem?.(id, startMs, () => {
       pb.saveProgress(true);
+      // para tudo já (inclusive limpa currentId/state) para não virar prévia ao fechar para o Ao vivo
+      pb.stopAll();
       this.ctx.dispatch({ type: 'key', key: 'back' });
     });
   }

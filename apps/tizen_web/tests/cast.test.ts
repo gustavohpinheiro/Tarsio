@@ -1,5 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { CastClient, castButtonMode, nativeCast, parseCastState, NO_CAST, CAST_PENDING_MS, type CastHost, type CastNotice, type NativeCast } from '../src/core/cast';
+import { CastClient, castButtonMode, castItemEligible, nativeCast, parseCastState, NO_CAST, CAST_PENDING_MS, type CastHost, type CastNotice, type NativeCast } from '../src/core/cast';
+import { withCastNotice } from '../src/ui/voice-notice';
+import { DetailScreen } from '../src/ui/screens/detail';
+import type { Ctx } from '../src/ui/ctx';
 import { hasKey, setLang, tr } from '../src/ui/strings';
 
 const state = (over: Record<string, unknown> = {}) => JSON.stringify({ available: true, devices: true, session: 'none', name: '', castingId: '', notice: '', ...over });
@@ -118,16 +121,44 @@ describe('Chromecast: transmitir', () => {
 
   const target = { id: 'src:9', startMs: 90_500.7, title: 'Filme', image: 'https://img/c.jpg', url: 'http://alt/movie/u/p/9.mp4' };
 
-  it('item aceito: o casco recebe só id, posição, título, imagem e a variante do URL', () => {
+  it('item aceito: marca castingId localmente antes de chamar onStarted para barrar prévia', () => {
     const bridge = fakeBridge();
     const { client } = make(bridge);
     client.canCast();
-    const started = vi.fn();
+    let activeDuringCallback = false;
+    const started = vi.fn(() => { activeDuringCallback = client.isCasting('src:9'); });
 
     expect(client.start(target, started)).toBe('ok');
 
     expect(started).toHaveBeenCalledTimes(1);
+    expect(activeDuringCallback).toBe(true);
     expect(bridge.sent).toEqual([{ id: 'src:9', opts: { startMs: 90_500, title: 'Filme', image: 'https://img/c.jpg', url: 'http://alt/movie/u/p/9.mp4' } }]);
+  });
+
+  it('castItemEligible bloqueia cabeçalhos próprios e MPEG-TS cru sem HLS', () => {
+    expect(castItemEligible(false, 'http://h/movie/1.mp4', false, null)).toBe(true);
+    expect(castItemEligible(false, 'http://h/movie/1.mp4', true, null)).toBe(false);
+    expect(castItemEligible(true, 'http://h/live/u/p/1.m3u8', false, 'hls')).toBe(true);
+    expect(castItemEligible(true, 'http://h/live/u/p/1.ts', false, 'ts', () => 'http://h/live/u/p/1.m3u8')).toBe(true);
+    expect(castItemEligible(true, 'http://h/live/canal.ts', false, 'ts')).toBe(false);
+  });
+
+  it('aviso de URL na rede é exibido uma vez antes da primeira transmissão', () => {
+    const saved: Record<string, unknown> = {};
+    const store = { load: <T>(k: string, f: T) => (k in saved ? saved[k] as T : f), save: (k: string, v: unknown) => { saved[k] = v; } };
+    let yesFn: (() => void) | undefined;
+    const modal = { confirm: vi.fn((_text: string, onYes: () => void) => { yesFn = onYes; }) };
+    const run = vi.fn();
+
+    withCastNotice(store, modal, run);
+    expect(modal.confirm).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+
+    yesFn?.();
+    expect(run).toHaveBeenCalledTimes(1);
+    withCastNotice(store, modal, run);
+    expect(modal.confirm).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('autorização negada pelo núcleo: não anuncia início', () => {
@@ -252,7 +283,7 @@ describe('Chromecast: transmitir', () => {
 
 describe('Chromecast: textos pt/en/es', () => {
   it('toda chave existe nos três idiomas', () => {
-    const keys = ['cast.button', 'cast.stop', 'cast.to', 'cast.access', 'cast.denied', 'cast.error', 'cast.unavailable'];
+    const keys = ['cast.button', 'cast.stop', 'cast.to', 'cast.access', 'cast.denied', 'cast.error', 'cast.unavailable', 'cast.notice'];
     for (const lang of ['pt-BR', 'en', 'es'] as const) {
       setLang(lang);
       for (const k of keys) {
@@ -263,5 +294,106 @@ describe('Chromecast: textos pt/en/es', () => {
       expect(tr('cast.to', 'Sala')).toContain('Sala');
     }
     setLang('pt-BR');
+  });
+});
+
+class DomStub {
+  children: DomStub[] = [];
+  parent: DomStub | null = null;
+  style: Record<string, string> = {};
+  dataset: Record<string, string> = {};
+  className = '';
+  textContent = '';
+  innerHTML = '';
+  attributes: Record<string, string> = {};
+  classList = {
+    add: (c: string) => { if (!this.className.split(' ').includes(c)) this.className = (this.className ? this.className + ' ' : '') + c; },
+    remove: (c: string) => { this.className = this.className.split(' ').filter((x) => x !== c).join(' '); },
+    contains: (c: string) => this.className.split(' ').includes(c),
+    toggle: (c: string, force?: boolean) => { const on = force === undefined ? !this.classList.contains(c) : force; if (on) this.classList.add(c); else this.classList.remove(c); return on; },
+  };
+  get firstChild(): DomStub | null { return this.children[0] ?? null; }
+  appendChild(c: DomStub) { c.parent = this; this.children.push(c); return c; }
+  insertBefore(c: DomStub, ref: DomStub | null) {
+    c.parent = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    if (i < 0) this.children.push(c); else this.children.splice(i, 0, c);
+    return c;
+  }
+  removeChild(c: DomStub) { this.children = this.children.filter((x) => x !== c); c.parent = null; return c; }
+  remove() { if (this.parent) this.parent.removeChild(this); }
+  addEventListener() {}
+  setAttribute(k: string, v: string) { this.attributes[k] = v; }
+  getElementsByTagName(): DomStub[] { return []; }
+  querySelector(sel: string): DomStub | null {
+    const cls = sel.startsWith('.') ? sel.slice(1) : sel;
+    for (const c of this.children) { if (c.classList.contains(cls)) return c; const hit = c.querySelector(sel); if (hit) return hit; }
+    return null;
+  }
+}
+
+describe('Chromecast: DetailScreen insere botão sem redesenhar e mantém o foco', () => {
+  it('mantém o foco em Voltar e preserva o contêiner .btns quando aparelhos aparecem e somem', () => {
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    const prevRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+    (globalThis as { document: unknown }).document = {
+      createElement: () => new DomStub(),
+      createTextNode: (s: string) => Object.assign(new DomStub(), { textContent: s }),
+    };
+    (globalThis as { requestAnimationFrame: unknown }).requestAnimationFrame = () => 0;
+    let screen: DetailScreen | undefined;
+    try {
+      const bridge = fakeBridge({ state: () => state({ available: false, devices: false }) });
+      const { client, push } = make(bridge);
+      const item = { id: 'src:10', kind: 'vod' as const, name: 'Filme X', fav: false };
+      const ctx = {
+        cast: client,
+        core: {
+          raw: { toggle_favorite: () => true },
+          vodInfo: () => item,
+          item: () => item,
+          metadataGet: () => ({ origin: 'provider', cast: [] }),
+        },
+        snap: () => ({ sources: [{ id: 'src', name: 'S', kind: 'xtream', url: '' }], settings: { logos: false } }),
+        resume: { get: () => undefined, isWatched: () => false },
+        tmdb: { hasDetailKey: () => false, fetchItemMetadata: async () => null },
+        loader: {},
+        playback: { resumeEntryFor: () => null, providerBusy: () => false },
+        nowSec: () => 0,
+        isLight: () => false,
+        toast: () => {},
+        persistUser: () => {},
+        playItem: () => {},
+      } as unknown as Ctx;
+
+      screen = new DetailScreen(ctx, item, () => {});
+      screen.onShow();
+
+      const root = screen.el as unknown as DomStub;
+      const btnsEl = root.querySelector('.btns')!;
+      // move foco para o último botão (Voltar: Assistir -> Marcar como assistido -> Favoritar -> Voltar)
+      screen.onKey('right');
+      screen.onKey('right');
+      screen.onKey('right');
+      const focusedBefore = btnsEl.children.find((b) => b.classList.contains('focus'))!;
+      expect(focusedBefore.textContent).toBe(tr('common.back'));
+
+      // aparelhos aparecem: insere só Transmitir sem recriar .btns e mantém foco em Voltar
+      push({ available: true, devices: true, session: 'none', name: '', castingId: '', notice: '' });
+      expect(root.querySelector('.btns')).toBe(btnsEl);
+      expect(btnsEl.children.map((b) => b.textContent)).toContain(tr('cast.button'));
+      const focusedAfterAdd = btnsEl.children.find((b) => b.classList.contains('focus'))!;
+      expect(focusedAfterAdd).toBe(focusedBefore);
+
+      // aparelhos somem: remove só Transmitir e mantém foco em Voltar
+      push({ available: true, devices: false, session: 'none', name: '', castingId: '', notice: '' });
+      expect(root.querySelector('.btns')).toBe(btnsEl);
+      expect(btnsEl.children.map((b) => b.textContent)).not.toContain(tr('cast.button'));
+      expect(btnsEl.children.find((b) => b.classList.contains('focus'))).toBe(focusedBefore);
+    } finally {
+      screen?.onHide();
+      (globalThis as { document?: unknown }).document = prevDoc;
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = prevRaf;
+    }
   });
 });

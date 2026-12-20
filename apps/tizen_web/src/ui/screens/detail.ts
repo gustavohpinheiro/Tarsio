@@ -5,6 +5,7 @@ import type { EpisodeMeta, Item, MediaMetadata, SeasonMeta } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
 import { openTrailer } from '../../core/trailer';
 import { castButtonMode } from '../../core/cast';
+import { sourceIdOfItem } from '../../core/altserver';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, ICONS } from '../dom';
 import { lazyImg, releaseImages } from '../img';
@@ -83,7 +84,7 @@ export function renderDetailLoadingIndicator(label: string): HTMLElement {
   return loadingIndicator(label, true);
 }
 
-type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string };
+type DetailButton = { label: string; run: () => void; primary?: boolean; icon?: string; isCast?: boolean };
 
 export class DetailScreen implements Screen {
   readonly el: HTMLElement;
@@ -113,6 +114,10 @@ export class DetailScreen implements Screen {
   private lastArtKey = '';
   private plotEl: HTMLElement | null = null;
   private plotMoreEl: HTMLElement | null = null;
+  private btnsEl: HTMLElement | null = null;
+  private castBtnEl: HTMLElement | null = null;
+  private castInsertAt = 0;
+  private btnRuns = new WeakMap<HTMLElement, () => void>();
   private btnEls: HTMLElement[] = [];
   private castEls: HTMLElement[] = [];
   private seasonRowEls: HTMLElement[] = [];
@@ -145,9 +150,9 @@ export class DetailScreen implements Screen {
     this.alive = true;
     if (!this.ctl || this.ctl.signal.aborted) this.ctl = new AbortController();
     this.actorView?.refreshVisible();
-    // o botão Transmitir aparece/some quando o casco avisa aparelhos ou sessão (o framework inicia sob demanda)
+    // o botão Transmitir aparece/some quando o casco avisa aparelhos ou sessão: insere/atualiza só ele, mantendo o foco
     this.unsubCast?.();
-    this.unsubCast = this.ctx.cast?.onChange(() => { if (this.alive && this.castSig() !== this.castKey) this.render(); });
+    this.unsubCast = this.ctx.cast?.onChange(() => { if (this.alive && this.castSig() !== this.castKey) this.syncCastButton(); });
   }
 
   onHide(): void {
@@ -298,8 +303,16 @@ export class DetailScreen implements Screen {
     return (this.meta?.cast ?? []).slice(0, MAX_CAST);
   }
 
+  private castAllowed(): boolean {
+    if (this.item.kind !== 'vod') return false;
+    const sources = this.ctx.snap().sources;
+    const sid = sourceIdOfItem(this.item.id);
+    const src = sid ? sources.find((s) => s.id === sid) : (sources.length === 1 ? sources[0] : undefined);
+    return !src?.user_agent?.trim();
+  }
+
   private castSig(): string {
-    return this.item.kind === 'vod' ? castButtonMode(this.ctx.cast, this.item.id) : '';
+    return this.item.kind === 'vod' ? castButtonMode(this.ctx.cast, this.item.id, this.castAllowed()) : '';
   }
 
   /** Transmite o filme (retomando de onde parou) ou pára a transmissão em andamento. */
@@ -309,7 +322,57 @@ export class DetailScreen implements Screen {
     if (casting) { cast.stop(); return; }
     const pb = this.ctx.playback;
     const entry = pb.resumeEntryFor(this.item.id);
-    this.ctx.castItem?.(this.item.id, entry ? entry.pos * 1000 : 0, () => { if (pb.providerBusy()) pb.stopAll(); });
+    this.ctx.castItem?.(this.item.id, entry ? entry.pos * 1000 : 0, () => { if (pb.currentId || pb.providerBusy()) pb.stopAll(); });
+  }
+
+  private makeBtnEl(b: DetailButton): HTMLElement {
+    const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
+    if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' }, style: { marginRight: '8px' } }), el.firstChild);
+    this.btnRuns.set(el, b.run);
+    el.addEventListener('mouseenter', () => {
+      const idx = this.btnEls.indexOf(el);
+      if (idx < 0 || (this.zone === 'buttons' && this.btnIdx === idx)) return;
+      this.zone = 'buttons';
+      this.btnIdx = idx;
+      this.syncFocus();
+    });
+    el.addEventListener('click', () => this.btnRuns.get(el)?.());
+    return el;
+  }
+
+  /** Insere, atualiza ou remove apenas o botão Transmitir sem redesenhar a tela e preservando o botão focado. */
+  private syncCastButton(): void {
+    if (this.item.kind !== 'vod' || !this.btnsEl) return;
+    const mode = this.castSig();
+    this.castKey = mode;
+    const focusedEl = this.zone === 'buttons' ? this.btnEls[this.btnIdx] : null;
+    if (mode === 'hidden') {
+      if (this.castBtnEl) {
+        const idx = this.btnEls.indexOf(this.castBtnEl);
+        if (idx >= 0) this.btnEls.splice(idx, 1);
+        this.castBtnEl.remove();
+        this.castBtnEl = null;
+      }
+    } else {
+      const label = tr(mode === 'stop' ? 'cast.stop' : 'cast.button');
+      const run = () => this.castHere(mode === 'stop');
+      if (this.castBtnEl) {
+        this.castBtnEl.textContent = label;
+        this.btnRuns.set(this.castBtnEl, run);
+      } else {
+        const el = this.makeBtnEl({ label, run, isCast: true });
+        const at = Math.min(this.castInsertAt, this.btnEls.length);
+        const before = this.btnEls[at] ?? null;
+        this.btnsEl.insertBefore(el, before);
+        this.btnEls.splice(at, 0, el);
+        this.castBtnEl = el;
+      }
+    }
+    if (this.zone === 'buttons') {
+      const nextIdx = focusedEl ? this.btnEls.indexOf(focusedEl) : -1;
+      this.btnIdx = nextIdx >= 0 ? nextIdx : 0;
+    }
+    this.syncFocus();
   }
 
   private buttons(): DetailButton[] {
@@ -352,9 +415,10 @@ export class DetailScreen implements Screen {
         b.push({ label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
       } else b.push({ label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
       // Transmitir: só com a ponte do casco (Android) e aparelho na rede; no Tizen e no navegador nunca aparece
-      const castMode = castButtonMode(this.ctx.cast, this.item.id);
-      this.castKey = this.castSig();
-      if (castMode !== 'hidden') b.push({ label: tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), run: () => this.castHere(castMode === 'stop') });
+      this.castInsertAt = b.length;
+      const castMode = castButtonMode(this.ctx.cast, this.item.id, this.castAllowed());
+      this.castKey = castMode;
+      if (castMode !== 'hidden') b.push({ label: tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), run: () => this.castHere(castMode === 'stop'), isCast: true });
     }
     if (this.meta?.trailer_youtube_key) {
       const key = this.meta.trailer_youtube_key;
@@ -603,6 +667,8 @@ export class DetailScreen implements Screen {
     releaseImages(this.body);
     clear(this.body);
     this.btnEls = [];
+    this.btnsEl = null;
+    this.castBtnEl = null;
     this.castEls = [];
     if (!keepSeries) {
       this.seasonRowEls = [];
@@ -624,19 +690,13 @@ export class DetailScreen implements Screen {
     const metaText = formatDetailMeta(it, this.meta);
     const btns = this.buttons();
     this.btnIdx = Math.min(this.btnIdx, Math.max(0, btns.length - 1));
-    const btnEls = btns.map((b, i) => {
-      const el = h('span', { class: 'btn focusable' + (b.primary ? ' primary' : ''), text: b.label });
-      if (b.icon) el.insertBefore(h('span', { html: ICONS[b.icon], attrs: { 'aria-hidden': 'true' }, style: { marginRight: '8px' } }), el.firstChild);
-      el.addEventListener('mouseenter', () => {
-        if (this.zone === 'buttons' && this.btnIdx === i) return;
-        this.zone = 'buttons';
-        this.btnIdx = i;
-        this.syncFocus();
-      });
-      el.addEventListener('click', () => b.run());
+    const btnEls = btns.map((b) => {
+      const el = this.makeBtnEl(b);
+      if (b.isCast) this.castBtnEl = el;
       return el;
     });
     this.btnEls = btnEls;
+    this.btnsEl = h('div', { class: 'btns' }, ...btnEls);
 
     const q = parseQuality(it.name, it.cat);
     this.episodeTitle.textContent = q.title;
@@ -679,7 +739,7 @@ export class DetailScreen implements Screen {
       this.ratingsLine(it),
       directorEl,
       this.plotEl,
-      h('div', { class: 'btns' }, ...btnEls),
+      this.btnsEl,
     );
 
     const castEl = this.castSection();

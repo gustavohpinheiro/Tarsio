@@ -15,6 +15,9 @@ class CastMedia(
 /** O lado do Play Services/Media3 Cast, isolado para a lógica poder ser testada sem Android. Tudo na thread principal. */
 interface CastBackend {
     interface Listener {
+        /** Conclusão da inicialização assíncrona (`CastContext.getSharedInstance`). */
+        fun onReady(ok: Boolean) {}
+
         /** Aparelhos, sessão ou aparelho mudaram. */
         fun onChanged()
 
@@ -25,12 +28,15 @@ interface CastBackend {
         fun onEnded()
     }
 
-    /** Inicia o framework. `false` se o aparelho não tem Play Services/framework (nunca deve lançar para fora). */
+    /** Inicia o framework. `true` se já está pronto agora; `false` se indisponível ou aguardando `onReady`. */
     fun init(): Boolean
 
     fun hasDevices(): Boolean
 
     fun session(): CastSession
+
+    /** Há mídia carregada na sessão atual (ex.: sessão retomada após morte do processo)? */
+    fun hasMedia(): Boolean = false
 
     fun deviceName(): String
 

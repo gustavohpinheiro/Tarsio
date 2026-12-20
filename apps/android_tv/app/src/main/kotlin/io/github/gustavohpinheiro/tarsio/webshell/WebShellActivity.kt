@@ -52,7 +52,7 @@ open class WebShellActivity : ComponentActivity() {
     protected fun isTrusted(): Boolean = trustedPage
 
     /** Gancho do casco fino: roda na thread principal antes de abrir vídeo local (encerra a transmissão Chromecast). */
-    protected var beforeLocalPlay: () -> Unit = {}
+    protected var beforeLocalPlay: (() -> Unit) -> Unit = { it() }
 
     /** Para o vídeo local já (usado antes de entregar o stream ao Chromecast). Thread principal. */
     protected fun stopLocalVideo() { player.release() }
@@ -149,7 +149,7 @@ open class WebShellActivity : ComponentActivity() {
             viewWidth = { web.width },
             exit = { finishAndRemoveTask() },
             trusted = { trustedPage },
-            beforeOpen = { beforeLocalPlay() },
+            beforeOpen = { proceed -> beforeLocalPlay(proceed) },
         )
         web.addJavascriptInterface(player, "TarsioNative")
         // voz (ditado pelo reconhecedor do sistema) e teclado do sistema; a página só recebe o texto

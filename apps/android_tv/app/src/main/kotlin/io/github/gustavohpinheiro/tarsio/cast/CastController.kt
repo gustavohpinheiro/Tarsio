@@ -7,15 +7,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Lógica da transmissão para Chromecast, sem tocar em classes do Android (o Play Services fica atrás de [CastBackend]).
  *
- *  - **Preguiçoso e tolerante**: o framework só é iniciado na primeira consulta de estado e, sem Play Services (ou se a
- *    inicialização falhar de qualquer jeito), o controlador fica `available = false` e todas as operações viram não-faz-nada.
- *  - **O núcleo autoriza**: antes de entregar qualquer URL ao receptor, `playback_request` + `confirm_playback` com o ticket
- *    (a mesma regra do player local: categoria bloqueada, perfil infantil, sessão travada). O URL usado é o do núcleo.
- *  - **Uma conexão só**: o player local é parado ANTES de o Chromecast receber o URL; abrir vídeo local depois encerra a
- *    transmissão ([stopForLocalPlayer]). O provedor nunca vê duas conexões da mesma conta por causa do app.
- *  - **Acesso muda, transmissão cai**: o ticket só vale enquanto o acesso não mudar (troca de perfil, trava com PIN).
- *    A página avisa ([revalidate]) e uma conferência periódica garante o resto; falha na conferência encerra (fecha por padrão).
- *  - Nada de URL em log, estado ou mensagens.
+ *  - **Preguiçoso e tolerante**: o framework só é iniciado na primeira consulta de estado (assincronamente) e, sem
+ *    Play Services (ou se a inicialização falhar de qualquer jeito), fica `available = false` e vira não-faz-nada.
+ *  - **Sessão retomada é encerrada**: se o processo morreu durante uma transmissão e o framework retomar uma sessão com
+ *    mídia no `init()`, ela é encerrada para não ficar sem controle de acesso nem duplicar conexões ao provedor.
+ *  - **O núcleo autoriza**: antes de entregar qualquer URL ao receptor, `playback_request` + `confirm_playback` com o
+ *    ticket. Itens que exigem cabeçalhos próprios ou canais MPEG-TS cru sem variante HLS retornam `UNAVAILABLE` sem parar
+ *    o player local. Variantes da página só valem se estiverem na lista exata devolvida pelo núcleo.
+ *  - **Uma conexão só**: o player local para ANTES de o Chromecast receber o URL; abrir vídeo local depois encerra
+ *    qualquer sessão Cast conectada ([stopForLocalPlayer]) e aguarda um prazo curto por `onSessionEnded`.
+ *  - **Acesso muda, transmissão cai**: ouvinte de acesso do núcleo + revalidação; se a geração subiu mas o item segue
+ *    autorizado pelo núcleo, o ticket é renovado em silêncio; se negado, encerra na hora.
  */
 class CastController(
     private val core: CastCore,
@@ -30,6 +32,8 @@ class CastController(
     private val removeCallbacks: (Runnable) -> Unit = {},
     /** Diagnóstico sem dados sensíveis (só nomes de classe de erro). */
     private val log: (String) -> Unit = {},
+    private val loadWaitMs: Long = LOAD_WAIT_MS,
+    private val endWaitMs: Long = END_WAIT_MS,
 ) : CastGateway, CastBackend.Listener {
 
     private class Active(val id: String, val ticket: Long)
@@ -38,10 +42,12 @@ class CastController(
     @Volatile private var info = CastInfo()
     private val started = AtomicBoolean(false)
 
-    // as três abaixo só mudam na thread principal
+    // as abaixo só mudam na thread principal
     private var active: Active? = null
     private var notice = ""
     private var released = false
+    private var pendingLocalCallbacks = mutableListOf<() -> Unit>()
+    private val localEndTimeout = Runnable { flushLocalCallbacks() }
 
     private val check = Runnable { checkNow() }
 
@@ -58,7 +64,8 @@ class CastController(
 
     private fun init() {
         if (released) return
-        ready = try {
+        guard("ouvinte") { backend.setListener(this) }
+        val syncReady = try {
             backend.init()
         } catch (t: Throwable) {
             if (t is OutOfMemoryError) throw t
@@ -66,7 +73,17 @@ class CastController(
             log("cast: indisponível (${t.javaClass.simpleName})")
             false
         }
-        if (ready) backend.setListener(this)
+        if (syncReady) onReady(true) else refresh()
+    }
+
+    override fun onReady(ok: Boolean) = onMain {
+        if (released) return@onMain
+        ready = ok
+        if (ok && guard("sessão") { backend.session() } != CastSession.NONE && guard("mídia") { backend.hasMedia() } == true) {
+            // sessão retomada após morte do processo/reabertura ficaria sem controle de acesso e duplicaria conexão
+            guard("parar") { backend.stopMedia() }
+            guard("encerrar") { backend.endSession() }
+        }
         refresh()
     }
 
@@ -82,42 +99,60 @@ class CastController(
         if (!ready) return CastResult.UNAVAILABLE
         val id = CastPlan.cleanId(request.itemId) ?: return CastResult.DENIED
         // 1) o núcleo autoriza (mesmo caminho do player local)
-        val grant = try { core.playback(id) } catch (e: Exception) { null }
+        val grant = try { core.playback(id) } catch (_: Exception) { null }
         if (grant == null || !allowed(id, grant.ticket)) {
             onMain { if (active?.id == id) end("access") }
             return CastResult.DENIED
         }
-        // 2) precisa de uma sessão com um aparelho
+        // 2) receptor padrão não envia cabeçalhos próprios nem toca MPEG-TS cru; não para o player local nesses casos
+        if (grant.headersRequired) return CastResult.UNAVAILABLE
+        val url = CastPlan.pickUrl(grant.url, grant.allowedUrls, request.pageUrl, grant.live)
+        val mime = CastPlan.mimeFor(url, grant.live)
+        if (grant.live && mime == "video/mp2t") return CastResult.UNAVAILABLE
+        // 3) precisa de uma sessão com um aparelho
         if (info.session != CastSession.CONNECTED) return CastResult.NO_SESSION
-        val url = CastPlan.pickUrl(grant.url, request.pageUrl)
         val media = CastMedia(
             url = url,
-            mime = CastPlan.mimeFor(url, grant.live),
+            mime = mime,
             title = CastPlan.cleanTitle(grant.title).ifEmpty { CastPlan.cleanTitle(request.title) },
             image = CastPlan.cleanImage(request.image),
             startMs = if (grant.live) 0L else CastPlan.cleanStart(request.startMs),
             live = grant.live,
         )
-        // O carregamento roda na thread principal (onde o CastPlayer e o player local vivem); aguardamos o desfecho para
-        // devolver à página o resultado real (`ok`, `denied`, `nosession` ou `error`) sem fechar o player antes da hora.
+        // O carregamento roda na thread principal; se o prazo expirar, marcamos desistido para não parar o player local depois.
+        val cancelled = AtomicBoolean(false)
         var result = CastResult.ERROR
         val done = CountDownLatch(1)
         onMain {
-            try { result = loadOnMain(id, grant.ticket, media) }
-            finally { done.countDown() }
+            try {
+                if (!cancelled.get()) result = loadOnMain(id, grant.ticket, media, cancelled)
+            } finally {
+                done.countDown()
+            }
         }
-        return try {
-            if (done.count == 0L || done.await(LOAD_WAIT_MS, TimeUnit.MILLISECONDS)) result else CastResult.ERROR
+        val settled = try {
+            done.count == 0L || done.await(loadWaitMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            CastResult.ERROR
+            false
         }
+        if (!settled) {
+            cancelled.set(true)
+            return CastResult.ERROR
+        }
+        return result
     }
 
-    private fun allowed(id: String, ticket: Long): Boolean = try { core.confirm(id, ticket) } catch (e: Exception) { false }
+    private fun allowed(id: String, ticket: Long): Boolean = try { core.confirm(id, ticket) } catch (_: Exception) { false }
 
-    private fun loadOnMain(id: String, ticket: Long, media: CastMedia): CastResult {
-        if (released || !ready) return CastResult.UNAVAILABLE
+    private fun castable(grant: CastGrant): Boolean {
+        if (grant.headersRequired) return false
+        val url = CastPlan.pickUrl(grant.url, grant.allowedUrls, "", grant.live)
+        return !(grant.live && CastPlan.mimeFor(url, true) == "video/mp2t")
+    }
+
+    private fun loadOnMain(id: String, ticket: Long, media: CastMedia, cancelled: AtomicBoolean): CastResult {
+        if (cancelled.get() || released || !ready) return CastResult.ERROR
         // última conferência, já na thread que entrega o URL ao receptor
         if (!allowed(id, ticket)) {
             if (active?.id == id) end("access")
@@ -131,6 +166,7 @@ class CastController(
             log("cast: player local não parou (${e.javaClass.simpleName})")
             return CastResult.ERROR
         }
+        if (cancelled.get() || released || !ready) return CastResult.ERROR
         val ok = guard("carregar") { backend.load(media) } == true
         if (!ok) {
             active = null
@@ -152,9 +188,39 @@ class CastController(
         onMain { if (!released && (active != null || info.session != CastSession.NONE)) end("") }
     }
 
-    override fun stopForLocalPlayer() {
-        if (!ready) return
-        onMain { if (!released && active != null) end("") }
+    override fun stopForLocalPlayer(onSettled: () -> Unit) {
+        if (!ready) {
+            onSettled()
+            return
+        }
+        onMain {
+            if (released) {
+                onSettled()
+                return@onMain
+            }
+            val currentSession = guard("sessão") { backend.session() } ?: CastSession.NONE
+            if (active == null && currentSession == CastSession.NONE && info.session == CastSession.NONE) {
+                onSettled()
+                return@onMain
+            }
+            end("")
+            val after = guard("sessão") { backend.session() } ?: CastSession.NONE
+            if (after == CastSession.NONE) {
+                onSettled()
+            } else {
+                pendingLocalCallbacks += onSettled
+                removeCallbacks(localEndTimeout)
+                postDelayed(endWaitMs, localEndTimeout)
+            }
+        }
+    }
+
+    private fun flushLocalCallbacks() {
+        removeCallbacks(localEndTimeout)
+        if (pendingLocalCallbacks.isEmpty()) return
+        val list = pendingLocalCallbacks.toList()
+        pendingLocalCallbacks.clear()
+        for (cb in list) cb()
     }
 
     override fun revalidate() {
@@ -165,7 +231,20 @@ class CastController(
     private fun checkNow(reschedule: Boolean = true) {
         val a = active ?: return
         if (released) return
-        if (!allowed(a.id, a.ticket)) {
+        val stillValid = if (allowed(a.id, a.ticket)) {
+            true
+        } else {
+            // Se a geração de acesso subiu (ex.: destravou PIN ou trocou para perfil onde o item segue liberado),
+            // renova o ticket em silêncio em vez de derrubar a transmissão.
+            val fresh = try { core.playback(a.id) } catch (_: Exception) { null }
+            if (fresh != null && castable(fresh) && allowed(a.id, fresh.ticket)) {
+                active = Active(a.id, fresh.ticket)
+                true
+            } else {
+                false
+            }
+        }
+        if (!stillValid) {
             end("access")
         } else if (reschedule) {
             removeCallbacks(check)
@@ -186,6 +265,7 @@ class CastController(
     private fun refresh() {
         val on = ready
         val session = if (on) guard("sessão") { backend.session() } ?: CastSession.NONE else CastSession.NONE
+        if (session == CastSession.NONE) flushLocalCallbacks()
         if (active != null && session != CastSession.CONNECTED) {
             // a sessão caiu (aparelho desligado, rede): não há mais o que transmitir
             active = null
@@ -228,7 +308,12 @@ class CastController(
     override fun release() {
         released = true
         removeCallbacks(check)
-        if (!ready) return
+        flushLocalCallbacks()
+        if (!ready) {
+            guard("soltar") { backend.setListener(null) }
+            guard("soltar") { backend.release() }
+            return
+        }
         if (active != null || info.session != CastSession.NONE) {
             guard("parar") { backend.stopMedia() }
             guard("encerrar") { backend.endSession() }
@@ -249,9 +334,11 @@ class CastController(
     }
 
     companion object {
-        /** Intervalo da conferência de acesso durante a transmissão. */
+        /** Intervalo da conferência de acesso durante a transmissão (retaguarda; o ouvinte de acesso age na hora). */
         const val CHECK_MS = 2_000L
         /** Espera máxima pela thread principal ao carregar a mídia na chamada síncrona da ponte. */
         private const val LOAD_WAIT_MS = 5_000L
+        /** Prazo curto para aguardar `onSessionEnded` ao abrir vídeo local (evita 2 conexões ao provedor). */
+        private const val END_WAIT_MS = 400L
     }
 }

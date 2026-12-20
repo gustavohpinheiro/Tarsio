@@ -124,6 +124,25 @@ export function castButtonMode(cast: CastClient | undefined, itemId: string | nu
   return allowed && cast.canCast() ? 'cast' : 'hidden';
 }
 
+/**
+ * O receptor padrão do Chromecast não envia cabeçalhos próprios (`User-Agent`/`Referer`) nem toca MPEG-TS cru.
+ * Itens com cabeçalhos ou canais ao vivo sem formato HLS/DASH ficam bloqueados para transmissão.
+ */
+export function castItemEligible(
+  live: boolean,
+  url: string | null | undefined,
+  hasHeaders: boolean,
+  format: 'ts' | 'hls' | null,
+  toHls?: (u: string) => string | undefined,
+): boolean {
+  if (hasHeaders) return false;
+  if (!live) return true;
+  if (format === 'hls') return true;
+  if (!url) return false;
+  if (/\.(m3u8|mpd)(\?|$)/i.test(url)) return true;
+  return !!(toHls && toHls(url));
+}
+
 /** Estado e ações de transmissão da página; todas as chamadas à ponte são protegidas (nunca lançam). */
 export class CastClient {
   private state: CastState = NO_CAST;
@@ -208,7 +227,12 @@ export class CastClient {
     if (!bridge) return 'unavailable';
     this.clearPending();
     const r = this.send(target);
-    if (r === 'ok') { onStarted?.(); return 'ok'; }
+    if (r === 'ok') {
+      // marca castingId na hora (antes do onState assíncrono) para barrar prévia ao fechar o player
+      this.markCasting(target.id);
+      onStarted?.();
+      return 'ok';
+    }
     if (r !== 'nosession') return r;
     if (this.state.session !== 'connecting') {
       let opened = false;
@@ -224,13 +248,21 @@ export class CastClient {
     this.pending = null;
   }
 
+  private markCasting(id: string): void {
+    if (this.state.castingId === id) return;
+    this.state = { ...this.state, castingId: id };
+    for (const l of [...this.listeners]) { try { l(); } catch { /* cortesia */ } }
+  }
+
   private runPending(): void {
     const p = this.pending;
     if (!p) return;
     this.clearPending();
     const r = this.send(p.target);
-    if (r === 'ok') p.onStarted?.();
-    else try { this.onNotice(r === 'denied' ? 'denied' : 'error'); } catch { /* cortesia */ }
+    if (r === 'ok') {
+      this.markCasting(p.target.id);
+      p.onStarted?.();
+    } else try { this.onNotice(r === 'denied' ? 'denied' : 'error'); } catch { /* cortesia */ }
   }
 
   /** Para a transmissão e encerra a sessão. */

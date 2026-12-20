@@ -31,9 +31,9 @@ import { androidBridge } from '../player/android';
 import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
 import { routeVoiceCommand } from '../input/voice';
 import { voiceSupported } from '../input/dictation';
-import { CastClient, type CastNotice } from '../core/cast';
+import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
 import { altUrlForItem } from '../core/altserver';
-import { withVoiceNotice } from './voice-notice';
+import { withCastNotice, withVoiceNotice } from './voice-notice';
 import type { Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
@@ -588,6 +588,9 @@ export class App implements Ctx {
     if (thin) {
       // catálogo no SQLite nativo: nada a restaurar nem a indexar na página (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.screenKey = ''; this.refresh(); };
+      this.syncAltServersToCore(this.prefs().altServers);
+      // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
+      if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
       this.bootCatalogReady = true;
       this.bootReady = true;
       this.refresh();
@@ -1081,17 +1084,25 @@ export class App implements Ctx {
     if (!this.cast.canCast()) return;
     let req: PlayRequest;
     try { req = this.core.playbackRequest(id); } catch { this.toast(tr('cast.denied')); return; }
-    const item = this.core.item(id);
     const live = req.live === true;
+    const hasHeaders = Object.keys(req.headers ?? {}).length > 0;
+    const toHls = (u: string) => this.core.raw?.xtream_live_format?.(u, 'hls');
+    if (!castItemEligible(live, req.url, hasHeaders, null, toHls)) {
+      this.toast(tr('cast.unavailable'));
+      return;
+    }
+    const item = this.core.item(id);
     // o Chromecast não toca MPEG-TS cru: ao vivo (Xtream) vai em HLS quando o núcleo sabe converter, como no player local
-    const base = (live ? this.core.raw?.xtream_live_format?.(req.url, 'hls') : undefined) ?? req.url;
+    const base = (live ? toHls(req.url) : undefined) ?? req.url;
     const p = this.prefs();
     const url = altUrlForItem(base, id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
-    const outcome = this.cast.start({ id, startMs: live ? 0 : startMs, title: item?.name ?? req.name ?? '', image: item?.cover || item?.logo || '', url }, onStarted);
-    if (outcome === 'ok') { const name = this.cast.getState().name; if (name) this.toast(tr('cast.to', name)); }
-    else if (outcome === 'denied') this.toast(tr('cast.denied'));
-    else if (outcome === 'unavailable') this.toast(tr('cast.unavailable'));
-    else if (outcome === 'error') this.toast(tr('cast.error'));
+    withCastNotice(this.store, this.modal, () => {
+      const outcome = this.cast.start({ id, startMs: live ? 0 : startMs, title: item?.name ?? req.name ?? '', image: item?.cover || item?.logo || '', url }, onStarted);
+      if (outcome === 'ok') { const name = this.cast.getState().name; if (name) this.toast(tr('cast.to', name)); }
+      else if (outcome === 'denied') this.toast(tr('cast.denied'));
+      else if (outcome === 'unavailable') this.toast(tr('cast.unavailable'));
+      else if (outcome === 'error') this.toast(tr('cast.error'));
+    });
   }
 
   private castNotice(n: CastNotice): void {
@@ -1146,7 +1157,16 @@ export class App implements Ctx {
   }
 
   savePrefs(p: Partial<Prefs>): void {
-    this.store.save('prefs', { ...this.prefs(), ...p });
+    const prev = this.prefs();
+    this.store.save('prefs', { ...prev, ...p });
+    if (p.altServers) this.syncAltServersToCore(p.altServers, prev.altServers);
+  }
+
+  private syncAltServersToCore(next?: Record<string, string>, prev?: Record<string, string>): void {
+    const setAlt = this.core?.raw?.set_alt_server;
+    if (!setAlt) return;
+    if (prev) for (const k of Object.keys(prev)) if (!(next && k in next)) setAlt(k, '');
+    if (next) for (const k of Object.keys(next)) setAlt(k, next[k] ?? '');
   }
 
   /** Áudio (normalização, equalizador, amplificador) do perfil ativo. */

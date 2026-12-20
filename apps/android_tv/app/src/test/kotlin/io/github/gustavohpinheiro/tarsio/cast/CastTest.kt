@@ -28,9 +28,11 @@ private class FakeBackend(private val events: MutableList<String>) : CastBackend
     var initOk = true
     var initThrows: Throwable? = null
     var session = CastSession.CONNECTED
+    var mediaLoaded = false
     var devices = true
     var name = "Sala"
     var loadOk = true
+    var endSessionSynchronously = true
     val loads = mutableListOf<CastMedia>()
     var currentListener: CastBackend.Listener? = null
     var routesOpened = 0
@@ -39,11 +41,12 @@ private class FakeBackend(private val events: MutableList<String>) : CastBackend
     override fun init(): Boolean { initThrows?.let { throw it }; return initOk }
     override fun hasDevices() = devices
     override fun session() = session
+    override fun hasMedia() = mediaLoaded
     override fun deviceName() = name
     override fun openRoutes(): Boolean { routesOpened++; return true }
     override fun load(media: CastMedia): Boolean { events += "load"; loads += media; return loadOk }
-    override fun stopMedia() { events += "stopMedia" }
-    override fun endSession() { events += "endSession"; session = CastSession.NONE }
+    override fun stopMedia() { events += "stopMedia"; mediaLoaded = false }
+    override fun endSession() { events += "endSession"; if (endSessionSynchronously) session = CastSession.NONE }
     override fun setListener(listener: CastBackend.Listener?) { this.currentListener = listener }
     override fun release() { released = true }
 }
@@ -140,16 +143,39 @@ class CastControllerTest {
     }
 
     @Test
-    fun `variante da pagina so vale se for o mesmo stream`() {
+    fun `variante da pagina so vale se estiver na lista exata devolvida pelo nucleo`() {
         val r = Rig()
-        r.controller.state()
         val alt = "http://espelho.example:9000/movie/usuario/senha-secreta/10.mp4"
+        r.core.grant = CastGrant(SECRET_URL, false, 7L, "Filme de teste", false, listOf(SECRET_URL, alt))
+        r.controller.state()
         assertEquals(CastResult.OK, r.controller.cast(r.request(pageUrl = alt)))
         assertEquals(alt, r.backend.loads.last().url)
 
-        // outro caminho: ignorado, vale o do núcleo
-        assertEquals(CastResult.OK, r.controller.cast(r.request(pageUrl = "http://evil.example/outro/arquivo.mp4")))
+        // outro host com o mesmo caminho e consulta: recusado, vale o URL do núcleo
+        assertEquals(CastResult.OK, r.controller.cast(r.request(pageUrl = "http://evil.example/movie/usuario/senha-secreta/10.mp4")))
         assertEquals(SECRET_URL, r.backend.loads.last().url)
+    }
+
+    @Test
+    fun `item com cabecalhos proprios ou MPEG-TS cru devolve unavailable sem parar o player local`() {
+        val r = Rig()
+        r.controller.state()
+        r.core.grant = CastGrant(SECRET_URL, false, 7L, "Filme", headersRequired = true)
+        assertEquals(CastResult.UNAVAILABLE, r.controller.cast(r.request()))
+        assertFalse("localStop" in r.events)
+        assertTrue(r.backend.loads.isEmpty())
+
+        // canal MPEG-TS cru sem variante HLS
+        r.core.grant = CastGrant("http://p.example/live/canal.ts", true, 7L, "Canal")
+        assertEquals(CastResult.UNAVAILABLE, r.controller.cast(r.request("src:5")))
+        assertFalse("localStop" in r.events)
+        assertTrue(r.backend.loads.isEmpty())
+
+        // canal Xtream com variante HLS na lista do núcleo usa o HLS e transmite
+        val hls = "http://p.example/live/u/p/5.m3u8"
+        r.core.grant = CastGrant("http://p.example/live/u/p/5.ts", true, 7L, "Canal", false, listOf("http://p.example/live/u/p/5.ts", hls))
+        assertEquals(CastResult.OK, r.controller.cast(r.request("src:5")))
+        assertEquals(hls, r.backend.loads.single().url)
     }
 
     @Test
@@ -251,12 +277,15 @@ class CastControllerTest {
     }
 
     @Test
-    fun `abrir video local encerra a transmissao e sem transmissao nao faz nada`() {
+    fun `abrir video local encerra a transmissao e sem sessao nao faz nada`() {
         val r = Rig()
+        r.backend.session = CastSession.NONE
         r.controller.state()
         r.controller.stopForLocalPlayer()
         assertTrue(r.events.isEmpty())
 
+        r.backend.session = CastSession.CONNECTED
+        r.controller.onChanged()
         r.controller.cast(r.request())
         r.events.clear()
         r.controller.stopForLocalPlayer()
@@ -378,6 +407,135 @@ class CastControllerTest {
     }
 
     @Test
+    fun `sessao retomada com midia no init e encerrada e stopForLocalPlayer encerra qualquer sessao conectada`() {
+        val events = mutableListOf<String>()
+        val backend = FakeBackend(events).apply { session = CastSession.CONNECTED; mediaLoaded = true }
+        val c = CastController(FakeCore(), backend, {}, {}, { it() })
+        val s = c.state()
+        assertEquals(listOf("stopMedia", "endSession"), events)
+        assertEquals(CastSession.NONE, s.session)
+
+        // sessão conectada sem `active` local também deve cair ao abrir vídeo local
+        events.clear()
+        backend.session = CastSession.CONNECTED
+        c.onChanged()
+        var settled = false
+        c.stopForLocalPlayer { settled = true }
+        assertTrue(settled)
+        assertEquals(listOf("stopMedia", "endSession"), events)
+    }
+
+    @Test
+    fun `quando a geracao de acesso sobe mas o item continua autorizado, troca o ticket em silencio`() {
+        val r = Rig()
+        r.controller.state()
+        r.controller.cast(r.request())
+        r.events.clear()
+
+        // ticket antigo (7) falha porque a geração subiu para 8, mas o novo pedido segue autorizado
+        val core = object : CastCore {
+            var ticket = 8L
+            var allowNew = true
+            override fun playback(itemId: String): CastGrant? = if (allowNew) CastGrant(SECRET_URL, false, ticket, "Filme de teste") else null
+            override fun confirm(itemId: String, t: Long): Boolean = t == ticket
+        }
+        val events = mutableListOf<String>()
+        val backend = FakeBackend(events)
+        val published = mutableListOf<CastInfo>()
+        val c = CastController(core, backend, { events += "localStop" }, { published += it }, { it() })
+        c.state()
+        // transmite com ticket 7
+        core.ticket = 7L
+        c.cast(r.request())
+        events.clear()
+
+        // geração sobe para 8: item ainda permitido -> renova em silêncio sem encerrar
+        core.ticket = 8L
+        c.revalidate()
+        assertTrue(events.isEmpty())
+        assertEquals("src:10", c.state().castingId)
+
+        // agora acesso negado -> encerra com aviso "access"
+        core.ticket = 9L
+        core.allowNew = false
+        c.revalidate()
+        assertEquals(listOf("stopMedia", "endSession"), events)
+        assertEquals("", c.state().castingId)
+        assertEquals("access", published.last().notice)
+    }
+
+    @Test
+    fun `inicializacao assincrona por Task notifica o estado quando conclui`() {
+        val events = mutableListOf<String>()
+        val backend = FakeBackend(events).apply { initOk = false }
+        val published = mutableListOf<CastInfo>()
+        val c = CastController(FakeCore(), backend, {}, { published += it }, { it() })
+        assertFalse(c.state().available)
+
+        backend.currentListener?.onReady(true)
+        assertTrue(c.available)
+        assertTrue(published.last().available)
+    }
+
+    @Test
+    fun `stopForLocalPlayer aguarda onSessionEnded e respeita prazo curto`() {
+        val events = mutableListOf<String>()
+        val backend = FakeBackend(events).apply { endSessionSynchronously = false }
+        val scheduled = mutableListOf<Runnable>()
+        val c = CastController(
+            FakeCore(), backend, {}, {}, { it() },
+            postDelayed = { _, r -> scheduled += r },
+            removeCallbacks = { r -> scheduled.remove(r) },
+        )
+        c.state()
+        c.cast(CastRequest("src:10", 0L, "F", "", ""))
+        var settled = false
+        c.stopForLocalPlayer { settled = true }
+        assertFalse(settled)
+
+        // sessão encerra antes do prazo: libera imediatamente
+        backend.session = CastSession.NONE
+        backend.currentListener?.onChanged()
+        assertTrue(settled)
+        assertTrue(scheduled.isEmpty())
+
+        // se o receptor não responder, o prazo curto libera o player local
+        backend.session = CastSession.CONNECTED
+        c.onChanged()
+        var settledByTimeout = false
+        c.stopForLocalPlayer { settledByTimeout = true }
+        assertFalse(settledByTimeout)
+        scheduled.single().run()
+        assertTrue(settledByTimeout)
+    }
+
+    @Test
+    fun `timeout no cast marca desistido e loadOnMain nao para o player local nem carrega`() {
+        val events = mutableListOf<String>()
+        val backend = FakeBackend(events)
+        val pending = mutableListOf<() -> Unit>()
+        var initialized = false
+        val c = CastController(
+            core = FakeCore(),
+            backend = backend,
+            stopLocalPlayer = { events += "localStop" },
+            publish = {},
+            onMain = { r ->
+                if (!initialized) r() else pending += r
+            },
+            loadWaitMs = 20L,
+        )
+        c.state()
+        initialized = true
+
+        assertEquals(CastResult.ERROR, c.cast(CastRequest("src:10", 0L, "F", "", "")))
+        // quando a thread principal finalmente executa o bloco atrasado, vê `cancelled` e nada acontece
+        pending.single().invoke()
+        assertFalse("localStop" in events)
+        assertTrue(backend.loads.isEmpty())
+    }
+
+    @Test
     fun `chamada fora da thread principal aguarda o resultado real do carregamento`() {
         val events = mutableListOf<String>()
         val core = FakeCore()
@@ -432,14 +590,18 @@ class CastPlanTest {
     }
 
     @Test
-    fun `variante so troca servidor e extensao`() {
+    fun `variante so vale se estiver na lista exata do nucleo`() {
         val core = "http://a.example:80/live/u/p/9.ts?token=1"
-        assertEquals("https://b.example/live/u/p/9.m3u8?token=1", CastPlan.pickUrl(core, "https://b.example/live/u/p/9.m3u8?token=1"))
-        assertEquals(core, CastPlan.pickUrl(core, "http://b.example/live/u/p/10.ts?token=1"))
-        assertEquals(core, CastPlan.pickUrl(core, "http://b.example/live/u/p/9.ts?token=2"))
-        assertEquals(core, CastPlan.pickUrl(core, "javascript:alert(1)"))
-        assertEquals(core, CastPlan.pickUrl(core, ""))
-        assertEquals(core, CastPlan.pickUrl(core, "http://b.example/" + "x".repeat(5000)))
+        val hls = "http://a.example:80/live/u/p/9.m3u8?token=1"
+        val alt = "https://b.example/live/u/p/9.m3u8?token=1"
+        val allowed = listOf(core, hls, alt)
+        assertEquals(alt, CastPlan.pickUrl(core, allowed, alt, true))
+        // host estranho com mesmo caminho e consulta é recusado (proteção de credenciais)
+        assertEquals(hls, CastPlan.pickUrl(core, allowed, "https://evil.example/live/u/p/9.m3u8?token=1", true))
+        assertEquals(hls, CastPlan.pickUrl(core, allowed, "", true))
+        assertEquals(core, CastPlan.pickUrl(core, listOf(core), "http://b.example/live/u/p/10.ts?token=1", false))
+        assertEquals(core, CastPlan.pickUrl(core, listOf(core), "javascript:alert(1)", false))
+        assertEquals(core, CastPlan.pickUrl(core, listOf(core), "http://b.example/" + "x".repeat(5000), false))
     }
 
     @Test
@@ -474,10 +636,12 @@ class EngineCastCoreTest {
         val calls = mutableListOf<Pair<String, String>>()
         val core = EngineCastCore { m, a ->
             calls += m to a
-            "s{\"url\":\"http://h/movie/u/p/3.mp4\",\"headers\":{},\"name\":\"Filme\",\"live\":false,\"access_ticket\":12}"
+            "s{\"url\":\"http://h/movie/u/p/3.mp4\",\"urls\":[\"http://alt/movie/u/p/3.mp4\",\"http://h/movie/u/p/3.mp4\"],\"headers\":{},\"name\":\"Filme\",\"live\":false,\"access_ticket\":12}"
         }
         val g = core.playback("src:3")!!
         assertEquals("http://h/movie/u/p/3.mp4", g.url)
+        assertEquals(listOf("http://alt/movie/u/p/3.mp4", "http://h/movie/u/p/3.mp4"), g.allowedUrls)
+        assertFalse(g.headersRequired)
         assertEquals(12L, g.ticket)
         assertEquals("Filme", g.title)
         assertFalse(g.live)
@@ -486,13 +650,18 @@ class EngineCastCoreTest {
     }
 
     @Test
-    fun `recusa do nucleo, ticket invalido e resposta torta viram nulo`() {
+    fun `recusa do nucleo, ticket invalido ou maior ou igual a Long MAX_VALUE e resposta torta viram nulo`() {
         assertNull(EngineCastCore { _, _ -> "eplayback_request: item não reproduzível" }.playback("x"))
         assertNull(EngineCastCore { _, _ -> "u" }.playback("x"))
         assertNull(EngineCastCore { _, _ -> "s{nao é json" }.playback("x"))
-        // ticket u64::MAX (conta mudando de acesso) estoura o Long e vira negativo
+        // u64::MAX (conta mudando de acesso) e >= Long.MAX_VALUE são recusados na leitura em texto
         assertNull(EngineCastCore { _, _ -> "s{\"url\":\"http://h/a.mp4\",\"live\":false,\"access_ticket\":18446744073709551615}" }.playback("x"))
+        assertNull(EngineCastCore { _, _ -> "s{\"url\":\"http://h/a.mp4\",\"live\":false,\"access_ticket\":9223372036854775807}" }.playback("x"))
+        assertNull(EngineCastCore { _, _ -> "s{\"url\":\"http://h/a.mp4\",\"live\":false,\"access_ticket\":9223372036854775808}" }.playback("x"))
+        assertNull(EngineCastCore { _, _ -> "s{\"url\":\"http://h/a.mp4\",\"name\":\"\\\"access_ticket\\\":1\",\"access_ticket\":18446744073709551615}" }.playback("x"))
         assertNull(EngineCastCore { _, _ -> "s{\"url\":\"\",\"access_ticket\":1}" }.playback("x"))
+        val withHeaders = EngineCastCore { _, _ -> "s{\"url\":\"http://h/a.mp4\",\"headers\":{\"User-Agent\":\"X\"},\"access_ticket\":5}" }.playback("x")!!
+        assertTrue(withHeaders.headersRequired)
     }
 
     @Test
@@ -504,6 +673,7 @@ class EngineCastCoreTest {
         assertFalse(EngineCastCore { _, _ -> "b0" }.confirm("src:3", 12L))
         assertFalse(EngineCastCore { _, _ -> "xperfil" }.confirm("src:3", 12L))
         assertFalse(EngineCastCore { _, _ -> "b1" }.confirm("src:3", -1L))
+        assertFalse(EngineCastCore { _, _ -> "b1" }.confirm("src:3", Long.MAX_VALUE))
     }
 }
 
@@ -518,7 +688,7 @@ class CastBridgeTest {
         override fun startSession(): Boolean { calls += "startSession"; return true }
         override fun cast(request: CastRequest): CastResult { calls += "cast"; last = request; if (throws) error("x"); return result }
         override fun stop() { calls += "stop" }
-        override fun stopForLocalPlayer() { calls += "local" }
+        override fun stopForLocalPlayer(onSettled: () -> Unit) { calls += "local"; onSettled() }
         override fun revalidate() { calls += "revalidate" }
         override fun release() {}
     }
