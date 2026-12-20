@@ -19,6 +19,8 @@ export interface OpenOptions {
   bufferTimeoutSec?: number;
   /** Posição inicial (ms) para retomar VOD. */
   startMs?: number;
+  /** Reabre preparado e posicionado sem iniciar a reprodução (AVPlay ao voltar de minimizado). */
+  startPaused?: boolean;
   headers?: Record<string, string>;
   audioPassthrough?: boolean;
 }
@@ -36,6 +38,7 @@ export interface PlayerEvents {
   time: (positionMs: number, durationMs: number) => void;
   tracks: (tracks: TrackInfo[]) => void;
   subtitle: (cue: import('../core/subtitles').SubtitleCue) => void;
+  frame: (url: string) => void;
 }
 
 export interface PlayerAdapter {
@@ -47,6 +50,14 @@ export interface PlayerAdapter {
   pause(): void;
   /** `immediate`: parada nativa na hora (mudança de acesso), sem o adiamento do AVPlay. */
   stop(immediate?: boolean): void;
+  /** Indica se há mídia aberta/preparada no adaptador (false após close/teardown). */
+  isOpened?(): boolean;
+  /** Suspende ao ir para segundo plano: fecha o fluxo mantendo eventual quadro capturado pelo casco. */
+  suspend?(): void;
+  /** Captura o último quadro exibido como URL de imagem (`data:image/...`), se a plataforma permitir. */
+  captureFrame?(): string | null;
+  /** Lê quadro capturado de forma assíncrona pelo casco nativo (Android PixelCopy). */
+  lastFrame?(): string | null;
   seekTo(ms: number): void;
   /** Posição e duração atuais (ms). */
   position(): number;
