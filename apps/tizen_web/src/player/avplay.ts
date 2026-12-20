@@ -254,6 +254,10 @@ export class AvPlayAdapter implements PlayerAdapter {
     if (immediate) this.flushTeardown();
   }
 
+  isOpened(): boolean {
+    return this.opened;
+  }
+
   private teardownPending = false;
   private teardownTimers: ReturnType<typeof setTimeout>[] = [];
 

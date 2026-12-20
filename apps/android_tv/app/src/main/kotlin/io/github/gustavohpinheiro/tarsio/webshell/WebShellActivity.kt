@@ -217,6 +217,11 @@ open class WebShellActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onResume() {
+        super.onResume()
+        player.onActivityResume()
+    }
+
     override fun onPause() {
         player.captureFrame()
         super.onPause()

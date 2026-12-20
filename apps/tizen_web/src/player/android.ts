@@ -45,7 +45,7 @@ export type NativePlayerEvent =
   | { t: 'time'; g: number; p: number; d: number }
   | { t: 'tracks'; g: number; list: TrackInfo[] }
   | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string }
-  | { t: 'frame_captured'; g: number; url: string }
+  | { t: 'frame_captured'; g: number; fg?: number; url: string }
   | { t: 'error'; g: number; msg: string };
 
 interface NativeHost {
@@ -67,6 +67,7 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private aspect: AspectMode = 'auto';
   private generation = 0;
   private opened = false;
+  private suspended = false;
   private pos = 0;
   private dur = 0;
   private cached: TrackInfo[] = [];
@@ -133,6 +134,7 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     this.close();
     const generation = ++this.generation;
     this.opened = true;
+    this.suspended = false;
     this.pos = 0;
     this.dur = 0;
     this.quality = null;
@@ -161,8 +163,9 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private close(): void {
     this.generation++;
     if (this.pending) { this.pending.resolve(); this.pending = null; }
-    if (!this.opened) return;
+    if (!this.opened && !this.suspended) return;
     this.opened = false;
+    this.suspended = false;
     this.quality = null;
     try { this.bridge.playerStop(); } catch { /* já parado */ }
     this.setState('idle');
@@ -171,11 +174,13 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   play(): void { try { this.bridge.playerPlay(); } catch { /* ignorado */ } }
   pause(): void { try { this.bridge.playerPause(); } catch { /* ignorado */ } }
   stop(): void { this.close(); }
+  isOpened(): boolean { return this.opened; }
   suspend(): void {
     this.generation++;
     if (this.pending) { this.pending.resolve(); this.pending = null; }
     if (this.opened) {
       this.opened = false;
+      this.suspended = true;
       this.quality = null;
       try {
         if (this.bridge.playerSuspend) this.bridge.playerSuspend();

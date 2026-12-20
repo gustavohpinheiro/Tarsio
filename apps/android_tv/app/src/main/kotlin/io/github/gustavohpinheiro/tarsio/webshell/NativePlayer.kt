@@ -49,6 +49,7 @@ class NativePlayer(
     private var player: ExoPlayer? = null
     private var generation = 0
     private var captureGeneration = 0
+    private var currentStreamUrl = ""
     private var lastState = ""
     private var lastQualityKey = ""
 
@@ -169,6 +170,7 @@ class NativePlayer(
     private fun openLocal(gen: Int, url: String, optsJson: String) {
             release(keepFrame = false)
             generation = gen
+            currentStreamUrl = url
             lastState = ""
             lastQualityKey = ""
             openedAt = android.os.SystemClock.uptimeMillis()
@@ -206,12 +208,22 @@ class NativePlayer(
             main.postDelayed(ticker, 500)
     }
 
-    @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { player?.play() } }
+    @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { clearCapturedFrame(); player?.play() } }
     @JavascriptInterface fun playerPause() { if (!trusted()) return; main.post { player?.pause() } }
     @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release(keepFrame = false) } }
     @JavascriptInterface fun playerSuspend() { if (!trusted()) return; main.post { release(keepFrame = true) } }
     @JavascriptInterface fun playerLastFrame(): String = if (!trusted()) "" else lastFrameDataUrl ?: ""
     @JavascriptInterface fun playerSeek(ms: Double) { if (!trusted()) return; main.post { player?.seekTo(ms.toLong()) } }
+
+    fun clearCapturedFrame() {
+        captureGeneration++
+        lastFrameDataUrl = null
+    }
+
+    /** Se a Activity voltou de pausa leve sem `onStop` (player ainda ativo), descarta eventual quadro capturado. */
+    fun onActivityResume() {
+        if (player != null) clearCapturedFrame()
+    }
 
     /** Captura o quadro atual da SurfaceView antes de o app ser ocultado em segundo plano. */
     fun captureFrame() {
@@ -219,10 +231,11 @@ class NativePlayer(
         val vs = p.videoSize
         if (vs.width <= 0 || vs.height <= 0) return
         val capGen = captureGeneration
+        val capUrl = currentStreamUrl
         capturer.capture(surface, vs.width, vs.height) { url ->
-            if (url != null && captureGeneration == capGen) {
+            if (url != null && captureGeneration == capGen && currentStreamUrl == capUrl) {
                 lastFrameDataUrl = url
-                emitEvent("frame_captured", "\"url\":${JSONObject.quote(url)}")
+                emitEvent("frame_captured", "\"fg\":$capGen,\"url\":${JSONObject.quote(url)}")
             }
         }
     }
@@ -275,8 +288,8 @@ class NativePlayer(
     fun release(keepFrame: Boolean = false) {
         generation++
         if (!keepFrame) {
-            captureGeneration++
-            lastFrameDataUrl = null
+            currentStreamUrl = ""
+            clearCapturedFrame()
         }
         main.removeCallbacks(ticker)
         player?.let {

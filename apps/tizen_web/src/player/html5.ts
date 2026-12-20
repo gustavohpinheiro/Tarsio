@@ -300,16 +300,21 @@ export class Html5Adapter implements PlayerAdapter {
     this.setState('idle');
   }
 
+  isOpened(): boolean {
+    return Boolean(this.hls || this.ts || this.video?.getAttribute?.('src'));
+  }
+
   /** Captura o quadro atual em canvas quando permitido por CORS; senão devolve `null` (usa a capa). */
   captureFrame(): string | null {
     const v = this.video;
     if (!v || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return null;
+    let canvas: HTMLCanvasElement | null = null;
     try {
       const maxW = 960;
       const scale = v.videoWidth > maxW ? maxW / v.videoWidth : 1;
       const w = Math.max(1, Math.round(v.videoWidth * scale));
       const h = Math.max(1, Math.round(v.videoHeight * scale));
-      const canvas = document.createElement('canvas');
+      canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
@@ -318,6 +323,8 @@ export class Html5Adapter implements PlayerAdapter {
       return canvas.toDataURL('image/jpeg', 0.82);
     } catch {
       return null;
+    } finally {
+      if (canvas) { canvas.width = 0; canvas.height = 0; }
     }
   }
 

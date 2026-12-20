@@ -66,9 +66,9 @@ describe('detecção da voz Samsung', () => {
     })).toBe(true);
     expect(callbacks.onpause()).toBe(true);
     expect(callbacks.onrewind()).toBe(true);
-    // no player "procurar" não tira do vídeo (nem mostra o aviso)
+    // no player "procurar" devolve true e ignora (evita a TV abrir a busca dela e tirar do vídeo), sem mostrar o aviso
     authorize.mockClear();
-    expect((callbacks.onchangeappstate as (s: string) => boolean)('Search')).toBe(false);
+    expect((callbacks.onchangeappstate as (s: string) => boolean)('Search')).toBe(true);
     expect(authorize).not.toHaveBeenCalled();
     inPlayer = false;
     expect((callbacks.onchangeappstate as (s: string) => boolean)('Search')).toBe(true);
@@ -76,9 +76,14 @@ describe('detecção da voz Samsung', () => {
     expect(d.calls).toEqual(['toggle', `seek:${-VOICE_SEEK_MS}`, 'search']);
   });
 
-  it('onsearch da Samsung abre busca com termo fora do player, ignora no player e bloqueia quando canSearch recusa', () => {
+  it('onsearch da Samsung lê getDataFromSearchTerm (utterance e title), trata ontitleselection, ignora devolvendo true no player/bloqueio', () => {
     let callbacks: Record<string, (...a: never[]) => string | boolean> = {};
-    const api = { setCallback: (c: typeof callbacks) => { callbacks = c; }, listen: vi.fn() };
+    const getDataFromSearchTerm = vi.fn((term: { utterance?: string; title?: string }, key: string) => {
+      if (key === 'SEARCH_TERM_UTTERANCE') return term.utterance ?? '';
+      if (key === 'SEARCH_TERM_TITLE') return term.title ?? '';
+      return '';
+    });
+    const api = { setCallback: (c: typeof callbacks) => { callbacks = c; }, listen: vi.fn(), getDataFromSearchTerm };
     const opened: (string | undefined)[] = [];
     let inPlayer = false;
     let canSearch = true;
@@ -96,21 +101,31 @@ describe('detecção da voz Samsung', () => {
         }, text);
       },
     })).toBe(true);
-    const onsearch = callbacks.onsearch as (term: string) => boolean;
-    expect(onsearch('  Matrix   reloaded. ')).toBe(true);
-    expect(opened).toEqual(['Matrix reloaded']);
+    const onsearch = callbacks.onsearch as (term: unknown) => boolean;
+    const ontitleselection = callbacks.ontitleselection as (title: string) => boolean;
+    // objeto lido por getDataFromSearchTerm: SEARCH_TERM_UTTERANCE primeiro
+    expect(onsearch({ utterance: '  Matrix   reloaded. ', title: 'Matrix' })).toBe(true);
+    // utterance vazio cai para SEARCH_TERM_TITLE
+    expect(onsearch({ utterance: '  ', title: 'Interestelar' })).toBe(true);
+    // string direta como reserva e ontitleselection(DOMString)
+    expect(onsearch('Duna')).toBe(true);
+    expect(ontitleselection('  Blade Runner ')).toBe(true);
+    expect(opened).toEqual(['Matrix reloaded', 'Interestelar', 'Duna', 'Blade Runner']);
     // termo vazio não abre nem autoriza
     authorize.mockClear();
-    expect(onsearch('   ')).toBe(false);
+    expect(onsearch({ utterance: '   ', title: '' })).toBe(false);
+    expect(ontitleselection('   ')).toBe(false);
     expect(authorize).not.toHaveBeenCalled();
-    // no player é ignorado sem sair do vídeo
+    // no player devolve true e ignora sem sair do vídeo nem chamar authorize
     inPlayer = true;
-    expect(onsearch('batman')).toBe(false);
+    expect(onsearch({ utterance: 'batman' })).toBe(true);
+    expect(ontitleselection('batman')).toBe(true);
     expect(authorize).not.toHaveBeenCalled();
-    // infantil / bloqueio quando canSearch recusa
+    // modal/infantil bloqueado quando canSearch recusa devolve true e ignora
     inPlayer = false;
     canSearch = false;
-    expect(onsearch('batman')).toBe(false);
+    expect(onsearch({ utterance: 'batman' })).toBe(true);
+    expect(ontitleselection('batman')).toBe(true);
     expect(authorize).not.toHaveBeenCalled();
   });
 });
@@ -208,6 +223,43 @@ describe('entrega de texto por voz (rota única web)', () => {
     const pass = new FakeField(); pass.type = 'password';
     expect(isEditableVoiceField(pass)).toBe(false);
     expect(focusedVoiceField({ activeElement: pass })).toBeNull();
+  });
+
+  it('openVoiceSearch no Tizen com campo focado e sem ditado devolve false sem fazer nada; preferred conectado é usado antes de outro foco', async () => {
+    const { App } = await import('../src/ui/app');
+    vi.stubGlobal('Event', class { constructor(public type: string) {} });
+    const field = new FakeField();
+    vi.stubGlobal('document', { activeElement: field });
+    vi.stubGlobal('window', {});
+    const app = {
+      core: {
+        snapshot: () => ({ screen: 'home' }),
+        raw: { profiles: () => JSON.stringify({ auth_pending: false }), sensitive_allowed: () => true },
+      },
+      modal: { open: false },
+      screen: null,
+      screenKey: 'home',
+      navigationGeneration: 1,
+      voiceGeneration: -1,
+      pendingVoiceQuery: null as string | null,
+      go: vi.fn(),
+      canStartVoiceSearch: (App.prototype as unknown as Record<string, unknown>).canStartVoiceSearch,
+      voiceAuthPending: (App.prototype as unknown as Record<string, unknown>).voiceAuthPending,
+      voiceSensitiveAllowed: (App.prototype as unknown as Record<string, unknown>).voiceSensitiveAllowed,
+      deliverVoice: (App.prototype as unknown as Record<string, unknown>).deliverVoice,
+    };
+    const openVoiceSearch = (App.prototype as unknown as { openVoiceSearch(q?: string): boolean }).openVoiceSearch;
+    // Tizen sem ditado e campo já focado: devolve false (não finge ter agido)
+    expect(openVoiceSearch.call(app)).toBe(false);
+    expect(app.go).not.toHaveBeenCalled();
+
+    // deliverVoice usa preferred conectado mesmo se activeElement mudou (ex.: aviso fechou)
+    const other = new FakeField();
+    vi.stubGlobal('document', { activeElement: other });
+    const deliverVoice = (App.prototype as unknown as { deliverVoice(t: string, p?: unknown): boolean }).deliverVoice;
+    expect(deliverVoice.call(app, 'busca falada', field)).toBe(true);
+    expect(field.value).toBe('busca falada');
+    expect(other.value).toBe('');
   });
 });
 

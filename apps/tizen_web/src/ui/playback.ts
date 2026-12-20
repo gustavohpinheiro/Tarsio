@@ -61,6 +61,9 @@ export interface PendingResume {
   entry: ResumeEntry;
 }
 
+/** Prazo máximo (ms) para exibir a capa antes de revelar o plano de vídeo AVPlay pausado. */
+export const AVPLAY_FRAME_READY_MS = 1200;
+
 /** Estado guardado ao minimizar/ocultar o app durante a reprodução para voltar pausado sem tela preta. */
 export interface SuspendedPlayback {
   id: string;
@@ -72,6 +75,7 @@ export interface SuspendedPlayback {
   reopening: boolean;
   reopenReady: boolean;
   reopenFailed: boolean;
+  frameReady: boolean;
 }
 
 interface OpenArgs {
@@ -124,6 +128,8 @@ export class PlaybackController implements PlayerPort {
   private offlineHandler: (() => void) | undefined;
   private openGeneration = 0;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
+  private frameReadyTimer: ReturnType<typeof setTimeout> | undefined;
+  private adapterState: PlayerState = 'idle';
   private lastOpen: OpenArgs | null = null;
   private finishedFired = false;
   private pendingArgs: (OpenArgs & { entry: ResumeEntry }) | null = null;
@@ -193,6 +199,7 @@ export class PlaybackController implements PlayerPort {
 
   private onState(s: PlayerState): void {
     const prev = this.state;
+    this.adapterState = s;
     if (this.suspended && !this.suspended.reopenReady) {
       this.clearStall();
       this.state = 'paused';
@@ -232,6 +239,11 @@ export class PlaybackController implements PlayerPort {
   private clearStall(): void {
     if (this.stallTimer) clearTimeout(this.stallTimer);
     this.stallTimer = undefined;
+  }
+
+  private clearFrameReadyTimer(): void {
+    if (this.frameReadyTimer) clearTimeout(this.frameReadyTimer);
+    this.frameReadyTimer = undefined;
   }
 
   private onError(message: string): void {
@@ -344,6 +356,10 @@ export class PlaybackController implements PlayerPort {
   private onTime(posMs: number, durMs: number) {
     this.lastPosMs = posMs;
     if (durMs > 0) this.lastDurMs = durMs;
+    if (this.suspended?.reopenReady && !this.suspended.frameReady) {
+      this.suspended.frameReady = true;
+      this.clearFrameReadyTimer();
+    }
     if (this.live || this.catchup || !this.currentId || durMs <= 0) {
       this.notify();
       return;
@@ -506,8 +522,24 @@ export class PlaybackController implements PlayerPort {
       });
       if (generation === this.openGeneration && this.suspended?.reopening) {
         this.suspended.reopening = false;
-        this.suspended.reopenReady = this.state !== 'error';
-        this.suspended.reopenFailed = this.state === 'error';
+        const opened = this.d.adapter.isOpened
+          ? this.d.adapter.isOpened()
+          : (this.adapterState === 'playing' || this.adapterState === 'paused');
+        const ready = opened && (this.adapterState === 'paused' || this.adapterState === 'playing');
+        this.suspended.reopenReady = ready;
+        this.suspended.reopenFailed = !ready;
+        if (!ready) {
+          this.d.onVideoVisibilityChanged?.(false);
+        } else {
+          this.clearFrameReadyTimer();
+          this.frameReadyTimer = setTimeout(() => {
+            this.frameReadyTimer = undefined;
+            if (this.suspended?.reopenReady && !this.suspended.frameReady) {
+              this.suspended.frameReady = true;
+              this.notify();
+            }
+          }, AVPLAY_FRAME_READY_MS);
+        }
         this.state = 'paused';
         this.notify();
       }
@@ -530,6 +562,7 @@ export class PlaybackController implements PlayerPort {
     this.pending = null;
     this.pendingArgs = null;
     this.suspended = null;
+    this.clearFrameReadyTimer();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     if (live && !this.catchup && id) this.d.resume.setLastLive(id, snap.session?.channel.name ?? '');
@@ -621,6 +654,7 @@ export class PlaybackController implements PlayerPort {
     this.clearOfflineWait();
     this.openGeneration++;
     this.clearStall();
+    this.clearFrameReadyTimer();
     this.d.adapter.stop(immediate);
     this.d.onVideoVisibilityChanged?.(false);
     this.currentId = null;
@@ -630,20 +664,30 @@ export class PlaybackController implements PlayerPort {
     this.pending = null;
     this.pendingArgs = null;
     this.suspended = null;
+    this.clearFrameReadyTimer();
     this.reconnecting = 0;
     this.state = 'idle';
     this.notify();
   }
 
-  /** Interrompe o item atual se uma nova revisão deixou de autorizá-lo. */
+  /** Interrompe o item atual se uma nova revisão deixou de autorizá-lo, ou renova o ticket se segue autorizado. */
   checkAccess(): void {
     const revision = this.d.core.raw.access_revision?.();
     if (revision === undefined || revision === this.accessRevision) return;
     this.accessRevision = revision;
     this.d.onAccessChanged?.();
     if (!this.currentId) return;
-    try { this.d.core.playbackRequest(this.currentId); }
-    catch { this.stopAll(true); }
+    try {
+      const refreshed = this.d.core.playbackRequest(this.currentId);
+      if (this.lastOpen && this.lastOpen.id === this.currentId) {
+        this.lastOpen = { ...this.lastOpen, req: { ...this.lastOpen.req, access_ticket: refreshed.access_ticket } };
+      }
+      if (this.pendingArgs && this.pendingArgs.id === this.currentId) {
+        this.pendingArgs = { ...this.pendingArgs, req: { ...this.pendingArgs.req, access_ticket: refreshed.access_ticket } };
+      }
+    } catch {
+      this.stopAll(true);
+    }
   }
 
   /** Prévia de um canal numa caixa da tela (sem sessão do núcleo). */
@@ -680,11 +724,13 @@ export class PlaybackController implements PlayerPort {
     if (this.suspended) {
       this.openGeneration++;
       this.clearStall();
+      this.clearFrameReadyTimer();
       if (this.d.adapter.suspend) this.d.adapter.suspend();
       else this.d.adapter.stop(true);
       this.d.onVideoVisibilityChanged?.(false);
       this.suspended.reopening = false;
       this.suspended.reopenReady = false;
+      this.suspended.frameReady = false;
       this.state = 'paused';
       this.notify();
       return;
@@ -704,6 +750,7 @@ export class PlaybackController implements PlayerPort {
     this.clearOfflineWait();
     this.openGeneration++;
     this.clearStall();
+    this.clearFrameReadyTimer();
     if (this.d.adapter.suspend) this.d.adapter.suspend();
     else this.d.adapter.stop(true);
     this.d.onVideoVisibilityChanged?.(false);
@@ -717,6 +764,7 @@ export class PlaybackController implements PlayerPort {
       reopening: false,
       reopenReady: false,
       reopenFailed: false,
+      frameReady: false,
     };
     this.state = 'paused';
     this.notify();
@@ -728,7 +776,7 @@ export class PlaybackController implements PlayerPort {
    */
   resumeFromBackground(): void {
     const sup = this.suspended;
-    if (!sup) return;
+    if (!sup || sup.reopening || sup.reopenReady) return;
     this.checkAccess();
     if (!this.suspended) return;
     if (!sup.frameUrl) {
@@ -739,6 +787,7 @@ export class PlaybackController implements PlayerPort {
       sup.reopening = true;
       sup.reopenReady = false;
       sup.reopenFailed = false;
+      sup.frameReady = false;
       this.d.onVideoVisibilityChanged?.(true);
       this.state = 'paused';
       this.notify();
@@ -752,8 +801,10 @@ export class PlaybackController implements PlayerPort {
 
   /** Usuário apertou OK / Play no cartão de pausa ao voltar de minimizado. */
   resumeSuspended(): void {
+    this.checkAccess();
     const sup = this.suspended;
     if (!sup) return;
+    this.clearFrameReadyTimer();
     this.suspended = null;
     if (sup.reopenReady) {
       this.d.onVideoVisibilityChanged?.(true);

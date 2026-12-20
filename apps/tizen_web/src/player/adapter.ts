@@ -50,6 +50,8 @@ export interface PlayerAdapter {
   pause(): void;
   /** `immediate`: parada nativa na hora (mudança de acesso), sem o adiamento do AVPlay. */
   stop(immediate?: boolean): void;
+  /** Indica se há mídia aberta/preparada no adaptador (false após close/teardown). */
+  isOpened?(): boolean;
   /** Suspende ao ir para segundo plano: fecha o fluxo mantendo eventual quadro capturado pelo casco. */
   suspend?(): void;
   /** Captura o último quadro exibido como URL de imagem (`data:image/...`), se a plataforma permitir. */

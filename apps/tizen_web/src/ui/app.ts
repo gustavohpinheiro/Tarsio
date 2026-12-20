@@ -545,7 +545,7 @@ export class App implements Ctx {
       }, text); },
     });
     // Android (casco web): a tecla de voz/busca do controle chega por aqui (a Samsung usa a API acima).
-    (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => { this.openVoiceSearch(); return true; };
+    (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => this.openVoiceSearch();
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
@@ -1093,7 +1093,7 @@ export class App implements Ctx {
       isModalOpen: () => this.modal.open,
       isSettings: () => this.core.snapshot().screen === 'settings',
       sensitiveAllowed: () => this.voiceSensitiveAllowed(),
-      focusedField: () => focusedVoiceField() ?? (preferred && isEditableVoiceField(preferred) ? preferred : null),
+      focusedField: () => (preferred && isEditableVoiceField(preferred) ? preferred : null) ?? focusedVoiceField(),
       onSearchScreen: () => this.screenKey === 'search' && typeof sc?.setVoiceQuery === 'function',
       setSearchScreenQuery: (q) => sc?.setVoiceQuery?.(q),
       openSearchWithQuery: (q) => {
@@ -1105,15 +1105,12 @@ export class App implements Ctx {
   }
 
   /** Abre a Busca (com termo já falado, no campo em foco, ou ouvindo onde há microfone). */
-  openVoiceSearch(query?: string): void {
-    if (query !== undefined) {
-      this.deliverVoice(query);
-      return;
-    }
-    if (!this.canStartVoiceSearch()) return;
+  openVoiceSearch(query?: string): boolean {
+    if (query !== undefined) return this.deliverVoice(query);
+    if (!this.canStartVoiceSearch()) return false;
     const target = focusedVoiceField();
     if (target) {
-      if (!voiceSupported()) return;
+      if (!voiceSupported()) return false;
       withVoiceNotice(this.store, this.modal, () => {
         void dictate(getLang()).then((r) => {
           if (r.status === 'ok') this.deliverVoice(r.text, target);
@@ -1122,15 +1119,16 @@ export class App implements Ctx {
           else if (r.status === 'error') this.toast(tr('voice.error'));
         });
       });
-      return;
+      return true;
     }
     const sc = this.screen as (Screen & { speak?: () => void }) | null;
-    if (!voiceSupported()) { this.pendingVoiceQuery = null; this.go('search'); return; }
-    if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return; }
+    if (!voiceSupported()) { this.pendingVoiceQuery = null; this.go('search'); return true; }
+    if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return true; }
     // o pedido vale só para a navegação que o criou: outra navegação (ou abertura manual da Busca) o invalida
     this.pendingVoiceQuery = null;
     this.voiceGeneration = this.navigationGeneration + 1;
     this.go('search');
+    return true;
   }
 
   /** A Busca recém-aberta consulta (uma vez) se foi aberta por voz. */

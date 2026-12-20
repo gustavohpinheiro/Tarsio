@@ -4,7 +4,7 @@ import { DEFAULT_PREFS, MemoryKV, Store, loadPrefs, shouldShowPlayerClock, type 
 import { AvPlayAdapter, type AvPlayApi } from '../src/player/avplay';
 import { AndroidPlayerAdapter, type NativeBridge } from '../src/player/android';
 import { Html5Adapter } from '../src/player/html5';
-import { PlaybackController, type PlaybackDeps } from '../src/ui/playback';
+import { AVPLAY_FRAME_READY_MS, PlaybackController, type PlaybackDeps } from '../src/ui/playback';
 import { PlayerScreen } from '../src/ui/screens/player';
 import { SettingsScreen } from '../src/ui/screens/settings';
 import { ModalHost } from '../src/ui/modal';
@@ -63,6 +63,7 @@ class FakeElement {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); }
   addEventListener(ev: string, fn: (e: { stopPropagation(): void }) => void) { (this.listeners[ev] ??= []).push(fn); }
   setAttribute(k: string, v: string) { this.attributes[k] = v; }
+  removeAttribute(k: string) { delete this.attributes[k]; }
   querySelector(sel: string): FakeElement | null { return this.find(x => sel[0] === '.' && x.classList.contains(sel.slice(1))); }
   find(f: (x: FakeElement) => boolean): FakeElement | null { for (const x of this.children) { if (f(x)) return x; const c = x.find(f); if (c) return c; } return null; }
   get offsetTop() { return 0; }
@@ -169,7 +170,7 @@ describe('relógio do player desativável', () => {
 describe('voltar de minimizado: último quadro e cartão de pausa', () => {
   it('AVPlay VOD: fecha conexão ao ocultar, reabre pausado na posição ao voltar e retoma sem segunda conexão no OK', async () => {
     let time = 125_000;
-    let onOk = () => {};
+    let listener: { oncurrentplaytime?: (ms: number) => void } = {};
     const api = {
       open: vi.fn(),
       close: vi.fn(),
@@ -181,10 +182,10 @@ describe('voltar de minimizado: último quadro e cartão de pausa', () => {
       getDuration: () => 600_000,
       setStreamingProperty: vi.fn(),
       setBufferingParam: vi.fn(),
-      setListener: vi.fn(),
+      setListener: (l: typeof listener) => { listener = l; },
       setDisplayRect: vi.fn(),
       setDisplayMethod: vi.fn(),
-      prepareAsync: (ok: () => void) => { onOk = ok; ok(); },
+      prepareAsync: (ok: () => void) => ok(),
       getTotalTrackInfo: () => [],
     } as unknown as AvPlayApi;
     const adapter = new AvPlayAdapter(api, videoCore);
@@ -221,16 +222,19 @@ describe('voltar de minimizado: último quadro e cartão de pausa', () => {
     expect(pb.suspended).toMatchObject({ id: 'm1', live: false, posMs: 125_000, durMs: 600_000 });
     expect(save).toHaveBeenCalled();
 
-    // 2. Voltar visível: AVPlay reabre UMA conexão PAUSADA na posição salva (prepare + seekTo sem play)
+    // 2. Voltar visível (chamado duas vezes): reabre UMA conexão PAUSADA na posição salva (prepare + seekTo sem play)
+    pb.resumeFromBackground();
     pb.resumeFromBackground();
     await Promise.resolve();
+    pb.resumeFromBackground();
     expect(api.open).toHaveBeenCalledTimes(2);
     expect(api.seekTo).toHaveBeenLastCalledWith(125_000);
     expect(api.play).toHaveBeenCalledTimes(1); // ainda sem play!
     expect(pb.state).toBe('paused');
     expect(pb.suspended?.reopenReady).toBe(true);
+    expect(pb.suspended?.frameReady).toBe(false);
 
-    // 3. Tela do player mostra o cartão de pausa com título, posição e dica OK; OK retoma via play() sem abrir 2ª conexão
+    // 3. Tela mostra capa até haver indício de quadro (time após seek), e só então revela plano transparente
     const modal = new ModalHost(new FakeElement() as unknown as HTMLElement);
     const screen = new PlayerScreen({
       playback: pb, modal, dispatch: vi.fn(), prefs: () => ({ ...DEFAULT_PREFS }),
@@ -239,18 +243,135 @@ describe('voltar de minimizado: último quadro e cartão de pausa', () => {
     } as unknown as Ctx);
     screen.onShow();
     const card = (screen.el as unknown as FakeElement).querySelector('.player-pause-overlay')!;
+    const bg = (screen.el as unknown as FakeElement).querySelector('.player-pause-bg')!;
+    const thumb = (screen.el as unknown as FakeElement).querySelector('.player-pause-thumb')!;
     expect(card.style.display).toBe('flex');
+    expect(card.classList.contains('has-video-plane')).toBe(false);
+    expect(bg.attributes.src).toBe('http://example.invalid/poster.jpg');
     expect((screen.el as unknown as FakeElement).querySelector('.player-pause-title')!.textContent).toBe('Filme Teste');
     expect((screen.el as unknown as FakeElement).querySelector('.player-pause-meta')!.textContent).toContain('2:05');
+
+    listener.oncurrentplaytime?.(125_000);
+    expect(pb.suspended?.frameReady).toBe(true);
+    expect(card.classList.contains('has-video-plane')).toBe(true);
+    expect(bg.attributes.src).toBeUndefined();
 
     expect(screen.onKey('ok')).toBe(true);
     expect(api.open).toHaveBeenCalledTimes(2); // mesma conexão já preparada!
     expect(api.play).toHaveBeenCalledTimes(2);
     expect(pb.suspended).toBeNull();
     expect(card.style.display).toBe('none');
+    expect(bg.attributes.src).toBeUndefined();
+    expect(thumb.attributes.src).toBeUndefined();
     screen.onHide();
-    void onOk;
     pb.stopAll();
+  });
+
+  it('AVPlay VOD: prazo libera o plano transparente mesmo sem oncurrentplaytime e canStart negado não marca reopenReady', async () => {
+    let allow = true;
+    const api = {
+      open: vi.fn(), close: vi.fn(), stop: vi.fn(), play: vi.fn(), seekTo: vi.fn(),
+      getCurrentTime: () => 30_000, getDuration: () => 200_000,
+      setStreamingProperty: vi.fn(), setBufferingParam: vi.fn(), setListener: vi.fn(),
+      setDisplayRect: vi.fn(), setDisplayMethod: vi.fn(),
+      prepareAsync: (ok: () => void) => ok(),
+      getTotalTrackInfo: () => [],
+    } as unknown as AvPlayApi;
+    let ticket = 1;
+    const raw = { ...playbackRaw(), confirm_playback: () => allow };
+    const adapter = new AvPlayAdapter(api, videoCore);
+    const visible = vi.fn();
+    const deps = {
+      adapter,
+      onVideoVisibilityChanged: visible,
+      core: {
+        raw,
+        item: () => ({ id: 'm1', kind: 'vod', name: 'Filme', cover: 'http://example.invalid/capa.jpg' }),
+        snapshot: () => ({ screen: 'player', session: { channel: { id: 'm1', name: 'Filme', live: false, catchup_days: 0 } }, settings: { buffer_ms: 1000, logos: true } }),
+      },
+      net: { playbackUrl: (u: string) => u }, toScreen: (r: unknown) => r, nowSec: () => 0,
+      onProgressSaved: vi.fn(), resume: { save: vi.fn(), get: () => undefined, setLastLive: vi.fn() },
+      altServers: () => ({ servers: {}, hosts: {} }),
+    } as unknown as PlaybackDeps;
+
+    const pb = new PlaybackController(deps);
+    pb.play(1, 'http://example.invalid/v.mp4', {}, 'm1', ticket);
+    await Promise.resolve();
+    pb.suspendForBackground();
+    pb.resumeFromBackground();
+    await Promise.resolve();
+    expect(pb.suspended?.frameReady).toBe(false);
+    vi.advanceTimersByTime(AVPLAY_FRAME_READY_MS);
+    expect(pb.suspended?.frameReady).toBe(true);
+
+    // canStart falso dentro de prepareAsync fecha o adaptador e não pode marcar reopenReady
+    pb.suspendForBackground();
+    let triggerPrepared = () => {};
+    (api as unknown as { prepareAsync: (ok: () => void) => void }).prepareAsync = (ok) => { triggerPrepared = ok; };
+    pb.resumeFromBackground();
+    allow = false;
+    triggerPrepared();
+    await Promise.resolve();
+    expect(pb.suspended?.reopenReady).toBe(false);
+    expect(pb.suspended?.reopenFailed).toBe(true);
+    expect(visible).toHaveBeenLastCalledWith(false);
+    pb.stopAll();
+  });
+
+  it('checkAccess: revisão muda enquanto oculto renova ticket se permitido e derruba quadro/reabertura se negado', async () => {
+    let revision = 1;
+    let allowed = true;
+    const bridge: NativeBridge = {
+      playerOpen: vi.fn(), playerPlay: vi.fn(), playerPause: vi.fn(),
+      playerStop: vi.fn(), playerSuspend: vi.fn(),
+      playerLastFrame: vi.fn(() => 'data:image/jpeg;base64,FRAME'),
+      playerSeek: vi.fn(), playerRect: vi.fn(), playerSelectTrack: vi.fn(),
+    };
+    vi.stubGlobal('window', {});
+    const adapter = new AndroidPlayerAdapter(bridge, videoCore);
+    const deps = {
+      adapter,
+      onVideoVisibilityChanged: vi.fn(),
+      core: {
+        raw: {
+          ...playbackRaw(),
+          access_revision: () => revision,
+          confirm_playback: (_id: string, t: number) => allowed && t === revision,
+        },
+        playbackRequest: () => {
+          if (!allowed) throw new Error('bloqueado');
+          return { url: 'http://example.invalid/m.mp4', headers: {}, access_ticket: revision };
+        },
+        item: () => ({ id: 'm1', kind: 'vod', name: 'Filme' }),
+        snapshot: () => ({ screen: 'player', session: { channel: { id: 'm1', name: 'Filme', live: false, catchup_days: 0 } }, settings: { buffer_ms: 1000, logos: true } }),
+      },
+      net: { playbackUrl: (u: string) => u }, toScreen: (r: unknown) => r, nowSec: () => 0,
+      onProgressSaved: vi.fn(), resume: { save: vi.fn(), get: () => undefined, setLastLive: vi.fn() },
+      altServers: () => ({ servers: {}, hosts: {} }),
+    } as unknown as PlaybackDeps;
+
+    const pb = new PlaybackController(deps);
+    pb.play(1, 'http://example.invalid/m.mp4', {}, 'm1', 1);
+    await Promise.resolve();
+    pb.suspendForBackground();
+
+    // Caso 1: revisão mudou (1 -> 2), mas o item segue autorizado -> renova ticket e retoma no OK
+    revision = 2;
+    pb.resumeFromBackground();
+    expect(pb.suspended).not.toBeNull();
+    pb.resumeSuspended();
+    await Promise.resolve();
+    expect(bridge.playerOpen).toHaveBeenCalledTimes(2);
+
+    // Caso 2: revisão mudou enquanto oculto (2 -> 3) e o item foi negado -> sem quadro e sem reabrir
+    pb.suspendForBackground();
+    revision = 3;
+    allowed = false;
+    pb.resumeFromBackground();
+    expect(pb.suspended).toBeNull();
+    expect(bridge.playerStop).toHaveBeenCalled();
+    pb.resumeSuspended();
+    expect(bridge.playerOpen).toHaveBeenCalledTimes(2);
   });
 
   it('AVPlay VOD: reminimizar com cartão aberto fecha a conexão e Voltar no cartão sai do player', async () => {
@@ -479,9 +600,12 @@ describe('voltar de minimizado: último quadro e cartão de pausa', () => {
     const origCreate = fakeDocument.createElement;
     fakeDocument.createElement = ((tag?: string) => (tag === 'canvas' ? canvas : origCreate()) as unknown as FakeElement) as typeof fakeDocument.createElement;
     expect(adapter.captureFrame()).toBe('data:image/jpeg;base64,CANVAS');
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
 
     canvas.toDataURL = () => { throw new Error('SecurityError: tainted'); };
     expect(adapter.captureFrame()).toBeNull();
+    expect(canvas.width).toBe(0);
     fakeDocument.createElement = origCreate;
   });
 });

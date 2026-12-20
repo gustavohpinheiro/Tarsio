@@ -404,6 +404,12 @@ export class PlayerScreen implements Screen {
     if (!sup) {
       if (this.last.pauseShown !== '0') {
         this.last.pauseShown = '0';
+        this.last.pauseBg = '';
+        this.last.pauseThumb = '';
+        this.pauseBg.removeAttribute?.('src');
+        this.pauseBg.style.display = 'none';
+        this.pauseThumb.removeAttribute?.('src');
+        this.pauseThumb.style.display = 'none';
         this.pauseOverlay.style.display = 'none';
         this.osd.style.display = '';
       }
@@ -412,7 +418,7 @@ export class PlayerScreen implements Screen {
     this.last.pauseShown = '1';
     this.osd.style.display = 'none';
     this.pauseOverlay.style.display = 'flex';
-    const transparentVideoPlane = !sup.frameUrl && pb.adapter.name === 'avplay' && !sup.live && !sup.catchup && !sup.reopenFailed;
+    const transparentVideoPlane = !sup.frameUrl && pb.adapter.name === 'avplay' && !sup.live && !sup.catchup && !sup.reopenFailed && sup.frameReady;
     this.pauseOverlay.classList.toggle('has-video-plane', transparentVideoPlane);
     const it = this.ctx.core.item?.(sup.id) ?? null;
     const meta = !sup.live ? this.ctx.core.metadataGet?.(sup.id, this.ctx.nowSec()) ?? null : null;
@@ -434,6 +440,7 @@ export class PlayerScreen implements Screen {
       this.pauseBg.style.display = '';
     } else {
       this.last.pauseBg = '';
+      this.pauseBg.removeAttribute?.('src');
       this.pauseBg.style.display = 'none';
     }
     const logosEnabled = snap.settings?.logos ?? true;
@@ -449,6 +456,7 @@ export class PlayerScreen implements Screen {
       this.pauseThumb.style.display = '';
     } else {
       this.last.pauseThumb = '';
+      this.pauseThumb.removeAttribute?.('src');
       this.pauseThumb.style.display = 'none';
     }
     const entry = this.ctx.resume.get(sup.id);
