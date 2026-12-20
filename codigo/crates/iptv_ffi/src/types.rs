@@ -886,6 +886,27 @@ pub struct ImportReport {
     pub sources_needing_password: Vec<String>,
 }
 
+/// Áudio de um perfil: `normalization` = off | light | night; `equalizer` = flat | voice |
+/// bass | treble | cinema; `gain_db` de 0 a 12. Valor desconhecido volta ao padrão (como na web).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AudioPrefsInfo {
+    pub normalization: String,
+    pub equalizer: String,
+    pub gain_db: u8,
+}
+
+impl From<iptv_core::audio::AudioPrefs> for AudioPrefsInfo {
+    fn from(a: iptv_core::audio::AudioPrefs) -> Self {
+        Self { normalization: a.normalization.as_str().into(), equalizer: a.equalizer.as_str().into(), gain_db: a.gain_db }
+    }
+}
+
+impl From<AudioPrefsInfo> for iptv_core::audio::AudioPrefs {
+    fn from(a: AudioPrefsInfo) -> Self {
+        iptv_core::audio::AudioPrefs::sanitize(&serde_json::json!({"normalization": a.normalization, "equalizer": a.equalizer, "gainDb": a.gain_db}))
+    }
+}
+
 // --------------------------------------------------- retornos de chamada (Kotlin)
 
 /// Cofre de segredos implementado em Kotlin (Android Keystore). Não pode lançar exceções:

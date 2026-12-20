@@ -4,7 +4,7 @@
  * Este módulo é o modelo ÚNICO da preferência e da cadeia de processamento: o navegador/webOS monta a
  * cadeia Web Audio com o plano (`player/webaudio.ts`) e o casco Android recebe o MESMO plano em JSON
  * pela ponte (`playerAudio`) e o aplica num `AudioProcessor` do Media3. As tabelas ficam só aqui.
- * A preferência é guardada por perfil do app (cada perfil tem a sua).
+ * A preferência é guardada por perfil NO NÚCLEO Rust; este módulo só define o modelo e valida.
  */
 
 export type Normalization = 'off' | 'light' | 'night';
@@ -114,17 +114,16 @@ export function audioPlanJson(a: AudioPrefs): string {
 /** Onde o áudio pode ser processado: `web` (Web Audio), `native` (casco Android), `tv` (AVPlay: só o som da TV) ou `none`. */
 export type AudioSupport = 'web' | 'native' | 'tv' | 'none';
 
-/** Preferência de um perfil (cada perfil tem a sua; sem registro = padrão). */
-export function audioFor(map: Record<string, unknown> | undefined, profile: string): AudioPrefs {
-  return sanitizeAudio(map ? map[profile] : undefined);
-}
-
-/** Cópia do mapa com a preferência do perfil trocada; valor neutro remove o registro. */
-export function withAudio(map: Record<string, AudioPrefs> | undefined, profile: string, a: AudioPrefs): Record<string, AudioPrefs> {
-  const next: Record<string, AudioPrefs> = {};
-  for (const k of Object.keys(map ?? {})) next[k] = sanitizeAudio((map as Record<string, unknown>)[k]);
-  const p = sanitizeAudio(a);
-  if (isNeutralAudio(p)) delete next[profile];
-  else next[profile] = p;
-  return next;
+/**
+ * Preferência de um perfil, lida do NÚCLEO (`audio_prefs`, ). Sem registro, núcleo antigo ou
+ * resposta ilegível = padrão desligado. O núcleo guarda por perfil, apaga com o perfil e leva a
+ * preferência na exportação/importação de configuração.
+ */
+export function readCoreAudio(raw: { audio_prefs?(id: string): string | undefined }, profile: string): AudioPrefs {
+  try {
+    const text = raw.audio_prefs?.(profile);
+    return sanitizeAudio(typeof text === 'string' ? JSON.parse(text) : undefined);
+  } catch {
+    return DEFAULT_AUDIO;
+  }
 }

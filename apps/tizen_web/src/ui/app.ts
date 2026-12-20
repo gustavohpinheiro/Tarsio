@@ -1,7 +1,8 @@
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';
-import { audioFor, DEFAULT_AUDIO, withAudio, type AudioPrefs } from '../core/audio';
+import { readCoreAudio, sanitizeAudio, type AudioPrefs } from '../core/audio';
+import { migrateAudioToCore } from '../core/audio-migration';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
@@ -481,6 +482,7 @@ export class App implements Ctx {
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
     // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
     if (this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
+    this.migrateAudio(thin);
     const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
     this.resume.setProfile(activeProfile);
     this.seedCacheHistory(activeProfile);
@@ -1115,19 +1117,27 @@ export class App implements Ctx {
     this.store.save('prefs', { ...this.prefs(), ...p });
   }
 
-  /** Áudio (normalização, equalizador, amplificador) do perfil ativo. */
+  /** Áudio (normalização, equalizador, amplificador) do perfil ativo: mora no núcleo, por perfil. */
   audioPrefs(): AudioPrefs {
-    return audioFor(this.prefs().audioByProfile, this.resume.activeProfile());
+    return readCoreAudio(this.core.raw, this.resume.activeProfile());
   }
 
   setAudio(a: AudioPrefs): void {
-    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, this.resume.activeProfile(), a) });
+    const raw = this.core.raw;
+    if (!raw.set_audio_prefs) return;
+    try { raw.set_audio_prefs(this.resume.activeProfile(), JSON.stringify(sanitizeAudio(a))); }
+    catch { this.toast(tr('profile.child_pin_required')); return; }
+    this.persistUser();
     this.playback.applyAudio();
   }
 
-  /** Perfil removido: apaga a preferência de áudio dele. */
-  forgetAudio(profile: string): void {
-    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, profile, DEFAULT_AUDIO) });
+  /** Importa o `prefs.audioByProfile` antigo para o núcleo uma única vez e para de gravá-lo no localStorage. */
+  private migrateAudio(thin: boolean): void {
+    if (!thin && !this.userWritable) return;
+    const raw = this.core.raw;
+    try {
+      migrateAudioToCore(this.store, raw, () => thin || this.store.save('user', JSON.parse(raw.user_json()) as Record<string, unknown>));
+    } catch { /* a cópia antiga fica e a próxima abertura tenta de novo */ }
   }
 
   setAnonymous(enabled: boolean): void {

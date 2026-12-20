@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  audioFor, audioPlan, audioPlanJson, COMPRESSORS, DEFAULT_AUDIO, EQ_BANDS, EQ_GAINS, EQ_PRESETS, GAIN_STEPS, isNeutralAudio,
-  NORMALIZATIONS, sanitizeAudio, withAudio, type AudioPrefs,
+  audioPlan, audioPlanJson, COMPRESSORS, DEFAULT_AUDIO, EQ_BANDS, EQ_GAINS, EQ_PRESETS, GAIN_STEPS, isNeutralAudio,
+  NORMALIZATIONS, readCoreAudio, sanitizeAudio, type AudioPrefs,
 } from '../src/core/audio';
 import { browserMakeupDb, dbToLinear, desktopBrowser, sameOriginMedia, WebAudioChain, type AudioContextLike, type BiquadLike, type CompressorLike, type GainLike, type NodeLike } from '../src/player/webaudio';
 import { AndroidPlayerAdapter, type NativeBridge } from '../src/player/android';
@@ -67,17 +67,18 @@ describe('modelo da preferência de áudio', () => {
     expect(JSON.parse(audioPlanJson({ normalization: 'off', equalizer: 'bass', gainDb: 0 })).comp).toBeNull();
   });
 
-  it('cada perfil do app tem a sua preferência e o padrão não ocupa espaço', () => {
-    let map = withAudio(undefined, 'p1', night);
-    map = withAudio(map, 'p2', { normalization: 'light', equalizer: 'flat', gainDb: 0 });
-    expect(audioFor(map, 'p1')).toEqual(night);
-    expect(audioFor(map, 'p2').normalization).toBe('light');
-    expect(audioFor(map, 'p3')).toEqual(DEFAULT_AUDIO);
-    expect(audioFor(undefined, 'p1')).toEqual(DEFAULT_AUDIO);
-    map = withAudio(map, 'p1', DEFAULT_AUDIO);
-    expect(Object.keys(map)).toEqual(['p2']);
-    // lixo no armazenamento não quebra a leitura
-    expect(audioFor({ p1: { normalization: 9, gainDb: 1e9 } }, 'p1')).toEqual({ normalization: 'off', equalizer: 'flat', gainDb: 12 });
+  it('a preferência vem do núcleo, por perfil, e leitura ruim cai no padrão', () => {
+    const store: Record<string, string> = { p1: JSON.stringify(night), p2: '{"normalization":"light"}', p4: '{"normalization":9,"gainDb":1e9}', p5: 'isto não é json' };
+    const raw = { audio_prefs: (id: string) => { if (id === 'p6') throw new Error('perfil inexistente'); return store[id] ?? '{"normalization":"off","equalizer":"flat","gainDb":0}'; } };
+    expect(readCoreAudio(raw, 'p1')).toEqual(night);
+    expect(readCoreAudio(raw, 'p2').normalization).toBe('light');
+    expect(readCoreAudio(raw, 'p3')).toEqual(DEFAULT_AUDIO);
+    expect(readCoreAudio(raw, 'p4')).toEqual({ normalization: 'off', equalizer: 'flat', gainDb: 12 });
+    expect(readCoreAudio(raw, 'p5')).toEqual(DEFAULT_AUDIO);
+    expect(readCoreAudio(raw, 'p6')).toEqual(DEFAULT_AUDIO);
+    // núcleo sem a API (ou casco que devolve indefinido) = padrão
+    expect(readCoreAudio({}, 'p1')).toEqual(DEFAULT_AUDIO);
+    expect(readCoreAudio({ audio_prefs: () => undefined }, 'p1')).toEqual(DEFAULT_AUDIO);
   });
 
   it('os textos existem em português, inglês e espanhol', () => {

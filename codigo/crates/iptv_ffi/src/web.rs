@@ -71,6 +71,9 @@ const GUARDED_METHODS: &[&str] = &[
     "rename_profile",
     "remove_profile",
     "set_profile_avatar",
+    "audio_prefs",
+    "set_audio_prefs",
+    "migrate_audio_prefs",
     "set_profile_pin",
     "set_pin",
     "set_pin_with_profiles",
@@ -425,6 +428,15 @@ impl Engine {
                 Some(Action::RemoveSource(text("source_id").to_string()))
             }
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
+            // importação de configuração (fontes sem senha, preferências e áudio por perfil)
+            "import_config" => {
+                if !self.web_sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
+                self.import_config(text("json").to_string()).map_err(|e| e.to_string())?;
+                forget_counts();
+                None
+            }
             "close_session" => Some(Action::CloseSession(iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32))),
             "play" | "play_item" => {
                 let id = text("id").to_string();
@@ -610,6 +622,27 @@ impl Engine {
                 self.set_profile_avatar(arg_pid(a, 0)?, arg_u32(a, 1).min(255) as u8, path).map_err(|e| e.to_string())?;
                 undef()
             }
+            // ---- áudio por perfil: mesma semântica e mesmos erros do `Engine` wasm
+            "audio_prefs" => {
+                let id = arg_pid(a, 0)?;
+                s(self.rt.read(|st| st.audio_prefs(id)).map_err(|e| e.to_string())?.to_json())
+            }
+            "set_audio_prefs" => {
+                let id = arg_pid(a, 0)?;
+                let prefs = iptv_core::audio::AudioPrefs::parse_json(&arg_str(a, 1))?;
+                if !self.web_sensitive_allowed() || (id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id)).map_err(|e| e.to_string())?) {
+                    return Err("PIN necessário".into());
+                }
+                self.rt.write(|st| st.set_audio_prefs(id, &prefs)).map_err(|e| e.to_string())?;
+                undef()
+            }
+            // migração única do mapa antigo da página; não depende de PIN (só preenche perfil sem registro)
+            "migrate_audio_prefs" => {
+                let map: Value = serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("áudio inválido: {e}"))?;
+                let legacy = iptv_core::audio::AudioPrefs::legacy_map(&map);
+                n(f64::from(self.rt.write(|st| st.migrate_audio_prefs(&legacy)).map_err(|e| e.to_string())?))
+            }
+            "export_config" => s(self.export_config()),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()

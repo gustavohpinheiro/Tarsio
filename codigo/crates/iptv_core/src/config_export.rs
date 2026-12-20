@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+use crate::audio::AudioPrefs;
 use crate::model::{Source, SourceKind};
 use crate::playback::PlaybackPrefs;
 
@@ -76,11 +77,25 @@ impl Default for Preferences {
     }
 }
 
+/// Áudio de um perfil. Os ids de perfil mudam de um aparelho para outro; o nome é o que casa na importação.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedProfileAudio {
+    pub profile: String,
+    pub audio: AudioPrefs,
+}
+
+/// Máximo de perfis de áudio lidos de um arquivo importado.
+const MAX_AUDIO_PROFILES: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigExport {
     pub version: u32,
     pub sources: Vec<ExportedSource>,
     pub preferences: Preferences,
+    /// Áudio por perfil. Ausente em arquivos antigos; o formato continua na versão 1
+    /// (campo novo opcional: leitores antigos o ignoram).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_profiles: Vec<ExportedProfileAudio>,
 }
 
 const SENSITIVE_PARAMS: [&str; 6] = ["password", "pass", "pwd", "token", "secret", "apikey"];
@@ -150,7 +165,33 @@ impl ConfigExport {
             version: CONFIG_VERSION,
             sources,
             preferences,
+            audio_profiles: Vec::new(),
         }
+    }
+
+    /// Acrescenta o áudio de cada perfil (nome do perfil, valores), inclusive os neutros: a
+    /// importação restaura exatamente o estado exportado.
+    pub fn with_audio(mut self, profiles: impl IntoIterator<Item = (String, AudioPrefs)>) -> Self {
+        self.audio_profiles = profiles.into_iter().map(|(profile, audio)| ExportedProfileAudio { profile, audio }).collect();
+        self
+    }
+
+    /// Áudio exportado para cada nome de perfil conhecido (sem diferenciar maiúsculas, espaços nas
+    /// pontas ignorados). Nomes repetidos: vale o primeiro; o que não casa com nenhum perfil é ignorado.
+    pub fn audio_for_profiles<'a, T>(&self, profiles: impl IntoIterator<Item = (&'a str, T)>) -> Vec<(T, AudioPrefs)> {
+        let wanted: Vec<(String, AudioPrefs)> = self
+            .audio_profiles
+            .iter()
+            .take(MAX_AUDIO_PROFILES)
+            .map(|e| (e.profile.trim().to_lowercase(), e.audio))
+            .collect();
+        profiles
+            .into_iter()
+            .filter_map(|(name, id)| {
+                let name = name.trim().to_lowercase();
+                wanted.iter().find(|(n, _)| !n.is_empty() && *n == name).map(|(_, a)| (id, *a))
+            })
+            .collect()
     }
 }
 

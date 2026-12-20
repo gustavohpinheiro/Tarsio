@@ -451,7 +451,6 @@ export class SettingsScreen extends MainScreen {
                 try {
                   this.ctx.core.raw.remove_profile(profile.id);
                   this.ctx.resume.removeProfile(profile.id);
-                  this.ctx.forgetAudio?.(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
                 } catch { this.ctx.toast(tr('profile.error')); }
@@ -1418,6 +1417,9 @@ export class SettingsScreen extends MainScreen {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
+      // o arquivo pode trazer o áudio dos perfis: grava o estado do núcleo e reaplica no player
+      this.ctx.persistUser();
+      this.ctx.playback.applyAudio();
       this.ctx.toast(tr('set.imported'));
     } catch (e) {
       this.ctx.toast(String(e instanceof Error ? e.message : e));

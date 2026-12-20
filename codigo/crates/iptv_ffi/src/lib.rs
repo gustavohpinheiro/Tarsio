@@ -2887,6 +2887,18 @@ impl Engine {
         Ok(())
     }
 
+    /// Áudio do perfil (normalização, equalizador, amplificador); sem registro = padrão desligado.
+    pub fn audio_prefs(&self, id: i64) -> Res<AudioPrefsInfo> {
+        Ok(self.rt.read(|st| st.audio_prefs(id))?.into())
+    }
+
+    /// Mesmas regras das outras preferências de perfil: perfil infantil ativo não edita e perfil com PIN
+    /// só é editado quando é o ativo. Vale também no modo anônimo (só o histórico não é salvo).
+    pub fn set_audio_prefs(&self, id: i64, prefs: AudioPrefsInfo) -> Res<()> {
+        self.require_adult()?;
+        self.store_audio_prefs(id, prefs.into())
+    }
+
     pub fn search_profile_avatars(&self, query: String) -> Res<String> {
         let results = self.rt.search_profile_avatars(&query)?;
         Ok(serde_json::to_string(&results).unwrap_or_else(|_| "[]".into()))
@@ -3140,7 +3152,8 @@ impl Engine {
     /// JSON de configuração (fontes sem senha + preferências).
     pub fn export_config(&self) -> String {
         let s = self.rt.snapshot();
-        export_json(&ConfigExport::new(&s.sources, s.settings.to_preferences()))
+        let audio = self.rt.read(|st| st.audio_prefs_by_profile()).unwrap_or_default();
+        export_json(&ConfigExport::new(&s.sources, s.settings.to_preferences()).with_audio(audio))
     }
 
     /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
@@ -3155,6 +3168,11 @@ impl Engine {
         let n = cfg.sources.len() as u32;
         self.rt
             .update_settings(|s| s.apply_preferences(&cfg.preferences));
+        // áudio por perfil (casa pelo nome); perfil protegido por PIN que não é o ativo fica como está
+        let profiles = self.rt.read(|st| st.profiles()).unwrap_or_default();
+        for (id, prefs) in cfg.audio_for_profiles(profiles.iter().map(|p| (p.name.as_str(), p.id))) {
+            let _ = self.store_audio_prefs(id, prefs);
+        }
         for exported in cfg.sources {
             let needs = exported.secret_required;
             let mut src = exported.into_source();
@@ -3188,6 +3206,13 @@ impl Engine {
 }
 
 impl Engine {
+    /// Grava o áudio do perfil (neutro apaga o registro). Perfil com PIN só vale se for o ativo.
+    fn store_audio_prefs(&self, id: i64, prefs: iptv_core::audio::AudioPrefs) -> Res<()> {
+        if id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }
+        self.rt.write(|st| st.set_audio_prefs(id, &prefs))?;
+        Ok(())
+    }
+
     fn after_source_added(&self) {
         let s = self.rt.snapshot();
         if s.screen == Screen::Onboarding

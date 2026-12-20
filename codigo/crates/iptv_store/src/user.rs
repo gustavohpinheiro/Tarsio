@@ -67,6 +67,51 @@ impl Store {
 
     fn favorite_folders_key(id: i64) -> String { format!("profile.folders.{id}") }
 
+    fn audio_key(id: i64) -> String { format!("profile.audio.{id}") }
+
+    fn profile_exists(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT 1 FROM profiles WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some())
+    }
+
+    /// Áudio do perfil (normalização, equalizador, amplificador); sem registro = padrão desligado.
+    /// Dado guardado ilegível volta ao padrão (preferência de apresentação, nunca bloqueia o app).
+    pub fn audio_prefs(&self, id: i64) -> Result<iptv_core::audio::AudioPrefs> {
+        if !self.profile_exists(id)? { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        Ok(self.get_setting(&Self::audio_key(id))?
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default())
+    }
+
+    /// Guarda o áudio do perfil; o valor neutro apaga o registro (perfil sem registro = padrão).
+    pub fn set_audio_prefs(&mut self, id: i64, prefs: &iptv_core::audio::AudioPrefs) -> Result<()> {
+        if !self.profile_exists(id)? { return Err(StoreError::NotFound(format!("perfil {id}"))); }
+        if prefs.is_neutral() {
+            self.conn.execute("DELETE FROM settings WHERE key = ?1", [Self::audio_key(id)])?;
+            return Ok(());
+        }
+        self.set_setting(&Self::audio_key(id), &serde_json::to_string(prefs)?)
+    }
+
+    /// Áudio de todos os perfis (nome, valores), para exportar a configuração.
+    pub fn audio_prefs_by_profile(&self) -> Result<Vec<(String, iptv_core::audio::AudioPrefs)>> {
+        let mut out = Vec::new();
+        for p in self.profiles()? { out.push((p.name, self.audio_prefs(p.id)?)); }
+        Ok(out)
+    }
+
+    /// Migração única do mapa antigo da web (id do perfil -> valores): só preenche perfil que existe e
+    /// ainda não tem registro. Devolve quantos perfis receberam a preferência.
+    pub fn migrate_audio_prefs(&mut self, legacy: &[(String, iptv_core::audio::AudioPrefs)]) -> Result<u32> {
+        let mut done = 0;
+        for (key, prefs) in legacy {
+            let Ok(id) = key.parse::<i64>() else { continue };
+            if !self.profile_exists(id)? || self.get_setting(&Self::audio_key(id))?.is_some() { continue; }
+            self.set_audio_prefs(id, prefs)?;
+            done += 1;
+        }
+        Ok(done)
+    }
+
     pub fn favorite_folders(&self, id: i64) -> Result<FavoriteFolders> {
         if !self.profiles()?.iter().any(|p| p.id == id) { return Err(StoreError::NotFound(format!("perfil {id}"))); }
         self.get_setting(&Self::favorite_folders_key(id))?
@@ -200,6 +245,7 @@ impl Store {
         tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.avatar.{id}")])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::audio_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;
