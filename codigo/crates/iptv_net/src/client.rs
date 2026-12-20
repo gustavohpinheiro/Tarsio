@@ -303,9 +303,7 @@ impl HttpClient {
         if sent.status == 304 {
             return Ok(Fetched::NotModified);
         }
-        // Sondagens e retomadas (com `Range`) decidem sozinhas; o resto não pode receber br/deflate sem decodificar.
-        let reader = if head || opts.range.is_some() { sent.reader } else { decode_content_encoding(sent.reader, sent.content_encoding.as_deref())? };
-        Ok(Fetched::Body { reader, meta: sent.meta })
+        Ok(Fetched::Body { reader: sent.reader, meta: sent.meta })
     }
 
     /// Como `send`, mas devolve também o status e o `Content-Range` (a retomada precisa saber se veio 206).
@@ -630,23 +628,43 @@ impl HttpClient {
     }
 }
 
-/// Decodifica o `Content-Encoding` que o cliente HTTP deixou passar. gzip já vem descomprimido (e sem o cabeçalho);
-/// `deflate` é descomprimido aqui; qualquer outro (br, zstd, compress...) é recusado com mensagem clara em vez de
-/// chegar ao parser como bytes ilegíveis.
+/// Primeiros bytes indicam texto puro (BOM UTF-8, espaço ASCII, `#`, `<`, `{`, `[`): o servidor declarou
+/// `Content-Encoding` em cima de texto sem comprimir; entrega cru em vez de quebrar ou recusar.
+fn looks_like_plain_text(head: &[u8]) -> bool {
+    head.starts_with(&[0xef, 0xbb, 0xbf])
+        || matches!(head.first(), Some(b' ' | b'\t' | b'\r' | b'\n' | b'#' | b'<' | b'{' | b'['))
+}
+
+fn is_unsupported_encoding(encoding: &str) -> bool {
+    encoding
+        .split(',')
+        .map(str::trim)
+        .any(|part| matches!(part, "br" | "zstd" | "compress" | "x-compress"))
+}
+
+/// Decodifica o `Content-Encoding` do guia que o cliente HTTP deixou passar. gzip já vem descomprimido (e sem o
+/// cabeçalho); `deflate` é descomprimido aqui (exceto quando os bytes já são texto puro); codificações conhecidas
+/// sem suporte (`br`, `zstd`, `compress`, `x-compress`) são recusadas com mensagem clara (exceto se o corpo vier em
+/// texto puro); valores estranhos (`UTF-8`, `none`, `binary`, `text/html`) passam crus.
 fn decode_content_encoding(reader: Box<dyn Read + Send>, encoding: Option<&str>) -> Result<Box<dyn Read + Send>, NetError> {
     match encoding {
-        None => Ok(reader),
+        None | Some("gzip" | "x-gzip") => Ok(reader),
         Some("deflate") => Ok(Box::new(DeflateAuto { raw: Some(BufReader::new(reader)), decoder: None })),
-        // Gzip que sobrou (cliente sem descompressão): o leitor de XMLTV detecta pelos bytes mágicos.
-        Some("gzip" | "x-gzip") => Ok(reader),
-        Some(other) => {
+        Some(other) if is_unsupported_encoding(other) => {
+            let mut raw = BufReader::new(reader);
+            let head = raw.fill_buf().map_err(|e| map_io(&e))?;
+            if looks_like_plain_text(head) {
+                return Ok(Box::new(raw));
+            }
             let name: String = other.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ',' | ' ')).take(24).collect();
             Err(NetError::Unsupported(format!("o servidor comprimiu a resposta com `{name}` (só gzip e deflate são aceitos)")))
         }
+        Some(_) => Ok(reader),
     }
 }
 
-/// `Content-Encoding: deflate`: o padrão manda zlib, mas parte dos servidores manda deflate puro; o primeiro byte decide.
+/// `Content-Encoding: deflate`: o padrão manda zlib, mas parte dos servidores manda deflate puro; se o primeiro
+/// byte parecer texto puro, entrega cru; senão o primeiro byte decide entre zlib e deflate puro.
 struct DeflateAuto {
     raw: Option<BufReader<Box<dyn Read + Send>>>,
     decoder: Option<Box<dyn Read + Send>>,
@@ -657,8 +675,12 @@ impl Read for DeflateAuto {
         if self.decoder.is_none() {
             let Some(mut raw) = self.raw.take() else { return Ok(0) };
             let head = raw.fill_buf()?;
-            let zlib = head.len() >= 2 && head[0] & 0x0f == 8 && ((u16::from(head[0]) << 8) | u16::from(head[1])) % 31 == 0;
-            self.decoder = Some(if zlib { Box::new(flate2::bufread::ZlibDecoder::new(raw)) } else { Box::new(flate2::bufread::DeflateDecoder::new(raw)) });
+            if looks_like_plain_text(head) {
+                self.decoder = Some(Box::new(raw));
+            } else {
+                let zlib = head.len() >= 2 && head[0] & 0x0f == 8 && ((u16::from(head[0]) << 8) | u16::from(head[1])) % 31 == 0;
+                self.decoder = Some(if zlib { Box::new(flate2::bufread::ZlibDecoder::new(raw)) } else { Box::new(flate2::bufread::DeflateDecoder::new(raw)) });
+            }
         }
         match self.decoder.as_mut() {
             Some(decoder) => decoder.read(buf),
@@ -751,16 +773,30 @@ mod tests {
     }
 
     #[test]
-    fn content_encoding_desconhecido_e_recusado_com_mensagem_clara_e_nunca_passa_cru() {
-        for encoding in ["br", "zstd", "compress"] {
+    fn content_encoding_desconhecido_e_recusado_com_mensagem_clara_e_texto_puro_passa_cru() {
+        for encoding in ["br", "zstd", "compress", "x-compress"] {
             let error = decode_content_encoding(Box::new(std::io::Cursor::new(b"\x8b\x01".to_vec())), Some(encoding)).err().expect("recusa");
             let NetError::Unsupported(message) = &error else { panic!("{error:?}") };
             assert!(message.contains(encoding) && message.contains("gzip e deflate"), "{message}");
         }
+        // Valores sem sentido (UTF-8, none, binary, text/html) passam crus.
+        for nonsense in ["utf-8", "none", "binary", "text/html"] {
+            assert_eq!(ler(decode_content_encoding(Box::new(std::io::Cursor::new(b"<tv/>".to_vec())), Some(nonsense)).unwrap()).unwrap(), "<tv/>");
+        }
+        // Texto puro rotulado como deflate ou br (BOM, espaço, #, <, {, [) é entregue cru.
+        for plain in [&b"<tv/>"[..], b"\xef\xbb\xbf<tv/>", b"  <tv/>", b"#EXTM3U", b"{}", b"[]"] {
+            for enc in ["deflate", "br"] {
+                let reader = decode_content_encoding(Box::new(std::io::Cursor::new(plain.to_vec())), Some(enc)).unwrap();
+                let mut got = Vec::new();
+                let mut reader = reader;
+                reader.read_to_end(&mut got).unwrap();
+                assert_eq!(got, plain, "enc={enc}");
+            }
+        }
         // Sem codificação: o corpo passa intacto.
         assert_eq!(ler(decode_content_encoding(Box::new(std::io::Cursor::new(b"<tv/>".to_vec())), None).unwrap()).unwrap(), "<tv/>");
         // O nome vindo do servidor não injeta caracteres estranhos na mensagem.
-        let error = decode_content_encoding(Box::new(std::io::empty()), Some("br\r\nx: y")).err().unwrap();
+        let error = decode_content_encoding(Box::new(std::io::Cursor::new(b"\x8b\x01".to_vec())), Some("br, foo\r\nx: y")).err().unwrap();
         assert!(!error.to_string().contains('\r') && !error.to_string().contains('\n'));
     }
 }

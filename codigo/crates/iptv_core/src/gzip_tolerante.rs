@@ -156,6 +156,9 @@ impl<R: BufRead> TolerantGzReader<R> {
 
 impl<R: BufRead> Read for TolerantGzReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
             let ReaderState::Member(mut decoder) = std::mem::replace(&mut self.state, ReaderState::Empty) else {
                 self.state = ReaderState::Done;
@@ -435,6 +438,13 @@ mod tests {
                 assert!(reader.read_to_string(&mut texto).is_err(), "erro {kind:?} com sufixo {sufixo:?} não pode virar EOF limpo");
             }
         }
+
+        // Leitura com buffer de tamanho 0 não pode encerrar o membro nem disparar dreno.
+        let mut reader = TolerantGzReader::new(&base[..]);
+        assert_eq!(reader.read(&mut []).unwrap(), 0);
+        let mut texto = String::new();
+        reader.read_to_string(&mut texto).unwrap();
+        assert_eq!(texto, "<tv><a/></tv>");
 
         // Cabeçalho `1f 8b...` começado no fim é membro cortado, não sobra (nas duas versões).
         for cabecalho in [&b"\x1f\x8b"[..], b"\x1f\x8b\x08"] {
