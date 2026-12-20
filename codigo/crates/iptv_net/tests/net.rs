@@ -460,3 +460,63 @@ fn xtream_exige_fonte_xtream() {
         NetError::Unsupported(_)
     ));
 }
+
+#[test]
+fn listas_e_apis_decodificam_gzip_deflate_e_recusam_br_com_clareza() {
+    use flate2::{write::{DeflateEncoder, GzEncoder, ZlibEncoder}, Compression};
+
+    let enc_gzip = |b: &[u8]| { let mut e = GzEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+    let enc_zlib = |b: &[u8]| { let mut e = ZlibEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+    let enc_raw_deflate = |b: &[u8]| { let mut e = DeflateEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+
+    let m3u_body = b"#EXTM3U\n#EXTINF:-1,Canal Teste\nhttp://127.0.0.1/live/1\n";
+    let api_body = br#"[{"category_id":"1","category_name":"Noticias","parent_id":0}]"#;
+
+    let s = TestServer::start(move |url, _, _| {
+        let encoding = if url.contains("enc=gzip") {
+            "gzip"
+        } else if url.contains("enc=zlib") || url.contains("enc=raw") {
+            "deflate"
+        } else {
+            "br"
+        };
+        let raw: &[u8] = if url.contains("player_api.php") { api_body } else { m3u_body };
+        let body = if url.contains("enc=gzip") {
+            enc_gzip(raw)
+        } else if url.contains("enc=zlib") {
+            enc_zlib(raw)
+        } else if url.contains("enc=raw") {
+            enc_raw_deflate(raw)
+        } else {
+            b"\x8b\x01lixo-brotli".to_vec()
+        };
+        (200, body, vec![("Content-Encoding".into(), encoding.into())])
+    });
+
+    for enc in ["gzip", "zlib", "raw"] {
+        let m3u_src = src(SourceKind::M3uUrl, s.url(&format!("/lista.m3u?enc={enc}")));
+        let http = client_for(std::slice::from_ref(&m3u_src));
+        let pl = http.fetch_m3u(&m3u_src).unwrap();
+        assert_eq!(pl.entries.len(), 1, "lista com {enc}");
+        assert_eq!(pl.entries[0].title, "Canal Teste");
+    }
+
+    let br_m3u = src(SourceKind::M3uUrl, s.url("/lista.m3u?enc=br"));
+    let http_br = client_for(std::slice::from_ref(&br_m3u));
+    let err = http_br.fetch_m3u(&br_m3u).err().unwrap();
+    assert!(matches!(err, NetError::Unsupported(ref msg) if msg.contains("br") && msg.contains("gzip e deflate")), "{err:?}");
+
+    for enc in ["gzip", "zlib", "raw"] {
+        let mut xt_src = src(SourceKind::Xtream, s.url("/"));
+        let http = client_for(std::slice::from_ref(&xt_src));
+        // Simula resposta JSON da API passando por get_bytes (mesmo caminho do XtreamClient).
+        xt_src.url = s.url(&format!("/player_api.php?enc={enc}"));
+        let bytes = http.get_bytes(&xt_src.url, &RequestOpts::default()).unwrap();
+        assert_eq!(bytes, api_body, "API com {enc}");
+    }
+
+    let xt_br = src(SourceKind::Xtream, s.url("/player_api.php?enc=br"));
+    let http_xt_br = client_for(std::slice::from_ref(&xt_br));
+    let err = http_xt_br.get_bytes(&xt_br.url, &RequestOpts::default()).err().unwrap();
+    assert!(matches!(err, NetError::Unsupported(ref msg) if msg.contains("br") && msg.contains("gzip e deflate")), "{err:?}");
+}

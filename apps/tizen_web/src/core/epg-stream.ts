@@ -116,13 +116,18 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
       persist = false; segmentFill = 0; needsClear = true;
     }
   };
-  const keep = (part: Uint8Array) => {
-    if (!persist) return Promise.resolve();
-    if (received + part.length > PARTIAL_MAX_BYTES) { persist = false; segmentFill = 0; needsClear = true; return Promise.resolve(); }
-    // Mais bytes do que o `Content-Length` anunciou: o corpo chegou decodificado (codificação invisível); nada de parcial.
-    if (meta.size && received + part.length > meta.size) { persist = false; segmentFill = 0; needsClear = true; return Promise.resolve(); }
+  const keep = async (part: Uint8Array) => {
+    if (!persist) return;
+    if (received + part.length > PARTIAL_MAX_BYTES) { persist = false; segmentFill = 0; needsClear = true; return; }
+    // Mais bytes do que o `Content-Length` anunciou: o corpo chegou decodificado (codificação invisível); apaga já o parcial.
+    if (meta.size && received + part.length > meta.size) {
+      persist = false; segmentFill = 0; needsClear = false;
+      if (store) await clearPartial(store, input.id, partialMeta);
+      partialMeta = null;
+      return;
+    }
     segment.set(part, segmentFill); segmentFill += part.length;
-    return segmentFill + PUSH_BYTES > PARTIAL_SEGMENT_BYTES ? flushSegment() : Promise.resolve();
+    if (segmentFill + PUSH_BYTES > PARTIAL_SEGMENT_BYTES) await flushSegment();
   };
   const begin = () => raw.epg_stream_begin!(input.id, input.now - EPG_RETENTION_PAST_SECS, input.now + EPG_RETENTION_FUTURE_SECS, input.now);
   try {
@@ -249,9 +254,9 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
       } catch (error) {
         if (pausedAbort && !signal.aborted) {
           if (yielding) throw new PausedForPlayback();
-          // Conexão solta de propósito; o ponto de retomada só vale sem Content-Encoding e com validador.
+          // Conexão solta de propósito; sem faixa utilizável ou sem validador recomeça do zero sem pedir Range.
           reconnects++; attempt++;
-          if (encoded || !validator || attempt > 50) { raw.epg_import_source_abort?.(); begin(); received = 0; }
+          if (noRange || encoded || !validator || attempt > 50) { raw.epg_import_source_abort?.(); begin(); received = 0; }
           continue;
         }
         if (unusableRange && !signal.aborted) {

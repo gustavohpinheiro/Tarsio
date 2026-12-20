@@ -421,11 +421,12 @@ describe('retomada do guia: pontos menores da 3ª revisão', () => {
     }
   });
 
-  it('corpo maior que o Content-Length (codificação invisível) deixa de ser guardado e o parcial é apagado', async () => {
+  it('corpo maior que o Content-Length (codificação invisível) apaga de imediato segmentos já gravados', async () => {
     const { raw, id } = setup(); const store = new MapStore();
-    // O servidor anuncia só 200 KB, mas o corpo decodificado tem muito mais.
-    const { net } = server({ body: plain, ranges: true, etag: () => '"v1"', announcedLength: 200_000 });
-    expect(isPausedForPlayback(await firstAttemptPaused(raw, id, net, store, 300_000))).toBe(true);
+    // Anuncia 300 KB (> 256 KB, então o 1º segmento já vai para o disco) e falha depois de passar do limite.
+    const { net } = server({ body: plain, ranges: true, etag: () => '"v1"', announcedLength: 300_000, drop: { connection: 1, bytes: 340_000 } });
+    const error = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooksFor(store, { paused: false })).catch(e => e);
+    expect(error).toBeInstanceOf(Error);
     expect(partialKeys(store, id)).toEqual([]);
     raw.free();
   });
@@ -486,11 +487,12 @@ describe('retomada do guia: pontos menores da 3ª revisão', () => {
     raw.free();
   });
 
-  it('.xml.gz com vários membros e lixo no fim (incluindo 1f 8b curto) é aceito no wasm', async () => {
+  it('.xml.gz com vários membros e lixo curto no fim é aceito no wasm; lixo no meio ou cabeçalho começado falha', async () => {
     const half = Math.floor(plain.length / 2);
     const part1 = new Uint8Array(gzipSync(plain.subarray(0, half), { level: 1 }));
     const part2 = new Uint8Array(gzipSync(plain.subarray(half), { level: 1 }));
-    for (const tail of [new Uint8Array([0, 0, 0, 108, 105, 120, 111]), new Uint8Array([0x1f, 0x8b, 0x08])]) {
+    const invalidHeader = new TextEncoder().encode('\x1f\x8b\x00\x00 cabecalho invalido');
+    for (const tail of [new Uint8Array([0, 0, 0, 108, 105, 120, 111]), invalidHeader]) {
       const body = new Uint8Array(part1.length + part2.length + tail.length);
       body.set(part1, 0); body.set(part2, part1.length); body.set(tail, part1.length + part2.length);
       const { raw, id } = setup(); const store = new MapStore();
@@ -500,5 +502,51 @@ describe('retomada do guia: pontos menores da 3ª revisão', () => {
       expect(channelsOf(raw, id)).toBe(CHANNELS);
       raw.free();
     }
+    // Lixo no meio (membro bom + lixo + membro bom) e cabeçalho começado (`1f 8b...`) devem falhar.
+    const middle = new Uint8Array(part1.length + 4 + part2.length);
+    middle.set(part1, 0); middle.set([108, 105, 120, 111], part1.length); middle.set(part2, part1.length + 4);
+    const started2 = new Uint8Array(part1.length + 2);
+    started2.set(part1, 0); started2.set([0x1f, 0x8b], part1.length);
+    const started3 = new Uint8Array(part1.length + 3);
+    started3.set(part1, 0); started3.set([0x1f, 0x8b, 0x08], part1.length);
+    for (const bad of [middle, started2, started3]) {
+      const { raw, id } = setup(); const store = new MapStore();
+      const { net } = server({ body: bad, ranges: true, etag: () => '"gz-bad"' });
+      const error = await resume(raw, id, net, store).catch(e => e);
+      expect(error).toBeInstanceOf(Error);
+      raw.free();
+    }
+  });
+
+  it('depois de 206 inutilizável, pausa na mesma chamada recomeça sem pedir Range', async () => {
+    const { raw, id } = setup(); const store = new MapStore();
+    const { connections, net } = server({ body: plain, ranges: true, etag: () => '"v1"', noLengthOn206: true });
+    await firstAttemptPaused(raw, id, net, store, 300_000);
+    const state = { paused: false }; let pausedOnce = false;
+    const original = raw.epg_stream_push!.bind(raw);
+    raw.epg_stream_push = (chunk: Uint8Array) => {
+      original(chunk);
+      if (connections.length === 3 && !pausedOnce && connections[2].delivered > 100_000) {
+        pausedOnce = true;
+        state.paused = true;
+      }
+    };
+    const hooks: GuideStreamHooks = {
+      signal: new AbortController().signal,
+      prefix: 'teste.',
+      isPaused: () => state.paused,
+      yieldOnPause: false,
+      waitResume: async () => { state.paused = false; },
+      partial: store,
+    };
+    const result = await importGuideStream(raw, net, { id, url: URL_GUIDE, now }, hooks);
+    raw.epg_stream_push = original;
+    expect(pausedOnce).toBe(true);
+    expect(connections).toHaveLength(4);
+    expect(connections[1]).toMatchObject({ status: 206 });
+    expect(connections[2].range).toBeUndefined();
+    expect(connections[3].range).toBeUndefined();
+    expect(result.stats).toMatchObject({ epg_channels: CHANNELS, kept: CHANNELS });
+    raw.free();
   });
 });
