@@ -52,10 +52,14 @@ document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('ar
 document.documentElement.lang = words[lang] ? lang : 'pt';
 const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000, LIMIT = 100, STALE_KEY_MS = 3000;
 let pair, channel, token, ws, timer, retry, delay = 1000, sendQueue = Promise.resolve(), receiveQueue = Promise.resolve(), stopped = false;
+let connectedAt = 0, keySeq = 0, pendingText = null, textScheduled = false;
 const sent = [];
 let queued = 0;
 function status(text) { $('status').textContent = text; }
 function save() { localStorage.setItem(STORE, JSON.stringify(pair)); }
+function makeChannel() {
+  return new SecureChannel(unbase64url(pair.secret), 'phone', { received: pair.received, onReceive: received => { if (pair) { pair.received = received; save(); } } });
+}
 // Controls only work while the room socket is open (the TV ignores anything else anyway).
 function link(on) { document.querySelectorAll('[data-needs-link]').forEach(el => { el.disabled = !on; }); }
 function budget() { while (sent.length && Date.now() - sent[0] >= 61000) sent.shift(); return sent.length; }
@@ -72,7 +76,7 @@ async function initialize() {
     if (!pair || !pair.created || Date.now() - pair.created >= TTL) { localStorage.removeItem(STORE); status(t.scan); return; }
   }
   // Replay counters of TV frames (acknowledgements) survive reloads like the TV's own.
-  channel = new SecureChannel(unbase64url(pair.secret), 'phone', { received: pair.received, onReceive: received => { if (pair) { pair.received = received; save(); } } });
+  channel = makeChannel();
   if (!pair.upload) { $('m3uLabel').textContent = t.m3uUrlLabel; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
   token = await deriveEntryToken(unbase64url(pair.secret));
   connect();
@@ -85,15 +89,28 @@ function connect() {
   const url = new URL('/room/' + encodeURIComponent(pair.room), location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'; url.searchParams.set('role', 'phone');
   if (Date.now() - pair.created >= TTL) { stopped = true; localStorage.removeItem(STORE); status(t.scan); return; }
-  ws = new WebSocket(url, token); ws.binaryType = 'arraybuffer';
+  const socket = ws = new WebSocket(url, token); socket.binaryType = 'arraybuffer';
   let lastPong = Date.now();
-  ws.onopen = () => { delay = 1000; status(t.connected); link(true); timer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) ws.close(); else ws.send('ping'); } }, 30000); };
-  ws.onmessage = event => {
-    if (event.data === 'pong') { lastPong = Date.now(); return; }
-    if (typeof event.data === 'string') return;
-    receiveQueue = receiveQueue.then(async () => { const message = await channel.decrypt(event.data); if (message) acknowledged(message); }).catch(() => {});
+  let activeChannel = channel;
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    delay = 1000; connectedAt = Date.now(); keySeq = 0;
+    activeChannel = channel = makeChannel();
+    status(t.connected); link(true);
+    timer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) socket.close(); else socket.send('ping'); } }, 30000);
   };
-  ws.onclose = e => { clearInterval(timer); link(false); if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t.scan); return; } if (!stopped && !document.hidden) { status(t.disconnected); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
+  socket.onmessage = event => {
+    if (event.data === 'pong') { lastPong = Date.now(); return; }
+    if (typeof event.data === 'string' || !activeChannel) return;
+    const ch = activeChannel;
+    receiveQueue = receiveQueue.then(async () => { const message = await ch.decrypt(event.data); if (message) acknowledged(message); }).catch(() => {});
+  };
+  socket.onclose = e => {
+    if (ws !== socket) return;
+    clearInterval(timer); link(false); pendingText = null; textScheduled = false;
+    if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t.scan); return; }
+    if (!stopped && !document.hidden) { status(t.disconnected); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
+  };
 }
 // The TV answers text and source messages with { type: 'ack', of, ok, reason? }; anything else is ignored.
 function acknowledged(message) {
@@ -102,22 +119,33 @@ function acknowledged(message) {
   status(text || t[message.of + '.invalid']);
 }
 // Keys are dropped (not queued) when the per-minute budget is spent or they waited too long: a stale
-// "up" arriving seconds later would move the TV focus unexpectedly.
+// "up" arriving seconds later would move the TV focus unexpectedly. Pending text uses latest-wins.
 function send(message, key = false) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) { status(t.notConnected); return; }
+  if (!ws || ws.readyState !== WebSocket.OPEN || !channel) { status(t.notConnected); return; }
+  const isText = message && message.type === 'text';
+  if (isText) {
+    pendingText = message;
+    if (textScheduled) return;
+    textScheduled = true;
+  }
   const at = Date.now();
   if (key && budget() + queued >= LIMIT) { status(t.tooFast); return; }
+  const payload = key ? { ...message, seq: ++keySeq, at: Math.max(0, at - connectedAt) } : message;
+  const activeWs = ws, activeChannel = channel;
   queued++;
   sendQueue = sendQueue.then(async () => {
     if (key && Date.now() - at > STALE_KEY_MS) return;
-    for (const frame of await channel.encrypt(message)) {
+    const body = isText ? (() => { const next = pendingText; pendingText = null; textScheduled = false; return next; })() : payload;
+    if (!body) return;
+    if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
+    for (const frame of await activeChannel.encrypt(body)) {
       if (budget() >= LIMIT) await new Promise(resolve => setTimeout(resolve, Math.max(0, 61000 - (Date.now() - sent[0]))));
       budget();
       if (key && Date.now() - at > STALE_KEY_MS) return;
-      if (!ws || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
-      ws.send(frame); sent.push(Date.now());
+      if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
+      activeWs.send(frame); sent.push(Date.now());
     }
-  }).catch(() => status(t.disconnected)).then(() => { queued--; });
+  }).catch(() => { if (!stopped) status(t.disconnected); }).then(() => { queued--; });
 }
 document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key }, true)));
 const sendText = () => send({ type: 'text', text: $('text').value });
@@ -125,6 +153,6 @@ $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
 $('sendM3u').onclick = () => { const value = $('m3u').value; if (!pair?.upload && !/^https?:\/\//i.test(value)) { status(t.needUrl); return; } send({ type: 'source', kind: 'm3u', value }); };
 $('sendXtream').onclick = () => send({ type: 'source', kind: 'xtream', url: $('url').value, username: $('username').value, password: $('password').value });
-$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
+$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; textScheduled = false; channel = null; localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 initialize().catch(() => status(t.scan));

@@ -4,6 +4,7 @@ export function unbase64url(value: string): Uint8Array;
 export function derivePairSecret(seed: Uint8Array): Promise<Uint8Array>;
 export function deriveEntryToken(secret: Uint8Array): Promise<string>;
 export class SecureChannel {
+  lastSession: string;
   constructor(secret: Uint8Array, role: 'tv' | 'phone', options?: { received?: Record<string, number>; onReceive?: (received: Record<string, number>) => void });
   encrypt(value: unknown): Promise<ArrayBuffer[]>;
   decrypt(frame: ArrayBuffer): Promise<unknown | null>;

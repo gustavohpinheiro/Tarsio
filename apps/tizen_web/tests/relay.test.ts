@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
-import { TvRelay, allowRelayMessage, relayKey, relayText, RELAY_KEYS, RELAY_TEXT_MAX } from '../src/core/relay';
+import { TvRelay, RelayKeyGuard, RELAY_KEY_STALE_MS, allowRelayMessage, relayKey, relayText, RELAY_KEYS, RELAY_TEXT_MAX } from '../src/core/relay';
 import { SecureChannel, derivePairSecret, unbase64url } from '../../relay/public/protocol.js';
 import { defaultBindings } from '../src/input/keys';
 
@@ -108,15 +108,50 @@ describe('relay commands from the paired phone', () => {
     const { sockets, received, relay } = setup();
     const phone = await phoneFor(await relay.create());
     const stranger = new SecureChannel(await derivePairSecret(webcrypto.getRandomValues(new Uint8Array(32))), 'phone');
-    await deliver(sockets[0], stranger, { type: 'key', key: 'ok' });
-    await deliver(sockets[0], phone, { type: 'key', key: 'play_pause' });
+    await deliver(sockets[0], stranger, { type: 'key', key: 'ok', seq: 1, at: 0 });
+    await deliver(sockets[0], phone, { type: 'key', key: 'play_pause', seq: 1, at: 0 });
     await deliver(sockets[0], phone, { type: 'text', text: 'canal' });
     await vi.waitFor(() => expect(received).toHaveLength(2));
-    expect(received).toEqual([{ type: 'key', key: 'play_pause' }, { type: 'text', text: 'canal' }]);
+    expect(received).toEqual([{ type: 'key', key: 'play_pause', seq: 1, at: 0 }, { type: 'text', text: 'canal' }]);
     relay.revoke();
-    await deliver(sockets[0], phone, { type: 'key', key: 'ok' });
+    await deliver(sockets[0], phone, { type: 'key', key: 'ok', seq: 2, at: 100 });
     await new Promise(resolve => setTimeout(resolve, 30));
     expect(received).toHaveLength(2);
+  });
+
+  it('drops keys without order, out-of-order or delayed more than 3 s relative to connection start', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(100_000);
+    const { sockets, received, relay } = setup();
+    const url = await relay.create();
+    const phone1 = await phoneFor(url);
+    await deliver(sockets[0], phone1, { type: 'key', key: 'ok' });
+    await deliver(sockets[0], phone1, { type: 'key', key: 'up', seq: 1, at: 0 });
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    vi.setSystemTime(101_000);
+    await deliver(sockets[0], phone1, { type: 'key', key: 'down', seq: 2, at: 1000 });
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    vi.setSystemTime(105_000);
+    // at=1500 arrived at t=5000 relative to baseline => 3500 ms late (> 3000 ms)
+    await deliver(sockets[0], phone1, { type: 'key', key: 'left', seq: 3, at: 1500 });
+    // on-time key after a delayed one still succeeds, while an older seq is dropped
+    await deliver(sockets[0], phone1, { type: 'key', key: 'right', seq: 4, at: 5000 });
+    await deliver(sockets[0], phone1, { type: 'key', key: 'ok', seq: 3, at: 5000 });
+    // new phone session starts cleanly at seq=1, at=0
+    const phone2 = await phoneFor(url);
+    await deliver(sockets[0], phone2, { type: 'key', key: 'back', seq: 1, at: 0 });
+    await vi.waitFor(() => expect(received).toHaveLength(4));
+    expect(received.map(m => (m as { key: string }).key)).toEqual(['up', 'down', 'right', 'back']);
+    relay.revoke();
+  });
+
+  it('validates seq and relative at in RelayKeyGuard', () => {
+    const guard = new RelayKeyGuard();
+    expect(guard.accept({ type: 'key', key: 'up', seq: 0, at: 0 }, 's1', 1000)).toBe(false);
+    expect(guard.accept({ type: 'key', key: 'up', seq: 1, at: -1 }, 's1', 1000)).toBe(false);
+    expect(guard.accept({ type: 'key', key: 'up', seq: 1, at: 100 }, 's1', 1000)).toBe(true);
+    expect(guard.accept({ type: 'key', key: 'up', seq: 1, at: 200 }, 's1', 1100)).toBe(false);
+    expect(guard.accept({ type: 'key', key: 'up', seq: 2, at: 200 }, 's1', 1100 + RELAY_KEY_STALE_MS + 1)).toBe(false);
   });
 
   it('answers with an encrypted acknowledgement only while paired and connected', async () => {

@@ -28,7 +28,7 @@ if (JSON.stringify(output) !== JSON.stringify(input) || count < 2) throw Error('
 console.log(`Encrypted multipart relay completed in ${count} frames`);
 // Remote control: a key from the phone reaches the TV, and the TV's acknowledgement reaches the phone.
 const tvInbox = new Promise(resolve => { receiver.onmessage = async event => { const value = await tv.decrypt(event.data); if (value) resolve(value); }; });
-for (const frame of await phone.encrypt({ type: 'key', key: 'play_pause' })) sender.send(frame);
+for (const frame of await phone.encrypt({ type: 'key', key: 'play_pause', seq: 1, at: 0 })) sender.send(frame);
 const key = await tvInbox;
 if (key.type !== 'key' || key.key !== 'play_pause') throw Error('Key was not relayed');
 sender.binaryType = 'arraybuffer';

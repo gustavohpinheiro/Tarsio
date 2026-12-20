@@ -2,7 +2,6 @@ package io.github.gustavohpinheiro.tarsio.webshell
 
 import java.io.File
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /**
@@ -13,7 +12,7 @@ class RelayOriginTest {
     @Test
     fun `o retransmissor aceita a origem do casco web fino para o papel da TV`() {
         val relay = File("../../relay/src/index.js")
-        assumeTrue("fonte do retransmissor ausente nesta cópia", relay.isFile)
+        assertTrue("fonte do retransmissor ausente", relay.isFile)
         val source = relay.readText()
         assertTrue("origem do casco ausente em TV_ORIGINS", source.contains("'${WebAssets.ORIGIN}'"))
         assertTrue(source.contains("TV_ORIGINS.includes(origin)"))

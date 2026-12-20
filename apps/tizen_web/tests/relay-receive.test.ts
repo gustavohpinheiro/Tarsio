@@ -55,7 +55,7 @@ describe('incoming relay sources', () => {
 });
 
 describe('incoming relay keys and text', () => {
-  class FakeInput { value = ''; events: string[] = []; dispatchEvent(e: { type: string }) { this.events.push(e.type); return true; } }
+  class FakeInput { type = 'text'; isConnected = true; offsetParent: unknown = {}; value = ''; events: string[] = []; dispatchEvent(e: { type: string }) { this.events.push(e.type); return true; } }
   class FakeTextArea extends FakeInput {}
   type Remote = ReturnType<typeof host>['app'] & { route: ReturnType<typeof vi.fn>; relay: { reply: ReturnType<typeof vi.fn> }; typeRemote: unknown; screen: unknown };
   function remote(child: boolean, active: unknown, screen: unknown = null): Remote {
@@ -102,7 +102,7 @@ describe('incoming relay keys and text', () => {
     await receive.call(empty, { type: 'text', text: '' });
     expect(acks(empty)).toEqual([{ type: 'ack', of: 'text', ok: false, reason: 'nofield' }]);
   });
-  it('rejects invalid text and never types over a modal', async () => {
+  it('rejects invalid text, types into a focused modal field for adults and ignores screen typeChar over a modal', async () => {
     const field = new FakeInput(); field.value = 'x';
     const app = remote(false, field);
     await receive.call(app, { type: 'text', text: 'a'.repeat(5000) });
@@ -112,6 +112,38 @@ describe('incoming relay keys and text', () => {
     const modal = remote(false, null, { typeChar }); modal.modal.open = true;
     await receive.call(modal, { type: 'text', text: 'abc' });
     expect(typeChar).not.toHaveBeenCalled();
+    expect(acks(modal)).toEqual([{ type: 'ack', of: 'text', ok: false, reason: 'nofield' }]);
+    const modalField = new FakeInput();
+    const modalFocused = remote(false, modalField, { typeChar }); modalFocused.modal.open = true;
+    await receive.call(modalFocused, { type: 'text', text: 'abc' });
+    expect(modalField.value).toBe('abc');
+    expect(typeChar).not.toHaveBeenCalled();
+    expect(acks(modalFocused)).toEqual([{ type: 'ack', of: 'text', ok: true }]);
+  });
+  it('ignores non-editable, hidden or disconnected inputs and recovers from DOM errors with nofield', async () => {
+    const file = new FakeInput(); file.type = 'file'; file.value = 'keep';
+    const appFile = remote(false, file);
+    await receive.call(appFile, { type: 'text', text: 'abc' });
+    expect(file.value).toBe('keep');
+    expect(acks(appFile)).toEqual([{ type: 'ack', of: 'text', ok: false, reason: 'nofield' }]);
+
+    const hidden = new FakeInput(); hidden.offsetParent = null; hidden.value = 'keep';
+    const appHidden = remote(false, hidden);
+    await receive.call(appHidden, { type: 'text', text: 'abc' });
+    expect(hidden.value).toBe('keep');
+    expect(acks(appHidden)).toEqual([{ type: 'ack', of: 'text', ok: false, reason: 'nofield' }]);
+
+    const detached = new FakeInput(); detached.isConnected = false; detached.value = 'keep';
+    const appDetached = remote(false, detached);
+    await receive.call(appDetached, { type: 'text', text: 'abc' });
+    expect(detached.value).toBe('keep');
+    expect(acks(appDetached)).toEqual([{ type: 'ack', of: 'text', ok: false, reason: 'nofield' }]);
+
+    const broken = new FakeInput();
+    broken.dispatchEvent = () => { throw new Error('boom'); };
+    const appBroken = remote(false, broken);
+    await receive.call(appBroken, { type: 'text', text: 'abc' });
+    expect(acks(appBroken)).toEqual([{ type: 'ack', of: 'text', ok: false, reason: 'nofield' }]);
   });
   it('refuses text and sources for a child profile with a blocked acknowledgement and no side effect', async () => {
     const field = new FakeInput(); field.value = 'x';

@@ -62,8 +62,45 @@ it('sends remote-control keys encrypted, only while connected', async () => {
   const tv = await ctx.tv();
   const messages = [];
   for (const frame of ctx.sockets[0].sent) messages.push(await tv.decrypt(frame));
-  expect(messages).toEqual(['up', 'ok', 'back', 'play_pause', 'ch_up'].map(key => ({ type: 'key', key })));
+  expect(messages.map(m => ({ type: m.type, key: m.key, seq: m.seq }))).toEqual(['up', 'ok', 'back', 'play_pause', 'ch_up'].map((key, i) => ({ type: 'key', key, seq: i + 1 })));
+  for (const m of messages) expect(typeof m.at === 'number' && m.at >= 0).toBe(true);
   for (const frame of ctx.sockets[0].sent) expect(Buffer.from(frame).includes(Buffer.from('play_pause'))).toBe(false);
+});
+
+it('replaces pending text so only the latest value is sent when the queue is busy', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('text').value = 'primeiro'; ctx.element('sendText').onclick();
+  ctx.element('text').value = 'segundo'; ctx.element('sendText').onclick();
+  ctx.element('text').value = 'terceiro'; ctx.element('sendText').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.sockets[0].sent).toHaveLength(1);
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[0].sent[0])).toEqual({ type: 'text', text: 'terceiro' });
+});
+
+it('resets key sequence and relative timestamp on reconnect', async () => {
+  vi.useFakeTimers();
+  const ctx = await load();
+  vi.setSystemTime(10_000);
+  await open(ctx);
+  vi.setSystemTime(15_000);
+  ctx.keys[0].click();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[0].sent[0])).toEqual({ type: 'key', key: 'up', seq: 1, at: 5000 });
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  vi.advanceTimersByTime(1000);
+  await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
+  vi.setSystemTime(30_000);
+  ctx.sockets[1].readyState = 1;
+  ctx.sockets[1].onopen();
+  vi.setSystemTime(30_250);
+  ctx.keys[1].click();
+  await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
+  expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'key', key: 'ok', seq: 1, at: 250 });
 });
 
 it('drops keys beyond the per-minute budget instead of queueing stale commands', async () => {

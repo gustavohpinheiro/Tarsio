@@ -573,7 +573,7 @@ export class App implements Ctx {
     this.stage.appendChild(this.statusEl);
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
-    this.relay = new TvRelay((import.meta.env.VITE_RELAY_URL as string | undefined) || '', message => { void this.receiveRelay(message); });
+    this.relay = new TvRelay((import.meta.env.VITE_RELAY_URL as string | undefined) || '', message => { void this.receiveRelay(message).catch(() => {}); });
     this.refresh();
     watchdog.stage(tr('boot.catalog_stage'));
 
@@ -1559,13 +1559,19 @@ export class App implements Ctx {
 
   /** Texto vindo do celular: substitui o campo em edição; sem campo ativo, a tela de busca/catálogo acrescenta (como o teclado físico). */
   private typeRemote(text: string): boolean {
-    const target = document.activeElement;
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-      target.value = text; target.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
+    try {
+      const target = document.activeElement;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        const editable = target instanceof HTMLTextAreaElement || ['text', 'search', 'url', 'email', 'password'].includes(target.type);
+        if (!editable || !target.isConnected || target.offsetParent === null) return false;
+        target.value = text; target.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+      const sc = this.screen as (Screen & { typeChar?: (c: string) => boolean }) | null;
+      return !!text && !this.modal.open && !!sc?.typeChar && sc.typeChar(text);
+    } catch {
+      return false;
     }
-    const sc = this.screen as (Screen & { typeChar?: (c: string) => boolean }) | null;
-    return !!text && !this.modal.open && !!sc?.typeChar && sc.typeChar(text);
   }
 
   private route(k: LogicalKey): boolean {
