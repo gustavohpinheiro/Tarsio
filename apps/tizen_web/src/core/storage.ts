@@ -138,7 +138,7 @@ export interface Prefs {
   invertChannelKeys?: boolean;
   closeGuideOnSelect?: boolean;
   autoNextEpisode?: boolean;
-  /** Áudio por perfil (id do perfil -> normalização, equalizador, amplificador); sem registro = padrão. */
+  /** @deprecated Legado: a preferência de áudio mora no núcleo. Só lido pela migração única e depois apagado; nunca mais gravado. */
   audioByProfile?: Record<string, import('./audio').AudioPrefs>;
   introBySeries?: Record<string, { startMs: number; endMs: number }>;
   creditsByTitle?: Record<string, number>;

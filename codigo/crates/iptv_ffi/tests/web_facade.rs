@@ -331,3 +331,159 @@ fn sessao_liberada_inclui_categoria_bloqueada_sem_categoria_e_em_continuar_assis
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 0);
     assert!(e.continue_watching(10).unwrap().is_empty());
 }
+
+// ------------------------------------------------------------------ áudio por perfil
+
+const NIGHT: &str = r#"{"normalization":"night","equalizer":"voice","gainDb":4}"#;
+
+fn night_json() -> Value {
+    serde_json::json!({"normalization": "night", "equalizer": "voice", "gainDb": 4})
+}
+
+fn audio_args(profile: &str, audio: &str) -> String {
+    serde_json::to_string(&serde_json::json!([profile, audio])).unwrap()
+}
+
+#[test]
+fn audio_pela_ponte_ida_e_volta_por_perfil_e_remocao() {
+    let (_d, e, _id) = engine_with_list();
+    let adult = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "add_profile", r#"["novo","Ana"]"#), "u");
+    let ana = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").unwrap()["id"].as_str().unwrap().to_string();
+    let off = serde_json::json!({"normalization": "off", "equalizer": "flat", "gainDb": 0});
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{adult}"]"#)), off);
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&ana, NIGHT)), "u");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{ana}"]"#)), night_json());
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{adult}"]"#)), off, "não vaza para outro perfil");
+    // o casco nativo (UniFFI) lê o mesmo valor
+    let info = e.audio_prefs(ana.parse().unwrap()).unwrap();
+    assert_eq!((info.normalization.as_str(), info.equalizer.as_str(), info.gain_db), ("night", "voice", 4));
+    // erro vira x<motivo>, como o wasm lança (nunca undefined, que a página leria como sucesso)
+    assert!(call(&e, "audio_prefs", r#"["999"]"#).starts_with('x'));
+    assert!(call(&e, "audio_prefs", r#"["não-numero"]"#).starts_with('x'));
+    assert!(call(&e, "set_audio_prefs", &audio_args("999", NIGHT)).starts_with('x'));
+    assert!(call(&e, "set_audio_prefs", &audio_args(&ana, "{isto não é json")).starts_with('x'));
+    // valor fora do conhecido volta ao padrão; neutro apaga
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&ana, r#"{"normalization":"turbo","gainDb":99}"#)), "u");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{ana}"]"#))["gainDb"], 12);
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&ana, NIGHT)), "u");
+    // remover o perfil apaga o áudio dele
+    assert_eq!(call(&e, "remove_profile", &format!(r#"["{ana}"]"#)), "u");
+    assert!(call(&e, "audio_prefs", &format!(r#"["{ana}"]"#)).starts_with('x'));
+    assert_eq!(call(&e, "add_profile", r#"["novo2","Ana"]"#), "u");
+    let ana2 = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{ana2}"]"#)), off);
+}
+
+#[test]
+fn audio_persiste_ao_reabrir_o_nucleo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_string_lossy().into_owned();
+    let adult;
+    {
+        let e = Engine::new(path.clone(), Arc::new(Vault::default()), "teste".into()).unwrap();
+        adult = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+        assert_eq!(call(&e, "set_audio_prefs", &audio_args(&adult, NIGHT)), "u");
+    }
+    let e = Engine::new(path, Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{adult}"]"#)), night_json());
+}
+
+#[test]
+fn audio_migracao_unica_preenche_so_o_que_falta_e_ignora_o_que_nao_existe() {
+    let (_d, e, _id) = engine_with_list();
+    let adult = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "add_profile", r#"["novo","Ana"]"#), "u");
+    let ana = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&ana, r#"{"normalization":"light"}"#)), "u");
+    let legacy = serde_json::json!({adult.clone(): night_json(), ana.clone(): night_json(), "999": night_json(), "x": "lixo"});
+    let args = serde_json::to_string(&serde_json::json!([legacy.to_string()])).unwrap();
+    assert_eq!(call(&e, "audio_migrated", "[]"), "b0");
+    assert_eq!(call(&e, "migrate_audio_prefs", &args), "n1");
+    assert_eq!(call(&e, "audio_migrated", "[]"), "b1");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{adult}"]"#)), night_json());
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{ana}"]"#))["normalization"], "light");
+    // mesmo voltando o perfil ao neutro, a marca impede ressuscitar o valor antigo
+    let off = serde_json::json!({"normalization": "off", "equalizer": "flat", "gainDb": 0}).to_string();
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&adult, &off)), "u");
+    assert_eq!(call(&e, "migrate_audio_prefs", &args), "n0");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{adult}"]"#))["normalization"], "off");
+    assert!(call(&e, "migrate_audio_prefs", r#"["isto não é json"]"#).starts_with('x'));
+}
+
+#[test]
+fn audio_entra_na_exportacao_e_na_importacao_por_nome_e_emite_efeito() {
+    let (_d, e, _id) = engine_with_list();
+    let adult = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "add_profile", r#"["novo","Ana"]"#), "u");
+    let profiles = json(&e, "profiles", "[]");
+    let adult_name = profiles["profiles"].as_array().unwrap().iter().find(|p| p["id"] == adult).unwrap()["name"].as_str().unwrap().to_string();
+    let ana = profiles["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Ana").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&ana, NIGHT)), "u");
+    let r = call(&e, "export_config", "[]");
+    assert!(r.starts_with('s'));
+    let doc: Value = serde_json::from_str(&r[1..]).unwrap();
+    let list = doc["audio_profiles"].as_array().unwrap();
+    // apenas perfis não neutros são exportados (perfil padrão neutro fica de fora)
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["profile"], "Ana");
+    assert_eq!(list[0]["audio"], night_json());
+    assert!(!list.iter().any(|p| p["profile"] == adult_name));
+    assert!(list.iter().all(|p| p.get("id").is_none() && p.as_object().is_some_and(|o| o.len() == 2)));
+
+    // outro aparelho: mesmo nome de perfil, ids diferentes; importação emite `config_imported` com as fontes
+    let (_d2, outro, _id2) = engine_with_list();
+    assert_eq!(call(&outro, "add_profile", r#"["x","ana"]"#), "u");
+    let ana2 = json(&outro, "profiles", "[]")["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "ana").unwrap()["id"].as_str().unwrap().to_string();
+    let mut custom = doc.clone();
+    custom["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": "m1", "name": "M3U", "kind": "m3u_url", "url": "http://h.invalid/l.m3u",
+        "username": null, "user_agent": null, "refresh_hours": null, "secret_required": false
+    }));
+    custom["sources"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": "xt1", "name": "Xtream", "kind": "xtream", "url": "http://h.invalid",
+        "username": "u", "user_agent": null, "refresh_hours": null, "secret_required": true
+    }));
+    let action = serde_json::json!({"type": "import_config", "json": custom.to_string()}).to_string();
+    let args = serde_json::to_string(&serde_json::json!([action])).unwrap();
+    let fx = json(&outro, "dispatch", &args);
+    let arr = fx.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["type"], "config_imported");
+    let imported = arr[0]["sources"].as_array().unwrap();
+    assert!(imported.iter().any(|s| s["id"] == "m1" && s["secret_required"] == false));
+    assert!(imported.iter().any(|s| s["id"] == "xt1" && s["secret_required"] == true));
+    assert_eq!(json(&outro, "audio_prefs", &format!(r#"["{ana2}"]"#)), night_json());
+}
+
+#[test]
+fn audio_perfil_infantil_e_perfil_protegido_seguem_as_regras_das_outras_preferencias() {
+    let (_d, e, _id) = engine_with_list();
+    let adult = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "add_profile", r#"["novo","Crianca"]"#), "u");
+    let kid = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Crianca").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#)), "u");
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
+    // criança travada não edita nem importa (mesma mensagem de PIN do wasm)
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&kid, NIGHT)), "xPIN necessário");
+    let doc = serde_json::json!({"version": 1, "sources": [], "preferences": {}, "audio_profiles": [{"profile": "Crianca", "audio": night_json()}]});
+    let args = serde_json::to_string(&serde_json::json!([serde_json::json!({"type": "import_config", "json": doc.to_string()}).to_string()])).unwrap();
+    assert_eq!(call(&e, "dispatch", &args), "edispatch: PIN necessário");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{kid}"]"#))["normalization"], "off");
+    // com o PIN do responsável ela edita e importa (e a leitura nunca exigiu PIN)
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(json(&e, "dispatch", &args)[0]["type"], "config_imported");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{kid}"]"#)), night_json());
+    let light_doc = serde_json::json!({"version": 1, "sources": [], "preferences": {}, "audio_profiles": [{"profile": "Crianca", "audio": {"normalization": "light"}}]});
+    let light_args = serde_json::to_string(&serde_json::json!([serde_json::json!({"type": "import_config", "json": light_doc.to_string()}).to_string()])).unwrap();
+    assert_eq!(json(&e, "dispatch", &light_args)[0]["type"], "config_imported");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{kid}"]"#))["normalization"], "light");
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&kid, NIGHT)), "u");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(json(&e, "audio_prefs", &format!(r#"["{kid}"]"#)), night_json());
+    // a migração não depende do PIN
+    let legacy = serde_json::to_string(&serde_json::json!([serde_json::json!({adult.clone(): night_json()}).to_string()])).unwrap();
+    assert_eq!(call(&e, "migrate_audio_prefs", &legacy), "n1");
+}

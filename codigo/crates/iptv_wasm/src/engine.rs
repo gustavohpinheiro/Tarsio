@@ -558,6 +558,7 @@ pub struct UserData {
     pub locked_categories: Vec<String>,
     pub profiles: Vec<Profile>,
     pub active_profile: String,
+    pub audio_migrated: bool,
     pub profile_data: HashMap<String, PersonalData>,
     pub profile_pins: HashMap<String, ProfilePin>,
     #[serde(skip)]
@@ -609,6 +610,9 @@ pub struct Profile {
     pub allowed: Vec<iptv_core::access::CategoryGrant>,
     #[serde(default, deserialize_with = "deserialize_profile_avatar", skip_serializing_if = "Option::is_none")]
     pub avatar: Option<iptv_core::avatar::Avatar>,
+    /// Áudio do perfil; sem registro = padrão desligado, que não é gravado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<iptv_core::audio::AudioPrefs>,
 }
 
 fn deserialize_profile_avatar<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<iptv_core::avatar::Avatar>, D::Error> {
@@ -5806,7 +5810,7 @@ impl Engine {
 
     fn ensure_profiles(&mut self) {
         if self.user.profiles.is_empty() {
-            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()) });
+            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()), audio: None });
         }
         for profile in &mut self.user.profiles {
             if profile.avatar.is_none() { profile.avatar = Some(iptv_core::avatar::Avatar::default_profile()); }
@@ -5835,7 +5839,7 @@ impl Engine {
         }
         let used: Vec<u8> = self.user.profiles.iter().filter_map(|p| p.avatar.as_ref().map(|a| a.gallery)).collect();
         let gallery = (0..iptv_core::avatar::Avatar::GALLERY_SIZE).find(|n| !used.contains(n)).unwrap_or(0);
-        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }) });
+        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }), audio: None });
         Ok(())
     }
 
@@ -5845,6 +5849,54 @@ impl Engine {
         let profile = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
         profile.avatar = Some(avatar);
         Ok(())
+    }
+
+    // ------------------------------------------------------------ áudio por perfil
+
+    /// Escrita permitida: sessão liberada (perfil infantil só depois do PIN) e, em outro perfil protegido por
+    /// PIN, só o ativo — as mesmas regras do avatar. Vale no modo anônimo (só o histórico não é salvo).
+    fn audio_write_allowed(&self, id: &str) -> bool {
+        self.sensitive_allowed() && (id == self.user.active_profile || !self.user.profile_pins.contains_key(id))
+    }
+
+    /// Áudio do perfil como JSON (`normalization`, `equalizer`, `gainDb`); sem registro = padrão desligado.
+    pub fn audio_prefs(&self, id: &str) -> Result<Value, String> {
+        match self.user.profiles.iter().find(|p| p.id == id) {
+            Some(p) => Ok(p.audio.unwrap_or_default().to_value()),
+            None if self.user.profiles.is_empty() && id == "default" => Ok(iptv_core::audio::AudioPrefs::default().to_value()),
+            None => Err("perfil inexistente".into()),
+        }
+    }
+
+    /// Guarda o áudio do perfil; valor desconhecido volta ao padrão e o neutro apaga o registro.
+    pub fn set_audio_prefs(&mut self, id: &str, json: &str) -> Result<(), String> {
+        self.ensure_profiles();
+        let prefs = iptv_core::audio::AudioPrefs::parse_json(json)?;
+        if !self.audio_write_allowed(id) { return Err("PIN necessário".into()); }
+        let profile = self.user.profiles.iter_mut().find(|p| p.id == id).ok_or("perfil inexistente")?;
+        profile.audio = (!prefs.is_neutral()).then_some(prefs);
+        Ok(())
+    }
+
+    /// Indica se a migração única da preferência de áudio do localStorage já foi concluída.
+    pub fn audio_migrated(&self) -> bool { self.user.audio_migrated }
+
+    /// Migração única do mapa antigo `Prefs.audioByProfile` (id do perfil -> valores) do localStorage:
+    /// se `audio_migrated` já estiver marcado, não faz nada; caso contrário só preenche perfil que existe e
+    /// ainda não tem registro (nunca sobrescreve) e grava a marca. Devolve quantos perfis receberam.
+    pub fn migrate_audio_prefs(&mut self, json: &str) -> Result<u32, String> {
+        let map: Value = serde_json::from_str(json).map_err(|e| format!("áudio inválido: {e}"))?;
+        self.ensure_profiles();
+        if self.user.audio_migrated { return Ok(0); }
+        let mut done = 0;
+        for (id, prefs) in iptv_core::audio::AudioPrefs::legacy_map(&map) {
+            if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id && p.audio.is_none()) {
+                p.audio = Some(prefs);
+                done += 1;
+            }
+        }
+        self.user.audio_migrated = true;
+        Ok(done)
     }
 
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), String> {
@@ -6169,10 +6221,15 @@ impl Engine {
 
     pub fn export_config(&self) -> String {
         let snap = self.core.snapshot();
+        let audio = self
+            .user
+            .profiles
+            .iter()
+            .filter_map(|p| p.audio.filter(|a| !a.is_neutral()).map(|a| (p.name.clone(), a)));
         export_json(&ConfigExport::new(
             &snap.sources,
             snap.settings.to_preferences(),
-        ))
+        ).with_audio(audio))
     }
 
     pub fn snapshot(&self) -> Value {
@@ -6517,6 +6574,13 @@ impl Engine {
             "import_config" => {
                 if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let cfg = import_json(&need("json")?).map_err(|e| e.to_string())?;
+                // áudio por perfil, casado pelo nome do perfil (os ids mudam entre aparelhos)
+                self.ensure_profiles();
+                let audio = cfg.audio_for_profiles(self.user.profiles.iter().map(|p| (p.name.as_str(), p.id.clone())));
+                for (id, prefs) in audio {
+                    if !self.audio_write_allowed(&id) { continue; }
+                    if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) { p.audio = (!prefs.is_neutral()).then_some(prefs); }
+                }
                 let snap = self.core.snapshot();
                 let mut sources = snap.sources.clone();
                 let mut ids = Vec::new();

@@ -296,6 +296,44 @@ describe('executor de efeitos', () => {
     expect(store.load<Record<string, { last: number; failures: number }>>('source_attempts', {}).s1).toMatchObject({ failures: 1, last: expect.any(Number) });
     expect(ex.isLoading()).toBe(false);
   });
+
+  it('config_imported no casco fino não chama fetchSource, mas mantém aviso !secret', async () => {
+    const refresh = vi.fn(() => Promise.resolve());
+    const store = new Store(new MemoryKV());
+    const toasts: string[] = [];
+    const sources = [
+      { id: 'm1', name: 'M3U', kind: 'm3u_url', url: 'http://x/a.m3u' },
+      { id: 'xt1', name: 'Xtream', kind: 'xtream', url: 'http://x' },
+    ];
+    const ex = new EffectExecutor({
+      core: { raw: {}, dispatch: () => [], snapshot: () => ({ screen: 'settings', sources }) } as never,
+      store,
+      loader: { refresh, forget: () => undefined } as never,
+      player: { play: () => undefined, stop: () => undefined },
+      onChange: () => undefined,
+      toast: (t) => void toasts.push(t),
+      failText: (n, e) => `${n}: ${e}`,
+    });
+    const prevWin = (globalThis as { window?: unknown }).window;
+    const prevLoc = (globalThis as { location?: unknown }).location;
+    try {
+      (globalThis as { location?: unknown }).location = { origin: 'https://appassets.androidplatform.net' };
+      (globalThis as { window?: unknown }).window = { TarsioCore: { call: () => 'u' } };
+      ex.execute([{
+        type: 'config_imported',
+        sources: [{ id: 'm1', secret_required: false }, { id: 'xt1', secret_required: true }],
+      }]);
+      await Promise.resolve();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(store.load('source_attempts', null)).toBeNull();
+      expect(toasts).toEqual(['!secret']);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWin;
+      if (prevLoc === undefined) delete (globalThis as { location?: unknown }).location;
+      else (globalThis as { location?: unknown }).location = prevLoc;
+    }
+  });
 });
 
 describe('detecção de WebAssembly (build moderno x legado)', () => {
