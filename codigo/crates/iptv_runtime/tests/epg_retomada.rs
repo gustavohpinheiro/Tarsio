@@ -123,6 +123,8 @@ struct Tweaks {
     drop_second_after: Option<usize>,
     /// Pedidos com `Range` recebem este status (503, 416...) sem corpo.
     status_on_range: Option<u16>,
+    /// O 206 sai em pedaços (Transfer-Encoding: chunked, sem Content-Length).
+    chunked_206: bool,
 }
 
 fn start(body: Vec<u8>, honor_range: bool) -> Guide { start_with(body, honor_range, Tweaks::default()) }
@@ -171,7 +173,7 @@ fn start_with(body: Vec<u8>, honor_range: bool, tweaks: Tweaks) -> Guide {
             seen2.lock().unwrap().push(Seen { range, if_range, status, sent: body.len() - from, accept_encoding });
             let reader = Gated { data: body.clone(), pos: from, stop_at, gate: Arc::clone(&gate2), reached: Arc::clone(&reached2),
                 fail_after: if count == 2 { tweaks.drop_second_after } else { None }, start: from, delivered: Arc::clone(&delivered2) };
-            let _ = request.respond(tiny_http::Response::new(tiny_http::StatusCode(status), headers, reader, Some(body.len() - from), None).with_chunked_threshold(usize::MAX));
+            let _ = request.respond(tiny_http::Response::new(tiny_http::StatusCode(status), headers, reader, if tweaks.chunked_206 && status == 206 { None } else { Some(body.len() - from) }, None).with_chunked_threshold(usize::MAX));
         }
     });
     Guide { url, seen, gate, reached, etag, delivered, total }
@@ -473,4 +475,121 @@ fn etag_fraco_usa_last_modified_no_if_range_e_sem_validador_forte_nao_retoma() {
     assert!(partial_bytes(dir.path(), &id).is_none());
     assert_eq!(finish(&rt, &id), CHANNELS as u64);
     assert!(!dir.path().join(format!("epg_partial_{}.norange", safe(&id))).exists());
+}
+
+
+fn setting(rt: &Runtime, key: &str) -> Option<String> {
+    rt.read(|store| store.get_setting(key).unwrap())
+}
+
+fn zlib(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn raw_deflate(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn gzip_com_lixo_no_fim_e_aceito_e_o_total_de_bytes_confere() {
+    // Servidor que acrescenta zeros depois do último membro (com `Content-Length` do arquivo inteiro). Sem o dreno da
+    // sobra o total lido não bate com o anunciado e o guia nunca seria publicado.
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let plain = xml();
+    let (head, tail) = plain.split_at(plain.len() / 2);
+    let mut body = gzip(head);
+    body.extend(gzip(tail));
+    body.extend(std::iter::repeat_n(0u8, 5000));
+    body.extend_from_slice(b"lixo de proxy");
+    let guide = start(body, false);
+    let id = add(&rt, &guide.url);
+    guide.open_gate();
+    assert_eq!(finish(&rt, &id), CHANNELS as u64, "os dois membros válidos entram, a sobra não derruba");
+}
+
+#[test]
+fn download_completo_pede_so_gzip_e_decodifica_deflate_zlib_ou_puro() {
+    for body in [zlib(&xml()), raw_deflate(&xml())] {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime(dir.path());
+        let guide = start_with(body, false, Tweaks { content_encoding: Some("deflate"), ..Tweaks::default() });
+        let id = add(&rt, &guide.url);
+        guide.open_gate();
+        assert_eq!(finish(&rt, &id), CHANNELS as u64);
+        let seen = guide.seen.lock().unwrap().clone();
+        assert_eq!(seen[0].accept_encoding.as_deref(), Some("gzip"), "só pede o que sabe decodificar");
+        assert!(partial_bytes(dir.path(), &id).is_none(), "corpo decodificado não vira parcial");
+    }
+}
+
+#[test]
+fn codificacao_que_nao_sabemos_decodificar_e_recusada_com_mensagem_clara() {
+    for encoding in ["br", "zstd"] {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime(dir.path());
+        let guide = start_with(b"bytes que nao sao XML".to_vec(), false, Tweaks { content_encoding: Some(encoding), ..Tweaks::default() });
+        let id = add(&rt, &guide.url);
+        guide.open_gate();
+        let failed = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false)));
+        let message = format!("{:?}", failed.expect_err("nunca entrega bytes comprimidos ao parser"));
+        assert!(message.contains(encoding) && message.contains("gzip e deflate"), "mensagem clara: {message}");
+        assert!(!message.contains("XML"), "não pode virar erro de XML ilegível: {message}");
+        assert_eq!(rt.read(|store| store.epg_source(&id).unwrap().unwrap()).programme_count, 0);
+    }
+}
+
+#[test]
+fn faixa_206_em_pedacos_marca_sem_faixa_e_nao_conta_falha() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let guide = start_with(xml(), true, Tweaks { chunked_206: true, ..Tweaks::default() });
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    assert!(partial_bytes(dir.path(), &id).is_some());
+    // Segunda tentativa: o 206 vem em pedaços (sem tamanho). Não é falha do guia: sem erro, sem recuo, sem contador; o guia
+    // inteiro é baixado em seguida (uma conexão por vez) e nada é guardado.
+    let outcome = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false)));
+    assert_eq!(outcome.expect("não é falha"), CHANNELS as u64);
+    assert!(matches!(setting(&rt, &format!("epg_fails:{id}")).as_deref(), None | Some("0") | Some("")), "não conta falha");
+    assert!(matches!(setting(&rt, &format!("epg_backoff:{id}")).as_deref(), None | Some("0") | Some("")), "não aplica recuo");
+    assert!(dir.path().join(format!("epg_partial_{}.norange", safe(&id))).exists(), "marcada como sem faixa");
+    assert!(partial_bytes(dir.path(), &id).is_none());
+    assert!(!dir.path().join(format!("epg_partial_{}.bin", safe(&id))).exists());
+    let seen = guide.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen[1].status, 206);
+    assert_eq!((seen[2].range.clone(), seen[2].status), (None, 200));
+    // Ciclos seguintes: sem faixa por 7 dias, guia inteiro e sem parcial.
+    assert_eq!(finish(&rt, &id), CHANNELS as u64);
+    let seen = guide.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4, "uma conexão por ciclo: {seen:?}");
+    assert_eq!(seen[3].range, None);
+    assert!(partial_bytes(dir.path(), &id).is_none());
+}
+
+#[test]
+fn parcial_nao_ganha_vida_nova_a_cada_falha_sem_bytes() {
+    // Falha de rede sem nenhum byte novo na retomada: o `saved_at` continua o da criação.
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime_impatient(dir.path());
+    let guide = start_with(xml(), true, Tweaks { drop_second_after: Some(0), ..Tweaks::default() });
+    let id = add(&rt, &guide.url);
+    interrupted(&rt, &guide, &id);
+    let path = dir.path().join(format!("epg_partial_{}.json", safe(&id)));
+    let read = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    // Recua a criação em 5 horas (ainda dentro das 8 h).
+    let mut value = read();
+    let created = value["saved_at"].as_i64().unwrap() - 5 * 3600;
+    value["saved_at"] = serde_json::json!(created);
+    std::fs::write(&path, value.to_string()).unwrap();
+    let outcome = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false)));
+    assert!(outcome.is_err(), "queda sem bytes novos: {outcome:?}");
+    let after = read();
+    assert_eq!(after["saved_at"].as_i64().unwrap(), created, "falha sem bytes novos não renova a validade");
+    assert_eq!(after["bytes"], value["bytes"]);
 }

@@ -20,6 +20,7 @@ pub mod epg;
 pub mod epg_topics;
 pub mod episode;
 pub mod favorites;
+pub mod gzip_tolerante;
 pub mod hls;
 pub mod m3u;
 pub mod m3u_catalog;

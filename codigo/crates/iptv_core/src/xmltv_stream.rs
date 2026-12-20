@@ -1,8 +1,8 @@
 //! Leitura incremental de XMLTV, sem manter o documento inteiro em memória.
 
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 
-use flate2::write::MultiGzDecoder;
+use crate::gzip_tolerante::TolerantGzPush;
 
 use crate::xmltv::{XmltvError, XmltvItem, XmltvReader};
 
@@ -15,7 +15,7 @@ const MAX_ELEMENT: usize = 8 * 1024 * 1024;
 pub struct XmltvStream {
     mode: Option<bool>,
     prefix: Vec<u8>,
-    gzip: Option<MultiGzDecoder<Vec<u8>>>,
+    gzip: Option<TolerantGzPush>,
     buf: Vec<u8>,
     pos: usize,
     depth: usize,
@@ -39,14 +39,13 @@ impl XmltvStream {
             if self.prefix.len() < 2 { return Ok(Vec::new()); }
             let gzip = self.prefix.starts_with(&[0x1f, 0x8b]);
             self.mode = Some(gzip);
-            if gzip { self.gzip = Some(MultiGzDecoder::new(Vec::new())); }
+            if gzip { self.gzip = Some(TolerantGzPush::default()); }
             let prefix = std::mem::take(&mut self.prefix);
             return self.push(&prefix);
         }
         if let Some(gz) = &mut self.gzip {
-            gz.write_all(bytes)?;
-            self.buf.extend_from_slice(gz.get_ref());
-            gz.get_mut().clear();
+            gz.push(bytes)?;
+            gz.take_output(&mut self.buf);
         } else {
             self.buf.extend_from_slice(bytes);
         }
@@ -63,8 +62,8 @@ impl XmltvStream {
             self.buf.extend_from_slice(&prefix);
         }
         if let Some(mut gz) = self.gzip.take() {
-            gz.try_finish()?;
-            self.buf.extend_from_slice(gz.get_ref());
+            gz.finish()?;
+            gz.take_output(&mut self.buf);
         }
         let items = self.parse_available()?;
         self.produced += items.len() as u64;
@@ -206,6 +205,7 @@ fn parse_item(bytes: &[u8], out: &mut Vec<XmltvItem>) -> Result<u64, XmltvError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use flate2::{write::GzEncoder, Compression};
 
     #[test]
@@ -300,6 +300,22 @@ mod tests {
         bytes.extend_from_slice(b"s</display-name></channel></tv>");
         stream.push(&bytes).unwrap();
         assert!(stream.finish().is_err());
+    }
+
+    #[test]
+    fn gzip_com_lixo_no_fim_e_aceito_e_sem_membro_valido_nao() {
+        let parte = |texto: &[u8]| { let mut e = GzEncoder::new(Vec::new(), Compression::default()); e.write_all(texto).unwrap(); e.finish().unwrap() };
+        let mut data = parte(b"<tv><channel id='a'><display-name>A</display-name></channel>");
+        data.extend(parte(b"<channel id='b'><display-name>B</display-name></channel></tv>"));
+        data.extend_from_slice(b"\0\0\0\0 lixo depois do ultimo membro");
+        for size in [1, 13, 4096] {
+            let (items, incomplete, _) = collect(&data, size);
+            assert_eq!(items.len(), 2, "tamanho {size}"); assert!(!incomplete);
+        }
+        // Sem nenhum membro completo antes, a sobra com cabeçalho inválido continua sendo erro.
+        let mut stream = XmltvStream::default();
+        let result = stream.push(b"\x1f\x8b\x00 isto nao e gzip").map(|_| ()).and_then(|()| stream.finish().map(|_| ()));
+        assert!(result.is_err());
     }
 
     #[test]

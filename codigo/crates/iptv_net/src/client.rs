@@ -115,6 +115,8 @@ struct Sent {
     content_range: Option<String>,
     /// O corpo lido pode não ser o arquivo cru (descomprimido pelo cliente ou de tamanho desconhecido).
     encoded: bool,
+    /// `Content-Encoding` que sobrou na resposta (o ureq remove o do gzip que ele mesmo descomprime): br, deflate...
+    content_encoding: Option<String>,
     reader: Box<dyn Read + Send>,
     meta: RemoteMeta,
 }
@@ -127,6 +129,10 @@ pub enum RawXmltv {
     Full { reader: Box<dyn Read + Send>, meta: RemoteMeta, encoded: bool },
     /// `206` completo e coerente: começa no byte pedido, termina no último e `total` é o tamanho do arquivo.
     Resumed { reader: Box<dyn Read + Send>, meta: RemoteMeta, total: u64 },
+    /// `206` coerente cujo corpo não é o arquivo cru (sem `Content-Length`, em pedaços, ou com `Content-Encoding`): não
+    /// dá para guardar nem continuar de forma confiável. O corpo NÃO foi lido e a conexão foi solta; o chamador marca a
+    /// fonte como "sem faixa" (sem contar falha) e a próxima atualização baixa o guia inteiro.
+    RangeUnusable,
 }
 
 /// Ponto de retomada de um download interrompido.
@@ -297,7 +303,9 @@ impl HttpClient {
         if sent.status == 304 {
             return Ok(Fetched::NotModified);
         }
-        Ok(Fetched::Body { reader: sent.reader, meta: sent.meta })
+        // Sondagens e retomadas (com `Range`) decidem sozinhas; o resto não pode receber br/deflate sem decodificar.
+        let reader = if head || opts.range.is_some() { sent.reader } else { decode_content_encoding(sent.reader, sent.content_encoding.as_deref())? };
+        Ok(Fetched::Body { reader, meta: sent.meta })
     }
 
     /// Como `send`, mas devolve também o status e o `Content-Range` (a retomada precisa saber se veio 206).
@@ -323,9 +331,8 @@ impl HttpClient {
             if let Some(r) = &opts.referer {
                 req = req.header("Referer", r);
             }
-            if opts.identity_encoding {
-                req = req.header("Accept-Encoding", "identity");
-            }
+            // Só pedimos o que sabemos decodificar: gzip (o ureq descomprime) ou, na retomada, o arquivo cru.
+            req = req.header("Accept-Encoding", if opts.identity_encoding { "identity" } else { "gzip" });
             if let Some(r) = &opts.range {
                 req = req.header("Range", r);
                 if let Some(validator) = &opts.if_range {
@@ -355,7 +362,7 @@ impl HttpClient {
                 continue;
             }
             if status == 304 {
-                return Ok(Sent { status, content_range: None, encoded: false, reader: Box::new(std::io::empty()), meta: RemoteMeta::default() });
+                return Ok(Sent { status, content_range: None, encoded: false, content_encoding: None, reader: Box::new(std::io::empty()), meta: RemoteMeta::default() });
             }
             if !(200..300).contains(&status) {
                 return Err(NetError::Http(status));
@@ -375,14 +382,16 @@ impl HttpClient {
             // O ureq descomprime sozinho e, quando o faz, REMOVE `Content-Encoding` e `Content-Length` da resposta; então
             // a falta de `Content-Length` (ou um `Content-Encoding` que sobrou) indica corpo cujos bytes não são os do
             // arquivo. Retomada só com tamanho conhecido e corpo cru.
-            let encoded = h("content-encoding").is_some_and(|value| !value.trim().eq_ignore_ascii_case("identity"))
-                || h("content-length").is_none();
+            let content_encoding = h("content-encoding")
+                .map(|value| value.trim().to_ascii_lowercase())
+                .filter(|value| !value.is_empty() && value != "identity");
+            let encoded = content_encoding.is_some() || h("content-length").is_none();
             let reader: Box<dyn Read + Send> = if head {
                 Box::new(std::io::empty())
             } else {
                 Box::new(resp.into_body().into_with_config().limit(max_body).reader())
             };
-            return Ok(Sent { status, content_range, encoded, reader, meta });
+            return Ok(Sent { status, content_range, encoded, content_encoding, reader, meta });
         }
         Err(NetError::TooManyRedirects)
     }
@@ -571,6 +580,8 @@ impl HttpClient {
             RawXmltv::Full { reader, meta, .. } | RawXmltv::Resumed { reader, meta, .. } => {
                 Ok(Fetched::Body { reader: decode_xmltv(reader)?, meta })
             }
+            // Só existe com `resume`, que aqui é sempre `None`.
+            RawXmltv::RangeUnusable => Err(NetError::Parse("faixa inesperada".into())),
         }
     }
 
@@ -597,7 +608,10 @@ impl HttpClient {
             if sent.status == 206 {
                 let range = sent.content_range.as_deref().and_then(parse_content_range);
                 return match range {
-                    Some((first, last, total)) if first == point.offset && last + 1 == total && !sent.encoded
+                    // Faixa coerente, mas o corpo pode não ser o arquivo cru (em pedaços, sem tamanho, ou codificado): não retomável.
+                    Some((first, last, total)) if first == point.offset && last + 1 == total && sent.encoded
+                        && point.total.is_none_or(|known| known == total) => Ok(RawXmltv::RangeUnusable),
+                    Some((first, last, total)) if first == point.offset && last + 1 == total
                         && point.total.is_none_or(|known| known == total) => Ok(RawXmltv::Resumed { reader: sent.reader, meta: sent.meta, total }),
                     _ => Err(NetError::Parse("Content-Range incoerente".into())),
                 };
@@ -610,7 +624,46 @@ impl HttpClient {
                 && old.length.is_some() && old.length == meta.length)) {
             return Ok(RawXmltv::NotModified);
         }
-        Ok(RawXmltv::Full { reader: sent.reader, meta, encoded: sent.encoded })
+        // br/deflate: decodifica o que sabemos (deflate) ou recusa com mensagem clara; nunca entrega bytes comprimidos ao parser.
+        let reader = decode_content_encoding(sent.reader, sent.content_encoding.as_deref())?;
+        Ok(RawXmltv::Full { reader, meta, encoded: sent.encoded })
+    }
+}
+
+/// Decodifica o `Content-Encoding` que o cliente HTTP deixou passar. gzip já vem descomprimido (e sem o cabeçalho);
+/// `deflate` é descomprimido aqui; qualquer outro (br, zstd, compress...) é recusado com mensagem clara em vez de
+/// chegar ao parser como bytes ilegíveis.
+fn decode_content_encoding(reader: Box<dyn Read + Send>, encoding: Option<&str>) -> Result<Box<dyn Read + Send>, NetError> {
+    match encoding {
+        None => Ok(reader),
+        Some("deflate") => Ok(Box::new(DeflateAuto { raw: Some(BufReader::new(reader)), decoder: None })),
+        // Gzip que sobrou (cliente sem descompressão): o leitor de XMLTV detecta pelos bytes mágicos.
+        Some("gzip" | "x-gzip") => Ok(reader),
+        Some(other) => {
+            let name: String = other.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ',' | ' ')).take(24).collect();
+            Err(NetError::Unsupported(format!("o servidor comprimiu a resposta com `{name}` (só gzip e deflate são aceitos)")))
+        }
+    }
+}
+
+/// `Content-Encoding: deflate`: o padrão manda zlib, mas parte dos servidores manda deflate puro; o primeiro byte decide.
+struct DeflateAuto {
+    raw: Option<BufReader<Box<dyn Read + Send>>>,
+    decoder: Option<Box<dyn Read + Send>>,
+}
+
+impl Read for DeflateAuto {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.decoder.is_none() {
+            let Some(mut raw) = self.raw.take() else { return Ok(0) };
+            let head = raw.fill_buf()?;
+            let zlib = head.len() >= 2 && head[0] & 0x0f == 8 && ((u16::from(head[0]) << 8) | u16::from(head[1])) % 31 == 0;
+            self.decoder = Some(if zlib { Box::new(flate2::bufread::ZlibDecoder::new(raw)) } else { Box::new(flate2::bufread::DeflateDecoder::new(raw)) });
+        }
+        match self.decoder.as_mut() {
+            Some(decoder) => decoder.read(buf),
+            None => Ok(0),
+        }
     }
 }
 
@@ -659,8 +712,55 @@ fn maybe_gzip_send<R: BufRead + Send + 'static>(
         head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
     };
     if is_gz {
-        Ok(Box::new(BufReader::new(flate2::read::MultiGzDecoder::new(r))))
+        Ok(Box::new(BufReader::new(iptv_core::gzip_tolerante::TolerantGzReader::new(r))))
     } else {
         Ok(Box::new(r))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn deflate_zlib(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn deflate_puro(bytes: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn ler(reader: Box<dyn Read + Send>) -> Result<String, NetError> {
+        let mut text = String::new();
+        let mut reader = reader;
+        reader.read_to_string(&mut text).map_err(|e| map_io(&e))?;
+        Ok(text)
+    }
+
+    #[test]
+    fn content_encoding_deflate_zlib_ou_puro_e_decodificado() {
+        for body in [deflate_zlib(b"<tv></tv>"), deflate_puro(b"<tv></tv>")] {
+            let reader = decode_content_encoding(Box::new(std::io::Cursor::new(body)), Some("deflate")).unwrap();
+            assert_eq!(ler(reader).unwrap(), "<tv></tv>");
+        }
+    }
+
+    #[test]
+    fn content_encoding_desconhecido_e_recusado_com_mensagem_clara_e_nunca_passa_cru() {
+        for encoding in ["br", "zstd", "compress"] {
+            let error = decode_content_encoding(Box::new(std::io::Cursor::new(b"\x8b\x01".to_vec())), Some(encoding)).err().expect("recusa");
+            let NetError::Unsupported(message) = &error else { panic!("{error:?}") };
+            assert!(message.contains(encoding) && message.contains("gzip e deflate"), "{message}");
+        }
+        // Sem codificação: o corpo passa intacto.
+        assert_eq!(ler(decode_content_encoding(Box::new(std::io::Cursor::new(b"<tv/>".to_vec())), None).unwrap()).unwrap(), "<tv/>");
+        // O nome vindo do servidor não injeta caracteres estranhos na mensagem.
+        let error = decode_content_encoding(Box::new(std::io::empty()), Some("br\r\nx: y")).err().unwrap();
+        assert!(!error.to_string().contains('\r') && !error.to_string().contains('\n'));
     }
 }
