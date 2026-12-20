@@ -1109,3 +1109,101 @@ fn parental_antes_e_recuperacao_exige_todos_os_perfis_legados() {
     st.set_profile_pin(other, other, "2222", "", true).unwrap();
     assert!(!st.has_profile_pin(other).unwrap());
 }
+
+#[test]
+fn obrig_rodada4_banco_v15_antiga_migra_para_v16_e_funciona() {
+    use iptv_ratings::{item_key, Kind as RKind, RatingRecord};
+    use iptv_store::{MultiSourceScope, PageOpts, WebDupInsert};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v15_rodada3.db");
+    {
+        let mut c = Connection::open(&path).unwrap();
+        assert_eq!(migrations::migrate_to(&mut c, 15).unwrap(), 15);
+        // Confirma que a V15 restaurada tem a tabela antiga (com rkey e sem self_r10)
+        c.execute(
+            "INSERT INTO web_dups (scope, kind, source_id, position, same_cat, category_id, rkey)
+             VALUES ('old_v15', 'vod', 'x', 0, 0, NULL, 'obsoleto')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let mut st = Store::open(&path).unwrap();
+    assert_eq!(st.schema_version().unwrap(), LATEST_VERSION);
+    const { assert!(LATEST_VERSION >= 16); }
+    assert!(st.distinct_web_dups_scopes().unwrap().is_empty(), "web_dups da V15 antiga é recriada limpa na V16");
+
+    st.add_source(&source("sa")).unwrap();
+    let mut cat = Catalog::default();
+    cat.vod.push(Vod {
+        id: "va".into(),
+        source_id: "sa".into(),
+        title: "Alfa (2020)".into(),
+        cover: None,
+        plot: None,
+        year: Some(2020),
+        rating: None,
+        duration_secs: None,
+        container: None,
+        category_id: None,
+        url: "https://ex.invalid/a.mp4".into(),
+    });
+    cat.vod.push(Vod {
+        id: "vb".into(),
+        source_id: "sa".into(),
+        title: "Beta (2020)".into(),
+        cover: None,
+        plot: None,
+        year: Some(2020),
+        rating: None,
+        duration_secs: None,
+        container: None,
+        category_id: None,
+        url: "https://ex.invalid/b.mp4".into(),
+    });
+    st.refresh_source("sa", &cat).unwrap();
+    let k_a = item_key("Alfa (2020)", Some(2020)).unwrap();
+    let k_b = item_key("Beta (2020)", Some(2020)).unwrap();
+    st.merge_imdb_matches(
+        &[
+            RatingRecord { k: "m".into(), key: k_a.clone(), imdb_id: "tt10".into(), rating10: 60, votes: 100, confidence: 100, matched_at: 1000 },
+            RatingRecord { k: "m".into(), key: k_b.clone(), imdb_id: "tt11".into(), rating10: 85, votes: 200, confidence: 100, matched_at: 1000 },
+        ],
+        &[(RKind::Movie, k_a), (RKind::Movie, k_b)],
+        1000,
+    )
+    .unwrap();
+
+    st.insert_web_dups_batch(
+        "s_v16",
+        &[WebDupInsert {
+            kind: CategoryKind::Vod,
+            source_id: "sa",
+            position: 0,
+            same_cat: false,
+            category_id: None,
+            self_r10: 60,
+            prev_max_r10: 85,
+            cat_prev_max_r10: -1,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        st.count_web_dups_min_rating("s_v16", CategoryKind::Vod, "sa", None, false, 50).unwrap(),
+        1
+    );
+    let scope = MultiSourceScope {
+        dup_scope: Some("s_v16"),
+        ..Default::default()
+    };
+    let (rows, _) = st
+        .vod_page_multi(DEFAULT_PROFILE_ID, "sa", None, None, 0, 10, PageOpts { by_rating: true, min_rating10: 0 }, false, &scope)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "vb");
+    assert_eq!(
+        st.count_items_multi(Some(DEFAULT_PROFILE_ID), CategoryKind::Vod, "sa", None, PageOpts { by_rating: true, min_rating10: 70 }, false, &scope).unwrap(),
+        1
+    );
+}

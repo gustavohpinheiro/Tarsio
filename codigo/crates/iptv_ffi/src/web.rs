@@ -716,13 +716,29 @@ impl Engine {
                         None => None,
                     };
                     let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { &extra_locked };
-                    let scope = match &ready {
+                    let extra_src_key = if *sk == SourceKind::Xtream { "" } else { extra_key.as_str() };
+                    let mut scope = match &ready {
                         Some(r) => r.scope_for(ck, src, cat, extra_src, min10),
                         None => iptv_store::MultiSourceScope {
                             extra_locked_categories: extra_src,
                             ..Default::default()
                         },
                     };
+                    if raw_cat.is_none() && by_rating && mk != MediaKind::Live {
+                        let hkey = format!(
+                            "hist|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{ratings_rev}|{extra_src_key}"
+                        );
+                        if let Some(hist) = lock(&self.web_versions).rating_hists.get(&hkey).copied() {
+                            if min10 == 0 {
+                                let dup_rated = ready
+                                    .as_ref()
+                                    .and_then(|r| r.dup_rated_counts[versions::kix(ck)].get(src).copied())
+                                    .unwrap_or(0);
+                                scope.rated_count_hint = Some(hist[0].saturating_sub(dup_rated));
+                            }
+                            scope.rated_max_r10 = hist.iter().rposition(|&c| c > 0).map(|x| x as u16);
+                        }
+                    }
                     let left = limit - raw_items.len();
                     let (fetched, end_cur) = self.web_fetch_multi(st, mk, src, raw_cat, pid, opts, lk, cur_opt.as_ref(), skip, left, &scope)?;
                     let got = fetched.len();

@@ -254,6 +254,10 @@ pub struct MultiSourceScope<'a> {
     pub dup_same_cat_only: bool,
     pub dup_min_rating10: u16,
     pub extra_locked_categories: &'a [String],
+    /// Dica opcional pré-aquecida em segundo plano: total líquido de itens com nota visíveis na fonte (evita recontar em `Start::Offset`).
+    pub rated_count_hint: Option<usize>,
+    /// Dica opcional pré-aquecida em segundo plano: maior `rating10` existente na fonte (pula faixas vazias no topo de `imdb_ratings`).
+    pub rated_max_r10: Option<u16>,
 }
 
 /// Linha de duplicata gravada em lote na tabela `web_dups`.
@@ -917,7 +921,7 @@ impl Store {
         let join_ratings = opts.joined() && kind != CategoryKind::Live && has_ratings;
         if by_rating
             && join_ratings
-            && matches!(start, Start::After(_) | Start::Offset(0))
+            && matches!(start, Start::After(_) | Start::Offset(_))
         {
             let use_idx = if category.is_none() && allowed_categories.is_none() {
                 true
@@ -933,7 +937,7 @@ impl Store {
                 false
             };
             if use_idx {
-                return self.page_scoped_by_rating_indexed(
+                if let Some(res) = self.page_scoped_by_rating_indexed(
                     kind,
                     (cols, ncols),
                     source_id,
@@ -946,7 +950,9 @@ impl Store {
                     scope,
                     has_blocked,
                     map,
-                );
+                )? {
+                    return Ok(res);
+                }
             }
         }
         let (join, rating_filter, order) = if join_ratings {
@@ -1092,12 +1098,13 @@ impl Store {
         scope: &MultiSourceScope<'_>,
         has_blocked: bool,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<(Vec<T>, Option<Cursor>)> {
+    ) -> Result<Option<(Vec<T>, Option<Cursor>)>> {
         let table = table_of(kind);
         let kind_s = cat_kind_str(kind);
         let rk = if kind == CategoryKind::Vod { 'm' } else { 's' };
-        let rkey_idx = if kind == CategoryKind::Vod { "idx_vod_rkey" } else { "idx_series_rkey" };
-        let pos_idx = if kind == CategoryKind::Vod { "idx_vod_pos" } else { "idx_series_pos" };
+        let imdb_idx = self.indexed_by("idx_imdb_ratings_order")?;
+        let rkey_idx = self.indexed_by(if kind == CategoryKind::Vod { "idx_vod_rkey" } else { "idx_series_rkey" })?;
+        let pos_idx = self.indexed_by(if kind == CategoryKind::Vod { "idx_vod_pos" } else { "idx_series_pos" })?;
         let gen = self.generation(source_id)?;
         let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
         let cat_filter = if category.is_some() { "AND ch.category_id = ?4" } else { "AND (?4 IS NULL)" };
@@ -1131,14 +1138,61 @@ impl Store {
 
         let mut items: Vec<T> = Vec::with_capacity(limit);
         let mut last: Option<Cursor> = None;
+        let mut unrated_offset: usize = 0;
+
+        if matches!(start, Start::After(Some(Cursor::Pos(_)))) {
+            return Err(StoreError::Invalid("cursor de outra ordem de listagem".into()));
+        }
+
+        // Para `Start::Offset(off > 0)`: conta itens com nota (ou usa dica pré-aquecida); se `off >= rated_cnt`, pula direto para Arm 2 (sem nota).
+        let skip_arm1 = match start {
+            Start::Offset(off) if off > 0 => {
+                if opts.min_rating10 > 0 {
+                    return Ok(None);
+                }
+                let rated_cnt = if let Some(h) = scope.rated_count_hint {
+                    h
+                } else {
+                    let mut cargs: Vec<rusqlite::types::Value> = vec![
+                        source_id.to_string().into(),
+                        gen.into(),
+                        i64::from(opts.min_rating10).into(),
+                        category.map(str::to_string).into(),
+                    ];
+                    let (af, es) = append_extra(&mut cargs)?;
+                    let csql = format!(
+                        "SELECT COUNT(*) FROM {table} ch {rkey_idx}
+                         CROSS JOIN imdb_ratings r
+                         WHERE r.kind = '{rk}' AND r.k = ch.rkey
+                           AND ch.source_id = ?1 AND ch.generation = ?2
+                           AND ch.rkey IS NOT NULL AND ch.rkey != ''
+                           AND (?3 = 0 OR r.rating10 >= ?3)
+                           {cat_filter} {cat_block} {af} {es}"
+                    );
+                    self.conn.query_row(&csql, rusqlite::params_from_iter(cargs), |r| r.get::<_, i64>(0))? as usize
+                };
+                if off >= rated_cnt {
+                    unrated_offset = off - rated_cnt;
+                    true
+                } else {
+                    return Ok(None);
+                }
+            }
+            Start::Offset(0) | Start::After(None) if opts.min_rating10 == 0 && scope.rated_count_hint == Some(0) => true,
+            _ => false,
+        };
 
         // Arm 1: itens com nota (`nulls = 0`)
-        let cur_rated = match start {
-            Start::Offset(0) | Start::After(None) => Some(None),
-            Start::After(Some(Cursor::Rating { nulls: 0, neg_rating, neg_votes, pos })) => {
-                Some(Some((-neg_rating, -neg_votes, *pos)))
+        let cur_rated = if skip_arm1 {
+            None
+        } else {
+            match start {
+                Start::Offset(0) | Start::After(None) => Some(None),
+                Start::After(Some(Cursor::Rating { nulls: 0, neg_rating, neg_votes, pos })) => {
+                    Some(Some((-neg_rating, -neg_votes, *pos)))
+                }
+                _ => None,
             }
-            _ => None,
         };
         if let Some(after_rated) = cur_rated {
             // 1a: desempate no mesmo `(rating10, votes)` com `position > cur_pos`
@@ -1158,8 +1212,8 @@ impl Store {
                     let lim_p = args.len();
                     let sql = format!(
                         "SELECT {cols}, ch.position, r.rating10, r.votes
-                         FROM imdb_ratings r INDEXED BY idx_imdb_ratings_order
-                         CROSS JOIN {table} ch INDEXED BY {rkey_idx}
+                         FROM imdb_ratings r {imdb_idx}
+                         CROSS JOIN {table} ch {rkey_idx}
                          WHERE r.kind = '{rk}'
                            AND ch.source_id = ?1 AND ch.generation = ?2 AND ch.rkey = r.k
                            AND ch.rkey IS NOT NULL AND ch.rkey != ''
@@ -1185,9 +1239,14 @@ impl Store {
                 }
             }
 
-            // 1b: notas/votos estritamente menores (em blocos ordenados por `(rating10 DESC, votes DESC)` sem TEMP B-TREE)
+            // 1b: notas/votos estritamente menores; testa uma janela curta em `imdb_ratings` primeiro (caso comum ~1 ms)
+            // e, se for esparso/fim da cauda (< limit em 1000 linhas IMDb), cai na varredura ordenada por `idx_*_rkey` (evita varrer 280 mil linhas do IMDb).
+            const IMDB_WIN: i64 = 1_000;
             let scan_bounds: Vec<(&str, Vec<rusqlite::types::Value>)> = match after_rated {
-                None => vec![("", Vec::new())],
+                None => match scope.rated_max_r10 {
+                    Some(mr) => vec![("AND r.rating10 <= ?5", vec![i64::from(mr).into()])],
+                    None => vec![("", Vec::new())],
+                },
                 Some((cur_r10, cur_votes, _)) => vec![
                     ("AND r.rating10 = ?5 AND r.votes < ?6", vec![cur_r10.into(), cur_votes.into()]),
                     ("AND r.rating10 < ?5", vec![cur_r10.into()]),
@@ -1197,28 +1256,39 @@ impl Store {
                 if items.len() >= limit {
                     break;
                 }
+                let saved_len = items.len();
+                let saved_last = last;
                 let mut args: Vec<rusqlite::types::Value> = vec![
                     source_id.to_string().into(),
                     gen.into(),
                     i64::from(opts.min_rating10).into(),
                     category.map(str::to_string).into(),
                 ];
-                args.extend(bound_args);
+                args.extend(bound_args.clone());
                 let (af, es) = append_extra(&mut args)?;
-                let sql = format!(
-                    "SELECT {cols}, ch.position, r.rating10, r.votes
-                     FROM imdb_ratings r INDEXED BY idx_imdb_ratings_order
-                     CROSS JOIN {table} ch INDEXED BY {rkey_idx}
-                     WHERE r.kind = '{rk}'
-                       AND ch.source_id = ?1 AND ch.generation = ?2 AND ch.rkey = r.k
+                let mut wargs = args.clone();
+                wargs.push(IMDB_WIN.into());
+                let win_lim_p = wargs.len();
+                let sql_win = format!(
+                    "WITH win AS (
+                        SELECT k, rating10, votes
+                        FROM imdb_ratings r {imdb_idx}
+                        WHERE r.kind = '{rk}'
+                          AND (?3 = 0 OR r.rating10 >= ?3)
+                          {bound_sql}
+                        ORDER BY r.rating10 DESC, r.votes DESC
+                        LIMIT ?{win_lim_p}
+                     )
+                     SELECT {cols}, ch.position, win.rating10, win.votes
+                     FROM win
+                     CROSS JOIN {table} ch {rkey_idx}
+                     WHERE ch.source_id = ?1 AND ch.generation = ?2 AND ch.rkey = win.k
                        AND ch.rkey IS NOT NULL AND ch.rkey != ''
-                       AND (?3 = 0 OR r.rating10 >= ?3)
-                       {bound_sql}
                        {cat_filter} {cat_block} {af} {es}
-                     ORDER BY r.rating10 DESC, r.votes DESC"
+                     ORDER BY win.rating10 DESC, win.votes DESC"
                 );
-                let mut st = self.conn.prepare_cached(&sql)?;
-                let mut rows = st.query(rusqlite::params_from_iter(args))?;
+                let mut st = self.conn.prepare_cached(&sql_win)?;
+                let mut rows = st.query(rusqlite::params_from_iter(wargs))?;
                 let mut bucket: Vec<(T, i64, Cursor)> = Vec::new();
                 let mut cur_rv: Option<(i64, i64)> = None;
                 let mut full = false;
@@ -1244,13 +1314,80 @@ impl Store {
                     let item = map(r)?;
                     bucket.push((item, p, Cursor::Rating { nulls: 0, neg_rating: -r10, neg_votes: -votes, pos: p }));
                 }
-                if !full && !bucket.is_empty() {
-                    bucket.sort_unstable_by_key(|x| x.1);
-                    for (it, _, cur) in bucket {
-                        items.push(it);
-                        last = Some(cur);
-                        if items.len() >= limit {
-                            break;
+                if !full {
+                    // Checa se `imdb_ratings` tinha mais além da janela `IMDB_WIN` (usando parâmetros ?3/?5/?6 se houver)
+                    let mut chk_args: Vec<rusqlite::types::Value> = vec![
+                        rusqlite::types::Value::Null,
+                        0i64.into(),
+                        i64::from(opts.min_rating10).into(),
+                        rusqlite::types::Value::Null,
+                    ];
+                    chk_args.extend(bound_args.clone());
+                    chk_args.push(IMDB_WIN.into());
+                    let off_p = chk_args.len();
+                    let chk_sql = format!(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM imdb_ratings r {imdb_idx}
+                            WHERE r.kind = '{rk}'
+                              AND (?3 = 0 OR r.rating10 >= ?3)
+                              {bound_sql}
+                            ORDER BY r.rating10 DESC, r.votes DESC
+                            LIMIT 1 OFFSET ?{off_p}
+                        )"
+                    );
+                    let truncated: bool = self.conn.query_row(&chk_sql, rusqlite::params_from_iter(chk_args), |r| r.get::<_, i64>(0))? != 0;
+                    if !truncated {
+                        if !bucket.is_empty() {
+                            bucket.sort_unstable_by_key(|x| x.1);
+                            for (it, _, cur) in bucket {
+                                items.push(it);
+                                last = Some(cur);
+                                if items.len() >= limit {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        // Caso esparso/cauda: varre pela fonte em ordem de `rkey` (índice cobrindo `id`/`position`) e só expande `{cols}` nos 30 escolhidos.
+                        drop(bucket);
+                        items.truncate(saved_len);
+                        last = saved_last;
+                        let rem = (limit - items.len()) as i64;
+                        let mut bargs = args;
+                        bargs.push(rem.into());
+                        let rem_p = bargs.len();
+                        let sql_b = format!(
+                            "WITH best AS MATERIALIZED (
+                                SELECT ch.id AS wid, ch.position AS wpos, r.rating10 AS wr10, r.votes AS wvotes
+                                FROM {table} ch {rkey_idx}
+                                CROSS JOIN imdb_ratings r
+                                WHERE ch.source_id = ?1 AND ch.generation = ?2
+                                  AND ch.rkey IS NOT NULL AND ch.rkey != ''
+                                  AND r.kind = '{rk}' AND r.k = ch.rkey
+                                  AND (?3 = 0 OR r.rating10 >= ?3)
+                                  {bound_sql}
+                                  {cat_filter} {cat_block} {af} {es}
+                                ORDER BY r.rating10 DESC, r.votes DESC, ch.position ASC
+                                LIMIT ?{rem_p}
+                             )
+                             SELECT {cols}, best.wpos, best.wr10, best.wvotes
+                             FROM best
+                             CROSS JOIN {table} ch
+                             WHERE ch.source_id = ?1 AND ch.generation = ?2 AND ch.id = best.wid
+                             ORDER BY best.wr10 DESC, best.wvotes DESC, best.wpos ASC"
+                        );
+                        let mut sb = self.conn.prepare_cached(&sql_b)?;
+                        let rows_b = sb.query_map(rusqlite::params_from_iter(bargs), |r| {
+                            let item = map(r)?;
+                            let p: i64 = r.get(ncols)?;
+                            let r10: i64 = r.get(ncols + 1)?;
+                            let votes: i64 = r.get(ncols + 2)?;
+                            Ok((item, Cursor::Rating { nulls: 0, neg_rating: -r10, neg_votes: -votes, pos: p }))
+                        })?;
+                        for row in rows_b {
+                            let (it, cur) = row?;
+                            items.push(it);
+                            last = Some(cur);
                         }
                     }
                 }
@@ -1261,7 +1398,6 @@ impl Store {
         if items.len() < limit && opts.min_rating10 == 0 {
             let after_unrated = match start {
                 Start::After(Some(Cursor::Rating { nulls: 1, pos, .. })) => Some(*pos),
-                Start::Offset(0) | Start::After(None) | Start::After(Some(Cursor::Rating { nulls: 0, .. })) => None,
                 _ => None,
             };
             let rem = (limit - items.len()) as i64;
@@ -1280,16 +1416,25 @@ impl Store {
             let (af, es) = append_extra(&mut args)?;
             args.push(rem.into());
             let lim_p = args.len();
+            args.push((unrated_offset as i64).into());
+            let off_p = args.len();
             let sql = format!(
-                "SELECT {cols}, ch.position
-                 FROM {table} ch INDEXED BY {pos_idx}
-                 WHERE ch.source_id = ?1 AND ch.generation = ?2
-                   AND (?3 = 0)
-                   {pos_bound}
-                   AND (ch.rkey IS NULL OR ch.rkey = '' OR NOT EXISTS (SELECT 1 FROM imdb_ratings r WHERE r.kind = '{rk}' AND r.k = ch.rkey))
-                   {cat_filter} {cat_block} {af} {es}
-                 ORDER BY ch.position ASC
-                 LIMIT ?{lim_p}"
+                "WITH pg AS MATERIALIZED (
+                    SELECT ch.id AS wid, ch.position AS wpos
+                    FROM {table} ch {pos_idx}
+                    WHERE ch.source_id = ?1 AND ch.generation = ?2
+                      AND (?3 = 0)
+                      {pos_bound}
+                      AND (ch.rkey IS NULL OR ch.rkey = '' OR NOT EXISTS (SELECT 1 FROM imdb_ratings r WHERE r.kind = '{rk}' AND r.k = ch.rkey))
+                      {cat_filter} {cat_block} {af} {es}
+                    ORDER BY ch.position ASC
+                    LIMIT ?{lim_p} OFFSET ?{off_p}
+                 )
+                 SELECT {cols}, pg.wpos
+                 FROM pg
+                 CROSS JOIN {table} ch
+                 WHERE ch.source_id = ?1 AND ch.generation = ?2 AND ch.id = pg.wid
+                 ORDER BY pg.wpos ASC"
             );
             let mut st = self.conn.prepare_cached(&sql)?;
             let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
@@ -1304,7 +1449,7 @@ impl Store {
             }
         }
 
-        Ok((items, last))
+        Ok(Some((items, last)))
     }
 
     /// Página por deslocamento (API antiga), só os itens.
@@ -1595,6 +1740,22 @@ impl Store {
         Ok(self.profile_categories(profile_id, source_id, kind)?.is_some())
     }
 
+    /// Verifica se um índice auxiliar existe no esquema (compatibilidade caso o banco ainda não tenha subido).
+    fn has_index(&self, name: &str) -> Result<bool> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)")?;
+        Ok(st.query_row([name], |r| r.get::<_, i64>(0))? != 0)
+    }
+
+    fn indexed_by(&self, name: &str) -> Result<String> {
+        Ok(if self.has_index(name)? {
+            format!("INDEXED BY {name}")
+        } else {
+            String::new()
+        })
+    }
+
     /// Há notas do IMDb carregadas para este tipo?
     pub fn has_ratings_of(&self, kind: CategoryKind) -> Result<bool> {
         let rk = match kind {
@@ -1742,6 +1903,13 @@ impl Store {
     /// Há alguma linha gravada atualmente em `web_dups`?
     pub fn has_any_web_dups(&self) -> Result<bool> {
         Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM web_dups)", [], |r| r.get::<_, i64>(0))? != 0)
+    }
+
+    /// Lista os escopos distintos atualmente persistidos em `web_dups`.
+    pub fn distinct_web_dups_scopes(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached("SELECT DISTINCT scope FROM web_dups")?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Insere um lote curto de duplicatas em `web_dups` para `scope`, mantendo a trava de escrita breve.
@@ -1944,7 +2112,8 @@ impl Store {
             if use_idx_join {
                 let gen = self.generation(source_id)?;
                 let rk = if kind == CategoryKind::Vod { 'm' } else { 's' };
-                let rkey_idx = if kind == CategoryKind::Vod { "idx_vod_rkey" } else { "idx_series_rkey" };
+                let imdb_idx = self.indexed_by("idx_imdb_ratings_order")?;
+                let rkey_idx = self.indexed_by(if kind == CategoryKind::Vod { "idx_vod_rkey" } else { "idx_series_rkey" })?;
                 let cat_filter = if category.is_some() { "AND ch.category_id = ?4" } else { "AND (?4 IS NULL)" };
                 let mut args: Vec<rusqlite::types::Value> = vec![
                     source_id.to_string().into(),
@@ -1961,8 +2130,8 @@ impl Store {
                 };
                 let extra_sql = self.scope_filter_sql(kind, &eff_scope, &mut args)?;
                 let sql = format!(
-                    "SELECT COUNT(*) FROM imdb_ratings r INDEXED BY idx_imdb_ratings_order
-                     CROSS JOIN {table} ch INDEXED BY {rkey_idx}
+                    "SELECT COUNT(*) FROM imdb_ratings r {imdb_idx}
+                     CROSS JOIN {table} ch {rkey_idx}
                      WHERE r.kind = '{rk}' AND r.rating10 >= ?3
                        AND ch.source_id = ?1 AND ch.generation = ?2 AND ch.rkey = r.k
                        AND ch.rkey IS NOT NULL AND ch.rkey != ''
@@ -2028,7 +2197,7 @@ impl Store {
         }
         let table = table_of(kind);
         let rk = if kind == CategoryKind::Vod { 'm' } else { 's' };
-        let rkey_idx = if kind == CategoryKind::Vod { "idx_vod_rkey" } else { "idx_series_rkey" };
+        let rkey_idx = self.indexed_by(if kind == CategoryKind::Vod { "idx_vod_rkey" } else { "idx_series_rkey" })?;
         let kind_s = cat_kind_str(kind);
         let has_blocked = self.has_blocked_categories(source_id, kind, allow_locked)?;
         let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
@@ -2055,7 +2224,7 @@ impl Store {
         };
         // `ch` dirigido pelo índice de `rkey` lê em ordem alfabética de `rkey`, mantendo quentes as páginas folha de `imdb_ratings`
         let sql = format!(
-            "SELECT r.rating10, COUNT(*) FROM {table} ch INDEXED BY {rkey_idx}
+            "SELECT r.rating10, COUNT(*) FROM {table} ch {rkey_idx}
              CROSS JOIN imdb_ratings r
              WHERE r.kind = '{rk}' AND r.k = ch.rkey
                AND ch.source_id = ?1 AND ch.generation = ?2

@@ -1110,6 +1110,106 @@ fn bench_dedup_300k_filmes() {
     assert!(ov_dedup.as_millis() <= 150, "ov_dedup={ov_dedup:?}");
     assert!(ov_rating.as_millis() <= 150, "ov_rating={ov_rating:?}");
     assert!(stats_ov["max_write_lock_ms"].as_f64().unwrap() <= 50.0, "max_write_lock_ms ov={stats_ov}");
+
+    // 7. Cenário ~10% com nota + página da parte SEM nota na ordem por nota (280k IMDb globais, só 10% casam no catálogo de 300k)
+    let dir_10 = tempfile::tempdir().unwrap();
+    let e_10 = Engine::new(dir_10.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "bench_10".into()).unwrap();
+    let a_10 = e_10.add_source_m3u_bytes("A10".into(), build("a10.invalid", 0, 20_000, 130_000).into_bytes()).unwrap();
+    let _b_10 = e_10.add_source_m3u_bytes("B10".into(), build("b10.invalid", 200_000, 20_000, 130_000).into_bytes()).unwrap();
+    e_10.set_active_source(a_10);
+    {
+        use iptv_ratings::{item_key, Kind as RKind, RatingRecord};
+        let mut records = Vec::with_capacity(280_000);
+        let mut processed = Vec::with_capacity(280_000);
+        // 10% reais casam com o catálogo (28k filmes em faixas médias/baixas 2.0..7.5); os outros ~252k têm notas altas no IMDb sem par nas listas
+        for i in 0..20_000usize {
+            let (title, year) = (format!("Comum {i}"), 1980 + (i % 40) as i32);
+            if i % 10 == 0 {
+                if let Some(k) = item_key(&title, Some(year)) {
+                    records.push(RatingRecord {
+                        k: "m".into(),
+                        key: k.clone(),
+                        imdb_id: format!("tt{:07}", 3_000_000 + i),
+                        rating10: (25 + (i % 50)) as u16,
+                        votes: (400 + i) as u32,
+                        confidence: 100,
+                        matched_at: 1_700_000_000,
+                    });
+                    processed.push((RKind::Movie, k));
+                }
+            }
+        }
+        for i in 0..130_000usize {
+            for base in [0usize, 200_000usize] {
+                let n = base + i;
+                if n % 10 == 0 {
+                    let (title, year) = (format!("Exclusivo {n}"), 1960 + (n % 60) as i32);
+                    if let Some(k) = item_key(&title, Some(year)) {
+                        records.push(RatingRecord {
+                            k: "m".into(),
+                            key: k.clone(),
+                            imdb_id: format!("tt{:07}", 4_000_000 + n),
+                            rating10: (20 + (n % 55)) as u16,
+                            votes: (300 + n) as u32,
+                            confidence: 100,
+                            matched_at: 1_700_000_000,
+                        });
+                        processed.push((RKind::Movie, k));
+                    }
+                }
+            }
+        }
+        for j in 0..252_000usize {
+            if let Some(k) = item_key(&format!("InexistenteGlobal {j}"), Some(1970 + (j % 50) as i32)) {
+                records.push(RatingRecord {
+                    k: "m".into(),
+                    key: k.clone(),
+                    imdb_id: format!("tt{:07}", 5_000_000 + j),
+                    rating10: (50 + (j % 49)) as u16,
+                    votes: (1_000 + j) as u32,
+                    confidence: 100,
+                    matched_at: 1_700_000_000,
+                });
+                processed.push((RKind::Movie, k));
+            }
+        }
+        let mut st = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir_10.path())).unwrap();
+        st.merge_imdb_matches(&records, &processed, 1_700_000_000).unwrap();
+    }
+    let _ = json(&e_10, "items_page", r#"["vod","",0,30]"#);
+    assert!(e_10.wait_idle(60_000));
+    let t_10_top = std::time::Instant::now();
+    let p10_top = json(&e_10, "items_page_sorted", r#"["vod","",0,30,"rating",0]"#);
+    let rating_10pct_top = t_10_top.elapsed();
+    assert_eq!(p10_top["total"], 280_000);
+    // Salta direto para uma página da parte SEM nota (28k têm nota; offset 40k é 100% sem nota na fonte A)
+    let t_10_unrated = std::time::Instant::now();
+    let p10_unrated = json(&e_10, "items_page_sorted", r#"["vod","",40000,30,"rating",0]"#);
+    let unrated_jump = t_10_unrated.elapsed();
+    assert_eq!(p10_unrated["items"].as_array().unwrap().len(), 30);
+    assert!(p10_unrated["items"][0]["imdb"].is_null(), "página em 40k deve estar na parte sem nota: {}", p10_unrated["items"][0]);
+    let unrated_cur = p10_unrated["next"].as_str().unwrap().to_string();
+    let t_10_cur = std::time::Instant::now();
+    let p10_unrated2 = json(&e_10, "items_page_sorted", &format!(r#"["vod","",40030,30,"rating",0,"{unrated_cur}"]"#));
+    let unrated_cursor = t_10_cur.elapsed();
+    assert!(p10_unrated2["items"][0]["imdb"].is_null());
+    // Testa também a página de fronteira (cursor nos últimos ~5 itens com nota, forçando Arm 1b -> Arm 2 SEM nota)
+    let top_cur = p10_top["next"].as_str().unwrap();
+    let tag_prefix = top_cur.split(':').next().unwrap();
+    let boundary_cur = format!("{tag_prefix}:0:r0.-20.-700.0");
+    let t_10_boundary = std::time::Instant::now();
+    let p10_boundary = json(&e_10, "items_page_sorted", &format!(r#"["vod","",13990,30,"rating",0,"{boundary_cur}"]"#));
+    let unrated_boundary = t_10_boundary.elapsed();
+    assert_eq!(p10_boundary["items"].as_array().unwrap().len(), 30);
+    assert!(p10_boundary["items"].as_array().unwrap().last().unwrap()["imdb"].is_null(), "fronteira 1b->2 deve completar com itens sem nota");
+
+    eprintln!(
+        "BENCH 300k (~10% rated / 280k global IMDb): rating_top={rating_10pct_top:?} unrated_jump_offset={unrated_jump:?} unrated_cursor={unrated_cursor:?} unrated_boundary_1b_2={unrated_boundary:?}"
+    );
+    assert!(rating_10pct_top.as_millis() <= 150, "rating_10pct_top={rating_10pct_top:?}");
+    assert!(unrated_jump.as_millis() <= 150, "unrated_jump={unrated_jump:?}");
+    assert!(unrated_cursor.as_millis() <= 150, "unrated_cursor={unrated_cursor:?}");
+    assert!(unrated_boundary.as_millis() <= 150, "unrated_boundary={unrated_boundary:?}");
 }
 // ------------------------------------------------------------------ áudio por perfil
 
@@ -1486,4 +1586,184 @@ fn menores_rodada3_nota_minima_na_segunda_copia_e_lock_category_compose() {
     let _ = json(&e, "items_page", r#"["vod","",0,10]"#);
     assert!(e.wait_idle(20_000));
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 2);
+}
+
+#[test]
+fn obrig_rodada4_corrida_delete_stale_nao_apaga_montagem() {
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Arc::new(Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap());
+    let mut a_m3u = String::from("#EXTM3U\n");
+    let mut b_m3u = String::from("#EXTM3U\n");
+    for i in 0..320usize {
+        a_m3u.push_str(&format!("#EXTINF:-1 group-title=\"G\",Duplicado {i:03} (2020) HD\nhttp://a.invalid/m/{i}.mp4\n"));
+        b_m3u.push_str(&format!("#EXTINF:-1 group-title=\"G\",Duplicado {i:03} (2020) DUB\nhttp://b.invalid/m/{i}.mp4\n"));
+    }
+    let a = e.add_source_m3u_bytes("A".into(), a_m3u.into_bytes()).unwrap();
+    let _b = e.add_source_m3u_bytes("B".into(), b_m3u.into_bytes()).unwrap();
+    e.set_active_source(a);
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "invalidate", "[]"), "u");
+
+    // Planta hook entre `published` e `delete_stale`: pausa a Thread 1 logo após publicar o escopo S1
+    let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+    let gate_h = Arc::clone(&gate);
+    let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fired_h = Arc::clone(&fired);
+    e.set_web_before_cleanup_hook(Some(Arc::new(move || {
+        if fired_h.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let (mtx, cv) = &*gate_h;
+        let mut g = mtx.lock().unwrap();
+        g.0 = true;
+        cv.notify_all();
+        while !g.1 {
+            g = cv.wait(g).unwrap();
+        }
+    })));
+
+    // Inicia Thread 1 (`S1`) e espera até ela publicar S1 e parar exatamente antes do cleanup
+    let _ = call(&e, "prepare_access_step", "[]");
+    {
+        let (mtx, cv) = &*gate;
+        let mut g = mtx.lock().unwrap();
+        while !g.0 {
+            g = cv.wait(g).unwrap();
+        }
+    }
+    // Enquanto Thread 1 está prestes a limpar escopos obsoletos: invalida (`ready` vira `None`) e dispara Thread 2 (`S2`)
+    assert_eq!(call(&e, "invalidate", "[]"), "u");
+    let _ = call(&e, "prepare_access_step", "[]");
+    // Aguarda um pouco para Thread 2 estar gravando `S2` (ou recém-publicada) e libera Thread 1 para rodar a limpeza
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    {
+        let (mtx, cv) = &*gate;
+        let mut g = mtx.lock().unwrap();
+        g.1 = true;
+        cv.notify_all();
+    }
+    e.set_web_before_cleanup_hook(None);
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+
+    // Varre TODAS as páginas via cursor `next`: total = 320, zero duplicatas e cursor percorre todas as 320 entradas até o fim
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    let mut offset = 0usize;
+    loop {
+        let args = match &cursor {
+            Some(c) => format!(r#"["vod","",{offset},50,"{c}"]"#),
+            None => format!(r#"["vod","",{offset},50]"#),
+        };
+        let p = json(&e, "items_page", &args);
+        assert_eq!(p["total"], 320);
+        let arr = p["items"].as_array().unwrap();
+        for it in arr {
+            let title = it["name"].as_str().unwrap().to_string();
+            assert!(seen.insert(title.clone()), "título duplicado após corrida de cleanup: {title}");
+        }
+        offset += arr.len();
+        match p["next"].as_str() {
+            Some(nc) => cursor = Some(nc.to_string()),
+            None => break,
+        }
+    }
+    assert_eq!(seen.len(), 320, "cursor parou antes do fim (web_dups foi apagado por corrida!)");
+}
+
+#[test]
+fn menores_rodada4_candidatas_reaproveitadas_e_update_vod_details_muda_tkey() {
+    use iptv_store::{Catalog, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let a_m3u = b"#EXTM3U
+#EXTINF:-1 group-title=\"Acao\",Repetido (2020) HD
+http://a.invalid/1.mp4
+#EXTINF:-1 group-title=\"Outro\",Unico A (2020)
+http://a.invalid/2.mp4
+";
+    let b_m3u = b"#EXTM3U
+#EXTINF:-1 group-title=\"Acao\",Repetido (2020) DUB
+http://b.invalid/1.mp4
+";
+    let _a = e.add_source_m3u_bytes("A".into(), a_m3u.to_vec()).unwrap();
+    let _b = e.add_source_m3u_bytes("B".into(), b_m3u.to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let _ = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert!(e.wait_idle(20_000));
+
+    let scans_before = call(&e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+    assert_eq!(call(&e, "invalidate", "[]"), "u");
+    let _ = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert!(e.wait_idle(20_000));
+    let scans_after = call(&e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+    assert_eq!(scans_after, scans_before, "forget_web_caches não pode descartar candidates quando assinatura não mudou");
+    assert_eq!(json(&e, "version_stats", "[]")["candidates_ms"].as_f64().unwrap(), 0.0);
+
+    // update_vod_details mudando ano/tkey invalida a assinatura/escopo velho imediatamente (sem desaparecer o item)
+    let dir2 = tempfile::tempdir().unwrap();
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir2.path())).unwrap();
+        let make_src = |id: &str| iptv_core::model::Source {
+            id: id.into(),
+            name: id.into(),
+            kind: iptv_core::model::SourceKind::Xtream,
+            url: format!("http://{id}.invalid"),
+            username: Some("u".into()),
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        };
+        st.add_source(&make_src("sa")).unwrap();
+        st.add_source(&make_src("sb")).unwrap();
+        let mut ca = Catalog::default();
+        ca.vod.push(iptv_core::model::Vod {
+            id: "va".into(),
+            source_id: "sa".into(),
+            title: "Estrela".into(),
+            cover: None,
+            plot: None,
+            year: Some(2020),
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: None,
+            url: "http://sa.invalid/1.mp4".into(),
+        });
+        st.refresh_source("sa", &ca).unwrap();
+        let mut cb = Catalog::default();
+        cb.vod.push(iptv_core::model::Vod {
+            id: "vb".into(),
+            source_id: "sb".into(),
+            title: "Estrela".into(),
+            cover: None,
+            plot: None,
+            year: Some(2020),
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: None,
+            url: "http://sb.invalid/1.mp4".into(),
+        });
+        st.refresh_source("sb", &cb).unwrap();
+    }
+    let e2 = Engine::new(dir2.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert!(e2.wait_idle(20_000));
+    let _ = json(&e2, "items_page", r#"["vod","",0,10]"#);
+    assert!(e2.wait_idle(20_000));
+    assert_eq!(json(&e2, "items_page", r#"["vod","",0,10]"#)["total"], 1);
+
+    // Muda ano/tkey da cópia de SB (que estava marcada como repetida em web_dups!) para 2024:
+    // o escopo velho deixa de valer na hora, então passam a aparecer os 2 filmes em vez de `vb` sumir!
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir2.path())).unwrap();
+        st.update_vod_details("sb", "vb", (None, Some("ok"), Some(2024), None)).unwrap();
+    }
+    let p_after = json(&e2, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(p_after["total"], 2, "marca velha em web_dups escondeu vb após mudança de tkey: {p_after}");
+    assert!(e2.wait_idle(20_000));
+    assert_eq!(json(&e2, "items_page", r#"["vod","",0,10]"#)["total"], 2);
 }

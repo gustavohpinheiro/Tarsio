@@ -3002,7 +3002,7 @@ impl Engine {
                         .store
                         .by_id
                         .get(other)
-                        .is_some_and(|&(ok, op)| ok == kind && !self.locked(ok, op) && VersionJob::exact_key(&self.store, ok, op).as_ref() == Some(&target))
+                        .is_some_and(|&(ok, op)| ok == kind && VersionJob::exact_key(&self.store, ok, op).as_ref() == Some(&target))
             })
             .collect()
     }

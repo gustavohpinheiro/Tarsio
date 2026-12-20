@@ -212,6 +212,41 @@ fn favorito_e_voto_nao_montam_versoes_sincronamente_e_unificam_ao_concluir() {
 }
 
 #[test]
+fn favorito_e_voto_antes_do_indice_pronto_tambem_limpam_irma_em_categoria_bloqueada_por_pin() {
+    let mut e = Engine::new();
+    let list_a = b"#EXTM3U\n#EXTINF:-1 group-title=\"Restritos\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n";
+    let list_b = b"#EXTM3U\n#EXTINF:-1 group-title=\"Abertos\",Arvore (2020) DUB\nhttp://y/movie/b.mp4\n";
+    e.load_m3u("a", list_a, None).unwrap();
+    e.load_m3u("b", list_b, None).unwrap();
+    e.set_pin("1234", "").unwrap();
+    let cats = e.categories("vod").unwrap();
+    let cat_rest = cats.as_array().unwrap().iter().find(|c| c["name"] == "Restritos").unwrap()["id"].as_str().unwrap().to_string();
+    let cat_ab = cats.as_array().unwrap().iter().find(|c| c["name"] == "Abertos").unwrap()["id"].as_str().unwrap().to_string();
+    let id_a = page(&e, "vod", &cat_rest, 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
+    let id_b = page(&e, "vod", &cat_ab, 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
+    e.set_category_locked(&cat_rest, true);
+    assert!(e.unlock("1234"));
+    assert!(e.toggle_favorite(&id_a));
+    assert!(e.toggle_favorite(&id_b));
+    assert_eq!(e.toggle_vote(&id_a, 1, 1_700_000_000), 1);
+
+    // Reinicia com sessão travada (antes de versions_ready) e desfaz/muda pela cópia visível
+    let saved = e.user_json();
+    let mut e2 = Engine::new();
+    e2.load_user_json(&saved).unwrap();
+    e2.load_m3u("a", list_a, None).unwrap();
+    e2.load_m3u("b", list_b, None).unwrap();
+    assert!(!e2.versions_ready());
+    assert!(!e2.toggle_favorite(&id_b));
+    assert_eq!(e2.toggle_vote(&id_b, -1, 1_700_000_050), -1);
+    while !e2.prepare_access_step(256) {}
+    assert!(e2.unlock("1234"));
+    assert_eq!(e2.item(&id_a).unwrap()["fav"], false, "irmã bloqueada não pode manter favorito antigo");
+    assert_eq!(e2.item(&id_b).unwrap()["fav"], false);
+    assert_eq!(e2.vote(&id_a), -1, "voto da irmã bloqueada precisa acompanhar antes do índice pronto");
+}
+
+#[test]
 fn fontes_podem_ser_desligadas_sem_perder_catalogo() {
     let mut e = Engine::new();
     e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1 group-title=\"G\",Canal A\nhttp://x/a.ts\n", None).unwrap();

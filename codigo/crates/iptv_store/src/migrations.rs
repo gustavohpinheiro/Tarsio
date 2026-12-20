@@ -407,8 +407,25 @@ INSERT OR REPLACE INTO settings (key, value)
     SELECT 'needs_tkey', '1' WHERE EXISTS (SELECT 1 FROM vod) OR EXISTS (SELECT 1 FROM series);
 ";
 
-/// Migração 15: marcas pré-calculadas de linhas repetidas (`web_dups`) e índices auxiliares para ordenação por nota e `backfill_tkey_step`.
+/// Migração 15: marcas pré-calculadas de linhas repetidas (`web_dups`) e índices parciais para `backfill_tkey_step`.
 const V15_WEB_DUPS: &str = "
+CREATE TABLE web_dups (
+    scope       TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    source_id   TEXT NOT NULL,
+    position    INTEGER NOT NULL,
+    same_cat    INTEGER NOT NULL,
+    category_id TEXT,
+    rkey        TEXT,
+    PRIMARY KEY (scope, kind, source_id, position)
+) WITHOUT ROWID;
+CREATE INDEX idx_vod_null_tkey ON vod (source_id, generation, position) WHERE tkey IS NULL;
+CREATE INDEX idx_series_null_tkey ON series (source_id, generation, position) WHERE tkey IS NULL;
+";
+
+/// Migração 16: acrescenta colunas de nota mínima em `web_dups` e índices auxiliares de ordenação por nota (`V15` preservada intacta).
+const V16_WEB_DUPS_NOTAS: &str = "
+DROP TABLE IF EXISTS web_dups;
 CREATE TABLE web_dups (
     scope            TEXT NOT NULL,
     kind             TEXT NOT NULL,
@@ -421,11 +438,15 @@ CREATE TABLE web_dups (
     cat_prev_max_r10 INTEGER NOT NULL DEFAULT -1,
     PRIMARY KEY (scope, kind, source_id, position)
 ) WITHOUT ROWID;
-CREATE INDEX idx_vod_null_tkey ON vod (source_id, generation, position) WHERE tkey IS NULL;
-CREATE INDEX idx_series_null_tkey ON series (source_id, generation, position) WHERE tkey IS NULL;
-CREATE INDEX idx_imdb_ratings_order ON imdb_ratings (kind, rating10 DESC, votes DESC, k);
-CREATE INDEX idx_vod_rkey ON vod (source_id, generation, rkey, position) WHERE rkey IS NOT NULL AND rkey != '';
-CREATE INDEX idx_series_rkey ON series (source_id, generation, rkey, position) WHERE rkey IS NOT NULL AND rkey != '';
+CREATE INDEX IF NOT EXISTS idx_vod_null_tkey ON vod (source_id, generation, position) WHERE tkey IS NULL;
+CREATE INDEX IF NOT EXISTS idx_series_null_tkey ON series (source_id, generation, position) WHERE tkey IS NULL;
+CREATE INDEX IF NOT EXISTS idx_imdb_ratings_order ON imdb_ratings (kind, rating10 DESC, votes DESC, k);
+CREATE INDEX IF NOT EXISTS idx_vod_rkey ON vod (source_id, generation, rkey, position) WHERE rkey IS NOT NULL AND rkey != '';
+CREATE INDEX IF NOT EXISTS idx_series_rkey ON series (source_id, generation, rkey, position) WHERE rkey IS NOT NULL AND rkey != '';
+DROP INDEX IF EXISTS idx_vod_pos;
+CREATE INDEX idx_vod_pos ON vod (source_id, generation, position, rkey);
+DROP INDEX IF EXISTS idx_series_pos;
+CREATE INDEX idx_series_pos ON series (source_id, generation, position, rkey);
 ";
 
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
@@ -445,6 +466,7 @@ pub const MIGRATIONS: &[&str] = &[
     V13_GOSTO_POR_TITULO,
     V14_TKEY_VERSOES,
     V15_WEB_DUPS,
+    V16_WEB_DUPS_NOTAS,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
@@ -463,6 +485,7 @@ const HOOKS: &[Option<Hook>] = &[
     None,
     None,
     Some(crate::taste::backfill),
+    None,
     None,
     None,
 ];

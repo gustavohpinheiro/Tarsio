@@ -145,6 +145,8 @@ impl Store {
         // `journal_mode` devolve uma linha; em memória o resultado é "memory" (aceito).
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        let _ = conn.pragma_update(None, "cache_size", -8000);
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
         extras::register_functions(&conn)?;
         let before = migrations::current_version(&conn)?;
         migrations::migrate(&mut conn)?;

@@ -129,4 +129,99 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].1, vec![0, 2]);
     }
+
+    #[test]
+    fn title_key_e_fold_into_equivalem_ao_algoritmo_antigo_unicode_e_espacos() {
+        use unicode_normalization::char::is_combining_mark;
+        use unicode_normalization::UnicodeNormalization;
+
+        fn legacy_fold_once(s: &str) -> String {
+            let lowered: String = s.nfkd().filter(|c| !is_combining_mark(*c)).collect();
+            let lowered = lowered.to_lowercase();
+            let mapped: String = lowered
+                .chars()
+                .filter(|c| !is_combining_mark(*c))
+                .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+                .collect();
+            mapped.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+        fn legacy_fold(s: &str) -> String {
+            let mut cur = legacy_fold_once(s);
+            for _ in 0..8 {
+                let next = legacy_fold_once(&cur);
+                if next == cur {
+                    break;
+                }
+                cur = next;
+            }
+            cur
+        }
+        fn legacy_title_key(kind: CategoryKind, title: &str, year: Option<i32>) -> Option<(CategoryKind, String, i32)> {
+            let mut words: Vec<&str> = title.split_whitespace().collect();
+            while words.last().is_some_and(|word| {
+                matches!(
+                    word.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "sd" | "hd" | "fhd" | "uhd" | "4k" | "leg" | "dub"
+                )
+            }) {
+                words.pop();
+            }
+            let embedded = words.last().and_then(|word| {
+                if !(word.starts_with('(') && word.ends_with(')') || word.starts_with('[') && word.ends_with(']')) {
+                    return None;
+                }
+                let trimmed = word.trim_matches(|c: char| !c.is_ascii_digit());
+                (trimmed.len() == 4)
+                    .then(|| trimmed.parse::<i32>().ok())
+                    .flatten()
+                    .filter(|y| (1888..=2100).contains(y))
+            });
+            if embedded.is_some() {
+                words.pop();
+            }
+            if year.zip(embedded).is_some_and(|(a, b)| a != b) {
+                return None;
+            }
+            let year = year.or(embedded)?;
+            let normalized = legacy_fold(&words.join(" "));
+            (!normalized.is_empty()).then_some((kind, normalized, year))
+        }
+
+        let cases: &[(&str, Option<i32>)] = &[
+            ("   Árvore   da   Montanha   (2020)   HD  ", None),
+            ("Arvore da Montanha (2020) DUB", Some(2020)),
+            ("Cafe\u{0301}\u{00a0}\u{2003}Cre\u{0300}me   (2019)\tFHD", None),
+            ("Ação!!  —  Reação??   [2021]   4K  LEG ", None),
+            ("  ﬁlm   de   ação  ²  ", Some(2022)),
+            ("İzmir   Güneşi  (2018)  UHD ", None),
+            ("   ---   ...   (2020)  HD", None),
+            ("HD", Some(2020)),
+            ("  (2020)  ", None),
+            ("Amélie Poulain — Le Fabuleux Destin (2001)", Some(2001)),
+            ("Straße\t\tzu   Hause", Some(1999)),
+            ("Tom & Jerry:   O   Filme!!   (2020) ", Some(2021)),
+            ("   Zero   Espaços\n\tExtras   ", Some(2005)),
+        ];
+        let mut reused_buf = String::from("lixo-previo-grande");
+        for &(title, year) in cases {
+            for kind in [CategoryKind::Live, CategoryKind::Vod, CategoryKind::Series] {
+                let expected = legacy_title_key(kind, title, year);
+                let got = title_key(kind, title, year);
+                assert_eq!(got, expected, "title_key divergiu para ({kind:?}, {title:?}, {year:?})");
+
+                let got_into = title_key_norm_into(title, year, &mut reused_buf).map(|y| (kind, reused_buf.clone(), y));
+                assert_eq!(got_into, expected, "title_key_norm_into divergiu para ({kind:?}, {title:?}, {year:?})");
+
+                assert_eq!(crate::epg::fold(title), legacy_fold(title), "fold divergiu para {title:?}");
+                crate::epg::fold_into(title, &mut reused_buf);
+                assert_eq!(reused_buf, legacy_fold(title), "fold_into divergiu para {title:?}");
+            }
+        }
+        assert_eq!(
+            stable_tkey(CategoryKind::Vod, "Cafe\u{0301}  Cre\u{0300}me (2019) HD", None),
+            stable_tkey(CategoryKind::Vod, "Café Crème (2019) DUB", Some(2019)),
+        );
+    }
 }

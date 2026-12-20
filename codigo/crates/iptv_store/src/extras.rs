@@ -460,6 +460,15 @@ impl Store {
         Ok(())
     }
 
+    /// Revisão incremental de `tkey` da fonte (sobe quando `update_vod_details` muda o ano/`tkey` sem mudar `generation`).
+    pub fn tkey_revision(&self, source_id: &str) -> i64 {
+        self.get_setting(&format!("tkey_rev:{source_id}"))
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// Atualiza os detalhes de um filme após a consulta sob demanda (só preenche o que veio).
     pub fn update_vod_details(
         &mut self,
@@ -468,6 +477,19 @@ impl Store {
         details: (Option<&str>, Option<&str>, Option<i32>, Option<i64>),
     ) -> Result<()> {
         let (cover, plot, year, duration_secs) = details;
+        let old_tkey: Option<i64> = if year.is_some() {
+            self.conn
+                .query_row(
+                    "SELECT tkey FROM vod WHERE source_id = ?1 AND id = ?2
+                       AND generation = (SELECT generation FROM sources WHERE id = ?1)",
+                    params![source_id, id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten()
+        } else {
+            None
+        };
         self.conn.execute(
             "UPDATE vod SET cover = COALESCE(?3, cover), plot = COALESCE(?4, plot),
                             year = COALESCE(?5, year), duration_secs = COALESCE(?6, duration_secs)
@@ -485,6 +507,11 @@ impl Store {
                      AND generation = (SELECT generation FROM sources WHERE id = ?1)",
                     params![source_id, id, rkey, tkey],
                 )?;
+                if old_tkey != Some(tkey) {
+                    let key = format!("tkey_rev:{source_id}");
+                    let prev: i64 = self.get_setting(&key)?.and_then(|s| s.parse().ok()).unwrap_or(0);
+                    self.set_setting(&key, &(prev + 1).to_string())?;
+                }
             }
         }
         Ok(())
