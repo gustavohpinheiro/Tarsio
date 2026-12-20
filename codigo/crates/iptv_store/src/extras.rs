@@ -508,13 +508,36 @@ impl Store {
                     params![source_id, id, rkey, tkey],
                 )?;
                 if old_tkey != Some(tkey) {
-                    let key = format!("tkey_rev:{source_id}");
-                    let prev: i64 = self.get_setting(&key)?.and_then(|s| s.parse().ok()).unwrap_or(0);
-                    self.set_setting(&key, &(prev + 1).to_string())?;
+                    let old_hits = old_tkey.is_some_and(|ot| {
+                        ot != 0 && self.has_other_vod_tkey(ot, source_id, id).unwrap_or(true)
+                    });
+                    let new_hits = tkey != 0
+                        && self.has_other_vod_tkey(tkey, source_id, id).unwrap_or(true);
+                    if old_hits || new_hits {
+                        let key = format!("tkey_rev:{source_id}");
+                        let prev: i64 = self.get_setting(&key)?.and_then(|s| s.parse().ok()).unwrap_or(0);
+                        self.set_setting(&key, &(prev + 1).to_string())?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    fn has_other_vod_tkey(&self, tkey: i64, source_id: &str, vod_id: &str) -> Result<bool> {
+        if tkey == 0 {
+            return Ok(false);
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sources s CROSS JOIN vod ch
+                WHERE ch.source_id = s.id AND ch.generation = s.generation
+                  AND ch.tkey = ?1 AND ch.tkey IS NOT NULL AND ch.tkey != 0
+                  AND NOT (ch.source_id = ?2 AND ch.id = ?3)
+            )",
+            params![tkey, source_id, vod_id],
+            |r| r.get::<_, i64>(0),
+        )? != 0)
     }
 
     /// Substitui os episódios de uma série na geração atual (carregados sob demanda).

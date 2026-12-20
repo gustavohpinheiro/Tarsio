@@ -1810,7 +1810,7 @@ impl Store {
         mut on_row: F,
     ) -> Result<()>
     where
-        F: FnMut(i64, i64, &str, Option<i32>, Option<&str>, i16),
+        F: FnMut(i64, i64, &str, Option<i32>, Option<&str>, i16) -> bool,
     {
         if kind == CategoryKind::Live || tkeys.is_empty() {
             return Ok(());
@@ -1827,10 +1827,10 @@ impl Store {
         } else {
             (String::new(), "-1")
         };
-        let emit_row = |r: &Row<'_>, on_row: &mut F, filter: bool| -> Result<()> {
+        let emit_row = |r: &Row<'_>, on_row: &mut F, filter: bool| -> Result<bool> {
             let tk: i64 = r.get(0)?;
             if filter && tkeys.binary_search(&tk).is_err() {
-                return Ok(());
+                return Ok(true);
             }
             let pos: i64 = r.get(1)?;
             let title = r.get_ref(2)?.as_str().map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e)))?;
@@ -1840,8 +1840,7 @@ impl Store {
                 v => Some(v.as_str().map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e)))?),
             };
             let r10 = r.get::<_, i64>(5)? as i16;
-            on_row(tk, pos, title, year, cat, r10);
-            Ok(())
+            Ok(on_row(tk, pos, title, year, cat, r10))
         };
 
         if tkeys.len() > 1_500 {
@@ -1877,7 +1876,9 @@ impl Store {
                     }
                     _ => -1,
                 };
-                on_row(tk, pos, title, year, cat, r10);
+                if !on_row(tk, pos, title, year, cat, r10) {
+                    return Ok(());
+                }
             }
             return Ok(());
         }
@@ -1894,7 +1895,9 @@ impl Store {
             let mut st = self.conn.prepare(&sql)?;
             let mut rows = st.query(rusqlite::params_from_iter(args))?;
             while let Some(r) = rows.next()? {
-                emit_row(r, &mut on_row, false)?;
+                if !emit_row(r, &mut on_row, false)? {
+                    return Ok(());
+                }
             }
         }
         Ok(())

@@ -1767,3 +1767,133 @@ http://b.invalid/1.mp4
     assert!(e2.wait_idle(20_000));
     assert_eq!(json(&e2, "items_page", r#"["vod","",0,10]"#)["total"], 2);
 }
+
+#[test]
+fn detalhe_xtream_sem_colisao_nao_invalida_pronto_e_com_colisao_reagrupa() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering as AtOrd};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv = std::thread::spawn(move || {
+        listener.set_nonblocking(true).ok();
+        while !stop_srv.load(AtOrd::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body: String = if req.contains("action=get_vod_categories") {
+                r#"[{"category_id":"2","category_name":"Cinema"}]"#.into()
+            } else if req.contains("action=get_vod_streams") {
+                r#"[{"name":"Solo Sem Ano","stream_id":10,"category_id":"2","container_extension":"mp4"},{"name":"Duplo Sem Ano","stream_id":11,"category_id":"2","container_extension":"mp4"}]"#.into()
+            } else if req.contains("action=get_vod_info") && req.contains("vod_id=10") {
+                r#"{"info":{"plot":"Sinopse solo","releasedate":"2022-05-01"}}"#.into()
+            } else if req.contains("action=get_vod_info") && req.contains("vod_id=11") {
+                r#"{"info":{"plot":"Sinopse dupla","releasedate":"2020-05-01"}}"#.into()
+            } else if req.contains("action=get_") {
+                r#"[]"#.into()
+            } else {
+                r#"{"user_info":{"auth":1}}"#.into()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let xt = e
+        .add_source_xtream("XT".into(), format!("http://127.0.0.1:{port}"), "u".into(), "p".into(), None, None)
+        .unwrap();
+    let b_m3u = b"#EXTM3U\n#EXTINF:-1 group-title=\"Cinema\",Duplo Sem Ano (2020)\nhttp://b.invalid/duplo.mp4\n";
+    let _b = e.add_source_m3u_bytes("M3U".into(), b_m3u.to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+
+    // Garante índice de versões pronto
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+    let p0 = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(p0["total"], 3);
+    let items0 = p0["items"].as_array().unwrap();
+    let solo_id = items0
+        .iter()
+        .find(|i| i["name"] == "Solo Sem Ano")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let duplo_id = items0
+        .iter()
+        .find(|i| i["name"] == "Duplo Sem Ano")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let scans0 = call(&e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+
+    // 1. Abrir detalhe do filme sem colisão (`Solo Sem Ano` -> ganha ano 2022 e sinopse):
+    // NÃO invalida versions_ready nem refaz version_scans!
+    let solo = e.vod_info(xt.clone(), solo_id).unwrap().unwrap();
+    assert_eq!(solo.year, Some(2022));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1", "detalhe sem colisão não pode derrubar versions_ready");
+    let p1 = json(&e, "items_page", r#"["vod","",0,10]"#);
+    let scans1 = call(&e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+    assert_eq!(scans1, scans0, "detalhe sem colisão não pode revarrer títulos");
+    assert_eq!(p1["total"], 3);
+
+    // 2. Abrir detalhe que passa a colidir (`Duplo Sem Ano` -> ganha 2020, igual ao da M3U):
+    // tkey_rev sobe e a grade reagrupa para total = 2 com 2 versões ligadas.
+    let duplo = e.vod_info(xt.clone(), duplo_id).unwrap().unwrap();
+    assert_eq!(duplo.year, Some(2020));
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 3);
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+    let p2 = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(p2["total"], 2, "após colisão descoberta pelo detalhe, grade deve agrupar para 2 títulos: {p2}");
+
+    stop.store(true, AtOrd::Relaxed);
+    let _ = srv.join();
+}
+
+#[test]
+fn cancelamento_cedo_de_montagem_obsoleta_converge_sem_vazar_web_dups() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let mut a = String::from("#EXTM3U\n");
+    let mut b = String::from("#EXTM3U\n");
+    for i in 0..400 {
+        a.push_str(&format!("#EXTINF:-1 group-title=\"G\",Comum {i} (2020)\nhttp://a.invalid/{i}.mp4\n"));
+        b.push_str(&format!("#EXTINF:-1 group-title=\"G\",Comum {i} (2020)\nhttp://b.invalid/{i}.mp4\n"));
+    }
+    let _sa = e.add_source_m3u_bytes("A".into(), a.into_bytes()).unwrap();
+    let sb = e.add_source_m3u_bytes("B".into(), b.into_bytes()).unwrap();
+    assert!(e.wait_idle(20_000));
+
+    for _ in 0..4 {
+        let _ = call(&e, "prepare_access_step", "[]");
+        assert_eq!(call(&e, "invalidate", "[]"), "u");
+    }
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+    let p = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(p["total"], 400);
+
+    // Remover fonte apaga web_dups antigos na próxima limpeza e deixa tkey_rev ausente
+    e.remove_source(sb).unwrap();
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 400);
+}

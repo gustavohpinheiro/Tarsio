@@ -1564,7 +1564,7 @@ impl Engine {
         let local = self.rt.read(|st| st.vod(&source_id, &vod_id))?;
         let Some(v) = local else { return Ok(None) };
         if !self.rt.read(|st| Self::category_allowed(st, self.profile_id(), &source_id, CategoryKind::Vod, v.category_id.as_deref())) { return Ok(None); }
-        let old_year = v.year;
+        let old_trev = self.rt.read(|st| st.tkey_revision(&source_id));
         if v.plot.is_none()
             && self
                 .source_of(&source_id)
@@ -1572,7 +1572,7 @@ impl Engine {
         {
             // melhor esforço: sem rede, mostra o que há no catálogo
             let _ = self.rt.load_vod_info_blocking(&source_id, &vod_id);
-            if self.rt.read(|st| st.vod(&source_id, &vod_id).ok().flatten().map(|n| n.year)).flatten() != old_year {
+            if self.rt.read(|st| st.tkey_revision(&source_id)) != old_trev {
                 self.forget_web_source(&source_id);
             }
         }

@@ -1207,3 +1207,87 @@ fn obrig_rodada4_banco_v15_antiga_migra_para_v16_e_funciona() {
         1
     );
 }
+
+#[test]
+fn remove_source_limpa_tkey_rev_e_update_vod_details_so_sobe_quando_ha_colisao() {
+    let mut st = Store::open_in_memory().unwrap();
+    st.add_source(&source("sa")).unwrap();
+    st.add_source(&source("sb")).unwrap();
+
+    let mk = |src: &str, id: &str, title: &str, year: Option<i32>| Vod {
+        id: id.into(),
+        source_id: src.into(),
+        title: title.into(),
+        cover: None,
+        plot: None,
+        year,
+        rating: None,
+        duration_secs: None,
+        container: None,
+        category_id: None,
+        url: format!("https://{src}.invalid/{id}.mp4"),
+    };
+    let mut ca = Catalog::default();
+    ca.vod.push(mk("sa", "va_solo", "Filme Unico Sem Ano", None));
+    ca.vod.push(mk("sa", "va_shared", "Filme Compartilhado", None));
+    st.refresh_source("sa", &ca).unwrap();
+
+    let mut cb = Catalog::default();
+    cb.vod.push(mk("sb", "vb_shared", "Filme Compartilhado", Some(2020)));
+    st.refresh_source("sb", &cb).unwrap();
+
+    // Ganho de ano em filme sem colisão NÃO aumenta tkey_rev:{source_id}
+    st.update_vod_details("sa", "va_solo", (None, Some("sinopse"), Some(2021), None))
+        .unwrap();
+    assert_eq!(st.tkey_revision("sa"), 0);
+
+    // Ganho de ano que passa a colidir com outra linha AUMENTA tkey_rev:{source_id}
+    st.update_vod_details("sa", "va_shared", (None, Some("sinopse"), Some(2020), None))
+        .unwrap();
+    assert_eq!(st.tkey_revision("sa"), 1);
+
+    // Mudança que sai de uma colisão (tkey velho ainda existe em sb) TAMBÉM aumenta tkey_rev
+    st.update_vod_details("sa", "va_shared", (None, None, Some(2025), None))
+        .unwrap();
+    assert_eq!(st.tkey_revision("sa"), 2);
+
+    // Remover a fonte apaga tkey_rev:{id} de settings
+    assert_eq!(st.get_setting("tkey_rev:sa").unwrap().as_deref(), Some("2"));
+    assert!(st.remove_source("sa").unwrap());
+    assert_eq!(st.get_setting("tkey_rev:sa").unwrap(), None);
+    assert_eq!(st.tkey_revision("sa"), 0);
+}
+
+#[test]
+fn visit_dup_candidates_aborta_cedo_quando_callback_retorna_false() {
+    let mut st = Store::open_in_memory().unwrap();
+    st.add_source(&source("sa")).unwrap();
+    let mut ca = Catalog::default();
+    let mut target_tkey = 0i64;
+    for i in 0..20 {
+        let tk = iptv_core::versions::stable_tkey(CategoryKind::Vod, "Repetido", Some(2020));
+        target_tkey = tk;
+        ca.vod.push(Vod {
+            id: format!("v{i}"),
+            source_id: "sa".into(),
+            title: "Repetido".into(),
+            cover: None,
+            plot: None,
+            year: Some(2020),
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: None,
+            url: format!("https://sa.invalid/{i}.mp4"),
+        });
+    }
+    st.refresh_source("sa", &ca).unwrap();
+    let gen = st.generation("sa").unwrap();
+    let mut visited = 0usize;
+    st.visit_dup_candidates("sa", gen, CategoryKind::Vod, &[target_tkey], |_, _, _, _, _, _| {
+        visited += 1;
+        visited < 3
+    })
+    .unwrap();
+    assert_eq!(visited, 3);
+}

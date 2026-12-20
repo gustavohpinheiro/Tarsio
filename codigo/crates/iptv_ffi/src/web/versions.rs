@@ -39,7 +39,7 @@ fn next_scope_prefix() -> String {
     format!("s{}_{nanos:x}_{seq}_", std::process::id())
 }
 
-fn set_thread_priority_low(low: bool) {
+fn set_bg_thread_low_priority() {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
@@ -48,17 +48,49 @@ fn set_thread_priority_low(low: bool) {
             fn SetThreadPriority(h_thread: isize, n_priority: i32) -> i32;
         }
         unsafe {
-            let _ = SetThreadPriority(GetCurrentThread(), if low { -1 } else { 0 });
+            let _ = SetThreadPriority(GetCurrentThread(), -1);
         }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if low {
+    {
         unsafe extern "C" {
             fn setpriority(which: i32, who: u32, prio: i32) -> i32;
         }
         unsafe {
             let _ = setpriority(0, 0, 10);
         }
+    }
+}
+
+/// Executor dedicado em prioridade normal (herda a prioridade do chamador) para lotes de escrita SQLite,
+/// evitando inversão de prioridade com a thread de leitura/cálculo em segundo plano (especialmente no Android/Linux).
+struct NormalWriter {
+    tx: Mutex<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>>,
+}
+
+impl NormalWriter {
+    fn spawn() -> Arc<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let _ = std::thread::Builder::new().name("web-versions-wr".into()).spawn(move || {
+            while let Ok(job) = rx.recv() {
+                job();
+            }
+        });
+        Arc::new(Self { tx: Mutex::new(tx) })
+    }
+
+    fn post(&self, job: impl FnOnce() + Send + 'static) -> bool {
+        lock(&self.tx).send(Box::new(job)).is_ok()
+    }
+
+    fn run<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        if !self.post(move || {
+            let _ = rtx.send(job());
+        }) {
+            return None;
+        }
+        rrx.recv().ok()
     }
 }
 
@@ -217,6 +249,8 @@ pub(crate) struct VersionCache {
     building_scopes: HashSet<String>,
     /// Fila explícita de escopos obsoletos a apagar em lotes (evita `NOT IN` com corrida).
     stale_scopes: Vec<String>,
+    /// Thread de escrita em prioridade normal criada a partir do chamador.
+    normal_writer: Option<Arc<NormalWriter>>,
     /// Hook opcional para testes reproduzirem corrida entre publicação e limpeza de escopos.
     before_cleanup_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Checkpoints recentes de cursor `(query_key, next_offset, source_idx, cursor)`.
@@ -251,6 +285,7 @@ impl Default for VersionCache {
             building: None,
             building_scopes: HashSet::new(),
             stale_scopes: Vec::new(),
+            normal_writer: None,
             before_cleanup_hook: None,
             cursors: Vec::new(),
             siblings_key: Default::default(),
@@ -673,7 +708,7 @@ impl Engine {
         }
         let rev = self.access_revision();
         let build_key = format!("{signature}|{pid}|{}|{rev}|{ratings_rev}", u8::from(unlocked));
-        let (dup_scope, scope_prefix, check_boot) = {
+        let (dup_scope, scope_prefix, check_boot, writer) = {
             let mut cache = lock(&self.web_versions);
             if cache
                 .ready
@@ -691,7 +726,8 @@ impl Engine {
             let ds = format!("{}{}", cache.scope_prefix, DUP_SCOPE_SEQ.fetch_add(1, Ordering::Relaxed));
             cache.building = Some((build_key.clone(), ds.clone()));
             cache.building_scopes.insert(ds.clone());
-            (ds, cache.scope_prefix.clone(), !cache.boot_scopes_queued)
+            let writer = Arc::clone(cache.normal_writer.get_or_insert_with(NormalWriter::spawn));
+            (ds, cache.scope_prefix.clone(), !cache.boot_scopes_queued, writer)
         };
         {
             let (mtx, _) = &*self.versions_cond;
@@ -710,7 +746,7 @@ impl Engine {
         let extra_series = self.web_extra_locked_raw(CategoryKind::Series);
         let settled = Arc::new(AtomicBool::new(false));
         let _ = std::thread::Builder::new().name("web-versions-bg".into()).spawn(move || {
-            set_thread_priority_low(true);
+            set_bg_thread_low_priority();
             let t_all = std::time::Instant::now();
             let _bg = BgGuard {
                 cond,
@@ -720,6 +756,12 @@ impl Engine {
             };
             let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
             let mut max_write_lock_ms = 0.0f64;
+            let still_current = || -> bool {
+                lock(&web_versions)
+                    .building
+                    .as_ref()
+                    .is_some_and(|(_, ds)| ds == &dup_scope)
+            };
 
             let ro = match Store::open_read_only(Runtime::db_path_in(&data_dir)) {
                 Ok(st) => Some(st),
@@ -751,6 +793,10 @@ impl Engine {
                     }
                 }
             }
+            if !still_current() {
+                settled.store(true, Ordering::Relaxed);
+                return;
+            }
 
             let t_bf = std::time::Instant::now();
             let mut needs_tkey = false;
@@ -759,13 +805,19 @@ impl Engine {
             });
             if needs_tkey {
                 loop {
-                    let mut lock_ms = 0.0f64;
-                    let step = rt.write(|st| {
+                    if !still_current() {
+                        settled.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    let rt_w = rt.clone();
+                    let Some((lock_ms, step)) = writer.run(move || {
                         let t = std::time::Instant::now();
-                        let r = st.backfill_tkey_step(200);
-                        lock_ms = ms(t.elapsed());
-                        r
-                    });
+                        let r = rt_w.write(|st| st.backfill_tkey_step(200));
+                        (ms(t.elapsed()), r)
+                    }) else {
+                        settled.store(true, Ordering::Relaxed);
+                        return;
+                    };
                     max_write_lock_ms = max_write_lock_ms.max(lock_ms);
                     if !matches!(step, Ok(false)) {
                         break;
@@ -773,6 +825,10 @@ impl Engine {
                 }
             }
             let backfill_ms = ms(t_bf.elapsed());
+            if !still_current() {
+                settled.store(true, Ordering::Relaxed);
+                return;
+            }
 
             let mut gens: Vec<(String, SourceKind, i64, Option<i64>, i64)> = Vec::with_capacity(sources_kind.len());
             let mut read_err: Option<String> = None;
@@ -800,6 +856,7 @@ impl Engine {
             });
             if let Some(e) = read_err {
                 eprintln!("[web_versions] aviso: {e}");
+                settled.store(true, Ordering::Relaxed);
                 return;
             }
 
@@ -845,10 +902,18 @@ impl Engine {
                 }
 
                 for ck in [CategoryKind::Vod, CategoryKind::Series] {
+                    if !still_current() {
+                        settled.store(true, Ordering::Relaxed);
+                        return;
+                    }
                     let ki = kix(ck);
                     let t_dist = std::time::Instant::now();
                     let mut per_source_refs: Vec<(Vec<i64>, Vec<i64>)> = Vec::with_capacity(gens.len());
                     for (src, _, gen, lr, trev) in &gens {
+                        if !still_current() {
+                            settled.store(true, Ordering::Relaxed);
+                            return;
+                        }
                         if *gen == 0 {
                             per_source_refs.push((Vec::new(), Vec::new()));
                             continue;
@@ -872,6 +937,7 @@ impl Engine {
                                 }
                                 Err(e) => {
                                     eprintln!("[web_versions] aviso: distinct_tkeys({src}, {ck:?}): {e}");
+                                    settled.store(true, Ordering::Relaxed);
                                     return;
                                 }
                             }
@@ -892,14 +958,25 @@ impl Engine {
                     let mut items: Vec<DupCandidate> = Vec::new();
 
                     for (si_usize, (src, sk, gen, _, _)) in gens.iter().enumerate() {
+                        if !still_current() {
+                            settled.store(true, Ordering::Relaxed);
+                            return;
+                        }
                         if *gen == 0 {
                             continue;
                         }
                         let si = si_usize as u16;
                         let mut cand_err: Option<String> = None;
+                        let mut aborted_scan = false;
+                        let mut scanned = 0usize;
                         with_store(&mut |st| {
                             if let Err(e) = st.visit_dup_candidates(src, *gen, ck, &dup_tkeys, |tk, pos, title, year, raw_cat_opt, r10| {
-                                let Some(y) = title_key_norm_into(title, year, &mut norm_buf) else { return };
+                                scanned += 1;
+                                if (scanned & 4095) == 0 && !still_current() {
+                                    aborted_scan = true;
+                                    return false;
+                                }
+                                let Some(y) = title_key_norm_into(title, year, &mut norm_buf) else { return true };
                                 let mut cur = heads.get(&tk).copied().unwrap_or(NO_NODE);
                                 let mut group_id = NO_NODE;
                                 while cur != NO_NODE {
@@ -946,14 +1023,24 @@ impl Engine {
                                     web_cat,
                                     rating10: r10,
                                 });
+                                true
                             }) {
                                 cand_err = Some(format!("visit_dup_candidates({src}, {ck:?}): {e}"));
                             }
                         });
-                        if let Some(e) = cand_err {
-                            eprintln!("[web_versions] aviso: {e}");
+                        if aborted_scan {
+                            settled.store(true, Ordering::Relaxed);
                             return;
                         }
+                        if let Some(e) = cand_err {
+                            eprintln!("[web_versions] aviso: {e}");
+                            settled.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    }
+                    if !still_current() {
+                        settled.store(true, Ordering::Relaxed);
+                        return;
                     }
                     items.sort_unstable_by_key(|c| (c.group_id, c.source_idx, c.position));
                     pool.items[ki] = items;
@@ -961,6 +1048,10 @@ impl Engine {
                 }
                 Arc::new(pool)
             };
+            if !still_current() {
+                settled.store(true, Ordering::Relaxed);
+                return;
+            }
 
             let t_eval = std::time::Instant::now();
             // Avalia visibilidade atual (perfil infantil + ocultas + PIN/extra_locked) sobre `pool` compacto em memória.
@@ -1056,6 +1147,11 @@ impl Engine {
             });
             if let Some(e) = meta_err {
                 eprintln!("[web_versions] aviso: {e}");
+                settled.store(true, Ordering::Relaxed);
+                return;
+            }
+            if !still_current() {
+                settled.store(true, Ordering::Relaxed);
                 return;
             }
 
@@ -1087,7 +1183,12 @@ impl Engine {
             };
 
             let mut cat_max: Vec<(u32, i16)> = Vec::new();
+            let mut group_ticks = 0usize;
             for ck in [CategoryKind::Vod, CategoryKind::Series] {
+                if !still_current() {
+                    settled.store(true, Ordering::Relaxed);
+                    return;
+                }
                 let ki = kix(ck);
                 let locked_web = if ck == CategoryKind::Vod { &locked_vod } else { &locked_series };
                 let extra_m3u = if ck == CategoryKind::Vod { &extra_vod } else { &extra_series };
@@ -1098,6 +1199,11 @@ impl Engine {
                 let slice = &pool.items[ki];
                 let mut idx = 0usize;
                 while idx < slice.len() {
+                    group_ticks += 1;
+                    if (group_ticks & 4095) == 0 && !still_current() {
+                        settled.store(true, Ordering::Relaxed);
+                        return;
+                    }
                     let gid = slice[idx].group_id;
                     let mut end = idx + 1;
                     while end < slice.len() && slice[end].group_id == gid {
@@ -1180,6 +1286,10 @@ impl Engine {
                 }
             }
             let eval_counts_ms = ms(t_eval.elapsed());
+            if !still_current() {
+                settled.store(true, Ordering::Relaxed);
+                return;
+            }
 
             let dup_writes_nonempty = !dup_writes.is_empty();
             if ready.has_dups.iter().any(|&b| b) {
@@ -1187,172 +1297,174 @@ impl Engine {
             }
             let dup_row_count = dup_writes.len();
 
-            // Ordena por `(kind, source_idx, position)` para inserir na ordem estrita da PK em lotes curtos.
-            // Restaura prioridade normal durante a fase de escrita curta para evitar inversão de prioridade sob trava WAL.
-            set_thread_priority_low(false);
-            let t_wr = std::time::Instant::now();
-            dup_writes.sort_unstable_by_key(|d| (kix(d.kind), d.source_idx, d.position));
-            let mut batch_buf: Vec<WebDupInsert<'_>> = Vec::with_capacity(WRITE_BATCH);
-            let mut aborted = false;
-            for chunk in dup_writes.chunks(WRITE_BATCH) {
-                if web_versions
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .building
-                    .as_ref()
-                    .is_none_or(|(_, ds)| ds != &dup_scope)
-                {
-                    aborted = true;
-                    break;
-                }
-                batch_buf.clear();
-                for d in chunk {
-                    batch_buf.push(WebDupInsert {
-                        kind: d.kind,
-                        source_id: &pool.sources[d.source_idx as usize],
-                        position: d.position,
-                        same_cat: d.same_cat,
-                        category_id: (d.raw_cat != NO_CAT).then(|| pool.cats[d.raw_cat as usize].as_str()),
-                        self_r10: d.self_r10,
-                        prev_max_r10: d.prev_max_r10,
-                        cat_prev_max_r10: d.cat_prev_max_r10,
-                    });
-                }
-                let mut lock_ms = 0.0f64;
-                let res = rt.write(|st| {
-                    let t = std::time::Instant::now();
-                    let r = st.insert_web_dups_batch(&dup_scope, &batch_buf);
-                    lock_ms = ms(t.elapsed());
-                    r
-                });
-                max_write_lock_ms = max_write_lock_ms.max(lock_ms);
-                if let Err(e) = res {
-                    eprintln!("[web_versions] aviso: insert_web_dups_batch: {e}");
-                    aborted = true;
-                    break;
-                }
-            }
-            if aborted {
-                loop {
+            // Despacha gravação em lotes + publicação + limpeza para a thread de prioridade normal,
+            // mantendo `_bg` vivo até concluir para que `wait_idle` aguarde todo o ciclo sem inversão de prioridade.
+            let _ = writer.post(move || {
+                let _bg = _bg;
+                let t_wr = std::time::Instant::now();
+                dup_writes.sort_unstable_by_key(|d| (kix(d.kind), d.source_idx, d.position));
+                let mut batch_buf: Vec<WebDupInsert<'_>> = Vec::with_capacity(WRITE_BATCH);
+                let mut aborted = false;
+                for chunk in dup_writes.chunks(WRITE_BATCH) {
+                    if web_versions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .building
+                        .as_ref()
+                        .is_none_or(|(_, ds)| ds != &dup_scope)
+                    {
+                        aborted = true;
+                        break;
+                    }
+                    batch_buf.clear();
+                    for d in chunk {
+                        batch_buf.push(WebDupInsert {
+                            kind: d.kind,
+                            source_id: &pool.sources[d.source_idx as usize],
+                            position: d.position,
+                            same_cat: d.same_cat,
+                            category_id: (d.raw_cat != NO_CAT).then(|| pool.cats[d.raw_cat as usize].as_str()),
+                            self_r10: d.self_r10,
+                            prev_max_r10: d.prev_max_r10,
+                            cat_prev_max_r10: d.cat_prev_max_r10,
+                        });
+                    }
                     let mut lock_ms = 0.0f64;
-                    let step = rt.write(|st| {
+                    let res = rt.write(|st| {
                         let t = std::time::Instant::now();
-                        let r = st.delete_web_dups_scope_step(&dup_scope, WRITE_BATCH);
+                        let r = st.insert_web_dups_batch(&dup_scope, &batch_buf);
                         lock_ms = ms(t.elapsed());
                         r
                     });
                     max_write_lock_ms = max_write_lock_ms.max(lock_ms);
-                    if !matches!(step, Ok(false)) {
-                        if matches!(step, Ok(true)) {
-                            settled.store(true, Ordering::Relaxed);
-                        }
+                    if let Err(e) = res {
+                        eprintln!("[web_versions] aviso: insert_web_dups_batch: {e}");
+                        aborted = true;
                         break;
                     }
                 }
-                return;
-            }
-
-            let cand_count = pool.total_len();
-            let cand_bytes = pool.approx_bytes();
-            let (published, cleanup_hook) = {
-                let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-                cache.scans += new_scans;
-                cache.building_scopes.remove(&dup_scope);
-                let ok = if cache.building.as_ref().is_some_and(|(_, ds)| ds == &dup_scope) {
-                    cache.source_tkeys.retain(|(s, _), _| existing.contains(s));
-                    for (k, v) in fresh_tkeys {
-                        cache.source_tkeys.insert(k, v);
-                    }
-                    cache.candidates_key = (signature.clone(), cur_ratings_rev);
-                    cache.candidates = Some(pool);
-                    for (tk, tv) in prewarmed_totals {
-                        if cache.totals.len() >= 256 {
-                            cache.totals.clear();
-                        }
-                        cache.totals.insert(tk, tv);
-                    }
-                    for (hk, hv) in prewarmed_hists {
-                        if cache.rating_hists.len() >= 64 {
-                            cache.rating_hists.clear();
-                        }
-                        cache.rating_hists.insert(hk, hv);
-                    }
-                    if !unlocked && snap_counts != (0, 0, 0) {
-                        cache.counts = Some((format!("{signature}|{pid}|{rev}"), snap_counts));
-                    }
-                    Self::retire_ready_scope(&mut cache);
-                    cache.ready = Some(ready.clone());
-                    cache.building = None;
-                    settled.store(true, Ordering::Relaxed);
-                    true
-                } else {
-                    if dup_writes_nonempty && !cache.stale_scopes.contains(&dup_scope) {
-                        cache.stale_scopes.push(dup_scope.clone());
-                    }
-                    settled.store(true, Ordering::Relaxed);
-                    false
-                };
-                (ok, cache.before_cleanup_hook.clone())
-            };
-
-            if published {
-                if let Some(hook) = cleanup_hook {
-                    hook();
-                }
-            }
-            // Limpa somente escopos explícitos em `stale_scopes` (nunca `WHERE scope NOT IN (...)`):
-            // mesmo se `forget_web_caches` rodar e outra montagem iniciar no meio, `building_scopes` e escopos novos nunca são tocados.
-            loop {
-                let next_stale = {
-                    let mut c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-                    let active = c.ready.as_ref().and_then(|r| r.dup_scope.as_ref()).cloned();
-                    let pos = c.stale_scopes.iter().position(|s| {
-                        !c.building_scopes.contains(s) && active.as_deref() != Some(s.as_str())
-                    });
-                    pos.map(|i| c.stale_scopes.remove(i))
-                };
-                let Some(stale) = next_stale else {
-                    break;
-                };
-                loop {
-                    let mut lock_ms = 0.0f64;
-                    let step = rt.write(|st| {
-                        let t = std::time::Instant::now();
-                        let r = st.delete_web_dups_scope_step(&stale, WRITE_BATCH);
-                        lock_ms = ms(t.elapsed());
-                        r
-                    });
-                    max_write_lock_ms = max_write_lock_ms.max(lock_ms);
-                    match step {
-                        Ok(true) => break,
-                        Ok(false) => {}
-                        Err(e) => {
-                            eprintln!("[web_versions] aviso: delete_web_dups_scope_step({stale}): {e}");
-                            let mut c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-                            if !c.stale_scopes.contains(&stale) {
-                                c.stale_scopes.push(stale);
+                if aborted {
+                    loop {
+                        let mut lock_ms = 0.0f64;
+                        let step = rt.write(|st| {
+                            let t = std::time::Instant::now();
+                            let r = st.delete_web_dups_scope_step(&dup_scope, WRITE_BATCH);
+                            lock_ms = ms(t.elapsed());
+                            r
+                        });
+                        max_write_lock_ms = max_write_lock_ms.max(lock_ms);
+                        if !matches!(step, Ok(false)) {
+                            if matches!(step, Ok(true)) {
+                                settled.store(true, Ordering::Relaxed);
                             }
                             break;
                         }
                     }
+                    return;
                 }
-            }
 
-            let write_ms = ms(t_wr.elapsed());
-            let total_ms = ms(t_all.elapsed());
-            let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-            cache.stats = VersionBgStats {
-                backfill_ms,
-                distinct_ms,
-                candidates_ms,
-                eval_counts_ms,
-                write_ms,
-                max_write_lock_ms,
-                total_ms,
-                candidate_count: cand_count,
-                candidate_bytes: cand_bytes,
-                dup_row_count,
-            };
+                let cand_count = pool.total_len();
+                let cand_bytes = pool.approx_bytes();
+                let (published, cleanup_hook) = {
+                    let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
+                    cache.scans += new_scans;
+                    cache.building_scopes.remove(&dup_scope);
+                    let ok = if cache.building.as_ref().is_some_and(|(_, ds)| ds == &dup_scope) {
+                        cache.source_tkeys.retain(|(s, _), _| existing.contains(s));
+                        for (k, v) in fresh_tkeys {
+                            cache.source_tkeys.insert(k, v);
+                        }
+                        cache.candidates_key = (signature.clone(), cur_ratings_rev);
+                        cache.candidates = Some(pool);
+                        for (tk, tv) in prewarmed_totals {
+                            if cache.totals.len() >= 256 {
+                                cache.totals.clear();
+                            }
+                            cache.totals.insert(tk, tv);
+                        }
+                        for (hk, hv) in prewarmed_hists {
+                            if cache.rating_hists.len() >= 64 {
+                                cache.rating_hists.clear();
+                            }
+                            cache.rating_hists.insert(hk, hv);
+                        }
+                        if !unlocked && snap_counts != (0, 0, 0) {
+                            cache.counts = Some((format!("{signature}|{pid}|{rev}"), snap_counts));
+                        }
+                        Self::retire_ready_scope(&mut cache);
+                        cache.ready = Some(ready.clone());
+                        cache.building = None;
+                        settled.store(true, Ordering::Relaxed);
+                        true
+                    } else {
+                        if dup_writes_nonempty && !cache.stale_scopes.contains(&dup_scope) {
+                            cache.stale_scopes.push(dup_scope.clone());
+                        }
+                        settled.store(true, Ordering::Relaxed);
+                        false
+                    };
+                    (ok, cache.before_cleanup_hook.clone())
+                };
+
+                if published {
+                    if let Some(hook) = cleanup_hook {
+                        hook();
+                    }
+                }
+                // Limpa somente escopos explícitos em `stale_scopes` (nunca `WHERE scope NOT IN (...)`):
+                // mesmo se `forget_web_caches` rodar e outra montagem iniciar no meio, `building_scopes` e escopos novos nunca são tocados.
+                loop {
+                    let next_stale = {
+                        let mut c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
+                        let active = c.ready.as_ref().and_then(|r| r.dup_scope.as_ref()).cloned();
+                        let pos = c.stale_scopes.iter().position(|s| {
+                            !c.building_scopes.contains(s) && active.as_deref() != Some(s.as_str())
+                        });
+                        pos.map(|i| c.stale_scopes.remove(i))
+                    };
+                    let Some(stale) = next_stale else {
+                        break;
+                    };
+                    loop {
+                        let mut lock_ms = 0.0f64;
+                        let step = rt.write(|st| {
+                            let t = std::time::Instant::now();
+                            let r = st.delete_web_dups_scope_step(&stale, WRITE_BATCH);
+                            lock_ms = ms(t.elapsed());
+                            r
+                        });
+                        max_write_lock_ms = max_write_lock_ms.max(lock_ms);
+                        match step {
+                            Ok(true) => break,
+                            Ok(false) => {}
+                            Err(e) => {
+                                eprintln!("[web_versions] aviso: delete_web_dups_scope_step({stale}): {e}");
+                                let mut c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
+                                if !c.stale_scopes.contains(&stale) {
+                                    c.stale_scopes.push(stale);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                let write_ms = ms(t_wr.elapsed());
+                let total_ms = ms(t_all.elapsed());
+                let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
+                cache.stats = VersionBgStats {
+                    backfill_ms,
+                    distinct_ms,
+                    candidates_ms,
+                    eval_counts_ms,
+                    write_ms,
+                    max_write_lock_ms,
+                    total_ms,
+                    candidate_count: cand_count,
+                    candidate_bytes: cand_bytes,
+                    dup_row_count,
+                };
+            });
         });
     }
 
@@ -1774,5 +1886,55 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn current_thread_is_normal_priority() -> bool {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetCurrentThread() -> isize;
+                fn GetThreadPriority(h_thread: isize) -> i32;
+            }
+            unsafe { GetThreadPriority(GetCurrentThread()) == 0 }
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            unsafe extern "C" {
+                fn getpriority(which: i32, who: u32) -> i32;
+            }
+            unsafe { getpriority(0, 0) == 0 }
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+        {
+            true
+        }
+    }
+
+    #[test]
+    fn normal_writer_mantem_prioridade_normal_mesmo_chamado_de_thread_baixa() {
+        let writer = NormalWriter::spawn();
+        let (wr_name, wr_normal) = std::thread::Builder::new()
+            .name("web-versions-bg-test".into())
+            .spawn(move || {
+                set_bg_thread_low_priority();
+                writer
+                    .run(|| {
+                        let name = std::thread::current().name().unwrap_or_default().to_string();
+                        let normal = current_thread_is_normal_priority();
+                        (name, normal)
+                    })
+                    .unwrap()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(wr_name, "web-versions-wr");
+        assert!(wr_normal, "escritas precisam rodar em thread com prioridade normal");
     }
 }

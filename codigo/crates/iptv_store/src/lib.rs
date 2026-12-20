@@ -238,6 +238,10 @@ impl Store {
                     .execute(&format!("DELETE FROM {t} WHERE sx = ?1"), [sx])?;
             }
         }
+        self.conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [format!("tkey_rev:{id}")],
+        )?;
         Ok(self
             .conn
             .execute("DELETE FROM sources WHERE id = ?1", [id])?
