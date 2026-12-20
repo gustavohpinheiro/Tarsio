@@ -26,6 +26,17 @@ for (const frame of await phone.encrypt(input)) sender.send(frame);
 const output = await result;
 if (JSON.stringify(output) !== JSON.stringify(input) || count < 2) throw Error('Incorrect relay result');
 console.log(`Encrypted multipart relay completed in ${count} frames`);
+// Remote control: a key from the phone reaches the TV, and the TV's acknowledgement reaches the phone.
+const tvInbox = new Promise(resolve => { receiver.onmessage = async event => { const value = await tv.decrypt(event.data); if (value) resolve(value); }; });
+for (const frame of await phone.encrypt({ type: 'key', key: 'play_pause' })) sender.send(frame);
+const key = await tvInbox;
+if (key.type !== 'key' || key.key !== 'play_pause') throw Error('Key was not relayed');
+sender.binaryType = 'arraybuffer';
+const phoneInbox = new Promise(resolve => { sender.onmessage = async event => { const value = await phone.decrypt(event.data); if (value) resolve(value); }; });
+for (const frame of await tv.encrypt({ type: 'ack', of: 'text', ok: true })) receiver.send(frame);
+const ack = await phoneInbox;
+if (ack.type !== 'ack' || ack.of !== 'text' || ack.ok !== true) throw Error('Acknowledgement was not relayed');
+console.log('Key and acknowledgement relayed');
 const closed = new Promise(resolve => { receiver.onclose = resolve; });
 const replacement = new WebSocket(base + '?role=tv&create=1', [token, revokeHash]);
 await ready(replacement);

@@ -55,7 +55,7 @@ import { WatchedScreen } from './screens/watched';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
-import { TvRelay, allowRelayMessage } from '../core/relay';
+import { TvRelay, allowRelayMessage, relayKey, relayText } from '../core/relay';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
 
@@ -1521,18 +1521,22 @@ export class App implements Ctx {
       const active = profiles.profiles.find(p => p.id === profiles.active);
       child = !active || active.child;
     } catch { return; }
-    if (!allowRelayMessage(child, this.core.snapshot().screen, this.modal.open, m.type)) return;
-    if (m.type === 'key' && typeof m.key === 'string' && ['up', 'down', 'left', 'right', 'ok', 'back'].includes(m.key)) {
-      this.route(m.key as LogicalKey); return;
-    }
-    if (m.type === 'text' && typeof m.text === 'string' && m.text.length <= 65536) {
-      const target = document.activeElement;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-        target.value = m.text; target.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+    // confirmação cifrada para a página do celular (só texto e fonte; teclas não têm resposta)
+    const ack = (of: string, ok: boolean, reason?: string): void => { this.relay?.reply({ type: 'ack', of, ok, ...(!ok && reason ? { reason } : {}) }); };
+    if (!allowRelayMessage(child, this.core.snapshot().screen, this.modal.open, m.type)) {
+      if (m.type === 'text' || m.type === 'source') ack(m.type, false, 'blocked');
       return;
     }
-    if (m.type !== 'source' || child) return;
+    const key = relayKey(m);
+    if (key) { this.route(key); return; }
+    if (m.type === 'text') {
+      const text = relayText(m);
+      if (text === null) ack('text', false, 'invalid');
+      else ack('text', this.typeRemote(text), 'nofield');
+      return;
+    }
+    if (m.type !== 'source') return;
+    if (child) { ack('source', false, 'blocked'); return; }
     const id = 'r' + base64url(randomBytes(12));
     const common = { id, name: tr('relay.source'), username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN };
     let source: SourceRecord, upload: string | null = null, password: string | null = null;
@@ -1540,7 +1544,7 @@ export class App implements Ctx {
     else if (m.kind === 'm3u' && typeof m.value === 'string' && !isTizen() && m.value.trimStart().startsWith('#EXTM3U')) { source = { ...common, kind: 'm3u_file', url: 'relay.m3u' }; upload = m.value; }
     else if (m.kind === 'xtream' && typeof m.url === 'string' && /^https?:\/\//i.test(m.url) && typeof m.username === 'string' && !!m.username && typeof m.password === 'string' && !!m.password) {
       source = { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: 'src:' + id }; password = m.password;
-    } else return;
+    } else { ack('source', false, 'invalid'); return; }
     try {
       const fx = this.core.dispatch({ type: 'add_source', source });
       if (!this.core.snapshot().sources.some(s => s.id === id)) throw new Error(tr('form.required'));
@@ -1548,8 +1552,20 @@ export class App implements Ctx {
       if (upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
-    } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); return; }
+    } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
     this.refresh();
+    ack('source', true);
+  }
+
+  /** Texto vindo do celular: substitui o campo em edição; sem campo ativo, a tela de busca/catálogo acrescenta (como o teclado físico). */
+  private typeRemote(text: string): boolean {
+    const target = document.activeElement;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      target.value = text; target.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+    const sc = this.screen as (Screen & { typeChar?: (c: string) => boolean }) | null;
+    return !!text && !this.modal.open && !!sc?.typeChar && sc.typeChar(text);
   }
 
   private route(k: LogicalKey): boolean {

@@ -1,21 +1,66 @@
 import { SecureChannel, derivePairSecret, deriveEntryToken, base64url, unbase64url } from './protocol.js';
 const lang = (navigator.language || 'pt').slice(0, 2);
 const words = {
-  pt: ['Conectando…','Conectado','Desconectado; tentando novamente…','Leia o QR na TV para parear.','Voltar','Texto para o campo selecionado','Enviar texto','Enviar fonte','URL ou conteúdo M3U','Enviar M3U','Endereço do servidor','Usuário','Senha','Enviar Xtream','Esquecer aparelho','Não conectado','Informe uma URL M3U','URL M3U'],
-  en: ['Connecting…','Connected','Disconnected; retrying…','Scan the QR on the TV to pair.','Back','Text for the focused field','Send text','Send source','M3U URL or content','Send M3U','Server address','Username','Password','Send Xtream','Forget device','Not connected','Enter an M3U URL','M3U URL'],
-  es: ['Conectando…','Conectado','Desconectado; reconectando…','Escanea el QR en la TV para vincular.','Volver','Texto para el campo seleccionado','Enviar texto','Enviar fuente','URL o contenido M3U','Enviar M3U','Dirección del servidor','Usuario','Contraseña','Enviar Xtream','Olvidar dispositivo','Sin conexión','Introduce una URL M3U','URL M3U']
+  pt: {
+    connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; tentando novamente…', scan: 'Leia o QR na TV para parear.',
+    notConnected: 'Não conectado', needUrl: 'Informe uma URL M3U', tooFast: 'Muitos comandos; aguarde um instante.',
+    remoteTitle: 'Controle remoto', typeTitle: 'Digitar na TV', textLabel: 'Texto para o campo selecionado na TV', sendText: 'Enviar texto',
+    textHint: 'Na TV, abra a busca ou selecione um campo de texto antes de enviar.',
+    sourceTitle: 'Adicionar fonte', m3uLabel: 'URL ou conteúdo M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar M3U',
+    urlLabel: 'Endereço do servidor', userLabel: 'Usuário', passwordLabel: 'Senha', sendXtream: 'Enviar Xtream', forget: 'Esquecer aparelho',
+    up: 'Cima', down: 'Baixo', left: 'Esquerda', right: 'Direita', ok: 'OK', back: 'Voltar', play_pause: 'Reproduzir ou pausar',
+    rw: 'Retroceder', ff: 'Avançar', ch_up: 'Canal +', ch_down: 'Canal −',
+    'text.ok': 'Texto enviado', 'text.nofield': 'A TV não tem campo de texto ativo. Abra a busca ou selecione um campo.',
+    'text.blocked': 'A TV recusou: perfil infantil ou tela de configuração.', 'text.invalid': 'A TV não aceitou o texto.',
+    'source.ok': 'Fonte adicionada na TV', 'source.blocked': 'A TV recusou: perfil infantil.', 'source.invalid': 'A TV não aceita esses dados de fonte.',
+    'source.rejected': 'A TV recusou a fonte. Confira os dados.'
+  },
+  en: {
+    connecting: 'Connecting…', connected: 'Connected', disconnected: 'Disconnected; retrying…', scan: 'Scan the QR on the TV to pair.',
+    notConnected: 'Not connected', needUrl: 'Enter an M3U URL', tooFast: 'Too many commands; wait a moment.',
+    remoteTitle: 'Remote control', typeTitle: 'Type on the TV', textLabel: 'Text for the field selected on the TV', sendText: 'Send text',
+    textHint: 'On the TV, open search or select a text field before sending.',
+    sourceTitle: 'Add source', m3uLabel: 'M3U URL or content', m3uUrlLabel: 'M3U URL', sendM3u: 'Send M3U',
+    urlLabel: 'Server address', userLabel: 'Username', passwordLabel: 'Password', sendXtream: 'Send Xtream', forget: 'Forget device',
+    up: 'Up', down: 'Down', left: 'Left', right: 'Right', ok: 'OK', back: 'Back', play_pause: 'Play or pause',
+    rw: 'Rewind', ff: 'Fast forward', ch_up: 'Channel +', ch_down: 'Channel −',
+    'text.ok': 'Text sent', 'text.nofield': 'The TV has no active text field. Open search or select a field.',
+    'text.blocked': 'The TV refused: kids profile or settings screen.', 'text.invalid': 'The TV did not accept the text.',
+    'source.ok': 'Source added on the TV', 'source.blocked': 'The TV refused: kids profile.', 'source.invalid': 'The TV does not accept this source data.',
+    'source.rejected': 'The TV refused the source. Check the details.'
+  },
+  es: {
+    connecting: 'Conectando…', connected: 'Conectado', disconnected: 'Desconectado; reconectando…', scan: 'Escanea el QR en la TV para vincular.',
+    notConnected: 'Sin conexión', needUrl: 'Introduce una URL M3U', tooFast: 'Demasiados comandos; espera un momento.',
+    remoteTitle: 'Control remoto', typeTitle: 'Escribir en la TV', textLabel: 'Texto para el campo seleccionado en la TV', sendText: 'Enviar texto',
+    textHint: 'En la TV, abre la búsqueda o selecciona un campo de texto antes de enviar.',
+    sourceTitle: 'Añadir fuente', m3uLabel: 'URL o contenido M3U', m3uUrlLabel: 'URL M3U', sendM3u: 'Enviar M3U',
+    urlLabel: 'Dirección del servidor', userLabel: 'Usuario', passwordLabel: 'Contraseña', sendXtream: 'Enviar Xtream', forget: 'Olvidar dispositivo',
+    up: 'Arriba', down: 'Abajo', left: 'Izquierda', right: 'Derecha', ok: 'OK', back: 'Volver', play_pause: 'Reproducir o pausar',
+    rw: 'Retroceder', ff: 'Avanzar', ch_up: 'Canal +', ch_down: 'Canal −',
+    'text.ok': 'Texto enviado', 'text.nofield': 'La TV no tiene un campo de texto activo. Abre la búsqueda o selecciona un campo.',
+    'text.blocked': 'La TV lo rechazó: perfil infantil o pantalla de ajustes.', 'text.invalid': 'La TV no aceptó el texto.',
+    'source.ok': 'Fuente añadida en la TV', 'source.blocked': 'La TV lo rechazó: perfil infantil.', 'source.invalid': 'La TV no acepta estos datos de fuente.',
+    'source.rejected': 'La TV rechazó la fuente. Revisa los datos.'
+  }
 };
 const t = words[lang] || words.pt, $ = id => document.getElementById(id);
-['back','textLabel','sendText','sourceTitle','m3uLabel','sendM3u','urlLabel','userLabel','passwordLabel','sendXtream','forget'].forEach((id, i) => $(id).textContent = t[i + 4]);
+const ids = { remoteTitle: 'remoteTitle', typeTitle: 'typeTitle', textLabel: 'textLabel', sendText: 'sendText', textHint: 'textHint', sourceTitle: 'sourceTitle', m3uLabel: 'm3uLabel', sendM3u: 'sendM3u', urlLabel: 'urlLabel', userLabel: 'userLabel', passwordLabel: 'passwordLabel', sendXtream: 'sendXtream', forget: 'forget' };
+for (const [key, id] of Object.entries(ids)) $(id).textContent = t[key];
+document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t[el.dataset.i18n]; });
+document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('aria-label', t[el.dataset.i18nLabel]));
 document.documentElement.lang = words[lang] ? lang : 'pt';
-const directions = lang === 'en' ? ['Up', 'Down', 'Left', 'Right'] : lang === 'es' ? ['Arriba', 'Abajo', 'Izquierda', 'Derecha'] : ['Cima', 'Baixo', 'Esquerda', 'Direita'];
-['up', 'down', 'left', 'right'].forEach((key, i) => document.querySelector('[data-key="' + key + '"]').setAttribute('aria-label', directions[i]));
-const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000;
+const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000, LIMIT = 100, STALE_KEY_MS = 3000;
 let pair, channel, token, ws, timer, retry, delay = 1000, sendQueue = Promise.resolve(), receiveQueue = Promise.resolve(), stopped = false;
 const sent = [];
+let queued = 0;
 function status(text) { $('status').textContent = text; }
 function save() { localStorage.setItem(STORE, JSON.stringify(pair)); }
+// Controls only work while the room socket is open (the TV ignores anything else anyway).
+function link(on) { document.querySelectorAll('[data-needs-link]').forEach(el => { el.disabled = !on; }); }
+function budget() { while (sent.length && Date.now() - sent[0] >= 61000) sent.shift(); return sent.length; }
 async function initialize() {
+  link(false);
   const hash = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname + location.search);
   if (hash.has('room') && hash.has('key')) {
@@ -24,10 +69,11 @@ async function initialize() {
     pair = { room, secret: base64url(await derivePairSecret(seed)), created: Date.now(), upload: hash.get('file') === '1' }; save();
   } else {
     try { pair = JSON.parse(localStorage.getItem(STORE)); } catch { pair = null; }
-    if (!pair || !pair.created || Date.now() - pair.created >= TTL) { localStorage.removeItem(STORE); status(t[3]); return; }
+    if (!pair || !pair.created || Date.now() - pair.created >= TTL) { localStorage.removeItem(STORE); status(t.scan); return; }
   }
-  channel = new SecureChannel(unbase64url(pair.secret), 'phone');
-  if (!pair.upload) { $('m3uLabel').textContent = t[17]; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
+  // Replay counters of TV frames (acknowledgements) survive reloads like the TV's own.
+  channel = new SecureChannel(unbase64url(pair.secret), 'phone', { received: pair.received, onReceive: received => { if (pair) { pair.received = received; save(); } } });
+  if (!pair.upload) { $('m3uLabel').textContent = t.m3uUrlLabel; $('m3u').rows = 1; $('m3u').inputMode = 'url'; }
   token = await deriveEntryToken(unbase64url(pair.secret));
   connect();
 }
@@ -35,36 +81,50 @@ function connect() {
   if (stopped || document.hidden) return;
   clearTimeout(retry);
   if (ws && ws.readyState < 2) return;
-  status(t[0]);
+  status(t.connecting);
   const url = new URL('/room/' + encodeURIComponent(pair.room), location.href);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'; url.searchParams.set('role', 'phone');
-  if (Date.now() - pair.created >= TTL) { stopped = true; localStorage.removeItem(STORE); status(t[3]); return; }
+  if (Date.now() - pair.created >= TTL) { stopped = true; localStorage.removeItem(STORE); status(t.scan); return; }
   ws = new WebSocket(url, token); ws.binaryType = 'arraybuffer';
   let lastPong = Date.now();
-  ws.onopen = () => { delay = 1000; status(t[1]); timer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) ws.close(); else ws.send('ping'); } }, 30000); };
+  ws.onopen = () => { delay = 1000; status(t.connected); link(true); timer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) ws.close(); else ws.send('ping'); } }, 30000); };
   ws.onmessage = event => {
     if (event.data === 'pong') { lastPong = Date.now(); return; }
     if (typeof event.data === 'string') return;
-    receiveQueue = receiveQueue.then(async () => { await channel.decrypt(event.data); }).catch(() => {});
+    receiveQueue = receiveQueue.then(async () => { const message = await channel.decrypt(event.data); if (message) acknowledged(message); }).catch(() => {});
   };
-  ws.onclose = e => { clearInterval(timer); if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t[3]); return; } if (!stopped && !document.hidden) { status(t[2]); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
+  ws.onclose = e => { clearInterval(timer); link(false); if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t.scan); return; } if (!stopped && !document.hidden) { status(t.disconnected); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
 }
-function send(message) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) { status(t[15]); return; }
+// The TV answers text and source messages with { type: 'ack', of, ok, reason? }; anything else is ignored.
+function acknowledged(message) {
+  if (!message || message.type !== 'ack' || (message.of !== 'text' && message.of !== 'source')) return;
+  const text = t[message.of + '.' + (message.ok === true ? 'ok' : String(message.reason || ''))];
+  status(text || t[message.of + '.invalid']);
+}
+// Keys are dropped (not queued) when the per-minute budget is spent or they waited too long: a stale
+// "up" arriving seconds later would move the TV focus unexpectedly.
+function send(message, key = false) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) { status(t.notConnected); return; }
+  const at = Date.now();
+  if (key && budget() + queued >= LIMIT) { status(t.tooFast); return; }
+  queued++;
   sendQueue = sendQueue.then(async () => {
+    if (key && Date.now() - at > STALE_KEY_MS) return;
     for (const frame of await channel.encrypt(message)) {
-      while (sent.length && Date.now() - sent[0] >= 61000) sent.shift();
-      if (sent.length >= 100) await new Promise(resolve => setTimeout(resolve, Math.max(0, 61000 - (Date.now() - sent[0]))));
-      while (sent.length && Date.now() - sent[0] >= 61000) sent.shift();
+      if (budget() >= LIMIT) await new Promise(resolve => setTimeout(resolve, Math.max(0, 61000 - (Date.now() - sent[0]))));
+      budget();
+      if (key && Date.now() - at > STALE_KEY_MS) return;
       if (!ws || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
       ws.send(frame); sent.push(Date.now());
     }
-  }).catch(() => status(t[2]));
+  }).catch(() => status(t.disconnected)).then(() => { queued--; });
 }
-document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key })));
-$('sendText').onclick = () => send({ type: 'text', text: $('text').value });
-$('sendM3u').onclick = () => { const value = $('m3u').value; if (!pair?.upload && !/^https?:\/\//i.test(value)) { status(t[16]); return; } send({ type: 'source', kind: 'm3u', value }); };
+document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key }, true)));
+const sendText = () => send({ type: 'text', text: $('text').value });
+$('sendText').onclick = sendText;
+$('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
+$('sendM3u').onclick = () => { const value = $('m3u').value; if (!pair?.upload && !/^https?:\/\//i.test(value)) { status(t.needUrl); return; } send({ type: 'source', kind: 'm3u', value }); };
 $('sendXtream').onclick = () => send({ type: 'source', kind: 'xtream', url: $('url').value, username: $('username').value, password: $('password').value });
-$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); localStorage.removeItem(STORE); if (ws) ws.close(); status(t[3]); };
+$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
-initialize().catch(() => status(t[3]));
+initialize().catch(() => status(t.scan));

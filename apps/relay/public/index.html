@@ -1,3 +1,75 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tarsio</title><style>
-body{font:16px system-ui,sans-serif;max-width:36rem;margin:auto;padding:1rem;background:#101821;color:#f2f5f8}button,input,textarea{font:inherit;border-radius:.4rem;padding:.7rem;margin:.25rem 0}input,textarea{box-sizing:border-box;width:100%}button{background:#195d83;color:white;border:0;cursor:pointer}.pad{display:grid;grid-template-columns:repeat(3,4rem);gap:.3rem;justify-content:center}.pad button{min-height:3rem}section{border-top:1px solid #567;margin-top:1rem;padding-top:1rem}label{display:block;margin-top:.5rem}#status{color:#a5ddff}textarea{min-height:7rem}
-</style></head><body><h1>Tarsio</h1><p id="status" role="status"></p><div class="pad"><span></span><button data-key="up" aria-label="Up">↑</button><span></span><button data-key="left" aria-label="Left">←</button><button data-key="ok">OK</button><button data-key="right" aria-label="Right">→</button><span></span><button data-key="down" aria-label="Down">↓</button><button data-key="back" id="back"></button></div><section><label for="text" id="textLabel"></label><input id="text" autocomplete="off"><button id="sendText"></button></section><section><h2 id="sourceTitle"></h2><label for="m3u" id="m3uLabel"></label><textarea id="m3u" autocomplete="off"></textarea><button id="sendM3u"></button><h3>Xtream</h3><label for="url" id="urlLabel"></label><input id="url" type="url" autocomplete="off"><label for="username" id="userLabel"></label><input id="username" autocomplete="off"><label for="password" id="passwordLabel"></label><input id="password" type="password" autocomplete="off"><button id="sendXtream"></button></section><button id="forget"></button><link rel="modulepreload" href="/protocol.js" integrity="sha384-/nc8DNB8l/O2icvR3hFbJxeEh70xBEdTpDroLNCBq3VkKfTRqdQwHAxoksg41Kys" crossorigin="anonymous"><script type="module" src="/phone.js" integrity="sha384-I5ykina6xwWpvhRx40+efI0dAs5KR0Qco8i96fOpcNiEwXF/+bXxgC4zYmqlE0XM" crossorigin="anonymous"></script></body></html>
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Tarsio</title>
+<style>
+*{box-sizing:border-box}
+body{font:16px/1.4 system-ui,sans-serif;max-width:30rem;margin:0 auto;padding:1rem;background:#101821;color:#f2f5f8}
+h1{margin:.2rem 0 .5rem}
+h2{font-size:1.15rem;margin:0 0 .5rem}
+button,input,textarea,summary{font:inherit;border-radius:.5rem}
+button{min-height:3.25rem;min-width:3.25rem;padding:.5rem;background:#195d83;color:#fff;border:2px solid #195d83;cursor:pointer;touch-action:manipulation}
+button:active{background:#2a7fae}
+button:disabled{background:#2b3640;border-color:#2b3640;color:#9aa8b4;cursor:default}
+button:focus,input:focus,textarea:focus,summary:focus{outline:3px solid #ffd54f;outline-offset:2px}
+input,textarea{display:block;width:100%;padding:.7rem;margin:.25rem 0 .6rem;background:#fff;color:#101821;border:2px solid #567}
+textarea{min-height:6rem}
+label{display:block;margin-top:.6rem}
+section{border-top:1px solid #567;margin-top:1rem;padding-top:1rem}
+#status{min-height:1.5rem;color:#a5ddff;font-weight:600}
+.grid{display:grid;gap:.4rem}
+.pad{grid-template-columns:repeat(3,1fr);max-width:17rem;margin:0 auto .6rem}
+.row{grid-template-columns:repeat(3,1fr);max-width:17rem;margin:0 auto .6rem}
+.row.two{grid-template-columns:repeat(2,1fr)}
+.pad button,.row button{width:100%;font-size:1.05rem}
+.wide{width:100%}
+summary{cursor:pointer;padding:.5rem 0;font-size:1.15rem;font-weight:600}
+.hint{color:#b8c4cf;margin:.2rem 0 .5rem}
+#forget{margin-top:1.5rem;background:#3a2530;border-color:#3a2530}
+@media (prefers-reduced-motion:no-preference){button{transition:background .1s}}
+</style>
+</head>
+<body>
+<h1>Tarsio</h1>
+<p id="status" role="status" aria-live="polite"></p>
+<section id="remote" aria-labelledby="remoteTitle">
+<h2 id="remoteTitle"></h2>
+<div class="grid pad">
+<span></span><button data-key="up" data-i18n-label="up" data-needs-link>↑</button><span></span>
+<button data-key="left" data-i18n-label="left" data-needs-link>←</button><button data-key="ok" data-i18n-label="ok" data-needs-link>OK</button><button data-key="right" data-i18n-label="right" data-needs-link>→</button>
+<span></span><button data-key="down" data-i18n-label="down" data-needs-link>↓</button><span></span>
+</div>
+<div class="grid row"><button data-key="back" data-i18n="back" data-needs-link></button><button data-key="play_pause" data-i18n-label="play_pause" data-needs-link>▶❚❚</button><span></span></div>
+<div class="grid row"><button data-key="rw" data-i18n-label="rw" data-needs-link>⏪</button><button data-key="ff" data-i18n-label="ff" data-needs-link>⏩</button><span></span></div>
+<div class="grid row two"><button data-key="ch_down" data-i18n="ch_down" data-needs-link></button><button data-key="ch_up" data-i18n="ch_up" data-needs-link></button></div>
+</section>
+<section id="typing" aria-labelledby="typeTitle">
+<h2 id="typeTitle"></h2>
+<label for="text" id="textLabel"></label>
+<input id="text" autocomplete="off" autocapitalize="off" enterkeyhint="send" aria-describedby="textHint">
+<p class="hint" id="textHint"></p>
+<button class="wide" id="sendText" data-needs-link></button>
+</section>
+<section id="sources">
+<details>
+<summary id="sourceTitle"></summary>
+<label for="m3u" id="m3uLabel"></label>
+<textarea id="m3u" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+<button class="wide" id="sendM3u" data-needs-link></button>
+<h3>Xtream</h3>
+<label for="url" id="urlLabel"></label>
+<input id="url" type="url" autocomplete="off" autocapitalize="off">
+<label for="username" id="userLabel"></label>
+<input id="username" autocomplete="off" autocapitalize="off">
+<label for="password" id="passwordLabel"></label>
+<input id="password" type="password" autocomplete="off">
+<button class="wide" id="sendXtream" data-needs-link></button>
+</details>
+</section>
+<button class="wide" id="forget"></button>
+<link rel="modulepreload" href="/protocol.js" integrity="sha384-/nc8DNB8l/O2icvR3hFbJxeEh70xBEdTpDroLNCBq3VkKfTRqdQwHAxoksg41Kys" crossorigin="anonymous"><script type="module" src="/phone.js" integrity="sha384-RE33QXRSRXLShGv0y+1oyHtIwMOtK8dp2Ln49bBQrdpHT4e1+Xq5L0NNGiXGrPEz" crossorigin="anonymous"></script>
+</body>
+</html>

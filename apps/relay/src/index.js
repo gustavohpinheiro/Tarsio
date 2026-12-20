@@ -11,6 +11,7 @@ const security = {
   'Strict-Transport-Security': 'max-age=31536000',
   'Cache-Control': 'no-store'
 };
+const TV_ORIGINS = ['null', 'https://appassets.androidplatform.net'];
 const response = (body, status) => new Response(body, { status, headers: security });
 
 export default {
@@ -26,8 +27,9 @@ export default {
     const match = /^\/room\/([A-Za-z0-9_-]{22,128})$/.exec(url.pathname);
     if (!match) return response('Not found', 404);
     const origin = request.headers.get('Origin');
-    // Packaged Tizen apps use the opaque file:// origin; phone browsers must be same-origin.
-    if (origin && origin !== url.origin && !(origin === 'null' && url.searchParams.get('role') === 'tv')) return response('Forbidden', 403);
+    // Packaged Tizen apps use the opaque file:// origin and the thin Android WebView shell serves the app from its own
+    // fixed https origin; phone browsers must be same-origin. Both exceptions apply to the TV role only.
+    if (origin && origin !== url.origin && !(TV_ORIGINS.includes(origin) && url.searchParams.get('role') === 'tv')) return response('Forbidden', 403);
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return response('Upgrade required', 426);
     if (!['tv', 'phone'].includes(url.searchParams.get('role'))) return response('Invalid role', 400);
     const ip = request.headers.get('CF-Connecting-IP') || 'unknown';

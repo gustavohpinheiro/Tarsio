@@ -1,5 +1,6 @@
 import { SecureChannel, base64url, derivePairSecret, deriveEntryToken, randomBytes, unbase64url } from '../../../relay/public/protocol.js';
 import { isTizen } from './platform';
+import type { LogicalKey } from '../input/keys';
 
 const STORE = 'tarsio.relay.tv.v1';
 const TTL = 90 * 86400000;
@@ -7,6 +8,17 @@ type Pair = { room: string; secret: string; revoke: string; created: number; rec
 
 export function allowRelayMessage(child: boolean, screen: string, modalOpen: boolean, type: unknown): boolean {
   return !child || (type !== 'source' && type !== 'text' && screen !== 'settings' && !modalOpen);
+}
+/** Teclas do controle remoto da página do celular (as mesmas teclas lógicas do controle da TV). Volume não entra: é do sistema. */
+export const RELAY_KEYS: readonly LogicalKey[] = ['up', 'down', 'left', 'right', 'ok', 'back', 'play_pause', 'ff', 'rw', 'ch_up', 'ch_down'];
+export const RELAY_TEXT_MAX = 4096;
+/** Tecla lógica de uma mensagem `key`, ou null se não for um comando conhecido. */
+export function relayKey(m: Record<string, unknown>): LogicalKey | null {
+  return m.type === 'key' && typeof m.key === 'string' && (RELAY_KEYS as readonly string[]).includes(m.key) ? m.key as LogicalKey : null;
+}
+/** Texto de uma mensagem `text` (pode ser vazio, para limpar o campo), ou null se inválida. */
+export function relayText(m: Record<string, unknown>): string | null {
+  return m.type === 'text' && typeof m.text === 'string' && m.text.length <= RELAY_TEXT_MAX ? m.text : null;
 }
 export function isRelayConfigured(base: string): boolean {
   try {
@@ -24,6 +36,7 @@ export class TvRelay {
   private delay = 1000;
   private generation = 0;
   private queue = Promise.resolve();
+  private outbox = Promise.resolve();
   private token = '';
   private ready: (() => void) | null = null;
   readonly enabled: boolean;
@@ -57,6 +70,17 @@ export class TvRelay {
     // Closing the old room and rotating its random identifier fences old peers.
     if (this.socket?.readyState === WebSocket.OPEN && this.pair) this.socket.send('revoke:' + this.pair.revoke);
     this.disconnect(); this.pair = null; this.channel = null; this.token = ''; localStorage.removeItem(STORE);
+  }
+  /** Resposta cifrada à página do celular (confirmação de texto/fonte). Só com a sala pareada e o socket aberto. */
+  reply(message: unknown): void {
+    const ws = this.socket, channel = this.channel, pair = this.pair, generation = this.generation;
+    if (!ws || !channel || !pair || ws.readyState !== WebSocket.OPEN) return;
+    this.outbox = this.outbox.then(async () => {
+      for (const frame of await channel.encrypt(message)) {
+        if (generation !== this.generation || this.pair !== pair || this.socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(frame);
+      }
+    }).catch(() => {});
   }
   private async prepare(pair: Pair): Promise<void> {
     const token = await deriveEntryToken(unbase64url(pair.secret));
