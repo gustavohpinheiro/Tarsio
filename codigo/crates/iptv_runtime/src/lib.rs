@@ -787,13 +787,25 @@ impl Runtime {
             if resume.is_some() && matches!(&attempt, Err(RuntimeError::Net(iptv_net::NetError::Http(412 | 416) | iptv_net::NetError::Parse(_)))) {
                 epg_partial::clear(&partial_dir, epg_source_id);
             }
-            let fetched = attempt?;
+            let mut fetched = attempt?;
+            if matches!(fetched, iptv_net::RawXmltv::RangeUnusable) {
+                // 206 em pedaços (sem `Content-Length`) ou codificado: o corpo não é o arquivo cru, então não dá para
+                // continuar nem guardar. Não é falha do guia (nada de erro, contador ou recuo): marca "sem faixa" por 7
+                // dias, como o servidor que ignora `Range`, solta a conexão sem ler o corpo e baixa o guia inteiro em
+                // seguida (sequencial, uma conexão por vez), sem guardar parcial.
+                epg_partial::clear(&partial_dir, epg_source_id);
+                epg_partial::mark_no_range(&partial_dir, epg_source_id, &epg_url, unix_now());
+                if cancel.load(Ordering::Relaxed) || self.inner.epg_on_hold() { return Err(RuntimeError::Cancelled); }
+                fetched = http.fetch_xmltv_raw(&epg_url, &opts, prior.as_ref(), None).map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
+            }
             let (raw_body, meta): (Box<dyn std::io::Read + Send>, iptv_net::RemoteMeta) = match fetched {
                 iptv_net::RawXmltv::NotModified => {
                     epg_partial::clear(&partial_dir, epg_source_id);
                     let _ = lock(&self.inner.writer).set_setting(&format!("epg_checked:{epg_source_id}"), &unix_now().to_string());
                     return Ok(src.programme_count);
                 }
+                // Só sai de `fetch_xmltv_raw` com `resume`, e o `RangeUnusable` já foi tratado acima (a nova chamada é sem faixa).
+                iptv_net::RawXmltv::RangeUnusable => return Err(RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into())),
                 iptv_net::RawXmltv::Full { reader, meta, encoded } => {
                     // Guia novo inteiro (200): o parcial antigo não vale mais.
                     if let Some(point) = resume {

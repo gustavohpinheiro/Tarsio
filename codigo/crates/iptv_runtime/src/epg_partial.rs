@@ -215,6 +215,8 @@ pub struct TeeHandle {
     url_fingerprint: String,
     http: RemoteMeta,
     shared: Arc<Mutex<TeeState>>,
+    /// Retomada: bytes que o parcial já tinha e a hora em que ele foi criado/estendido pela última vez.
+    resumed: Option<(u64, i64)>,
 }
 
 /// Começa a guardar `reader`. Com `resume_from = Some(n)` acrescenta ao arquivo existente (já com `n` bytes);
@@ -225,13 +227,15 @@ pub fn tee<R: Read>(dir: &Path, id: &str, url: &str, http: &RemoteMeta, resume_f
         clear(dir, id);
         return Err(reader);
     }
+    // A validade (8 h) conta de quando o parcial foi criado ou ganhou bytes novos, não de cada falha: guarda-se a hora anterior.
+    let resumed = resume_from.map(|bytes| (bytes, read_info(dir, id).map_or(i64::MAX, |info| info.saved_at)));
     let opened = match resume_from {
         Some(_) => OpenOptions::new().append(true).open(bin_path(dir, id)),
         None => { clear(dir, id); File::create(bin_path(dir, id)) }
     };
     let Ok(file) = opened else { clear(dir, id); return Err(reader) };
     let shared = Arc::new(Mutex::new(TeeState { file: Some(BufWriter::with_capacity(64 * 1024, file)), bytes: resume_from.unwrap_or(0), seen: resume_from.unwrap_or(0), network_failed: false, eof: false }));
-    let handle = TeeHandle { dir: dir.to_path_buf(), id: id.to_string(), url_fingerprint: fingerprint(url), http: http.clone(), shared: Arc::clone(&shared) };
+    let handle = TeeHandle { dir: dir.to_path_buf(), id: id.to_string(), url_fingerprint: fingerprint(url), http: http.clone(), shared: Arc::clone(&shared), resumed };
     Ok((Tee { inner: reader, shared }, handle))
 }
 
@@ -282,7 +286,12 @@ impl TeeHandle {
             clear(&self.dir, &self.id);
             return;
         }
-        let info = PartialInfo { url_fingerprint: self.url_fingerprint, bytes, saved_at: now, http: self.http };
+        // Sem bytes novos (a retomada falhou antes de receber algo) a hora de criação/extensão não muda.
+        let saved_at = match self.resumed {
+            Some((previous_bytes, previous_at)) if bytes <= previous_bytes && previous_at != i64::MAX => previous_at,
+            _ => now,
+        };
+        let info = PartialInfo { url_fingerprint: self.url_fingerprint, bytes, saved_at, http: self.http };
         if write_info(&self.dir, &self.id, &info).is_err() { clear(&self.dir, &self.id); }
     }
 }
@@ -320,6 +329,45 @@ mod tests {
         handle.finish(true, 1000);
         assert!(load(dir.path(), "fonte-1", url, 1000 + MAX_AGE_SECS + 1).is_none());
         assert!(!info_path(dir.path(), "fonte-1").exists());
+    }
+
+    #[test]
+    fn falha_sem_bytes_novos_nao_renova_a_validade_de_8_horas() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "http://guia.invalid/xmltv.php";
+        let (mut reader, handle) = tee(dir.path(), "f", url, &http(), None, &b"abc"[..]).ok().unwrap();
+        reader.read_to_end(&mut Vec::new()).unwrap();
+        handle.finish(true, 1000);
+        // Três retomadas que falham sem receber nada, de 3 em 3 horas: a hora de criação continua a original.
+        let mut now = 1000;
+        for _ in 0..2 {
+            now += 3 * 3600;
+            let info = load(dir.path(), "f", url, now).expect("ainda válido");
+            let (mut rest, handle) = tee(dir.path(), "f", url, &http(), Some(info.bytes), &b""[..]).ok().unwrap();
+            rest.read_to_end(&mut Vec::new()).unwrap();
+            handle.finish(true, now);
+            assert_eq!(read_info(dir.path(), "f").unwrap().saved_at, 1000, "falha sem bytes novos mantém a hora de criação");
+        }
+        // 9 h depois da criação (3 falhas de 3 h): vencido, mesmo com falhas recentes.
+        assert!(load(dir.path(), "f", url, 1000 + 9 * 3600).is_none());
+        assert!(!bin_path(dir.path(), "f").exists());
+    }
+
+    #[test]
+    fn retomada_que_recebe_bytes_novos_renova_a_validade() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "http://guia.invalid/xmltv.php";
+        let (mut reader, handle) = tee(dir.path(), "f", url, &http(), None, &b"abc"[..]).ok().unwrap();
+        reader.read_to_end(&mut Vec::new()).unwrap();
+        handle.finish(true, 1000);
+        let now = 1000 + 7 * 3600;
+        let info = load(dir.path(), "f", url, now).unwrap();
+        let (mut rest, handle) = tee(dir.path(), "f", url, &http(), Some(info.bytes), &b"de"[..]).ok().unwrap();
+        rest.read_to_end(&mut Vec::new()).unwrap();
+        handle.finish(true, now);
+        let info = read_info(dir.path(), "f").unwrap();
+        assert_eq!((info.bytes, info.saved_at), (5, now));
+        assert!(load(dir.path(), "f", url, now + 7 * 3600).is_some(), "estendido com bytes novos: 8 h novas");
     }
 
     #[test]
