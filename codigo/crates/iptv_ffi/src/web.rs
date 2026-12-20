@@ -19,6 +19,9 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 
+pub(crate) mod versions;
+use versions::Scope;
+
 /// Totais por tipo da fonte ativa (`snapshot_json` é chamado a cada tecla; contar 300 mil linhas
 /// toda vez custava ~90 ms no emulador). Zerado quando a fonte é atualizada ou removida.
 type TypeCounts = (usize, usize, usize);
@@ -224,19 +227,11 @@ impl Engine {
 }
 
 impl Engine {
-    /// Fonte do item: a ativa; na falta, a primeira que tenha o id (lista com várias fontes).
+    /// Fonte do item: a ativa; na falta, a primeira ligada que tenha o id (lista com várias fontes).
     fn web_lookup(&self, id: &str) -> Option<MediaItem> {
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        let mut sources: Vec<String> = Vec::new();
-        if let Ok(a) = self.active_source() {
-            sources.push(a);
-        }
-        for s in &self.rt.snapshot().sources {
-            if !sources.contains(&s.id) {
-                sources.push(s.id.clone());
-            }
-        }
+        let sources = self.web_sources();
         self.rt.read(|st| {
             for src in &sources {
                 let fav = |k| st.is_favorite(pid, src, k, id).unwrap_or(false);
@@ -358,24 +353,30 @@ impl Engine {
         let notice = s.notice.as_ref().map(|nt| json!({"key": nt.key(), "text": i18n::t(lang, nt.key())}));
         let st = &s.settings;
         let pid = self.profile_id();
-        let counts = self.active_source().ok().map_or((0, 0, 0), |src| {
-            let key = format!("{src}|{pid}|{}", self.access_revision());
-            let mut cache = lock(&COUNTS);
-            match cache.as_ref() {
-                Some((id, c)) if *id == key => *c,
-                _ => {
-                    let c = self.rt.read(|d| {
-                        let c = |k| d.count_items_for_profile(Some(pid), k, &src, None, PageOpts::default()).unwrap_or(0);
-                        (c(CategoryKind::Live), c(CategoryKind::Vod), c(CategoryKind::Series))
-                    });
-                    // contagem zerada = importação ainda em curso: não guarda
-                    if c != (0, 0, 0) {
-                        *cache = Some((key, c));
+        let counts = {
+            let sources = self.web_sources();
+            if sources.is_empty() {
+                (0, 0, 0)
+            } else {
+                // a assinatura traz a geração de cada fonte: atualizar uma lista invalida a contagem sozinha
+                let key = format!("{}|{pid}|{}", self.web_signature(&sources), self.access_revision());
+                let mut cache = lock(&COUNTS);
+                match cache.as_ref() {
+                    Some((id, c)) if *id == key => *c,
+                    _ => {
+                        let c = self.rt.read(|d| {
+                            let sum = |k| sources.iter().map(|src| d.count_items_for_profile(Some(pid), k, src, None, PageOpts::default()).unwrap_or(0)).sum::<usize>();
+                            (sum(CategoryKind::Live), sum(CategoryKind::Vod), sum(CategoryKind::Series))
+                        });
+                        // contagem zerada = importação ainda em curso: não guarda
+                        if c != (0, 0, 0) {
+                            *cache = Some((key, c));
+                        }
+                        c
                     }
-                    c
                 }
             }
-        });
+        };
         let has_pin = self.rt.read(|st| st.has_pin()).unwrap_or(false);
         json!({
             "screen": screen_name(s.screen),
@@ -465,16 +466,39 @@ impl Engine {
 
     fn web_categories(&self, kind: &str) -> Result<String, String> {
         let mk = media_kind(kind).ok_or("tipo desconhecido")?;
-        let src = self.active_source().map_err(|e| e.to_string())?;
-        let counts = self.rt.read(|st| st.category_item_counts(&src, mk.store_kind())).map_err(|e| e.to_string())?;
-        let list = self.categories(mk).map_err(|e| e.to_string())?;
-        let out: Vec<Value> = list
-            .into_iter()
-            .filter_map(|c| {
+        let ck = mk.store_kind();
+        let sources = self.web_sources();
+        if sources.is_empty() {
+            return Err("nenhuma fonte cadastrada".into());
+        }
+        let _profile_guard = self.rt.profile_guard();
+        let pid = self.profile_id();
+        // categorias de mesmo id nas fontes ligadas viram uma só (contagens somadas), como o wasm
+        let mut order: Vec<String> = Vec::new();
+        let mut merged: HashMap<String, (String, usize, bool)> = HashMap::new();
+        for src in &sources {
+            let (counts, list) = self
+                .rt
+                .read(|st| -> Result<_, iptv_store::StoreError> {
+                    let counts = st.category_item_counts(src, ck)?;
+                    let list: Vec<_> = st.categories(src, ck, false)?.into_iter().filter(|c| Self::category_allowed(st, pid, src, ck, Some(&c.id))).collect();
+                    Ok((counts, list))
+                })
+                .map_err(|e| e.to_string())?;
+            for c in list.into_iter().filter(|c| !c.hidden) {
                 let count = counts.get(&c.id).copied().unwrap_or(0);
-                (count > 0 && !c.hidden).then(|| json!({"id": c.id, "name": c.name, "count": count, "locked": c.locked}))
-            })
-            .collect();
+                if count == 0 {
+                    continue;
+                }
+                let entry = merged.entry(c.id.clone()).or_insert_with(|| {
+                    order.push(c.id.clone());
+                    (c.name.clone(), 0, false)
+                });
+                entry.1 += count;
+                entry.2 |= c.locked;
+            }
+        }
+        let out: Vec<Value> = order.into_iter().filter_map(|id| merged.remove(&id).map(|(name, count, locked)| json!({"id": id, "name": name, "count": count, "locked": locked}))).collect();
         Ok(Value::Array(out).to_string())
     }
 
@@ -488,44 +512,94 @@ impl Engine {
         let by_rating = arg_str(a, 4) == "rating";
         let min10 = arg_u32(a, 5).min(100) as u16;
         let opts = PageOpts { by_rating, min_rating10: min10 };
-        let src = self.active_source().map_err(|e| e.to_string())?;
+        let sources = self.web_sources();
+        if sources.is_empty() {
+            return Err("nenhuma fonte cadastrada".into());
+        }
         let pid = self.profile_id();
         let rev = self.access_revision();
         let cat = category.as_deref();
+        let ck = mk.store_kind();
+        let signature = self.web_signature(&sources);
         let _guard = self.rt.profile_guard();
         // categoria bloqueada por PIN: sem desbloqueio a página recebe `locked` (abre o modal do PIN), como o wasm
-        let cat_locked = cat.is_some_and(|c| self.rt.read(|st| st.is_locked(&src, mk.store_kind(), c)).unwrap_or(false));
+        let cat_locked = cat.is_some_and(|c| sources.iter().any(|src| self.rt.read(|st| st.is_locked(src, ck, c)).unwrap_or(false)));
         if cat_locked && !self.web_session_unlocked() {
             return Ok(json!({"total": 0, "items": [], "locked": true}).to_string());
         }
         // sem categoria e com a sessão liberada, inclui os itens de categorias bloqueadas (como o wasm)
         let lk = cat_locked || (cat.is_none() && self.web_session_unlocked());
-        let (items, total): (Vec<MediaItem>, usize) = self
+        let scope = Scope { pid, category: category.clone(), opts, lk };
+        let kc = match mk { MediaKind::Live => 'l', MediaKind::Movie => 'v', _ => 's' };
+        let counts: Vec<usize> = self
             .rt
-            .read(|st| -> Result<_, iptv_store::StoreError> {
-                Ok(match mk {
-                    MediaKind::Live => {
-                        let favs = self.fav_set(st, &src, CategoryKind::Live);
-                        let page = st.channels_page_for_profile_ex(pid, &src, cat, offset, limit, lk)?;
-                        let items = page.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect();
-                        (items, cached_total(format!("{src}|{pid}|{rev}|{lk}|l|{}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), CategoryKind::Live, &src, cat, PageOpts::default(), lk))?)
-                    }
-                    MediaKind::Movie => {
-                        let favs = self.fav_set(st, &src, CategoryKind::Vod);
-                        let page = st.vod_page_for_profile(pid, &src, cat, offset, limit, opts, lk)?;
-                        let items = page.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect();
-                        (items, cached_total(format!("{src}|{pid}|{rev}|{lk}|v|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), CategoryKind::Vod, &src, cat, opts, lk))?)
-                    }
-                    _ => {
-                        let favs = self.fav_set(st, &src, CategoryKind::Series);
-                        let page = st.series_page_for_profile(pid, &src, cat, offset, limit, opts, lk)?;
-                        let items = page.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect();
-                        (items, cached_total(format!("{src}|{pid}|{rev}|{lk}|s|{}|{min10}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), CategoryKind::Series, &src, cat, opts, lk))?)
-                    }
-                })
+            .read(|st| {
+                sources
+                    .iter()
+                    .map(|src| {
+                        cached_total(format!("{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), ck, src, cat, opts, lk))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|e| e.to_string())?;
-        Ok(json!({"total": total, "items": items.iter().map(item_json).collect::<Vec<_>>()}).to_string())
+        // títulos iguais (versões) viram um objeto só: as linhas repetidas saem da página e do total
+        let hidden = self.web_hidden(mk, &scope, &sources, &counts, &signature)?;
+        let (start, len) = hidden.window(offset, limit);
+        let rows = self.rt.read(|st| self.web_raw_range(st, mk, &scope, &sources, &counts, (start, len))).map_err(|e| e.to_string())?;
+        let mut raw = start;
+        let visible: Vec<MediaItem> = rows
+            .into_iter()
+            .filter(|_| {
+                let skip = hidden.contains(raw);
+                raw += 1;
+                !skip
+            })
+            .take(limit)
+            .collect();
+        let items = self.web_prefer(visible, mk, cat, &sources, &signature);
+        Ok(json!({"total": hidden.visible(), "items": items.iter().map(item_json).collect::<Vec<_>>()}).to_string())
+    }
+
+    /// Linhas brutas `[start, start + len)` da consulta, fonte a fonte (cada fonte com o seu deslocamento).
+    fn web_raw_range(&self, st: &Store, kind: MediaKind, sc: &Scope, sources: &[String], counts: &[usize], (start, len): (usize, usize)) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
+        let mut out = Vec::new();
+        let (mut skip, mut left) = (start, len);
+        for (src, &n) in sources.iter().zip(counts) {
+            if left == 0 {
+                break;
+            }
+            if skip >= n {
+                skip -= n;
+                continue;
+            }
+            let take = left.min(n - skip);
+            out.extend(self.web_fetch(st, kind, src, sc, skip, take)?);
+            left -= take;
+            skip = 0;
+        }
+        Ok(out)
+    }
+
+    /// Uma fatia (`offset`/`limit`) da consulta numa fonte, no formato resumido.
+    fn web_fetch(&self, st: &Store, kind: MediaKind, src: &str, sc: &Scope, offset: usize, limit: usize) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
+        let cat = sc.category.as_deref();
+        Ok(match kind {
+            MediaKind::Live => {
+                let favs = self.fav_set(st, src, CategoryKind::Live);
+                let page = st.channels_page_for_profile_ex(sc.pid, src, cat, offset, limit, sc.lk)?;
+                page.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect()
+            }
+            MediaKind::Movie => {
+                let favs = self.fav_set(st, src, CategoryKind::Vod);
+                let page = st.vod_page_for_profile(sc.pid, src, cat, offset, limit, sc.opts, sc.lk)?;
+                page.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect()
+            }
+            _ => {
+                let favs = self.fav_set(st, src, CategoryKind::Series);
+                let page = st.series_page_for_profile(sc.pid, src, cat, offset, limit, sc.opts, sc.lk)?;
+                page.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect()
+            }
+        })
     }
 
     fn web_series_info(&self, id: &str) -> Result<String, String> {
@@ -562,7 +636,12 @@ impl Engine {
             }
             "anonymous" | "stamp_undated_votes" => b(false),
             "has_pin" => b(self.rt.read(|st| st.has_pin()).map_err(|e| e.to_string())?),
-            "source_enabled" => b(true),
+            "source_enabled" => b(self.source_enabled(arg_str(a, 0)).map_err(|e| e.to_string())?),
+            "set_source_enabled" => {
+                self.set_source_enabled(arg_str(a, 0), arg_bool(a, 1)).map_err(|e| e.to_string())?;
+                forget_counts();
+                undef()
+            }
             "sensitive_allowed" => b(self.web_sensitive_allowed()),
             "unlock" => {
                 let ok = self.verify_pin(arg_str(a, 0)).unwrap_or(false);
@@ -721,13 +800,22 @@ impl Engine {
             // ---- catálogo
             "categories" => s(self.web_categories(&arg_str(a, 0))?),
             "items_page" | "items_page_sorted" => s(self.web_page(a)?),
-            "item" | "vod_info" => nullable(self.web_lookup(&arg_str(a, 0)).filter(|m| self.web_item_visible(m)).map(|m| item_json(&m))),
-            // uma só versão por título (a medição não agrupa listas repetidas)
+            "item" | "vod_info" => nullable(self.web_lookup(&arg_str(a, 0)).filter(|m| self.web_item_visible(m)).map(|mut m| {
+                // o progresso vale para o objeto: o da versão mais recente, de qualquer fonte do mesmo título
+                m.progress_secs = self.web_object_progress(&m);
+                item_json(&m)
+            })),
+            // todas as versões (fontes) do mesmo título, com a fonte de cada uma; sem chave (sem ano), só o próprio item
             "versions" => {
-                let m = self.web_lookup(&arg_str(a, 0)).filter(|m| self.web_item_visible(m)).ok_or("item inexistente")?;
-                let mut v = item_json(&m);
-                v["source"] = json!(m.source_id);
-                s(Value::Array(vec![v]).to_string())
+                let list = self.web_versions_of(&arg_str(a, 0))?;
+                s(Value::Array(list.iter().map(|m| { let mut v = item_json(m); v["source"] = json!(m.source_id); v }).collect()).to_string())
+            }
+            "version_siblings" => s(json!(self.web_version_siblings(&arg_str(a, 0))?).to_string()),
+            // medição e teste: quantas varreduras de títulos de uma fonte já rodaram (o cache por geração não conta)
+            "version_scans" => n(lock(&self.web_versions).scans as f64),
+            "choose_version" => {
+                self.web_choose_version(&arg_str(a, 0))?;
+                undef()
             }
             "series_info" => self.web_series_info(&arg_str(a, 0))?,
             "channel_by_number" => {
@@ -735,12 +823,11 @@ impl Engine {
                 nullable(m.map(|m| item_json(&m)))
             }
             "search" => {
-                let r = self.search(arg_str(a, 0), arg_u32(a, 1)).map_err(|e| e.to_string())?;
-                let all: Vec<Value> = r.channels.iter().chain(&r.movies).chain(&r.series).map(item_json).collect();
-                s(Value::Array(all).to_string())
+                let all = self.web_search(&arg_str(a, 0), arg_u32(a, 1))?;
+                s(Value::Array(all.iter().map(item_json).collect()).to_string())
             }
             "continue_watching" => {
-                let list = self.continue_watching_ex(arg_u32(a, 0), self.web_session_unlocked()).map_err(|e| e.to_string())?;
+                let list = self.web_continue(arg_u32(a, 0), self.web_session_unlocked())?;
                 s(Value::Array(list.iter().map(item_json).collect()).to_string())
             }
             "favorites" => {

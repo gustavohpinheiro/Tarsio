@@ -12,16 +12,20 @@ export function removeContinue(ctx: Ctx, entry: ResumeEntry, refresh: () => void
   const profile = ctx.resume.activeProfile();
   ctx.modal.confirm(tr('history.confirm_remove'), () => {
     if (!canChangeHistory(ctx) || ctx.resume.activeProfile() !== profile) return;
-    const saved = JSON.parse(ctx.core.raw.user_json()) as { progress?: Record<string, [number, number, number]> };
-    const progress = saved.progress?.[entry.id];
-    ctx.resume.remove(entry.id);
-    ctx.core.raw.remove_progress?.(entry.id);
+    const rawSaved = ctx.core.raw.user_json?.();
+    const saved = (rawSaved ? JSON.parse(rawSaved) : {}) as { progress?: Record<string, [number, number, number]> };
+    // tira o título (e o progresso em andamento das outras versões, senão a mais antiga apareceria no lugar)
+    const removed = ctx.resume.removeObject(entry.id);
+    const progress = new Map(removed.map(r => [r.id, saved.progress?.[r.id]] as const));
+    for (const r of removed) ctx.core.raw.remove_progress?.(r.id);
+    if (removed.length === 0) ctx.core.raw.remove_progress?.(entry.id);
     ctx.persistUser();
     refresh();
     ctx.offerUndo?.(() => {
       if (!canChangeHistory(ctx)) return;
       if (!ctx.resume.restoreEntry(profile, entry)) return;
-      if (progress) ctx.core.raw.restore_progress?.(entry.id, progress[0], progress[1], progress[2]);
+      for (const r of removed) { if (r.id !== entry.id) ctx.resume.restoreEntry(profile, r); }
+      for (const [id, p] of progress) { if (p) ctx.core.raw.restore_progress?.(id, p[0], p[1], p[2]); }
       ctx.persistUser();
       refresh();
     });

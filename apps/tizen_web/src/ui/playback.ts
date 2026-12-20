@@ -515,7 +515,7 @@ export class PlaybackController implements PlayerPort {
 
   /** Entrada de retomada válida (>= 30 s, não concluída), vinda do armazenamento ou do núcleo. */
   resumeEntryFor(id: string): ResumeEntry | null {
-    const e = this.d.resume.get(id);
+    const e = this.d.resume.objectEntry(id);
     if (e && !e.done && e.pos >= MIN_RESUME_SEC) return e;
     if (e) return null;
     const it = this.d.core.item(id);

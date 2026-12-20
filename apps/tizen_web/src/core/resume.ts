@@ -104,6 +104,17 @@ interface Data {
   entries: Record<string, ResumeEntry>;
 }
 
+/**
+ * Outras versões (fontes) do mesmo título: o progresso e o "assistido" de qualquer versão contam para o objeto.
+ * `epoch` muda quando o catálogo muda (o que foi guardado só vale até lá).
+ */
+export interface SiblingResolver {
+  of(id: string): string[];
+  epoch(): string;
+}
+
+const NONE: string[] = [];
+
 export class ResumeStore {
   private anonymous = false;
   setAnonymous(enabled: boolean): void { this.anonymous = enabled; }
@@ -112,6 +123,82 @@ export class ResumeStore {
     private readonly nowSec: () => number,
     private readonly anonymousFromCore?: () => boolean,
   ) {}
+
+  // ------------------------------------------------------- versões do mesmo título
+
+  private resolver: SiblingResolver | null = null;
+  private sibCache = new Map<string, string[]>();
+  private sibEpoch = '';
+  private peerIndex: { revision: number; map: Map<string, string[]> } | null = null;
+
+  /** Liga a unificação por versões (`null` desliga). Sem isso, tudo vale por id, como antes. */
+  setSiblings(resolver: SiblingResolver | null): void {
+    this.resolver = resolver;
+    this.sibCache.clear();
+    this.sibEpoch = '';
+    this.peerIndex = null;
+  }
+
+  private checkEpoch(): void {
+    const epoch = this.resolver ? this.resolver.epoch() : '';
+    if (epoch === this.sibEpoch) return;
+    this.sibEpoch = epoch;
+    this.sibCache.clear();
+    this.peerIndex = null;
+  }
+
+  /** Outras versões do id (guardado até o catálogo mudar). Episódio não tem versões: os ids mudam de uma série para a outra. */
+  private sib(id: string): string[] {
+    const resolver = this.resolver;
+    if (!resolver || id.startsWith('ep:')) return NONE;
+    this.checkEpoch();
+    let list = this.sibCache.get(id);
+    if (!list) {
+      try { list = resolver.of(id).filter((s) => s !== id); } catch { list = NONE; }
+      this.sibCache.set(id, list);
+    }
+    return list;
+  }
+
+  /** Representante estável do objeto (o menor id entre as versões). */
+  private canon(id: string): string {
+    const s = this.sib(id);
+    return s.length ? [id, ...s].sort()[0] : id;
+  }
+
+  /**
+   * Ids que já têm dados (progresso, concluído ou marcado) nas outras versões do mesmo título. O índice sai só dos
+   * ids com dados (poucos) e das versões deles, então desenhar um cartão nunca consulta o núcleo.
+   */
+  private peers(id: string): string[] {
+    if (!this.resolver) return NONE;
+    this.checkEpoch();
+    if (!this.peerIndex || this.peerIndex.revision !== this.revision) {
+      const data = new Set<string>(this.manualSet());
+      for (const k of Object.keys(this.load().entries)) data.add(k);
+      const map = new Map<string, string[]>();
+      for (const d of data) {
+        for (const m of [d, ...this.sib(d)]) {
+          const l = map.get(m);
+          if (l) l.push(d); else map.set(m, [d]);
+        }
+      }
+      this.peerIndex = { revision: this.revision, map };
+    }
+    const list = this.peerIndex.map.get(id);
+    return list ? list.filter((p) => p !== id) : NONE;
+  }
+
+  /** Entrada de retomada do objeto: a mais recente entre este id e as outras versões. */
+  objectEntry(id: string): ResumeEntry | undefined {
+    const ent = this.load().entries;
+    let best = ent[id];
+    for (const p of this.peers(id)) {
+      const e = ent[p];
+      if (e && (!best || e.at > best.at)) best = e;
+    }
+    return best;
+  }
 
   private isAnonymous(): boolean { return this.anonymousFromCore ? this.anonymousFromCore() : this.anonymous; }
 
@@ -188,8 +275,27 @@ export class ResumeStore {
 
   // ---------------------------------------------------------------- assistidos
 
-  /** Assistido: concluído (>= 95 %) ou marcado à mão. Série: marcada ou com todos os episódios assistidos. */
+  /**
+   * Assistido: concluído (>= 95 %) ou marcado à mão. Série: marcada ou com todos os episódios assistidos.
+   * Vale pelo objeto: o que aconteceu por último em qualquer versão do título decide (assistir de novo uma
+   * versão tira o "assistido"; concluir ou marcar outra depois o põe).
+   */
   isWatched(id: string): boolean {
+    const own = this.ownWatched(id);
+    const peers = this.peers(id);
+    if (peers.length === 0) return own;
+    const ent = this.load().entries;
+    let watchedAt = 0;
+    let activeAt = 0;
+    for (const s of [id, ...peers]) {
+      if (this.ownWatched(s)) watchedAt = Math.max(watchedAt, this.watchedTimestamp(s), 1);
+      const e = ent[s];
+      if (e && !e.done && e.pos >= MIN_RESUME_SEC) activeAt = Math.max(activeAt, e.at);
+    }
+    return watchedAt > 0 && watchedAt >= activeAt;
+  }
+
+  private ownWatched(id: string): boolean {
     if (this.manualSet().has(id)) return true;
     const e = this.load().entries[id];
     if (e && e.done) return true;
@@ -276,12 +382,20 @@ export class ResumeStore {
     for (const id of Object.keys(ent)) {
       if (ent[id].done) touch(id, this.watchedTimestamp(id), ++seq);
     }
+    const seen = new Set<string>();
     return Array.from(map.entries())
       .sort((a, b) => b[1].at - a[1].at || b[1].order - a[1].order)
-      .map(([id, v]) => ({ id, at: v.at }));
+      .map(([id, v]) => ({ id, at: v.at }))
+      // versões do mesmo título contam uma vez (a mais recente)
+      .filter(({ id }) => {
+        const group = this.canon(id);
+        if (seen.has(group)) return false;
+        seen.add(group);
+        return true;
+      });
   }
 
-  /** Marca/desmarca. Marcar tira o item de "Continuar assistindo"; desmarcar limpa o "concluído". */
+  /** Marca/desmarca. Marcar tira o item de "Continuar assistindo"; desmarcar limpa o "concluído" (de todas as versões do título). */
   setWatched(id: string, on: boolean): void {
     this.revision++;
     const m = this.manualSet();
@@ -297,12 +411,16 @@ export class ResumeStore {
         this.store.save(this.key('resume'), d);
       }
     } else {
-      m.delete(id);
-      delete wat[id];
-      if (d.entries[id]) {
-        delete d.entries[id];
-        this.store.save(this.key('resume'), d);
+      let touched = false;
+      for (const target of [id, ...this.peers(id)]) {
+        m.delete(target);
+        delete wat[target];
+        if (d.entries[target]) {
+          delete d.entries[target];
+          touched = true;
+        }
       }
+      if (touched) this.store.save(this.key('resume'), d);
     }
     this.saveWatchedAt();
     this.saveManual();
@@ -315,7 +433,7 @@ export class ResumeStore {
     const d = this.load();
     const wat = this.watchedAtMap();
     const now = this.nowSec();
-    for (const id of ids) {
+    for (const id of on ? ids : ids.flatMap((x) => [x, ...this.peers(x)])) {
       if (on) {
         m.add(id);
         wat[id] = now;
@@ -341,8 +459,31 @@ export class ResumeStore {
     return Object.keys(e).map((k) => e[k]);
   }
 
+  /**
+   * "Continuar assistindo": um cartão por objeto (título), com a versão mais recente. Concluir ou marcar outra versão
+   * depois tira o filme da lista; episódio agrupa pela série (e versões dela) e pelo número.
+   */
   continueList(limit = 20): ResumeEntry[] {
-    return selectContinue(this.all(), limit);
+    if (!this.resolver) return selectContinue(this.all(), limit);
+    const seen = new Set<string>();
+    const out: ResumeEntry[] = [];
+    for (const e of selectContinue(this.all(), Infinity)) {
+      const group = this.groupOf(e);
+      if (seen.has(group)) continue;
+      if (e.kind !== 'episode' && this.peers(e.id).some((p) => this.ownWatched(p) && this.watchedTimestamp(p) > e.at)) continue;
+      seen.add(group);
+      out.push(e);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  private groupOf(e: ResumeEntry): string {
+    if (e.kind === 'episode') {
+      const sid = e.seriesId ?? seriesOfEpisodeId(e.id);
+      return sid && e.season && e.number ? 'e|' + this.canon(sid) + '|' + e.season + '|' + e.number : 'i|' + e.id;
+    }
+    return 'v|' + this.canon(e.id);
   }
 
   /** Grava a posição (síncrono). Devolve a entrada gravada ou `null` se ainda não há o que gravar. */
@@ -389,6 +530,23 @@ export class ResumeStore {
     }
     this.revision++;
     this.store.save(this.key('resume'), d);
+  }
+
+  /**
+   * Tira o título de "Continuar assistindo": a entrada e o progresso em andamento das outras versões (senão a versão
+   * mais antiga apareceria no lugar). Devolve o que saiu, na ordem (a pedida primeiro), para desfazer.
+   */
+  removeObject(id: string): ResumeEntry[] {
+    const ent = this.load().entries;
+    const targets = [id, ...this.peers(id).filter((p) => ent[p] && !ent[p].done)];
+    const removed: ResumeEntry[] = [];
+    for (const t of targets) {
+      const e = ent[t];
+      if (!e) continue;
+      removed.push({ ...e });
+      this.remove(t);
+    }
+    return removed;
   }
 
   restoreEntry(profile: string, entry: ResumeEntry): boolean {

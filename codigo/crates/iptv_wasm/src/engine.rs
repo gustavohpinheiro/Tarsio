@@ -5694,14 +5694,44 @@ impl Engine {
         if self.user.profile_auth_pending { return json!([]); }
         let mut list: Vec<(&String, &Progress)> = self.user.progress.iter().collect();
         list.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(b.0)));
-        Value::Array(
-            list.into_iter()
-                .filter(|(_, progress)| iptv_core::resume::show_continue(progress.pos, Some(progress.dur)))
-                .filter_map(|(id, _)| self.item(id))
-                .filter(|v| v["kind"] != "live")
-                .take(limit)
-                .collect(),
-        )
+        // um objeto por título (versões em listas diferentes): vale a versão mais recente; filme concluído depois em outra
+        // versão tira o título da lista. Episódio agrupa pela série e pelo número (S1E3 da versão A = S1E3 da B).
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out = Vec::new();
+        for (id, progress) in list.into_iter().filter(|(_, progress)| iptv_core::resume::show_continue(progress.pos, Some(progress.dur))) {
+            if out.len() >= limit { break; }
+            let Some(item) = self.item(id) else { continue };
+            if item["kind"] == "live" { continue; }
+            if let Some(group) = self.progress_group(&item) {
+                if !seen.insert(group) { continue; }
+                if item["kind"] == "vod" && self.version_siblings(id).iter().any(|s| self.user.recommendation_history.get(s).is_some_and(|done| done.at > progress.at)) { continue; }
+            }
+            out.push(item);
+        }
+        Value::Array(out)
+    }
+
+    /// Chave do objeto de um item de "continuar assistindo": filme pelo título, episódio pela série e número.
+    fn progress_group(&self, item: &Value) -> Option<String> {
+        let id = item["id"].as_str()?;
+        match item["kind"].as_str()? {
+            "vod" => {
+                let (kind, pos) = *self.store.by_id.get(id)?;
+                Some(format!("v{}", self.version_key(kind, pos)?))
+            }
+            "episode" => {
+                let (kind, pos) = *self.store.by_id.get(item["series"].as_str()?)?;
+                Some(format!("e{}|{}|{}", self.version_key(kind, pos)?, item["season"], item["number"]))
+            }
+            _ => None,
+        }
+    }
+
+    /// Ids das outras versões (fontes) visíveis do mesmo título, sem o próprio id. A página usa para unificar
+    /// progresso de retomada e "assistido" pelo objeto.
+    pub fn version_siblings_of(&self, id: &str) -> Vec<String> {
+        if self.user.profile_auth_pending || !self.allowed_id(id) { return Vec::new(); }
+        self.version_siblings(id).into_iter().filter(|s| self.allowed_id(s)).collect()
     }
 
     pub fn favorites(&self, limit: usize) -> Value {

@@ -76,7 +76,7 @@ export function fillCard(el: HTMLElement, d: CardData, o: CardOpts): void {
 
 /** Dados de cartão de um item do núcleo (progresso vem do armazenamento de retomada, se houver). */
 export function cardOfItem(it: Item, resume?: ResumeStore): CardData {
-  const e = resume?.get(it.id);
+  const e = resume?.objectEntry(it.id);
   let ratio = 0;
   if (e && !e.done) ratio = ratioOf(e);
   else if (it.pos && it.dur) ratio = Math.min(1, it.pos / it.dur);

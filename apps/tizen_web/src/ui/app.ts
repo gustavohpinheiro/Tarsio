@@ -265,6 +265,11 @@ export class App implements Ctx {
     });
     const dev = isDevBrowser();
     this.resume = new ResumeStore(this.store, () => this.nowSec(), () => this.core.raw.anonymous?.() ?? false);
+    // progresso e "assistido" valem pelo objeto: o que se viu em qualquer fonte do mesmo título conta
+    this.resume.setSiblings({
+      of: (id) => { const raw = this.core.raw.version_siblings?.(id); return raw ? JSON.parse(raw) as string[] : []; },
+      epoch: () => this.siblingEpoch,
+    });
     this.net = new Net({ dev, dns: () => this.dnsParamNow() });
     this.modal = new ModalHost(this.stage);
     this.imdb = new ImdbManager({
@@ -1259,6 +1264,8 @@ export class App implements Ctx {
   }
 
   private playGeneration = 0;
+  /** Muda quando as fontes ou o catálogo mudam: o `ResumeStore` descarta as versões que guardou. */
+  private siblingEpoch = '';
   /** Fontes do mesmo título já tentadas nesta reprodução (a oferta da próxima nunca repete). */
   private versionsTried = new Set<string>();
   private inVersionFallback = false;
@@ -1349,6 +1356,8 @@ export class App implements Ctx {
     this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();
+    // as versões do mesmo título mudam com as fontes, catálogo e acesso (perfil, PIN): o que foi guardado vale até lá
+    this.siblingEpoch = sourcesKey + '|' + snap.counts.live + '|' + snap.counts.vod + '|' + snap.counts.series + '|' + (this.core.raw.access_revision?.() ?? '');
     this.entryIndicator.textContent = snap.screen === 'live' ? snap.entry ?? '' : '';
     this.entryIndicator.style.display = this.entryIndicator.textContent ? 'block' : 'none';
     document.body.classList.toggle('has-player', snap.screen === 'player');

@@ -52,14 +52,27 @@ export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
     if (!ctx.core.seriesInfo(it.id)?.loaded) throw new Error('episódios indisponíveis');
     if (ctx.resume.activeProfile() !== activeProfile || (JSON.parse(ctx.core.raw.profiles()) as { auth_pending: boolean }).auth_pending) return;
   }
-  const ids = new Set<string>([it.id]);
+  let siblings: string[] = [];
+  try {
+    const raw = ctx.core.raw.version_siblings?.(it.id);
+    if (raw) siblings = JSON.parse(raw) as string[];
+  } catch { /* sem irmãs */ }
+  const ids = new Set<string>([it.id, ...siblings]);
+  const seriesKeys = [it.id, ...siblings];
   if (it.kind === 'series') {
-    for (const eid of ctx.resume.watchedEpisodeIds(it.id)) ids.add(eid);
-    for (const entry of ctx.resume.all()) if (entry.seriesId === it.id || entry.id.startsWith('ep:' + it.id + ':')) ids.add(entry.id);
+    for (const sid of seriesKeys) {
+      for (const eid of ctx.resume.watchedEpisodeIds(sid)) ids.add(eid);
+      for (const entry of ctx.resume.all()) if (entry.seriesId === sid || entry.id.startsWith('ep:' + sid + ':')) ids.add(entry.id);
+    }
     for (const season of ctx.core.seriesInfo(it.id)?.seasons ?? []) for (const ep of season.episodes) ids.add(ep.id);
   }
-  const user = JSON.parse(ctx.core.raw.user_json()) as { progress?: Record<string, [number, number, number]>; recommendation_history?: Record<string, [number, number, number]> };
-  if (it.kind === 'series') for (const id of Object.keys(user.progress ?? {})) if (id.startsWith('ep:' + it.id + ':')) ids.add(id);
+  const rawUser = ctx.core.raw.user_json?.();
+  const user = (rawUser ? JSON.parse(rawUser) : {}) as { progress?: Record<string, [number, number, number]>; recommendation_history?: Record<string, [number, number, number]> };
+  if (it.kind === 'series') {
+    for (const id of Object.keys(user.progress ?? {})) {
+      if (seriesKeys.some(sid => id.startsWith('ep:' + sid + ':'))) ids.add(id);
+    }
+  }
   const keys = Array.from(ids);
   const snapshot = ctx.resume.snapshotWatched(keys);
   ctx.resume.setWatchedMany(keys, false);
@@ -127,10 +140,22 @@ export function watchedCandidates(ctx: Ctx, kind: Extract<Kind, 'vod' | 'series'
     if (kind === 'series') ids.add(seriesOfEpisodeId(id) ?? id);
     else if (!id.startsWith('ep:')) ids.add(id);
   }
+  const seen = new Set<string>();
   const out: Item[] = [];
   ids.forEach((id) => {
     const it = ctx.core.item(id);
-    if (it && it.kind === kind && ctx.resume.isWatched(id) && (!category || category === '__fav' || it.cat === category)) out.push(it);
+    if (!it || it.kind !== kind || !ctx.resume.isWatched(id) || (category && category !== '__fav' && it.cat !== category)) return;
+    let group = id;
+    try {
+      const raw = ctx.core.raw.version_siblings?.(id);
+      if (raw) {
+        const sibs = JSON.parse(raw) as string[];
+        if (sibs.length) group = [id, ...sibs].sort()[0];
+      }
+    } catch { /* sem irmãs */ }
+    if (seen.has(group)) return;
+    seen.add(group);
+    out.push(it);
   });
   return out;
 }

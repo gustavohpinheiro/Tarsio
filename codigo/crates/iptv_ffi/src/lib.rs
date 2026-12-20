@@ -92,6 +92,8 @@ pub struct Engine {
     access_gate: Mutex<()>,
     /// Perfil (id + 1) desbloqueado pelo PIN no casco web fino (`unlock`); 0 = nenhum. Trocar de perfil bloqueia de novo.
     web_unlocked: AtomicU64,
+    /// Casco web fino: chaves de título por fonte/geração e listas agrupadas já calculadas.
+    web_versions: Mutex<web::versions::VersionCache>,
 }
 
 /// Mudança de acesso em andamento no motor. Ao ser criada invalida os tickets em voo; ao ser
@@ -573,6 +575,7 @@ impl Engine {
             access_revision: AtomicU64::new(0),
             access_gate: Mutex::new(()),
             web_unlocked: AtomicU64::new(0),
+            web_versions: Mutex::default(),
         }))
     }
 
@@ -2771,29 +2774,7 @@ impl Engine {
                 if out.len() >= limit as usize {
                     break;
                 }
-                match r.kind {
-                    CategoryKind::Vod => {
-                        if let Some(v) = st.vod(&r.source_id, &r.item_key)? {
-                            if !Self::category_allowed(st, pid, &r.source_id, CategoryKind::Vod, v.category_id.as_deref()) { continue; }
-                            if let Some(cat) = v.category_id.as_deref().filter(|_| !include_locked) { if st.is_locked(&r.source_id, CategoryKind::Vod, cat)? { continue; } }
-                            out.push(MediaItem::from_vod(v, false, r.position_secs));
-                        }
-                    }
-                    CategoryKind::Series => {
-                        if let Some(e) = st.episode(&r.source_id, &r.item_key)? {
-                            let series = st.series(&r.source_id, &e.series_id)?;
-                            if !series.as_ref().map_or(!st.child_policy(pid)?.child, |s| Self::category_allowed(st, pid, &r.source_id, CategoryKind::Series, s.category_id.as_deref())) { continue; }
-                            if let Some(cat) = series.as_ref().and_then(|s| s.category_id.as_deref()).filter(|_| !include_locked) { if st.is_locked(&r.source_id, CategoryKind::Series, cat)? { continue; } }
-                            let mut m = MediaItem::from_episode(e, &r.source_id, r.position_secs);
-                            if let Some(s) = series {
-                                m.subtitle = Some(s.title);
-                                m.image = s.cover;
-                            }
-                            out.push(m);
-                        }
-                    }
-                    CategoryKind::Live => {}
-                }
+                out.extend(Self::continue_item(st, pid, &r, include_locked)?);
             }
             Ok(out)
         })
@@ -3188,6 +3169,32 @@ impl Engine {
 }
 
 impl Engine {
+    /// Item de "continuar assistindo" de uma linha de progresso (`None` se o item sumiu ou o perfil não o vê).
+    fn continue_item(st: &Store, pid: i64, r: &iptv_store::RecentItem, include_locked: bool) -> Result<Option<MediaItem>, iptv_store::StoreError> {
+        Ok(match r.kind {
+            CategoryKind::Vod => {
+                let Some(v) = st.vod(&r.source_id, &r.item_key)? else { return Ok(None) };
+                if !Self::category_allowed(st, pid, &r.source_id, CategoryKind::Vod, v.category_id.as_deref()) { return Ok(None); }
+                if let Some(cat) = v.category_id.as_deref().filter(|_| !include_locked) { if st.is_locked(&r.source_id, CategoryKind::Vod, cat)? { return Ok(None); } }
+                Some(MediaItem::from_vod(v, false, r.position_secs))
+            }
+            CategoryKind::Series => {
+                let Some(e) = st.episode(&r.source_id, &r.item_key)? else { return Ok(None) };
+                let series = st.series(&r.source_id, &e.series_id)?;
+                if !series.as_ref().map_or(!st.child_policy(pid)?.child, |s| Self::category_allowed(st, pid, &r.source_id, CategoryKind::Series, s.category_id.as_deref())) { return Ok(None); }
+                if let Some(cat) = series.as_ref().and_then(|s| s.category_id.as_deref()).filter(|_| !include_locked) { if st.is_locked(&r.source_id, CategoryKind::Series, cat)? { return Ok(None); } }
+                let mut m = MediaItem::from_episode(e, &r.source_id, r.position_secs);
+                if let Some(s) = series {
+                    m.subtitle = Some(s.title);
+                    m.image = s.cover;
+                }
+                Some(m)
+            }
+            CategoryKind::Live => None,
+        })
+    }
+
+
     fn after_source_added(&self) {
         let s = self.rt.snapshot();
         if s.screen == Screen::Onboarding

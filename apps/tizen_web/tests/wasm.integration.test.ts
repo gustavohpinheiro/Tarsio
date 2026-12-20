@@ -49,6 +49,8 @@ interface Eng {
   enable_all_sources(): void;
   versions(id: string): string;
   choose_version(id: string): void;
+  version_siblings(id: string): string;
+  continue_watching(limit: number): string;
   items_page(kind: string, cat: string, off: number, lim: number): string;
   search(q: string, limit: number): string;
   channel_by_number(n: number): string | undefined;
@@ -215,6 +217,37 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     expect(JSON.parse(e.versions(first.items[0].id))).toHaveLength(1);
     e.enable_all_sources();
     expect(JSON.parse(e.versions(first.items[0].id))).toHaveLength(2);
+  });
+  it('retomada e assistido valem pelo objeto: version_siblings do wasm unifica o ResumeStore e o continuar assistindo', () => {
+    const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.load_m3u('a', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title="F",Outro (2019)\nhttp://x/movie/c.mp4\n'), null);
+    e.load_m3u('b', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) DUB\nhttp://y/movie/b.mp4\n'), null);
+    const first = JSON.parse(e.items_page('vod', '', 0, 10)).items[0].id as string;
+    const [a, b] = (JSON.parse(e.versions(first)) as { id: string; source: string }[]).sort((x, y) => x.source.localeCompare(y.source)).map((v) => v.id);
+    expect(JSON.parse(e.version_siblings(a))).toEqual([b]);
+    expect(JSON.parse(e.version_siblings('nao-existe'))).toEqual([]);
+    const clock = { now: 1000 };
+    const resume = new ResumeStore(new Store(new MemoryKV()), () => clock.now);
+    resume.setSiblings({ of: (id) => JSON.parse(e.version_siblings(id)) as string[], epoch: () => 'catalogo-1' });
+    const play = (id: string, pos: number): void => {
+      resume.save({ id, kind: 'vod', name: 'Filme' }, pos, 600);
+      e.set_progress(id, pos, 600, clock.now);
+    };
+    play(a, 100);
+    clock.now = 2000;
+    play(b, 250);
+    // um cartão só, da versão mais recente, no app e no núcleo; o detalhe de qualquer versão retoma de 250 s
+    expect(resume.continueList().map((x) => `${x.id}@${x.pos}`)).toEqual([`${b}@250`]);
+    expect((JSON.parse(e.continue_watching(10)) as { id: string }[]).map((x) => x.id)).toEqual([b]);
+    expect(resume.objectEntry(a)?.pos).toBe(250);
+    // marcar assistido numa versão vale para a outra, e desmarcar limpa as duas
+    clock.now = 3000;
+    resume.setWatched(a, true);
+    expect(resume.isWatched(b)).toBe(true);
+    expect(resume.continueList()).toEqual([]);
+    resume.setWatched(b, false);
+    expect(resume.isWatched(a)).toBe(false);
   });
   it('oculta e reordena categorias em lote e volta a mostrá-las', () => {
     const { Engine } = createRequire(import.meta.url)(glue) as { Engine: new () => Eng };

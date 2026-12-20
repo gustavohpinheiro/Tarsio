@@ -112,6 +112,39 @@ fn titulo_igual_em_duas_listas_vira_um_objeto_com_favorito_e_voto_compartilhados
 }
 
 #[test]
+fn continuar_assistindo_e_irmas_valem_pelo_objeto_igual_ao_nativo() {
+    let mut e = Engine::new();
+    let list = |u: &str| format!("#EXTM3U\n#EXTINF:-1 group-title=\"F\",Arvore (2020) HD\n{u}\n#EXTINF:-1 group-title=\"F\",Outro (2019)\n{u}2\n");
+    e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    let first = page(&e, "vod", "", 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
+    let versions = e.versions(&first).unwrap();
+    let pick = |s: &str| versions.as_array().unwrap().iter().find(|v| v["source"] == s).unwrap()["id"].as_str().unwrap().to_string();
+    let (a, b) = (pick("a"), pick("b"));
+    // irmãs: as outras versões, sem o próprio id; "Outro" tem versões também (mesma chave nas duas listas)
+    assert_eq!(e.version_siblings_of(&a), vec![b.clone()]);
+    assert_eq!(e.version_siblings_of(&b), vec![a.clone()]);
+    assert!(e.version_siblings_of("nao-existe").is_empty());
+    // 100 s na versão da lista A; depois 250 s na da B: o título aparece uma vez, com a mais recente
+    e.set_progress(&a, 100, 600, 1000);
+    assert_eq!(e.continue_watching(10).as_array().unwrap().len(), 1);
+    e.set_progress(&b, 250, 600, 2000);
+    let cont = e.continue_watching(10);
+    assert_eq!(cont.as_array().unwrap().len(), 1, "sem duplicar o título: {cont}");
+    assert_eq!(cont[0]["id"], b.as_str());
+    // concluir uma versão depois tira o título da lista; assistir de novo (depois) o devolve
+    e.set_progress(&a, 590, 600, 3000);
+    assert!(e.continue_watching(10).as_array().unwrap().is_empty());
+    e.set_progress(&b, 300, 600, 4000);
+    let cont = e.continue_watching(10);
+    assert_eq!(cont.as_array().unwrap().len(), 1);
+    assert_eq!(cont[0]["id"], b.as_str());
+    // desligar uma lista tira a versão dela das irmãs
+    e.set_source_enabled("b", false).unwrap();
+    assert!(e.version_siblings_of(&a).is_empty());
+}
+
+#[test]
 fn favorito_e_voto_do_objeto_nao_dependem_do_indice_ja_pronto() {
     let mut e = Engine::new();
     let list = |u: &str| format!("#EXTM3U

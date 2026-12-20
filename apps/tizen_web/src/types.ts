@@ -482,6 +482,8 @@ export interface EngineApi {
   source_enabled(source: string): boolean;
   versions(id: string): string;
   choose_version(id: string): void;
+  /** Ids (JSON) das outras versões visíveis do mesmo título, sem o próprio id (progresso e "assistido" valem pelo objeto). */
+  version_siblings?(id: string): string;
   source_counts(source: string): string;
   set_source_enabled(source: string, enabled: boolean): void;
   use_only_source(source: string): void;

@@ -746,6 +746,25 @@ impl Store {
             != 0)
     }
 
+    /// Categoria está oculta?
+    pub fn is_hidden(
+        &self,
+        source_id: &str,
+        kind: CategoryKind,
+        category_id: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT hidden FROM categories WHERE source_id = ?1 AND kind = ?2 AND id = ?3",
+                params![source_id, cat_kind_str(kind), category_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            != 0)
+    }
+
     // ---------------------------------------------------------------- páginas
 
     /// Consulta paginada genérica sobre a geração atual da fonte.
@@ -918,9 +937,24 @@ impl Store {
         &self,
         kind: CategoryKind,
         cols: (&str, usize),
+        q: (&str, Option<&str>, Option<&str>, usize),
+        opts: PageOpts,
+        allowed_categories: Option<&[String]>,
+        map: fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<CursorPage<T>> {
+        self.page_after_locked(kind, cols, q, opts, allowed_categories, false, map)
+    }
+
+    /// Como `page_after`, com `allow_locked` (sessão já liberada pelo PIN: categorias bloqueadas entram).
+    #[allow(clippy::too_many_arguments)]
+    fn page_after_locked<T>(
+        &self,
+        kind: CategoryKind,
+        cols: (&str, usize),
         (source_id, category, after, limit): (&str, Option<&str>, Option<&str>, usize),
         opts: PageOpts,
         allowed_categories: Option<&[String]>,
+        allow_locked: bool,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<CursorPage<T>> {
         let cur = after
@@ -937,7 +971,7 @@ impl Store {
             category,
             Start::After(cur.as_ref()),
             limit,
-            false,
+            allow_locked,
             opts,
             allowed_categories,
             map,
@@ -1038,6 +1072,44 @@ impl Store {
     pub fn series_page_after_for_profile(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize, opts: PageOpts) -> Result<CursorPage<Series>> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
         self.page_after(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), (source_id, category, after, limit), opts, allowed.as_deref(), series_from_row)
+    }
+
+    /// Canais depois do cursor, para o perfil e com `allow_locked` (sessão liberada pelo PIN). Varredura do casco web fino.
+    pub fn channels_page_after_for_profile_ex(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize, allow_locked: bool) -> Result<CursorPage<Channel>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Live)?;
+        self.page_after_locked(CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), (source_id, category, after, limit), PageOpts::default(), allowed.as_deref(), allow_locked, channel_from_row)
+    }
+
+    /// Filmes depois do cursor, para o perfil e com `allow_locked` (sessão liberada pelo PIN). Varredura do casco web fino.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vod_page_after_for_profile_ex(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize, opts: PageOpts, allow_locked: bool) -> Result<CursorPage<Vod>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Vod)?;
+        self.page_after_locked(CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), (source_id, category, after, limit), opts, allowed.as_deref(), allow_locked, vod_from_row)
+    }
+
+    /// Séries depois do cursor, para o perfil e com `allow_locked` (sessão liberada pelo PIN). Varredura do casco web fino.
+    #[allow(clippy::too_many_arguments)]
+    pub fn series_page_after_for_profile_ex(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&str>, limit: usize, opts: PageOpts, allow_locked: bool) -> Result<CursorPage<Series>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
+        self.page_after_locked(CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), (source_id, category, after, limit), opts, allowed.as_deref(), allow_locked, series_from_row)
+    }
+
+    /// Títulos da geração atual da fonte, na ordem de `position` e depois de `after_position`, sem filtro de
+    /// categoria, perfil nem bloqueio: `(position, título, ano)` (canais: nome e sem ano). Só para achar
+    /// títulos repetidos (versões) sem decodificar as linhas inteiras.
+    pub fn title_scan(&self, source_id: &str, kind: CategoryKind, after_position: i64, limit: usize) -> Result<Vec<(i64, String, Option<i32>)>> {
+        let (table, title, year) = match kind {
+            CategoryKind::Live => ("channels", "name", "NULL"),
+            CategoryKind::Vod => ("vod", "title", "year"),
+            CategoryKind::Series => ("series", "title", "NULL"),
+        };
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT position, {title}, {year} FROM {table}
+             WHERE source_id = ?1 AND generation = (SELECT generation FROM sources WHERE id = ?1) AND position > ?2
+             ORDER BY position LIMIT ?3"
+        ))?;
+        let rows = st.query_map(params![source_id, after_position, limit as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i32>>(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Página de filmes por deslocamento, restrita às categorias liberadas ao perfil infantil.
