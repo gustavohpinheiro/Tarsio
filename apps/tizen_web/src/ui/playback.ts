@@ -49,6 +49,10 @@ export interface PlaybackDeps {
   tizen?: boolean;
   /** Relógio em ms (injetável nos testes). */
   nowMs?: () => number;
+  /** A revisão de acesso mudou (troca de perfil, trava): quem transmite para o Chromecast reconfere já. */
+  onAccessChanged?: () => void;
+  /** Há transmissão para o Chromecast em andamento? Então nenhuma prévia abre (o provedor já tem a conexão do Chromecast). */
+  castActive?: () => boolean;
 }
 
 /** Reprodução aguardando a escolha "Continuar / Do início". */
@@ -383,6 +387,9 @@ export class PlaybackController implements PlayerPort {
     return info?.seasons ? stepEpisode(info.seasons, id, dir) : { item: null, edge: 'unknown' };
   }
 
+  /** A reprodução atual é um programa passado (catch-up), não o item ao vivo? */
+  isCatchup(): boolean { return this.catchup; }
+
   /** Há vídeo aberto no player (tocando, pausado, carregando): o servidor do provedor já está ocupado com ele. */
   providerBusy(): boolean {
     return this.state === 'playing' || this.state === 'paused' || this.state === 'buffering' || this.state === 'loading';
@@ -582,6 +589,7 @@ export class PlaybackController implements PlayerPort {
     const revision = this.d.core.raw.access_revision?.();
     if (revision === undefined || revision === this.accessRevision) return;
     this.accessRevision = revision;
+    this.d.onAccessChanged?.();
     if (!this.currentId) return;
     try { this.d.core.playbackRequest(this.currentId); }
     catch { this.stopAll(true); }
@@ -589,6 +597,7 @@ export class PlaybackController implements PlayerPort {
 
   /** Prévia de um canal numa caixa da tela (sem sessão do núcleo). */
   preview(itemId: string, rect: Rect): void {
+    if (this.d.castActive?.()) return; // o Chromecast já ocupa a conexão do provedor
     let req: PlayRequest;
     try {
       req = this.d.core.playbackRequest(itemId);

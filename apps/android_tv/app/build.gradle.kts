@@ -239,6 +239,12 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     // Reprodução pela pilha OkHttp: permite DNS próprio (DoH/UDP) e redirecionamentos entre hosts.
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    // Chromecast: CastPlayer do Media3 + framework de transmissão do Play Services (Maven do Google).
+    // O CastContext só é criado sob demanda e tolera aparelho sem Play Services (ver `cast/`).
+    implementation("androidx.media3:media3-cast:$media3")
+    implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
+    // Superclasse AppCompatDialog do MediaRouteChooserDialog (já vem no runtime pelo mediarouter).
+    implementation("androidx.appcompat:appcompat:1.6.1")
     val okhttp = "4.12.0"
     implementation("com.squareup.okhttp3:okhttp:$okhttp")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:$okhttp")
@@ -252,6 +258,8 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     testImplementation("junit:junit:4.13.2")
+    // `org.json` real nos testes de unidade (o android.jar de teste só tem stubs).
+    testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:$okhttp")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
 }

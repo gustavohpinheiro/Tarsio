@@ -4,6 +4,7 @@ import type { LogicalKey } from '../../input/keys';
 import type { EpisodeMeta, Item, MediaMetadata, SeasonMeta } from '../../types';
 import type { SeriesInfo } from '../../core/engine';
 import { openTrailer } from '../../core/trailer';
+import { castButtonMode } from '../../core/cast';
 import type { Ctx, Screen } from '../ctx';
 import { clear, h, ICONS } from '../dom';
 import { lazyImg, releaseImages } from '../img';
@@ -90,6 +91,8 @@ export class DetailScreen implements Screen {
   private info: SeriesInfo | null = null;
   private meta: MediaMetadata | null = null;
   private btnIdx = 0;
+  private castKey = '';
+  private unsubCast: (() => void) | undefined;
   private castIdx = 0;
   private actorPending = false;
   private actorView: VirtualView<Item> | null = null;
@@ -142,10 +145,15 @@ export class DetailScreen implements Screen {
     this.alive = true;
     if (!this.ctl || this.ctl.signal.aborted) this.ctl = new AbortController();
     this.actorView?.refreshVisible();
+    // o botão Transmitir aparece/some quando o casco avisa aparelhos ou sessão (o framework inicia sob demanda)
+    this.unsubCast?.();
+    this.unsubCast = this.ctx.cast?.onChange(() => { if (this.alive && this.castSig() !== this.castKey) this.render(); });
   }
 
   onHide(): void {
     this.alive = false;
+    this.unsubCast?.();
+    this.unsubCast = undefined;
     this.clearSeasonTimer();
     this.ctl?.abort();
     releaseImages(this.el);
@@ -290,6 +298,20 @@ export class DetailScreen implements Screen {
     return (this.meta?.cast ?? []).slice(0, MAX_CAST);
   }
 
+  private castSig(): string {
+    return this.item.kind === 'vod' ? castButtonMode(this.ctx.cast, this.item.id) : '';
+  }
+
+  /** Transmite o filme (retomando de onde parou) ou pára a transmissão em andamento. */
+  private castHere(casting: boolean): void {
+    const cast = this.ctx.cast;
+    if (!cast) return;
+    if (casting) { cast.stop(); return; }
+    const pb = this.ctx.playback;
+    const entry = pb.resumeEntryFor(this.item.id);
+    this.ctx.castItem?.(this.item.id, entry ? entry.pos * 1000 : 0, () => { if (pb.providerBusy()) pb.stopAll(); });
+  }
+
   private buttons(): DetailButton[] {
     const b: DetailButton[] = [];
     if (this.ctx.core.raw.versions) {
@@ -329,6 +351,10 @@ export class DetailScreen implements Screen {
         b.push({ label: tr('detail.continue_from', fmtDuration(pos)), primary: true, run: () => this.ctx.playItem(this.item.id, 'resume') });
         b.push({ label: tr('detail.from_start'), run: () => this.ctx.playItem(this.item.id, 'start') });
       } else b.push({ label: tr('detail.watch'), primary: true, run: () => this.ctx.playItem(this.item.id, 'start') });
+      // Transmitir: só com a ponte do casco (Android) e aparelho na rede; no Tizen e no navegador nunca aparece
+      const castMode = castButtonMode(this.ctx.cast, this.item.id);
+      this.castKey = this.castSig();
+      if (castMode !== 'hidden') b.push({ label: tr(castMode === 'stop' ? 'cast.stop' : 'cast.button'), run: () => this.castHere(castMode === 'stop') });
     }
     if (this.meta?.trailer_youtube_key) {
       const key = this.meta.trailer_youtube_key;

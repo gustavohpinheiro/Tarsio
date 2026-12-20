@@ -9,3 +9,5 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+# Chromecast: o Play Services instancia o provedor de opcoes pelo nome (so o manifesto o referencia).
+-keep class io.github.gustavohpinheiro.tarsio.cast.TarsioCastOptionsProvider { *; }

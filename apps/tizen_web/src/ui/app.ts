@@ -31,8 +31,10 @@ import { androidBridge } from '../player/android';
 import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
 import { routeVoiceCommand } from '../input/voice';
 import { voiceSupported } from '../input/dictation';
+import { CastClient, type CastNotice } from '../core/cast';
+import { altUrlForItem } from '../core/altserver';
 import { withVoiceNotice } from './voice-notice';
-import type { Item, Snapshot, SourceRecord } from '../types';
+import type { Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
@@ -138,6 +140,8 @@ export class App implements Ctx {
     return true;
   }
   private readonly bootClock = performance.now();
+  /** Chromecast: só é útil onde o casco tem a ponte `TarsioCast` (Android); no Tizen e no navegador nunca há botão. */
+  readonly cast = new CastClient(undefined, (n) => this.castNotice(n));
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
   private maintenanceRunning = false;
@@ -427,6 +431,8 @@ export class App implements Ctx {
         return { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} };
       },
       tizen: isTizen(),
+      onAccessChanged: () => this.cast.revalidate(),
+      castActive: () => this.cast.isCasting(),
     });
     images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);
     const metaNow = (id: string) => this.core.metadataGet(id, this.nowSec());
@@ -1064,6 +1070,34 @@ export class App implements Ctx {
     const r = this.voiceGeneration === this.navigationGeneration;
     this.voiceGeneration = -1;
     return r;
+  }
+
+  /**
+   * Chromecast: o núcleo autoriza no lado nativo (mesmo caminho de `playback_request`/`confirm_playback`); aqui só se
+   * descreve o item. O URL do stream não é registrado nem mostrado. Quem chama (player/detalhe) recebe `onStarted` quando o
+   * casco aceitou, o que já pôs o player local para parar.
+   */
+  castItem(id: string, startMs = 0, onStarted?: () => void): void {
+    if (!this.cast.canCast()) return;
+    let req: PlayRequest;
+    try { req = this.core.playbackRequest(id); } catch { this.toast(tr('cast.denied')); return; }
+    const item = this.core.item(id);
+    const live = req.live === true;
+    // o Chromecast não toca MPEG-TS cru: ao vivo (Xtream) vai em HLS quando o núcleo sabe converter, como no player local
+    const base = (live ? this.core.raw?.xtream_live_format?.(req.url, 'hls') : undefined) ?? req.url;
+    const p = this.prefs();
+    const url = altUrlForItem(base, id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
+    const outcome = this.cast.start({ id, startMs: live ? 0 : startMs, title: item?.name ?? req.name ?? '', image: item?.cover || item?.logo || '', url }, onStarted);
+    if (outcome === 'ok') { const name = this.cast.getState().name; if (name) this.toast(tr('cast.to', name)); }
+    else if (outcome === 'denied') this.toast(tr('cast.denied'));
+    else if (outcome === 'unavailable') this.toast(tr('cast.unavailable'));
+    else if (outcome === 'error') this.toast(tr('cast.error'));
+  }
+
+  private castNotice(n: CastNotice): void {
+    if (n === 'access') this.toast(tr('cast.access'));
+    else if (n === 'denied') this.toast(tr('cast.denied'));
+    else if (n === 'error') this.toast(tr('cast.error'));
   }
 
   private navigateTo(route: Route): void {
