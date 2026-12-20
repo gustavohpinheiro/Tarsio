@@ -409,7 +409,7 @@ export class DetailScreen implements Screen {
     }
     if (this.item.kind === 'vod') {
       // o progresso vale para o objeto: o da versão mais recente (de qualquer fonte do mesmo título)
-      const e = this.ctx.resume.objectEntry(this.item.id);
+      const e = typeof this.ctx.resume.objectEntry === 'function' ? this.ctx.resume.objectEntry(this.item.id) : this.ctx.resume.get(this.item.id);
       const pos = e ? (e.done ? 0 : e.pos) : (this.item.pos ?? 0);
       if (pos >= MIN_RESUME_SEC) {
         b.push({ label: tr('detail.continue_from', fmtDuration(pos)), primary: true, run: () => this.ctx.playItem(this.item.id, 'resume') });

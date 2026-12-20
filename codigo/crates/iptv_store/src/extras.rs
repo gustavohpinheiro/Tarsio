@@ -360,6 +360,11 @@ impl Store {
 
     /// Canal de número `number` (o primeiro, pela ordem da lista). Respeita categorias ocultas.
     pub fn channel_by_number(&self, source_id: &str, number: u32) -> Result<Option<Channel>> {
+        self.channel_by_number_ex(source_id, number, false)
+    }
+
+    pub fn channel_by_number_ex(&self, source_id: &str, number: u32, allow_locked: bool) -> Result<Option<Channel>> {
+        let cat_filter = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
         Ok(self
             .conn
             .query_row(
@@ -370,7 +375,7 @@ impl Store {
                        AND (ch.category_id IS NULL OR NOT EXISTS (
                          SELECT 1 FROM categories c
                          WHERE c.source_id = ch.source_id AND c.kind = 'live'
-                           AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
+                           AND c.id = ch.category_id AND {cat_filter}))
                      ORDER BY ch.position LIMIT 1"
                 ),
                 params![source_id, number],
@@ -471,16 +476,14 @@ impl Store {
             params![source_id, id, cover, plot, year, duration_secs],
         )?;
         if year.is_some() {
-            // o ano novo muda a chave de nota do filme
+            // o ano novo muda a chave de nota e a chave exata de versão (`tkey`) do filme
             if let Some(v) = self.vod(source_id, id)? {
+                let rkey = iptv_ratings::item_key(&v.title, v.year).unwrap_or_default();
+                let tkey = iptv_core::versions::stable_tkey(CategoryKind::Vod, &v.title, v.year);
                 self.conn.execute(
-                    "UPDATE vod SET rkey = ?3 WHERE source_id = ?1 AND id = ?2
+                    "UPDATE vod SET rkey = ?3, tkey = ?4 WHERE source_id = ?1 AND id = ?2
                      AND generation = (SELECT generation FROM sources WHERE id = ?1)",
-                    params![
-                        source_id,
-                        id,
-                        iptv_ratings::item_key(&v.title, v.year).unwrap_or_default()
-                    ],
+                    params![source_id, id, rkey, tkey],
                 )?;
             }
         }

@@ -151,7 +151,7 @@ struct Inner {
     next_job: AtomicU64,
     running: (Mutex<usize>, Condvar),
     listener: Mutex<Option<Listener>>,
-    persist_tx: Mutex<Sender<Effect>>,
+    persist_tx: Mutex<Sender<PersistItem>>,
     /// Fontes com atualização em andamento.
     busy: Mutex<BTreeSet<String>>,
     /// Último erro por fonte (limpo quando uma atualização termina bem).
@@ -172,6 +172,12 @@ struct Inner {
     epg_hold_until: AtomicI64,
     /// Trava por fonte do parcial do guia.
     epg_locks: Arc<epg_partial::SourceLocks>,
+}
+
+/// Item na fila ordenada de persistência (`iptv-persist`).
+enum PersistItem {
+    Effect(Effect),
+    Flush(Sender<()>),
 }
 
 /// Executor. Barato de clonar (contagem de referências).
@@ -207,7 +213,7 @@ impl Runtime {
         // thread (`spawn_upgrades`): abrir o app nunca espera por eles
         let writer = Store::open_deferred(db_path)?;
         let reader = Store::open_deferred(db_path)?;
-        let (tx, rx) = channel::<Effect>();
+        let (tx, rx) = channel::<PersistItem>();
         let inner = Arc::new(Inner {
             access_generation: AtomicU64::new(0),
             access_changing: AtomicUsize::new(0),
@@ -241,10 +247,17 @@ impl Runtime {
         std::thread::Builder::new()
             .name("iptv-persist".into())
             .spawn(move || {
-                while let Ok(fx) = rx.recv() {
+                while let Ok(item) = rx.recv() {
                     let Some(inner) = weak.upgrade() else { break };
-                    inner.persist(fx);
-                    inner.job_done_marker();
+                    match item {
+                        PersistItem::Effect(fx) => {
+                            inner.persist(fx);
+                            inner.job_done_marker();
+                        }
+                        PersistItem::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
                 }
             })
             .map_err(|e| RuntimeError::Io(e.to_string()))?;
@@ -671,6 +684,7 @@ impl Runtime {
 
     /// Importa uma lista M3U a partir de bytes (arquivo escolhido pelo usuário).
     pub fn import_m3u_bytes(&self, source: &Source, bytes: &[u8]) -> Result<RefreshStats> {
+        self.inner.flush_persist();
         let profile = self.snapshot().profile.id.parse().unwrap_or(1);
         if lock(&self.inner.reader).child_policy(profile).map_or(true, |p| p.child) {
             return Err(iptv_store::StoreError::Locked.into());
@@ -1435,7 +1449,7 @@ impl Inner {
             }
             fx @ (Effect::PersistSettings(_) | Effect::PersistSources(_)) => {
                 *lock(&self.running.0) += 1;
-                if lock(&self.persist_tx).send(fx).is_err() {
+                if lock(&self.persist_tx).send(PersistItem::Effect(fx)).is_err() {
                     self.job_done_marker();
                 }
             }
@@ -1470,6 +1484,13 @@ impl Inner {
     }
 
     // ------------------------------------------------------------- persistência
+
+    fn flush_persist(&self) {
+        let (done_tx, done_rx) = channel();
+        if lock(&self.persist_tx).send(PersistItem::Flush(done_tx)).is_ok() {
+            let _ = done_rx.recv();
+        }
+    }
 
     fn persist(&self, fx: Effect) {
         let mut w = lock(&self.writer);

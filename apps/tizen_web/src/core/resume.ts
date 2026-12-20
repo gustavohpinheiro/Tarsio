@@ -89,6 +89,31 @@ export function seriesOfEpisodeId(episodeId: string): string | null {
   return i > 0 ? rest.slice(0, i) : null;
 }
 
+/** Extrai o id cru de um id qualificado (`vsrc:<len_utf8>:<fonte>:<id_cru>`), ou `null`. */
+export function decodeVsrcRawId(id: string): string | null {
+  if (!id.startsWith('vsrc:')) return null;
+  const rest = id.slice(5);
+  const colon = rest.indexOf(':');
+  if (colon <= 0) return null;
+  const len = Number(rest.slice(0, colon));
+  if (!Number.isInteger(len) || len < 0) return null;
+  const tail = rest.slice(colon + 1);
+  let bytes = 0;
+  let i = 0;
+  while (i < tail.length && bytes < len) {
+    const cp = tail.charCodeAt(i);
+    if (cp < 0x80) bytes += 1;
+    else if (cp < 0x800) bytes += 2;
+    else if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < tail.length) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+    i++;
+  }
+  if (bytes !== len || tail.charAt(i) !== ':') return null;
+  return tail.slice(i + 1);
+}
+
 /** Id da série a partir do id do episódio (`ep:<série>:<n>`; a série pode conter ':'). */
 export function seriesIdOfEpisode(episodeId: string, exists: (seriesId: string) => boolean): string | null {
   if (!episodeId.startsWith('ep:')) return null;
@@ -160,10 +185,25 @@ export class ResumeStore {
     return list;
   }
 
-  /** Representante estável do objeto (o menor id entre as versões). */
+  /** Id cru correspondente a `id` quando `id` é `vsrc:...` (ou `null` se não houver correspondência). */
+  private rawLegacyAlias(id: string): string | null {
+    const raw = decodeVsrcRawId(id);
+    if (!raw) return null;
+    if (!this.resolver) return raw;
+    return this.sib(raw).indexOf(id) >= 0 ? raw : null;
+  }
+
+  private seriesIdsFor(seriesId: string): string[] {
+    const raw = this.rawLegacyAlias(seriesId);
+    return raw ? [seriesId, raw] : [seriesId];
+  }
+
+  /** Representante estável do objeto (o menor id entre as versões, incluindo o id cru legado quando houver). */
   private canon(id: string): string {
-    const s = this.sib(id);
-    return s.length ? [id, ...s].sort()[0] : id;
+    const list = [id, ...this.sib(id)];
+    const raw = this.rawLegacyAlias(id);
+    if (raw) list.push(raw);
+    return list.length > 1 ? list.sort()[0] : id;
   }
 
   /**
@@ -178,9 +218,16 @@ export class ResumeStore {
       for (const k of Object.keys(this.load().entries)) data.add(k);
       const map = new Map<string, string[]>();
       for (const d of data) {
-        for (const m of [d, ...this.sib(d)]) {
+        const targets = [d, ...this.sib(d)];
+        const raw = this.rawLegacyAlias(d);
+        if (raw) targets.push(raw);
+        for (const m of targets) {
           const l = map.get(m);
-          if (l) l.push(d); else map.set(m, [d]);
+          if (l) {
+            if (l.indexOf(d) < 0) l.push(d);
+          } else {
+            map.set(m, [d]);
+          }
         }
       }
       this.peerIndex = { revision: this.revision, map };
@@ -304,24 +351,33 @@ export class ResumeStore {
     if (this.manualSet().has(id)) return true;
     const e = this.load().entries[id];
     if (e && e.done) return true;
-    const t = this.totalsMap()[id];
-    return !!t && this.watchedCount(id) >= t;
+    const t = this.seriesTotal(id);
+    return t > 0 && this.watchedCount(id) >= t;
   }
 
   /** Episódios assistidos de uma série (varre só os assistidos, nunca o catálogo). */
   watchedCount(seriesId: string): number {
-    const prefix = 'ep:' + seriesId + ':';
-    let n = 0;
-    this.manualSet().forEach((id) => {
-      if (id.startsWith(prefix)) n++;
-    });
+    const seen = new Set<string>();
     const ent = this.load().entries;
-    for (const id of Object.keys(ent)) if (ent[id].done && id.startsWith(prefix) && !this.manualSet().has(id)) n++;
-    return n;
+    for (const sid of this.seriesIdsFor(seriesId)) {
+      const prefix = 'ep:' + sid + ':';
+      this.manualSet().forEach((id) => {
+        if (id.startsWith(prefix)) seen.add(id);
+      });
+      for (const id of Object.keys(ent)) {
+        const e = ent[id];
+        if (e.done && (id.startsWith(prefix) || e.seriesId === sid)) seen.add(id);
+      }
+    }
+    return seen.size;
   }
 
   seriesTotal(seriesId: string): number {
-    return this.totalsMap()[seriesId] ?? 0;
+    const totals = this.totalsMap();
+    for (const sid of this.seriesIdsFor(seriesId)) {
+      if (totals[sid] !== undefined) return totals[sid];
+    }
+    return 0;
   }
 
   setSeriesTotal(seriesId: string, total: number): void {
@@ -355,15 +411,17 @@ export class ResumeStore {
 
   /** Ids de episódios assistidos de uma série (marcados ou concluídos). */
   watchedEpisodeIds(seriesId: string): string[] {
-    const prefix = 'ep:' + seriesId + ':';
     const out = new Set<string>();
-    this.manualSet().forEach((id) => {
-      if (id.startsWith(prefix)) out.add(id);
-    });
     const ent = this.load().entries;
-    for (const id of Object.keys(ent)) {
-      const e = ent[id];
-      if (e.done && (id.startsWith(prefix) || e.seriesId === seriesId)) out.add(id);
+    for (const sid of this.seriesIdsFor(seriesId)) {
+      const prefix = 'ep:' + sid + ':';
+      this.manualSet().forEach((id) => {
+        if (id.startsWith(prefix)) out.add(id);
+      });
+      for (const id of Object.keys(ent)) {
+        const e = ent[id];
+        if (e.done && (id.startsWith(prefix) || e.seriesId === sid)) out.add(id);
+      }
     }
     return Array.from(out);
   }
@@ -387,10 +445,17 @@ export class ResumeStore {
     for (const id of Object.keys(ent)) {
       if (ent[id].done) touch(id, this.watchedTimestamp(id), ++seq);
     }
+    // Se uma série foi gravada com id cru antes de ganhar `vsrc:`, resolve para a cópia `vsrc:` correspondente.
+    const resolveTarget = (id: string): string => {
+      if (!this.resolver || id.startsWith('vsrc:')) return id;
+      const sibs = this.sib(id);
+      const vsrcMatch = sibs.find((s) => decodeVsrcRawId(s) === id);
+      return vsrcMatch ?? id;
+    };
     const seen = new Set<string>();
     return Array.from(map.entries())
       .sort((a, b) => b[1].at - a[1].at || b[1].order - a[1].order)
-      .map(([id, v]) => ({ id, at: v.at }))
+      .map(([id, v]) => ({ id: resolveTarget(id), at: v.at }))
       // versões do mesmo título contam uma vez (a mais recente)
       .filter(({ id }) => {
         const group = this.canon(id);

@@ -23,14 +23,25 @@ pub(crate) mod versions;
 use iptv_core::model::SourceKind;
 use versions::{decode_source_id, raw_cat_for_source, web_cat_id};
 
-fn encode_multi_cursor(source_idx: usize, cur: &iptv_store::Cursor) -> String {
-    format!("m{source_idx}:{}", cur.encode())
+fn cursor_tag(qkey: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in qkey.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
-fn decode_multi_cursor(s: &str) -> Option<(usize, iptv_store::Cursor)> {
+fn encode_multi_cursor(qkey: &str, source_idx: usize, cur: &iptv_store::Cursor) -> String {
+    format!("m{:016x}:{source_idx}:{}", cursor_tag(qkey), cur.encode())
+}
+
+fn decode_multi_cursor(s: &str) -> Option<(u64, usize, iptv_store::Cursor)> {
     let rest = s.strip_prefix('m')?;
+    let (tag_s, rest) = rest.split_once(':')?;
     let (idx_s, cur_s) = rest.split_once(':')?;
-    Some((idx_s.parse().ok()?, iptv_store::Cursor::decode(cur_s)?))
+    let tag = u64::from_str_radix(tag_s, 16).ok()?;
+    Some((tag, idx_s.parse().ok()?, iptv_store::Cursor::decode(cur_s)?))
 }
 
 /// Resposta com tipo (ver o contrato no cabeçalho do módulo).
@@ -382,12 +393,14 @@ impl Engine {
         self.ensure_versions_bg();
         let versions_ready = self.web_versions_ready();
         let counts = {
-            let sources = self.web_sources();
-            if sources.is_empty() {
+            let sources_kind = self.web_sources_with_kind();
+            if sources_kind.is_empty() {
                 (0, 0, 0)
             } else {
                 // a assinatura traz a geração de cada fonte: atualizar uma lista invalida a contagem sozinha
-                let key = format!("{}|{pid}|{}", self.web_signature(&sources), self.access_revision());
+                let sources: Vec<String> = sources_kind.iter().map(|(s, _)| s.clone()).collect();
+                let signature = self.web_signature(&sources);
+                let key = format!("{signature}|{pid}|{}", self.access_revision());
                 if let Some(cached) = self.web_counts_get(&key) {
                     cached
                 } else {
@@ -396,8 +409,17 @@ impl Engine {
                     let extra_series = self.web_extra_locked_raw(CategoryKind::Series);
                     let c = self.rt.read(|d| {
                         let sum = |k, extra: &[String]| {
-                            let scope = iptv_store::MultiSourceScope { extra_locked_categories: extra, ..Default::default() };
-                            sources.iter().map(|src| d.count_items_multi(Some(pid), k, src, None, PageOpts::default(), false, &scope).unwrap_or(0)).sum::<usize>()
+                            sources_kind
+                                .iter()
+                                .map(|(src, sk)| {
+                                    let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { extra };
+                                    let scope = iptv_store::MultiSourceScope {
+                                        extra_locked_categories: extra_src,
+                                        ..Default::default()
+                                    };
+                                    d.count_items_multi(Some(pid), k, src, None, PageOpts::default(), false, &scope).unwrap_or(0)
+                                })
+                                .sum::<usize>()
                         };
                         (sum(CategoryKind::Live, &extra_live), sum(CategoryKind::Vod, &extra_vod), sum(CategoryKind::Series, &extra_series))
                     });
@@ -462,7 +484,7 @@ impl Engine {
             // importação de configuração (fontes sem senha, preferências e áudio por perfil)
             "import_config" => {
                 let (_report, imported) = self.import_config_with_sources(text("json").to_string()).map_err(web_err)?;
-                forget_counts();
+                self.forget_web_caches();
                 effects.push(json!({"type": "config_imported", "sources": imported}));
                 None
             }
@@ -586,7 +608,6 @@ impl Engine {
         let ready_flag = ready.is_some();
         let ratings_rev = if opts.joined() { self.rt.read(|st| st.ratings_revision()) } else { 0 };
         let kc = match mk { MediaKind::Live => 'l', MediaKind::Movie => 'v', _ => 's' };
-        let mut prior_all: Vec<String> = Vec::with_capacity(sources_kind.len());
         let mut counts: Vec<usize> = Vec::with_capacity(sources_kind.len());
         let extra_key = extra_locked.join(",");
         self.rt
@@ -602,16 +623,37 @@ impl Engine {
                         },
                         None => None,
                     };
-                    let scope = match &ready {
-                        Some(r) => r.scope_for(ck, &prior_all, src, &extra_locked),
-                        None => iptv_store::MultiSourceScope { extra_locked_categories: &extra_locked, ..Default::default() },
+                    let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { &extra_locked };
+                    let extra_src_key = if *sk == SourceKind::Xtream { "" } else { extra_key.as_str() };
+                    let scope_raw = iptv_store::MultiSourceScope {
+                        extra_locked_categories: extra_src,
+                        ..Default::default()
                     };
-                    let cnt = self.web_cached_total(
-                        format!("{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}|{ready_flag}|{extra_key}", raw_cat.unwrap_or_default()),
-                        || st.count_items_multi(Some(pid), ck, src, raw_cat, opts, lk, &scope),
-                    )?;
-                    counts.push(cnt);
-                    prior_all.push(src.clone());
+                    let raw_qkey = format!(
+                        "raw|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|false|{}|{extra_src_key}",
+                        raw_cat.unwrap_or_default(),
+                        if min10 > 0 { ratings_rev } else { 0 }
+                    );
+                    let raw_cnt = self.web_cached_total(raw_qkey, || {
+                        st.count_items_multi(Some(pid), ck, src, raw_cat, opts, lk, &scope_raw)
+                    })?;
+                    let dup_cnt = match &ready {
+                        Some(r) if min10 == 0 => r.dup_count(ck, src, cat),
+                        Some(r) => match r.dup_scope.as_deref().filter(|_| r.dup_sources[versions::kix(ck)].contains(src)) {
+                            Some(ds) => {
+                                let dkey = format!(
+                                    "dup|{ds}|{src}|{kc}|{}|{min10}|{ratings_rev}",
+                                    raw_cat.unwrap_or_default()
+                                );
+                                self.web_cached_total(dkey, || {
+                                    st.count_web_dups_min_rating(ds, ck, src, raw_cat, cat.is_some(), min10)
+                                })?
+                            }
+                            None => 0,
+                        },
+                        None => 0,
+                    };
+                    counts.push(raw_cnt.saturating_sub(dup_cnt));
                 }
                 Ok(())
             })
@@ -619,7 +661,9 @@ impl Engine {
         let total: usize = counts.iter().sum();
 
         let qkey = format!("{signature}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}|{ready_flag}|{extra_key}", cat.unwrap_or_default());
-        let (mut si, mut cur_opt, mut skip) = if let Some((s_idx, c)) = explicit_cursor {
+        let expected_tag = cursor_tag(&qkey);
+        let explicit = explicit_cursor.filter(|(tag, s_idx, _)| *tag == expected_tag && *s_idx < sources_kind.len());
+        let (mut si, mut cur_opt, mut skip) = if let Some((_, s_idx, c)) = explicit {
             (s_idx, Some(c), 0)
         } else if let Some((s_idx, c)) = self.web_cursor_get(&qkey, offset) {
             (s_idx, Some(c), 0)
@@ -657,14 +701,13 @@ impl Engine {
                         },
                         None => None,
                     };
-                    let prior_before: Vec<String> = sources_kind[..si]
-                        .iter()
-                        .filter(|(ps, psk)| cat.is_none_or(|wc| raw_cat_for_source(&sources_kind, ps, *psk, wc).is_some()))
-                        .map(|(ps, _)| ps.clone())
-                        .collect();
+                    let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { &extra_locked };
                     let scope = match &ready {
-                        Some(r) => r.scope_for(ck, &prior_before, src, &extra_locked),
-                        None => iptv_store::MultiSourceScope { extra_locked_categories: &extra_locked, ..Default::default() },
+                        Some(r) => r.scope_for(ck, src, cat, extra_src),
+                        None => iptv_store::MultiSourceScope {
+                            extra_locked_categories: extra_src,
+                            ..Default::default()
+                        },
                     };
                     let left = limit - raw_items.len();
                     let (fetched, end_cur) = self.web_fetch_multi(st, mk, src, raw_cat, pid, opts, lk, cur_opt.as_ref(), skip, left, &scope)?;
@@ -687,8 +730,9 @@ impl Engine {
 
         let next_cursor = if let Some((lsi, lc)) = last_pos {
             if !raw_items.is_empty() && offset + raw_items.len() < total {
+                let encoded = encode_multi_cursor(&qkey, lsi, &lc);
                 self.web_cursor_put(qkey, offset + raw_items.len(), lsi, lc);
-                Some(encode_multi_cursor(lsi, &lc))
+                Some(encoded)
             } else {
                 None
             }
@@ -795,11 +839,13 @@ impl Engine {
                 self.web_unlocked.store(if ok { self.profile_id() as u64 + 1 } else { 0 }, Ordering::SeqCst);
                 // PIN errado também fecha a sessão: o que estiver tocando precisa ser conferido de novo (como o wasm)
                 self.web_access_changed();
+                self.on_web_access_flipped();
                 b(ok)
             }
             "lock" | "lock_now" => {
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
+                self.on_web_access_flipped();
                 if self.web_active_child() && self.rt.snapshot().screen == Screen::Settings {
                     self.rt.dispatch(Action::Navigate(Screen::Home));
                 }
@@ -812,6 +858,7 @@ impl Engine {
                 // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> criança -> adulto volta travado
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
+                self.forget_web_caches();
                 undef()
             }
             "profile_pin_wait_seconds" => n(self.profile_pin_wait_seconds(arg_pid(a, 0)?).map_err(|e| e.to_string())? as f64),
@@ -827,6 +874,7 @@ impl Engine {
                 self.remove_profile(arg_pid(a, 0)?).map_err(|e| e.to_string())?;
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
+                self.forget_web_caches();
                 undef()
             }
             "set_profile_avatar" => {
@@ -876,6 +924,7 @@ impl Engine {
                 }
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
+                self.on_web_access_flipped();
                 undef()
             }
             "configure_child" => {
@@ -942,6 +991,7 @@ impl Engine {
                     return Err("categoria inexistente".into());
                 }
                 self.web_set_category_locked_targets(&targets, lock_it).map_err(|e| e.to_string())?;
+                self.on_web_category_lock_changed(&targets);
                 undef()
             }
             "can_access_resume" => b(self.web_can_access_resume(&arg_str(a, 0), &arg_str(a, 1))),
@@ -999,9 +1049,26 @@ impl Engine {
             }
             "series_info" => self.web_series_info(&arg_str(a, 0))?,
             "channel_by_number" => {
-                let m = self.channel_by_number(arg_u32(a, 0)).map_err(|e| e.to_string())?;
+                let num = arg_u32(a, 0);
+                let _guard = self.rt.profile_guard();
+                let pid = self.profile_id();
+                let unlocked = self.web_session_unlocked();
+                let mut found: Option<MediaItem> = None;
+                for src in self.web_sources() {
+                    if let Some(m) = self.rt.read(|st| {
+                        st.channel_by_number_ex(&src, num, unlocked).ok().flatten().map(|c| {
+                            let f = st.is_favorite(pid, &src, CategoryKind::Live, &c.id).unwrap_or(false);
+                            MediaItem::from_channel(c, f)
+                        })
+                    }) {
+                        if self.web_item_visible(&m) {
+                            found = Some(m);
+                            break;
+                        }
+                    }
+                }
                 let kinds = self.web_source_kinds();
-                nullable(m.map(|m| item_json_for(&m, &kinds, None)))
+                nullable(found.map(|m| item_json_for(&m, &kinds, None)))
             }
             "search" => {
                 let all = self.web_search(&arg_str(a, 0), arg_u32(a, 1))?;

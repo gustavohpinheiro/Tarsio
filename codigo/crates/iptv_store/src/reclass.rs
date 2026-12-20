@@ -271,7 +271,7 @@ impl Store {
         {
             let batch: Vec<(String, i64, String, String, Option<i32>)> = {
                 let mut st = tx.prepare(
-                    "SELECT source_id, generation, id, title, year FROM vod WHERE tkey IS NULL LIMIT ?1",
+                    "SELECT source_id, generation, id, title, year FROM vod WHERE tkey IS NULL ORDER BY source_id, generation, position LIMIT ?1",
                 )?;
                 let rows = st.query_map([left], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?
@@ -289,7 +289,7 @@ impl Store {
         if left > 0 {
             let batch: Vec<(String, i64, String, String)> = {
                 let mut st = tx.prepare(
-                    "SELECT source_id, generation, id, title FROM series WHERE tkey IS NULL LIMIT ?1",
+                    "SELECT source_id, generation, id, title FROM series WHERE tkey IS NULL ORDER BY source_id, generation, position LIMIT ?1",
                 )?;
                 let rows = st.query_map([left], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?

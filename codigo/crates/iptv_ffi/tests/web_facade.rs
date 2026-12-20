@@ -984,6 +984,11 @@ fn bench_dedup_300k_filmes() {
     assert_eq!(p_after["total"], 280_000);
     assert_eq!(scans(&e) - scans_before, 2, "fonte A reaproveitada, só B verificada");
 
+    assert!(cold_default.as_millis() <= 150, "cold_default={cold_default:?}");
+    assert!(dedup_default.as_millis() <= 150, "dedup_default={dedup_default:?}");
+    assert!(cold_rating.as_millis() <= 150, "cold_rating={cold_rating:?}");
+    assert!(refresh_one.as_millis() <= 150, "refresh_1_source={refresh_one:?}");
+
     eprintln!(
         "BENCH 300k: cold_default={cold_default:?} bg_ready={bg_ready:?} dedup_default={dedup_default:?} cursor_default={cursor_default:?} cold_rating={cold_rating:?} cursor_rating={cursor_rating:?} item_with_progress={warm_item:?} refresh_1_source={refresh_one:?}"
     );
@@ -1162,4 +1167,91 @@ fn playback_request_devolve_variantes_permitidas_e_formato_hls() {
     assert!(urls.contains(&"http://h.invalid/live/u/p/1.ts".to_string()));
     assert!(urls.contains(&"http://espelho.invalid:8080/live/u/p/1.m3u8".to_string()));
     assert!(urls.contains(&"http://h.invalid/live/u/p/1.m3u8".to_string()));
+}
+
+#[test]
+fn menores_rodada2_cursor_tag_extra_locked_xtream_canal_numero_e_tkey_detalhes() {
+    use iptv_store::{Catalog, Store};
+
+    // 1. Cursor antigo após troca de fonte ativa ou categoria é recusado com segurança (não lê outra fonte)
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let mut a_m3u = String::from("#EXTM3U\n");
+    for i in 0..5 {
+        a_m3u.push_str(&format!("#EXTINF:-1 group-title=\"G\",Alfa {i} (2020)\nhttp://a.invalid/movie/{i}.mp4\n"));
+    }
+    let b_m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"G\",Beta 0 (2020)\nhttp://b.invalid/movie/0.mp4\n#EXTINF:-1 group-title=\"G\",Beta 1 (2020)\nhttp://b.invalid/movie/1.mp4\n#EXTINF:-1 group-title=\"G\",Beta 2 (2020)\nhttp://b.invalid/movie/2.mp4\n";
+    let a = e.add_source_m3u_bytes("A".into(), a_m3u.into_bytes()).unwrap();
+    let b = e.add_source_m3u_bytes("B".into(), b_m3u.as_bytes().to_vec()).unwrap();
+    e.set_active_source(a.clone());
+    assert!(e.wait_idle(20_000));
+    let p1 = json(&e, "items_page", r#"["vod","",0,2]"#);
+    let old_cur = p1["next"].as_str().unwrap().to_string();
+    e.set_active_source(b);
+    assert!(e.wait_idle(20_000));
+    let after_switch = json(&e, "items_page", &format!(r#"["vod","",0,2,"{old_cur}"]"#));
+    assert!(names(&after_switch)[0].starts_with("Beta"), "cursor antigo de A não pode vazar após trocar ativa: {after_switch}");
+
+    // 2. extra_locked M3U ("1") não pode ocultar categoria Xtream cujo id bruto também seja "1"
+    let srv = serve_http(|url| {
+        if url.contains("action=get_vod_categories") {
+            r#"[{"category_id":"1","category_name":"XtreamCat"}]"#.into()
+        } else if url.contains("action=get_vod_streams") {
+            r#"[{"name":"Filme Xtream (2020)","stream_id":10,"category_id":"1","container_extension":"mp4"}]"#.into()
+        } else if url.contains("action=") {
+            "[]".into()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+    let dir2 = tempfile::tempdir().unwrap();
+    let e2 = Engine::new(dir2.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let xt = e2.add_source_xtream("XT".into(), srv, "u".into(), "p".into(), None, None).unwrap();
+    let m3u_1 = "#EXTM3U\n#EXTINF:-1 group-title=\"1\",Filme M3U (2020)\nhttp://m.invalid/movie/1.mp4\n#EXTINF:-1 tvg-chno=\"1\" group-title=\"Adultos\",Canal Bloqueado\nhttp://m.invalid/live/1.ts\n";
+    let m3 = e2.add_source_m3u_bytes("M3U".into(), m3u_1.as_bytes().to_vec()).unwrap();
+    assert!(e2.wait_idle(20_000));
+    e2.set_active_source(m3);
+    assert_eq!(call(&e2, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e2, "set_category_locked", r#"["1",true]"#), "u");
+    assert_eq!(call(&e2, "set_category_locked", r#"["Adultos",true]"#), "u");
+    let visible_vod = names(&json(&e2, "items_page", r#"["vod","",0,10]"#));
+    assert_eq!(visible_vod, vec!["Filme Xtream (2020)"], "extra_locked M3U '1' vazou para Xtream '{xt}:1': {visible_vod:?}");
+
+    // 3. channel_by_number respeita categoria bloqueada por PIN
+    assert_eq!(call(&e2, "channel_by_number", "[1]"), "snull");
+    assert_eq!(call(&e2, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(json(&e2, "channel_by_number", "[1]")["name"], "Canal Bloqueado");
+
+    // 4. update_vod_details recalcula tkey junto com year/rkey e backfill_tkey_step usa índice parcial WHERE tkey IS NULL
+    let db = tempfile::NamedTempFile::new().unwrap();
+    let mut st = Store::open(db.path()).unwrap();
+    let src = iptv_core::model::Source {
+        id: "s1".into(),
+        name: "S1".into(),
+        kind: iptv_core::model::SourceKind::Xtream,
+        url: "http://x.invalid".into(),
+        username: None,
+        secret_ref: None,
+        user_agent: None,
+        refresh_hours: None,
+    };
+    st.add_source(&src).unwrap();
+    let mut cat = Catalog::default();
+    cat.vod.push(iptv_core::model::Vod {
+        id: "v1".into(),
+        source_id: "s1".into(),
+        title: "Sem Ano".into(),
+        cover: None,
+        plot: None,
+        year: None,
+        rating: None,
+        duration_secs: None,
+        container: None,
+        category_id: None,
+        url: "http://x.invalid/v1.mp4".into(),
+    });
+    st.refresh_source("s1", &cat).unwrap();
+    st.update_vod_details("s1", "v1", (None, Some("ok"), Some(2023), None)).unwrap();
+    let (u, _) = st.distinct_tkeys("s1", 1, iptv_core::model::CategoryKind::Vod).unwrap();
+    assert_eq!(u, vec![iptv_core::versions::stable_tkey(iptv_core::model::CategoryKind::Vod, "Sem Ano", Some(2023))]);
 }

@@ -247,11 +247,11 @@ pub struct CursorPage<T> {
     pub next: Option<String>,
 }
 
-/// Filtro adicional de consultas multi-fonte (B1 + dedup SQL via `tkey`, sem varredura em Rust).
+/// Filtro adicional de consultas multi-fonte (B1 + marcas pré-calculadas em `web_dups`, sem `NOT EXISTS` por `tkey`).
 #[derive(Debug, Clone, Default)]
 pub struct MultiSourceScope<'a> {
-    pub prior_sources: &'a [String],
-    pub check_self_dups: bool,
+    pub dup_scope: Option<&'a str>,
+    pub dup_same_cat_only: bool,
     pub extra_locked_categories: &'a [String],
 }
 
@@ -792,172 +792,31 @@ impl Store {
 
     // ---------------------------------------------------------------- páginas
 
-    /// Filtro adicional de consultas multi-fonte (B1 + dedup SQL via `tkey`, sem varredura em Rust).
-    ///
-    /// * `prior_sources`: fontes ligadas anteriores a esta na grade (oculta títulos que já apareceram lá).
-    /// * `check_self_dups`: confere repetidos anteriores dentro da própria fonte (só quando `GROUP BY tkey` achou).
-    /// * `extra_locked_categories`: ids crus de categorias bloqueadas por PIN em outras fontes (B1).
-    pub fn multi_scope_sql<'a>(
-        prior_sources: &'a [String],
-        check_self_dups: bool,
-        extra_locked_categories: &'a [String],
-    ) -> MultiSourceScope<'a> {
-        MultiSourceScope { prior_sources, check_self_dups, extra_locked_categories }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn scope_filter_sql(
         &self,
-        profile_id: Option<i64>,
-        source_id: &str,
         kind: CategoryKind,
-        category: Option<&str>,
-        allow_locked: bool,
-        opts: PageOpts,
-        min_param: usize,
-        allowed_param: Option<usize>,
         scope: &MultiSourceScope<'_>,
         args: &mut Vec<rusqlite::types::Value>,
     ) -> Result<String> {
         let mut out = String::new();
-        let lock_idx = if !allow_locked && !scope.extra_locked_categories.is_empty() {
+        if !scope.extra_locked_categories.is_empty() {
             args.push(serde_json::to_string(scope.extra_locked_categories)?.into());
             let idx = args.len();
             out.push_str(&format!(
                 " AND (ch.category_id IS NULL OR ch.category_id NOT IN (SELECT value FROM json_each(?{idx})))"
             ));
-            Some(idx)
-        } else {
-            None
-        };
-        if kind == CategoryKind::Live || (scope.prior_sources.is_empty() && !scope.check_self_dups) {
-            return Ok(out);
         }
-        let table = table_of(kind);
-        let kind_s = cat_kind_str(kind);
-        let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
-        let (ch_year, c2_year, rk) = match kind {
-            CategoryKind::Vod => ("ch.year", "c2.year", 'm'),
-            CategoryKind::Series => ("NULL", "NULL", 's'),
-            CategoryKind::Live => return Ok(out),
-        };
-        let cat_eq = if category.is_some() { " AND c2.category_id = ?2" } else { "" };
-        let c2_extra_lock = match lock_idx {
-            Some(li) => format!(" AND (c2.category_id IS NULL OR c2.category_id NOT IN (SELECT value FROM json_each(?{li})))"),
-            None => String::new(),
-        };
-        let c2_min_rating = if opts.min_rating10 > 0 {
-            format!(" AND EXISTS (SELECT 1 FROM imdb_ratings r2 WHERE r2.kind = '{rk}' AND r2.k = c2.rkey AND r2.rating10 >= ?{min_param})")
-        } else {
-            String::new()
-        };
-        let mut parts: Vec<String> = Vec::new();
-        if !scope.prior_sources.is_empty() {
-            let policy = profile_id.map(|pid| self.child_policy(pid)).transpose()?;
-            for p_src in scope.prior_sources {
-                let Some(p_gen) = self
-                    .conn
-                    .query_row("SELECT generation FROM sources WHERE id = ?1", [p_src], |r| r.get::<_, i64>(0))
-                    .optional()?
-                else {
-                    continue;
-                };
-                let mut c2_child = String::new();
-                if let Some(pol) = policy.as_ref().filter(|p| p.child) {
-                    let allowed_cats: Vec<&str> = pol
-                        .allowed
-                        .iter()
-                        .filter(|g| g.kind == kind && g.source_id == *p_src)
-                        .map(|g| g.category_id.as_str())
-                        .collect();
-                    if allowed_cats.is_empty() {
-                        continue;
-                    }
-                    args.push(serde_json::to_string(&allowed_cats)?.into());
-                    let ci = args.len();
-                    c2_child = format!(" AND c2.category_id IN (SELECT value FROM json_each(?{ci}))");
-                }
-                let p_blocked = self.has_blocked_categories(p_src, kind, allow_locked)?;
-                let c2_cat_block = if p_blocked {
-                    format!(
-                        " AND (c2.category_id IS NULL OR NOT EXISTS (
-                            SELECT 1 FROM categories c WHERE c.source_id = c2.source_id AND c.kind = '{kind_s}'
-                              AND c.id = c2.category_id AND {blocked}))"
-                    )
-                } else {
-                    String::new()
-                };
-                args.push(p_src.clone().into());
-                let ps_i = args.len();
-                args.push(p_gen.into());
-                let pg_i = args.len();
-                parts.push(format!(
-                    "NOT EXISTS (
-                        SELECT 1 FROM {table} c2
-                        WHERE c2.source_id = ?{ps_i} AND c2.generation = ?{pg_i}
-                          AND c2.tkey IS NOT NULL AND c2.tkey != 0
-                          AND c2.tkey = ch.tkey
-                          AND tkey_same('{kind_s}', ch.title, {ch_year}, c2.title, {c2_year})
-                          {cat_eq}
-                          {c2_cat_block}
-                          {c2_extra_lock}
-                          {c2_min_rating}
-                          {c2_child}
-                    )"
+        if kind != CategoryKind::Live {
+            if let Some(ds) = scope.dup_scope {
+                args.push(ds.to_string().into());
+                let di = args.len();
+                let kind_s = cat_kind_str(kind);
+                let sc = if scope.dup_same_cat_only { " AND d.same_cat = 1" } else { "" };
+                out.push_str(&format!(
+                    " AND NOT EXISTS (SELECT 1 FROM web_dups d WHERE d.scope = ?{di} AND d.kind = '{kind_s}' AND d.source_id = ch.source_id AND d.position = ch.position{sc})"
                 ));
             }
-        }
-        if scope.check_self_dups {
-            let (c2_rjoin, c2_rwhere, c2_earlier) = if opts.by_rating {
-                let rw = if opts.min_rating10 > 0 {
-                    format!(" AND COALESCE(r2.rating10, 0) >= ?{min_param}")
-                } else {
-                    String::new()
-                };
-                (
-                    format!("LEFT JOIN imdb_ratings r2 ON r2.kind = '{rk}' AND r2.k = c2.rkey"),
-                    rw,
-                    "((r2.rating10 IS NULL), -COALESCE(r2.rating10, 0), -COALESCE(r2.votes, 0), c2.position) < \
-                     ((r.rating10 IS NULL), -COALESCE(r.rating10, 0), -COALESCE(r.votes, 0), ch.position)",
-                )
-            } else {
-                (String::new(), c2_min_rating, "c2.position < ch.position")
-            };
-            let c2_self_child = match allowed_param {
-                Some(ai) => format!(" AND c2.category_id IN (SELECT value FROM json_each(?{ai}))"),
-                None => String::new(),
-            };
-            let self_blocked = self.has_blocked_categories(source_id, kind, allow_locked)?;
-            let c2_cat_block = if self_blocked {
-                format!(
-                    " AND (c2.category_id IS NULL OR NOT EXISTS (
-                        SELECT 1 FROM categories c WHERE c.source_id = c2.source_id AND c.kind = '{kind_s}'
-                          AND c.id = c2.category_id AND {blocked}))"
-                )
-            } else {
-                String::new()
-            };
-            parts.push(format!(
-                "NOT EXISTS (
-                    SELECT 1 FROM {table} c2 {c2_rjoin}
-                    WHERE c2.source_id = ch.source_id AND c2.generation = ch.generation
-                      AND c2.tkey IS NOT NULL AND c2.tkey != 0
-                      AND c2.tkey = ch.tkey
-                      AND tkey_same('{kind_s}', ch.title, {ch_year}, c2.title, {c2_year})
-                      AND {c2_earlier}
-                      {cat_eq}
-                      {c2_cat_block}
-                      {c2_extra_lock}
-                      {c2_rwhere}
-                      {c2_self_child}
-                )"
-            ));
-        }
-        if !parts.is_empty() {
-            out.push_str(&format!(
-                " AND (ch.tkey IS NULL OR ch.tkey = 0 OR ({}))",
-                parts.join(" AND ")
-            ));
         }
         Ok(out)
     }
@@ -998,7 +857,7 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     fn page_scoped<T>(
         &self,
-        profile_id: Option<i64>,
+        _profile_id: Option<i64>,
         kind: CategoryKind,
         (cols, ncols): (&str, usize),
         source_id: &str,
@@ -1016,6 +875,10 @@ impl Store {
                 return Err(StoreError::Locked);
             }
         }
+        let has_ratings = if opts.joined() && kind != CategoryKind::Live { self.has_ratings_of(kind)? } else { false };
+        if opts.min_rating10 > 0 && kind != CategoryKind::Live && !has_ratings {
+            return Ok((Vec::new(), None));
+        }
         let has_blocked = self.has_blocked_categories(source_id, kind, allow_locked)?;
         let table = table_of(kind);
         let blocked = if allow_locked {
@@ -1029,14 +892,19 @@ impl Store {
             "AND (?2 IS NULL)"
         };
         let by_rating = opts.by_rating && kind != CategoryKind::Live;
-        let (join, rating_filter, order) = rating_sql(kind, opts, 5);
+        let join_ratings = opts.joined() && kind != CategoryKind::Live && has_ratings;
+        let (join, rating_filter, order) = if join_ratings {
+            rating_sql(kind, opts, 5)
+        } else {
+            (String::new(), String::new(), "ch.position".to_string())
+        };
         let mut args: Vec<rusqlite::types::Value> = vec![
             source_id.to_string().into(),
             category.map(str::to_string).into(),
             (limit as i64).into(),
             0i64.into(),
         ];
-        if opts.joined() && kind != CategoryKind::Live {
+        if join_ratings {
             args.push(i64::from(opts.min_rating10).into());
         }
         let n = args.len();
@@ -1054,19 +922,24 @@ impl Store {
                 neg_votes,
                 pos,
             })) if by_rating => {
-                keyset = format!(
-                    "AND ({RATING_ORDER}) > (?{}, ?{}, ?{}, ?{})",
-                    n + 1,
-                    n + 2,
-                    n + 3,
-                    n + 4
-                );
-                args.extend([
-                    (*nulls).into(),
-                    (*neg_rating).into(),
-                    (*neg_votes).into(),
-                    (*pos).into(),
-                ]);
+                if join_ratings {
+                    keyset = format!(
+                        "AND ({RATING_ORDER}) > (?{}, ?{}, ?{}, ?{})",
+                        n + 1,
+                        n + 2,
+                        n + 3,
+                        n + 4
+                    );
+                    args.extend([
+                        (*nulls).into(),
+                        (*neg_rating).into(),
+                        (*neg_votes).into(),
+                        (*pos).into(),
+                    ]);
+                } else {
+                    keyset = format!("AND ch.position > ?{}", n + 1);
+                    args.push((*pos).into());
+                }
             }
             Start::After(Some(_)) => {
                 return Err(StoreError::Invalid(
@@ -1074,16 +947,15 @@ impl Store {
                 ))
             }
         }
-        let mut allowed_param = None;
         let allowed_filter = if let Some(categories) = allowed_categories {
             args.push(serde_json::to_string(categories)?.into());
             let idx = args.len();
-            allowed_param = Some(idx);
             format!("AND ch.category_id IN (SELECT value FROM json_each(?{idx}))")
         } else {
             String::new()
         };
-        let extra_sql = self.scope_filter_sql(profile_id, source_id, kind, category, allow_locked, opts, 5, allowed_param, scope, &mut args)?;
+        let eff_scope = if allow_locked { MultiSourceScope { extra_locked_categories: &[], ..*scope } } else { scope.clone() };
+        let extra_sql = self.scope_filter_sql(kind, &eff_scope, &mut args)?;
         let kind_s = cat_kind_str(kind);
         let cat_block = if has_blocked {
             format!(
@@ -1096,11 +968,13 @@ impl Store {
             String::new()
         };
         // colunas do cursor: posição e, na ordem por nota, a tupla da nota
-        let (extra_in, extra_out) = if by_rating {
+        let (extra_in, extra_out) = if by_rating && join_ratings {
             (
                 ", (r.rating10 IS NULL) AS k1, -COALESCE(r.rating10, 0) AS k2, -COALESCE(r.votes, 0) AS k3",
                 ", ch.position, ch.k1, ch.k2, ch.k3",
             )
+        } else if by_rating {
+            (", 1 AS k1, 0 AS k2, 0 AS k3", ", ch.position, ch.k1, ch.k2, ch.k3")
         } else {
             ("", ", ch.position")
         };
@@ -1433,47 +1307,165 @@ impl Store {
         Ok(self.profile_categories(profile_id, source_id, kind)?.is_some())
     }
 
-    /// Há chaves `tkey` repetidas dentro desta geração da fonte (`GROUP BY tkey HAVING COUNT(*) > 1`)?
-    pub fn source_has_internal_dups(&self, source_id: &str, generation: i64, kind: CategoryKind) -> Result<bool> {
-        if kind == CategoryKind::Live {
-            return Ok(false);
-        }
-        let table = table_of(kind);
-        let n: i64 = self.conn.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM {table} WHERE source_id = ?1 AND generation = ?2 AND tkey IS NOT NULL AND tkey != 0 GROUP BY tkey HAVING COUNT(*) > 1)"
-            ),
-            params![source_id, generation],
-            |r| r.get(0),
-        )?;
-        Ok(n != 0)
+    /// Há notas do IMDb carregadas para este tipo?
+    pub fn has_ratings_of(&self, kind: CategoryKind) -> Result<bool> {
+        let rk = match kind {
+            CategoryKind::Vod => "m",
+            CategoryKind::Series => "s",
+            CategoryKind::Live => return Ok(false),
+        };
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM imdb_ratings WHERE kind = ?1)", [rk], |r| r.get::<_, i64>(0))?
+            != 0)
     }
 
-    /// Há chaves `tkey` repetidas entre esta fonte e alguma das anteriores (`GROUP BY tkey HAVING COUNT(*) > 1`)?
-    pub fn source_has_cross_dups(&self, prior: &[(String, i64)], source_id: &str, generation: i64, kind: CategoryKind) -> Result<bool> {
-        if kind == CategoryKind::Live || prior.is_empty() {
-            return Ok(false);
+    /// Todos os `tkey != 0` ordenados da geração, devolvendo `(distintos, repetidos_internos)` pelo índice parcial.
+    pub fn distinct_tkeys(&self, source_id: &str, generation: i64, kind: CategoryKind) -> Result<(Vec<i64>, Vec<i64>)> {
+        if kind == CategoryKind::Live {
+            return Ok((Vec::new(), Vec::new()));
         }
         let table = table_of(kind);
-        for (p_src, p_gen) in prior {
-            let n: i64 = self.conn.query_row(
-                &format!(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM (
-                            SELECT DISTINCT tkey FROM {table} WHERE source_id = ?1 AND generation = ?2 AND tkey IS NOT NULL AND tkey != 0
-                            UNION ALL
-                            SELECT DISTINCT tkey FROM {table} WHERE source_id = ?3 AND generation = ?4 AND tkey IS NOT NULL AND tkey != 0
-                        ) GROUP BY tkey HAVING COUNT(*) > 1
-                    )"
-                ),
-                params![p_src, p_gen, source_id, generation],
-                |r| r.get(0),
-            )?;
-            if n != 0 {
-                return Ok(true);
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT tkey FROM {table} WHERE source_id = ?1 AND generation = ?2 AND tkey IS NOT NULL AND tkey != 0 ORDER BY tkey"
+        ))?;
+        let mut rows = st.query(params![source_id, generation])?;
+        let mut unique = Vec::new();
+        let mut internal_dups = Vec::new();
+        let mut prev: Option<i64> = None;
+        let mut pushed_dup = false;
+        while let Some(r) = rows.next()? {
+            let tk: i64 = r.get(0)?;
+            if prev == Some(tk) {
+                if !pushed_dup {
+                    internal_dups.push(tk);
+                    pushed_dup = true;
+                }
+            } else {
+                prev = Some(tk);
+                pushed_dup = false;
+                unique.push(tk);
             }
         }
-        Ok(false)
+        Ok((unique, internal_dups))
+    }
+
+    /// Linhas candidatas a duplicatas (`(position, title, year, category_id, rkey)`) cujo `tkey` está em `tkeys`.
+    #[allow(clippy::type_complexity)]
+    pub fn dup_candidates_for_tkeys(
+        &self,
+        source_id: &str,
+        generation: i64,
+        kind: CategoryKind,
+        tkeys: &[i64],
+    ) -> Result<Vec<(i64, String, Option<i32>, Option<String>, Option<String>)>> {
+        if kind == CategoryKind::Live || tkeys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let table = table_of(kind);
+        let year_col = if kind == CategoryKind::Vod { "year" } else { "NULL" };
+        let mut out = Vec::new();
+        if tkeys.len() > 16_000 {
+            let set: HashSet<i64> = tkeys.iter().copied().collect();
+            let mut st = self.conn.prepare_cached(&format!(
+                "SELECT tkey, position, title, {year_col}, category_id, rkey FROM {table}
+                 WHERE source_id = ?1 AND generation = ?2 AND tkey IS NOT NULL AND tkey != 0
+                 ORDER BY position"
+            ))?;
+            let mut rows = st.query(params![source_id, generation])?;
+            while let Some(r) = rows.next()? {
+                let tk: i64 = r.get(0)?;
+                if set.contains(&tk) {
+                    out.push((r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
+                }
+            }
+            return Ok(out);
+        }
+        for chunk in tkeys.chunks(500) {
+            let placeholders: String = (0..chunk.len()).map(|i| format!("?{}", i + 3)).collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT position, title, {year_col}, category_id, rkey FROM {table}
+                 WHERE source_id = ?1 AND generation = ?2 AND tkey IS NOT NULL AND tkey != 0
+                   AND tkey IN ({placeholders})"
+            );
+            let mut args: Vec<rusqlite::types::Value> = vec![source_id.to_string().into(), generation.into()];
+            args.extend(chunk.iter().map(|&k| k.into()));
+            let mut st = self.conn.prepare(&sql)?;
+            let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        out.sort_unstable_by_key(|r| r.0);
+        Ok(out)
+    }
+
+    /// Há alguma linha gravada atualmente em `web_dups`?
+    pub fn has_any_web_dups(&self) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM web_dups)", [], |r| r.get::<_, i64>(0))? != 0)
+    }
+
+    /// Substitui as marcas de duplicatas visíveis no banco (`web_dups`), removendo escopos antigos.
+    #[allow(clippy::type_complexity)]
+    pub fn replace_web_dups(
+        &mut self,
+        scope: &str,
+        rows: &[(CategoryKind, String, i64, bool, Option<String>, Option<String>)],
+    ) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM web_dups", [])?;
+        if !rows.is_empty() {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO web_dups (scope, kind, source_id, position, same_cat, category_id, rkey)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (kind, src, pos, same_cat, cat, rkey) in rows {
+                st.execute(params![
+                    scope,
+                    cat_kind_str(*kind),
+                    src,
+                    pos,
+                    i64::from(*same_cat),
+                    cat.as_deref(),
+                    rkey.as_deref(),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Conta quantas duplicatas pré-calculadas em `web_dups` passam na nota mínima (`min_rating10 > 0`).
+    pub fn count_web_dups_min_rating(
+        &self,
+        scope: &str,
+        kind: CategoryKind,
+        source_id: &str,
+        category: Option<&str>,
+        same_cat_only: bool,
+        min_rating10: u16,
+    ) -> Result<usize> {
+        let rk = match kind {
+            CategoryKind::Vod => "m",
+            CategoryKind::Series => "s",
+            CategoryKind::Live => return Ok(0),
+        };
+        let cat_cond = if category.is_some() { "AND d.category_id = ?4" } else { "AND (?4 IS NULL)" };
+        let sc = if same_cat_only { "AND d.same_cat = 1" } else { "" };
+        let sql = format!(
+            "SELECT COUNT(*) FROM web_dups d
+             WHERE d.scope = ?1 AND d.kind = ?2 AND d.source_id = ?3
+               {cat_cond} {sc}
+               AND EXISTS (SELECT 1 FROM imdb_ratings r WHERE r.kind = '{rk}' AND r.k = d.rkey AND r.rating10 >= ?5)"
+        );
+        let n: i64 = self.conn.query_row(
+            &sql,
+            params![scope, cat_kind_str(kind), source_id, category, i64::from(min_rating10)],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
     }
 
     /// Página de canais multi-fonte por cursor (com filtro de categorias bloqueadas entre listas).
@@ -1484,7 +1476,7 @@ impl Store {
         self.page_scoped(Some(profile_id), CategoryKind::Live, (CHANNEL_COLS, CHANNEL_NCOLS), source_id, category, start, limit, allow_locked, PageOpts::default(), allowed.as_deref(), scope, channel_from_row)
     }
 
-    /// Página de filmes multi-fonte por cursor e com dedup SQL (`NOT EXISTS` de `tkey` visível anterior).
+    /// Página de filmes multi-fonte por cursor e com marcas `web_dups`.
     #[allow(clippy::too_many_arguments)]
     pub fn vod_page_multi(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&Cursor>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool, scope: &MultiSourceScope<'_>) -> Result<(Vec<Vod>, Option<Cursor>)> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Vod)?;
@@ -1492,7 +1484,7 @@ impl Store {
         self.page_scoped(Some(profile_id), CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), source_id, category, start, limit, allow_locked, opts, allowed.as_deref(), scope, vod_from_row)
     }
 
-    /// Página de séries multi-fonte por cursor e com dedup SQL (`NOT EXISTS` de `tkey` visível anterior).
+    /// Página de séries multi-fonte por cursor e com marcas `web_dups`.
     #[allow(clippy::too_many_arguments)]
     pub fn series_page_multi(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&Cursor>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool, scope: &MultiSourceScope<'_>) -> Result<(Vec<Series>, Option<Cursor>)> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
@@ -1500,7 +1492,7 @@ impl Store {
         self.page_scoped(Some(profile_id), CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), source_id, category, start, limit, allow_locked, opts, allowed.as_deref(), scope, series_from_row)
     }
 
-    /// Total com filtro multi-fonte (B1 + dedup SQL via `tkey`).
+    /// Total bruto (ou filtrado por B1/nota/dups) sem `NOT EXISTS` por `tkey`.
     #[allow(clippy::too_many_arguments)]
     pub fn count_items_multi(
         &self,
@@ -1512,12 +1504,15 @@ impl Store {
         allow_locked: bool,
         scope: &MultiSourceScope<'_>,
     ) -> Result<usize> {
+        let need_join = kind != CategoryKind::Live && opts.min_rating10 > 0;
+        if need_join && !self.has_ratings_of(kind)? {
+            return Ok(0);
+        }
         let has_blocked = self.has_blocked_categories(source_id, kind, allow_locked)?;
         let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
         let allowed = profile_id.map(|id| self.profile_categories(id, source_id, kind)).transpose()?.flatten();
         let table = table_of(kind);
         let cat_filter = if category.is_some() { "AND ch.category_id = ?2" } else { "AND (?2 IS NULL)" };
-        let need_join = kind != CategoryKind::Live && (opts.min_rating10 > 0 || (opts.by_rating && scope.check_self_dups));
         let (join, rating_filter, _) = if need_join {
             rating_sql(kind, opts, 3)
         } else {
@@ -1527,16 +1522,15 @@ impl Store {
         if need_join {
             args.push(i64::from(opts.min_rating10).into());
         }
-        let mut allowed_param = None;
         let allowed_filter = if let Some(categories) = &allowed {
             args.push(serde_json::to_string(categories)?.into());
             let idx = args.len();
-            allowed_param = Some(idx);
             format!("AND ch.category_id IN (SELECT value FROM json_each(?{idx}))")
         } else {
             String::new()
         };
-        let extra_sql = self.scope_filter_sql(profile_id, source_id, kind, category, allow_locked, opts, 3, allowed_param, scope, &mut args)?;
+        let eff_scope = if allow_locked { MultiSourceScope { extra_locked_categories: &[], ..*scope } } else { scope.clone() };
+        let extra_sql = self.scope_filter_sql(kind, &eff_scope, &mut args)?;
         let kind_s = cat_kind_str(kind);
         let cat_block = if has_blocked {
             format!(

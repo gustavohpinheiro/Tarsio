@@ -2872,11 +2872,11 @@ impl Engine {
         true
     }
 
-    /// Alguma outra fonte do mesmo título satisfaz `f`? Monta o índice de versões se ainda não existe
-    /// (como `versions()`), para o favorito/voto do objeto nunca depender do trabalho em fatias.
+    /// Alguma outra fonte do mesmo título satisfaz `f`? Enquanto o índice de versões ainda não estiver
+    /// pronto (`version_index_ready`), não bloqueia montando o catálogo inteiro: considera só o próprio id.
     fn any_sibling(&self, id: &str, f: impl Fn(&str) -> bool) -> bool {
         let Some(&(kind, pos)) = self.store.by_id.get(id) else { return false; };
-        self.prepare_version_index(kind);
+        if !self.version_index_ready(kind) { return false; }
         let indexes = self.version_indexes.borrow();
         let Some(index) = indexes[kind as usize].as_ref() else { return false; };
         let Some(&group) = index.groups.get(pos as usize).filter(|g| **g != u32::MAX) else { return false; };
@@ -2887,11 +2887,11 @@ impl Engine {
         })
     }
 
-    /// Ids das outras fontes do mesmo título (só para gravar: desfazer favorito/voto no objeto).
+    /// Ids das outras fontes do mesmo título (só quando o índice já está pronto; não trava UI).
     fn version_siblings(&self, id: &str) -> Vec<String> {
         let mut out = Vec::new();
         let Some(&(kind, pos)) = self.store.by_id.get(id) else { return out; };
-        self.prepare_version_index(kind);
+        if !self.version_index_ready(kind) { return out; }
         let indexes = self.version_indexes.borrow();
         let Some(index) = indexes[kind as usize].as_ref() else { return out; };
         let Some(&group) = index.groups.get(pos as usize).filter(|g| **g != u32::MAX) else { return out; };

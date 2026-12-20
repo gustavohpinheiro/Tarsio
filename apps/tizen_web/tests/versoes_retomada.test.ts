@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ResumeStore, type ResumeMeta, type SiblingResolver } from '../src/core/resume';
+import { decodeVsrcRawId, ResumeStore, type ResumeMeta, type SiblingResolver } from '../src/core/resume';
 import { MemoryKV, Store } from '../src/core/storage';
 import { cardOfItem } from '../src/ui/cards';
 
@@ -189,5 +189,54 @@ describe('retomada pelo objeto (versões do mesmo título)', () => {
     rs.save(meta('B1'), 120, 600);
     expect(rs.isWatched('A1')).toBe(true);
     expect(rs.isWatched('B1')).toBe(true);
+  });
+
+  it('séries antigas gravadas com id cru continuam casando depois que ganham vsrc:', () => {
+    const kv = new MemoryKV();
+    const store = new Store(kv);
+    const rs = new ResumeStore(store, () => 6000);
+    const raw = 'ser-colisao';
+    const vsrcA = 'vsrc:1:a:ser-colisao';
+    const vsrcB = 'vsrc:1:b:ser-colisao';
+    const map: Record<string, string[]> = {
+      [raw]: [vsrcA, vsrcB],
+      [vsrcA]: [vsrcB],
+      [vsrcB]: [vsrcA],
+    };
+    rs.setSiblings({ of: (id) => map[id] ?? [], epoch: () => 'e1' });
+
+    expect(decodeVsrcRawId(vsrcA)).toBe(raw);
+    expect(decodeVsrcRawId('vsrc:2:á:raw')).toBe('raw');
+    expect(decodeVsrcRawId('vsrc:3:€:raw')).toBe('raw');
+    expect(decodeVsrcRawId('comum')).toBeNull();
+
+    // Episódio marcado e total gravado antes da segunda lista (id cru)
+    rs.setSeriesTotal(raw, 2);
+    rs.setWatched('ep:' + raw + ':1', true);
+    expect(rs.watchedCount(vsrcA)).toBe(1);
+    expect(rs.watchedEpisodeIds(vsrcA)).toEqual(['ep:' + raw + ':1']);
+    expect(rs.seriesTotal(vsrcA)).toBe(2);
+    expect(rs.isWatched(vsrcA)).toBe(false);
+
+    rs.save({ id: 'ep2', kind: 'episode', name: 'Ep 2', seriesId: raw, series: 'S', season: 1, number: 2 }, 98, 100);
+    expect(rs.watchedCount(vsrcA)).toBe(2);
+    expect(rs.isWatched(vsrcA)).toBe(true);
+    expect(rs.isWatched(vsrcB)).toBe(true);
+
+    // watchedSummary resolve o id cru para a cópia vsrc: sem duplicar
+    rs.setWatched(vsrcB, true);
+    const summaryIds = rs.watchedSummary().map((e) => e.id);
+    expect(summaryIds).toHaveLength(1);
+    expect([vsrcA, vsrcB]).toContain(summaryIds[0]);
+
+    // Marcação manual gravada no id cru é vista e desmarcada pelo vsrc:
+    const rs2 = new ResumeStore(new Store(new MemoryKV()), () => 7000);
+    rs2.setSiblings({ of: (id) => map[id] ?? [], epoch: () => 'e1' });
+    rs2.setWatched(raw, true);
+    expect(rs2.isWatched(vsrcA)).toBe(true);
+    expect(rs2.isWatched(vsrcB)).toBe(true);
+    rs2.setWatched(vsrcA, false);
+    expect(rs2.isWatched(raw)).toBe(false);
+    expect(rs2.isWatched(vsrcB)).toBe(false);
   });
 });

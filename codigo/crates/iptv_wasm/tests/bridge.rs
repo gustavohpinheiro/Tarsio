@@ -149,7 +149,7 @@ fn continuar_assistindo_e_irmas_valem_pelo_objeto_igual_ao_nativo() {
 }
 
 #[test]
-fn favorito_e_voto_do_objeto_nao_dependem_do_indice_ja_pronto() {
+fn favorito_e_voto_nao_montam_versoes_sincronamente_e_unificam_ao_concluir() {
     let mut e = Engine::new();
     let list = |u: &str| format!("#EXTM3U
 #EXTINF:-1 group-title=\"F\",Arvore (2020) HD
@@ -157,22 +157,29 @@ fn favorito_e_voto_do_objeto_nao_dependem_do_indice_ja_pronto() {
 ");
     e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
     e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
-    // nenhuma listagem/versions() antes: o índice de versões ainda não foi montado
-    let hits = e.search("Arvore", 10);
-    let ids: Vec<String> = hits.as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
-    let all = ["a", "b"].map(|s| {
-        let found = e.versions(&ids[0]).unwrap();
-        found.as_array().unwrap().iter().find(|v| v["source"] == s).map(|v| v["id"].as_str().unwrap().to_string()).unwrap()
-    });
-    let mut fresh = Engine::new();
-    fresh.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
-    fresh.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
-    assert_eq!(fresh.toggle_vote(&all[0], 1, 1_700_000_000), 1);
-    assert_eq!(fresh.vote(&all[1]), 1);
-    assert_eq!(fresh.toggle_vote(&all[1], 1, 1_700_000_000), 0);
-    assert_eq!(fresh.vote(&all[0]), 0);
-    assert!(fresh.toggle_favorite(&all[0]));
-    assert!(!fresh.toggle_favorite(&all[1]), "desfavoritar pela outra fonte desfaz o objeto");
+    let raw = page(&e, "vod", "", 0, 10);
+    let ids: Vec<String> = raw["items"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
+    assert!(!e.versions_ready());
+
+    // Antes de `prepare_access_step`, favorito/voto/items_page/recomendações valem só para o próprio id e não travam montando o índice
+    assert_eq!(e.toggle_vote(&ids[0], 1, 1_700_000_000), 1);
+    assert_eq!(e.vote(&ids[0]), 1);
+    assert_eq!(e.vote(&ids[1]), 0);
+    assert!(e.toggle_favorite(&ids[0]));
+    let page_with_fav = page(&e, "vod", "", 0, 10);
+    assert_eq!(page_with_fav["total"], 2);
+    assert_eq!(page_with_fav["items"][0]["fav"], true);
+    assert_eq!(page_with_fav["items"][1]["fav"], false);
+    let _ = e.recommendations_begin(1_700_000_000, &[]);
+    assert!(!e.versions_ready(), "favorito/voto/items_page/recomendacoes não podem montar o índice sincronamente");
+
+    while !e.prepare_access_step(256) {}
+    assert!(e.versions_ready());
+    assert_eq!(e.vote(&ids[1]), 1);
+    assert_eq!(e.item(&ids[1]).unwrap()["fav"], true);
+    assert_eq!(e.toggle_vote(&ids[1], 1, 1_700_000_000), 0);
+    assert_eq!(e.vote(&ids[0]), 0);
+    assert!(!e.toggle_favorite(&ids[1]), "desfavoritar pela outra fonte desfaz o objeto após versions_ready");
 }
 
 #[test]
