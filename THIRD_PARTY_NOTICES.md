@@ -48,8 +48,6 @@ Additional dependencies included **only** in the **`gms`** flavor:
 | AndroidX Media3 Cast (`media3-cast`), AppCompat, MediaRouter | Apache-2.0 |
 | Google Play Services Cast Framework (`com.google.android.gms:play-services-cast-framework`) | Proprietary (Android Software Development Kit License; excluded from `foss`) |
 
-Note: in the `gms` flavor, `play-services-cast-framework` 21.5.0 pulls `androidx.mediarouter:mediarouter:1.6.0-beta01` (a beta release) transitively; replace it with a stable release when one compatible with the Cast framework is available.
-
 ## Web / Samsung Tizen app (npm, production dependencies)
 
 | Package | Version | License |
