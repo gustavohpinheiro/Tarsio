@@ -14,13 +14,11 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.gustavohpinheiro.tarsio.player.AudioPlan
 import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
+import io.github.gustavohpinheiro.tarsio.player.TarsioRenderersFactory
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
@@ -186,15 +184,10 @@ class NativePlayer(
                 .build()
             val processor = TarsioAudioProcessor().also { it.plan = audioPlan }
             audioProcessor = processor
-            val renderers = object : DefaultRenderersFactory(context) {
-                // o processador entra na cadeia do sink de áudio (PCM); o resto é o padrão do ExoPlayer
-                override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                    DefaultAudioSink.Builder(context)
-                        .setEnableFloatOutput(enableFloatOutput)
-                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                        .setAudioProcessors(arrayOf(processor))
-                        .build()
-            }
+            // Passthrough: sem a chave `passthrough` (ou `true`) o aparelho decide pelas capacidades que informa (como
+            // sempre foi); `false` força PCM. Extensão FFmpeg (AC-3/E-AC-3/DTS por software) ligada na fábrica.
+            val passthrough = parsePassthrough(o)
+            val renderers = TarsioRenderersFactory(context, listOf(processor), passthrough)
             val p = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).setLoadControl(load).build()
             p.addListener(listener)
             p.setVideoSurfaceView(surface)
@@ -298,5 +291,12 @@ class NativePlayer(
         }
         player = null
         audioProcessor = null
+    }
+
+    companion object {
+        internal fun parsePassthrough(opts: JSONObject): Boolean = opts.optBoolean("passthrough", true)
+
+        internal fun parsePassthrough(optsJson: String): Boolean =
+            parsePassthrough(try { JSONObject(optsJson) } catch (_: Exception) { JSONObject() })
     }
 }

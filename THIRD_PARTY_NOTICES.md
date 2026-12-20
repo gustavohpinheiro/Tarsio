@@ -34,12 +34,21 @@ resolves them from Google Maven and Maven Central):
 | --- | --- |
 | AndroidX (core, activity, lifecycle, profileinstaller, Compose, TV Material) | Apache-2.0 |
 | AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source) | Apache-2.0 |
+| AndroidX Media3 FFmpeg extension (`org.jellyfin.media3:media3-ffmpeg-decoder` 1.5.0+1, prebuilt by the Jellyfin project, Maven Central): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, PCM A-law/µ-law) | Extension code **Apache-2.0**; bundled FFmpeg 6.0 libraries (`libavcodec`, `libavutil`, `libswresample`) **LGPL-2.1-or-later** |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 |
 | OkHttp (including DNS over HTTPS) | Apache-2.0 |
 | Coil | Apache-2.0 |
 | ZXing core | Apache-2.0 |
 | JNA 5.14.0 (needed by the UniFFI bindings) | **Apache-2.0** (dual-licensed LGPL-2.1-or-later OR Apache-2.0) |
-| JUnit 4, org.json, MockWebServer, kotlinx-coroutines-test (tests only, not shipped) | EPL-1.0 / JSON / Apache-2.0 |
+| JUnit 4, Robolectric, org.json, MockWebServer, kotlinx-coroutines-test (tests only, not shipped) | EPL-1.0 / MIT / JSON / Apache-2.0 |
+
+FFmpeg notice: the FFmpeg libraries inside `media3-ffmpeg-decoder` are built from the official FFmpeg 6.0 sources
+(<https://ffmpeg.org/>, branch `release/6.0` of <https://git.ffmpeg.org/ffmpeg.git>) with only the audio decoders listed
+above and **without** `--enable-gpl` or `--enable-version3`, so they stay under the LGPL-2.1-or-later. They are shipped
+as a separate shared library (`libffmpegJNI.so`) that the app loads at run time, and the Jellyfin build scripts used to
+produce them are at <https://github.com/jellyfin/jellyfin-androidx-media> (the Maven metadata of that project declares
+GPL-3.0 for its repository; the app only consumes the compiled artifact). FFmpeg is used only when the device has no
+decoder for the audio format (the device decoder is preferred); no video decoder of the extension is enabled.
 
 Additional dependencies included **only** in the **`gms`** flavor:
 

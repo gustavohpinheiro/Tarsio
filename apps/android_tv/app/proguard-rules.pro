@@ -9,5 +9,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+# Extensão FFmpeg: o DefaultRenderersFactory a instancia por reflexão (construtor com Handler, listener e AudioSink);
+# o AAR já traz as regras dos métodos nativos/JNI.
+-keep class androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer { <init>(android.os.Handler, androidx.media3.exoplayer.audio.AudioRendererEventListener, androidx.media3.exoplayer.audio.AudioSink); }
 # Chromecast: o Play Services instancia o provedor de opcoes pelo nome (so o manifesto o referencia).
 -keep class io.github.gustavohpinheiro.tarsio.cast.TarsioCastOptionsProvider { *; }

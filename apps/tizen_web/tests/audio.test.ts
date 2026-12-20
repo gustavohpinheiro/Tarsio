@@ -505,6 +505,22 @@ describe('adaptador Android e AVPlay', () => {
     expect(calls).toEqual([audioPlanJson(night), '{}']);
   });
 
+  it('repassa a preferencia de passthrough em playerOpen', () => {
+    (globalThis as unknown as Record<string, unknown>).window = { innerWidth: 1920 };
+    const opened: Record<string, unknown>[] = [];
+    const b: NativeBridge = {
+      playerOpen: (_g, _u, optsJson) => { opened.push(JSON.parse(optsJson)); },
+      playerPlay: () => undefined, playerPause: () => undefined, playerStop: () => undefined,
+      playerSeek: () => undefined, playerRect: () => undefined, playerSelectTrack: () => undefined,
+    };
+    const a = new AndroidPlayerAdapter(b, core);
+    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000, audioPassthrough: false });
+    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000, audioPassthrough: true });
+    void a.open('http://example.invalid/v.ts', { live: true, bufferMs: 1000 });
+    expect(opened.map((o) => o.passthrough)).toEqual([false, true, undefined]);
+    a.destroy();
+  });
+
   it('casco antigo, sem processador de áudio, não recebe nada', () => {
     (globalThis as unknown as Record<string, unknown>).window = { innerWidth: 1920 };
     const { b, calls } = bridge(false);

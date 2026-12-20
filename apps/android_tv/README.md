@@ -178,7 +178,7 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 
 ## Limitações conhecidas
 
-- **Sem `decoder-ffmpeg`**: o Media3 não publica a extensão FFmpeg no Maven. AC-3/E-AC-3/DTS dependem dos decodificadores do aparelho (ou do passthrough para um receiver). Em aparelhos sem decodificador, o vídeo toca sem áudio. Compilar a extensão FFmpeg fica como pendência (parcial).
+- **Áudio AC-3/E-AC-3/DTS por software**: o Media3 não publica `decoder-ffmpeg` no Maven; os dois flavors (`gms` e `foss`) usam `org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1` (FFmpeg 6.0 LGPL-2.1-or-later, só decodificadores de áudio) ligada em `TarsioRenderersFactory` (`EXTENSION_RENDERER_MODE_ON`, aparelho preferido; FFmpeg só quando não há decodificador nativo) respeitando passthrough e o `TarsioAudioProcessor`. Validação em aparelho real sem decodificador nativo fica no `TODO.md`.
 - **Pareamento pelo celular** (servidor HTTP local para enviar a configuração) não foi implementado; use exportar/importar JSON (arquivo em `Android/data/io.github.gustavohpinheiro.tarsio/files/`, acessível por `adb pull/push`).
 - Importar configuração lê um caminho de arquivo local (sem seletor de arquivos do sistema, que muitas TVs não têm).
 - O desbloqueio de categoria por PIN é permanente até bloquear de novo em Configurações.

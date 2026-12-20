@@ -162,6 +162,7 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
     }
 
     packaging {
@@ -249,6 +250,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     // Reprodução pela pilha OkHttp: permite DNS próprio (DoH/UDP) e redirecionamentos entre hosts.
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
+    // AC-3/E-AC-3/DTS por software. O Media3 não publica o `decoder-ffmpeg`; usamos o AAR pré-compilado
+    // do projeto Jellyfin no Maven Central (FFmpeg 6.0 LGPL, só decodificadores de áudio; 1.5.0+1 é a build do Media3 1.5.x,
+    // o Gradle resolve o Media3 para 1.5.1 acima). Os dois flavors levam a extensão; `TarsioRenderersFactory` a liga.
+    // Versão e licenças entram em THIRD_PARTY_NOTICES.md pelo `tools/gerar_third_party_notices.py`.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
     // Chromecast: CastPlayer do Media3 + Play Services Cast Framework (proprietário) só no flavor `gms`.
     // O flavor `foss` não inclui dependências proprietárias e usa `UnavailableCastGateway`.
     "gmsImplementation"("androidx.media3:media3-cast:$media3")
@@ -268,6 +274,7 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
     // `org.json` real nos testes de unidade (o android.jar de teste só tem stubs).
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:$okhttp")

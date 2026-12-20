@@ -5,7 +5,9 @@ Uso: python tools/gerar_third_party_notices.py [--verificar]
 
 - Rust: `cargo metadata` (só dependências normais e de build, alcançáveis dos crates do projeto).
 - npm: `package-lock.json` do app web (dependências de produção) e do relay (resumo).
-- Android/Gradle, fontes e dados: seção fixa abaixo (mantida à mão).
+- Android/Gradle, fontes e dados: seção fixa abaixo (mantida à mão), exceto a extensão FFmpeg do Media3: a versão
+  vem de `apps/android_tv/app/build.gradle.kts` e a licença composta (Apache-2.0 AND LGPL-2.1-or-later) passa pela
+  mesma verificação de compatibilidade.
 - Falha (código 2) se encontrar uma licença fora da lista de compatíveis com GPL-3.0-or-later.
 - Com --verificar não escreve; falha se o arquivo estiver desatualizado.
 """
@@ -90,6 +92,22 @@ def licenca_ok(expr: str) -> bool:
     resultado = ou()
     return resultado and pos == len(toks)
 
+# Extensão FFmpeg do Media3: AAR pré-compilado do projeto Jellyfin no Maven Central. O código da extensão é
+# do Media3 (Apache-2.0) e as bibliotecas nativas são o FFmpeg 6.0 compilado SEM `--enable-gpl`/`--enable-version3`,
+# só com decodificadores de áudio (LGPL-2.1-or-later). Linkagem dinâmica (libffmpegJNI.so dentro do APK).
+FFMPEG_DECODER = "org.jellyfin.media3:media3-ffmpeg-decoder"
+FFMPEG_LICENCA = "Apache-2.0 AND LGPL-2.1-or-later"
+
+
+def ffmpeg_decoder_versao() -> str:
+    """Versão declarada em `build.gradle.kts` (fonte única; o Gradle e este arquivo não podem divergir)."""
+    gradle = RAIZ / "apps" / "android_tv" / "app" / "build.gradle.kts"
+    m = re.search(re.escape(FFMPEG_DECODER) + r":([0-9][0-9A-Za-z.+_-]*)\"", gradle.read_text(encoding="utf-8"))
+    if not m:
+        raise SystemExit(f"{FFMPEG_DECODER} não declarado em {gradle}")
+    return m.group(1)
+
+
 def rust() -> list[tuple[str, str, str]]:
     cmd = ["cargo", "metadata", "--format-version", "1", "--locked"]
     r = subprocess.run(cmd + ["--offline"], cwd=RAIZ / "codigo", capture_output=True)
@@ -172,12 +190,21 @@ resolves them from Google Maven and Maven Central):
 | --- | --- |
 | AndroidX (core, activity, lifecycle, profileinstaller, Compose, TV Material) | Apache-2.0 |
 | AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source) | Apache-2.0 |
+| AndroidX Media3 FFmpeg extension (`org.jellyfin.media3:media3-ffmpeg-decoder` {ffmpeg_versao}, prebuilt by the Jellyfin project, Maven Central): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, PCM A-law/µ-law) | Extension code **Apache-2.0**; bundled FFmpeg 6.0 libraries (`libavcodec`, `libavutil`, `libswresample`) **LGPL-2.1-or-later** |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 |
 | OkHttp (including DNS over HTTPS) | Apache-2.0 |
 | Coil | Apache-2.0 |
 | ZXing core | Apache-2.0 |
 | JNA 5.14.0 (needed by the UniFFI bindings) | **Apache-2.0** (dual-licensed LGPL-2.1-or-later OR Apache-2.0) |
-| JUnit 4, org.json, MockWebServer, kotlinx-coroutines-test (tests only, not shipped) | EPL-1.0 / JSON / Apache-2.0 |
+| JUnit 4, Robolectric, org.json, MockWebServer, kotlinx-coroutines-test (tests only, not shipped) | EPL-1.0 / MIT / JSON / Apache-2.0 |
+
+FFmpeg notice: the FFmpeg libraries inside `media3-ffmpeg-decoder` are built from the official FFmpeg 6.0 sources
+(<https://ffmpeg.org/>, branch `release/6.0` of <https://git.ffmpeg.org/ffmpeg.git>) with only the audio decoders listed
+above and **without** `--enable-gpl` or `--enable-version3`, so they stay under the LGPL-2.1-or-later. They are shipped
+as a separate shared library (`libffmpegJNI.so`) that the app loads at run time, and the Jellyfin build scripts used to
+produce them are at <https://github.com/jellyfin/jellyfin-androidx-media> (the Maven metadata of that project declares
+GPL-3.0 for its repository; the app only consumes the compiled artifact). FFmpeg is used only when the device has no
+decoder for the audio format (the device decoder is preferred); no video decoder of the extension is enabled.
 
 Additional dependencies included **only** in the **`gms`** flavor:
 
@@ -214,13 +241,15 @@ def gerar() -> str:
     prod = npm(web, True)
     dev = [x for x in npm(web, False) if x not in prod]
     relay = npm(rel, False)
-    ruins = [(n, v, l) for n, v, l in r + prod + dev + relay if not licenca_ok(l)]
+    ffmpeg = (FFMPEG_DECODER, ffmpeg_decoder_versao(), FFMPEG_LICENCA)
+    ruins = [(n, v, l) for n, v, l in r + prod + dev + relay + [ffmpeg] if not licenca_ok(l)]
     if ruins:
         print("LICENÇAS NÃO RECONHECIDAS COMO COMPATÍVEIS:", file=sys.stderr)
         for n, v, l in ruins:
             print(f"  {n} {v}: {l}", file=sys.stderr)
         raise SystemExit(2)
     return (CABECALHO
+            .replace("{ffmpeg_versao}", ffmpeg[1])
             .replace("{npm_prod}", tabela(prod))
             .replace("{npm_dev}", resumo(dev))
             .replace("{npm_relay}", resumo(relay))

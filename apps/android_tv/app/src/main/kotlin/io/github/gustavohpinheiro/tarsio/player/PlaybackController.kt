@@ -10,7 +10,6 @@ import androidx.media3.common.Tracks
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import java.util.concurrent.atomic.AtomicLong
 import androidx.media3.exoplayer.ExoPlayer
@@ -63,6 +62,7 @@ class PlaybackController(
     private var exo: ExoPlayer? = null
     private var currentInfo: PlaybackInfo? = null
     private var currentBufferMs = 0
+    private var currentPassthrough = true
     private var rendered = false
     private val percentThrottle = PercentThrottle(500)
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -117,10 +117,11 @@ class PlaybackController(
     }
 
     val player: ExoPlayer
-        get() = exo ?: create(2_500).also { exo = it }
+        get() = exo ?: create(2_500, core.state.value.audioPassthrough).also { exo = it }
 
-    private fun create(bufferMs: Int): ExoPlayer {
+    private fun create(bufferMs: Int, passthrough: Boolean): ExoPlayer {
         currentBufferMs = bufferMs
+        currentPassthrough = passthrough
         // Buffer inicial configurável (limite de 50 s no núcleo); "ao vivo" usa o mínimo para zapping rápido.
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -132,7 +133,8 @@ class PlaybackController(
             .build()
         val http = OkHttpDataSource.Factory(calls)
         subtitleOffsetUs.set(_subtitleStyle.value.delayMs * 1000L)
-        val renderers = object : DefaultRenderersFactory(context) {
+        // Fábrica do app: decodificação por software (extensão FFmpeg) quando o aparelho não decodifica.
+        val renderers = object : TarsioRenderersFactory(context, passthrough = passthrough) {
             override fun createRenderers(
                 handler: android.os.Handler,
                 video: androidx.media3.exoplayer.video.VideoRendererEventListener,
@@ -216,14 +218,16 @@ class PlaybackController(
         val previous = currentInfo
         if (previous != null && previous.kind == info.kind && previous.sourceId == info.sourceId &&
             previous.itemId == info.itemId && previous.url == info.url && previous.headers == info.headers &&
-            previous.bufferMs == info.bufferMs && exo?.playerError == null && exo?.playbackState != Player.STATE_ENDED) {
+            previous.bufferMs == info.bufferMs && previous.audioPassthrough == info.audioPassthrough &&
+            exo?.playerError == null && exo?.playbackState != Player.STATE_ENDED) {
             currentInfo = info
             return true
         }
-        // Recria o player se o buffer configurado mudou.
+        // Recria o player se o buffer configurado ou o passthrough mudou.
         val wanted = info.bufferMs.toInt()
-        if (exo != null && wanted != currentBufferMs) release()
-        val p = exo ?: create(wanted).also { exo = it }
+        val wantedPassthrough = info.audioPassthrough
+        if (exo != null && (wanted != currentBufferMs || wantedPassthrough != currentPassthrough)) release()
+        val p = exo ?: create(wanted, wantedPassthrough).also { exo = it }
         val ua = info.headers.firstOrNull { it.name.equals("User-Agent", true) }?.value
         val extra = info.headers.filterNot { it.name.equals("User-Agent", true) }.associate { it.name to it.value }
         val http = OkHttpDataSource.Factory(calls)
