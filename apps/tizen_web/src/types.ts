@@ -482,6 +482,8 @@ export interface EngineApi {
   source_enabled(source: string): boolean;
   versions(id: string): string;
   choose_version(id: string): void;
+  /** Época do catálogo (fontes ativas + epoch do store), sem contar importação em andamento. */
+  catalog_epoch?(): string;
   /** Ids (JSON) das outras versões visíveis do mesmo título, sem o próprio id (progresso e "assistido" valem pelo objeto). */
   version_siblings?(id: string): string;
   source_counts(source: string): string;

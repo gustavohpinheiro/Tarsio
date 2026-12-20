@@ -20,7 +20,8 @@ use serde_json::{json, Map, Value};
 use super::*;
 
 pub(crate) mod versions;
-use versions::Scope;
+use iptv_core::model::SourceKind;
+use versions::{decode_source_id, raw_cat_for_source, web_cat_id, Scope};
 
 /// Totais por tipo da fonte ativa (`snapshot_json` é chamado a cada tecla; contar 300 mil linhas
 /// toda vez custava ~90 ms no emulador). Zerado quando a fonte é atualizada ou removida.
@@ -126,23 +127,23 @@ fn media_kind(s: &str) -> Option<MediaKind> {
     })
 }
 
-/// `MediaItem` no formato resumido (`Item` de `types.ts`) que o `Engine` wasm devolve.
-fn item_json(m: &MediaItem) -> Value {
+/// `MediaItem` no formato resumido (`Item` de `types.ts`) com id e categoria já mapeados para a página.
+fn item_json_web(m: &MediaItem, web_id: &str, web_cat: Option<&str>) -> Value {
     let mut v = match m.kind {
         MediaKind::Live => json!({
-            "id": m.id, "kind": "live", "name": m.title, "n": m.number,
-            "logo": m.image, "cat": m.category_id, "tvg": m.tvg_id, "catchup": m.catchup_days,
+            "id": web_id, "kind": "live", "name": m.title, "n": m.number,
+            "logo": m.image, "cat": web_cat, "tvg": m.tvg_id, "catchup": m.catchup_days,
         }),
         MediaKind::Movie => json!({
-            "id": m.id, "kind": "vod", "name": m.title, "cover": m.image, "year": m.year,
-            "rating": m.rating, "cat": m.category_id, "plot": m.plot, "dur": m.duration_secs,
+            "id": web_id, "kind": "vod", "name": m.title, "cover": m.image, "year": m.year,
+            "rating": m.rating, "cat": web_cat, "plot": m.plot, "dur": m.duration_secs,
         }),
         MediaKind::Series => json!({
-            "id": m.id, "kind": "series", "name": m.title, "cover": m.image,
-            "rating": m.rating, "cat": m.category_id, "plot": m.plot,
+            "id": web_id, "kind": "series", "name": m.title, "cover": m.image,
+            "rating": m.rating, "cat": web_cat, "plot": m.plot,
         }),
         MediaKind::Episode => json!({
-            "id": m.id, "kind": "episode", "name": m.title, "number": m.episode, "season": m.season,
+            "id": web_id, "kind": "episode", "name": m.title, "number": m.episode, "season": m.season,
             "dur": m.duration_secs, "series": m.parent_id, "cover": m.image,
         }),
     };
@@ -156,6 +157,12 @@ fn item_json(m: &MediaItem) -> Value {
         v["imdb_pending"] = json!(true);
     }
     v
+}
+
+fn item_json_for(m: &MediaItem, kinds: &HashMap<String, SourceKind>, web_id: Option<&str>) -> Value {
+    let sk = kinds.get(&m.source_id).copied().unwrap_or(SourceKind::M3uUrl);
+    let web_cat = m.category_id.as_deref().map(|c| web_cat_id(&m.source_id, sk, c));
+    item_json_web(m, web_id.unwrap_or(&m.id), web_cat.as_deref())
 }
 
 fn programme_json(p: &ProgrammeItem, progress: Option<f32>) -> Value {
@@ -227,26 +234,30 @@ impl Engine {
 }
 
 impl Engine {
-    /// Fonte do item: a ativa; na falta, a primeira ligada que tenha o id (lista com várias fontes).
+    /// Fonte do item: se `id` for qualificado (`vsrc:...`), busca na fonte indicada; senão, na ativa e nas ligadas.
     fn web_lookup(&self, id: &str) -> Option<MediaItem> {
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        let sources = self.web_sources();
+        let (target_src, raw_id) = decode_source_id(id);
+        let sources: Vec<String> = match target_src {
+            Some(s) => self.web_sources().into_iter().filter(|x| x == s).collect(),
+            None => self.web_sources(),
+        };
         self.rt.read(|st| {
             for src in &sources {
-                let fav = |k| st.is_favorite(pid, src, k, id).unwrap_or(false);
-                if let Ok(Some(c)) = st.channel(src, id) {
+                let fav = |k| st.is_favorite(pid, src, k, raw_id).unwrap_or(false);
+                if let Ok(Some(c)) = st.channel(src, raw_id) {
                     return Some(MediaItem::from_channel(c, fav(CategoryKind::Live)));
                 }
-                if let Ok(Some(v)) = st.vod(src, id) {
-                    let p = st.get_progress(pid, src, CategoryKind::Vod, id).ok().flatten().map_or(0, |p| p.position_secs);
+                if let Ok(Some(v)) = st.vod(src, raw_id) {
+                    let p = st.get_progress(pid, src, CategoryKind::Vod, raw_id).ok().flatten().map_or(0, |p| p.position_secs);
                     return Some(with_imdb(st, MediaItem::from_vod(v, fav(CategoryKind::Vod), p)));
                 }
-                if let Ok(Some(s)) = st.series(src, id) {
+                if let Ok(Some(s)) = st.series(src, raw_id) {
                     return Some(with_imdb(st, MediaItem::from_series(s, fav(CategoryKind::Series))));
                 }
-                if let Ok(Some(e)) = st.episode(src, id) {
-                    let p = st.get_progress(pid, src, CategoryKind::Series, id).ok().flatten().map_or(0, |p| p.position_secs);
+                if let Ok(Some(e)) = st.episode(src, raw_id) {
+                    let p = st.get_progress(pid, src, CategoryKind::Series, raw_id).ok().flatten().map_or(0, |p| p.position_secs);
                     return Some(MediaItem::from_episode(e, src, p));
                 }
             }
@@ -274,13 +285,21 @@ impl Engine {
         self.rt.pending_profile_id().is_none() && (!self.web_active_child() || self.web_is_unlocked())
     }
 
-    /// O item pode aparecer para o perfil (categoria liberada e, se bloqueada por PIN, sessão desbloqueada)? Como o `allowed_id` do wasm.
+    /// O item pode aparecer para o perfil (fonte ligada, categoria não oculta, perfil infantil e bloqueio por PIN)?
     fn web_item_visible(&self, m: &MediaItem) -> bool {
-        if m.kind == MediaKind::Live {
-            let pid = self.profile_id();
-            return self.rt.read(|st| Self::category_allowed(st, pid, &m.source_id, CategoryKind::Live, m.category_id.as_deref())) && self.web_category_open(m);
-        }
-        self.web_can_access_resume(&m.id, "") && self.web_category_open(m)
+        let pid = self.profile_id();
+        let allowed = self.rt.read(|st| match m.kind {
+            MediaKind::Episode => match m.parent_id.as_deref() {
+                Some(sid) => match st.series(&m.source_id, sid) {
+                    Ok(Some(s)) => Self::category_allowed(st, pid, &m.source_id, CategoryKind::Series, s.category_id.as_deref()),
+                    Ok(None) => st.source_selection().is_ok_and(|p| p.enabled(&m.source_id)) && st.child_policy(pid).is_ok_and(|p| !p.child),
+                    Err(_) => false,
+                },
+                None => false,
+            },
+            kind => Self::category_allowed(st, pid, &m.source_id, kind.store_kind(), m.category_id.as_deref()),
+        });
+        allowed && self.web_category_open(m)
     }
 
     /// Guia só dos canais abertos: com a sessão travada, canal de categoria bloqueada por PIN fica de fora.
@@ -291,20 +310,28 @@ impl Engine {
         ids.into_iter().filter(|id| self.web_lookup(id).is_none_or(|m| self.web_category_open(&m))).collect()
     }
 
-    /// Categoria bloqueada por PIN só abre com a sessão liberada; sem PIN cadastrado tudo abre, como o wasm.
+    /// Categoria bloqueada por PIN (em qualquer lista ligada do mesmo id) só abre com a sessão liberada.
     /// Episódio vale pela categoria da série.
     fn web_category_open(&self, m: &MediaItem) -> bool {
-        let locked = self.rt.read(|st| {
-            let (kind, category) = match m.kind {
-                MediaKind::Episode => {
-                    let Some(series_id) = m.parent_id.as_deref() else { return false };
-                    (CategoryKind::Series, st.series(&m.source_id, series_id).ok().flatten().and_then(|s| s.category_id))
-                }
-                kind => (kind.store_kind(), m.category_id.clone()),
-            };
-            category.is_some_and(|c| st.is_locked(&m.source_id, kind, &c).unwrap_or(false))
+        if self.web_session_unlocked() {
+            return true;
+        }
+        let sources_kind = self.web_sources_with_kind();
+        let sk = sources_kind.iter().find(|(s, _)| *s == m.source_id).map(|(_, k)| *k).unwrap_or(SourceKind::M3uUrl);
+        let (kind, category) = self.rt.read(|st| match m.kind {
+            MediaKind::Episode => {
+                let Some(series_id) = m.parent_id.as_deref() else { return (CategoryKind::Series, None) };
+                (CategoryKind::Series, st.series(&m.source_id, series_id).ok().flatten().and_then(|s| s.category_id))
+            }
+            kind => (kind.store_kind(), m.category_id.clone()),
         });
-        !locked || self.web_session_unlocked()
+        let Some(cat) = category else { return true };
+        let locked_direct = self.rt.read(|st| st.is_locked(&m.source_id, kind, &cat)).unwrap_or(false);
+        if locked_direct {
+            return false;
+        }
+        let web_id = web_cat_id(&m.source_id, sk, &cat);
+        !self.web_locked_set(&sources_kind, kind).contains(&web_id)
     }
 
     /// O item da retomada pode ser aberto pelo perfil? (episódio vale pela série; desconhecido só para adulto)
@@ -418,11 +445,11 @@ impl Engine {
             "set_light_mode" => Some(Action::SetLightMode(v["on"].as_bool().unwrap_or(false))),
             "set_language" => Lang::parse(text("lang")).map(Action::SetLanguage),
             "refresh_source" => {
-                forget_counts();
+                self.forget_web_caches();
                 Some(Action::RefreshSource(text("source_id").to_string()))
             }
             "remove_source" => {
-                forget_counts();
+                self.forget_web_source(text("source_id"));
                 Some(Action::RemoveSource(text("source_id").to_string()))
             }
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
@@ -431,9 +458,9 @@ impl Engine {
                 let id = text("id").to_string();
                 let m = self.web_lookup(&id).filter(|m| self.web_item_visible(m)).ok_or("item não reproduzível")?;
                 let kind = m.kind;
-                let info = self.playback_request(kind, m.source_id.clone(), id.clone()).map_err(|e| e.to_string())?;
+                let info = self.playback_request(kind, m.source_id.clone(), m.id.clone()).map_err(|e| e.to_string())?;
                 let channel = iptv_core::model::Channel {
-                    id: id.clone(),
+                    id: m.id.clone(),
                     source_id: m.source_id.clone(),
                     name: m.title.clone(),
                     number: m.number,
@@ -467,16 +494,17 @@ impl Engine {
     fn web_categories(&self, kind: &str) -> Result<String, String> {
         let mk = media_kind(kind).ok_or("tipo desconhecido")?;
         let ck = mk.store_kind();
-        let sources = self.web_sources();
-        if sources.is_empty() {
+        let sources_kind = self.web_sources_with_kind();
+        if sources_kind.is_empty() {
             return Err("nenhuma fonte cadastrada".into());
         }
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        // categorias de mesmo id nas fontes ligadas viram uma só (contagens somadas), como o wasm
+        let locked_set = self.web_locked_set(&sources_kind, ck);
+        // categorias M3U de mesmo id viram uma só; categorias Xtream usam `{fonte}:{id}` para não colidir
         let mut order: Vec<String> = Vec::new();
         let mut merged: HashMap<String, (String, usize, bool)> = HashMap::new();
-        for src in &sources {
+        for (src, sk) in &sources_kind {
             let (counts, list) = self
                 .rt
                 .read(|st| -> Result<_, iptv_store::StoreError> {
@@ -490,12 +518,13 @@ impl Engine {
                 if count == 0 {
                     continue;
                 }
-                let entry = merged.entry(c.id.clone()).or_insert_with(|| {
-                    order.push(c.id.clone());
+                let web_id = web_cat_id(src, *sk, &c.id);
+                let entry = merged.entry(web_id.clone()).or_insert_with(|| {
+                    order.push(web_id.clone());
                     (c.name.clone(), 0, false)
                 });
                 entry.1 += count;
-                entry.2 |= c.locked;
+                entry.2 |= c.locked || locked_set.contains(&web_id);
             }
         }
         let out: Vec<Value> = order.into_iter().filter_map(|id| merged.remove(&id).map(|(name, count, locked)| json!({"id": id, "name": name, "count": count, "locked": locked}))).collect();
@@ -512,40 +541,54 @@ impl Engine {
         let by_rating = arg_str(a, 4) == "rating";
         let min10 = arg_u32(a, 5).min(100) as u16;
         let opts = PageOpts { by_rating, min_rating10: min10 };
-        let sources = self.web_sources();
-        if sources.is_empty() {
+        let sources_kind = self.web_sources_with_kind();
+        if sources_kind.is_empty() {
             return Err("nenhuma fonte cadastrada".into());
         }
+        let sources: Vec<String> = sources_kind.iter().map(|(s, _)| s.clone()).collect();
         let pid = self.profile_id();
         let rev = self.access_revision();
         let cat = category.as_deref();
         let ck = mk.store_kind();
         let signature = self.web_signature(&sources);
         let _guard = self.rt.profile_guard();
-        // categoria bloqueada por PIN: sem desbloqueio a página recebe `locked` (abre o modal do PIN), como o wasm
-        let cat_locked = cat.is_some_and(|c| sources.iter().any(|src| self.rt.read(|st| st.is_locked(src, ck, c)).unwrap_or(false)));
-        if cat_locked && !self.web_session_unlocked() {
+        let unlocked = self.web_session_unlocked();
+        let locked_set = self.web_locked_set(&sources_kind, ck);
+        // categoria bloqueada por PIN (em qualquer lista ligada): sem desbloqueio a página recebe `locked`
+        let cat_locked = cat.is_some_and(|wc| locked_set.contains(wc));
+        if cat_locked && !unlocked {
             return Ok(json!({"total": 0, "items": [], "locked": true}).to_string());
         }
         // sem categoria e com a sessão liberada, inclui os itens de categorias bloqueadas (como o wasm)
-        let lk = cat_locked || (cat.is_none() && self.web_session_unlocked());
-        let scope = Scope { pid, category: category.clone(), opts, lk };
+        let lk = cat_locked || (cat.is_none() && unlocked);
+        let ratings_rev = if opts.joined() { self.rt.read(|st| st.ratings_revision()) } else { 0 };
+        let scope = Scope { pid, category: category.clone(), opts, lk, ratings_rev };
         let kc = match mk { MediaKind::Live => 'l', MediaKind::Movie => 'v', _ => 's' };
         let counts: Vec<usize> = self
             .rt
             .read(|st| {
-                sources
+                sources_kind
                     .iter()
-                    .map(|src| {
-                        cached_total(format!("{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}", cat.unwrap_or_default()), || st.count_items_for_profile_ex(Some(pid), ck, src, cat, opts, lk))
+                    .map(|(src, sk)| {
+                        let raw_cat = match cat {
+                            Some(wc) => match raw_cat_for_source(&sources_kind, src, *sk, wc) {
+                                Some(r) => Some(r),
+                                None => return Ok(0),
+                            },
+                            None => None,
+                        };
+                        cached_total(
+                            format!("{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}", raw_cat.unwrap_or_default()),
+                            || st.count_items_for_profile_ex(Some(pid), ck, src, raw_cat, opts, lk),
+                        )
                     })
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|e| e.to_string())?;
         // títulos iguais (versões) viram um objeto só: as linhas repetidas saem da página e do total
-        let hidden = self.web_hidden(mk, &scope, &sources, &counts, &signature)?;
+        let hidden = self.web_hidden(mk, &scope, &sources_kind, &counts, &signature)?;
         let (start, len) = hidden.window(offset, limit);
-        let rows = self.rt.read(|st| self.web_raw_range(st, mk, &scope, &sources, &counts, (start, len))).map_err(|e| e.to_string())?;
+        let rows = self.rt.read(|st| self.web_raw_range(st, mk, &scope, &sources_kind, &counts, (start, len))).map_err(|e| e.to_string())?;
         let mut raw = start;
         let visible: Vec<MediaItem> = rows
             .into_iter()
@@ -556,15 +599,25 @@ impl Engine {
             })
             .take(limit)
             .collect();
-        let items = self.web_prefer(visible, mk, cat, &sources, &signature);
-        Ok(json!({"total": hidden.visible(), "items": items.iter().map(item_json).collect::<Vec<_>>()}).to_string())
+        let items = self.web_prefer(visible, mk, cat, &sources_kind, &signature);
+        let kinds = self.web_source_kinds();
+        let out: Vec<Value> = self.rt.read(|st| {
+            items
+                .iter()
+                .map(|m| {
+                    let wid = self.web_disambiguated_id(st, &sources, m);
+                    item_json_for(m, &kinds, Some(&wid))
+                })
+                .collect()
+        });
+        Ok(json!({"total": hidden.visible(), "items": out}).to_string())
     }
 
     /// Linhas brutas `[start, start + len)` da consulta, fonte a fonte (cada fonte com o seu deslocamento).
-    fn web_raw_range(&self, st: &Store, kind: MediaKind, sc: &Scope, sources: &[String], counts: &[usize], (start, len): (usize, usize)) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
+    fn web_raw_range(&self, st: &Store, kind: MediaKind, sc: &Scope, sources_kind: &[(String, SourceKind)], counts: &[usize], (start, len): (usize, usize)) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
         let mut out = Vec::new();
         let (mut skip, mut left) = (start, len);
-        for (src, &n) in sources.iter().zip(counts) {
+        for ((src, sk), &n) in sources_kind.iter().zip(counts) {
             if left == 0 {
                 break;
             }
@@ -572,8 +625,15 @@ impl Engine {
                 skip -= n;
                 continue;
             }
+            let raw_cat = match sc.category.as_deref() {
+                Some(wc) => match raw_cat_for_source(sources_kind, src, *sk, wc) {
+                    Some(r) => Some(r),
+                    None => continue,
+                },
+                None => None,
+            };
             let take = left.min(n - skip);
-            out.extend(self.web_fetch(st, kind, src, sc, skip, take)?);
+            out.extend(self.web_fetch(st, kind, src, raw_cat, sc, skip, take)?);
             left -= take;
             skip = 0;
         }
@@ -581,8 +641,8 @@ impl Engine {
     }
 
     /// Uma fatia (`offset`/`limit`) da consulta numa fonte, no formato resumido.
-    fn web_fetch(&self, st: &Store, kind: MediaKind, src: &str, sc: &Scope, offset: usize, limit: usize) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
-        let cat = sc.category.as_deref();
+    #[allow(clippy::too_many_arguments)]
+    fn web_fetch(&self, st: &Store, kind: MediaKind, src: &str, cat: Option<&str>, sc: &Scope, offset: usize, limit: usize) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
         Ok(match kind {
             MediaKind::Live => {
                 let favs = self.fav_set(st, src, CategoryKind::Live);
@@ -605,14 +665,15 @@ impl Engine {
     fn web_series_info(&self, id: &str) -> Result<String, String> {
         let m = self.web_lookup(id).filter(|m| m.kind == MediaKind::Series && self.web_item_visible(m));
         let Some(m) = m else { return Ok(s("null")) };
-        let det = self.series_info(m.source_id.clone(), id.to_string()).map_err(|e| e.to_string())?;
+        let det = self.series_info(m.source_id.clone(), m.id.clone()).map_err(|e| e.to_string())?;
         let Some(det) = det else { return Ok(s("null")) };
-        let mut v = item_json(&det.item);
+        let kinds = self.web_source_kinds();
+        let mut v = item_json_for(&det.item, &kinds, Some(id));
         v["loaded"] = json!(true);
         v["seasons"] = json!(det
             .seasons
             .iter()
-            .map(|se| json!({"season": se.number, "episodes": se.episodes.iter().map(item_json).collect::<Vec<_>>()}))
+            .map(|se| json!({"season": se.number, "episodes": se.episodes.iter().map(|ep| item_json_for(ep, &kinds, None)).collect::<Vec<_>>()}))
             .collect::<Vec<_>>());
         Ok(s(v.to_string()))
     }
@@ -639,7 +700,7 @@ impl Engine {
             "source_enabled" => b(self.source_enabled(arg_str(a, 0)).map_err(|e| e.to_string())?),
             "set_source_enabled" => {
                 self.set_source_enabled(arg_str(a, 0), arg_bool(a, 1)).map_err(|e| e.to_string())?;
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
             "sensitive_allowed" => b(self.web_sensitive_allowed()),
@@ -648,11 +709,13 @@ impl Engine {
                 self.web_unlocked.store(if ok { self.profile_id() as u64 + 1 } else { 0 }, Ordering::SeqCst);
                 // PIN errado também fecha a sessão: o que estiver tocando precisa ser conferido de novo (como o wasm)
                 self.web_access_changed();
+                self.forget_web_caches();
                 b(ok)
             }
             "lock" | "lock_now" => {
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
+                self.forget_web_caches();
                 if self.web_active_child() && self.rt.snapshot().screen == Screen::Settings {
                     self.rt.dispatch(Action::Navigate(Screen::Home));
                 }
@@ -665,7 +728,7 @@ impl Engine {
                 // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> criança -> adulto volta travado
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
             "profile_pin_wait_seconds" => n(self.profile_pin_wait_seconds(arg_pid(a, 0)?).map_err(|e| e.to_string())? as f64),
@@ -681,7 +744,7 @@ impl Engine {
                 self.remove_profile(arg_pid(a, 0)?).map_err(|e| e.to_string())?;
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
             "set_profile_avatar" => {
@@ -712,7 +775,7 @@ impl Engine {
                 }
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
             "configure_child" => {
@@ -720,7 +783,7 @@ impl Engine {
                 let mut policy = self.child_policy(id, pin.clone()).map_err(|e| e.to_string())?;
                 policy.child = arg_bool(a, 1);
                 self.set_child_policy(id, policy, pin).map_err(|e| e.to_string())?;
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
             "set_child_grant" => {
@@ -736,7 +799,7 @@ impl Engine {
                     policy.allowed.push(ChildCategoryGrant { source_id: source, kind, category_id: category });
                 }
                 self.set_child_policy(id, policy, pin).map_err(|e| e.to_string())?;
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
             "child_categories" => {
@@ -758,29 +821,35 @@ impl Engine {
                 if !lock_it && !self.web_session_unlocked() {
                     return Err("desbloquear categoria exige o PIN".into());
                 }
-                let mut done = false;
-                for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
-                    if self.categories(k).map_err(|e| e.to_string())?.iter().any(|c| c.id == id) {
-                        if lock_it {
-                            self.lock_category(k, id.clone()).map_err(|e| e.to_string())?;
-                        } else {
-                            self.unlock_category_session(k, &id).map_err(|e| e.to_string())?;
+                let sources_kind = self.web_sources_with_kind();
+                let mut targets: Vec<(String, CategoryKind, String)> = Vec::new();
+                self.rt
+                    .read(|st| -> Result<(), iptv_store::StoreError> {
+                        for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
+                            let ck = k.store_kind();
+                            for (src, sk) in &sources_kind {
+                                let Some(raw) = raw_cat_for_source(&sources_kind, src, *sk, &id) else { continue };
+                                if st.categories(src, ck, false)?.iter().any(|c| c.id == raw) {
+                                    targets.push((src.clone(), ck, raw.to_string()));
+                                }
+                            }
                         }
-                        done = true;
-                    }
-                }
-                if !done {
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())?;
+                if targets.is_empty() {
                     return Err("categoria inexistente".into());
                 }
-                forget_counts();
+                self.web_set_category_locked_targets(&targets, lock_it).map_err(|e| e.to_string())?;
                 undef()
             }
             "can_access_resume" => b(self.web_can_access_resume(&arg_str(a, 0), &arg_str(a, 1))),
-            // chamado pelo casco quando uma importação termina (zera os totais guardados)
+            // chamado pelo casco quando uma importação termina (zera os totais e caches de agrupamento)
             "invalidate" => {
-                forget_counts();
+                self.forget_web_caches();
                 undef()
             }
+            "catalog_epoch" => s(self.web_signature(&self.web_sources())),
             // passos de preparo do catálogo na página: no casco fino não há o que preparar (terminado)
             "prepare_access_step" | "retired_cleanup_step" => b(true),
             "access_revision" => n(self.access_revision() as f64),
@@ -800,17 +869,22 @@ impl Engine {
             // ---- catálogo
             "categories" => s(self.web_categories(&arg_str(a, 0))?),
             "items_page" | "items_page_sorted" => s(self.web_page(a)?),
-            "item" | "vod_info" => nullable(self.web_lookup(&arg_str(a, 0)).filter(|m| self.web_item_visible(m)).map(|mut m| {
-                // o progresso vale para o objeto: o da versão mais recente, de qualquer fonte do mesmo título
-                m.progress_secs = self.web_object_progress(&m);
-                item_json(&m)
-            })),
+            "item" | "vod_info" => {
+                let id = arg_str(a, 0);
+                let kinds = self.web_source_kinds();
+                nullable(self.web_lookup(&id).filter(|m| self.web_item_visible(m)).map(|mut m| {
+                    // o progresso vale para o objeto: o da versão mais recente, de qualquer fonte do mesmo título
+                    m.progress_secs = self.web_object_progress(&m);
+                    item_json_for(&m, &kinds, Some(&id))
+                }))
+            }
             // todas as versões (fontes) do mesmo título, com a fonte de cada uma; sem chave (sem ano), só o próprio item
             "versions" => {
                 let list = self.web_versions_of(&arg_str(a, 0))?;
-                s(Value::Array(list.iter().map(|m| { let mut v = item_json(m); v["source"] = json!(m.source_id); v }).collect()).to_string())
+                let kinds = self.web_source_kinds();
+                s(Value::Array(list.iter().map(|(wid, m)| { let mut v = item_json_for(m, &kinds, Some(wid)); v["source"] = json!(m.source_id); v }).collect()).to_string())
             }
-            "version_siblings" => s(json!(self.web_version_siblings(&arg_str(a, 0))?).to_string()),
+            "version_siblings" => s(json!(self.web_version_siblings(&arg_str(a, 0))).to_string()),
             // medição e teste: quantas varreduras de títulos de uma fonte já rodaram (o cache por geração não conta)
             "version_scans" => n(lock(&self.web_versions).scans as f64),
             "choose_version" => {
@@ -820,15 +894,40 @@ impl Engine {
             "series_info" => self.web_series_info(&arg_str(a, 0))?,
             "channel_by_number" => {
                 let m = self.channel_by_number(arg_u32(a, 0)).map_err(|e| e.to_string())?;
-                nullable(m.map(|m| item_json(&m)))
+                let kinds = self.web_source_kinds();
+                nullable(m.map(|m| item_json_for(&m, &kinds, None)))
             }
             "search" => {
                 let all = self.web_search(&arg_str(a, 0), arg_u32(a, 1))?;
-                s(Value::Array(all.iter().map(item_json).collect()).to_string())
+                let kinds = self.web_source_kinds();
+                s(Value::Array(all.iter().map(|(wid, m)| item_json_for(m, &kinds, Some(wid))).collect()).to_string())
             }
             "continue_watching" => {
                 let list = self.web_continue(arg_u32(a, 0), self.web_session_unlocked())?;
-                s(Value::Array(list.iter().map(item_json).collect()).to_string())
+                let kinds = self.web_source_kinds();
+                s(Value::Array(list.iter().map(|(wid, m)| item_json_for(m, &kinds, Some(wid))).collect()).to_string())
+            }
+            "remove_progress" => {
+                let id = arg_str(a, 0);
+                if let Some(m) = self.web_lookup(&id) {
+                    self.clear_progress(m.kind, m.source_id, m.id).map_err(|e| e.to_string())?;
+                }
+                undef()
+            }
+            "restore_progress" => {
+                let id = arg_str(a, 0);
+                let pos = arg_f64(a, 1) as i64;
+                let dur = arg_f64(a, 2) as i64;
+                let at = arg_f64(a, 3) as i64;
+                if let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) {
+                    let pid = self.profile_id();
+                    if pid > 0 {
+                        let d = (dur > 0).then_some(dur);
+                        self.rt.write(|st| st.restore_history_rows(pid, &m.source_id, m.kind.store_kind(), &[(m.id, pos, d, at)])).map_err(|e| e.to_string())?;
+                        self.progress_revision.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                undef()
             }
             "favorites" => {
                 let limit = arg_u32(a, 0) as usize;
@@ -836,17 +935,18 @@ impl Engine {
                 for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
                     all.extend(self.favorites(k).map_err(|e| e.to_string())?);
                 }
-                // favorito de categoria bloqueada por PIN some com a sessão travada (como o wasm)
-                all.retain(|m| self.web_category_open(m));
+                // favorito de categoria oculta/bloqueada por PIN some com a sessão travada (como o wasm)
+                all.retain(|m| self.web_item_visible(m));
                 all.truncate(limit);
-                s(Value::Array(all.iter().map(item_json).collect()).to_string())
+                let kinds = self.web_source_kinds();
+                s(Value::Array(all.iter().map(|m| item_json_for(m, &kinds, None)).collect()).to_string())
             }
 
             // ---- reprodução
             "playback_request" => {
                 let id = arg_str(a, 0);
                 let m = self.web_lookup(&id).filter(|m| self.web_item_visible(m)).ok_or("item não reproduzível")?;
-                let info = self.playback_request(m.kind, m.source_id.clone(), id).map_err(|e| e.to_string())?;
+                let info = self.playback_request(m.kind, m.source_id.clone(), m.id).map_err(|e| e.to_string())?;
                 let headers: Map<String, Value> = info.headers.iter().map(|h| (h.name.clone(), json!(h.value))).collect();
                 s(json!({"url": info.url, "headers": headers, "name": info.title, "live": info.is_live,
                          "access_ticket": info.access_ticket}).to_string())

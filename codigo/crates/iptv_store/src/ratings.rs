@@ -38,6 +38,26 @@ fn kind_str(k: Kind) -> &'static str {
 
 /// Chaves já processadas e totais (para decidir se há itens novos).
 pub const SETTING_RATINGS_UPDATED: &str = "imdb.updated_at";
+/// Revisão incrementada sempre que `imdb_ratings` muda (casamento, limpeza ou confirmação pela capa).
+pub const SETTING_RATINGS_REVISION: &str = "imdb.revision";
+
+pub(crate) fn bump_ratings_revision(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let cur: u64 = tx
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [SETTING_RATINGS_REVISION],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![SETTING_RATINGS_REVISION, (cur + 1).to_string()],
+    )?;
+    Ok(())
+}
 
 impl Store {
     /// Preenche `rkey` das linhas antigas (anteriores à migração 3). Linhas sem título útil
@@ -172,6 +192,7 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![SETTING_RATINGS_UPDATED, now.to_string()],
         )?;
+        bump_ratings_revision(&tx)?;
         tx.commit()?;
         Ok(records.len())
     }
@@ -183,6 +204,7 @@ impl Store {
         tx.execute("DELETE FROM imdb_seen", [])?;
         // a identidade confirmada pela capa continua valendo: só precisa ser aplicada de novo
         tx.execute("UPDATE tmdb_matches SET applied = 0", [])?;
+        bump_ratings_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -297,8 +319,20 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![SETTING_RATINGS_UPDATED, now.to_string()],
         )?;
+        if changed > 0 {
+            bump_ratings_revision(&tx)?;
+        }
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// Revisão atual das notas do IMDb (muda a cada gravação/limpeza de `imdb_ratings`).
+    pub fn ratings_revision(&self) -> u64 {
+        self.get_setting(SETTING_RATINGS_REVISION)
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
     }
 
     /// Quantas notas estão guardadas.

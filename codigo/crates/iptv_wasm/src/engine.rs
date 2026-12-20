@@ -4165,7 +4165,8 @@ impl Engine {
         if self.preview_store().is_some() && self.loading.as_ref().is_some_and(|st| preview_lookup(st, id).is_some()) { return None; }
         if let Some((k, p)) = self.store.by_id.get(id) {
             if self.locked(*k, *p) { return None; }
-            return Some(self.summary(*k, *p));
+            let summary = self.summary(*k, *p);
+            return Some(if *k == Kind::Vod { self.with_object_vod_progress(id, summary) } else { summary });
         }
         if let Some((kind, pos)) = self.home_pos(id) {
             return Some(self.summary_from(&self.home_preview, kind, pos));
@@ -4271,7 +4272,7 @@ impl Engine {
         let (k, p) = *self.store.by_id.get(id)?;
         (k == Kind::Vod && !self.locked(k, p)).then(|| {
             let v = &self.store.vod[p as usize];
-            let mut s = self.summary(Kind::Vod, p);
+            let mut s = self.with_object_vod_progress(id, self.summary(Kind::Vod, p));
             s["container"] = json!(v.container);
             s
         })
@@ -5690,6 +5691,43 @@ impl Engine {
         }
     }
 
+    fn object_vod_progress(&self, id: &str) -> Option<&Progress> {
+        let mut best_prog: Option<&Progress> = None;
+        let mut best_done_at: Option<i64> = None;
+        for s in std::iter::once(id.to_string()).chain(self.version_siblings_of(id)) {
+            if let Some(p) = self.user.progress.get(&s).filter(|p| p.pos > 0) {
+                if best_prog.is_none_or(|b| p.at >= b.at) {
+                    best_prog = Some(p);
+                }
+            }
+            if let Some(d) = self.user.recommendation_history.get(&s) {
+                if best_done_at.is_none_or(|b| d.at >= b) {
+                    best_done_at = Some(d.at);
+                }
+            }
+        }
+        best_prog.filter(|p| best_done_at.is_none_or(|d| p.at >= d))
+    }
+
+    fn with_object_vod_progress(&self, id: &str, mut v: Value) -> Value {
+        if let Some(pr) = self.object_vod_progress(id) {
+            v["pos"] = json!(pr.pos);
+            if pr.dur > 0 {
+                v["dur"] = json!(pr.dur);
+            }
+        } else if let Some(obj) = v.as_object_mut() {
+            obj.remove("pos");
+        }
+        v
+    }
+
+    /// Época do catálogo e das fontes ativas, sem oscilar com contagens parciais de importação.
+    pub fn catalog_epoch(&self) -> String {
+        let mut disabled: Vec<&str> = self.user.source_selection.disabled.iter().map(String::as_str).collect();
+        disabled.sort_unstable();
+        format!("{}:{}", self.store.epoch, disabled.join(","))
+    }
+
     pub fn continue_watching(&self, limit: usize) -> Value {
         if self.user.profile_auth_pending { return json!([]); }
         let mut list: Vec<(&String, &Progress)> = self.user.progress.iter().collect();
@@ -5704,7 +5742,7 @@ impl Engine {
             if item["kind"] == "live" { continue; }
             if let Some(group) = self.progress_group(&item) {
                 if !seen.insert(group) { continue; }
-                if item["kind"] == "vod" && self.version_siblings(id).iter().any(|s| self.user.recommendation_history.get(s).is_some_and(|done| done.at > progress.at)) { continue; }
+                if item["kind"] == "vod" && self.version_siblings_of(id).iter().any(|s| self.user.recommendation_history.get(s).is_some_and(|done| done.at > progress.at)) { continue; }
             }
             out.push(item);
         }

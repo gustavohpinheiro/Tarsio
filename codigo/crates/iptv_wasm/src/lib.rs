@@ -688,6 +688,8 @@ impl Engine {
     pub fn source_enabled(&self, source: &str) -> bool { self.inner.source_enabled(source) }
     pub fn versions(&self, id: &str) -> Result<String, JsError> { self.inner.versions(id).map(|v| v.to_string()).map_err(js) }
     pub fn choose_version(&mut self, id: &str) -> Result<(), JsError> { self.inner.choose_version(id).map_err(js) }
+    /// Época do catálogo sem oscilar durante importação parcial.
+    pub fn catalog_epoch(&self) -> String { self.inner.catalog_epoch() }
     /// Ids das outras versões (fontes) visíveis do mesmo título, em JSON (`["id",...]`), sem o próprio id.
     pub fn version_siblings(&self, id: &str) -> String { serde_json::to_string(&self.inner.version_siblings_of(id)).unwrap_or_else(|_| "[]".into()) }
     pub fn source_counts(&self, source: &str) -> String { self.inner.source_counts(source).to_string() }

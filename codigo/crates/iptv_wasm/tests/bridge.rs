@@ -1598,3 +1598,47 @@ fn etiqueta_hls_solta_em_lista_de_canais_nao_derruba_a_carga_em_blocos() {
         assert_eq!(r["live"], 200, "etiqueta em {at}");
     }
 }
+
+#[test]
+fn item_e_vod_info_unificam_progresso_entre_irmas_e_zeram_ao_concluir() {
+    let mut e = Engine::new();
+    let list = |u: &str| format!("#EXTM3U\n#EXTINF:-1 group-title=\"F\",Arvore (2020) HD\n{u}\n");
+    e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    let versions = e.versions(page(&e, "vod", "", 0, 10)["items"][0]["id"].as_str().unwrap()).unwrap();
+    let pick = |s: &str| versions.as_array().unwrap().iter().find(|v| v["source"] == s).unwrap()["id"].as_str().unwrap().to_string();
+    let (a, b) = (pick("a"), pick("b"));
+    e.set_progress(&a, 120, 600, 1000);
+    assert_eq!(e.item(&b).unwrap()["pos"], 120);
+    assert_eq!(e.vod_info(&b).unwrap()["pos"], 120);
+    e.set_progress(&b, 260, 600, 2000);
+    assert_eq!(e.item(&a).unwrap()["pos"], 260);
+    assert_eq!(e.vod_info(&a).unwrap()["pos"], 260);
+    e.set_progress(&b, 590, 600, 3000);
+    assert!(e.item(&a).unwrap().get("pos").is_none());
+    assert!(e.vod_info(&a).unwrap().get("pos").is_none());
+    e.set_progress(&a, 45, 600, 4000);
+    assert_eq!(e.item(&b).unwrap()["pos"], 45);
+}
+
+#[test]
+fn continuar_assistindo_ignora_conclusao_de_irma_em_categoria_bloqueada() {
+    let mut e = Engine::new();
+    e.load_m3u("a", b"#EXTM3U\n#EXTINF:-1 group-title=\"Abertos\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n", None).unwrap();
+    e.load_m3u("b", b"#EXTM3U\n#EXTINF:-1 group-title=\"Adultos\",Arvore (2020) DUB\nhttp://y/movie/b.mp4\n", None).unwrap();
+    e.set_pin("1234", "salt").unwrap();
+    let adult_cat = e.categories("vod").unwrap().as_array().unwrap().iter().find(|c| c["name"] == "Adultos").unwrap()["id"].as_str().unwrap().to_string();
+    let open_id = page(&e, "vod", "", 0, 10)["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().contains("HD")).unwrap()["id"].as_str().unwrap().to_string();
+    assert!(e.unlock("1234"));
+    let locked_id = e.versions(&open_id).unwrap().as_array().unwrap().iter().find(|v| v["source"] == "b").unwrap()["id"].as_str().unwrap().to_string();
+    e.set_category_locked(&adult_cat, true);
+    e.set_progress(&open_id, 120, 600, 1000);
+    e.set_progress(&locked_id, 590, 600, 2000);
+    e.lock_now();
+    // sessão travada: a irmã em categoria bloqueada não pode ocultar a versão aberta em continuar assistindo
+    let cont_locked = e.continue_watching(10);
+    assert_eq!(cont_locked.as_array().unwrap().len(), 1);
+    assert_eq!(cont_locked[0]["id"], open_id.as_str());
+    assert!(e.unlock("1234"));
+    assert!(e.continue_watching(10).as_array().unwrap().is_empty());
+}

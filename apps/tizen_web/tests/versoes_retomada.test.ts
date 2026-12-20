@@ -161,4 +161,33 @@ describe('retomada pelo objeto (versões do mesmo título)', () => {
     expect(cardBDone.watched).toBe(true);
     expect(cardBDone.ratio).toBe(0);
   });
+
+  it('desmarcar uma irmã ou usar setWatchedMany preserva retomada em andamento de outra versão', () => {
+    const { rs, clock } = setup();
+    rs.save(meta('A1'), 150, 600);
+    clock.now = 2000;
+    rs.save(meta('B1'), 590, 600);
+    expect(rs.isWatched('A1')).toBe(true);
+    rs.setWatched('B1', false);
+    expect(rs.get('A1')?.pos).toBe(150);
+    expect(rs.get('B1')).toBeUndefined();
+    expect(rs.isWatched('A1')).toBe(false);
+
+    clock.now = 3000;
+    rs.setWatched('B1', true);
+    rs.setWatchedMany(['B1'], false);
+    expect(rs.get('A1')?.pos).toBe(150);
+  });
+
+  it('marcação manual antiga sem watched_at não perde para progresso de irmã', () => {
+    const calls = { n: 0 };
+    const kv = new MemoryKV();
+    const store = new Store(kv);
+    store.save('watched', ['A1']);
+    const rs = new ResumeStore(store, () => 5000);
+    rs.setSiblings(resolver(calls));
+    rs.save(meta('B1'), 120, 600);
+    expect(rs.isWatched('A1')).toBe(true);
+    expect(rs.isWatched('B1')).toBe(true);
+  });
 });

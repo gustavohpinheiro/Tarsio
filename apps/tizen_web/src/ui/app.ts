@@ -1356,8 +1356,9 @@ export class App implements Ctx {
     this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();
-    // as versões do mesmo título mudam com as fontes, catálogo e acesso (perfil, PIN): o que foi guardado vale até lá
-    this.siblingEpoch = sourcesKey + '|' + snap.counts.live + '|' + snap.counts.vod + '|' + snap.counts.series + '|' + (this.core.raw.access_revision?.() ?? '');
+    // as versões do mesmo título mudam com fontes, catálogo e acesso (perfil, PIN), sem invalidar por contagens de importação
+    const catEpoch = this.core.raw.catalog_epoch?.() ?? sourcesKey;
+    this.siblingEpoch = catEpoch + '|' + (this.core.raw.access_revision?.() ?? '');
     this.entryIndicator.textContent = snap.screen === 'live' ? snap.entry ?? '' : '';
     this.entryIndicator.style.display = this.entryIndicator.textContent ? 'block' : 'none';
     document.body.classList.toggle('has-player', snap.screen === 'player');

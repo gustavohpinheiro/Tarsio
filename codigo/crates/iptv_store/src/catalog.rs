@@ -188,7 +188,7 @@ pub struct PageOpts {
 }
 
 impl PageOpts {
-    fn joined(self) -> bool {
+    pub fn joined(self) -> bool {
         self.by_rating || self.min_rating10 > 0
     }
 }
@@ -1110,6 +1110,94 @@ impl Store {
         ))?;
         let rows = st.query_map(params![source_id, after_position, limit as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i32>>(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Varre os títulos visíveis de uma consulta (com os mesmos filtros e ordem de `page`), em uma
+    /// única leitura contínua e sem expandir prefixos de URL nem alocar linhas completas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_query_titles(
+        &self,
+        profile_id: i64,
+        source_id: &str,
+        kind: CategoryKind,
+        category: Option<&str>,
+        opts: PageOpts,
+        allow_locked: bool,
+        mut f: impl FnMut(i64, &str, Option<i32>),
+    ) -> Result<()> {
+        if let Some(cat) = category {
+            if !allow_locked && self.is_locked(source_id, kind, cat)? {
+                return Err(StoreError::Locked);
+            }
+        }
+        let table = table_of(kind);
+        let (title_col, year_col) = match kind {
+            CategoryKind::Live => ("ch.name", "NULL"),
+            CategoryKind::Vod => ("ch.title", "ch.year"),
+            CategoryKind::Series => ("ch.title", "NULL"),
+        };
+        let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
+        let cat_filter = if category.is_some() { "AND ch.category_id = ?2" } else { "AND (?2 IS NULL)" };
+        let (join, rating_filter, order) = rating_sql(kind, opts, 3);
+        let mut args: Vec<rusqlite::types::Value> = vec![source_id.to_string().into(), category.map(str::to_string).into()];
+        if opts.joined() && kind != CategoryKind::Live {
+            args.push(i64::from(opts.min_rating10).into());
+        }
+        let allowed = self.profile_categories(profile_id, source_id, kind)?;
+        let allowed_filter = if let Some(categories) = &allowed {
+            args.push(rusqlite::types::Value::Text(serde_json::to_string(categories)?));
+            format!("AND ch.category_id IN (SELECT value FROM json_each(?{}))", args.len())
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT ch.position, {title_col}, {year_col} FROM {table} ch {join}
+             WHERE ch.source_id = ?1
+               AND ch.generation = (SELECT generation FROM sources WHERE id = ?1)
+               {cat_filter}
+               AND (ch.category_id IS NULL OR NOT EXISTS (
+                     SELECT 1 FROM categories c
+                     WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
+                       AND c.id = ch.category_id AND {blocked}))
+               {rating_filter}
+               {allowed_filter}
+             ORDER BY {order}",
+            kind_s = cat_kind_str(kind)
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let mut rows = st.query(rusqlite::params_from_iter(args))?;
+        while let Some(r) = rows.next()? {
+            let pos = r.get::<_, i64>(0)?;
+            let title = r
+                .get_ref(1)?
+                .as_str()
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e)))?;
+            let year = r.get::<_, Option<i32>>(2)?;
+            f(pos, title, year);
+        }
+        Ok(())
+    }
+
+    /// Há alguma categoria oculta ou bloqueada (ou só oculta se `allow_locked`) nesta fonte e tipo?
+    pub fn has_blocked_categories(&self, source_id: &str, kind: CategoryKind, allow_locked: bool) -> Result<bool> {
+        let cond = if allow_locked { "hidden = 1" } else { "(hidden = 1 OR locked = 1)" };
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM categories WHERE source_id = ?1 AND kind = ?2 AND {cond})"),
+            params![source_id, cat_kind_str(kind)],
+            |r| r.get::<_, i64>(0),
+        )? != 0)
+    }
+
+    /// Há filtro de perfil infantil ativo para esta fonte e tipo?
+    pub fn is_child_restricted(&self, profile_id: i64, source_id: &str, kind: CategoryKind) -> Result<bool> {
+        Ok(self.profile_categories(profile_id, source_id, kind)?.is_some())
+    }
+
+    /// Pares `(source_id, category_id)` bloqueados por PIN neste tipo (todas as fontes).
+    pub fn locked_categories_of_kind(&self, kind: CategoryKind) -> Result<Vec<(String, String)>> {
+        let mut st = self.conn.prepare_cached("SELECT source_id, id FROM categories WHERE kind = ?1 AND locked = 1")?;
+        let rows = st.query_map([cat_kind_str(kind)], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Página de filmes por deslocamento, restrita às categorias liberadas ao perfil infantil.

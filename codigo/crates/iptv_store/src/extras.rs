@@ -107,6 +107,19 @@ fn parse_kind(s: &str) -> Option<CategoryKind> {
     }
 }
 
+/// Registro de progresso de filme com título/ano/categoria para unificar por objeto.
+#[derive(Debug, Clone)]
+pub struct VodProgressRow {
+    pub source_id: String,
+    pub item_id: String,
+    pub position_secs: i64,
+    pub duration_secs: Option<i64>,
+    pub updated_at: i64,
+    pub title: String,
+    pub year: Option<i32>,
+    pub category_id: Option<String>,
+}
+
 type RowMap<T> = fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>;
 
 impl Store {
@@ -116,6 +129,7 @@ impl Store {
         cols: &str,
         (source_id, category, query, limit): (&str, Option<&str>, &str, usize),
         allowed_categories: Option<&[String]>,
+        allow_locked: bool,
         map: RowMap<T>,
     ) -> Result<Vec<T>> {
         let Some(m) = fts_match(query) else {
@@ -124,9 +138,10 @@ impl Store {
         let q = fold(query);
         let table = table_of(kind);
         let fts = fts_table(kind);
-        // Mesmas regras de visibilidade das páginas: categorias ocultas/bloqueadas ficam de fora.
+        // Mesmas regras de visibilidade das páginas: categorias ocultas ficam de fora; bloqueadas dependem de `allow_locked`.
         // O FTS5 acha as posições (prefixos de palavra, sem acento); a ordem põe primeiro os
         // nomes que começam pela busca e depois segue a lista do provedor.
+        let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
         let allowed_filter = if allowed_categories.is_some() { "AND ch.category_id IN (SELECT value FROM json_each(?6))" } else { "" };
         let inner = format!(
             "SELECT ch.* FROM {fts}
@@ -139,7 +154,7 @@ impl Store {
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
-                       AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
+                       AND c.id = ch.category_id AND {blocked}))
              ORDER BY ({fts}.name LIKE ?3) DESC, ch.position
              LIMIT ?4",
             kind_s = cat_kind_str(kind)
@@ -162,7 +177,7 @@ impl Store {
     /// ordem do provedor, em páginas (`limit`/`offset`). Usa o índice FTS5 (nenhuma varredura do
     /// catálogo); quem chama confere a chave exata do título (`versions::title_key`) e continua
     /// paginando enquanto a página vier cheia. Categorias ocultas ou bloqueadas ficam de fora.
-    fn title_candidates<T>(&self, kind: CategoryKind, cols: &str, (source_id, folded_title, limit, offset): (&str, &str, usize, usize), map: RowMap<T>) -> Result<Vec<T>> {
+    fn title_candidates<T>(&self, kind: CategoryKind, cols: &str, (source_id, folded_title, limit, offset): (&str, &str, usize, usize), allow_locked: bool, map: RowMap<T>) -> Result<Vec<T>> {
         let words: Vec<String> = fold(folded_title).split_whitespace().map(str::to_owned).collect();
         if words.is_empty() {
             return Ok(Vec::new());
@@ -171,6 +186,7 @@ impl Store {
         let m = words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
         let table = table_of(kind);
         let fts = fts_table(kind);
+        let blocked = if allow_locked { "c.hidden = 1" } else { "(c.hidden = 1 OR c.locked = 1)" };
         let inner = format!(
             "SELECT ch.* FROM {fts}
              JOIN {table} ch ON ch.source_id = ?1 AND ch.position = {fts}.pos
@@ -180,7 +196,7 @@ impl Store {
                AND (ch.category_id IS NULL OR NOT EXISTS (
                      SELECT 1 FROM categories c
                      WHERE c.source_id = ch.source_id AND c.kind = '{kind_s}'
-                       AND c.id = ch.category_id AND (c.hidden = 1 OR c.locked = 1)))
+                       AND c.id = ch.category_id AND {blocked}))
              ORDER BY ch.position
              LIMIT ?3 OFFSET ?4",
             kind_s = cat_kind_str(kind)
@@ -193,17 +209,29 @@ impl Store {
 
     /// Canais cujo nome tem todas as palavras de `folded_title` (ver `title_candidates`).
     pub fn channels_matching_title(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize) -> Result<Vec<Channel>> {
-        self.title_candidates(CategoryKind::Live, CHANNEL_COLS, (source_id, folded_title, limit, offset), channel_from_row)
+        self.channels_matching_title_ex(source_id, folded_title, limit, offset, false)
+    }
+
+    pub fn channels_matching_title_ex(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize, allow_locked: bool) -> Result<Vec<Channel>> {
+        self.title_candidates(CategoryKind::Live, CHANNEL_COLS, (source_id, folded_title, limit, offset), allow_locked, channel_from_row)
     }
 
     /// Filmes cujo título tem todas as palavras de `folded_title` (ver `title_candidates`).
     pub fn vod_matching_title(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize) -> Result<Vec<Vod>> {
-        self.title_candidates(CategoryKind::Vod, VOD_COLS, (source_id, folded_title, limit, offset), vod_from_row)
+        self.vod_matching_title_ex(source_id, folded_title, limit, offset, false)
+    }
+
+    pub fn vod_matching_title_ex(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize, allow_locked: bool) -> Result<Vec<Vod>> {
+        self.title_candidates(CategoryKind::Vod, VOD_COLS, (source_id, folded_title, limit, offset), allow_locked, vod_from_row)
     }
 
     /// Séries cujo título tem todas as palavras de `folded_title` (ver `title_candidates`).
     pub fn series_matching_title(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize) -> Result<Vec<Series>> {
-        self.title_candidates(CategoryKind::Series, SERIES_COLS, (source_id, folded_title, limit, offset), series_from_row)
+        self.series_matching_title_ex(source_id, folded_title, limit, offset, false)
+    }
+
+    pub fn series_matching_title_ex(&self, source_id: &str, folded_title: &str, limit: usize, offset: usize, allow_locked: bool) -> Result<Vec<Series>> {
+        self.title_candidates(CategoryKind::Series, SERIES_COLS, (source_id, folded_title, limit, offset), allow_locked, series_from_row)
     }
 
     /// Busca canais por nome (sem acentos/caixa); prefixos primeiro, depois pela ordem da lista.
@@ -229,6 +257,7 @@ impl Store {
             CHANNEL_COLS,
             (source_id, category, query, limit),
             None,
+            false,
             channel_from_row,
         )
     }
@@ -250,6 +279,7 @@ impl Store {
             VOD_COLS,
             (source_id, category, query, limit),
             None,
+            false,
             vod_from_row,
         )
     }
@@ -271,23 +301,36 @@ impl Store {
             SERIES_COLS,
             (source_id, category, query, limit),
             None,
+            false,
             series_from_row,
         )
     }
 
     pub fn search_channels_for_profile(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize) -> Result<Vec<Channel>> {
+        self.search_channels_for_profile_ex(profile_id, source, category, query, limit, false)
+    }
+
+    pub fn search_channels_for_profile_ex(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize, allow_locked: bool) -> Result<Vec<Channel>> {
         let allowed = self.profile_categories(profile_id, source, CategoryKind::Live)?;
-        self.search_items(CategoryKind::Live, CHANNEL_COLS, (source, category, query, limit), allowed.as_deref(), channel_from_row)
+        self.search_items(CategoryKind::Live, CHANNEL_COLS, (source, category, query, limit), allowed.as_deref(), allow_locked, channel_from_row)
     }
 
     pub fn search_vod_for_profile(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize) -> Result<Vec<Vod>> {
+        self.search_vod_for_profile_ex(profile_id, source, category, query, limit, false)
+    }
+
+    pub fn search_vod_for_profile_ex(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize, allow_locked: bool) -> Result<Vec<Vod>> {
         let allowed = self.profile_categories(profile_id, source, CategoryKind::Vod)?;
-        self.search_items(CategoryKind::Vod, VOD_COLS, (source, category, query, limit), allowed.as_deref(), vod_from_row)
+        self.search_items(CategoryKind::Vod, VOD_COLS, (source, category, query, limit), allowed.as_deref(), allow_locked, vod_from_row)
     }
 
     pub fn search_series_for_profile(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize) -> Result<Vec<Series>> {
+        self.search_series_for_profile_ex(profile_id, source, category, query, limit, false)
+    }
+
+    pub fn search_series_for_profile_ex(&self, profile_id: i64, source: &str, category: Option<&str>, query: &str, limit: usize, allow_locked: bool) -> Result<Vec<Series>> {
         let allowed = self.profile_categories(profile_id, source, CategoryKind::Series)?;
-        self.search_items(CategoryKind::Series, SERIES_COLS, (source, category, query, limit), allowed.as_deref(), series_from_row)
+        self.search_items(CategoryKind::Series, SERIES_COLS, (source, category, query, limit), allowed.as_deref(), allow_locked, series_from_row)
     }
 
     /// Canal de número `number` (o primeiro, pela ordem da lista). Respeita categorias ocultas.
@@ -473,16 +516,21 @@ impl Store {
     /// Itens com progresso salvo, do mais recente ao mais antigo (exclui canais ao vivo e os
     /// já concluídos: posição acima de 95% quando a duração é conhecida).
     pub fn recent_progress(&self, profile_id: i64, limit: usize) -> Result<Vec<RecentItem>> {
-        let mut st = self.conn.prepare(
+        self.recent_progress_page(profile_id, 0, limit)
+    }
+
+    /// Página de `recent_progress` por deslocamento (`offset`/`limit`), para percorrer até preencher o limite.
+    pub fn recent_progress_page(&self, profile_id: i64, offset: usize, limit: usize) -> Result<Vec<RecentItem>> {
+        let mut st = self.conn.prepare_cached(
             "SELECT source_id, kind, item_key, position_secs, duration_secs, updated_at
              FROM progress
              WHERE profile_id = ?1 AND kind != 'live' AND position_secs > 0
                AND (duration_secs IS NULL OR duration_secs <= 0
                     OR position_secs * 100 < duration_secs * 95)
-             ORDER BY updated_at DESC, item_key LIMIT ?2",
+             ORDER BY updated_at DESC, item_key LIMIT ?2 OFFSET ?3",
         )?;
         type Raw = (String, String, String, i64, Option<i64>, i64);
-        let rows = st.query_map(params![profile_id, limit as i64], |r| {
+        let rows = st.query_map(params![profile_id, limit as i64, offset as i64], |r| {
             Ok::<Raw, rusqlite::Error>((
                 r.get(0)?,
                 r.get(1)?,
@@ -507,6 +555,31 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Todos os registros de progresso de filmes (`vod`) do perfil, já com título/ano/categoria da geração atual.
+    pub fn vod_progress_all(&self, profile_id: i64) -> Result<Vec<VodProgressRow>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT p.source_id, p.item_key, p.position_secs, p.duration_secs, p.updated_at,
+                    v.title, v.year, v.category_id
+             FROM progress p
+             JOIN vod v ON v.source_id = p.source_id AND v.id = p.item_key
+                       AND v.generation = (SELECT generation FROM sources WHERE id = p.source_id)
+             WHERE p.profile_id = ?1 AND p.kind = 'vod'",
+        )?;
+        let rows = st.query_map(params![profile_id], |r| {
+            Ok(VodProgressRow {
+                source_id: r.get(0)?,
+                item_id: r.get(1)?,
+                position_secs: r.get(2)?,
+                duration_secs: r.get(3)?,
+                updated_at: r.get(4)?,
+                title: r.get(5)?,
+                year: r.get(6)?,
+                category_id: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Marca/desmarca um item como assistido. Marcar grava posição = duração (ou 1/1 sem

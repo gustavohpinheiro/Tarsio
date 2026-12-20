@@ -172,6 +172,9 @@ impl Store {
             tx.execute("DELETE FROM imdb_seen WHERE kind = ?1 AND k = ?2", params![kind, key])?;
             tx.execute("UPDATE tmdb_matches SET applied = 1 WHERE kind = ?1 AND k = ?2", params![kind, key])?;
         }
+        if !entries.is_empty() {
+            crate::ratings::bump_ratings_revision(&tx)?;
+        }
         tx.commit()?;
         Ok(entries.len())
     }
@@ -244,6 +247,9 @@ impl Store {
                 }
                 mark.execute(params![kind, key])?;
             }
+        }
+        if stats.overridden + stats.added + stats.removed > 0 {
+            crate::ratings::bump_ratings_revision(&tx)?;
         }
         tx.commit()?;
         Ok(stats)

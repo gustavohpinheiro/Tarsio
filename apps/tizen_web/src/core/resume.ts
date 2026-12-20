@@ -287,12 +287,17 @@ export class ResumeStore {
     const ent = this.load().entries;
     let watchedAt = 0;
     let activeAt = 0;
+    let undated = false;
     for (const s of [id, ...peers]) {
-      if (this.ownWatched(s)) watchedAt = Math.max(watchedAt, this.watchedTimestamp(s), 1);
+      if (this.ownWatched(s)) {
+        const ts = this.watchedTimestamp(s);
+        if (ts > 0) watchedAt = Math.max(watchedAt, ts);
+        else undated = true;
+      }
       const e = ent[s];
       if (e && !e.done && e.pos >= MIN_RESUME_SEC) activeAt = Math.max(activeAt, e.at);
     }
-    return watchedAt > 0 && watchedAt >= activeAt;
+    return undated || (watchedAt > 0 && watchedAt >= activeAt);
   }
 
   private ownWatched(id: string): boolean {
@@ -415,7 +420,8 @@ export class ResumeStore {
       for (const target of [id, ...this.peers(id)]) {
         m.delete(target);
         delete wat[target];
-        if (d.entries[target]) {
+        const e = d.entries[target];
+        if (e && (target === id || e.done)) {
           delete d.entries[target];
           touched = true;
         }
@@ -433,6 +439,7 @@ export class ResumeStore {
     const d = this.load();
     const wat = this.watchedAtMap();
     const now = this.nowSec();
+    const requested = new Set(ids);
     for (const id of on ? ids : ids.flatMap((x) => [x, ...this.peers(x)])) {
       if (on) {
         m.add(id);
@@ -442,7 +449,8 @@ export class ResumeStore {
       } else {
         m.delete(id);
         delete wat[id];
-        delete d.entries[id];
+        const e = d.entries[id];
+        if (e && (requested.has(id) || e.done)) delete d.entries[id];
       }
     }
     this.store.save(this.key('resume'), d);

@@ -75,3 +75,31 @@ it('remove e restaura também o último canal da sessão', () => {
   undo?.();
   expect(raw.restore_last_channel).toHaveBeenCalledWith('token');
 });
+
+it('no casco fino (sem user_json), remover e desfazer apagam e restauram as versões irmãs no nativo', () => {
+  const resume = new ResumeStore(new Store(new MemoryKV()), () => 100);
+  resume.setSiblings({
+    epoch: () => 'e1',
+    of: (id) => (id === 'f2' ? ['f1'] : id === 'f1' ? ['f2'] : []),
+  });
+  resume.save({ id: 'f1', kind: 'vod', name: 'Filme (2020) HD' }, 40, 100);
+  const e2 = resume.save({ id: 'f2', kind: 'vod', name: 'Filme (2020) DUB' }, 70, 100)!;
+  let undo: (() => void) | undefined;
+  const raw = {
+    anonymous: () => false,
+    profiles: () => JSON.stringify({ auth_pending: false }),
+    remove_progress: vi.fn(),
+    restore_progress: vi.fn(),
+  };
+  const ctx = {
+    resume, core: { raw }, modal: { confirm: (_: string, yes: () => void) => yes() },
+    persistUser: vi.fn(), offerUndo: (fn: () => void) => { undo = fn; },
+  } as unknown as Ctx;
+  removeContinue(ctx, e2, () => {});
+  expect(raw.remove_progress).toHaveBeenCalledWith('f2');
+  expect(raw.remove_progress).toHaveBeenCalledWith('f1');
+  expect(resume.continueList()).toEqual([]);
+  undo?.();
+  expect(raw.restore_progress).toHaveBeenCalledWith('f2', 70, 100, 100);
+  expect(raw.restore_progress).toHaveBeenCalledWith('f1', 40, 100, 100);
+});

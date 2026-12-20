@@ -522,3 +522,352 @@ fn series_iguais_em_duas_listas_tambem_viram_um_objeto() {
     let id = page["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().starts_with("Serie Boa")).unwrap()["id"].as_str().unwrap().to_string();
     assert_eq!(json(&e, "versions", &format!(r#"["{id}"]"#)).as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn b1_bloqueio_e_ocultacao_alcancam_todas_as_listas_e_categoria_exclusiva_da_lista_b() {
+    use iptv_ffi::MediaKind;
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Acao\",Filme Comum (2020) HD\nhttp://a.invalid/movie/u/p/1.mp4\n\
+#EXTINF:-1 group-title=\"Livres\",Filme Aberto (2020) HD\nhttp://a.invalid/movie/u/p/2.mp4\n\
+#EXTINF:-1 group-title=\"Livres\",Outro Aberto (2021)\nhttp://a.invalid/movie/u/p/3.mp4\n";
+    let list_b = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Acao\",Filme Comum (2020) DUB\nhttp://b.invalid/movie/u/p/1.mp4\n\
+#EXTINF:-1 group-title=\"Acao\",Exclusivo Acao B (2021)\nhttp://b.invalid/movie/u/p/2.mp4\n\
+#EXTINF:-1 group-title=\"Acao\",Filme Aberto (2020) DUB\nhttp://b.invalid/movie/u/p/3.mp4\n\
+#EXTINF:-1 group-title=\"RestritaB\",So Restrita B (2022)\nhttp://b.invalid/movie/u/p/4.mp4\n\
+#EXTINF:-1 group-title=\"Oculta\",Escondido B (2022)\nhttp://b.invalid/movie/u/p/5.mp4\n";
+    let a = e.add_source_m3u_bytes("A".into(), list_a.as_bytes().to_vec()).unwrap();
+    let b = e.add_source_m3u_bytes("B".into(), list_b.as_bytes().to_vec()).unwrap();
+    e.set_active_source(a.clone());
+
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+
+    // 1. Categoria "Acao" existe nas duas listas: bloquear com A ativa deve bloquear em A e em B
+    assert_eq!(call(&e, "set_category_locked", r#"["Acao",true]"#), "u");
+    let page = json(&e, "items_page", r#"["vod","",0,20]"#);
+    let titles = names(&page);
+    assert!(!titles.iter().any(|t| t.contains("Filme Comum") || t.contains("Exclusivo Acao B")), "B1 falhou na grade sem categoria: {titles:?}");
+    assert!(json(&e, "search", r#"["Filme Comum",10]"#).as_array().unwrap().is_empty());
+    assert!(json(&e, "search", r#"["Exclusivo Acao B",10]"#).as_array().unwrap().is_empty());
+
+    // versions e version_siblings de "Filme Aberto" (aberto em A, em "Acao" bloqueada em B) só enxergam A com sessão travada
+    let aberto_a = page["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().contains("Filme Aberto")).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(json(&e, "versions", &format!(r#"["{aberto_a}"]"#)).as_array().unwrap().len(), 1);
+    assert_eq!(json(&e, "version_siblings", &format!(r#"["{aberto_a}"]"#)), Value::Array(vec![]));
+
+    // desbloqueia para pegar o id de B e salvar conclusão posterior em B (categoria bloqueada)
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let aberto_vers = json(&e, "versions", &format!(r#"["{aberto_a}"]"#));
+    assert_eq!(aberto_vers.as_array().unwrap().len(), 2);
+    let aberto_b = aberto_vers.as_array().unwrap().iter().find(|v| v["source"] == b.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    save(&e, &a, &aberto_a, 40);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    save(&e, &b, &aberto_b, 98);
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    // Minor 3: com sessão travada, a conclusão da irmã bloqueada em B NÃO pode esconder A em continuar assistindo
+    let cont_locked = json(&e, "continue_watching", "[10]");
+    assert!(cont_locked.as_array().unwrap().iter().any(|i| i["id"] == aberto_a.as_str()), "vazou conclusão bloqueada: {cont_locked}");
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert!(!json(&e, "continue_watching", "[10]").as_array().unwrap().iter().any(|i| i["id"] == aberto_a.as_str()));
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+
+    // 2. Categoria que SÓ existe na lista B ("RestritaB"), com fonte A ativa: precisa ser bloqueável e ocultada
+    assert_eq!(call(&e, "set_category_locked", r#"["RestritaB",true]"#), "u");
+    assert_eq!(json(&e, "items_page", r#"["vod","RestritaB",0,10]"#)["locked"], true);
+    let page_after = json(&e, "items_page", r#"["vod","",0,20]"#);
+    assert!(!names(&page_after).iter().any(|t| t.contains("So Restrita B")), "{page_after}");
+    assert!(json(&e, "search", r#"["Restrita",10]"#).as_array().unwrap().is_empty());
+
+    // 3. Ocultar categoria também vale em todas as listas, inclusive categoria só da lista B
+    e.hide_category(MediaKind::Movie, "Oculta".into(), true).unwrap();
+    let cats = json(&e, "categories", r#"["vod"]"#);
+    assert!(!cats.as_array().unwrap().iter().any(|c| c["id"] == "Oculta"), "Oculta devia sumir das categorias: {cats}");
+    assert!(json(&e, "search", r#"["Escondido B",10]"#).as_array().unwrap().is_empty());
+    let final_titles = names(&json(&e, "items_page", r#"["vod","",0,20]"#));
+    assert!(!final_titles.iter().any(|t| t.contains("Escondido B")));
+    // desligar A ou desbloquear "Acao" pela ponte libera as duas listas
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(call(&e, "set_category_locked", r#"["Acao",false]"#), "u");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    let unlocked_titles = names(&json(&e, "items_page", r#"["vod","",0,20]"#));
+    assert!(unlocked_titles.iter().any(|t| t.contains("Exclusivo Acao B")), "{unlocked_titles:?}");
+}
+
+fn serve_http(handler: impl Fn(&str) -> Vec<u8> + Send + 'static) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+    std::thread::spawn(move || {
+        for req in server.incoming_requests() {
+            if req.method() == &tiny_http::Method::Head {
+                let _ = req.respond(tiny_http::Response::empty(200));
+            } else {
+                let body = handler(req.url());
+                let _ = req.respond(tiny_http::Response::from_data(body));
+            }
+        }
+    });
+    base
+}
+
+#[test]
+fn m2_categorias_xtream_de_provedores_diferentes_nao_colidem() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let srv_a = serve_http(|url| {
+        if url.contains("action=get_vod_categories") {
+            r#"[{"category_id":"1","category_name":"Cinema A"}]"#.into()
+        } else if url.contains("action=get_vod_streams") {
+            r#"[{"name":"Filme Igual (2020) HD","stream_id":10,"category_id":"1","container_extension":"mp4"},{"name":"So No A (2020)","stream_id":11,"category_id":"1","container_extension":"mp4"}]"#.into()
+        } else if url.contains("action=") {
+            "[]".into()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+    let srv_b = serve_http(|url| {
+        if url.contains("action=get_vod_categories") {
+            r#"[{"category_id":"1","category_name":"Adulto B"}]"#.into()
+        } else if url.contains("action=get_vod_streams") {
+            r#"[{"name":"Filme Igual (2020) DUB","stream_id":20,"category_id":"1","container_extension":"mp4"},{"name":"So No B (2020)","stream_id":21,"category_id":"1","container_extension":"mp4"}]"#.into()
+        } else if url.contains("action=") {
+            "[]".into()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+    let a = e.add_source_xtream("ProvA".into(), srv_a, "u".into(), "p".into(), None, None).unwrap();
+    let b = e.add_source_xtream("ProvB".into(), srv_b, "u".into(), "p".into(), None, None).unwrap();
+    assert!(e.wait_idle(20_000));
+    e.set_active_source(a.clone());
+
+    let cats = json(&e, "categories", r#"["vod"]"#);
+    let arr = cats.as_array().unwrap();
+    assert_eq!(arr.len(), 2, "ids Xtream não podem fundir: {cats}");
+    let cat_a = format!("{a}:1");
+    let cat_b = format!("{b}:1");
+    assert!(arr.iter().any(|c| c["id"] == cat_a.as_str() && c["name"] == "Cinema A"));
+    assert!(arr.iter().any(|c| c["id"] == cat_b.as_str() && c["name"] == "Adulto B"));
+
+    // escolher a versão da fonte B não pode invadir a categoria da fonte A (`web_chosen` com filtro de categoria)
+    let page_all = json(&e, "items_page", r#"["vod","",0,10]"#);
+    let igual_a = page_all["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().contains("Filme Igual")).unwrap()["id"].as_str().unwrap().to_string();
+    let vers = json(&e, "versions", &format!(r#"["{igual_a}"]"#));
+    let igual_b = vers.as_array().unwrap().iter().find(|v| v["source"] == b.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "choose_version", &format!(r#"["{igual_b}"]"#)), "u");
+    let in_cat_a = json(&e, "items_page", &format!(r#"["vod","{cat_a}",0,10]"#));
+    assert!(in_cat_a["items"].as_array().unwrap().iter().all(|i| i["cat"] == cat_a.as_str()), "B não pode aparecer dentro da cat A: {in_cat_a}");
+
+    // bloquear `{b}:1` NÃO bloqueia `{a}:1`
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat_b}",true]"#)), "u");
+    assert_eq!(json(&e, "items_page", &format!(r#"["vod","{cat_b}",0,10]"#))["locked"], true);
+    let open_a = json(&e, "items_page", &format!(r#"["vod","{cat_a}",0,10]"#));
+    assert_eq!(open_a["total"], 2, "{open_a}");
+    let open_all = names(&json(&e, "items_page", r#"["vod","",0,10]"#));
+    assert!(!open_all.iter().any(|t| t.contains("So No B")), "{open_all:?}");
+}
+
+#[test]
+fn m3_mudar_notas_imdb_e_invalidate_recomputam_dedup_por_nota() {
+    let gz = |t: &str| {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(t.as_bytes()).unwrap();
+        enc.finish().unwrap()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let a = e.add_source_m3u_bytes("A".into(), list_of("a.invalid", &["Filme Alfa (2020) HD", "Filme Bom (2020) HD"])).unwrap();
+    e.add_source_m3u_bytes("B".into(), list_of("b.invalid", &["Filme Bom (2020) DUB"])).unwrap();
+    e.set_active_source(a);
+
+    // Antes de ter notas no banco: filtro por nota >= 7.0 devolve 0 (e isso entra no cache)
+    let before = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",70]"#);
+    assert_eq!(before["total"], 0);
+    let before_all = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",0]"#);
+    assert_eq!(before_all["total"], 2);
+
+    let basics = gz("tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres\ntt7\tmovie\tFilme Bom\tFilme Bom\t0\t2020\t\\N\t100\tDrama\n");
+    let ratings = gz("tconst\taverageRating\tnumVotes\ntt7\t8.4\t150000\n");
+    let akas = gz("titleId\tordering\ttitle\tregion\tlanguage\ttypes\tattributes\tisOriginalTitle\n");
+    let imdb_srv = serve_http(move |url| match url {
+        "/title.basics.tsv.gz" => basics.clone(),
+        "/title.ratings.tsv.gz" => ratings.clone(),
+        "/title.akas.tsv.gz" => akas.clone(),
+        _ => Vec::new(),
+    });
+    e.imdb_set_mirror(imdb_srv).unwrap();
+    assert!(e.imdb_auto_check());
+    assert!(e.wait_idle(30_000));
+
+    // Depois da carga de notas, ratings_revision mudou: `hidden` e `TOTALS` precisam recomputar
+    let after = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",70]"#);
+    assert_eq!(after["total"], 1, "cache antigo devolveu 0 sem recomputar: {after}");
+    assert!(after["items"][0]["name"].as_str().unwrap().starts_with("Filme Bom"));
+    let sorted = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",0]"#);
+    assert_eq!(sorted["total"], 2);
+    assert!(sorted["items"][0]["name"].as_str().unwrap().starts_with("Filme Bom"));
+    assert_eq!(sorted["items"][0]["imdb"]["r"], 8.4);
+    assert_eq!(call(&e, "invalidate", "[]"), "u");
+}
+
+#[test]
+fn menores_remocao_fonte_desconhecido_continue_paginado_e_ids_iguais() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+
+    // Minor 1: remover fonte e readicionar na mesma geração 1 não reaproveita hashes antigos
+    let body = Arc::new(Mutex::new(list_of("srv.invalid", &["Unico V1 (2020)", "Outro (2021)"])));
+    let body_srv = body.clone();
+    let url = format!("{}/lista.m3u", serve_http(move |_| body_srv.lock().unwrap().clone()));
+    let s1 = e.add_source_m3u("Din".into(), url.clone(), None, None).unwrap();
+    assert!(e.wait_idle(20_000));
+    e.set_active_source(s1.clone());
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 2);
+    e.remove_source(s1).unwrap();
+    *body.lock().unwrap() = list_of("srv.invalid", &["Unico V1 (2020)", "Unico V1 (2020) HD", "Terceiro (2022)"]);
+    let s1_re = e.add_source_m3u("Din".into(), url, None, None).unwrap();
+    assert!(e.wait_idle(20_000));
+    e.set_active_source(s1_re.clone());
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 2, "hashes da geração 1 antiga contaminaram a fonte readicionada");
+    e.remove_source(s1_re).unwrap();
+
+    // Minor 2 + Minor 4 + Minor 6 + Minor 7
+    let same_m3u_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Filmes\",Filme Igual (2020)\nhttp://shared.invalid/movie/u/p/77.mp4\n\
+#EXTINF:-1 group-title=\"Filmes\",Aberto Um (2020)\nhttp://a.invalid/movie/u/p/101.mp4\n\
+#EXTINF:-1 group-title=\"Filmes\",Aberto Dois (2021)\nhttp://a.invalid/movie/u/p/102.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Serie Colisao (2022) S01E01 - EpA\nhttp://a.invalid/series/u/p/1.mkv\n";
+    let mut same_m3u_b = String::from("#EXTM3U\n\
+#EXTINF:-1 group-title=\"Filmes\",Filme Igual (2020)\nhttp://shared.invalid/movie/u/p/77.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Serie Colisao (2022) S01E01 - EpB\nhttp://b.invalid/series/u/p/2.mkv\n");
+    for i in 0..12 {
+        same_m3u_b.push_str(&format!("#EXTINF:-1 group-title=\"Filmes\",Desligado {i} (2020)\nhttp://b.invalid/movie/u/p/d{i}.mp4\n"));
+    }
+    let a = e.add_source_m3u_bytes("A".into(), same_m3u_a.as_bytes().to_vec()).unwrap();
+    let b = e.add_source_m3u_bytes("B".into(), same_m3u_b.as_bytes().to_vec()).unwrap();
+    e.set_active_source(a.clone());
+
+    // Minor 2: version_siblings de desconhecido ou bloqueado devolve [] (igual ao wasm)
+    assert_eq!(json(&e, "version_siblings", r#"["nao-existe"]"#), Value::Array(vec![]));
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", r#"["Filmes",true]"#), "u");
+    let aberto1_raw = {
+        assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+        id_named(&e, "Aberto Um")
+    };
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(json(&e, "version_siblings", &format!(r#"["{aberto1_raw}"]"#)), Value::Array(vec![]));
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(call(&e, "set_category_locked", r#"["Filmes",false]"#), "u");
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+
+    // Minor 7: mesmo id bruto em duas listas (filme com mesma URL e série com mesmo nome+ano)
+    let serie_id_a = json(&e, "items_page", r#"["series","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    let serie_vers = json(&e, "versions", &format!(r#"["{serie_id_a}"]"#));
+    assert_eq!(serie_vers.as_array().unwrap().len(), 2);
+    let serie_id_b = serie_vers.as_array().unwrap().iter().find(|v| v["source"] == b.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_ne!(serie_id_a, serie_id_b, "segunda fonte precisa de id qualificado para não colidir no web_lookup");
+    let ep_a = json(&e, "series_info", &format!(r#"["{serie_id_a}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    let ep_b = json(&e, "series_info", &format!(r#"["{serie_id_b}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(ep_a, ep_b, "series_info na versão B precisa devolver o episódio da lista B");
+    assert_eq!(call(&e, "choose_version", &format!(r#"["{serie_id_b}"]"#)), "u");
+    assert_eq!(json(&e, "items_page", r#"["series","",0,10]"#)["items"][0]["id"], serie_id_b.as_str());
+
+    let filme_igual_a = id_named(&e, "Filme Igual");
+    let filme_vers = json(&e, "versions", &format!(r#"["{filme_igual_a}"]"#));
+    assert_eq!(filme_vers.as_array().unwrap().len(), 2);
+    let filme_igual_b = filme_vers.as_array().unwrap().iter().find(|v| v["source"] == b.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_ne!(filme_igual_a, filme_igual_b);
+    assert_eq!(json(&e, "version_siblings", &format!(r#"["{filme_igual_a}"]"#)), serde_json::json!([filme_igual_b.clone()]));
+    assert!(json(&e, "playback_request", &format!(r#"["{filme_igual_b}"]"#))["url"].as_str().unwrap().contains("77.mp4"));
+
+    // Minor 6: remove_progress e restore_progress via fachada web
+    save(&e, &a, &aberto1_raw, 42);
+    assert_eq!(json(&e, "item", &format!(r#"["{aberto1_raw}"]"#))["pos"], 42);
+    assert_eq!(call(&e, "remove_progress", &format!(r#"["{aberto1_raw}"]"#)), "u");
+    assert!(json(&e, "item", &format!(r#"["{aberto1_raw}"]"#)).get("pos").is_none());
+    assert_eq!(call(&e, "restore_progress", &format!(r#"["{aberto1_raw}",42,100,1234]"#)), "u");
+    assert_eq!(json(&e, "item", &format!(r#"["{aberto1_raw}"]"#))["pos"], 42);
+
+    // Minor 4: web_continue passa de `limit * 4` (8) entradas de fonte desligada e ainda preenche `limit` (2)
+    let aberto2_raw = id_named(&e, "Aberto Dois");
+    save(&e, &a, &aberto2_raw, 55);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let b_items = json(&e, "items_page", r#"["vod","",0,30]"#);
+    let mut saved_b = 0;
+    for item in b_items["items"].as_array().unwrap() {
+        let name = item["name"].as_str().unwrap();
+        if name.starts_with("Desligado ") {
+            save(&e, &b, item["id"].as_str().unwrap(), 30);
+            saved_b += 1;
+        }
+    }
+    assert_eq!(saved_b, 12);
+    assert_eq!(call(&e, "set_source_enabled", &format!(r#"["{b}",false]"#)), "u");
+    let cont = json(&e, "continue_watching", "[2]");
+    assert_eq!(cont.as_array().unwrap().len(), 2, "precisa varrer além de limit*4 para preencher 2 itens: {cont}");
+}
+
+#[test]
+#[ignore = "benchmark em release com 300 mil filmes"]
+fn bench_dedup_300k_filmes() {
+    let build = |host: &str, unique_start: usize, shared: usize, unique: usize| {
+        let mut s = String::from("#EXTM3U\n");
+        for i in 0..shared {
+            s.push_str(&format!("#EXTINF:-1 group-title=\"Cat{}\",Compartilhado {i} ({}) HD\nhttp://{host}/movie/u/p/s{i}.mp4\n", i % 50, 1960 + i % 60));
+        }
+        for i in 0..unique {
+            let n = unique_start + i;
+            s.push_str(&format!("#EXTINF:-1 group-title=\"Cat{}\",Exclusivo {n} ({})\nhttp://{host}/movie/u/p/u{n}.mp4\n", n % 50, 1960 + n % 60));
+        }
+        s
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "bench".into()).unwrap();
+    // 150k + 150k = 300k filmes, sendo 20k compartilhados => 280k objetos após dedup
+    let a = e.add_source_m3u_bytes("A".into(), build("a.invalid", 0, 20_000, 130_000).into_bytes()).unwrap();
+    let b = e.add_source_m3u_bytes("B".into(), build("b.invalid", 200_000, 20_000, 130_000).into_bytes()).unwrap();
+    e.set_active_source(a.clone());
+
+    let t0 = std::time::Instant::now();
+    let p1 = json(&e, "items_page", r#"["vod","",0,30]"#);
+    let cold_default = t0.elapsed();
+    assert_eq!(p1["total"], 280_000);
+
+    let t1 = std::time::Instant::now();
+    let p2 = json(&e, "items_page", r#"["vod","",50000,30]"#);
+    let warm_default = t1.elapsed();
+    assert_eq!(p2["items"].as_array().unwrap().len(), 30);
+
+    let t2 = std::time::Instant::now();
+    let p_rat = json(&e, "items_page_sorted", r#"["vod","",0,30,"rating",0]"#);
+    let cold_rating = t2.elapsed();
+    assert_eq!(p_rat["total"], 280_000);
+
+    let t3 = std::time::Instant::now();
+    let _p_rat2 = json(&e, "items_page_sorted", r#"["vod","",50000,30,"rating",0]"#);
+    let warm_rating = t3.elapsed();
+
+    let item_id = p1["items"][0]["id"].as_str().unwrap().to_string();
+    save(&e, &a, &item_id, 45);
+    let t4 = std::time::Instant::now();
+    let got = json(&e, "item", &format!(r#"["{item_id}"]"#));
+    let warm_item = t4.elapsed();
+    assert_eq!(got["pos"], 45);
+
+    let file_b = dir.path().join("lists").join(format!("{b}.m3u"));
+    std::fs::write(&file_b, build("b.invalid", 200_000, 20_000, 130_000)).unwrap();
+    e.refresh_source(b);
+    assert!(e.wait_idle(60_000));
+    let t5 = std::time::Instant::now();
+    let p_after = json(&e, "items_page", r#"["vod","",0,30]"#);
+    let refresh_one = t5.elapsed();
+    assert_eq!(p_after["total"], 280_000);
+
+    eprintln!(
+        "BENCH 300k: cold_default={cold_default:?} warm_default={warm_default:?} cold_rating={cold_rating:?} warm_rating={warm_rating:?} item_with_progress={warm_item:?} refresh_1_source={refresh_one:?}"
+    );
+}

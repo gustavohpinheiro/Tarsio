@@ -16,7 +16,10 @@ export function removeContinue(ctx: Ctx, entry: ResumeEntry, refresh: () => void
     const saved = (rawSaved ? JSON.parse(rawSaved) : {}) as { progress?: Record<string, [number, number, number]> };
     // tira o título (e o progresso em andamento das outras versões, senão a mais antiga apareceria no lugar)
     const removed = ctx.resume.removeObject(entry.id);
-    const progress = new Map(removed.map(r => [r.id, saved.progress?.[r.id]] as const));
+    const progress = new Map(removed.map((r) => {
+      const p = saved.progress?.[r.id] ?? (r.pos > 0 ? [r.pos, r.dur, r.at] as [number, number, number] : undefined);
+      return [r.id, p] as const;
+    }));
     for (const r of removed) ctx.core.raw.remove_progress?.(r.id);
     if (removed.length === 0) ctx.core.raw.remove_progress?.(entry.id);
     ctx.persistUser();

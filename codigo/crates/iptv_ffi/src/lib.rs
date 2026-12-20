@@ -92,6 +92,8 @@ pub struct Engine {
     access_gate: Mutex<()>,
     /// Perfil (id + 1) desbloqueado pelo PIN no casco web fino (`unlock`); 0 = nenhum. Trocar de perfil bloqueia de novo.
     web_unlocked: AtomicU64,
+    /// Revisão do progresso de retomada (muda a cada gravação/limpeza de `progress`).
+    progress_revision: AtomicU64,
     /// Casco web fino: chaves de título por fonte/geração e listas agrupadas já calculadas.
     web_versions: Mutex<web::versions::VersionCache>,
 }
@@ -575,6 +577,7 @@ impl Engine {
             access_revision: AtomicU64::new(0),
             access_gate: Mutex::new(()),
             web_unlocked: AtomicU64::new(0),
+            progress_revision: AtomicU64::new(0),
             web_versions: Mutex::default(),
         }))
     }
@@ -851,6 +854,7 @@ impl Engine {
         let access_gate = lock(&self.access_gate);
         self.require_adult()?;
         let mut access_change = self.begin_access_change(true, access_gate)?;
+        self.forget_web_source(&source_id);
         self.rt.dispatch(Action::RemoveSource(source_id));
         access_change.changed = true;
         Ok(())
@@ -907,7 +911,10 @@ impl Engine {
             st.save_source_selection(&selection)
         }).map_err(FfiError::from);
         drop(_guard);
-        if result.is_ok() { access_change.changed = true; }
+        if result.is_ok() {
+            access_change.changed = true;
+            self.forget_web_caches();
+        }
         result
     }
 
@@ -923,7 +930,10 @@ impl Engine {
             st.save_source_selection(&selection)
         }).map_err(FfiError::from);
         drop(_guard);
-        if result.is_ok() { access_change.changed = true; }
+        if result.is_ok() {
+            access_change.changed = true;
+            self.forget_web_caches();
+        }
         result
     }
 
@@ -938,12 +948,19 @@ impl Engine {
             st.save_source_selection(&selection)
         }).map_err(FfiError::from);
         drop(_guard);
-        if result.is_ok() { access_change.changed = true; }
+        if result.is_ok() {
+            access_change.changed = true;
+            self.forget_web_caches();
+        }
         result
     }
 
     /// Lista versões visíveis com mesmo título, tipo e ano conhecido (consulta indexada pelo FTS, sem varrer o catálogo).
     pub fn versions(&self, item: FavoriteRef) -> Res<Vec<MediaItem>> {
+        self.versions_ex(item, false)
+    }
+
+    pub(crate) fn versions_ex(&self, item: FavoriteRef, allow_locked: bool) -> Res<Vec<MediaItem>> {
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
         self.rt.read(|st| {
@@ -966,15 +983,15 @@ impl Engine {
                     // (linhas lidas, versões que passam na chave exata e no filtro de categoria)
                     let (read, values): (usize, Vec<MediaItem>) = match item.kind {
                         MediaKind::Live => {
-                            let rows = if indexed { st.channels_matching_title(&source.id, &key.1, VERSION_PAGE, offset)? } else { st.channels_page(&source.id, None, offset, VERSION_PAGE)? };
+                            let rows = if indexed { st.channels_matching_title_ex(&source.id, &key.1, VERSION_PAGE, offset, allow_locked)? } else { st.channels_page_for_profile_ex(pid, &source.id, None, offset, VERSION_PAGE, allow_locked)? };
                             (rows.len(), rows.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Live, &v.name, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Live, v.category_id.as_deref())).map(|v| MediaItem::from_channel(v, false)).collect())
                         }
                         MediaKind::Movie => {
-                            let rows = if indexed { st.vod_matching_title(&source.id, &key.1, VERSION_PAGE, offset)? } else { st.vod_page(&source.id, None, offset, VERSION_PAGE)? };
+                            let rows = if indexed { st.vod_matching_title_ex(&source.id, &key.1, VERSION_PAGE, offset, allow_locked)? } else { st.vod_page_for_profile(pid, &source.id, None, offset, VERSION_PAGE, PageOpts::default(), allow_locked)? };
                             (rows.len(), rows.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Vod, &v.title, v.year).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Vod, v.category_id.as_deref())).map(|v| MediaItem::from_vod(v, false, 0)).collect())
                         }
                         MediaKind::Series => {
-                            let rows = if indexed { st.series_matching_title(&source.id, &key.1, VERSION_PAGE, offset)? } else { st.series_page(&source.id, None, offset, VERSION_PAGE)? };
+                            let rows = if indexed { st.series_matching_title_ex(&source.id, &key.1, VERSION_PAGE, offset, allow_locked)? } else { st.series_page_for_profile(pid, &source.id, None, offset, VERSION_PAGE, PageOpts::default(), allow_locked)? };
                             (rows.len(), rows.into_iter().filter(|v| iptv_core::versions::title_key(CategoryKind::Series, &v.title, None).as_ref() == Some(&key)).filter(|v| Self::category_allowed(st, pid, &source.id, CategoryKind::Series, v.category_id.as_deref())).map(|v| MediaItem::from_series(v, false)).collect())
                         }
                         MediaKind::Episode => (0, Vec::new()),
@@ -1046,11 +1063,25 @@ impl Engine {
     pub fn hide_category(&self, kind: MediaKind, category_id: String, hidden: bool) -> Res<()> {
         let access_gate = lock(&self.access_gate);
         let mut access_change = self.begin_access_change(hidden, access_gate)?;
-        let src = self.active_source()?;
-        let result = self
-            .rt
-            .write(|st| st.hide_category(&src, kind.store_kind(), &category_id, hidden));
-        if result.is_ok() { access_change.changed = true; }
+        let ck = kind.store_kind();
+        let result = self.rt.write(|st| {
+            let mut updated = 0usize;
+            for src in st.sources()? {
+                match st.hide_category(&src.id, ck, &category_id, hidden) {
+                    Ok(()) => updated += 1,
+                    Err(iptv_store::StoreError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if updated == 0 {
+                return Err(iptv_store::StoreError::NotFound(format!("categoria {category_id}")));
+            }
+            Ok(())
+        });
+        if result.is_ok() {
+            access_change.changed = true;
+            self.forget_web_caches();
+        }
         result.map_err(Into::into)
     }
 
@@ -1070,7 +1101,10 @@ impl Engine {
             st.hide_categories(&source_id, kind.store_kind(), &ids, hidden)
         }).map_err(FfiError::from);
         drop(_guard);
-        if result.is_ok() { access_change.changed = true; }
+        if result.is_ok() {
+            access_change.changed = true;
+            self.forget_web_caches();
+        }
         result
     }
 
@@ -2525,7 +2559,7 @@ impl Engine {
             return Ok(());
         }
         let pid = self.profile_id();
-        Ok(self.rt.write(|st| {
+        self.rt.write(|st| {
             if self.anonymous() { return Ok(()); }
             st.set_progress(
                 pid,
@@ -2535,14 +2569,17 @@ impl Engine {
                 position_secs,
                 duration_secs,
             )
-        })?)
+        })?;
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn clear_progress(&self, kind: MediaKind, source_id: String, item_id: String) -> Res<()> {
         let pid = self.profile_id();
-        Ok(self
-            .rt
-            .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?)
+        self.rt
+            .write(|st| st.clear_progress(pid, &source_id, kind.store_kind(), &item_id))?;
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn clear_history(&self, expected_profile: i64) -> Res<()> {
@@ -2553,6 +2590,7 @@ impl Engine {
         let recent = self.preference_key("recent_live");
         self.rt.write(|st| st.clear_profile_history(pid, &last, &recent))?;
         self.rt.take_last_channel("", "");
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -2588,6 +2626,7 @@ impl Engine {
         let store_kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
         let rows = self.rt.write(|st| st.take_progress(pid, &source, store_kind, &id))?;
         if rows.is_empty() { return Ok(String::new()); }
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         serde_json::to_string(&(pid, source, series, rows)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
     }
 
@@ -2604,6 +2643,7 @@ impl Engine {
         };
         let rows = self.rt.write(|st| st.take_finished(pid, &source, store_kind, &id, series))?;
         if rows.is_empty() { return Ok(String::new()); }
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         serde_json::to_string(&(pid, source, series || matches!(kind, MediaKind::Episode), rows)).map_err(|e| FfiError::Invalid { detail: e.to_string() })
     }
 
@@ -2613,7 +2653,9 @@ impl Engine {
         let _guard = self.rt.profile_guard();
         if profile <= 0 || self.profile_id() != profile { return Err(FfiError::Invalid { detail: "perfil diferente".into() }); }
         let kind = if series { CategoryKind::Series } else { CategoryKind::Vod };
-        Ok(self.rt.write(|st| st.restore_history_rows(profile, &source, kind, &rows))?)
+        self.rt.write(|st| st.restore_history_rows(profile, &source, kind, &rows))?;
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// Marca ou desmarca um filme/episódio como assistido (persistente).
@@ -2629,7 +2671,7 @@ impl Engine {
             return Ok(());
         }
         let pid = self.profile_id();
-        Ok(self.rt.write(|st| {
+        self.rt.write(|st| {
             st.set_watched(
                 pid,
                 &source_id,
@@ -2638,7 +2680,9 @@ impl Engine {
                 watched,
                 duration_secs,
             )
-        })?)
+        })?;
+        self.progress_revision.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// Ids assistidos (>= 95% ou marcados) de filmes ou episódios da fonte ativa.
@@ -2969,35 +3013,47 @@ impl Engine {
     pub fn lock_category(&self, kind: MediaKind, category_id: String) -> Res<()> {
         let access_gate = lock(&self.access_gate);
         let mut access_change = self.begin_access_change(true, access_gate)?;
-        let src = self.active_source()?;
-        self.rt.write(|st| st.lock_category(&src, kind.store_kind(), &category_id))?;
+        let ck = kind.store_kind();
+        self.rt.write(|st| {
+            let mut updated = 0usize;
+            for src in st.sources()? {
+                match st.lock_category(&src.id, ck, &category_id) {
+                    Ok(()) => updated += 1,
+                    Err(iptv_store::StoreError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if updated == 0 {
+                return Err(iptv_store::StoreError::NotFound(format!("categoria {category_id}")));
+            }
+            Ok(())
+        })?;
         access_change.changed = true;
+        self.forget_web_caches();
         Ok(())
     }
 
     pub fn unlock_category(&self, kind: MediaKind, category_id: String, pin: String) -> Res<()> {
-        let src = self.active_source()?;
-        Ok(self
-            .rt
-            .write(|st| st.unlock_category(&src, kind.store_kind(), &category_id, &pin))?)
-    }
-
-    /// Casco web fino: desbloqueia a categoria com a sessão já liberada pelo PIN (a página não reenvia o PIN).
-    pub(crate) fn unlock_category_session(&self, kind: MediaKind, category_id: &str) -> Res<()> {
-        let access_gate = lock(&self.access_gate);
-        let mut access_change = self.begin_access_change(false, access_gate)?;
-        let src = self.active_source()?;
-        self.rt.write(|st| st.unlock_category_authorized(&src, kind.store_kind(), category_id))?;
-        access_change.changed = true;
+        let ck = kind.store_kind();
+        self.rt.write(|st| {
+            if st.has_pin()? && !st.verify_pin(&pin)? {
+                return Err(iptv_store::StoreError::WrongPin);
+            }
+            let mut updated = 0usize;
+            for src in st.sources()? {
+                match st.unlock_category_authorized(&src.id, ck, &category_id) {
+                    Ok(()) => updated += 1,
+                    Err(iptv_store::StoreError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if updated == 0 {
+                return Err(iptv_store::StoreError::NotFound(format!("categoria {category_id}")));
+            }
+            Ok(())
+        })?;
+        self.forget_web_caches();
         Ok(())
-    }
-
-    /// Casco web fino: sessão bloqueada ou liberada invalida os tickets de reprodução em voo.
-    pub(crate) fn web_access_changed(&self) {
-        let access_gate = lock(&self.access_gate);
-        if let Ok(mut change) = self.begin_access_change(true, access_gate) {
-            change.changed = true;
-        }
     }
 
     // ----------------------------------------------------------------- configurações
@@ -3169,6 +3225,58 @@ impl Engine {
 }
 
 impl Engine {
+    /// Casco web fino: desbloqueia a categoria com a sessão já liberada pelo PIN (a página não reenvia o PIN).
+    #[allow(dead_code)]
+    pub(crate) fn unlock_category_session(&self, kind: MediaKind, category_id: &str) -> Res<()> {
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(false, access_gate)?;
+        let ck = kind.store_kind();
+        self.rt.write(|st| {
+            let mut updated = 0usize;
+            for src in st.sources()? {
+                match st.unlock_category_authorized(&src.id, ck, category_id) {
+                    Ok(()) => updated += 1,
+                    Err(iptv_store::StoreError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if updated == 0 {
+                return Err(iptv_store::StoreError::NotFound(format!("categoria {category_id}")));
+            }
+            Ok(())
+        })?;
+        access_change.changed = true;
+        self.forget_web_caches();
+        Ok(())
+    }
+
+    /// Casco web fino: bloqueia ou desbloqueia pares explícitos `(fonte, tipo, id cru)` em todas as fontes selecionadas.
+    pub(crate) fn web_set_category_locked_targets(&self, targets: &[(String, CategoryKind, String)], lock_it: bool) -> Res<()> {
+        let access_gate = lock(&self.access_gate);
+        let mut access_change = self.begin_access_change(lock_it, access_gate)?;
+        self.rt.write(|st| {
+            for (src, ck, raw) in targets {
+                if lock_it {
+                    st.lock_category(src, *ck, raw)?;
+                } else {
+                    st.unlock_category_authorized(src, *ck, raw)?;
+                }
+            }
+            Ok::<_, iptv_store::StoreError>(())
+        })?;
+        access_change.changed = true;
+        self.forget_web_caches();
+        Ok(())
+    }
+
+    /// Casco web fino: sessão bloqueada ou liberada invalida os tickets de reprodução em voo.
+    pub(crate) fn web_access_changed(&self) {
+        let access_gate = lock(&self.access_gate);
+        if let Ok(mut change) = self.begin_access_change(true, access_gate) {
+            change.changed = true;
+        }
+    }
+
     /// Item de "continuar assistindo" de uma linha de progresso (`None` se o item sumiu ou o perfil não o vê).
     fn continue_item(st: &Store, pid: i64, r: &iptv_store::RecentItem, include_locked: bool) -> Result<Option<MediaItem>, iptv_store::StoreError> {
         Ok(match r.kind {

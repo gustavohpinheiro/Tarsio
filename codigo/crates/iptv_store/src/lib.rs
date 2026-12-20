@@ -31,7 +31,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 pub use catalog::{Catalog, Cursor, CursorPage, PageOpts, RefreshStats};
 pub use epg_robusto::{ChannelBinding, TopicGuidePage, TopicProgrammeRow};
 pub use error::{Result, StoreError};
-pub use extras::RecentItem;
+pub use extras::{RecentItem, VodProgressRow};
 pub use ratings::ImdbRating;
 pub use reclass::ReclassStats;
 pub use recommendations::{RecommendedCatalogItem, RecommendationMatch};
