@@ -5,6 +5,7 @@ import type { SourceLoader } from './sources';
 import type { Store } from './storage';
 import type { Effect, SourceRecord } from '../types';
 import { isListEnabled } from './source-gate';
+import { isThinShell } from './thin';
 
 export interface PlayerPort {
   /** Inicia a reprodução em tela cheia do item da sessão. */
@@ -58,10 +59,13 @@ export class EffectExecutor {
         void this.fetchSource(e.source);
         break;
       case 'config_imported': {
-        const snap = this.d.core.snapshot();
-        for (const s of e.sources) {
-          const rec = this.recordFor(s.id, snap.sources);
-          if (rec && !s.secret_required) void this.fetchSource(rec);
+        // casco fino: o núcleo nativo já baixa a fonte após AddSource; a página não duplica o download
+        if (!isThinShell()) {
+          const snap = this.d.core.snapshot();
+          for (const s of e.sources) {
+            const rec = this.recordFor(s.id, snap.sources);
+            if (rec && !s.secret_required) void this.fetchSource(rec);
+          }
         }
         if (e.sources.some((s) => s.secret_required)) this.d.toast('!secret');
         break;

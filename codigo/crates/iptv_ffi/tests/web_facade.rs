@@ -466,11 +466,11 @@ fn audio_perfil_infantil_e_perfil_protegido_seguem_as_regras_das_outras_preferen
     assert_eq!(call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#)), "u");
     assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
     assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
-    // criança travada não edita nem importa (dispatch devolve erro)
-    assert!(call(&e, "set_audio_prefs", &audio_args(&kid, NIGHT)).starts_with('x'));
+    // criança travada não edita nem importa (mesma mensagem de PIN do wasm)
+    assert_eq!(call(&e, "set_audio_prefs", &audio_args(&kid, NIGHT)), "xPIN necessário");
     let doc = serde_json::json!({"version": 1, "sources": [], "preferences": {}, "audio_profiles": [{"profile": "Crianca", "audio": night_json()}]});
     let args = serde_json::to_string(&serde_json::json!([serde_json::json!({"type": "import_config", "json": doc.to_string()}).to_string()])).unwrap();
-    assert!(call(&e, "dispatch", &args).starts_with('e'), "importação em perfil infantil travado deve falhar");
+    assert_eq!(call(&e, "dispatch", &args), "edispatch: PIN necessário");
     assert_eq!(json(&e, "audio_prefs", &format!(r#"["{kid}"]"#))["normalization"], "off");
     // com o PIN do responsável ela edita e importa (e a leitura nunca exigiu PIN)
     assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");

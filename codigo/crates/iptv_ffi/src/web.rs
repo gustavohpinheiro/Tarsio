@@ -99,6 +99,13 @@ fn looks_guarded(method: &str) -> bool {
     ["pin", "profile", "child", "parental", "lock", "grant"].iter().any(|k| method.contains(k))
 }
 
+fn web_err(e: FfiError) -> String {
+    match e {
+        FfiError::Locked | FfiError::WrongPin => "PIN necessário".into(),
+        other => other.to_string(),
+    }
+}
+
 fn arg_str(a: &[Value], i: usize) -> String {
     a.get(i).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -431,7 +438,7 @@ impl Engine {
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
             // importação de configuração (fontes sem senha, preferências e áudio por perfil)
             "import_config" => {
-                let (_report, imported) = self.import_config_with_sources(text("json").to_string()).map_err(|e| e.to_string())?;
+                let (_report, imported) = self.import_config_with_sources(text("json").to_string()).map_err(web_err)?;
                 forget_counts();
                 effects.push(json!({"type": "config_imported", "sources": imported}));
                 None
@@ -629,7 +636,7 @@ impl Engine {
             "set_audio_prefs" => {
                 let id = arg_pid(a, 0)?;
                 let prefs = iptv_core::audio::AudioPrefs::parse_json(&arg_str(a, 1))?;
-                self.set_audio_prefs(id, prefs.into()).map_err(|e| e.to_string())?;
+                self.set_audio_prefs(id, prefs.into()).map_err(web_err)?;
                 undef()
             }
             "audio_migrated" => b(self.rt.read(|st| st.audio_migrated()).map_err(|e| e.to_string())?),
