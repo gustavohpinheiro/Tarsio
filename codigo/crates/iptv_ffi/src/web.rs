@@ -796,10 +796,52 @@ impl Engine {
             "playback_request" => {
                 let id = arg_str(a, 0);
                 let m = self.web_lookup(&id).filter(|m| self.web_item_visible(m)).ok_or("item não reproduzível")?;
-                let info = self.playback_request(m.kind, m.source_id.clone(), id).map_err(|e| e.to_string())?;
+                let info = self.playback_request(m.kind, m.source_id.clone(), id.clone()).map_err(|e| e.to_string())?;
+                let raw_url = self.rt.read(|st| match m.kind {
+                    MediaKind::Live => st.channel(&m.source_id, &id).ok().flatten().map(|c| c.url),
+                    MediaKind::Movie => st.vod(&m.source_id, &id).ok().flatten().map(|v| v.url),
+                    MediaKind::Episode => st.episode(&m.source_id, &id).ok().flatten().map(|e| e.url),
+                    MediaKind::Series => None,
+                });
+                let mut urls = vec![info.url.clone()];
+                if let Some(raw) = raw_url {
+                    if let Ok(extra) = self.rt.allowed_urls(&m.source_id, &raw) {
+                        for u in extra {
+                            if !urls.contains(&u) {
+                                urls.push(u);
+                            }
+                        }
+                    }
+                }
+                if info.is_live {
+                    let hls: Vec<String> = urls
+                        .iter()
+                        .filter_map(|u| iptv_core::xtream::with_live_format(u, "hls"))
+                        .collect();
+                    for u in hls {
+                        if !urls.contains(&u) {
+                            urls.push(u);
+                        }
+                    }
+                }
                 let headers: Map<String, Value> = info.headers.iter().map(|h| (h.name.clone(), json!(h.value))).collect();
-                s(json!({"url": info.url, "headers": headers, "name": info.title, "live": info.is_live,
+                s(json!({"url": info.url, "urls": urls, "headers": headers, "name": info.title, "live": info.is_live,
                          "access_ticket": info.access_ticket}).to_string())
+            }
+            "xtream_live_format" => {
+                let url = arg_str(a, 0);
+                let fmt = arg_str(a, 1);
+                match iptv_core::xtream::with_live_format(&url, &fmt) {
+                    Some(u) => s(u),
+                    None => undef(),
+                }
+            }
+            "set_alt_server" => {
+                let src = arg_str(a, 0);
+                let val = arg_str(a, 1);
+                let opt = (!val.trim().is_empty()).then_some(val);
+                self.set_alt_server(src, opt).map_err(|e| e.to_string())?;
+                undef()
             }
 
             // ---- EPG

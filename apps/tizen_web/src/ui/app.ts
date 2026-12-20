@@ -32,8 +32,10 @@ import { androidBridge } from '../player/android';
 import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
 import { routeVoiceCommand } from '../input/voice';
 import { voiceSupported } from '../input/dictation';
-import { withVoiceNotice } from './voice-notice';
-import type { Item, Snapshot, SourceRecord } from '../types';
+import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
+import { altUrlForItem } from '../core/altserver';
+import { withCastNotice, withVoiceNotice } from './voice-notice';
+import type { Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
@@ -139,6 +141,8 @@ export class App implements Ctx {
     return true;
   }
   private readonly bootClock = performance.now();
+  /** Chromecast: só é útil onde o casco tem a ponte `TarsioCast` (Android); no Tizen e no navegador nunca há botão. */
+  readonly cast = new CastClient(undefined, (n) => this.castNotice(n));
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
   private maintenanceRunning = false;
@@ -428,6 +432,8 @@ export class App implements Ctx {
         return { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} };
       },
       tizen: isTizen(),
+      onAccessChanged: () => this.cast.revalidate(),
+      castActive: () => this.cast.isCasting(),
     });
     images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);
     const metaNow = (id: string) => this.core.metadataGet(id, this.nowSec());
@@ -584,6 +590,9 @@ export class App implements Ctx {
     if (thin) {
       // catálogo no SQLite nativo: nada a restaurar nem a indexar na página (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.screenKey = ''; this.refresh(); };
+      this.syncAltServersToCore(this.prefs().altServers);
+      // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
+      if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
       this.bootCatalogReady = true;
       this.bootReady = true;
       this.refresh();
@@ -1068,6 +1077,42 @@ export class App implements Ctx {
     return r;
   }
 
+  /**
+   * Chromecast: o núcleo autoriza no lado nativo (mesmo caminho de `playback_request`/`confirm_playback`); aqui só se
+   * descreve o item. O URL do stream não é registrado nem mostrado. Quem chama (player/detalhe) recebe `onStarted` quando o
+   * casco aceitou, o que já pôs o player local para parar.
+   */
+  castItem(id: string, startMs = 0, onStarted?: () => void): void {
+    if (!this.cast.canCast()) return;
+    let req: PlayRequest;
+    try { req = this.core.playbackRequest(id); } catch { this.toast(tr('cast.denied')); return; }
+    const live = req.live === true;
+    const hasHeaders = Object.keys(req.headers ?? {}).length > 0;
+    const toHls = (u: string) => this.core.raw?.xtream_live_format?.(u, 'hls');
+    if (!castItemEligible(live, req.url, hasHeaders, null, toHls)) {
+      this.toast(tr('cast.unavailable'));
+      return;
+    }
+    const item = this.core.item(id);
+    // o Chromecast não toca MPEG-TS cru: ao vivo (Xtream) vai em HLS quando o núcleo sabe converter, como no player local
+    const base = (live ? toHls(req.url) : undefined) ?? req.url;
+    const p = this.prefs();
+    const url = altUrlForItem(base, id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
+    withCastNotice(this.store, this.modal, () => {
+      const outcome = this.cast.start({ id, startMs: live ? 0 : startMs, title: item?.name ?? req.name ?? '', image: item?.cover || item?.logo || '', url }, onStarted);
+      if (outcome === 'ok') { const name = this.cast.getState().name; if (name) this.toast(tr('cast.to', name)); }
+      else if (outcome === 'denied') this.toast(tr('cast.denied'));
+      else if (outcome === 'unavailable') this.toast(tr('cast.unavailable'));
+      else if (outcome === 'error') this.toast(tr('cast.error'));
+    });
+  }
+
+  private castNotice(n: CastNotice): void {
+    if (n === 'access') this.toast(tr('cast.access'));
+    else if (n === 'denied') this.toast(tr('cast.denied'));
+    else if (n === 'error') this.toast(tr('cast.error'));
+  }
+
   private navigateTo(route: Route): void {
     this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
     if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
@@ -1114,7 +1159,16 @@ export class App implements Ctx {
   }
 
   savePrefs(p: Partial<Prefs>): void {
-    this.store.save('prefs', { ...this.prefs(), ...p });
+    const prev = this.prefs();
+    this.store.save('prefs', { ...prev, ...p });
+    if (p.altServers) this.syncAltServersToCore(p.altServers, prev.altServers);
+  }
+
+  private syncAltServersToCore(next?: Record<string, string>, prev?: Record<string, string>): void {
+    const setAlt = this.core?.raw?.set_alt_server;
+    if (!setAlt) return;
+    if (prev) for (const k of Object.keys(prev)) if (!(next && k in next)) setAlt(k, '');
+    if (next) for (const k of Object.keys(next)) setAlt(k, next[k] ?? '');
   }
 
   /** Áudio (normalização, equalizador, amplificador) do perfil ativo: mora no núcleo, por perfil. */

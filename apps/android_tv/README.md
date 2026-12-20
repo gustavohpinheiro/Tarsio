@@ -18,11 +18,15 @@ App Android TV (também instala em telefone/tablet) sobre o núcleo Rust do proj
 
 ```
 cd apps/android_tv
-./gradlew assembleDebug          # compila o Rust (4 ABIs), gera os bindings Kotlin e o APK
-./gradlew testDebugUnitTest      # testes JVM (JUnit) das teclas e dos ViewModels
+./gradlew assembleDebug          # compila o Rust (4 ABIs), gera os bindings Kotlin e os APKs `gms` e `foss`
+./gradlew testDebugUnitTest      # testes JVM (JUnit) das teclas e dos ViewModels nos dois flavors
 ```
 
-O APK sai em `apps/android_tv/app/build/outputs/apk/debug/app-debug.apk` (~36 MB; contém `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`).
+Os APKs saem por flavor (`gms` com Chromecast via Play Services proprietário; `foss` 100% livre, sem Play Services):
+- `apps/android_tv/app/build/outputs/apk/gms/debug/app-gms-debug.apk` (60.067.629 bytes; 4 ABIs)
+- `apps/android_tv/app/build/outputs/apk/foss/debug/app-foss-debug.apk` (57.001.488 bytes; 4 ABIs)
+
+Use `assembleGmsDebug` / `assembleFossDebug` (ou `testGmsDebugUnitTest` / `testFossDebugUnitTest`) para compilar só um flavor.
 
 As tarefas Gradle `cargoNdkBuild` (executa `cargo ndk -t armeabi-v7a -t arm64-v8a -t x86 -t x86_64 -o src/main/jniLibs build --release -p iptv_ffi --lib`) e `generateUniffiBindings` (executa o binário `uniffi-bindgen` da própria crate, feature `bindgen`) rodam antes de cada build. Com `-PskipRust` elas são puladas (reaproveita `src/main/jniLibs` e `build/generated/uniffi`).
 
@@ -32,20 +36,20 @@ Testes do lado Rust: `cargo test -p iptv_store -p iptv_net -p iptv_runtime -p ip
 
 1. Na TV: Configurações > Sobre > toque 7 vezes em "Compilação" para ativar o modo desenvolvedor; depois Opções do desenvolvedor > ative "Depuração USB" e/ou "Depuração por rede/ADB".
 2. Anote o IP da TV (Rede). No computador: `adb connect IP:5555` (aceite a chave na TV).
-3. `adb install -r app/build/outputs/apk/debug/app-debug.apk`
+3. `adb install -r app/build/outputs/apk/gms/debug/app-gms-debug.apk` (ou `app/build/outputs/apk/foss/debug/app-foss-debug.apk` para a versão sem Play Services).
 4. O app aparece na tela inicial pelo banner do Tarsio. Se a TV não aceitar o ABI, use o APK completo (as 4 ABIs já estão incluídas).
 
 ## Release para a loja (assinatura, AAB e alinhamento de 16 KB)
 
 ```
-./gradlew assembleRelease bundleRelease   # APK e AAB de release (só armeabi-v7a e arm64-v8a)
+./gradlew assembleRelease bundleRelease   # APKs e AABs de release (`gms` e `foss`, só armeabi-v7a e arm64-v8a)
 ```
 
-Saídas: `app/build/outputs/apk/release/` e `app/build/outputs/bundle/release/app-release.aab` (o AAB é o que a Google Play recebe). Depois de gerar, a tarefa `verificarAlinhamentoNativo` roda sozinha (veja abaixo).
+Saídas: `app/build/outputs/apk/{gms,foss}/release/` e `app/build/outputs/bundle/{gms,foss}Release/app-{gms,foss}-release.aab` (o AAB é o que a Google Play recebe; use `assembleGmsRelease`/`bundleGmsRelease` ou `assembleFossRelease`/`bundleFossRelease` para gerar um flavor só). Depois de gerar, a tarefa `verificarAlinhamentoNativo` roda sozinha (veja abaixo).
 
 ### Assinatura
 
-Sem nenhuma configuração o release **sai sem assinatura** (`app-release-unsigned.apk`; o Gradle avisa no log) e o AAB também não é assinado. Para assinar, informe o keystore por variáveis de ambiente **ou** por um arquivo `keystore.properties` na pasta `apps/android_tv` (ele e `*.jks`/`*.keystore` estão no `.gitignore`; **nunca** versione senhas nem o keystore). As variáveis têm prioridade:
+Sem nenhuma configuração o release **sai sem assinatura** (`app-gms-release-unsigned.apk` e `app-foss-release-unsigned.apk`; o Gradle avisa no log) e o AAB também não é assinado. Para assinar, informe o keystore por variáveis de ambiente **ou** por um arquivo `keystore.properties` na pasta `apps/android_tv` (ele e `*.jks`/`*.keystore` estão no `.gitignore`; **nunca** versione senhas nem o keystore). As variáveis têm prioridade:
 
 | Variável | Chave em `keystore.properties` | Conteúdo |
 |---|---|---|
@@ -185,7 +189,7 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 
 ## Verificação no emulador
 
-Testado em AVD `tv33` (Android TV API 33, x86, 1080p): instala, abre o onboarding, adiciona uma M3U por URL (campo de texto + D-pad), lista em Ao vivo e reproduz HLS (stream de teste público `test-streams.mux.dev`). Para testar de novo: `adb install -r app/build/outputs/apk/debug/app-debug.apk`. O emulador alcança o PC em `10.0.2.2`.
+Testado em AVD `tv33` (Android TV API 33, x86, 1080p): instala, abre o onboarding, adiciona uma M3U por URL (campo de texto + D-pad), lista em Ao vivo e reproduz HLS (stream de teste público `test-streams.mux.dev`). Para testar de novo: `adb install -r app/build/outputs/apk/gms/debug/app-gms-debug.apk` (ou `foss`). O emulador alcança o PC em `10.0.2.2`.
 
 M3U classificada (lista sintética servida do PC em `http://10.0.2.2:8099/lista.m3u`, com 5 canais, 36 filmes e 3 séries; os streams `/live/`, `/movie/` e `/series/` redirecionam para o HLS público de demonstração): Filmes e Séries populados, série com 3 temporadas e episódios, busca sem acento ("melodie" acha "Mélodie Marais"), reprodução de um episódio e Continuar assistindo.
 

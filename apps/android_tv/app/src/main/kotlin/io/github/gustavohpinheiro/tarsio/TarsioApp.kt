@@ -42,11 +42,16 @@ class TarsioApp : Application(), ImageLoaderFactory {
      * núcleo não converte o estado em objetos Kotlin a cada mudança).
      */
     val engineListeners: ListenerMux by lazy { ListenerMux { active -> nativeEngine.setListener(if (active) engineListeners else null) } }
+    /** Multiplexador de mudanças de acesso: app Compose (`HomePublisher`) e Cast do casco fino coexistem. */
+    val accessListeners: AccessListenerMux by lazy { AccessListenerMux { active -> nativeEngine.setAccessListener(if (active) accessListeners else null) } }
 
     val core: TvCore by lazy {
         val secrets = secretStore
         val engine = nativeEngine
-        io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, engine) { failed ->
+        val accessMuxed = object : uniffi.iptv_ffi.EngineInterface by engine {
+            override fun setAccessListener(listener: uniffi.iptv_ffi.AccessListener?) = accessListeners.set("home", listener)
+        }
+        io.github.gustavohpinheiro.tarsio.home.HomePublisher.initialize(this, accessMuxed) { failed ->
             if (playbackDelegate.isInitialized()) {
                 if (failed) playback.stop() else playback.revalidateAccess()
             }
@@ -131,5 +136,27 @@ class ListenerMux(private val onActiveChanged: (Boolean) -> Unit) : uniffi.iptv_
 
     override fun onEvent(event: uniffi.iptv_ffi.EngineEvent) {
         for (l in slots.values) l.onEvent(event)
+    }
+}
+
+class AccessListenerMux(private val onActiveChanged: (Boolean) -> Unit) : uniffi.iptv_ffi.AccessListener {
+    private val slots = java.util.concurrent.ConcurrentHashMap<String, uniffi.iptv_ffi.AccessListener>()
+
+    @Synchronized
+    fun set(key: String, listener: uniffi.iptv_ffi.AccessListener?) {
+        val was = slots.isNotEmpty()
+        if (listener == null) slots.remove(key) else slots[key] = listener
+        val now = slots.isNotEmpty()
+        if (was != now) onActiveChanged(now)
+    }
+
+    override fun beforeAccessChange(): Boolean {
+        var ok = true
+        for (l in slots.values) if (!l.beforeAccessChange()) ok = false
+        return ok
+    }
+
+    override fun afterAccessChange(revision: ULong, changed: Boolean) {
+        for (l in slots.values) l.afterAccessChange(revision, changed)
     }
 }

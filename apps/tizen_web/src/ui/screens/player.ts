@@ -8,6 +8,7 @@ import { verticalElement } from '../spatial';
 
 import type { LogicalKey } from '../../input/keys';
 import { rememberChannelFormat } from '../../core/format-memory';
+import { castButtonMode, castItemEligible } from '../../core/cast';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
 import { PercentThrottle, STEP_DEBOUNCE_MS } from '../../player/buffering';
@@ -42,6 +43,7 @@ export class PlayerScreen implements Screen {
   private hints: HTMLElement;
   private btnPlay: HTMLElement;
   private btnRetry: HTMLElement;
+  private btnCast: HTMLElement;
   private btnFormat: HTMLElement;
   private btnRew: HTMLElement;
   private btnFwd: HTMLElement;
@@ -147,9 +149,11 @@ export class PlayerScreen implements Screen {
     this.btnCredits = mk(tr('series.mark_credits'), 'credits', () => this.markCredits(), '', 'vod');
     const btnSleep = mk(tr('sleep.menu'), 'sleep', () => this.sleepMenu());
     this.btnRetry = mk(tr('player.retry'), 'retry', () => ctx.playback.retry());
+    this.btnCast = mk(tr('cast.button'), 'cast', () => this.castNow());
+    this.btnCast.style.display = 'none';
     const btnStats = mk(tr('player.stats'), 'stats', () => this.statsMenu());
     const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnRetry, btnStats, btnBack);
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnCast, this.btnRetry, btnStats, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -183,6 +187,7 @@ export class PlayerScreen implements Screen {
     this.showOsd();
     if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
+    if (this.ctx.cast) this.unsub.push(this.ctx.cast.onChange(() => { if (this.active) this.draw(); }));
     if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
     this.subtitleTick = setInterval(() => this.drawSubtitle(), 100);
 
@@ -277,6 +282,11 @@ export class PlayerScreen implements Screen {
     const live = pb.live && ch.live;
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
+    // Transmitir: só com a ponte do casco, aparelho na rede e mídia compatível (sem cabeçalhos próprios nem MPEG-TS cru)
+    const castOk = !pb.isCatchup?.() && castItemEligible(live, pb.currentUrl, pb.hasCustomHeaders, pb.currentFormat, u => this.ctx.core.raw?.xtream_live_format?.(u, 'hls'));
+    const castMode = castButtonMode(this.ctx.cast, pb.currentId, castOk);
+    this.btnCast.style.display = castMode === 'hidden' ? 'none' : '';
+    this.setCastLabel(castMode === 'stop');
     this.btnFormat.style.display = live && pb.currentFormat ? '' : 'none';
     const seriesId = !live ? this.seriesId() : null;
     this.btnIntro.style.display = seriesId ? '' : 'none';
@@ -550,6 +560,34 @@ export class PlayerScreen implements Screen {
       default:
         return false;
     }
+  }
+
+  private setCastLabel(casting: boolean): void {
+    const label = tr(casting ? 'cast.stop' : 'cast.button');
+    if (this.last.castLabel === label) return;
+    this.last.castLabel = label;
+    const text = this.btnCast.querySelector('.pbtn-label');
+    if (text) text.textContent = label;
+    this.btnCast.setAttribute('aria-label', label);
+  }
+
+  /**
+   * Transmitir/Parar transmissão. O núcleo autoriza no casco nativo, que também para o vídeo local antes de entregar o
+   * stream ao Chromecast; quando ele aceita, o player fecha pelo mesmo caminho do Voltar (grava a posição e libera a sessão).
+   */
+  private castNow(): void {
+    const pb = this.ctx.playback;
+    const id = pb.currentId;
+    const cast = this.ctx.cast;
+    if (!id || !cast) return;
+    if (cast.isCasting(id)) { cast.stop(); return; }
+    const startMs = pb.live ? 0 : Math.max(0, Math.floor(pb.adapter.position()));
+    this.ctx.castItem?.(id, startMs, () => {
+      pb.saveProgress(true);
+      // para tudo já (inclusive limpa currentId/state) para não virar prévia ao fechar para o Ao vivo
+      pb.stopAll();
+      this.ctx.dispatch({ type: 'key', key: 'back' });
+    });
   }
 
   private noteCorner(text: string): void {

@@ -28,6 +28,12 @@ included from others. The full, generated list of libraries is in [THIRD_PARTY_N
 - **Nunito** (interface font): Copyright 2014 The Nunito Project Authors, SIL Open Font License 1.1
   (`apps/tizen_web/src/assets/fonts/OFL-Nunito.txt`).
 
+## Android flavors (`foss` vs `gms`)
+
+- **`foss`** builds with open-source, GPL-3.0-compatible dependencies only (Chromecast disabled).
+- **`gms`** optionally adds Chromecast support using `androidx.media3:media3-cast` (Apache-2.0) and Google's
+  proprietary `com.google.android.gms:play-services-cast-framework` (Android Software Development Kit License).
+
 ## Trademarks
 
 Samsung, Tizen, Android, Android TV, Google Play, TMDB and IMDb are trademarks of their respective owners. Tarsio is

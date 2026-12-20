@@ -49,6 +49,10 @@ export interface PlaybackDeps {
   tizen?: boolean;
   /** Relógio em ms (injetável nos testes). */
   nowMs?: () => number;
+  /** A revisão de acesso mudou (troca de perfil, trava): quem transmite para o Chromecast reconfere já. */
+  onAccessChanged?: () => void;
+  /** Há transmissão para o Chromecast em andamento? Então nenhuma prévia abre (o provedor já tem a conexão do Chromecast). */
+  castActive?: () => boolean;
 }
 
 /** Reprodução aguardando a escolha "Continuar / Do início". */
@@ -89,6 +93,8 @@ export class PlaybackController implements PlayerPort {
   reconnectTotal = 0;
   openingMs: number | null = null;
   currentFormat: 'ts' | 'hls' | null = null;
+  /** O stream atual exigiu cabeçalhos próprios (`User-Agent`/`Referer`)? O receptor padrão do Cast não os envia. */
+  hasCustomHeaders = false;
   private openStarted = 0;
   private trialFormat: 'ts' | 'hls' | null = null;
   private formatFallbackTried = false;
@@ -383,6 +389,9 @@ export class PlaybackController implements PlayerPort {
     return info?.seasons ? stepEpisode(info.seasons, id, dir) : { item: null, edge: 'unknown' };
   }
 
+  /** A reprodução atual é um programa passado (catch-up), não o item ao vivo? */
+  isCatchup(): boolean { return this.catchup; }
+
   /** Há vídeo aberto no player (tocando, pausado, carregando): o servidor do provedor já está ocupado com ele. */
   providerBusy(): boolean {
     return this.state === 'playing' || this.state === 'paused' || this.state === 'buffering' || this.state === 'loading';
@@ -417,6 +426,7 @@ export class PlaybackController implements PlayerPort {
     if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
+    this.hasCustomHeaders = Object.keys(a.req.headers ?? {}).length > 0;
     if (!reconnect) { this.trialFormat = null; this.formatFallbackTried = false; }
     const format = a.live ? (reconnect ? this.trialFormat ?? this.currentFormat : this.d.formatFor?.(a.id)) ?? null : null;
     const formatted = format ? this.d.core.raw?.xtream_live_format?.(a.req.url, format) : undefined;
@@ -569,6 +579,7 @@ export class PlaybackController implements PlayerPort {
     this.d.onVideoVisibilityChanged?.(false);
     this.currentId = null;
     this.currentUrl = null;
+    this.hasCustomHeaders = false;
     this.lastOpen = null;
     this.pending = null;
     this.pendingArgs = null;
@@ -582,6 +593,7 @@ export class PlaybackController implements PlayerPort {
     const revision = this.d.core.raw.access_revision?.();
     if (revision === undefined || revision === this.accessRevision) return;
     this.accessRevision = revision;
+    this.d.onAccessChanged?.();
     if (!this.currentId) return;
     try { this.d.core.playbackRequest(this.currentId); }
     catch { this.stopAll(true); }
@@ -589,6 +601,7 @@ export class PlaybackController implements PlayerPort {
 
   /** Prévia de um canal numa caixa da tela (sem sessão do núcleo). */
   preview(itemId: string, rect: Rect): void {
+    if (this.d.castActive?.()) return; // o Chromecast já ocupa a conexão do provedor
     let req: PlayRequest;
     try {
       req = this.d.core.playbackRequest(itemId);

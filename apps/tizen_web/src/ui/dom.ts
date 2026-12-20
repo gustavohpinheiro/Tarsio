@@ -69,6 +69,7 @@ export const ICONS: Record<string, string> = {
   next: P('<path d="M4 5l10 7-10 7zM19 5v14"/>'),
   catchup: P('<path d="M3 12a9 9 0 1 0 3-7M3 4v5h5M12 7v5l4 2"/>'),
   lastChannel: P('<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M9 3l3 3 3-3M8 13h8M11 10l-3 3 3 3"/>'),
+  cast: P('<path d="M3 8V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4M3 20h.01"/>'),
   back: P('<path d="M10 5l-7 7 7 7M3 12h18"/>'),
   star: P('<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
   clock: P('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
