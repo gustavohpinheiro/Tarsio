@@ -209,6 +209,19 @@ impl Engine {
         if self.rt.read(|st| st.child_policy(self.profile_id()))?.child { return Err(iptv_store::StoreError::Locked.into()); }
         Ok(())
     }
+
+    /// Mesma regra do wasm (`sensitive_allowed`): sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada pelo PIN).
+    pub(crate) fn require_sensitive(&self) -> Res<()> {
+        if self.rt.pending_profile_id().is_some() {
+            return Err(iptv_store::StoreError::Locked.into());
+        }
+        if self.rt.read(|st| st.child_policy(self.profile_id()))?.child
+            && self.web_unlocked.load(Ordering::SeqCst) != self.profile_id() as u64 + 1
+        {
+            return Err(iptv_store::StoreError::Locked.into());
+        }
+        Ok(())
+    }
     fn category_allowed(st: &iptv_store::Store, profile_id: i64, source: &str, kind: CategoryKind, category: Option<&str>) -> bool {
         st.source_selection().is_ok_and(|p| p.enabled(source)) && st.category_hidden(source, kind, category).is_ok_and(|hidden| !hidden) && st.child_policy(profile_id).is_ok_and(|p| p.allows(source, kind, category, false))
     }
@@ -2892,10 +2905,10 @@ impl Engine {
         Ok(self.rt.read(|st| st.audio_prefs(id))?.into())
     }
 
-    /// Mesmas regras das outras preferências de perfil: perfil infantil ativo não edita e perfil com PIN
-    /// só é editado quando é o ativo. Vale também no modo anônimo (só o histórico não é salvo).
+    /// Mesmas regras das outras preferências de perfil: perfil infantil ativo só edita com a sessão
+    /// liberada pelo PIN e perfil com PIN próprio só quando é o ativo. Vale também no modo anônimo.
     pub fn set_audio_prefs(&self, id: i64, prefs: AudioPrefsInfo) -> Res<()> {
-        self.require_adult()?;
+        self.require_sensitive()?;
         self.store_audio_prefs(id, prefs.into())
     }
 
@@ -3149,47 +3162,16 @@ impl Engine {
 
     // ---------------------------------------------------------- exportar / importar
 
-    /// JSON de configuração (fontes sem senha + preferências).
-    pub fn export_config(&self) -> String {
+    /// JSON de configuração (fontes sem senha + preferências + áudio não neutro por perfil).
+    pub fn export_config(&self) -> Res<String> {
         let s = self.rt.snapshot();
-        let audio = self.rt.read(|st| st.audio_prefs_by_profile()).unwrap_or_default();
-        export_json(&ConfigExport::new(&s.sources, s.settings.to_preferences()).with_audio(audio))
+        let audio = self.rt.read(|st| st.audio_prefs_by_profile())?;
+        Ok(export_json(&ConfigExport::new(&s.sources, s.settings.to_preferences()).with_audio(audio)))
     }
 
     /// Importa o JSON exportado: cadastra as fontes (sem senha) e aplica as preferências.
     pub fn import_config(&self, json: String) -> Res<ImportReport> {
-        let access_gate = lock(&self.access_gate);
-        self.require_adult()?;
-        let mut access_change = self.begin_access_change(false, access_gate)?;
-        let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
-            detail: e.to_string(),
-        })?;
-        let mut needing = Vec::new();
-        let n = cfg.sources.len() as u32;
-        self.rt
-            .update_settings(|s| s.apply_preferences(&cfg.preferences));
-        // áudio por perfil (casa pelo nome); perfil protegido por PIN que não é o ativo fica como está
-        let profiles = self.rt.read(|st| st.profiles()).unwrap_or_default();
-        for (id, prefs) in cfg.audio_for_profiles(profiles.iter().map(|p| (p.name.as_str(), p.id))) {
-            let _ = self.store_audio_prefs(id, prefs);
-        }
-        for exported in cfg.sources {
-            let needs = exported.secret_required;
-            let mut src = exported.into_source();
-            if needs && src.kind == SourceKind::Xtream {
-                src.secret_ref = Some(secret_key_for_source(&src.id));
-                needing.push(src.id.clone());
-            }
-            if src.kind == SourceKind::M3uFile {
-                continue; // arquivos locais não são portáveis entre aparelhos
-            }
-            self.rt.dispatch(Action::AddSource(src));
-        }
-        access_change.changed = true;
-        Ok(ImportReport {
-            sources: n,
-            sources_needing_password: needing,
-        })
+        self.import_config_with_sources(json).map(|(report, _)| report)
     }
 
     /// Cancela trabalhos e solta o ouvinte (chame ao encerrar o processo).
@@ -3206,6 +3188,50 @@ impl Engine {
 }
 
 impl Engine {
+    /// Importação compartilhada com a fachada web: devolve também a lista de fontes para o efeito `config_imported`.
+    pub(crate) fn import_config_with_sources(&self, json: String) -> Res<(ImportReport, Vec<serde_json::Value>)> {
+        let access_gate = lock(&self.access_gate);
+        self.require_sensitive()?;
+        let mut access_change = self.begin_access_change(false, access_gate)?;
+        let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })?;
+        let mut needing = Vec::new();
+        let mut imported = Vec::new();
+        let n = cfg.sources.len() as u32;
+        self.rt
+            .update_settings(|s| s.apply_preferences(&cfg.preferences));
+        // áudio por perfil (casa pelo nome); ignora só recusa intencional de PIN/acesso, propaga erro de banco
+        let profiles = self.rt.read(|st| st.profiles())?;
+        for (id, prefs) in cfg.audio_for_profiles(profiles.iter().map(|p| (p.name.as_str(), p.id))) {
+            match self.store_audio_prefs(id, prefs) {
+                Ok(()) | Err(FfiError::WrongPin) | Err(FfiError::Locked) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        for exported in cfg.sources {
+            let needs = exported.secret_required;
+            let mut src = exported.into_source();
+            if needs && src.kind == SourceKind::Xtream {
+                src.secret_ref = Some(secret_key_for_source(&src.id));
+                needing.push(src.id.clone());
+            }
+            if src.kind == SourceKind::M3uFile {
+                continue; // arquivos locais não são portáveis entre aparelhos
+            }
+            imported.push(serde_json::json!({"id": src.id, "secret_required": needs}));
+            self.rt.dispatch(Action::AddSource(src));
+        }
+        access_change.changed = true;
+        Ok((
+            ImportReport {
+                sources: n,
+                sources_needing_password: needing,
+            },
+            imported,
+        ))
+    }
+
     /// Grava o áudio do perfil (neutro apaga o registro). Perfil com PIN só vale se for o ativo.
     fn store_audio_prefs(&self, id: i64, prefs: iptv_core::audio::AudioPrefs) -> Res<()> {
         if id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id))? { return Err(iptv_store::StoreError::WrongPin.into()); }

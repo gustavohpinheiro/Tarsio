@@ -1477,6 +1477,7 @@ impl Engine {
     pub fn set_audio_prefs(&mut self, id: &str, json: &str) -> Result<(), JsError> { self.inner.set_audio_prefs(id, json).map_err(js) }
     /// Migração única de `Prefs.audioByProfile` (JSON id do perfil -> valores); devolve quantos perfis receberam.
     pub fn migrate_audio_prefs(&mut self, json: &str) -> Result<u32, JsError> { self.inner.migrate_audio_prefs(json).map_err(js) }
+    pub fn audio_migrated(&self) -> bool { self.inner.audio_migrated() }
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.rename_profile(id, name).map_err(js) }
     pub fn select_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.select_profile(id).map_err(js) }
     pub fn remove_profile(&mut self, id: &str) -> Result<(), JsError> { self.inner.remove_profile(id).map_err(js) }

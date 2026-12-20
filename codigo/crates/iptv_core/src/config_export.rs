@@ -14,8 +14,13 @@ use crate::playback::PlaybackPrefs;
 /// Versão atual do formato.
 pub const CONFIG_VERSION: u32 = 1;
 
+/// Limite máximo do arquivo de configuração importado (antes da desserialização).
+pub const MAX_CONFIG_BYTES: usize = 512 * 1024;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
+    #[error("arquivo de configuração grande demais ({size} bytes; máximo {max})")]
+    TooLarge { size: usize, max: usize },
     #[error("JSON inválido: {0}")]
     InvalidJson(String),
     #[error("arquivo sem campo `version`")]
@@ -169,10 +174,14 @@ impl ConfigExport {
         }
     }
 
-    /// Acrescenta o áudio de cada perfil (nome do perfil, valores), inclusive os neutros: a
-    /// importação restaura exatamente o estado exportado.
+    /// Acrescenta apenas perfis com áudio não neutro (perfis no padrão, inclusive infantis sem
+    /// ajuste, ficam de fora para não expor nomes à toa).
     pub fn with_audio(mut self, profiles: impl IntoIterator<Item = (String, AudioPrefs)>) -> Self {
-        self.audio_profiles = profiles.into_iter().map(|(profile, audio)| ExportedProfileAudio { profile, audio }).collect();
+        self.audio_profiles = profiles
+            .into_iter()
+            .filter(|(_, audio)| !audio.is_neutral())
+            .map(|(profile, audio)| ExportedProfileAudio { profile, audio })
+            .collect();
         self
     }
 
@@ -200,8 +209,14 @@ pub fn export_json(cfg: &ConfigExport) -> String {
     serde_json::to_string_pretty(cfg).expect("ConfigExport é sempre serializável")
 }
 
-/// Lê um JSON exportado. Rejeita versões futuras antes de interpretar o restante.
+/// Lê um JSON exportado. Limita o tamanho e rejeita versões futuras antes de interpretar o restante.
 pub fn import_json(text: &str) -> Result<ConfigExport, ConfigError> {
+    if text.len() > MAX_CONFIG_BYTES {
+        return Err(ConfigError::TooLarge {
+            size: text.len(),
+            max: MAX_CONFIG_BYTES,
+        });
+    }
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| ConfigError::InvalidJson(e.to_string()))?;
     let found = v

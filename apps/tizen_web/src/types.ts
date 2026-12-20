@@ -643,6 +643,8 @@ export interface EngineApi {
   set_audio_prefs?(id: string, json: string): void;
   /** Migração única de `Prefs.audioByProfile` (JSON id -> valores); devolve quantos perfis receberam. */
   migrate_audio_prefs?(json: string): number;
+  /** Indica se a migração única do áudio já foi concluída no núcleo. */
+  audio_migrated?(): boolean;
   avatar_search_results(body: string): string;
   rename_profile(id: string, name: string): void;
   select_profile(id: string): void;

@@ -558,6 +558,7 @@ pub struct UserData {
     pub locked_categories: Vec<String>,
     pub profiles: Vec<Profile>,
     pub active_profile: String,
+    pub audio_migrated: bool,
     pub profile_data: HashMap<String, PersonalData>,
     pub profile_pins: HashMap<String, ProfilePin>,
     #[serde(skip)]
@@ -5877,12 +5878,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Indica se a migração única da preferência de áudio do localStorage já foi concluída.
+    pub fn audio_migrated(&self) -> bool { self.user.audio_migrated }
+
     /// Migração única do mapa antigo `Prefs.audioByProfile` (id do perfil -> valores) do localStorage:
-    /// só preenche perfil que existe e ainda não tem registro (nunca sobrescreve) e não depende de PIN,
-    /// pois é o dado que o usuário já tinha. Devolve quantos perfis receberam a preferência.
+    /// se `audio_migrated` já estiver marcado, não faz nada; caso contrário só preenche perfil que existe e
+    /// ainda não tem registro (nunca sobrescreve) e grava a marca. Devolve quantos perfis receberam.
     pub fn migrate_audio_prefs(&mut self, json: &str) -> Result<u32, String> {
         let map: Value = serde_json::from_str(json).map_err(|e| format!("áudio inválido: {e}"))?;
         self.ensure_profiles();
+        if self.user.audio_migrated { return Ok(0); }
         let mut done = 0;
         for (id, prefs) in iptv_core::audio::AudioPrefs::legacy_map(&map) {
             if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id && p.audio.is_none()) {
@@ -5890,6 +5895,7 @@ impl Engine {
                 done += 1;
             }
         }
+        self.user.audio_migrated = true;
         Ok(done)
     }
 
@@ -6215,7 +6221,11 @@ impl Engine {
 
     pub fn export_config(&self) -> String {
         let snap = self.core.snapshot();
-        let audio = self.user.profiles.iter().map(|p| (p.name.clone(), p.audio.unwrap_or_default()));
+        let audio = self
+            .user
+            .profiles
+            .iter()
+            .filter_map(|p| p.audio.filter(|a| !a.is_neutral()).map(|a| (p.name.clone(), a)));
         export_json(&ConfigExport::new(
             &snap.sources,
             snap.settings.to_preferences(),

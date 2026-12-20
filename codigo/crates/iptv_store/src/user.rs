@@ -68,9 +68,15 @@ impl Store {
     fn favorite_folders_key(id: i64) -> String { format!("profile.folders.{id}") }
 
     fn audio_key(id: i64) -> String { format!("profile.audio.{id}") }
+    const AUDIO_MIGRATED_KEY: &'static str = "audio.migrated";
 
     fn profile_exists(&self, id: i64) -> Result<bool> {
         Ok(self.conn.query_row("SELECT 1 FROM profiles WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some())
+    }
+
+    /// Indica se a migração única da preferência de áudio do localStorage já foi concluída.
+    pub fn audio_migrated(&self) -> Result<bool> {
+        Ok(self.get_setting(Self::AUDIO_MIGRATED_KEY)?.as_deref() == Some("1"))
     }
 
     /// Áudio do perfil (normalização, equalizador, amplificador); sem registro = padrão desligado.
@@ -92,23 +98,44 @@ impl Store {
         self.set_setting(&Self::audio_key(id), &serde_json::to_string(prefs)?)
     }
 
-    /// Áudio de todos os perfis (nome, valores), para exportar a configuração.
+    /// Áudio dos perfis com escolha não neutra (nome, valores), para exportar a configuração.
     pub fn audio_prefs_by_profile(&self) -> Result<Vec<(String, iptv_core::audio::AudioPrefs)>> {
         let mut out = Vec::new();
-        for p in self.profiles()? { out.push((p.name, self.audio_prefs(p.id)?)); }
+        for p in self.profiles()? {
+            let prefs = self.audio_prefs(p.id)?;
+            if !prefs.is_neutral() {
+                out.push((p.name, prefs));
+            }
+        }
         Ok(out)
     }
 
-    /// Migração única do mapa antigo da web (id do perfil -> valores): só preenche perfil que existe e
-    /// ainda não tem registro. Devolve quantos perfis receberam a preferência.
+    /// Migração única do mapa antigo da web (id do perfil -> valores): se a marca `audio.migrated` já
+    /// estiver gravada, não faz nada; caso contrário só preenche perfil existente sem registro e
+    /// grava a marca na mesma transação. Devolve quantos perfis receberam a preferência.
     pub fn migrate_audio_prefs(&mut self, legacy: &[(String, iptv_core::audio::AudioPrefs)]) -> Result<u32> {
+        if self.audio_migrated()? { return Ok(0); }
+        let tx = self.conn.transaction()?;
         let mut done = 0;
         for (key, prefs) in legacy {
+            if prefs.is_neutral() { continue; }
             let Ok(id) = key.parse::<i64>() else { continue };
-            if !self.profile_exists(id)? || self.get_setting(&Self::audio_key(id))?.is_some() { continue; }
-            self.set_audio_prefs(id, prefs)?;
+            let exists = tx.query_row("SELECT 1 FROM profiles WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some();
+            if !exists { continue; }
+            let audio_key = Self::audio_key(id);
+            let has_audio = tx.query_row("SELECT 1 FROM settings WHERE key = ?1", [&audio_key], |_| Ok(())).optional()?.is_some();
+            if has_audio { continue; }
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![audio_key, serde_json::to_string(prefs)?],
+            )?;
             done += 1;
         }
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [Self::AUDIO_MIGRATED_KEY],
+        )?;
+        tx.commit()?;
         Ok(done)
     }
 

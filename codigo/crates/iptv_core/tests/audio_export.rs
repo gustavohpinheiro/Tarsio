@@ -1,22 +1,33 @@
 //! Áudio por perfil no arquivo de exportação de configuração.
 
 use iptv_core::audio::{AudioPrefs, EqPreset, Normalization};
-use iptv_core::config_export::{export_json, import_json, ConfigExport, Preferences};
+use iptv_core::config_export::{
+    export_json, import_json, ConfigError, ConfigExport, Preferences, MAX_CONFIG_BYTES,
+};
 
 fn night() -> AudioPrefs {
     AudioPrefs::new(Normalization::Night, EqPreset::Voice, 4)
 }
 
 #[test]
-fn audio_vai_no_arquivo_e_volta_igual() {
+fn audio_vai_no_arquivo_e_perfis_neutros_nao_sao_exportados() {
     let cfg = ConfigExport::new(&[], Preferences::default())
         .with_audio([("Ana".to_string(), night()), ("Beto".to_string(), AudioPrefs::default())]);
+    assert_eq!(cfg.audio_profiles.len(), 1);
+    assert_eq!(cfg.audio_profiles[0].profile, "Ana");
     let text = export_json(&cfg);
     assert!(text.contains("\"audio_profiles\""));
     assert!(text.contains("\"gainDb\": 4"));
+    assert!(!text.contains("Beto"));
     let back = import_json(&text).unwrap();
     assert_eq!(back, cfg);
     assert_eq!(back.version, 1);
+
+    let only_neutral = ConfigExport::new(&[], Preferences::default())
+        .with_audio([("Criança".to_string(), AudioPrefs::default())]);
+    assert!(only_neutral.audio_profiles.is_empty());
+    assert!(!export_json(&only_neutral).contains("audio_profiles"));
+    assert!(!export_json(&only_neutral).contains("Criança"));
 }
 
 #[test]
@@ -55,4 +66,16 @@ fn casamento_por_nome_ignora_caixa_e_espacos_e_perfil_desconhecido() {
 fn versao_futura_continua_recusada() {
     let text = r#"{"version":2,"sources":[],"preferences":{},"audio_profiles":[]}"#;
     assert!(import_json(text).is_err());
+}
+
+#[test]
+fn arquivo_grande_demais_e_recusado_antes_de_desserializar() {
+    let huge = " ".repeat(MAX_CONFIG_BYTES + 1);
+    assert_eq!(
+        import_json(&huge),
+        Err(ConfigError::TooLarge {
+            size: MAX_CONFIG_BYTES + 1,
+            max: MAX_CONFIG_BYTES,
+        })
+    );
 }

@@ -74,6 +74,7 @@ const GUARDED_METHODS: &[&str] = &[
     "audio_prefs",
     "set_audio_prefs",
     "migrate_audio_prefs",
+    "audio_migrated",
     "set_profile_pin",
     "set_pin",
     "set_pin_with_profiles",
@@ -277,9 +278,9 @@ impl Engine {
         !self.rt.read(|st| st.has_pin()).unwrap_or(false) || self.web_is_unlocked()
     }
 
-    /// Mesma regra do wasm: sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
+    /// Mesma regra do wasm e do UniFFI (`require_sensitive`): sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
     fn web_sensitive_allowed(&self) -> bool {
-        self.rt.pending_profile_id().is_none() && (!self.web_active_child() || self.web_is_unlocked())
+        self.require_sensitive().is_ok()
     }
 
     /// O item pode aparecer para o perfil (categoria liberada e, se bloqueada por PIN, sessão desbloqueada)? Como o `allowed_id` do wasm.
@@ -430,11 +431,9 @@ impl Engine {
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
             // importação de configuração (fontes sem senha, preferências e áudio por perfil)
             "import_config" => {
-                if !self.web_sensitive_allowed() {
-                    return Err("PIN necessário".into());
-                }
-                self.import_config(text("json").to_string()).map_err(|e| e.to_string())?;
+                let (_report, imported) = self.import_config_with_sources(text("json").to_string()).map_err(|e| e.to_string())?;
                 forget_counts();
+                effects.push(json!({"type": "config_imported", "sources": imported}));
                 None
             }
             "close_session" => Some(Action::CloseSession(iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32))),
@@ -630,19 +629,17 @@ impl Engine {
             "set_audio_prefs" => {
                 let id = arg_pid(a, 0)?;
                 let prefs = iptv_core::audio::AudioPrefs::parse_json(&arg_str(a, 1))?;
-                if !self.web_sensitive_allowed() || (id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id)).map_err(|e| e.to_string())?) {
-                    return Err("PIN necessário".into());
-                }
-                self.rt.write(|st| st.set_audio_prefs(id, &prefs)).map_err(|e| e.to_string())?;
+                self.set_audio_prefs(id, prefs.into()).map_err(|e| e.to_string())?;
                 undef()
             }
+            "audio_migrated" => b(self.rt.read(|st| st.audio_migrated()).map_err(|e| e.to_string())?),
             // migração única do mapa antigo da página; não depende de PIN (só preenche perfil sem registro)
             "migrate_audio_prefs" => {
                 let map: Value = serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("áudio inválido: {e}"))?;
                 let legacy = iptv_core::audio::AudioPrefs::legacy_map(&map);
                 n(f64::from(self.rt.write(|st| st.migrate_audio_prefs(&legacy)).map_err(|e| e.to_string())?))
             }
-            "export_config" => s(self.export_config()),
+            "export_config" => s(self.export_config().map_err(|e| e.to_string())?),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()

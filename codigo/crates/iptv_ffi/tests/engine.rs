@@ -565,7 +565,7 @@ fn configuracoes_exportar_importar_e_teclas() {
     e.reset_keys();
     assert_eq!(e.map_key(183), None);
 
-    let json = e.export_config();
+    let json = e.export_config().unwrap();
     assert!(!json.contains("password"));
     // importa em outra instalação
     let dir2 = tempfile::tempdir().unwrap();
@@ -1218,7 +1218,7 @@ fn importar_bloquear_e_remover_fonte_invalidam_tela_inicial() {
     let cat = e.items_page(MediaKind::Movie, None, None, 10).unwrap().items[0].category_id.clone().unwrap();
     let listener = Arc::new(AccessProbe::default()); e.set_access_listener(Some(listener.clone()));
     e.lock_category(MediaKind::Movie, cat).unwrap();
-    e.import_config(e.export_config()).unwrap(); e.remove_source(src).unwrap();
+    e.import_config(e.export_config().unwrap()).unwrap(); e.remove_source(src).unwrap();
     assert_eq!(e.access_revision(), 4);
     assert_eq!(*listener.events.lock().unwrap(), vec!["before", "after:2:true", "before", "after:3:true", "before", "after:4:true"]);
 }
@@ -1366,9 +1366,12 @@ fn audio_por_perfil_no_nucleo_nativo_com_exportacao_remocao_e_regras_de_perfil()
     assert!(matches!(e.audio_prefs(999), Err(FfiError::NotFound { .. })));
     assert!(e.set_audio_prefs(999, night()).is_err());
 
-    // exportação leva o áudio de cada perfil (pelo nome) e a importação o restaura em outra instalação
-    let json = e.export_config();
+    // exportação leva apenas perfis não neutros (pelo nome) e a importação o restaura em outra instalação
+    let neutra = e.add_profile("Neutro".into()).unwrap();
+    let json = e.export_config().unwrap();
     assert!(json.contains("audio_profiles") && json.contains("Ana"));
+    assert!(!json.contains("Neutro"), "perfil neutro não deve ir na exportação");
+    let _ = neutra;
     let dir2 = tempfile::tempdir().unwrap();
     let e2 = engine(dir2.path());
     let ana2 = e2.add_profile("ana".into()).unwrap();
@@ -1392,4 +1395,12 @@ fn audio_por_perfil_no_nucleo_nativo_com_exportacao_remocao_e_regras_de_perfil()
     e.select_profile(kid2).unwrap();
     assert!(e.set_audio_prefs(kid2, night()).is_err());
     assert_eq!(e.audio_prefs(kid2).unwrap(), off);
+    // com o PIN liberado (mesma regra única da fachada), perfil infantil também pode editar áudio
+    assert!(call_web_unlock(&e, "1234"));
+    e.set_audio_prefs(kid2, night()).unwrap();
+    assert_eq!(e.audio_prefs(kid2).unwrap(), night());
+}
+
+fn call_web_unlock(e: &Engine, pin: &str) -> bool {
+    e.web_call("unlock".into(), format!(r#"["{pin}"]"#)) == "b1"
 }

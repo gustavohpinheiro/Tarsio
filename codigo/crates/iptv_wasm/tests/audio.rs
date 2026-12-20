@@ -71,10 +71,11 @@ fn remover_o_perfil_apaga_o_audio_dele() {
 }
 
 #[test]
-fn exportar_e_importar_leva_o_audio_de_cada_perfil_pelo_nome() {
+fn exportar_e_importar_leva_apenas_perfis_nao_neutros_pelo_nome() {
     let mut e = Engine::new();
     e.profiles();
     e.add_profile("ana", "Ana").unwrap();
+    e.add_profile("neutro", "Criança").unwrap();
     e.set_audio_prefs("default", LIGHT).unwrap();
     e.set_audio_prefs("ana", NIGHT).unwrap();
     let exported = e.export_config();
@@ -82,8 +83,9 @@ fn exportar_e_importar_leva_o_audio_de_cada_perfil_pelo_nome() {
     let list = doc["audio_profiles"].as_array().unwrap();
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|p| p["profile"] == "Ana" && p["audio"]["gainDb"] == 4));
+    assert!(!list.iter().any(|p| p["profile"] == "Criança"), "perfil neutro não deve ser exportado");
     // a exportação não leva ids de perfil nem segredos
-    assert!(!exported.contains("\"id\": \"ana\""));
+    assert!(list.iter().all(|p| p.get("id").is_none() && p.as_object().is_some_and(|o| o.len() == 2)));
 
     // aparelho novo: só o perfil padrão e outro perfil com o mesmo nome (caixa diferente)
     let mut novo = Engine::new();
@@ -164,12 +166,16 @@ fn migracao_do_mapa_antigo_preenche_so_o_que_falta() {
         "removido": night(),                              // perfil que não existe mais
         "ruim": "lixo",
     });
+    assert!(!e.audio_migrated());
     assert_eq!(e.migrate_audio_prefs(&legacy.to_string()).unwrap(), 2);
+    assert!(e.audio_migrated());
     assert_eq!(e.audio_prefs("ana").unwrap(), night());
     assert_eq!(e.audio_prefs("default").unwrap()["equalizer"], "bass");
     assert_eq!(e.audio_prefs("beto").unwrap()["normalization"], "light");
-    // repetir é inofensivo; JSON ruim é erro (a página mantém o dado antigo)
+    // mesmo voltando Ana ao neutro, a marca impede ressuscitar o valor antigo
+    e.set_audio_prefs("ana", &off().to_string()).unwrap();
     assert_eq!(e.migrate_audio_prefs(&legacy.to_string()).unwrap(), 0);
+    assert_eq!(e.audio_prefs("ana").unwrap(), off());
     assert!(e.migrate_audio_prefs("não é json").is_err());
     assert_eq!(e.migrate_audio_prefs("[]").unwrap(), 0);
 }

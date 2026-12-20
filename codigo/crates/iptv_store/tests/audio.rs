@@ -70,21 +70,20 @@ fn remover_o_perfil_apaga_o_audio_dele() {
 }
 
 #[test]
-fn exportacao_lista_todos_os_perfis_pelo_nome() {
+fn exportacao_lista_apenas_perfis_nao_neutros() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("a.sqlite")).unwrap();
     let ana = store.add_profile("Ana").unwrap();
     store.set_audio_prefs(ana, &night()).unwrap();
     let list = store.audio_prefs_by_profile().unwrap();
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[0].1, AudioPrefs::default());
-    assert_eq!(list[1], ("Ana".to_string(), night()));
+    assert_eq!(list, vec![("Ana".to_string(), night())]);
 }
 
 #[test]
-fn migracao_so_preenche_perfil_existente_sem_registro() {
+fn migracao_so_preenche_perfil_existente_sem_registro_e_marca_conclusao() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path().join("a.sqlite")).unwrap();
+    assert!(!store.audio_migrated().unwrap());
     let ana = store.add_profile("Ana").unwrap();
     let beto = store.add_profile("Beto").unwrap();
     store.set_audio_prefs(beto, &AudioPrefs::new(Normalization::Light, EqPreset::Bass, 2)).unwrap();
@@ -95,8 +94,11 @@ fn migracao_so_preenche_perfil_existente_sem_registro() {
         ("default".to_string(), night()), // id que não é número
     ];
     assert_eq!(store.migrate_audio_prefs(&legacy).unwrap(), 1);
+    assert!(store.audio_migrated().unwrap());
     assert_eq!(store.audio_prefs(ana).unwrap(), night());
     assert_eq!(store.audio_prefs(beto).unwrap().equalizer, EqPreset::Bass);
-    // repetir não muda nada (idempotente)
+    // mesmo voltando Ana ao neutro, a marca impede ressuscitar o valor antigo se o localStorage falhou ao apagar
+    store.set_audio_prefs(ana, &AudioPrefs::default()).unwrap();
     assert_eq!(store.migrate_audio_prefs(&legacy).unwrap(), 0);
+    assert_eq!(store.audio_prefs(ana).unwrap(), AudioPrefs::default());
 }
