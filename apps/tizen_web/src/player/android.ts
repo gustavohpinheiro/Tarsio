@@ -25,6 +25,10 @@ export interface NativeBridge {
   playerPlay(): void;
   playerPause(): void;
   playerStop(): void;
+  /** Suspende ao ir para segundo plano fechando o ExoPlayer mas preservando o último quadro capturado. */
+  playerSuspend?(): void;
+  /** Último quadro capturado via PixelCopy (`data:image/jpeg;base64,...`), ou string vazia. */
+  playerLastFrame?(): string;
   playerSeek(ms: number): void;
   /** Retângulo em pixels CSS do viewport; `cssWidth` = largura CSS do viewport (o casco converte para pixels reais). */
   playerRect(x: number, y: number, w: number, h: number, cssWidth: number): void;
@@ -41,6 +45,7 @@ export type NativePlayerEvent =
   | { t: 'time'; g: number; p: number; d: number }
   | { t: 'tracks'; g: number; list: TrackInfo[] }
   | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string }
+  | { t: 'frame_captured'; g: number; fg?: number; url: string }
   | { t: 'error'; g: number; msg: string };
 
 interface NativeHost {
@@ -62,6 +67,7 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private aspect: AspectMode = 'auto';
   private generation = 0;
   private opened = false;
+  private suspended = false;
   private pos = 0;
   private dur = 0;
   private cached: TrackInfo[] = [];
@@ -91,6 +97,10 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   }
 
   private onNative(e: NativePlayerEvent): void {
+    if (e.t === 'frame_captured') {
+      if (e.url) this.ev.emit('frame', e.url);
+      return;
+    }
     if (e.g !== this.generation) return;
     switch (e.t) {
       case 'state':
@@ -124,6 +134,7 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     this.close();
     const generation = ++this.generation;
     this.opened = true;
+    this.suspended = false;
     this.pos = 0;
     this.dur = 0;
     this.quality = null;
@@ -152,8 +163,9 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private close(): void {
     this.generation++;
     if (this.pending) { this.pending.resolve(); this.pending = null; }
-    if (!this.opened) return;
+    if (!this.opened && !this.suspended) return;
     this.opened = false;
+    this.suspended = false;
     this.quality = null;
     try { this.bridge.playerStop(); } catch { /* já parado */ }
     this.setState('idle');
@@ -162,6 +174,28 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   play(): void { try { this.bridge.playerPlay(); } catch { /* ignorado */ } }
   pause(): void { try { this.bridge.playerPause(); } catch { /* ignorado */ } }
   stop(): void { this.close(); }
+  isOpened(): boolean { return this.opened; }
+  suspend(): void {
+    this.generation++;
+    if (this.pending) { this.pending.resolve(); this.pending = null; }
+    if (this.opened) {
+      this.opened = false;
+      this.suspended = true;
+      this.quality = null;
+      try {
+        if (this.bridge.playerSuspend) this.bridge.playerSuspend();
+        else this.bridge.playerStop();
+      } catch { /* já parado */ }
+    }
+    this.setState('paused');
+  }
+  captureFrame(): string | null { return this.lastFrame(); }
+  lastFrame(): string | null {
+    try {
+      const f = this.bridge.playerLastFrame?.() ?? '';
+      return f || null;
+    } catch { return null; }
+  }
   seekTo(ms: number): void { try { this.bridge.playerSeek(Math.max(0, Math.floor(ms))); this.pos = Math.max(0, ms); } catch { /* fora de faixa */ } }
   position(): number { return this.pos; }
   duration(): number { return this.dur; }

@@ -787,13 +787,25 @@ impl Runtime {
             if resume.is_some() && matches!(&attempt, Err(RuntimeError::Net(iptv_net::NetError::Http(412 | 416) | iptv_net::NetError::Parse(_)))) {
                 epg_partial::clear(&partial_dir, epg_source_id);
             }
-            let fetched = attempt?;
+            let mut fetched = attempt?;
+            if matches!(fetched, iptv_net::RawXmltv::RangeUnusable) {
+                // 206 em pedaços (sem `Content-Length`) ou codificado: o corpo não é o arquivo cru, então não dá para
+                // continuar nem guardar. Não é falha do guia (nada de erro, contador ou recuo): marca "sem faixa" por 7
+                // dias, como o servidor que ignora `Range`, solta a conexão sem ler o corpo e baixa o guia inteiro em
+                // seguida (sequencial, uma conexão por vez), sem guardar parcial.
+                epg_partial::clear(&partial_dir, epg_source_id);
+                epg_partial::mark_no_range(&partial_dir, epg_source_id, &epg_url, unix_now());
+                if cancel.load(Ordering::Relaxed) || self.inner.epg_on_hold() { return Err(RuntimeError::Cancelled); }
+                fetched = http.fetch_xmltv_raw(&epg_url, &opts, prior.as_ref(), None).map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
+            }
             let (raw_body, meta): (Box<dyn std::io::Read + Send>, iptv_net::RemoteMeta) = match fetched {
                 iptv_net::RawXmltv::NotModified => {
                     epg_partial::clear(&partial_dir, epg_source_id);
                     let _ = lock(&self.inner.writer).set_setting(&format!("epg_checked:{epg_source_id}"), &unix_now().to_string());
                     return Ok(src.programme_count);
                 }
+                // Só sai de `fetch_xmltv_raw` com `resume`, e o `RangeUnusable` já foi tratado acima (a nova chamada é sem faixa).
+                iptv_net::RawXmltv::RangeUnusable => return Err(RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into())),
                 iptv_net::RawXmltv::Full { reader, meta, encoded } => {
                     // Guia novo inteiro (200): o parcial antigo não vale mais.
                     if let Some(point) = resume {
@@ -1105,27 +1117,44 @@ impl Runtime {
         Ok(auth.user_info.active_cons.zip(auth.user_info.max_connections))
     }
 
+    fn resolve_secret(&self, source_id: &str, url: &str) -> Result<String> {
+        if !url.contains(PASSWORD_PLACEHOLDER) {
+            return Ok(url.to_string());
+        }
+        let source = lock(&self.inner.reader)
+            .source(source_id)?
+            .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
+        let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
+        let secret = self
+            .inner
+            .secrets
+            .get(&key)?
+            .ok_or(RuntimeError::MissingSecret)?;
+        Ok(resolve_secret_url(url, &secret))
+    }
+
     /// Completa a URL de reprodução com a senha do cofre (catálogos Xtream) e aplica o
     /// "servidor alternativo" da fonte, se houver.
     pub fn resolve_url(&self, source_id: &str, url: &str) -> Result<String> {
-        let url = if url.contains(PASSWORD_PLACEHOLDER) {
-            let source = lock(&self.inner.reader)
-                .source(source_id)?
-                .ok_or_else(|| RuntimeError::Invalid(format!("fonte {source_id} não existe")))?;
-            let key = source.secret_ref.ok_or(RuntimeError::MissingSecret)?;
-            let secret = self
-                .inner
-                .secrets
-                .get(&key)?
-                .ok_or(RuntimeError::MissingSecret)?;
-            resolve_secret_url(url, &secret)
-        } else {
-            url.to_string()
-        };
+        let base = self.resolve_secret(source_id, url)?;
         Ok(iptv_core::altserver::apply_alt_server_or_same(
-            &url,
+            &base,
             self.alt_server(source_id).as_deref(),
         ))
+    }
+
+    /// Variantes permitidas pelo núcleo para um item (servidor alternativo configurado + URL principal).
+    pub fn allowed_urls(&self, source_id: &str, url: &str) -> Result<Vec<String>> {
+        let base = self.resolve_secret(source_id, url)?;
+        let alt = iptv_core::altserver::apply_alt_server_or_same(
+            &base,
+            self.alt_server(source_id).as_deref(),
+        );
+        let mut out = vec![alt];
+        if !out.contains(&base) {
+            out.push(base);
+        }
+        Ok(out)
     }
 
     /// Servidor alternativo configurado para a fonte (`host[:porta]` ou URL base).

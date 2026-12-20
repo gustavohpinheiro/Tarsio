@@ -130,6 +130,15 @@ describe('room', () => {
     expect((await worker.fetch(request('tv'), env)).status).toBe(200);
     expect((await worker.fetch(request('phone'), env)).status).toBe(403);
   });
+  it('permits the thin Android WebView origin only for the TV role', async () => {
+    const env = { CONNECTION_LIMIT: {limit: async () => ({success: true})}, ROOMS: { idFromName: name => name, get: () => ({ fetch: () => new Response('ok') }) } };
+    const request = (role, origin) => new Request(`https://relay.example/room/abcdefghijklmnopqrstuv?role=${role}`, { headers: { Origin: origin, Upgrade: 'websocket' } });
+    const shell = 'https://appassets.androidplatform.net';
+    expect((await worker.fetch(request('tv', shell), env)).status).toBe(200);
+    expect((await worker.fetch(request('phone', shell), env)).status).toBe(403);
+    expect((await worker.fetch(request('tv', shell + ':8443'), env)).status).toBe(403);
+    expect((await worker.fetch(request('tv', 'http://appassets.androidplatform.net'), env)).status).toBe(403);
+  });
   it('enforces the per-IP binding and the global creation counter', async () => {
     const env = { CONNECTION_LIMIT: { limit: async () => ({ success: false }) } };
     const req = new Request('https://relay.example/room/abcdefghijklmnopqrstuv?role=phone', { headers: { Upgrade: 'websocket' } });

@@ -451,7 +451,6 @@ export class SettingsScreen extends MainScreen {
                 try {
                   this.ctx.core.raw.remove_profile(profile.id);
                   this.ctx.resume.removeProfile(profile.id);
-                  this.ctx.forgetAudio?.(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
                 } catch { this.ctx.toast(tr('profile.error')); }
@@ -760,6 +759,22 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('set.auto_next'), value: this.ctx.prefs().autoNextEpisode !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ autoNextEpisode: this.ctx.prefs().autoNextEpisode === false }); this.refresh(); } });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });
+        const clockMode = this.ctx.prefs().playerClock ?? 'always';
+        const clockModes = ['always', 'live', 'never'] as const;
+        rows.push({
+          label: tr('set.player_clock'),
+          value: tr('set.player_clock_' + clockMode),
+          run: () => {
+            this.ctx.modal.choose(
+              tr('set.player_clock'),
+              clockModes.map((value) => ({ label: tr('set.player_clock_' + value), value, selected: value === clockMode })),
+              (value) => {
+                this.ctx.savePrefs({ playerClock: value });
+                this.refresh();
+              },
+            );
+          },
+        });
         rows.push({ label: tr('set.shortcuts'), value: tr('set.profile_' + detectKeyProfile(this.ctx.core.raw, navigator.userAgent)), run: () => this.shortcuts() });
         rows.push({
           label: tr('set.buffer'),
@@ -1418,6 +1433,9 @@ export class SettingsScreen extends MainScreen {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
+      // o arquivo pode trazer o áudio dos perfis: grava o estado do núcleo e reaplica no player
+      this.ctx.persistUser();
+      this.ctx.playback.applyAudio();
       this.ctx.toast(tr('set.imported'));
     } catch (e) {
       this.ctx.toast(String(e instanceof Error ? e.message : e));

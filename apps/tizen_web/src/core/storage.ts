@@ -124,6 +124,15 @@ export class Store {
   }
 }
 
+export type PlayerClockMode = 'always' | 'live' | 'never';
+
+/** Define se o relógio do player (`player-clock`) fica visível para o tipo de mídia atual. */
+export function shouldShowPlayerClock(mode: PlayerClockMode | undefined, live: boolean): boolean {
+  if (mode === 'never') return false;
+  if (mode === 'live') return live;
+  return true;
+}
+
 /** Preferências da casca que não pertencem ao núcleo. */
 export interface Prefs {
   videoPosition?: import('../player/avplay').AvplayPositionMode;
@@ -132,13 +141,14 @@ export interface Prefs {
   xtreamFormats?: Record<string, 'ts' | 'hls'>;
   xtreamChannelFormats?: Record<string, 'ts' | 'hls'>;
   seekStepSeconds?: number;
+  playerClock?: PlayerClockMode;
   subtitleStyle?: import('./subtitles').SubtitleStyle;
   subtitleDelayMs?: number;
   subtitleDelayByTitle?: Record<string, number>;
   invertChannelKeys?: boolean;
   closeGuideOnSelect?: boolean;
   autoNextEpisode?: boolean;
-  /** Áudio por perfil (id do perfil -> normalização, equalizador, amplificador); sem registro = padrão. */
+  /** @deprecated Legado: a preferência de áudio mora no núcleo. Só lido pela migração única e depois apagado; nunca mais gravado. */
   audioByProfile?: Record<string, import('./audio').AudioPrefs>;
   introBySeries?: Record<string, { startMs: number; endMs: number }>;
   creditsByTitle?: Record<string, number>;
@@ -176,6 +186,7 @@ export interface Prefs {
 
 export const DEFAULT_PREFS: Prefs = {
   videoPosition: 'auto',
+  playerClock: 'always',
   epgUrl: '',
   epgAutoUrl: '',
   epgRefreshHours: 12,

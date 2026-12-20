@@ -6,6 +6,8 @@ const MAX_BODY_BYTES = 512 * 1024 * 1024;
 export interface ResponseLike {
   ok: boolean;
   status: number;
+  /** `basic`/`default` = mesma origem (todos os cabeçalhos visíveis); `cors` = outra origem (só os liberados aparecem). */
+  type?: string;
   headers: { get(name: string): string | null };
   arrayBuffer(): Promise<ArrayBuffer>;
   body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel?(): Promise<void> } } | null;
@@ -189,8 +191,9 @@ export class Net {
       }
       return all;
     } catch (e) {
+      ctl?.abort();
       if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
-      if (e instanceof NetError) { ctl?.abort(); throw e; }
+      if (e instanceof NetError) throw e;
       if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
       throw new NetError(e instanceof Error && e.message === 'falha de DNS' ? 'falha de DNS' : 'erro de rede', 'network');
     } finally {
@@ -256,8 +259,9 @@ export class Net {
       }
       return received;
     } catch (e) {
+      ctl?.abort();
       if (o.signal?.aborted) throw new DOMException('cancelado', 'AbortError');
-      if (e instanceof NetError) { ctl?.abort(); throw e; }
+      if (e instanceof NetError) throw e;
       if (timedOut) throw new NetError(`tempo esgotado (${Math.round(timeoutMs / 1000)} s)`, 'timeout');
       throw new NetError(e instanceof Error && e.message === 'falha de DNS' ? 'falha de DNS' : 'erro de rede', 'network');
     } finally {
@@ -293,7 +297,7 @@ export class Net {
         if (offset > 0 && validator && currentValidator && validator !== currentValidator) throw new NetError('guia alterado durante download', 'network');
         if (offset === 0) {
           validator = currentValidator;
-          const normalized: ResponseLike = { ok: response.ok, status: response.status, arrayBuffer: () => response.arrayBuffer(), body: response.body,
+          const normalized: ResponseLike = { ok: response.ok, status: response.status, type: response.type, arrayBuffer: () => response.arrayBuffer(), body: response.body,
             headers: { get: name => name.toLowerCase() === 'content-length' ? String(total) : response.headers.get(name) } };
           o.onResponse?.(normalized);
           if (o.skipBody?.(normalized)) { ctl.abort(); return 0; }

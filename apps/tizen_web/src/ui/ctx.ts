@@ -35,11 +35,9 @@ export interface Ctx {
   offerUndo?(undo: () => void): void;
   prefs(): Prefs;
   savePrefs(p: Partial<Prefs>): void;
-  /** Áudio do perfil ativo e sua troca (salva e vale na hora). */
+  /** Áudio do perfil ativo (guardado no núcleo, por perfil) e sua troca (salva e vale na hora). */
   audioPrefs(): import('../core/audio').AudioPrefs;
   setAudio(audio: import('../core/audio').AudioPrefs): void;
-  /** Perfil removido: apaga a preferência de áudio dele. */
-  forgetAudio?(profile: string): void;
   nowSec(): number;
   persistUser(): void;
   /** Uma fonte foi removida: esquece estados por fonte da casca (ex.: aviso de servidor alternativo). */
@@ -67,6 +65,12 @@ export interface Ctx {
   isBootLoading?(): boolean;
   /** A Busca recém-aberta pergunta (uma vez) se foi aberta pela tecla de voz do controle (começa a ouvir). */
   takeVoiceRequest?(): boolean;
+  /** Termo falado pelo assistente da TV antes de abrir a Busca (uma vez). */
+  takeVoiceQuery?(): string | null;
+  /** Chromecast (só onde o casco tem a ponte `TarsioCast`; ausente no Tizen e no navegador). */
+  cast?: import('../core/cast').CastClient;
+  /** Transmite o item pelo Chromecast (o núcleo autoriza); `onStarted` roda quando o casco aceitou e o player local já parou. */
+  castItem?(id: string, startMs?: number, onStarted?: () => void): void;
 }
 
 export interface Screen {

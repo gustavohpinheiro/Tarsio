@@ -63,6 +63,10 @@ const GUARDED_METHODS: &[&str] = &[
     "rename_profile",
     "remove_profile",
     "set_profile_avatar",
+    "audio_prefs",
+    "set_audio_prefs",
+    "migrate_audio_prefs",
+    "audio_migrated",
     "set_profile_pin",
     "set_pin",
     "set_pin_with_profiles",
@@ -85,6 +89,13 @@ fn is_guarded(method: &str) -> bool {
 /// Só para método que o casco não conhece: nome de perfil, PIN ou parental lança em vez de virar `undefined`.
 fn looks_guarded(method: &str) -> bool {
     ["pin", "profile", "child", "parental", "lock", "grant"].iter().any(|k| method.contains(k))
+}
+
+fn web_err(e: FfiError) -> String {
+    match e {
+        FfiError::Locked | FfiError::WrongPin => "PIN necessário".into(),
+        other => other.to_string(),
+    }
 }
 
 fn arg_str(a: &[Value], i: usize) -> String {
@@ -268,9 +279,9 @@ impl Engine {
         !self.rt.read(|st| st.has_pin()).unwrap_or(false) || self.web_is_unlocked()
     }
 
-    /// Mesma regra do wasm: sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
+    /// Mesma regra do wasm e do UniFFI (`require_sensitive`): sem troca de perfil pendente e (perfil adulto ou sessão desbloqueada).
     fn web_sensitive_allowed(&self) -> bool {
-        self.rt.pending_profile_id().is_none() && (!self.web_active_child() || self.web_is_unlocked())
+        self.require_sensitive().is_ok()
     }
 
     /// O item pode aparecer para o perfil (fonte ligada, categoria não oculta, perfil infantil e bloqueio por PIN)?
@@ -448,6 +459,13 @@ impl Engine {
                 Some(Action::RemoveSource(text("source_id").to_string()))
             }
             "tick" => Some(Action::Tick { now_ms: v["now_ms"].as_i64().unwrap_or(0) }),
+            // importação de configuração (fontes sem senha, preferências e áudio por perfil)
+            "import_config" => {
+                let (_report, imported) = self.import_config_with_sources(text("json").to_string()).map_err(web_err)?;
+                forget_counts();
+                effects.push(json!({"type": "config_imported", "sources": imported}));
+                None
+            }
             "close_session" => Some(Action::CloseSession(iptv_app::sessions::SessionId(v["session"].as_u64().unwrap_or(0) as u32))),
             "play" | "play_item" => {
                 let id = text("id").to_string();
@@ -816,6 +834,25 @@ impl Engine {
                 self.set_profile_avatar(arg_pid(a, 0)?, arg_u32(a, 1).min(255) as u8, path).map_err(|e| e.to_string())?;
                 undef()
             }
+            // ---- áudio por perfil: mesma semântica e mesmos erros do `Engine` wasm
+            "audio_prefs" => {
+                let id = arg_pid(a, 0)?;
+                s(self.rt.read(|st| st.audio_prefs(id)).map_err(|e| e.to_string())?.to_json())
+            }
+            "set_audio_prefs" => {
+                let id = arg_pid(a, 0)?;
+                let prefs = iptv_core::audio::AudioPrefs::parse_json(&arg_str(a, 1))?;
+                self.set_audio_prefs(id, prefs.into()).map_err(web_err)?;
+                undef()
+            }
+            "audio_migrated" => b(self.rt.read(|st| st.audio_migrated()).map_err(|e| e.to_string())?),
+            // migração única do mapa antigo da página; não depende de PIN (só preenche perfil sem registro)
+            "migrate_audio_prefs" => {
+                let map: Value = serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("áudio inválido: {e}"))?;
+                let legacy = iptv_core::audio::AudioPrefs::legacy_map(&map);
+                n(f64::from(self.rt.write(|st| st.migrate_audio_prefs(&legacy)).map_err(|e| e.to_string())?))
+            }
+            "export_config" => s(self.export_config().map_err(|e| e.to_string())?),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()
@@ -1015,10 +1052,52 @@ impl Engine {
             "playback_request" => {
                 let id = arg_str(a, 0);
                 let m = self.web_lookup(&id).filter(|m| self.web_item_visible(m)).ok_or("item não reproduzível")?;
-                let info = self.playback_request(m.kind, m.source_id.clone(), m.id).map_err(|e| e.to_string())?;
+                let info = self.playback_request(m.kind, m.source_id.clone(), m.id.clone()).map_err(|e| e.to_string())?;
+                let raw_url = self.rt.read(|st| match m.kind {
+                    MediaKind::Live => st.channel(&m.source_id, &m.id).ok().flatten().map(|c| c.url),
+                    MediaKind::Movie => st.vod(&m.source_id, &m.id).ok().flatten().map(|v| v.url),
+                    MediaKind::Episode => st.episode(&m.source_id, &m.id).ok().flatten().map(|e| e.url),
+                    MediaKind::Series => None,
+                });
+                let mut urls = vec![info.url.clone()];
+                if let Some(raw) = raw_url {
+                    if let Ok(extra) = self.rt.allowed_urls(&m.source_id, &raw) {
+                        for u in extra {
+                            if !urls.contains(&u) {
+                                urls.push(u);
+                            }
+                        }
+                    }
+                }
+                if info.is_live {
+                    let hls: Vec<String> = urls
+                        .iter()
+                        .filter_map(|u| iptv_core::xtream::with_live_format(u, "hls"))
+                        .collect();
+                    for u in hls {
+                        if !urls.contains(&u) {
+                            urls.push(u);
+                        }
+                    }
+                }
                 let headers: Map<String, Value> = info.headers.iter().map(|h| (h.name.clone(), json!(h.value))).collect();
-                s(json!({"url": info.url, "headers": headers, "name": info.title, "live": info.is_live,
+                s(json!({"url": info.url, "urls": urls, "headers": headers, "name": info.title, "live": info.is_live,
                          "access_ticket": info.access_ticket}).to_string())
+            }
+            "xtream_live_format" => {
+                let url = arg_str(a, 0);
+                let fmt = arg_str(a, 1);
+                match iptv_core::xtream::with_live_format(&url, &fmt) {
+                    Some(u) => s(u),
+                    None => undef(),
+                }
+            }
+            "set_alt_server" => {
+                let src = arg_str(a, 0);
+                let val = arg_str(a, 1);
+                let opt = (!val.trim().is_empty()).then_some(val);
+                self.set_alt_server(src, opt).map_err(|e| e.to_string())?;
+                undef()
             }
 
             // ---- EPG

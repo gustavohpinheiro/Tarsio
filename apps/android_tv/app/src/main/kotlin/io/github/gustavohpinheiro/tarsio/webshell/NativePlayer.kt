@@ -41,12 +41,21 @@ class NativePlayer(
     private val exit: () -> Unit,
     /** `true` só enquanto a página carregada é a do app (origem `appassets`); senão a ponte recusa tudo. */
     private val trusted: () -> Boolean = { true },
+    /** Antes de abrir vídeo local (thread principal): encerra eventual sessão Chromecast e avisa quando pronta. */
+    private val beforeOpen: (() -> Unit) -> Unit = { it() },
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val capturer = FrameCapturer(main)
     private var player: ExoPlayer? = null
     private var generation = 0
+    private var captureGeneration = 0
+    private var currentStreamUrl = ""
     private var lastState = ""
     private var lastQualityKey = ""
+
+    /** Último quadro capturado em JPEG (data URL) antes de pausar em segundo plano. */
+    @Volatile var lastFrameDataUrl: String? = null
+        private set
 
     /** Plano de áudio da interface web (normalização, equalizador, amplificador); vale para o vídeo atual e os próximos. */
     @Volatile private var audioPlan: AudioPlan = AudioPlan.NEUTRAL
@@ -145,8 +154,23 @@ class NativePlayer(
     fun playerOpen(gen: Int, url: String, optsJson: String) {
         if (!trusted()) return
         main.post {
-            release()
             generation = gen
+            val openNow = {
+                if (generation == gen) openLocal(gen, url, optsJson)
+            }
+            try {
+                beforeOpen(openNow)
+            } catch (_: Exception) {
+                /* a transmissão que não parou não impede o vídeo local */
+                openNow()
+            }
+        }
+    }
+
+    private fun openLocal(gen: Int, url: String, optsJson: String) {
+            release(keepFrame = false)
+            generation = gen
+            currentStreamUrl = url
             lastState = ""
             lastQualityKey = ""
             openedAt = android.os.SystemClock.uptimeMillis()
@@ -182,13 +206,39 @@ class NativePlayer(
             player = p
             state("loading")
             main.postDelayed(ticker, 500)
-        }
     }
 
-    @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { player?.play() } }
+    @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { clearCapturedFrame(); player?.play() } }
     @JavascriptInterface fun playerPause() { if (!trusted()) return; main.post { player?.pause() } }
-    @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release() } }
+    @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release(keepFrame = false) } }
+    @JavascriptInterface fun playerSuspend() { if (!trusted()) return; main.post { release(keepFrame = true) } }
+    @JavascriptInterface fun playerLastFrame(): String = if (!trusted()) "" else lastFrameDataUrl ?: ""
     @JavascriptInterface fun playerSeek(ms: Double) { if (!trusted()) return; main.post { player?.seekTo(ms.toLong()) } }
+
+    fun clearCapturedFrame() {
+        captureGeneration++
+        lastFrameDataUrl = null
+    }
+
+    /** Se a Activity voltou de pausa leve sem `onStop` (player ainda ativo), descarta eventual quadro capturado. */
+    fun onActivityResume() {
+        if (player != null) clearCapturedFrame()
+    }
+
+    /** Captura o quadro atual da SurfaceView antes de o app ser ocultado em segundo plano. */
+    fun captureFrame() {
+        val p = player ?: return
+        val vs = p.videoSize
+        if (vs.width <= 0 || vs.height <= 0) return
+        val capGen = captureGeneration
+        val capUrl = currentStreamUrl
+        capturer.capture(surface, vs.width, vs.height) { url ->
+            if (url != null && captureGeneration == capGen && currentStreamUrl == capUrl) {
+                lastFrameDataUrl = url
+                emitEvent("frame_captured", "\"fg\":$capGen,\"url\":${JSONObject.quote(url)}")
+            }
+        }
+    }
 
     /**
      * Plano de áudio (JSON de `audioPlanJson`, ver `core/audio.ts`). Troca ao vivo, sem reiniciar o vídeo,
@@ -235,7 +285,12 @@ class NativePlayer(
 
     @JavascriptInterface fun exitApp() { if (!trusted()) return; main.post { exit() } }
 
-    fun release() {
+    fun release(keepFrame: Boolean = false) {
+        generation++
+        if (!keepFrame) {
+            currentStreamUrl = ""
+            clearCapturedFrame()
+        }
         main.removeCallbacks(ticker)
         player?.let {
             it.removeListener(listener)

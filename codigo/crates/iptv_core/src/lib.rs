@@ -5,6 +5,7 @@
 
 pub mod altserver;
 pub mod access;
+pub mod audio;
 pub mod avatar;
 pub mod catchup;
 pub mod categories;
@@ -20,6 +21,7 @@ pub mod epg;
 pub mod epg_topics;
 pub mod episode;
 pub mod favorites;
+pub mod gzip_tolerante;
 pub mod hls;
 pub mod m3u;
 pub mod m3u_catalog;

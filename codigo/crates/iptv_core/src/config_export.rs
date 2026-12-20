@@ -7,14 +7,20 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::Url;
 
+use crate::audio::AudioPrefs;
 use crate::model::{Source, SourceKind};
 use crate::playback::PlaybackPrefs;
 
 /// Versão atual do formato.
 pub const CONFIG_VERSION: u32 = 1;
 
+/// Limite máximo do arquivo de configuração importado (antes da desserialização).
+pub const MAX_CONFIG_BYTES: usize = 512 * 1024;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
+    #[error("arquivo de configuração grande demais ({size} bytes; máximo {max})")]
+    TooLarge { size: usize, max: usize },
     #[error("JSON inválido: {0}")]
     InvalidJson(String),
     #[error("arquivo sem campo `version`")]
@@ -76,11 +82,25 @@ impl Default for Preferences {
     }
 }
 
+/// Áudio de um perfil. Os ids de perfil mudam de um aparelho para outro; o nome é o que casa na importação.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportedProfileAudio {
+    pub profile: String,
+    pub audio: AudioPrefs,
+}
+
+/// Máximo de perfis de áudio lidos de um arquivo importado.
+const MAX_AUDIO_PROFILES: usize = 64;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigExport {
     pub version: u32,
     pub sources: Vec<ExportedSource>,
     pub preferences: Preferences,
+    /// Áudio por perfil. Ausente em arquivos antigos; o formato continua na versão 1
+    /// (campo novo opcional: leitores antigos o ignoram).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_profiles: Vec<ExportedProfileAudio>,
 }
 
 const SENSITIVE_PARAMS: [&str; 6] = ["password", "pass", "pwd", "token", "secret", "apikey"];
@@ -150,7 +170,37 @@ impl ConfigExport {
             version: CONFIG_VERSION,
             sources,
             preferences,
+            audio_profiles: Vec::new(),
         }
+    }
+
+    /// Acrescenta apenas perfis com áudio não neutro (perfis no padrão, inclusive infantis sem
+    /// ajuste, ficam de fora para não expor nomes à toa).
+    pub fn with_audio(mut self, profiles: impl IntoIterator<Item = (String, AudioPrefs)>) -> Self {
+        self.audio_profiles = profiles
+            .into_iter()
+            .filter(|(_, audio)| !audio.is_neutral())
+            .map(|(profile, audio)| ExportedProfileAudio { profile, audio })
+            .collect();
+        self
+    }
+
+    /// Áudio exportado para cada nome de perfil conhecido (sem diferenciar maiúsculas, espaços nas
+    /// pontas ignorados). Nomes repetidos: vale o primeiro; o que não casa com nenhum perfil é ignorado.
+    pub fn audio_for_profiles<'a, T>(&self, profiles: impl IntoIterator<Item = (&'a str, T)>) -> Vec<(T, AudioPrefs)> {
+        let wanted: Vec<(String, AudioPrefs)> = self
+            .audio_profiles
+            .iter()
+            .take(MAX_AUDIO_PROFILES)
+            .map(|e| (e.profile.trim().to_lowercase(), e.audio))
+            .collect();
+        profiles
+            .into_iter()
+            .filter_map(|(name, id)| {
+                let name = name.trim().to_lowercase();
+                wanted.iter().find(|(n, _)| !n.is_empty() && *n == name).map(|(_, a)| (id, *a))
+            })
+            .collect()
     }
 }
 
@@ -159,8 +209,14 @@ pub fn export_json(cfg: &ConfigExport) -> String {
     serde_json::to_string_pretty(cfg).expect("ConfigExport é sempre serializável")
 }
 
-/// Lê um JSON exportado. Rejeita versões futuras antes de interpretar o restante.
+/// Lê um JSON exportado. Limita o tamanho e rejeita versões futuras antes de interpretar o restante.
 pub fn import_json(text: &str) -> Result<ConfigExport, ConfigError> {
+    if text.len() > MAX_CONFIG_BYTES {
+        return Err(ConfigError::TooLarge {
+            size: text.len(),
+            max: MAX_CONFIG_BYTES,
+        });
+    }
     let v: serde_json::Value =
         serde_json::from_str(text).map_err(|e| ConfigError::InvalidJson(e.to_string()))?;
     let found = v

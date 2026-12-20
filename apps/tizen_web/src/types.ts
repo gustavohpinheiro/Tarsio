@@ -364,6 +364,7 @@ export interface EngineApi {
   next_seconds(deadline: number, now: number): number;
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;
   xtream_live_format?(url: string, format: string): string | undefined;
+  set_alt_server?(sourceId: string, value: string): void;
   diagnostic_key?(evidence_json: string): string;
   playback_retry_delay(attempt: number): number | undefined;
   playback_retry_count(): number;
@@ -643,6 +644,14 @@ export interface EngineApi {
   child_categories(id: string, pin: string): string;
   add_profile(id: string, name: string): void;
   set_profile_avatar(id: string, gallery: number, tmdbPath?: string | null): void;
+  /** Áudio do perfil (JSON `{normalization, equalizer, gainDb}`); sem registro = padrão desligado. */
+  audio_prefs?(id: string): string;
+  /** Guarda o áudio do perfil (valor desconhecido volta ao padrão); lança se o perfil não puder ser editado agora (PIN). */
+  set_audio_prefs?(id: string, json: string): void;
+  /** Migração única de `Prefs.audioByProfile` (JSON id -> valores); devolve quantos perfis receberam. */
+  migrate_audio_prefs?(json: string): number;
+  /** Indica se a migração única do áudio já foi concluída no núcleo. */
+  audio_migrated?(): boolean;
   avatar_search_results(body: string): string;
   rename_profile(id: string, name: string): void;
   select_profile(id: string): void;

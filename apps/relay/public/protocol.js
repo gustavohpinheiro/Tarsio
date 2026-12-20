@@ -39,6 +39,7 @@ export class SecureChannel {
   constructor(secret, role, options = {}) {
     if (secret.length !== 32 || !['tv', 'phone'].includes(role)) throw new Error('Invalid channel');
     this.secret = secret; this.role = role; this.session = randomBytes(16); this.counter = 0;
+    this.lastSession = '';
     this.received = new Map(Object.entries(options.received || {})); this.onReceive = options.onReceive; this.pending = new Map();
   }
   async encrypt(value) {
@@ -93,6 +94,7 @@ export class SecureChannel {
       for (const [key, counter] of this.received) received[key] = counter;
       this.onReceive(received);
     }
+    this.lastSession = sid;
     this.pending.delete(id); return value;
   }
 }

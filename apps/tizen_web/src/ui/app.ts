@@ -1,7 +1,8 @@
 /** Aplicação: inicialização, roteamento de telas, teclas, avisos e ciclo de atualização. */
 
 import { Core } from '../core/engine';
-import { audioFor, DEFAULT_AUDIO, withAudio, type AudioPrefs } from '../core/audio';
+import { readCoreAudio, sanitizeAudio, type AudioPrefs } from '../core/audio';
+import { migrateAudioToCore } from '../core/audio-migration';
 import { diagnosticKey } from '../core/errors';
 import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
@@ -29,10 +30,12 @@ import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey }
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
 import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
-import { routeVoiceCommand } from '../input/voice';
-import { voiceSupported } from '../input/dictation';
-import { withVoiceNotice } from './voice-notice';
-import type { Item, Snapshot, SourceRecord } from '../types';
+import { deliverVoiceText, focusedVoiceField, isEditableVoiceField, routeVoiceCommand, type EditableVoiceField } from '../input/voice';
+import { dictate, voiceSupported } from '../input/dictation';
+import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
+import { altUrlForItem } from '../core/altserver';
+import { withCastNotice, withVoiceNotice } from './voice-notice';
+import type { Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
@@ -55,7 +58,7 @@ import { WatchedScreen } from './screens/watched';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
-import { TvRelay, allowRelayMessage } from '../core/relay';
+import { TvRelay, allowRelayMessage, relayKey, relayText } from '../core/relay';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
 
@@ -92,6 +95,7 @@ export class App implements Ctx {
   private screen: Screen | null = null;
   private screenKey = '';
   private voiceGeneration = -1;
+  private pendingVoiceQuery: string | null = null;
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private detailHistory: Screen[] = [];
@@ -138,6 +142,8 @@ export class App implements Ctx {
     return true;
   }
   private readonly bootClock = performance.now();
+  /** Chromecast: só é útil onde o casco tem a ponte `TarsioCast` (Android); no Tizen e no navegador nunca há botão. */
+  readonly cast = new CastClient(undefined, (n) => this.castNotice(n));
   private lastInteraction = performance.now();
   private autoRefreshTimer: number | undefined;
   private maintenanceRunning = false;
@@ -432,6 +438,8 @@ export class App implements Ctx {
         return { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} };
       },
       tizen: isTizen(),
+      onAccessChanged: () => this.cast.revalidate(),
+      castActive: () => this.cast.isCasting(),
     });
     images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);
     const metaNow = (id: string) => this.core.metadataGet(id, this.nowSec());
@@ -486,6 +494,7 @@ export class App implements Ctx {
     this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
     // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
     if (this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
+    this.migrateAudio(thin);
     const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
     this.resume.setProfile(activeProfile);
     this.seedCacheHistory(activeProfile);
@@ -531,16 +540,17 @@ export class App implements Ctx {
     // Samsung (Tizen 6+): comandos do assistente da TV; sem a API (TV de 2020, outra marca) nada acontece.
     installSamsungVoice(samsungVoiceApi(), {
       isPlayer: () => this.core.snapshot().screen === 'player',
+      canSearch: () => this.canStartVoiceSearch(),
       authorize: action => withVoiceNotice(this.store, this.modal, action),
-      run: cmd => { routeVoiceCommand(cmd, {
-        openSearch: () => this.openVoiceSearch(),
+      run: (cmd, text) => { routeVoiceCommand(cmd, {
+        openSearch: (q) => this.openVoiceSearch(q),
         playerState: () => this.playback.state,
         togglePause: () => this.playback.togglePause(),
         seekBy: ms => this.playback.seekBy(ms),
-      }); },
+      }, text); },
     });
     // Android (casco web): a tecla de voz/busca do controle chega por aqui (a Samsung usa a API acima).
-    (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => { this.openVoiceSearch(); return true; };
+    (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => this.openVoiceSearch();
     window.addEventListener('keydown', (e) => this.onKeyDown(e));
     window.addEventListener('pointerdown', () => { this.lastInteraction = performance.now(); }, { passive: true });
     window.addEventListener('resize', () => this.fit());
@@ -560,12 +570,16 @@ export class App implements Ctx {
       e.preventDefault();
       this.pressBack();
     });
-    // segurança dos dados: grava a posição ao sair/esconder o app (síncrono)
+    // segurança dos dados: grava a posição ao sair/esconder e suspende o player (sem conexão oculto)
     const flush = () => this.playback.saveProgress(true);
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { flush(); this.hiddenAt = Date.now(); }
-      else {
+      if (document.hidden) {
+        flush();
+        this.playback.suspendForBackground();
+        this.hiddenAt = Date.now();
+      } else {
         this.fit();
+        this.playback.resumeFromBackground();
         this.reopenIfLong();
       }
     });
@@ -578,15 +592,18 @@ export class App implements Ctx {
     this.stage.appendChild(this.statusEl);
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
-    this.relay = new TvRelay((import.meta.env.VITE_RELAY_URL as string | undefined) || '', message => { void this.receiveRelay(message); });
+    this.relay = new TvRelay((import.meta.env.VITE_RELAY_URL as string | undefined) || '', message => { void this.receiveRelay(message).catch(() => {}); });
     this.refresh();
     watchdog.stage(tr('boot.catalog_stage'));
 
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
     const loadCatalog = () => {
     if (thin) {
-      // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM
+      // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); };
+      this.syncAltServersToCore(this.prefs().altServers);
+      // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
+      if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
       this.bootCatalogReady = true;
       this.bootReady = true;
       this.refresh();
@@ -1051,24 +1068,129 @@ export class App implements Ctx {
     this.navigateTo(route);
   }
 
-  /** Abre a Busca e, onde há microfone (casco Android), já começa a ouvir; nos demais, só abre a Busca. */
-  openVoiceSearch(): void {
-    if (this.modal.open) return;
-    // com o player aberto a tecla de voz/comando de busca não tira o usuário do vídeo
-    if (this.core.snapshot().screen === 'player') return;
+  private voiceAuthPending(): boolean {
+    try {
+      return Boolean((JSON.parse(this.core.raw.profiles()) as { auth_pending?: boolean }).auth_pending);
+    } catch {
+      return false;
+    }
+  }
+
+  private voiceSensitiveAllowed(): boolean {
+    return this.core.raw.sensitive_allowed ? this.core.raw.sensitive_allowed() : true;
+  }
+
+  private canStartVoiceSearch(): boolean {
+    if (this.core.snapshot().screen === 'player' || this.voiceAuthPending()) return false;
+    const screen = this.core.snapshot().screen;
+    const target = focusedVoiceField();
+    if (target) return !((this.modal.open || screen === 'settings') && !this.voiceSensitiveAllowed());
+    if (this.modal.open) return false;
+    if (screen === 'settings' && !this.voiceSensitiveAllowed()) return false;
+    return true;
+  }
+
+  private deliverVoice(text: string, preferred?: EditableVoiceField | null): boolean {
+    const sc = this.screen as (Screen & { setVoiceQuery?: (q: string) => void }) | null;
+    return deliverVoiceText(text, {
+      isPlayer: () => this.core.snapshot().screen === 'player',
+      isAuthPending: () => this.voiceAuthPending(),
+      isModalOpen: () => this.modal.open,
+      isSettings: () => this.core.snapshot().screen === 'settings',
+      sensitiveAllowed: () => this.voiceSensitiveAllowed(),
+      focusedField: () => (preferred && isEditableVoiceField(preferred) ? preferred : null) ?? focusedVoiceField(),
+      onSearchScreen: () => this.screenKey === 'search' && typeof sc?.setVoiceQuery === 'function',
+      setSearchScreenQuery: (q) => sc?.setVoiceQuery?.(q),
+      openSearchWithQuery: (q) => {
+        this.pendingVoiceQuery = q;
+        this.voiceGeneration = this.navigationGeneration + 1;
+        this.go('search');
+      },
+    });
+  }
+
+  /** Abre a Busca (com termo já falado, no campo em foco, ou ouvindo onde há microfone). */
+  openVoiceSearch(query?: string): boolean {
+    if (query !== undefined) return this.deliverVoice(query);
+    if (!this.canStartVoiceSearch()) return false;
+    const target = focusedVoiceField();
+    if (target) {
+      if (!voiceSupported()) return false;
+      withVoiceNotice(this.store, this.modal, () => {
+        void dictate(getLang()).then((r) => {
+          if (r.status === 'ok') this.deliverVoice(r.text, target);
+          else if (r.status === 'denied') this.toast(tr('voice.denied'));
+          else if (r.status === 'unavailable') this.toast(tr('voice.unavailable'));
+          else if (r.status === 'error') this.toast(tr('voice.error'));
+        });
+      });
+      return true;
+    }
     const sc = this.screen as (Screen & { speak?: () => void }) | null;
-    if (!voiceSupported()) { this.go('search'); return; }
-    if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return; }
+    if (!voiceSupported()) { this.pendingVoiceQuery = null; this.go('search'); return true; }
+    if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return true; }
     // o pedido vale só para a navegação que o criou: outra navegação (ou abertura manual da Busca) o invalida
+    this.pendingVoiceQuery = null;
     this.voiceGeneration = this.navigationGeneration + 1;
     this.go('search');
+    return true;
   }
 
   /** A Busca recém-aberta consulta (uma vez) se foi aberta por voz. */
   takeVoiceRequest(): boolean {
+    if (this.pendingVoiceQuery !== null) return false;
     const r = this.voiceGeneration === this.navigationGeneration;
     this.voiceGeneration = -1;
     return r;
+  }
+
+  /** Termo falado pelo assistente antes de navegar para a Busca. */
+  takeVoiceQuery(): string | null {
+    if (this.voiceGeneration !== this.navigationGeneration) {
+      this.pendingVoiceQuery = null;
+      return null;
+    }
+    const q = this.pendingVoiceQuery;
+    if (q === null) return null;
+    this.pendingVoiceQuery = null;
+    this.voiceGeneration = -1;
+    return q;
+  }
+
+  /**
+   * Chromecast: o núcleo autoriza no lado nativo (mesmo caminho de `playback_request`/`confirm_playback`); aqui só se
+   * descreve o item. O URL do stream não é registrado nem mostrado. Quem chama (player/detalhe) recebe `onStarted` quando o
+   * casco aceitou, o que já pôs o player local para parar.
+   */
+  castItem(id: string, startMs = 0, onStarted?: () => void): void {
+    if (!this.cast.canCast()) return;
+    let req: PlayRequest;
+    try { req = this.core.playbackRequest(id); } catch { this.toast(tr('cast.denied')); return; }
+    const live = req.live === true;
+    const hasHeaders = Object.keys(req.headers ?? {}).length > 0;
+    const toHls = (u: string) => this.core.raw?.xtream_live_format?.(u, 'hls');
+    if (!castItemEligible(live, req.url, hasHeaders, null, toHls)) {
+      this.toast(tr('cast.unavailable'));
+      return;
+    }
+    const item = this.core.item(id);
+    // o Chromecast não toca MPEG-TS cru: ao vivo (Xtream) vai em HLS quando o núcleo sabe converter, como no player local
+    const base = (live ? toHls(req.url) : undefined) ?? req.url;
+    const p = this.prefs();
+    const url = altUrlForItem(base, id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
+    withCastNotice(this.store, this.modal, () => {
+      const outcome = this.cast.start({ id, startMs: live ? 0 : startMs, title: item?.name ?? req.name ?? '', image: item?.cover || item?.logo || '', url }, onStarted);
+      if (outcome === 'ok') { const name = this.cast.getState().name; if (name) this.toast(tr('cast.to', name)); }
+      else if (outcome === 'denied') this.toast(tr('cast.denied'));
+      else if (outcome === 'unavailable') this.toast(tr('cast.unavailable'));
+      else if (outcome === 'error') this.toast(tr('cast.error'));
+    });
+  }
+
+  private castNotice(n: CastNotice): void {
+    if (n === 'access') this.toast(tr('cast.access'));
+    else if (n === 'denied') this.toast(tr('cast.denied'));
+    else if (n === 'error') this.toast(tr('cast.error'));
   }
 
   private navigateTo(route: Route): void {
@@ -1117,22 +1239,39 @@ export class App implements Ctx {
   }
 
   savePrefs(p: Partial<Prefs>): void {
-    this.store.save('prefs', { ...this.prefs(), ...p });
+    const prev = this.prefs();
+    this.store.save('prefs', { ...prev, ...p });
+    if (p.altServers) this.syncAltServersToCore(p.altServers, prev.altServers);
   }
 
-  /** Áudio (normalização, equalizador, amplificador) do perfil ativo. */
+  private syncAltServersToCore(next?: Record<string, string>, prev?: Record<string, string>): void {
+    const setAlt = this.core?.raw?.set_alt_server;
+    if (!setAlt) return;
+    if (prev) for (const k of Object.keys(prev)) if (!(next && k in next)) setAlt(k, '');
+    if (next) for (const k of Object.keys(next)) setAlt(k, next[k] ?? '');
+  }
+
+  /** Áudio (normalização, equalizador, amplificador) do perfil ativo: mora no núcleo, por perfil. */
   audioPrefs(): AudioPrefs {
-    return audioFor(this.prefs().audioByProfile, this.resume.activeProfile());
+    return readCoreAudio(this.core.raw, this.resume.activeProfile());
   }
 
   setAudio(a: AudioPrefs): void {
-    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, this.resume.activeProfile(), a) });
+    const raw = this.core.raw;
+    if (!raw.set_audio_prefs) return;
+    try { raw.set_audio_prefs(this.resume.activeProfile(), JSON.stringify(sanitizeAudio(a))); }
+    catch { this.toast(tr('profile.child_pin_required')); return; }
+    this.persistUser();
     this.playback.applyAudio();
   }
 
-  /** Perfil removido: apaga a preferência de áudio dele. */
-  forgetAudio(profile: string): void {
-    this.savePrefs({ audioByProfile: withAudio(this.prefs().audioByProfile, profile, DEFAULT_AUDIO) });
+  /** Importa o `prefs.audioByProfile` antigo para o núcleo uma única vez e para de gravá-lo no localStorage. */
+  private migrateAudio(thin: boolean): void {
+    if (!thin && !this.userWritable) return;
+    const raw = this.core.raw;
+    try {
+      migrateAudioToCore(this.store, raw, () => thin || this.store.save('user', JSON.parse(raw.user_json()) as Record<string, unknown>));
+    } catch { /* a cópia antiga fica e a próxima abertura tenta de novo */ }
   }
 
   setAnonymous(enabled: boolean): void {
@@ -1542,18 +1681,22 @@ export class App implements Ctx {
       const active = profiles.profiles.find(p => p.id === profiles.active);
       child = !active || active.child;
     } catch { return; }
-    if (!allowRelayMessage(child, this.core.snapshot().screen, this.modal.open, m.type)) return;
-    if (m.type === 'key' && typeof m.key === 'string' && ['up', 'down', 'left', 'right', 'ok', 'back'].includes(m.key)) {
-      this.route(m.key as LogicalKey); return;
-    }
-    if (m.type === 'text' && typeof m.text === 'string' && m.text.length <= 65536) {
-      const target = document.activeElement;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-        target.value = m.text; target.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+    // confirmação cifrada para a página do celular (só texto e fonte; teclas não têm resposta)
+    const ack = (of: string, ok: boolean, reason?: string): void => { this.relay?.reply({ type: 'ack', of, ok, ...(!ok && reason ? { reason } : {}) }); };
+    if (!allowRelayMessage(child, this.core.snapshot().screen, this.modal.open, m.type)) {
+      if (m.type === 'text' || m.type === 'source') ack(m.type, false, 'blocked');
       return;
     }
-    if (m.type !== 'source' || child) return;
+    const key = relayKey(m);
+    if (key) { this.route(key); return; }
+    if (m.type === 'text') {
+      const text = relayText(m);
+      if (text === null) ack('text', false, 'invalid');
+      else ack('text', this.typeRemote(text), 'nofield');
+      return;
+    }
+    if (m.type !== 'source') return;
+    if (child) { ack('source', false, 'blocked'); return; }
     const id = 'r' + base64url(randomBytes(12));
     const common = { id, name: tr('relay.source'), username: null, secret_ref: null, user_agent: null, refresh_hours: REFRESH_ON_OPEN };
     let source: SourceRecord, upload: string | null = null, password: string | null = null;
@@ -1561,7 +1704,7 @@ export class App implements Ctx {
     else if (m.kind === 'm3u' && typeof m.value === 'string' && !isTizen() && m.value.trimStart().startsWith('#EXTM3U')) { source = { ...common, kind: 'm3u_file', url: 'relay.m3u' }; upload = m.value; }
     else if (m.kind === 'xtream' && typeof m.url === 'string' && /^https?:\/\//i.test(m.url) && typeof m.username === 'string' && !!m.username && typeof m.password === 'string' && !!m.password) {
       source = { ...common, kind: 'xtream', url: m.url.replace(/\/+$/, ''), username: m.username, secret_ref: 'src:' + id }; password = m.password;
-    } else return;
+    } else { ack('source', false, 'invalid'); return; }
     try {
       const fx = this.core.dispatch({ type: 'add_source', source });
       if (!this.core.snapshot().sources.some(s => s.id === id)) throw new Error(tr('form.required'));
@@ -1569,8 +1712,26 @@ export class App implements Ctx {
       if (upload !== null) await this.loader.storeUpload(id, new TextEncoder().encode(upload));
       const state = JSON.parse(this.core.raw.profiles()) as { active: string; profiles: { id: string; child: boolean }[] };
       if (state.profiles.some(p => p.id === state.active && !p.child)) this.exec.execute(fx);
-    } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); return; }
+    } catch (e) { this.toast(String(e instanceof Error ? e.message : e)); ack('source', false, 'rejected'); return; }
     this.refresh();
+    ack('source', true);
+  }
+
+  /** Texto vindo do celular: substitui o campo em edição; sem campo ativo, a tela de busca/catálogo acrescenta (como o teclado físico). */
+  private typeRemote(text: string): boolean {
+    try {
+      const target = document.activeElement;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        const editable = target instanceof HTMLTextAreaElement || ['text', 'search', 'url', 'email', 'password'].includes(target.type);
+        if (!editable || !target.isConnected || target.offsetParent === null) return false;
+        target.value = text; target.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+      const sc = this.screen as (Screen & { typeChar?: (c: string) => boolean }) | null;
+      return !!text && !this.modal.open && !!sc?.typeChar && sc.typeChar(text);
+    } catch {
+      return false;
+    }
   }
 
   private route(k: LogicalKey): boolean {

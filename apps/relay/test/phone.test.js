@@ -1,29 +1,42 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
-import { base64url, randomBytes, derivePairSecret, deriveEntryToken } from '../public/protocol.js';
+import { SecureChannel, base64url, randomBytes, derivePairSecret, deriveEntryToken } from '../public/protocol.js';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
-it('removes the QR fragment, authenticates without putting the token in the URL and sends ciphertext', async () => {
+
+async function load(language = 'en') {
   vi.stubGlobal('crypto', webcrypto);
   const seed = randomBytes(32), room = base64url(randomBytes(24));
   const page = new URL('https://relay.example/#room=' + room + '&key=' + base64url(seed));
-  const elements = new Map();
-  const element = id => { if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, setAttribute() {}, addEventListener() {} }); return elements.get(id); };
+  const elements = new Map(), keys = [], linked = [];
+  const element = id => { if (!elements.has(id)) elements.set(id, { value: '', textContent: '', dataset: {}, setAttribute() {}, addEventListener(type, fn) { this[type] = fn; } }); return elements.get(id); };
+  for (const key of ['up', 'ok', 'back', 'play_pause', 'ch_up']) keys.push({ dataset: { key }, addEventListener(type, fn) { this.click = fn; } });
   const saved = new Map(), sockets = [];
   class FakeSocket {
     static OPEN = 1;
-    constructor(url, token) { this.url = String(url); this.token = token; this.readyState = 1; this.sent = []; sockets.push(this); }
+    constructor(url, token) { this.url = String(url); this.token = token; this.readyState = 0; this.sent = []; sockets.push(this); }
     send(data) { this.sent.push(data); }
     close() { this.readyState = 3; }
   }
-  vi.stubGlobal('navigator', { language: 'en' });
+  const query = selector => selector === '[data-key]' ? keys : selector === '[data-needs-link]' ? linked : [];
+  const documentStub = { hidden: false, documentElement: {}, getElementById: element, querySelectorAll: query, addEventListener() {} };
+  vi.stubGlobal('navigator', { language });
   vi.stubGlobal('location', page);
   vi.stubGlobal('history', { replaceState: vi.fn() });
-  vi.stubGlobal('document', { hidden: false, documentElement: {}, getElementById: element, querySelector: () => element('direction'), querySelectorAll: () => [], addEventListener() {} });
+  vi.stubGlobal('document', documentStub);
   vi.stubGlobal('localStorage', { getItem: key => saved.get(key) || null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) });
   vi.stubGlobal('WebSocket', FakeSocket);
+  for (let i = 0; i < 3; i++) linked.push({ disabled: false });
   await import('../public/phone.js');
   await vi.waitFor(() => expect(sockets.length).toBe(1));
+  return { seed, element, keys, sockets, linked, saved, tv: async () => new SecureChannel(await derivePairSecret(seed), 'tv') };
+}
+async function open(ctx) { ctx.sockets[0].readyState = 1; ctx.sockets[0].onopen(); await Promise.resolve(); }
+
+it('removes the QR fragment, authenticates without putting the token in the URL and sends ciphertext', async () => {
+  const ctx = await load();
+  const { seed, element, sockets } = ctx;
+  await open(ctx);
   expect(history.replaceState).toHaveBeenCalledWith(null, '', '/');
   expect(sockets[0].token).toBe(await deriveEntryToken(await derivePairSecret(seed)));
   expect(sockets[0].url).not.toContain(sockets[0].token);
@@ -33,4 +46,129 @@ it('removes the QR fragment, authenticates without putting the token in the URL 
   element('text').value = 'sensitive text'; element('sendText').onclick();
   await vi.waitFor(() => expect(sockets[0].sent.length).toBe(1));
   expect(Buffer.from(sockets[0].sent[0]).includes(Buffer.from('sensitive text'))).toBe(false);
+});
+
+it('sends remote-control keys encrypted, only while connected', async () => {
+  const ctx = await load();
+  const up = ctx.keys[0];
+  up.click();
+  expect(ctx.element('status').textContent).toBe('Not connected');
+  expect(ctx.sockets[0].sent).toHaveLength(0);
+  expect(ctx.linked.every(el => el.disabled)).toBe(true);
+  await open(ctx);
+  expect(ctx.linked.every(el => !el.disabled)).toBe(true);
+  for (const key of ctx.keys) key.click();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(5));
+  const tv = await ctx.tv();
+  const messages = [];
+  for (const frame of ctx.sockets[0].sent) messages.push(await tv.decrypt(frame));
+  expect(messages.map(m => ({ type: m.type, key: m.key, seq: m.seq }))).toEqual(['up', 'ok', 'back', 'play_pause', 'ch_up'].map((key, i) => ({ type: 'key', key, seq: i + 1 })));
+  for (const m of messages) expect(typeof m.at === 'number' && m.at >= 0).toBe(true);
+  for (const frame of ctx.sockets[0].sent) expect(Buffer.from(frame).includes(Buffer.from('play_pause'))).toBe(false);
+});
+
+it('replaces pending text so only the latest value is sent when the queue is busy', async () => {
+  const ctx = await load();
+  await open(ctx);
+  ctx.element('text').value = 'primeiro'; ctx.element('sendText').onclick();
+  ctx.element('text').value = 'segundo'; ctx.element('sendText').onclick();
+  ctx.element('text').value = 'terceiro'; ctx.element('sendText').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.sockets[0].sent).toHaveLength(1);
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[0].sent[0])).toEqual({ type: 'text', text: 'terceiro' });
+});
+
+it('resets key sequence and relative timestamp on reconnect and ignores Date jumps', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  let mono = 10_000, wall = 1_700_000_000_000;
+  vi.spyOn(performance, 'now').mockImplementation(() => mono);
+  vi.spyOn(Date, 'now').mockImplementation(() => wall);
+  const ctx = await load();
+  await open(ctx);
+  mono = 15_000; wall += 600_000;
+  ctx.keys[0].click();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[0].sent[0])).toEqual({ type: 'key', key: 'up', seq: 1, at: 5000 });
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  vi.advanceTimersByTime(1000);
+  await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
+  mono = 30_000;
+  ctx.sockets[1].readyState = 1;
+  ctx.sockets[1].onopen();
+  mono = 30_250; wall -= 300_000;
+  ctx.keys[1].click();
+  await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
+  expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'key', key: 'ok', seq: 1, at: 250 });
+});
+
+it('does not lose pending text queued on a new connection when an older task finishes after reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const ctx = await load();
+  await open(ctx);
+  const origEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  let releaseFirst;
+  const gate = new Promise(resolve => { releaseFirst = resolve; });
+  let first = true;
+  vi.spyOn(webcrypto.subtle, 'encrypt').mockImplementation(async (...args) => {
+    if (first) { first = false; await gate; }
+    return origEncrypt(...args);
+  });
+  ctx.element('m3u').value = 'https://example.test/a.m3u'; ctx.element('sendM3u').onclick();
+  await Promise.resolve();
+  ctx.element('text').value = 'old'; ctx.element('sendText').onclick();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  vi.advanceTimersByTime(1000);
+  await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
+  ctx.sockets[1].readyState = 1;
+  ctx.sockets[1].onopen();
+  ctx.element('text').value = 'new'; ctx.element('sendText').onclick();
+  releaseFirst();
+  await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'text', text: 'new' });
+  expect(ctx.element('status').textContent).toBe('Connected');
+});
+
+it('drops keys beyond the per-minute budget instead of queueing stale commands', async () => {
+  const ctx = await load();
+  await open(ctx);
+  for (let i = 0; i < 100; i++) ctx.keys[0].click();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(100));
+  ctx.keys[1].click();
+  expect(ctx.element('status').textContent).toBe('Too many commands; wait a moment.');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.sockets[0].sent).toHaveLength(100);
+});
+
+it('shows the television acknowledgement of text and source in the page language', async () => {
+  const ctx = await load('es');
+  await open(ctx);
+  const tv = await ctx.tv();
+  const deliver = async message => { for (const frame of await tv.encrypt(message)) ctx.sockets[0].onmessage({ data: frame }); await new Promise(resolve => setTimeout(resolve, 20)); };
+  await deliver({ type: 'ack', of: 'text', ok: true });
+  expect(ctx.element('status').textContent).toBe('Texto enviado');
+  await deliver({ type: 'ack', of: 'text', ok: false, reason: 'nofield' });
+  expect(ctx.element('status').textContent).toContain('campo de texto');
+  await deliver({ type: 'ack', of: 'source', ok: false, reason: 'blocked' });
+  expect(ctx.element('status').textContent).toContain('perfil infantil');
+  await deliver({ type: 'key', key: 'up' });
+  expect(ctx.element('status').textContent).toContain('perfil infantil');
+  expect(JSON.parse([...ctx.saved.values()][0]).received).toBeTruthy();
+});
+
+it('ignores a replayed television frame', async () => {
+  const ctx = await load();
+  await open(ctx);
+  const tv = await ctx.tv();
+  const [frame] = await tv.encrypt({ type: 'ack', of: 'text', ok: true });
+  ctx.sockets[0].onmessage({ data: frame }); await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.element('status').textContent).toBe('Text sent');
+  ctx.element('status').textContent = '';
+  ctx.sockets[0].onmessage({ data: frame }); await new Promise(resolve => setTimeout(resolve, 20));
+  expect(ctx.element('status').textContent).toBe('');
 });

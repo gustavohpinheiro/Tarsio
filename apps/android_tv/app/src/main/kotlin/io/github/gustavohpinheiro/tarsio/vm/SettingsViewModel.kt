@@ -478,7 +478,9 @@ class SettingsViewModel(
     fun clearRecommendationHistory(ok: String) = run(ok) { core.clearPreferences() }
 
     // ---- backup
-    fun exportJson(): String = core.exportConfig()
+    fun exportJson(): String = runCatching { core.exportConfig() }
+        .onFailure { e -> _ui.update { it.copy(message = e.message ?: e.toString(), messageIsError = true) } }
+        .getOrDefault("")
 
     fun importJson(json: String, ok: (Int) -> String) {
         viewModelScope.launch {

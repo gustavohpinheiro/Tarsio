@@ -1,5 +1,6 @@
 import { SecureChannel, base64url, derivePairSecret, deriveEntryToken, randomBytes, unbase64url } from '../../../relay/public/protocol.js';
 import { isTizen } from './platform';
+import type { LogicalKey } from '../input/keys';
 
 const STORE = 'tarsio.relay.tv.v1';
 const TTL = 90 * 86400000;
@@ -7,6 +8,41 @@ type Pair = { room: string; secret: string; revoke: string; created: number; rec
 
 export function allowRelayMessage(child: boolean, screen: string, modalOpen: boolean, type: unknown): boolean {
   return !child || (type !== 'source' && type !== 'text' && screen !== 'settings' && !modalOpen);
+}
+/** Teclas do controle remoto da página do celular (as mesmas teclas lógicas do controle da TV). Volume não entra: é do sistema. */
+export const RELAY_KEYS: readonly LogicalKey[] = ['up', 'down', 'left', 'right', 'ok', 'back', 'play_pause', 'ff', 'rw', 'ch_up', 'ch_down'];
+export const RELAY_TEXT_MAX = 4096;
+export const RELAY_KEY_STALE_MS = 3000;
+/** Descarta teclas fora de ordem (seq por sessão) ou atrasadas (> 3 s relativo ao início da conexão). */
+export class RelayKeyGuard {
+  private sessions = new Map<string, { lastSeq: number; origin: number }>();
+  accept(m: Record<string, unknown>, session: string, now = performance.now()): boolean {
+    const seq = m.seq, at = m.at;
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1) return false;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return false;
+    let state = this.sessions.get(session);
+    if (!state) {
+      if (this.sessions.size >= 16384) {
+        const oldest = this.sessions.keys().next().value;
+        if (oldest !== undefined) this.sessions.delete(oldest);
+      }
+      state = { lastSeq: 0, origin: now - at };
+      this.sessions.set(session, state);
+    }
+    if (seq <= state.lastSeq) return false;
+    state.lastSeq = seq;
+    state.origin = Math.min(state.origin, now - at);
+    return now - state.origin - at <= RELAY_KEY_STALE_MS;
+  }
+  reset(): void { this.sessions.clear(); }
+}
+/** Tecla lógica de uma mensagem `key`, ou null se não for um comando conhecido. */
+export function relayKey(m: Record<string, unknown>): LogicalKey | null {
+  return m.type === 'key' && typeof m.key === 'string' && (RELAY_KEYS as readonly string[]).includes(m.key) ? m.key as LogicalKey : null;
+}
+/** Texto de uma mensagem `text` (pode ser vazio, para limpar o campo), ou null se inválida. */
+export function relayText(m: Record<string, unknown>): string | null {
+  return m.type === 'text' && typeof m.text === 'string' && m.text.length <= RELAY_TEXT_MAX ? m.text : null;
 }
 export function isRelayConfigured(base: string): boolean {
   try {
@@ -24,6 +60,8 @@ export class TvRelay {
   private delay = 1000;
   private generation = 0;
   private queue = Promise.resolve();
+  private outbox = Promise.resolve();
+  private keyGuard = new RelayKeyGuard();
   private token = '';
   private ready: (() => void) | null = null;
   readonly enabled: boolean;
@@ -56,7 +94,18 @@ export class TvRelay {
   revoke(): void {
     // Closing the old room and rotating its random identifier fences old peers.
     if (this.socket?.readyState === WebSocket.OPEN && this.pair) this.socket.send('revoke:' + this.pair.revoke);
-    this.disconnect(); this.pair = null; this.channel = null; this.token = ''; localStorage.removeItem(STORE);
+    this.disconnect(); this.keyGuard.reset(); this.pair = null; this.channel = null; this.token = ''; localStorage.removeItem(STORE);
+  }
+  /** Resposta cifrada à página do celular (confirmação de texto/fonte). Só com a sala pareada e o socket aberto. */
+  reply(message: unknown): void {
+    const ws = this.socket, channel = this.channel, pair = this.pair, generation = this.generation;
+    if (!ws || !channel || !pair || ws.readyState !== WebSocket.OPEN) return;
+    this.outbox = this.outbox.then(async () => {
+      for (const frame of await channel.encrypt(message)) {
+        if (generation !== this.generation || this.pair !== pair || this.socket !== ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(frame);
+      }
+    }).catch(() => {});
   }
   private async prepare(pair: Pair): Promise<void> {
     const token = await deriveEntryToken(unbase64url(pair.secret));
@@ -94,7 +143,10 @@ export class TvRelay {
       this.queue = this.queue.then(async () => {
         if (generation !== this.generation || !this.channel || !this.pair) return;
         const msg = await this.channel.decrypt(e.data);
-        if (msg !== null && generation === this.generation && Date.now() - this.pair.created < TTL) this.receive(msg);
+        if (msg !== null && generation === this.generation && Date.now() - this.pair.created < TTL) {
+          if (typeof msg === 'object' && (msg as Record<string, unknown>).type === 'key' && !this.keyGuard.accept(msg as Record<string, unknown>, this.channel.lastSession || 'default')) return;
+          this.receive(msg);
+        }
       }).catch(() => {});
     };
     ws.onclose = () => {

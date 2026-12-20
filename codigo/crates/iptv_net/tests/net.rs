@@ -460,3 +460,70 @@ fn xtream_exige_fonte_xtream() {
         NetError::Unsupported(_)
     ));
 }
+
+#[test]
+fn listas_e_guia_aceitam_content_encoding_estranho_ou_deflate_sobre_texto_puro() {
+    use flate2::{write::{DeflateEncoder, GzEncoder, ZlibEncoder}, Compression};
+
+    let enc_gzip = |b: &[u8]| { let mut e = GzEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+    let enc_zlib = |b: &[u8]| { let mut e = ZlibEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+    let enc_raw_deflate = |b: &[u8]| { let mut e = DeflateEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+
+    let m3u_body = b"#EXTM3U\n#EXTINF:-1,Canal Teste\nhttp://127.0.0.1/live/1\n";
+    let xml_body = b"<tv><channel id=\"c1\"><display-name>Canal 1</display-name></channel></tv>";
+
+    let s = TestServer::start(move |url, _, _| {
+        let encoding = if url.contains("enc=gzip") {
+            "gzip"
+        } else if url.contains("enc=utf8") {
+            "UTF-8"
+        } else if url.contains("enc=br-raw") || url.contains("enc=br-bin") {
+            "br"
+        } else {
+            "deflate"
+        };
+        let raw: &[u8] = if url.contains("xmltv.php") { xml_body } else { m3u_body };
+        let body = if url.contains("enc=gzip") {
+            enc_gzip(raw)
+        } else if url.contains("enc=zlib") {
+            enc_zlib(raw)
+        } else if url.contains("enc=raw") {
+            enc_raw_deflate(raw)
+        } else if url.contains("enc=br-bin") {
+            b"\x8b\x01lixo-brotli".to_vec()
+        } else {
+            // Texto puro mesmo quando o servidor declara `Content-Encoding: UTF-8`, `deflate` ou `br`.
+            raw.to_vec()
+        };
+        (200, body, vec![("Content-Encoding".into(), encoding.into())])
+    });
+
+    // Lista M3U: send() volta ao comportamento do master — texto puro com `Content-Encoding: UTF-8` ou `deflate` funciona.
+    for enc in ["gzip", "utf8", "deflate-plain"] {
+        let m3u_src = src(SourceKind::M3uUrl, s.url(&format!("/lista.m3u?enc={enc}")));
+        let http = client_for(std::slice::from_ref(&m3u_src));
+        let pl = http.fetch_m3u(&m3u_src).unwrap();
+        assert_eq!(pl.entries.len(), 1, "lista com {enc}");
+        assert_eq!(pl.entries[0].title, "Canal Teste");
+    }
+
+    // Guia (fetch_xmltv_raw): gzip, deflate comprimido, e texto puro rotulado como UTF-8, deflate ou br funcionam.
+    for enc in ["gzip", "zlib", "raw", "utf8", "deflate-plain", "br-raw"] {
+        let guia_url = s.url(&format!("/xmltv.php?enc={enc}"));
+        let guia_src = src(SourceKind::M3uUrl, guia_url.clone());
+        let http = client_for(std::slice::from_ref(&guia_src));
+        let iptv_net::Fetched::Body { mut reader, .. } = http.fetch_xmltv_conditional(&guia_url, &RequestOpts::default(), None).unwrap() else {
+            panic!("esperava corpo para {enc}");
+        };
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).unwrap();
+        assert_eq!(got, xml_body, "guia com {enc}");
+    }
+
+    // Guia com br comprimido de verdade continua sendo recusado com mensagem clara.
+    let br_url = s.url("/xmltv.php?enc=br-bin");
+    let br_src = src(SourceKind::M3uUrl, br_url.clone());
+    let http_br = client_for(std::slice::from_ref(&br_src));
+    let err = http_br.fetch_xmltv_conditional(&br_url, &RequestOpts::default(), None).err().unwrap();
+    assert!(matches!(err, NetError::Unsupported(ref msg) if msg.contains("br") && msg.contains("gzip e deflate")), "{err:?}");
+}

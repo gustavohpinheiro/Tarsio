@@ -49,12 +49,33 @@ export interface PlaybackDeps {
   tizen?: boolean;
   /** Relógio em ms (injetável nos testes). */
   nowMs?: () => number;
+  /** A revisão de acesso mudou (troca de perfil, trava): quem transmite para o Chromecast reconfere já. */
+  onAccessChanged?: () => void;
+  /** Há transmissão para o Chromecast em andamento? Então nenhuma prévia abre (o provedor já tem a conexão do Chromecast). */
+  castActive?: () => boolean;
 }
 
 /** Reprodução aguardando a escolha "Continuar / Do início". */
 export interface PendingResume {
   id: string;
   entry: ResumeEntry;
+}
+
+/** Prazo máximo (ms) para exibir a capa antes de revelar o plano de vídeo AVPlay pausado. */
+export const AVPLAY_FRAME_READY_MS = 1200;
+
+/** Estado guardado ao minimizar/ocultar o app durante a reprodução para voltar pausado sem tela preta. */
+export interface SuspendedPlayback {
+  id: string;
+  live: boolean;
+  catchup: boolean;
+  posMs: number;
+  durMs: number;
+  frameUrl: string | null;
+  reopening: boolean;
+  reopenReady: boolean;
+  reopenFailed: boolean;
+  frameReady: boolean;
 }
 
 interface OpenArgs {
@@ -64,6 +85,7 @@ interface OpenArgs {
   live: boolean;
   startMs: number;
   preview?: boolean;
+  startPaused?: boolean;
 }
 
 export class PlaybackController implements PlayerPort {
@@ -84,11 +106,14 @@ export class PlaybackController implements PlayerPort {
   /** Escolha prévia do usuário para o próximo item VOD (botão "Continuar"/"Do início"). */
   choice: 'resume' | 'start' | null = null;
   pending: PendingResume | null = null;
+  suspended: SuspendedPlayback | null = null;
   /** Reconexão automática em curso (tentativa 1..N). */
   reconnecting = 0;
   reconnectTotal = 0;
   openingMs: number | null = null;
   currentFormat: 'ts' | 'hls' | null = null;
+  /** O stream atual exigiu cabeçalhos próprios (`User-Agent`/`Referer`)? O receptor padrão do Cast não os envia. */
+  hasCustomHeaders = false;
   private openStarted = 0;
   private trialFormat: 'ts' | 'hls' | null = null;
   private formatFallbackTried = false;
@@ -103,6 +128,8 @@ export class PlaybackController implements PlayerPort {
   private offlineHandler: (() => void) | undefined;
   private openGeneration = 0;
   private stallTimer: ReturnType<typeof setTimeout> | undefined;
+  private frameReadyTimer: ReturnType<typeof setTimeout> | undefined;
+  private adapterState: PlayerState = 'idle';
   private lastOpen: OpenArgs | null = null;
   private finishedFired = false;
   private pendingArgs: (OpenArgs & { entry: ResumeEntry }) | null = null;
@@ -117,6 +144,12 @@ export class PlaybackController implements PlayerPort {
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
     d.adapter.on('tracks', () => this.notify());
     d.adapter.on('subtitle', cue => { for (const cb of this.subtitleListeners) cb(cue); });
+    d.adapter.on('frame', url => {
+      if (this.suspended && url) {
+        this.suspended.frameUrl = url;
+        this.notify();
+      }
+    });
   }
 
   /** Registra um ouvinte de mudanças; devolve a função que o remove. */
@@ -166,6 +199,13 @@ export class PlaybackController implements PlayerPort {
 
   private onState(s: PlayerState): void {
     const prev = this.state;
+    this.adapterState = s;
+    if (this.suspended && !this.suspended.reopenReady) {
+      this.clearStall();
+      this.state = 'paused';
+      this.notify();
+      return;
+    }
     this.state = s;
     this.clearStall();
     if (s === 'playing') {
@@ -201,8 +241,23 @@ export class PlaybackController implements PlayerPort {
     this.stallTimer = undefined;
   }
 
+  private clearFrameReadyTimer(): void {
+    if (this.frameReadyTimer) clearTimeout(this.frameReadyTimer);
+    this.frameReadyTimer = undefined;
+  }
+
   private onError(message: string): void {
     this.clearStall();
+    if (this.suspended && !this.suspended.reopenReady) {
+      this.suspended.reopening = false;
+      this.suspended.reopenReady = false;
+      this.suspended.reopenFailed = true;
+      this.d.adapter.stop(true);
+      this.d.onVideoVisibilityChanged?.(false);
+      this.state = 'paused';
+      this.notify();
+      return;
+    }
     if (this.retryTimer) return;
     this.lastError = message;
     this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, this.hasPlayed);
@@ -301,6 +356,10 @@ export class PlaybackController implements PlayerPort {
   private onTime(posMs: number, durMs: number) {
     this.lastPosMs = posMs;
     if (durMs > 0) this.lastDurMs = durMs;
+    if (this.suspended?.reopenReady && !this.suspended.frameReady) {
+      this.suspended.frameReady = true;
+      this.clearFrameReadyTimer();
+    }
     if (this.live || this.catchup || !this.currentId || durMs <= 0) {
       this.notify();
       return;
@@ -383,6 +442,9 @@ export class PlaybackController implements PlayerPort {
     return info?.seasons ? stepEpisode(info.seasons, id, dir) : { item: null, edge: 'unknown' };
   }
 
+  /** A reprodução atual é um programa passado (catch-up), não o item ao vivo? */
+  isCatchup(): boolean { return this.catchup; }
+
   /** Há vídeo aberto no player (tocando, pausado, carregando): o servidor do provedor já está ocupado com ele. */
   providerBusy(): boolean {
     return this.state === 'playing' || this.state === 'paused' || this.state === 'buffering' || this.state === 'loading';
@@ -417,13 +479,14 @@ export class PlaybackController implements PlayerPort {
     if (!reconnect) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = undefined; this.clearOfflineWait(); }
     const snap = this.d.core.snapshot();
     const ua = a.req.headers['User-Agent'];
+    this.hasCustomHeaders = Object.keys(a.req.headers ?? {}).length > 0;
     if (!reconnect) { this.trialFormat = null; this.formatFallbackTried = false; }
     const format = a.live ? (reconnect ? this.trialFormat ?? this.currentFormat : this.d.formatFor?.(a.id)) ?? null : null;
     const formatted = format ? this.d.core.raw?.xtream_live_format?.(a.req.url, format) : undefined;
     this.currentFormat = formatted ? format : null;
     const url = this.d.net.playbackUrl(altUrlForItem(formatted ?? a.req.url, a.id, this.d.altServers()), ua);
     this.openStarted = this.nowMs();
-    this.lastOpen = a;
+    this.lastOpen = { ...a, startPaused: false };
     this.currentId = a.id;
     this.currentUrl = a.req.url;
     this.live = a.live;
@@ -453,9 +516,33 @@ export class PlaybackController implements PlayerPort {
         bufferMs: snap.settings.buffer_ms,
         bufferTimeoutSec: this.d.core.raw?.buffer_timeout_seconds?.(snap.settings.buffer_ms),
         startMs: a.startMs,
+        startPaused: !!a.startPaused,
         headers: a.req.headers,
         audioPassthrough: snap.settings.audio_passthrough,
       });
+      if (generation === this.openGeneration && this.suspended?.reopening) {
+        this.suspended.reopening = false;
+        const opened = this.d.adapter.isOpened
+          ? this.d.adapter.isOpened()
+          : (this.adapterState === 'playing' || this.adapterState === 'paused');
+        const ready = opened && (this.adapterState === 'paused' || this.adapterState === 'playing');
+        this.suspended.reopenReady = ready;
+        this.suspended.reopenFailed = !ready;
+        if (!ready) {
+          this.d.onVideoVisibilityChanged?.(false);
+        } else {
+          this.clearFrameReadyTimer();
+          this.frameReadyTimer = setTimeout(() => {
+            this.frameReadyTimer = undefined;
+            if (this.suspended?.reopenReady && !this.suspended.frameReady) {
+              this.suspended.frameReady = true;
+              this.notify();
+            }
+          }, AVPLAY_FRAME_READY_MS);
+        }
+        this.state = 'paused';
+        this.notify();
+      }
     } catch (e) {
       if (generation === this.openGeneration) this.onError(e instanceof Error ? e.message : String(e));
     }
@@ -474,6 +561,8 @@ export class PlaybackController implements PlayerPort {
     this.choice = null;
     this.pending = null;
     this.pendingArgs = null;
+    this.suspended = null;
+    this.clearFrameReadyTimer();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     if (live && !this.catchup && id) this.d.resume.setLastLive(id, snap.session?.channel.name ?? '');
@@ -565,30 +654,45 @@ export class PlaybackController implements PlayerPort {
     this.clearOfflineWait();
     this.openGeneration++;
     this.clearStall();
+    this.clearFrameReadyTimer();
     this.d.adapter.stop(immediate);
     this.d.onVideoVisibilityChanged?.(false);
     this.currentId = null;
     this.currentUrl = null;
+    this.hasCustomHeaders = false;
     this.lastOpen = null;
     this.pending = null;
     this.pendingArgs = null;
+    this.suspended = null;
+    this.clearFrameReadyTimer();
     this.reconnecting = 0;
     this.state = 'idle';
     this.notify();
   }
 
-  /** Interrompe o item atual se uma nova revisão deixou de autorizá-lo. */
+  /** Interrompe o item atual se uma nova revisão deixou de autorizá-lo, ou renova o ticket se segue autorizado. */
   checkAccess(): void {
     const revision = this.d.core.raw.access_revision?.();
     if (revision === undefined || revision === this.accessRevision) return;
     this.accessRevision = revision;
+    this.d.onAccessChanged?.();
     if (!this.currentId) return;
-    try { this.d.core.playbackRequest(this.currentId); }
-    catch { this.stopAll(true); }
+    try {
+      const refreshed = this.d.core.playbackRequest(this.currentId);
+      if (this.lastOpen && this.lastOpen.id === this.currentId) {
+        this.lastOpen = { ...this.lastOpen, req: { ...this.lastOpen.req, access_ticket: refreshed.access_ticket } };
+      }
+      if (this.pendingArgs && this.pendingArgs.id === this.currentId) {
+        this.pendingArgs = { ...this.pendingArgs, req: { ...this.pendingArgs.req, access_ticket: refreshed.access_ticket } };
+      }
+    } catch {
+      this.stopAll(true);
+    }
   }
 
   /** Prévia de um canal numa caixa da tela (sem sessão do núcleo). */
   preview(itemId: string, rect: Rect): void {
+    if (this.d.castActive?.()) return; // o Chromecast já ocupa a conexão do provedor
     let req: PlayRequest;
     try {
       req = this.d.core.playbackRequest(itemId);
@@ -606,6 +710,112 @@ export class PlaybackController implements PlayerPort {
 
   stopPreview(): void {
     if (this.lastOpen?.preview) this.stopAll();
+  }
+
+  /**
+   * App ficou oculto/minimizado: grava progresso, captura o quadro quando possível e fecha toda conexão
+   * ao provedor imediatamente (nenhuma conexão aberta enquanto oculto).
+   */
+  suspendForBackground(): void {
+    if (this.isPreview()) {
+      this.stopPreview();
+      return;
+    }
+    if (this.suspended) {
+      this.openGeneration++;
+      this.clearStall();
+      this.clearFrameReadyTimer();
+      if (this.d.adapter.suspend) this.d.adapter.suspend();
+      else this.d.adapter.stop(true);
+      this.d.onVideoVisibilityChanged?.(false);
+      this.suspended.reopening = false;
+      this.suspended.reopenReady = false;
+      this.suspended.frameReady = false;
+      this.state = 'paused';
+      this.notify();
+      return;
+    }
+    if (!this.lastOpen || !this.currentId || this.pending) return;
+    if (!['playing', 'paused', 'buffering', 'loading'].includes(this.state)) return;
+    const posMs = !this.live || this.catchup
+      ? Math.max(0, this.d.adapter.position() || this.lastPosMs)
+      : 0;
+    const durMs = !this.live || this.catchup
+      ? Math.max(0, this.d.adapter.duration() || this.lastDurMs)
+      : 0;
+    if (!this.live && !this.catchup) this.saveProgress(true, posMs, durMs);
+    const frameUrl = this.d.adapter.captureFrame?.() ?? null;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.clearOfflineWait();
+    this.openGeneration++;
+    this.clearStall();
+    this.clearFrameReadyTimer();
+    if (this.d.adapter.suspend) this.d.adapter.suspend();
+    else this.d.adapter.stop(true);
+    this.d.onVideoVisibilityChanged?.(false);
+    this.suspended = {
+      id: this.currentId,
+      live: this.live,
+      catchup: this.catchup,
+      posMs,
+      durMs,
+      frameUrl,
+      reopening: false,
+      reopenReady: false,
+      reopenFailed: false,
+      frameReady: false,
+    };
+    this.state = 'paused';
+    this.notify();
+  }
+
+  /**
+   * App voltou de minimizado: recolhe quadro capturado (Android) ou, no Tizen AVPlay VOD/série,
+   * reabre PAUSADO na posição salva (prepare + seek sem play, uma só conexão).
+   */
+  resumeFromBackground(): void {
+    const sup = this.suspended;
+    if (!sup || sup.reopening || sup.reopenReady) return;
+    this.checkAccess();
+    if (!this.suspended) return;
+    if (!sup.frameUrl) {
+      const late = this.d.adapter.lastFrame?.() ?? null;
+      if (late) sup.frameUrl = late;
+    }
+    if (this.d.adapter.name === 'avplay' && !sup.live && !sup.catchup && this.lastOpen) {
+      sup.reopening = true;
+      sup.reopenReady = false;
+      sup.reopenFailed = false;
+      sup.frameReady = false;
+      this.d.onVideoVisibilityChanged?.(true);
+      this.state = 'paused';
+      this.notify();
+      void this.open({ ...this.lastOpen, startMs: sup.posMs, startPaused: true });
+      return;
+    }
+    this.d.onVideoVisibilityChanged?.(false);
+    this.state = 'paused';
+    this.notify();
+  }
+
+  /** Usuário apertou OK / Play no cartão de pausa ao voltar de minimizado. */
+  resumeSuspended(): void {
+    this.checkAccess();
+    const sup = this.suspended;
+    if (!sup) return;
+    this.clearFrameReadyTimer();
+    this.suspended = null;
+    if (sup.reopenReady) {
+      this.d.onVideoVisibilityChanged?.(true);
+      this.d.adapter.play();
+      this.notify();
+      return;
+    }
+    const args = this.lastOpen;
+    if (!args) return;
+    void this.open({ ...args, startMs: sup.live ? 0 : sup.posMs, startPaused: false });
+    this.notify();
   }
 
   setRect(r: Rect): void {
