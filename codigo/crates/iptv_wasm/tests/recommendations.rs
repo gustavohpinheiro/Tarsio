@@ -408,6 +408,7 @@ http://x.test/movie/gama.mp4
         let mut e = Engine::new();
         e.load_m3u("a", lista("x.test", gosto).as_bytes(), None).unwrap();
         e.load_m3u("b", lista("y.test", "").as_bytes(), None).unwrap();
+        while !e.prepare_access_step(256) {}
         e
     };
     let id_de = |e: &Engine, nome: &str| {

@@ -121,6 +121,7 @@ fn continuar_assistindo_e_irmas_valem_pelo_objeto_igual_ao_nativo() {
     let list = |u: &str| format!("#EXTM3U\n#EXTINF:-1 group-title=\"F\",Arvore (2020) HD\n{u}\n#EXTINF:-1 group-title=\"F\",Outro (2019)\n{u}2\n");
     e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
     e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    while !e.prepare_access_step(256) {}
     let first = page(&e, "vod", "", 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
     let versions = e.versions(&first).unwrap();
     let pick = |s: &str| versions.as_array().unwrap().iter().find(|v| v["source"] == s).unwrap()["id"].as_str().unwrap().to_string();
@@ -161,7 +162,9 @@ fn favorito_e_voto_nao_montam_versoes_sincronamente_e_unificam_ao_concluir() {
     let ids: Vec<String> = raw["items"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap().to_string()).collect();
     assert!(!e.versions_ready());
 
-    // Antes de `prepare_access_step`, favorito/voto/items_page/recomendações valem só para o próprio id e não travam montando o índice
+    // Antes de `prepare_access_step`, favorito/voto/versions/items_page/recomendações valem só para o próprio id e não travam montando o índice
+    assert_eq!(e.versions(&ids[0]).unwrap().as_array().unwrap().len(), 1);
+    assert!(!e.versions_ready(), "versions() antes do índice pronto não pode montar versões sincronamente");
     assert_eq!(e.toggle_vote(&ids[0], 1, 1_700_000_000), 1);
     assert_eq!(e.vote(&ids[0]), 1);
     assert_eq!(e.vote(&ids[1]), 0);
@@ -175,11 +178,37 @@ fn favorito_e_voto_nao_montam_versoes_sincronamente_e_unificam_ao_concluir() {
 
     while !e.prepare_access_step(256) {}
     assert!(e.versions_ready());
+    assert_eq!(e.versions(&ids[0]).unwrap().as_array().unwrap().len(), 2);
     assert_eq!(e.vote(&ids[1]), 1);
     assert_eq!(e.item(&ids[1]).unwrap()["fav"], true);
     assert_eq!(e.toggle_vote(&ids[1], 1, 1_700_000_000), 0);
     assert_eq!(e.vote(&ids[0]), 0);
     assert!(!e.toggle_favorite(&ids[1]), "desfavoritar pela outra fonte desfaz o objeto após versions_ready");
+
+    // Se as duas cópias já estiverem favoritadas/votadas e uma for desfeita ANTES de `versions_ready`, a estrela/voto não voltam depois
+    let mut e2 = Engine::new();
+    e2.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e2.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    assert!(e2.toggle_favorite(&ids[0]));
+    assert!(e2.toggle_favorite(&ids[1]));
+    assert_eq!(e2.toggle_vote(&ids[0], 1, 1_700_000_000), 1);
+    // Muda o voto pela outra cópia antes de `versions_ready`: o voto da primeira cópia sai junto (não conflita depois)
+    assert_eq!(e2.toggle_vote(&ids[1], -1, 1_700_000_050), -1);
+    // Recarrega sem índice pronto, desfaz favorito em ids[0] e voto em ids[1] e só então conclui prepare_access_step
+    let saved = e2.user_json();
+    let mut e3 = Engine::new();
+    e3.load_user_json(&saved).unwrap();
+    e3.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e3.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    assert!(!e3.versions_ready());
+    assert!(!e3.toggle_favorite(&ids[0]));
+    assert_eq!(e3.toggle_vote(&ids[1], -1, 1_700_000_100), 0);
+    assert!(!e3.versions_ready());
+    while !e3.prepare_access_step(256) {}
+    assert_eq!(e3.item(&ids[0]).unwrap()["fav"], false, "estrela não pode voltar após versions_ready");
+    assert_eq!(e3.item(&ids[1]).unwrap()["fav"], false, "estrela não pode ficar na irmã");
+    assert_eq!(e3.vote(&ids[0]), 0);
+    assert_eq!(e3.vote(&ids[1]), 0);
 }
 
 #[test]
@@ -530,6 +559,7 @@ fn versoes_incrementais_equivalem_ao_indice_sincrono() {
     let playlist = b"#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) DUB\nhttp://x/movie/b.mp4\n#EXTINF:-1 group-title=\"Filmes\",Outro (2021)\nhttp://x/movie/c.mp4\n";
     let mut original = Engine::new();
     original.load_m3u("s", playlist, None).unwrap();
+    while !original.prepare_access_step(256) {}
     let first = page(&original, "vod", "", 0, 10);
     let id = first["items"][0]["id"].as_str().unwrap();
     let versions = original.versions(id).unwrap();
@@ -545,6 +575,7 @@ fn versoes_incrementais_equivalem_ao_indice_sincrono() {
     assert!(restored.parsed_cache_index_begin().unwrap());
     while !restored.parsed_cache_index_step(1).unwrap() {}
     restored.parsed_cache_commit_indexed().unwrap();
+    while !restored.prepare_access_step(256) {}
     assert_eq!(page(&restored, "vod", "", 0, 10), page(&original, "vod", "", 0, 10));
     assert_eq!(restored.versions(id).unwrap(), original.versions(id).unwrap());
 }
@@ -1618,6 +1649,7 @@ fn item_e_vod_info_unificam_progresso_entre_irmas_e_zeram_ao_concluir() {
     let list = |u: &str| format!("#EXTM3U\n#EXTINF:-1 group-title=\"F\",Arvore (2020) HD\n{u}\n");
     e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
     e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    while !e.prepare_access_step(256) {}
     let versions = e.versions(page(&e, "vod", "", 0, 10)["items"][0]["id"].as_str().unwrap()).unwrap();
     let pick = |s: &str| versions.as_array().unwrap().iter().find(|v| v["source"] == s).unwrap()["id"].as_str().unwrap().to_string();
     let (a, b) = (pick("a"), pick("b"));
@@ -1643,6 +1675,7 @@ fn continuar_assistindo_ignora_conclusao_de_irma_em_categoria_bloqueada() {
     let adult_cat = e.categories("vod").unwrap().as_array().unwrap().iter().find(|c| c["name"] == "Adultos").unwrap()["id"].as_str().unwrap().to_string();
     let open_id = page(&e, "vod", "", 0, 10)["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().contains("HD")).unwrap()["id"].as_str().unwrap().to_string();
     assert!(e.unlock("1234"));
+    while !e.prepare_access_step(256) {}
     let locked_id = e.versions(&open_id).unwrap().as_array().unwrap().iter().find(|v| v["source"] == "b").unwrap()["id"].as_str().unwrap().to_string();
     e.set_category_locked(&adult_cat, true);
     e.set_progress(&open_id, 120, 600, 1000);

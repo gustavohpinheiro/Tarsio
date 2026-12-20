@@ -13,17 +13,22 @@
 //! * **Versão escolhida.** A versão escolhida (`version_choice`) toma o lugar da primeira dentro dos `<= 500`
 //!   itens da página retornada, desde que passe no filtro da consulta e no bloqueio por PIN.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use iptv_core::model::SourceKind;
-use iptv_core::versions::title_key;
+use iptv_core::versions::{title_key, title_key_norm_into};
 use iptv_runtime::Runtime;
-use iptv_store::{Cursor, MultiSourceScope, PageOpts, Store};
+use iptv_store::{Cursor, MultiSourceScope, PageOpts, Store, WebDupInsert};
 
 use super::*;
 
 type ExactKey = (CategoryKind, String, i32);
+
+static DUP_SCOPE_SEQ: AtomicU64 = AtomicU64::new(1);
+const NO_CAT: u32 = u32::MAX;
+const NO_NODE: u32 = u32::MAX;
+const WRITE_BATCH: usize = 250;
 
 /// Quantos checkpoints de cursor de paginação sequencial ficam em cache.
 const CURSOR_CACHE: usize = 64;
@@ -38,18 +43,69 @@ pub(super) fn kix(kind: CategoryKind) -> usize {
     }
 }
 
-/// Linha candidata em um grupo de `ExactKey` repetida (guardada em memória para recomputar
-/// visibilidade em RAM quando o acesso/PIN muda, sem revarrer o catálogo).
-#[derive(Clone)]
-struct DupMember {
-    source_idx: usize,
-    source_id: String,
-    source_kind: SourceKind,
+/// Linha candidata compacta (sem `String`s): usa índices de fonte, categoria internada e `group_id` numérico.
+#[derive(Clone, Copy)]
+struct DupCandidate {
+    group_id: u32,
     position: i64,
-    category_id: Option<String>,
-    web_cat: Option<String>,
-    rkey: Option<String>,
-    exact: ExactKey,
+    source_idx: u16,
+    raw_cat: u32,
+    web_cat: u32,
+    rating10: i16,
+}
+
+#[derive(Default)]
+pub(super) struct CandidatePool {
+    sources: Vec<String>,
+    source_kinds: Vec<SourceKind>,
+    cats: Vec<String>,
+    items: [Vec<DupCandidate>; 3],
+}
+
+impl CandidatePool {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.sources.iter().map(|s| std::mem::size_of::<String>() + s.capacity()).sum::<usize>()
+            + self.source_kinds.capacity() * std::mem::size_of::<SourceKind>()
+            + self.cats.iter().map(|s| std::mem::size_of::<String>() + s.capacity()).sum::<usize>()
+            + self.items.iter().map(|v| v.capacity() * std::mem::size_of::<DupCandidate>()).sum::<usize>()
+    }
+
+    fn total_len(&self) -> usize {
+        self.items.iter().map(Vec::len).sum()
+    }
+}
+
+/// Tempos e memória medidos na última execução em segundo plano (para diagnóstico e benchmark).
+#[derive(Clone, Copy, Default)]
+pub struct VersionBgStats {
+    pub backfill_ms: f64,
+    pub distinct_ms: f64,
+    pub candidates_ms: f64,
+    pub eval_counts_ms: f64,
+    pub write_ms: f64,
+    pub max_write_lock_ms: f64,
+    pub total_ms: f64,
+    pub candidate_count: usize,
+    pub candidate_bytes: usize,
+    pub dup_row_count: usize,
+}
+
+impl VersionBgStats {
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "backfill_ms": self.backfill_ms,
+            "distinct_ms": self.distinct_ms,
+            "candidates_ms": self.candidates_ms,
+            "eval_counts_ms": self.eval_counts_ms,
+            "write_ms": self.write_ms,
+            "max_write_lock_ms": self.max_write_lock_ms,
+            "total_ms": self.total_ms,
+            "candidate_count": self.candidate_count,
+            "candidate_bytes": self.candidate_bytes,
+            "dup_row_count": self.dup_row_count,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -57,6 +113,7 @@ pub(super) struct ReadyVersions {
     pub signature: String,
     pub pid: i64,
     pub unlocked: bool,
+    pub ratings_rev: u64,
     pub dups_depend_on_access: bool,
     pub dup_cats: [HashSet<(String, String)>; 3],
     pub dup_scope: Option<String>,
@@ -73,6 +130,7 @@ impl ReadyVersions {
         source: &str,
         cat: Option<&str>,
         extra_locked: &'a [String],
+        min_rating10: u16,
     ) -> MultiSourceScope<'a> {
         let i = kix(ck);
         let dup_scope = if ck != CategoryKind::Live && self.has_dups[i] && self.dup_sources[i].contains(source) {
@@ -83,6 +141,7 @@ impl ReadyVersions {
         MultiSourceScope {
             dup_scope,
             dup_same_cat_only: cat.is_some(),
+            dup_min_rating10: min_rating10,
             extra_locked_categories: extra_locked,
         }
     }
@@ -109,9 +168,9 @@ type SourceTkeyVal = (i64, Option<i64>, Vec<i64>, Vec<i64>);
 pub(crate) struct VersionCache {
     /// Por `(source_id, kix(kind))`: chaves `tkey` ordenadas e repetidas internas daquela geração.
     source_tkeys: HashMap<SourceTkeyKey, SourceTkeyVal>,
-    /// Candidatas a duplicatas agrupadas em RAM por `signature` e `kix(kind)`.
-    candidates_sig: String,
-    candidates: [Vec<DupMember>; 3],
+    /// Candidatas compactas agrupadas por `(signature, ratings_rev)`, compartilhadas via `Arc` sem clonar em rebuilds.
+    candidates_key: (String, u64),
+    candidates: Option<Arc<CandidatePool>>,
     /// Estado de repetidos pronto (só é preenchido após gravar `web_dups` e aquecer o total bruto).
     ready: Option<ReadyVersions>,
     /// Chave da montagem atualmente em segundo plano.
@@ -128,8 +187,12 @@ pub(crate) struct VersionCache {
     pub(super) counts: Option<(String, (usize, usize, usize))>,
     /// Totais por listagem (tipo, categoria, nota, assinatura).
     pub(super) totals: HashMap<String, usize>,
+    /// Histogramas acumulados de notas (`[usize; 101]` por fonte/tipo/acesso) pré-aquecidos em 2º plano.
+    pub(super) rating_hists: HashMap<String, [usize; 101]>,
     /// Quantas verificações por fonte/geração rodaram (`distinct_tkeys`; para teste e medição).
     pub scans: u64,
+    /// Medições da última execução em segundo plano.
+    pub stats: VersionBgStats,
 }
 
 fn exact_key(kind: CategoryKind, title: &str, year: Option<i32>) -> Option<ExactKey> {
@@ -241,8 +304,9 @@ impl Engine {
         let mut cache = lock(&self.web_versions);
         cache.counts = None;
         cache.totals.clear();
-        cache.candidates_sig.clear();
-        cache.candidates = Default::default();
+        cache.rating_hists.clear();
+        cache.candidates_key = Default::default();
+        cache.candidates = None;
         cache.ready = None;
         cache.cursors.clear();
         cache.siblings.clear();
@@ -257,6 +321,7 @@ impl Engine {
             let mut cache = lock(&self.web_versions);
             cache.counts = None;
             cache.totals.clear();
+            cache.rating_hists.clear();
             cache.cursors.clear();
             cache.siblings.clear();
             cache.progress_key = Default::default();
@@ -301,9 +366,10 @@ impl Engine {
         let mut cache = lock(&self.web_versions);
         cache.counts = None;
         cache.totals.clear();
+        cache.rating_hists.clear();
         cache.source_tkeys.retain(|(s, _), _| s != source_id);
-        cache.candidates_sig.clear();
-        cache.candidates = Default::default();
+        cache.candidates_key = Default::default();
+        cache.candidates = None;
         cache.ready = None;
         cache.cursors.clear();
         cache.siblings.clear();
@@ -450,15 +516,20 @@ impl Engine {
         }
     }
 
-    /// Estado pronto para `(signature, pid, unlocked)`, se o índice em segundo plano já terminou para ele.
-    pub(super) fn web_ready_for(&self, signature: &str) -> Option<ReadyVersions> {
+    /// Estado pronto para `(signature, pid, unlocked, ratings_rev)`, se o índice em segundo plano já terminou para ele.
+    pub(super) fn web_ready_for(&self, signature: &str, ratings_rev: u64) -> Option<ReadyVersions> {
         let pid = self.profile_id();
         let unlocked = self.web_session_unlocked();
         let cache = lock(&self.web_versions);
         cache
             .ready
             .as_ref()
-            .filter(|r| r.signature == signature && r.pid == pid && (!r.dups_depend_on_access || r.unlocked == unlocked))
+            .filter(|r| {
+                r.signature == signature
+                    && r.pid == pid
+                    && r.ratings_rev == ratings_rev
+                    && (!r.dups_depend_on_access || r.unlocked == unlocked)
+            })
             .cloned()
     }
 
@@ -469,23 +540,26 @@ impl Engine {
             return true;
         }
         let sig = self.web_signature(&sources);
-        self.web_ready_for(&sig).is_some()
+        let ratings_rev = self.rt.read(|st| st.ratings_revision());
+        self.web_ready_for(&sig, ratings_rev).is_some()
     }
 
     /// Inicia (em segundo plano, sem bloquear a UI) o cálculo de `tkey` pendentes, das marcas `web_dups`
-    /// e do pré-aquecimento do total bruto da grade atual antes de ligar `versions_ready`.
+    /// em lotes curtos e do pré-aquecimento do total bruto da grade atual antes de ligar `versions_ready`.
     pub(crate) fn ensure_versions_bg(&self) {
         let sources_kind = self.web_sources_with_kind();
         let sources: Vec<String> = sources_kind.iter().map(|(s, _)| s.clone()).collect();
         let signature = self.web_signature(&sources);
         let pid = self.profile_id();
         let unlocked = self.web_session_unlocked();
+        let ratings_rev = self.rt.read(|st| st.ratings_revision());
         if sources.is_empty() {
             let mut cache = lock(&self.web_versions);
             cache.ready = Some(ReadyVersions {
                 signature,
                 pid,
                 unlocked,
+                ratings_rev,
                 dups_depend_on_access: false,
                 dup_cats: Default::default(),
                 dup_scope: None,
@@ -497,13 +571,18 @@ impl Engine {
             return;
         }
         let rev = self.access_revision();
-        let build_key = format!("{signature}|{pid}|{}|{rev}", u8::from(unlocked));
+        let build_key = format!("{signature}|{pid}|{}|{rev}|{ratings_rev}", u8::from(unlocked));
         {
             let mut cache = lock(&self.web_versions);
             if cache
                 .ready
                 .as_ref()
-                .is_some_and(|r| r.signature == signature && r.pid == pid && (!r.dups_depend_on_access || r.unlocked == unlocked))
+                .is_some_and(|r| {
+                    r.signature == signature
+                        && r.pid == pid
+                        && r.ratings_rev == ratings_rev
+                        && (!r.dups_depend_on_access || r.unlocked == unlocked)
+                })
                 || cache.building.as_deref() == Some(build_key.as_str())
             {
                 return;
@@ -527,12 +606,15 @@ impl Engine {
         let extra_series = self.web_extra_locked_raw(CategoryKind::Series);
         let bk = build_key.clone();
         std::thread::spawn(move || {
+            let t_all = std::time::Instant::now();
             let _bg = BgGuard {
                 cond,
                 web_versions: Arc::clone(&web_versions),
                 build_key: bk.clone(),
             };
-            while let Ok(false) = rt.write(|st| st.backfill_tkey_step(5000)) {}
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            let mut max_write_lock_ms = 0.0f64;
+
             let ro = match Store::open_read_only(Runtime::db_path_in(&data_dir)) {
                 Ok(st) => Some(st),
                 Err(e) => {
@@ -548,9 +630,28 @@ impl Engine {
                 }
             };
 
+            let t_bf = std::time::Instant::now();
+            let mut needs_tkey = false;
+            with_store(&mut |st| {
+                needs_tkey = st.get_setting("needs_tkey").ok().flatten().as_deref() == Some("1");
+            });
+            if needs_tkey {
+                loop {
+                    let w0 = std::time::Instant::now();
+                    let step = rt.write(|st| st.backfill_tkey_step(500));
+                    max_write_lock_ms = max_write_lock_ms.max(ms(w0.elapsed()));
+                    if !matches!(step, Ok(false)) {
+                        break;
+                    }
+                }
+            }
+            let backfill_ms = ms(t_bf.elapsed());
+
             let mut gens: Vec<(String, SourceKind, i64, Option<i64>)> = Vec::with_capacity(sources_kind.len());
             let mut read_err: Option<String> = None;
+            let mut cur_ratings_rev = ratings_rev;
             with_store(&mut |st| {
+                cur_ratings_rev = st.ratings_revision();
                 for (src, sk) in &sources_kind {
                     let gen = match st.generation(src) {
                         Ok(g) => g,
@@ -576,18 +677,48 @@ impl Engine {
 
             let mut new_scans = 0u64;
             let mut fresh_tkeys: Vec<(SourceTkeyKey, SourceTkeyVal)> = Vec::new();
-            let (cached_tkeys, cached_cand) = {
+            let (cached_tkeys, cached_pool) = {
                 let c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-                let cand = (c.candidates_sig == signature).then(|| c.candidates.clone());
-                (c.source_tkeys.clone(), cand)
+                let pool = (c.candidates_key == (signature.clone(), cur_ratings_rev))
+                    .then(|| c.candidates.clone())
+                    .flatten();
+                (c.source_tkeys.clone(), pool)
             };
 
-            let mut candidates_by_kind: [Vec<DupMember>; 3] = Default::default();
-            if let Some(cand) = cached_cand {
-                candidates_by_kind = cand;
+            let mut distinct_ms = 0.0f64;
+            let mut candidates_ms = 0.0f64;
+            let pool: Arc<CandidatePool> = if let Some(p) = cached_pool {
+                p
             } else {
+                let mut pool = CandidatePool {
+                    sources: gens.iter().map(|g| g.0.clone()).collect(),
+                    source_kinds: gens.iter().map(|g| g.1).collect(),
+                    cats: Vec::new(),
+                    items: Default::default(),
+                };
+                let mut cat_map: HashMap<String, u32> = HashMap::new();
+                let mut web_cat_map: HashMap<(u16, u32), u32> = HashMap::new();
+                let intern_cat = |cats: &mut Vec<String>, cat_map: &mut HashMap<String, u32>, s: &str| -> u32 {
+                    if let Some(&id) = cat_map.get(s) {
+                        return id;
+                    }
+                    let id = cats.len() as u32;
+                    let owned = s.to_string();
+                    cats.push(owned.clone());
+                    cat_map.insert(owned, id);
+                    id
+                };
+
+                struct TitleNode {
+                    start: u32,
+                    end: u32,
+                    year: i32,
+                    next: u32,
+                }
+
                 for ck in [CategoryKind::Vod, CategoryKind::Series] {
                     let ki = kix(ck);
+                    let t_dist = std::time::Instant::now();
                     let mut per_source_refs: Vec<(Vec<i64>, Vec<i64>)> = Vec::with_capacity(gens.len());
                     for (src, _, gen, lr) in &gens {
                         if *gen == 0 {
@@ -617,51 +748,100 @@ impl Engine {
                     }
                     let slice_refs: Vec<(&Vec<i64>, &Vec<i64>)> = per_source_refs.iter().map(|(u, i)| (u, i)).collect();
                     let dup_tkeys = merge_dup_tkeys(&slice_refs);
+                    distinct_ms += ms(t_dist.elapsed());
                     if dup_tkeys.is_empty() {
                         continue;
                     }
-                    let mut members: Vec<DupMember> = Vec::new();
-                    for (si, (src, sk, gen, _)) in gens.iter().enumerate() {
+
+                    let t_cand = std::time::Instant::now();
+                    let mut arena = String::new();
+                    let mut nodes: Vec<TitleNode> = Vec::new();
+                    let mut heads: HashMap<i64, u32> = HashMap::new();
+                    let mut norm_buf = String::new();
+                    let mut items: Vec<DupCandidate> = Vec::new();
+
+                    for (si_usize, (src, sk, gen, _)) in gens.iter().enumerate() {
                         if *gen == 0 {
                             continue;
                         }
-                        let mut res = Ok(Vec::new());
+                        let si = si_usize as u16;
+                        let mut cand_err: Option<String> = None;
                         with_store(&mut |st| {
-                            res = st.dup_candidates_for_tkeys(src, *gen, ck, &dup_tkeys);
-                        });
-                        let rows = match res {
-                            Ok(r) => r,
-                            Err(e) => {
-                                eprintln!("[web_versions] aviso: dup_candidates_for_tkeys({src}, {ck:?}): {e}");
-                                return;
+                            if let Err(e) = st.visit_dup_candidates(src, *gen, ck, &dup_tkeys, |tk, pos, title, year, raw_cat_opt, r10| {
+                                let Some(y) = title_key_norm_into(title, year, &mut norm_buf) else { return };
+                                let mut cur = heads.get(&tk).copied().unwrap_or(NO_NODE);
+                                let mut group_id = NO_NODE;
+                                while cur != NO_NODE {
+                                    let node = &nodes[cur as usize];
+                                    if node.year == y && &arena[node.start as usize..node.end as usize] == norm_buf.as_str() {
+                                        group_id = cur;
+                                        break;
+                                    }
+                                    cur = node.next;
+                                }
+                                if group_id == NO_NODE {
+                                    let start = arena.len() as u32;
+                                    arena.push_str(&norm_buf);
+                                    let end = arena.len() as u32;
+                                    let head = heads.get(&tk).copied().unwrap_or(NO_NODE);
+                                    group_id = nodes.len() as u32;
+                                    nodes.push(TitleNode { start, end, year: y, next: head });
+                                    heads.insert(tk, group_id);
+                                }
+                                let (raw_cat, web_cat) = match raw_cat_opt {
+                                    Some(c) => {
+                                        let rc = intern_cat(&mut pool.cats, &mut cat_map, c);
+                                        let wc = if *sk == SourceKind::Xtream {
+                                            if let Some(&id) = web_cat_map.get(&(si, rc)) {
+                                                id
+                                            } else {
+                                                let w_str = web_cat_id(src, *sk, c);
+                                                let id = intern_cat(&mut pool.cats, &mut cat_map, &w_str);
+                                                web_cat_map.insert((si, rc), id);
+                                                id
+                                            }
+                                        } else {
+                                            rc
+                                        };
+                                        (rc, wc)
+                                    }
+                                    None => (NO_CAT, NO_CAT),
+                                };
+                                items.push(DupCandidate {
+                                    group_id,
+                                    position: pos,
+                                    source_idx: si,
+                                    raw_cat,
+                                    web_cat,
+                                    rating10: r10,
+                                });
+                            }) {
+                                cand_err = Some(format!("visit_dup_candidates({src}, {ck:?}): {e}"));
                             }
-                        };
-                        for (pos, title, year, cat_id, rkey) in rows {
-                            let Some(exact) = exact_key(ck, &title, year) else { continue };
-                            let web_cat = cat_id.as_deref().map(|c| web_cat_id(src, *sk, c));
-                            members.push(DupMember {
-                                source_idx: si,
-                                source_id: src.clone(),
-                                source_kind: *sk,
-                                position: pos,
-                                category_id: cat_id,
-                                web_cat,
-                                rkey,
-                                exact,
-                            });
+                        });
+                        if let Some(e) = cand_err {
+                            eprintln!("[web_versions] aviso: {e}");
+                            return;
                         }
                     }
-                    candidates_by_kind[ki] = members;
+                    items.sort_unstable_by_key(|c| (c.group_id, c.source_idx, c.position));
+                    pool.items[ki] = items;
+                    candidates_ms += ms(t_cand.elapsed());
                 }
-            }
+                Arc::new(pool)
+            };
 
-            // Avalia visibilidade atual (perfil infantil + ocultas + PIN/extra_locked) só nas candidatas em RAM.
-            let mut hidden_cats_by_src: HashMap<(String, CategoryKind), HashSet<String>> = HashMap::new();
-            let mut locked_cats_by_src: HashMap<(String, CategoryKind), HashSet<String>> = HashMap::new();
-            let mut child_allowed_by_src: HashMap<(String, CategoryKind), Option<HashSet<String>>> = HashMap::new();
+            let t_eval = std::time::Instant::now();
+            // Avalia visibilidade atual (perfil infantil + ocultas + PIN/extra_locked) sobre `pool` compacto em memória.
+            let n_src = pool.sources.len();
+            let mut hidden_cats: Vec<[HashSet<u32>; 3]> = (0..n_src).map(|_| Default::default()).collect();
+            let mut locked_cats: Vec<[HashSet<u32>; 3]> = (0..n_src).map(|_| Default::default()).collect();
+            let mut child_allowed: Vec<[Option<HashSet<u32>>; 3]> = (0..n_src).map(|_| Default::default()).collect();
             let mut prewarmed_totals: Vec<(String, usize)> = Vec::new();
+            let mut prewarmed_hists: Vec<(String, [usize; 101])> = Vec::new();
             let mut snap_counts = (0usize, 0usize, 0usize);
             let mut meta_err: Option<String> = None;
+            let cat_lookup: HashMap<&str, u32> = pool.cats.iter().enumerate().map(|(i, s)| (s.as_str(), i as u32)).collect();
 
             with_store(&mut |st| {
                 let policy = match st.child_policy(pid) {
@@ -672,24 +852,30 @@ impl Engine {
                     }
                 };
                 for ck in [CategoryKind::Live, CategoryKind::Vod, CategoryKind::Series] {
-                    for (src, sk, _, _) in &gens {
+                    let ki = kix(ck);
+                    for (si, src) in pool.sources.iter().enumerate() {
+                        let sk = pool.source_kinds[si];
                         if policy.child {
-                            let allowed: HashSet<String> = policy
+                            let allowed: HashSet<u32> = policy
                                 .allowed
                                 .iter()
                                 .filter(|g| g.kind == ck && g.source_id == *src)
-                                .map(|g| g.category_id.clone())
+                                .filter_map(|g| cat_lookup.get(g.category_id.as_str()).copied())
                                 .collect();
-                            child_allowed_by_src.insert((src.clone(), ck), Some(allowed));
-                        } else {
-                            child_allowed_by_src.insert((src.clone(), ck), None);
+                            child_allowed[si][ki] = Some(allowed);
                         }
                         match st.categories(src, ck, true) {
                             Ok(cats) => {
-                                let hidden: HashSet<String> = cats.iter().filter(|c| c.hidden).map(|c| c.id.clone()).collect();
-                                let locked: HashSet<String> = cats.iter().filter(|c| c.locked).map(|c| c.id.clone()).collect();
-                                hidden_cats_by_src.insert((src.clone(), ck), hidden);
-                                locked_cats_by_src.insert((src.clone(), ck), locked);
+                                for c in cats {
+                                    if let Some(&cid) = cat_lookup.get(c.id.as_str()) {
+                                        if c.hidden {
+                                            hidden_cats[si][ki].insert(cid);
+                                        }
+                                        if c.locked {
+                                            locked_cats[si][ki].insert(cid);
+                                        }
+                                    }
+                                }
                             }
                             Err(e) => {
                                 meta_err = Some(format!("categories({src}, {ck:?}): {e}"));
@@ -720,6 +906,14 @@ impl Engine {
                                     CategoryKind::Vod => snap_counts.1 += cnt,
                                     CategoryKind::Series => snap_counts.2 += cnt,
                                 }
+                                if ck != CategoryKind::Live && st.has_ratings_of(ck).unwrap_or(false) {
+                                    if let Ok(hist) = st.count_ratings_histogram(Some(pid), ck, src, unlocked, &scope_raw) {
+                                        prewarmed_hists.push((
+                                            format!("hist|{signature}|{src}|{pid}|{rev}|{unlocked}|{kc}|{cur_ratings_rev}|{extra_key}"),
+                                            hist,
+                                        ));
+                                    }
+                                }
                             }
                             Err(e) => {
                                 meta_err = Some(format!("count_items_multi({src}, {ck:?}): {e}"));
@@ -734,13 +928,25 @@ impl Engine {
                 return;
             }
 
-            let dup_scope = format!("{signature}|{pid}|{}|{rev}", u8::from(unlocked));
-            type WebDupRow = (CategoryKind, String, i64, bool, Option<String>, Option<String>);
-            let mut web_dup_rows: Vec<WebDupRow> = Vec::new();
+            let seq = DUP_SCOPE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dup_scope = format!("{signature}|{pid}|{}|{rev}|{seq}", u8::from(unlocked));
+            #[derive(Clone, Copy)]
+            struct DupWrite {
+                kind: CategoryKind,
+                source_idx: u16,
+                position: i64,
+                same_cat: bool,
+                raw_cat: u32,
+                self_r10: i16,
+                prev_max_r10: i16,
+                cat_prev_max_r10: i16,
+            }
+            let mut dup_writes: Vec<DupWrite> = Vec::new();
             let mut ready = ReadyVersions {
                 signature: signature.clone(),
                 pid,
                 unlocked,
+                ratings_rev: cur_ratings_rev,
                 dups_depend_on_access: false,
                 dup_cats: Default::default(),
                 dup_scope: None,
@@ -750,45 +956,50 @@ impl Engine {
                 dup_counts_cat: Default::default(),
             };
 
+            let mut cat_max: Vec<(u32, i16)> = Vec::new();
             for ck in [CategoryKind::Vod, CategoryKind::Series] {
                 let ki = kix(ck);
                 let locked_web = if ck == CategoryKind::Vod { &locked_vod } else { &locked_series };
                 let extra_m3u = if ck == CategoryKind::Vod { &extra_vod } else { &extra_series };
-                let mut by_exact: HashMap<ExactKey, Vec<&DupMember>> = HashMap::new();
-                for m in &candidates_by_kind[ki] {
-                    by_exact.entry(m.exact.clone()).or_default().push(m);
-                }
-                for (_, mut group) in by_exact {
+                let locked_web_ids: HashSet<u32> = locked_web.iter().filter_map(|s| cat_lookup.get(s.as_str()).copied()).collect();
+                let extra_m3u_ids: HashSet<u32> = extra_m3u.iter().filter_map(|s| cat_lookup.get(s.as_str()).copied()).collect();
+                let mut seen_dup_cats: HashSet<(u16, u32)> = HashSet::new();
+
+                let slice = &pool.items[ki];
+                let mut idx = 0usize;
+                while idx < slice.len() {
+                    let gid = slice[idx].group_id;
+                    let mut end = idx + 1;
+                    while end < slice.len() && slice[end].group_id == gid {
+                        end += 1;
+                    }
+                    let group = &slice[idx..end];
+                    idx = end;
                     if group.len() < 2 {
                         continue;
                     }
-                    group.sort_unstable_by_key(|m| (m.source_idx, m.position));
-                    for m in &group {
-                        if let Some(raw_cat) = &m.category_id {
-                            ready.dup_cats[ki].insert((m.source_id.clone(), raw_cat.clone()));
+                    for m in group {
+                        if m.raw_cat != NO_CAT && seen_dup_cats.insert((m.source_idx, m.raw_cat)) {
+                            ready.dup_cats[ki].insert((pool.sources[m.source_idx as usize].clone(), pool.cats[m.raw_cat as usize].clone()));
                         }
                     }
                     let mut group_has_locked = false;
                     let mut seen_first = false;
-                    let mut seen_cats: HashSet<Option<String>> = HashSet::new();
-                    for m in group {
-                        let hidden = hidden_cats_by_src
-                            .get(&(m.source_id.clone(), ck))
-                            .is_some_and(|s| m.category_id.as_ref().is_some_and(|c| s.contains(c)));
-                        if hidden {
+                    let mut prev_max_r10: i16 = -1;
+                    cat_max.clear();
+                    for &m in group {
+                        let si = m.source_idx as usize;
+                        if m.raw_cat != NO_CAT && hidden_cats[si][ki].contains(&m.raw_cat) {
                             continue;
                         }
-                        if let Some(Some(allowed)) = child_allowed_by_src.get(&(m.source_id.clone(), ck)) {
-                            if !m.category_id.as_ref().is_some_and(|c| allowed.contains(c)) {
+                        if let Some(allowed) = &child_allowed[si][ki] {
+                            if m.raw_cat == NO_CAT || !allowed.contains(&m.raw_cat) {
                                 continue;
                             }
                         }
-                        let is_locked = locked_cats_by_src
-                            .get(&(m.source_id.clone(), ck))
-                            .is_some_and(|s| m.category_id.as_ref().is_some_and(|c| s.contains(c)))
-                            || m.web_cat.as_ref().is_some_and(|wc| locked_web.contains(wc))
-                            || (m.source_kind != SourceKind::Xtream
-                                && m.category_id.as_ref().is_some_and(|c| extra_m3u.iter().any(|x| x == c)));
+                        let is_locked = (m.raw_cat != NO_CAT && locked_cats[si][ki].contains(&m.raw_cat))
+                            || (m.web_cat != NO_CAT && locked_web_ids.contains(&m.web_cat))
+                            || (pool.source_kinds[si] != SourceKind::Xtream && m.raw_cat != NO_CAT && extra_m3u_ids.contains(&m.raw_cat));
                         if is_locked {
                             group_has_locked = true;
                             if !unlocked {
@@ -797,18 +1008,37 @@ impl Engine {
                         }
                         if !seen_first {
                             seen_first = true;
-                            seen_cats.insert(m.web_cat.clone());
+                            prev_max_r10 = m.rating10;
+                            cat_max.push((m.web_cat, m.rating10));
                         } else {
-                            let same_cat = !seen_cats.insert(m.web_cat.clone());
+                            let (same_cat, cat_prev_max_r10) = if let Some((_, cur)) = cat_max.iter_mut().find(|(wc, _)| *wc == m.web_cat) {
+                                let prev = *cur;
+                                *cur = (*cur).max(m.rating10);
+                                (true, prev)
+                            } else {
+                                cat_max.push((m.web_cat, m.rating10));
+                                (false, -1)
+                            };
                             ready.has_dups[ki] = true;
-                            ready.dup_sources[ki].insert(m.source_id.clone());
-                            *ready.dup_counts[ki].entry(m.source_id.clone()).or_default() += 1;
-                            if same_cat {
-                                if let Some(wc) = &m.web_cat {
-                                    *ready.dup_counts_cat[ki].entry((m.source_id.clone(), wc.clone())).or_default() += 1;
-                                }
+                            let src_name = &pool.sources[si];
+                            ready.dup_sources[ki].insert(src_name.clone());
+                            *ready.dup_counts[ki].entry(src_name.clone()).or_default() += 1;
+                            if same_cat && m.web_cat != NO_CAT {
+                                *ready.dup_counts_cat[ki]
+                                    .entry((src_name.clone(), pool.cats[m.web_cat as usize].clone()))
+                                    .or_default() += 1;
                             }
-                            web_dup_rows.push((ck, m.source_id.clone(), m.position, same_cat, m.category_id.clone(), m.rkey.clone()));
+                            dup_writes.push(DupWrite {
+                                kind: ck,
+                                source_idx: m.source_idx,
+                                position: m.position,
+                                same_cat,
+                                raw_cat: m.raw_cat,
+                                self_r10: m.rating10,
+                                prev_max_r10,
+                                cat_prev_max_r10,
+                            });
+                            prev_max_r10 = prev_max_r10.max(m.rating10);
                         }
                     }
                     if group_has_locked {
@@ -816,65 +1046,143 @@ impl Engine {
                     }
                 }
             }
+            let eval_counts_ms = ms(t_eval.elapsed());
 
             if ready.has_dups.iter().any(|&b| b) {
                 ready.dup_scope = Some(dup_scope.clone());
             }
+            let dup_row_count = dup_writes.len();
 
-            // Confere se ainda somos a build mais recente antes de publicar `web_dups` e ligar `versions_ready`.
-            if web_versions.lock().unwrap_or_else(|e| e.into_inner()).building.as_deref() != Some(bk.as_str()) {
+            // Ordena por `(kind, source_idx, position)` para inserir na ordem estrita da PK em lotes curtos.
+            let t_wr = std::time::Instant::now();
+            dup_writes.sort_unstable_by_key(|d| (kix(d.kind), d.source_idx, d.position));
+            let mut batch_buf: Vec<WebDupInsert<'_>> = Vec::with_capacity(WRITE_BATCH);
+            let mut aborted = false;
+            for chunk in dup_writes.chunks(WRITE_BATCH) {
+                if web_versions.lock().unwrap_or_else(|e| e.into_inner()).building.as_deref() != Some(bk.as_str()) {
+                    aborted = true;
+                    break;
+                }
+                batch_buf.clear();
+                for d in chunk {
+                    batch_buf.push(WebDupInsert {
+                        kind: d.kind,
+                        source_id: &pool.sources[d.source_idx as usize],
+                        position: d.position,
+                        same_cat: d.same_cat,
+                        category_id: (d.raw_cat != NO_CAT).then(|| pool.cats[d.raw_cat as usize].as_str()),
+                        self_r10: d.self_r10,
+                        prev_max_r10: d.prev_max_r10,
+                        cat_prev_max_r10: d.cat_prev_max_r10,
+                    });
+                }
+                let w0 = std::time::Instant::now();
+                let res = rt.write(|st| st.insert_web_dups_batch(&dup_scope, &batch_buf));
+                max_write_lock_ms = max_write_lock_ms.max(ms(w0.elapsed()));
+                if let Err(e) = res {
+                    eprintln!("[web_versions] aviso: insert_web_dups_batch: {e}");
+                    aborted = true;
+                    break;
+                }
+            }
+            if aborted {
+                loop {
+                    let w0 = std::time::Instant::now();
+                    let step = rt.write(|st| st.delete_web_dups_scope_step(&dup_scope, WRITE_BATCH));
+                    max_write_lock_ms = max_write_lock_ms.max(ms(w0.elapsed()));
+                    if !matches!(step, Ok(false)) {
+                        break;
+                    }
+                }
                 return;
             }
-            if !web_dup_rows.is_empty() || ro.as_ref().is_some_and(|st| st.count_web_dups_min_rating(&dup_scope, CategoryKind::Vod, "", None, false, 0).is_ok()) {
-                let mut need_write = !web_dup_rows.is_empty();
-                if !need_write {
-                    with_store(&mut |st| {
-                        // Só toma lock de escrita se houver lixo antigo de `web_dups` no banco.
-                        let _ = st;
-                        need_write = true;
-                    });
+
+            let cand_count = pool.total_len();
+            let cand_bytes = pool.approx_bytes();
+            let published = {
+                let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
+                cache.source_tkeys.retain(|(s, _), _| existing.contains(s));
+                for (k, v) in fresh_tkeys {
+                    cache.source_tkeys.insert(k, v);
                 }
-                let write_res = if !web_dup_rows.is_empty() {
-                    rt.write(|st| st.replace_web_dups(&dup_scope, &web_dup_rows))
-                } else {
-                    // Limpa apenas se existir algum registro antigo em `web_dups`
-                    let mut has_old = false;
-                    with_store(&mut |st| {
-                        has_old = st.has_any_web_dups().unwrap_or(true);
-                    });
-                    if has_old {
-                        rt.write(|st| st.replace_web_dups(&dup_scope, &[]))
-                    } else {
-                        Ok(())
+                cache.candidates_key = (signature.clone(), cur_ratings_rev);
+                cache.candidates = Some(pool);
+                cache.scans += new_scans;
+                if cache.building.as_deref() == Some(bk.as_str()) {
+                    for (tk, tv) in prewarmed_totals {
+                        if cache.totals.len() >= 256 {
+                            cache.totals.clear();
+                        }
+                        cache.totals.insert(tk, tv);
                     }
-                };
-                if let Err(e) = write_res {
-                    eprintln!("[web_versions] aviso: replace_web_dups: {e}");
-                    return;
+                    for (hk, hv) in prewarmed_hists {
+                        if cache.rating_hists.len() >= 64 {
+                            cache.rating_hists.clear();
+                        }
+                        cache.rating_hists.insert(hk, hv);
+                    }
+                    if !unlocked && snap_counts != (0, 0, 0) {
+                        cache.counts = Some((format!("{signature}|{pid}|{rev}"), snap_counts));
+                    }
+                    cache.ready = Some(ready.clone());
+                    cache.building = None;
+                    true
+                } else {
+                    false
+                }
+            };
+
+            if published {
+                let mut has_old = false;
+                with_store(&mut |st| {
+                    has_old = st.has_any_web_dups().unwrap_or(true);
+                });
+                if has_old {
+                    loop {
+                        let active_scope = {
+                            let c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
+                            c.ready.as_ref().and_then(|r| r.dup_scope.clone())
+                        };
+                        let keep: Vec<&str> = active_scope.as_deref().into_iter().collect();
+                        let w0 = std::time::Instant::now();
+                        let step = rt.write(|st| st.delete_stale_web_dups_step(&keep, WRITE_BATCH));
+                        max_write_lock_ms = max_write_lock_ms.max(ms(w0.elapsed()));
+                        match step {
+                            Ok(true) => break,
+                            Ok(false) => {}
+                            Err(e) => {
+                                eprintln!("[web_versions] aviso: delete_stale_web_dups_step: {e}");
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else if ready.dup_scope.is_some() {
+                loop {
+                    let w0 = std::time::Instant::now();
+                    let step = rt.write(|st| st.delete_web_dups_scope_step(&dup_scope, WRITE_BATCH));
+                    max_write_lock_ms = max_write_lock_ms.max(ms(w0.elapsed()));
+                    if !matches!(step, Ok(false)) {
+                        break;
+                    }
                 }
             }
 
+            let write_ms = ms(t_wr.elapsed());
+            let total_ms = ms(t_all.elapsed());
             let mut cache = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-            cache.source_tkeys.retain(|(s, _), _| existing.contains(s));
-            for (k, v) in fresh_tkeys {
-                cache.source_tkeys.insert(k, v);
-            }
-            cache.candidates_sig = signature.clone();
-            cache.candidates = candidates_by_kind;
-            cache.scans += new_scans;
-            if cache.building.as_deref() == Some(bk.as_str()) {
-                for (tk, tv) in prewarmed_totals {
-                    if cache.totals.len() >= 256 {
-                        cache.totals.clear();
-                    }
-                    cache.totals.insert(tk, tv);
-                }
-                if !unlocked && snap_counts != (0, 0, 0) {
-                    cache.counts = Some((format!("{signature}|{pid}|{rev}"), snap_counts));
-                }
-                cache.ready = Some(ready);
-                cache.building = None;
-            }
+            cache.stats = VersionBgStats {
+                backfill_ms,
+                distinct_ms,
+                candidates_ms,
+                eval_counts_ms,
+                write_ms,
+                max_write_lock_ms,
+                total_ms,
+                candidate_count: cand_count,
+                candidate_bytes: cand_bytes,
+                dup_row_count,
+            };
         });
     }
 
@@ -969,7 +1277,8 @@ impl Engine {
         let sources: Vec<String> = sources_kind.iter().map(|(s, _)| s.clone()).collect();
         let lim = (limit as usize).clamp(1, 200);
         let signature = self.web_signature(&sources);
-        let ready = self.web_ready_for(&signature);
+        let ratings_rev = self.rt.read(|st| st.ratings_revision());
+        let ready = self.web_ready_for(&signature, ratings_rev);
         let _guard = self.rt.profile_guard();
         let pid = self.profile_id();
         let unlocked = self.web_session_unlocked();

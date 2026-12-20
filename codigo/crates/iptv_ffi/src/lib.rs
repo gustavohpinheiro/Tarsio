@@ -3064,6 +3064,7 @@ impl Engine {
             Ok(())
         })?;
         access_change.changed = true;
+        self.forget_web_caches();
         Ok(())
     }
 
@@ -3086,6 +3087,7 @@ impl Engine {
             }
             Ok(())
         })?;
+        self.forget_web_caches();
         Ok(())
     }
 
@@ -3274,6 +3276,7 @@ impl Engine {
             Ok(())
         })?;
         access_change.changed = true;
+        self.forget_web_caches();
         Ok(())
     }
 

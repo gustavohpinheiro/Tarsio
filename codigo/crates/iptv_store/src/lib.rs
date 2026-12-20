@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iptv_core::model::{CategoryKind, Source, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-pub use catalog::{Catalog, Cursor, CursorPage, MultiSourceScope, PageOpts, RefreshStats};
+pub use catalog::{Catalog, Cursor, CursorPage, MultiSourceScope, PageOpts, RefreshStats, WebDupInsert};
 pub use epg_robusto::{ChannelBinding, TopicGuidePage, TopicProgrammeRow};
 pub use error::{Result, StoreError};
 pub use extras::{RecentItem, VodProgressRow};
@@ -122,6 +122,8 @@ impl Store {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI;
         let conn = Connection::open_with_flags(path, flags)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        let _ = conn.pragma_update(None, "cache_size", -8000);
+        let _ = conn.pragma_update(None, "temp_store", "MEMORY");
         extras::register_functions(&conn)?;
         Ok(Self {
             conn,

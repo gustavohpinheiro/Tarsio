@@ -226,6 +226,7 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const e = new Engine();
     e.load_m3u('a', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title="F",Outro (2019)\nhttp://x/movie/c.mp4\n'), null);
     e.load_m3u('b', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) DUB\nhttp://y/movie/b.mp4\n'), null);
+    while (!e.prepare_access_step(256)) {}
     const first = JSON.parse(e.items_page('vod', '', 0, 10)).items[0].id as string;
     const [a, b] = (JSON.parse(e.versions(first)) as { id: string; source: string }[]).sort((x, y) => x.source.localeCompare(y.source)).map((v) => v.id);
     expect(JSON.parse(e.version_siblings(a))).toEqual([b]);

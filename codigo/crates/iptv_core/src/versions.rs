@@ -1,20 +1,58 @@
 //! Identidade conservadora para versões de um título.
 use crate::model::CategoryKind;
 
+fn pop_last_word(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.rfind(char::is_whitespace) {
+        Some(i) => {
+            let wlen = trimmed[i..].chars().next().map_or(1, char::len_utf8);
+            Some((&trimmed[..i], &trimmed[i + wlen..]))
+        }
+        None => Some(("", trimmed)),
+    }
+}
+
+/// Como [`title_key`], mas reaproveita `out_norm` (zero alocações por linha em ASCII).
+pub fn title_key_norm_into(title: &str, year: Option<i32>, out_norm: &mut String) -> Option<i32> {
+    let mut rest = title;
+    while let Some((head, word)) = pop_last_word(rest) {
+        let trimmed = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if matches!(trimmed.to_ascii_lowercase().as_str(), "sd" | "hd" | "fhd" | "uhd" | "4k" | "leg" | "dub") {
+            rest = head;
+        } else {
+            break;
+        }
+    }
+    let embedded = pop_last_word(rest).and_then(|(head, word)| {
+        if !(word.starts_with('(') && word.ends_with(')') || word.starts_with('[') && word.ends_with(']')) {
+            return None;
+        }
+        let trimmed = word.trim_matches(|c: char| !c.is_ascii_digit());
+        let y = (trimmed.len() == 4).then(|| trimmed.parse::<i32>().ok()).flatten().filter(|y| (1888..=2100).contains(y))?;
+        Some((head, y))
+    });
+    let emb_year = if let Some((head, y)) = embedded {
+        rest = head;
+        Some(y)
+    } else {
+        None
+    };
+    if year.zip(emb_year).is_some_and(|(a, b)| a != b) {
+        return None;
+    }
+    let year = year.or(emb_year)?;
+    crate::epg::fold_into(rest, out_norm);
+    (!out_norm.is_empty()).then_some(year)
+}
+
 /// Retorna None quando falta ano ou quando o título e os metadados discordam.
 pub fn title_key(kind: CategoryKind, title: &str, year: Option<i32>) -> Option<(CategoryKind, String, i32)> {
-    let mut words: Vec<&str> = title.split_whitespace().collect();
-    while words.last().is_some_and(|word| matches!(word.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase().as_str(), "sd" | "hd" | "fhd" | "uhd" | "4k" | "leg" | "dub")) { words.pop(); }
-    let embedded = words.last().and_then(|word| {
-        if !(word.starts_with('(') && word.ends_with(')') || word.starts_with('[') && word.ends_with(']')) { return None; }
-        let trimmed = word.trim_matches(|c: char| !c.is_ascii_digit());
-        (trimmed.len() == 4).then(|| trimmed.parse::<i32>().ok()).flatten().filter(|y| (1888..=2100).contains(y))
-    });
-    if embedded.is_some() { words.pop(); }
-    if year.zip(embedded).is_some_and(|(a, b)| a != b) { return None; }
-    let year = year.or(embedded)?;
-    let normalized = crate::epg::fold(&words.join(" "));
-    (!normalized.is_empty()).then_some((kind, normalized, year))
+    let mut normalized = String::new();
+    let y = title_key_norm_into(title, year, &mut normalized)?;
+    Some((kind, normalized, y))
 }
 
 /// Chave de agrupamento persistida no SQLite (FNV-1a 64 bits com bit 0 ligado -> nunca zero).

@@ -601,12 +601,12 @@ impl Engine {
         }
         let lk = cat_locked || (cat.is_none() && unlocked);
         let extra_locked = if lk { Vec::new() } else { self.web_extra_locked_raw(ck) };
-        let ready = self.web_ready_for(&signature);
+        let ready = self.web_ready_for(&signature, self.rt.read(|st| st.ratings_revision()));
         if ready.is_none() {
             self.ensure_versions_bg();
         }
         let ready_flag = ready.is_some();
-        let ratings_rev = if opts.joined() { self.rt.read(|st| st.ratings_revision()) } else { 0 };
+        let ratings_rev = if opts.joined() { ready.as_ref().map_or_else(|| self.rt.read(|st| st.ratings_revision()), |r| r.ratings_rev) } else { 0 };
         let kc = match mk { MediaKind::Live => 'l', MediaKind::Movie => 'v', _ => 's' };
         let mut counts: Vec<usize> = Vec::with_capacity(sources_kind.len());
         let extra_key = extra_locked.join(",");
@@ -634,9 +634,23 @@ impl Engine {
                         raw_cat.unwrap_or_default(),
                         if min10 > 0 { ratings_rev } else { 0 }
                     );
-                    let raw_cnt = self.web_cached_total(raw_qkey, || {
-                        st.count_items_multi(Some(pid), ck, src, raw_cat, opts, lk, &scope_raw)
-                    })?;
+                    let raw_cnt = if raw_cat.is_none() && min10 > 0 && min10 <= 100 {
+                        let hkey = format!(
+                            "hist|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{ratings_rev}|{extra_src_key}"
+                        );
+                        let hit = lock(&self.web_versions).rating_hists.get(&hkey).map(|h| h[min10 as usize]);
+                        if let Some(cnt) = hit {
+                            cnt
+                        } else {
+                            self.web_cached_total(raw_qkey, || {
+                                st.count_items_multi(Some(pid), ck, src, raw_cat, opts, lk, &scope_raw)
+                            })?
+                        }
+                    } else {
+                        self.web_cached_total(raw_qkey, || {
+                            st.count_items_multi(Some(pid), ck, src, raw_cat, opts, lk, &scope_raw)
+                        })?
+                    };
                     let dup_cnt = match &ready {
                         Some(r) if min10 == 0 => r.dup_count(ck, src, cat),
                         Some(r) => match r.dup_scope.as_deref().filter(|_| r.dup_sources[versions::kix(ck)].contains(src)) {
@@ -703,7 +717,7 @@ impl Engine {
                     };
                     let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { &extra_locked };
                     let scope = match &ready {
-                        Some(r) => r.scope_for(ck, src, cat, extra_src),
+                        Some(r) => r.scope_for(ck, src, cat, extra_src, min10),
                         None => iptv_store::MultiSourceScope {
                             extra_locked_categories: extra_src,
                             ..Default::default()
@@ -1043,6 +1057,7 @@ impl Engine {
             "version_siblings" => s(json!(self.web_version_siblings(&arg_str(a, 0))).to_string()),
             // medição e teste: quantas varreduras de títulos de uma fonte já rodaram (o cache por geração não conta)
             "version_scans" => n(lock(&self.web_versions).scans as f64),
+            "version_stats" => s(lock(&self.web_versions).stats.to_json().to_string()),
             "choose_version" => {
                 self.web_choose_version(&arg_str(a, 0))?;
                 undef()

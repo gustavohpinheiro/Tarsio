@@ -100,15 +100,30 @@ fn fixpoint(s: &str, f: impl Fn(&str) -> String) -> String {
 /// Dobra caixa e acentos e remove pontuação, preservando todas as palavras.
 /// Usada na busca e no passo "nome normalizado exato".
 pub fn fold(s: &str) -> String {
+    let mut out = String::new();
+    fold_into(s, &mut out);
+    out
+}
+
+/// Como [`fold`], reaproveitando `out` sem realocar em lotes grandes.
+pub fn fold_into(s: &str, out: &mut String) {
+    out.clear();
     if s.is_ascii() {
-        return fold_ascii(s);
+        fold_ascii_into(s, out);
+        return;
     }
-    fixpoint(s, fold_once)
+    *out = fixpoint(s, fold_once);
 }
 
 /// Caminho rápido para texto ASCII (equivale a `fold_once`, que já é idempotente nesse caso).
 fn fold_ascii(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
+    fold_ascii_into(s, &mut out);
+    out
+}
+
+fn fold_ascii_into(s: &str, out: &mut String) {
+    out.reserve(s.len());
     let mut pending = false;
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() {
@@ -121,7 +136,6 @@ fn fold_ascii(s: &str) -> String {
             pending = true;
         }
     }
-    out
 }
 
 fn is_br_uf(t: &str) -> bool {

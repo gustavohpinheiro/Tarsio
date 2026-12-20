@@ -407,20 +407,25 @@ INSERT OR REPLACE INTO settings (key, value)
     SELECT 'needs_tkey', '1' WHERE EXISTS (SELECT 1 FROM vod) OR EXISTS (SELECT 1 FROM series);
 ";
 
-/// Migração 15: marcas pré-calculadas de linhas repetidas (`web_dups`) e índices parciais para `backfill_tkey_step`.
+/// Migração 15: marcas pré-calculadas de linhas repetidas (`web_dups`) e índices auxiliares para ordenação por nota e `backfill_tkey_step`.
 const V15_WEB_DUPS: &str = "
 CREATE TABLE web_dups (
-    scope       TEXT NOT NULL,
-    kind        TEXT NOT NULL,
-    source_id   TEXT NOT NULL,
-    position    INTEGER NOT NULL,
-    same_cat    INTEGER NOT NULL,
-    category_id TEXT,
-    rkey        TEXT,
+    scope            TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    source_id        TEXT NOT NULL,
+    position         INTEGER NOT NULL,
+    same_cat         INTEGER NOT NULL,
+    category_id      TEXT,
+    self_r10         INTEGER NOT NULL DEFAULT -1,
+    prev_max_r10     INTEGER NOT NULL DEFAULT -1,
+    cat_prev_max_r10 INTEGER NOT NULL DEFAULT -1,
     PRIMARY KEY (scope, kind, source_id, position)
 ) WITHOUT ROWID;
 CREATE INDEX idx_vod_null_tkey ON vod (source_id, generation, position) WHERE tkey IS NULL;
 CREATE INDEX idx_series_null_tkey ON series (source_id, generation, position) WHERE tkey IS NULL;
+CREATE INDEX idx_imdb_ratings_order ON imdb_ratings (kind, rating10 DESC, votes DESC, k);
+CREATE INDEX idx_vod_rkey ON vod (source_id, generation, rkey, position) WHERE rkey IS NOT NULL AND rkey != '';
+CREATE INDEX idx_series_rkey ON series (source_id, generation, rkey, position) WHERE rkey IS NOT NULL AND rkey != '';
 ";
 
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.

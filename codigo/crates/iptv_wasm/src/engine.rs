@@ -2963,44 +2963,14 @@ impl Engine {
         serde_json::to_string(&key).ok()
     }
 
-    fn prepare_version_index(&self, kind: Kind) {
-        if self.version_indexes.borrow()[kind as usize].as_ref().is_some_and(|index| index.epoch == self.store.epoch) { return; }
-        let mut candidates: Vec<(u64, u32)> = Vec::new();
-        for pos in 0..self.store.len(kind) as u32 {
-            let (title, year) = match kind {
-                Kind::Live => (self.store.live[pos as usize].name.as_str(), None),
-                Kind::Vod => { let x = &self.store.vod[pos as usize]; (x.title.as_str(), x.year) },
-                Kind::Series => (self.store.series[pos as usize].title.as_str(), None),
-            };
-            if let Some(hash) = iptv_core::versions::key_hash(kind.category_kind(), title, year) {
-                candidates.push((hash, pos));
-            }
-        }
-        candidates.sort_unstable();
-        let mut groups = vec![u32::MAX; self.store.len(kind)];
-        let mut keys = Vec::new();
-        let mut members = Vec::new();
-        let mut start = 0;
-        while start < candidates.len() {
-            let end = start + candidates[start..].iter().take_while(|c| c.0 == candidates[start].0).count();
-            let bucket: Vec<u32> = candidates[start..end].iter().map(|c| c.1).collect();
-            start = end;
-            if bucket.len() < 2 { continue; }
-            for (key, positions) in iptv_core::versions::split_exact(&bucket, |p| VersionJob::exact_key(&self.store, kind, p)) {
-                let Ok(key) = serde_json::to_string(&key) else { continue; };
-                let group = keys.len() as u32;
-                keys.push(key);
-                for &pos in &positions { groups[pos as usize] = group; }
-                members.push(positions);
-            }
-        }
-        self.version_indexes.borrow_mut()[kind as usize] = Some(VersionIndex { epoch: self.store.epoch, groups, keys, members });
-    }
-
     pub fn versions(&self, id: &str) -> Result<Value, String> {
         let (kind, pos) = *self.store.by_id.get(id).ok_or("item inexistente")?;
         if self.locked(kind, pos) { return Err("item indisponível".into()); }
-        self.prepare_version_index(kind);
+        if !self.version_index_ready(kind) {
+            let mut item = self.summary(kind, pos);
+            item["source"] = json!(self.source_of(kind, pos));
+            return Ok(json!([item]));
+        }
         let indexes = self.version_indexes.borrow();
         let index = indexes[kind as usize].as_ref().expect("índice preparado");
         let group = index.groups[pos as usize];
@@ -3017,6 +2987,24 @@ impl Engine {
             out.push(item);
         }
         Ok(Value::Array(out))
+    }
+
+    fn user_version_siblings(&self, id: &str, candidates: impl Iterator<Item = String>) -> Vec<String> {
+        let Some(&(kind, pos)) = self.store.by_id.get(id) else { return Vec::new(); };
+        if self.version_index_ready(kind) {
+            return self.version_siblings(id);
+        }
+        let Some(target) = VersionJob::exact_key(&self.store, kind, pos) else { return Vec::new(); };
+        candidates
+            .filter(|other| {
+                other != id
+                    && self
+                        .store
+                        .by_id
+                        .get(other)
+                        .is_some_and(|&(ok, op)| ok == kind && !self.locked(ok, op) && VersionJob::exact_key(&self.store, ok, op).as_ref() == Some(&target))
+            })
+            .collect()
     }
 
     pub fn choose_version(&mut self, id: &str) -> Result<(), String> {
@@ -5244,7 +5232,12 @@ impl Engine {
         // Votos do formato antigo (sem data) ganham a data do primeiro voto novo.
         self.user.votes.stamp_undated(now);
         let same = self.vote(id) == vote;
-        if !self.user.votes.is_empty() { for sibling in self.version_siblings(id) { self.user.votes.remove(&sibling); } }
+        if !self.user.votes.is_empty() {
+            let siblings = self.user_version_siblings(id, self.user.votes.ids().cloned());
+            for sibling in siblings {
+                self.user.votes.remove(&sibling);
+            }
+        }
         if same {
             self.user.votes.remove(id);
             0
@@ -5636,7 +5629,8 @@ impl Engine {
         self.recommendation_revision += 1;
         if self.is_fav(id) {
             // desfavoritar vale para o objeto: tira o id e as outras fontes do mesmo título
-            for target in std::iter::once(id.to_string()).chain(self.version_siblings(id)) {
+            let siblings = self.user_version_siblings(id, self.user.favorites.iter().cloned());
+            for target in std::iter::once(id.to_string()).chain(siblings) {
                 if let Some(i) = self.user.favorites.iter().position(|f| *f == target) {
                     self.user.favorites.remove(i);
                     self.user.favorite_folders.remove_everywhere(&target);

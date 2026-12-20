@@ -259,51 +259,62 @@ impl Store {
     }
 
     /// Preenche em lote incremental a coluna `tkey` em bancos migrados da versão <= 13 (`needs_tkey`).
+    /// Lê e calcula os hashes antes de abrir a transação de escrita para manter a trava curta.
     /// Devolve `true` quando não restam linhas pendentes.
     pub fn backfill_tkey_step(&mut self, limit: usize) -> Result<bool> {
         if self.get_setting("needs_tkey")?.as_deref() != Some("1") {
             return Ok(true);
         }
         let lim = limit.max(1) as i64;
-        let tx = self.conn.transaction()?;
         let mut left = lim;
-        let mut updated = 0usize;
-        {
-            let batch: Vec<(String, i64, String, String, Option<i32>)> = {
-                let mut st = tx.prepare(
-                    "SELECT source_id, generation, id, title, year FROM vod WHERE tkey IS NULL ORDER BY source_id, generation, position LIMIT ?1",
-                )?;
-                let rows = st.query_map([left], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
-            let mut up = tx.prepare(
+        let vod_batch: Vec<(String, i64, String, i64)> = {
+            let mut st = self.conn.prepare(
+                "SELECT source_id, generation, id, title, year FROM vod WHERE tkey IS NULL ORDER BY source_id, generation, position LIMIT ?1",
+            )?;
+            let rows = st.query_map([left], |r| {
+                let src: String = r.get(0)?;
+                let gen: i64 = r.get(1)?;
+                let id: String = r.get(2)?;
+                let title: String = r.get(3)?;
+                let year: Option<i32> = r.get(4)?;
+                Ok((src, gen, id, stable_tkey(CategoryKind::Vod, &title, year)))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        left -= vod_batch.len() as i64;
+        let series_batch: Vec<(String, i64, String, i64)> = if left > 0 {
+            let mut st = self.conn.prepare(
+                "SELECT source_id, generation, id, title FROM series WHERE tkey IS NULL ORDER BY source_id, generation, position LIMIT ?1",
+            )?;
+            let rows = st.query_map([left], |r| {
+                let src: String = r.get(0)?;
+                let gen: i64 = r.get(1)?;
+                let id: String = r.get(2)?;
+                let title: String = r.get(3)?;
+                Ok((src, gen, id, stable_tkey(CategoryKind::Series, &title, None)))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        } else {
+            Vec::new()
+        };
+        let done = vod_batch.is_empty() && series_batch.is_empty();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !vod_batch.is_empty() {
+            let mut up = tx.prepare_cached(
                 "UPDATE vod SET tkey = ?1 WHERE source_id = ?2 AND generation = ?3 AND id = ?4",
             )?;
-            for (src, gen, id, title, year) in &batch {
-                let tk = stable_tkey(CategoryKind::Vod, title, *year);
+            for (src, gen, id, tk) in &vod_batch {
                 up.execute(params![tk, src, gen, id])?;
-                updated += 1;
             }
-            left -= batch.len() as i64;
         }
-        if left > 0 {
-            let batch: Vec<(String, i64, String, String)> = {
-                let mut st = tx.prepare(
-                    "SELECT source_id, generation, id, title FROM series WHERE tkey IS NULL ORDER BY source_id, generation, position LIMIT ?1",
-                )?;
-                let rows = st.query_map([left], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-                rows.collect::<rusqlite::Result<_>>()?
-            };
-            let mut up = tx.prepare(
+        if !series_batch.is_empty() {
+            let mut up = tx.prepare_cached(
                 "UPDATE series SET tkey = ?1 WHERE source_id = ?2 AND generation = ?3 AND id = ?4",
             )?;
-            for (src, gen, id, title) in &batch {
-                let tk = stable_tkey(CategoryKind::Series, title, None);
+            for (src, gen, id, tk) in &series_batch {
                 up.execute(params![tk, src, gen, id])?;
-                updated += 1;
             }
         }
-        let done = updated == 0;
         if done {
             tx.execute("DELETE FROM settings WHERE key = 'needs_tkey'", [])?;
         }
@@ -355,7 +366,7 @@ impl Store {
                 .execute("DELETE FROM settings WHERE key = 'needs_fts'", [])?;
         }
         if self.get_setting("needs_tkey")?.as_deref() == Some("1") {
-            while !self.backfill_tkey_step(5000)? {}
+            while !self.backfill_tkey_step(500)? {}
         }
         if self.get_setting("needs_optimize")?.as_deref() == Some("1") {
             let _ = self.optimize_after_import();

@@ -954,15 +954,67 @@ fn bench_dedup_300k_filmes() {
     let cursor_default = t1.elapsed();
     assert_eq!(p2["items"].as_array().unwrap().len(), 30);
 
-    // 4. Ordem por nota + página seguinte por cursor
+    // 3. Carrega notas IMDb reais para os 280 mil títulos (notas variadas para exercício real de ORDER BY rating/votes e filtro min_rating)
+    {
+        use iptv_ratings::{item_key, Kind as RKind, RatingRecord};
+        let mut records = Vec::with_capacity(280_000);
+        let mut processed = Vec::with_capacity(280_000);
+        for i in 0..20_000usize {
+            let title = format!("Compartilhado {i}");
+            let year = 1960 + (i % 60) as i32;
+            if let Some(k) = item_key(&title, Some(year)) {
+                records.push(RatingRecord {
+                    k: "m".into(),
+                    key: k.clone(),
+                    imdb_id: format!("tt{:07}", i + 1),
+                    rating10: (25 + (i % 70)) as u16,
+                    votes: (500 + (i * 37) % 200_000) as u32,
+                    confidence: 100,
+                    matched_at: 1_700_000_000,
+                });
+                processed.push((RKind::Movie, k));
+            }
+        }
+        for i in 0..130_000usize {
+            for base in [0usize, 200_000usize] {
+                let n = base + i;
+                let title = format!("Exclusivo {n}");
+                let year = 1960 + (n % 60) as i32;
+                if let Some(k) = item_key(&title, Some(year)) {
+                    records.push(RatingRecord {
+                        k: "m".into(),
+                        key: k.clone(),
+                        imdb_id: format!("tt{:07}", 1_000_000 + n),
+                        rating10: (20 + (n % 75)) as u16,
+                        votes: (300 + (n * 53) % 250_000) as u32,
+                        confidence: 100,
+                        matched_at: 1_700_000_000,
+                    });
+                    processed.push((RKind::Movie, k));
+                }
+            }
+        }
+        let mut st = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        st.merge_imdb_matches(&records, &processed, 1_700_000_000).unwrap();
+    }
+    // Reaquece `web_dups` em segundo plano já com as notas IMDb no banco
+    assert_eq!(call(&e, "invalidate", "[]"), "u");
+    assert!(e.wait_idle(60_000));
+
+    // 4. Ordem por nota REAL (has_ratings_of = true) + página seguinte por cursor + nota mínima >= 7.0
     let t2 = std::time::Instant::now();
     let p_rat = json(&e, "items_page_sorted", r#"["vod","",0,30,"rating",0]"#);
     let cold_rating = t2.elapsed();
     assert_eq!(p_rat["total"], 280_000);
+    assert!(p_rat["items"][0]["imdb"]["r"].as_f64().unwrap_or(0.0) >= 9.0, "ordem por nota real deve trazer >= 9.0 no topo: {}", p_rat["items"][0]);
     let rat_cur = p_rat["next"].as_str().unwrap().to_string();
     let t3 = std::time::Instant::now();
     let _p_rat2 = json(&e, "items_page_sorted", &format!(r#"["vod","",30,30,"rating",0,"{rat_cur}"]"#));
     let cursor_rating = t3.elapsed();
+    let t_min = std::time::Instant::now();
+    let p_min7 = json(&e, "items_page_sorted", r#"["vod","",0,30,"rating",70]"#);
+    let min_rating_70 = t_min.elapsed();
+    assert!(p_min7["total"].as_u64().unwrap() > 0 && p_min7["total"].as_u64().unwrap() < 280_000);
 
     let item_id = p1["items"][0]["id"].as_str().unwrap().to_string();
     save(&e, &a, &item_id, 45);
@@ -970,6 +1022,8 @@ fn bench_dedup_300k_filmes() {
     let got = json(&e, "item", &format!(r#"["{item_id}"]"#));
     let warm_item = t4.elapsed();
     assert_eq!(got["pos"], 45);
+
+    let stats_20k = json(&e, "version_stats", "[]");
 
     // 5. Refresh de 1 fonte: grade imediata + pronto após wait_idle sem re-escanear A
     let scans = |e: &Engine| call(e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
@@ -984,14 +1038,78 @@ fn bench_dedup_300k_filmes() {
     assert_eq!(p_after["total"], 280_000);
     assert_eq!(scans(&e) - scans_before, 2, "fonte A reaproveitada, só B verificada");
 
+    eprintln!(
+        "BENCH 300k (20k overlap + IMDb): cold_default={cold_default:?} bg_ready={bg_ready:?} dedup_default={dedup_default:?} cursor_default={cursor_default:?} cold_rating={cold_rating:?} cursor_rating={cursor_rating:?} min_rating_70={min_rating_70:?} item_with_progress={warm_item:?} refresh_1_source={refresh_one:?} stats={stats_20k}"
+    );
+
     assert!(cold_default.as_millis() <= 150, "cold_default={cold_default:?}");
     assert!(dedup_default.as_millis() <= 150, "dedup_default={dedup_default:?}");
     assert!(cold_rating.as_millis() <= 150, "cold_rating={cold_rating:?}");
+    assert!(min_rating_70.as_millis() <= 150, "min_rating_70={min_rating_70:?}");
     assert!(refresh_one.as_millis() <= 150, "refresh_1_source={refresh_one:?}");
+    assert!(stats_20k["max_write_lock_ms"].as_f64().unwrap() <= 50.0, "max_write_lock_ms 20k={stats_20k}");
+
+    // 6. Caso de sobreposição total: duas listas ~iguais de 150 mil filmes (300 mil linhas -> 150 mil objetos)
+    let dir_ov = tempfile::tempdir().unwrap();
+    let e_ov = Engine::new(dir_ov.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "bench_ov".into()).unwrap();
+    let make_same = |host: &str, tag: &str| {
+        let mut s = String::from("#EXTM3U\n");
+        for i in 0..150_000usize {
+            s.push_str(&format!("#EXTINF:-1 group-title=\"Cat{}\",Sobreposicao {i} ({}) {tag}\nhttp://{host}/movie/u/p/{i}.mp4\n", i % 50, 1960 + i % 60));
+        }
+        s
+    };
+    let oa = e_ov.add_source_m3u_bytes("OA".into(), make_same("oa.invalid", "HD").into_bytes()).unwrap();
+    let _ob = e_ov.add_source_m3u_bytes("OB".into(), make_same("ob.invalid", "DUB").into_bytes()).unwrap();
+    e_ov.set_active_source(oa);
+    {
+        use iptv_ratings::{item_key, Kind as RKind, RatingRecord};
+        let mut records = Vec::with_capacity(150_000);
+        let mut processed = Vec::with_capacity(150_000);
+        for i in 0..150_000usize {
+            let title = format!("Sobreposicao {i}");
+            let year = 1960 + (i % 60) as i32;
+            if let Some(k) = item_key(&title, Some(year)) {
+                records.push(RatingRecord {
+                    k: "m".into(),
+                    key: k.clone(),
+                    imdb_id: format!("tt{:07}", 2_000_000 + i),
+                    rating10: (25 + (i % 70)) as u16,
+                    votes: (500 + (i * 41) % 200_000) as u32,
+                    confidence: 100,
+                    matched_at: 1_700_000_000,
+                });
+                processed.push((RKind::Movie, k));
+            }
+        }
+        let mut st = iptv_store::Store::open(iptv_runtime::Runtime::db_path_in(dir_ov.path())).unwrap();
+        st.merge_imdb_matches(&records, &processed, 1_700_000_000).unwrap();
+    }
+    let t_ov_cold = std::time::Instant::now();
+    let _ = json(&e_ov, "items_page", r#"["vod","",0,30]"#);
+    let ov_cold = t_ov_cold.elapsed();
+    let t_ov_bg = std::time::Instant::now();
+    assert!(e_ov.wait_idle(60_000));
+    let ov_bg = t_ov_bg.elapsed();
+    let stats_ov = json(&e_ov, "version_stats", "[]");
+    let t_ov_dedup = std::time::Instant::now();
+    let ov_p = json(&e_ov, "items_page", r#"["vod","",0,30]"#);
+    let ov_dedup = t_ov_dedup.elapsed();
+    assert_eq!(ov_p["total"], 150_000);
+    let t_ov_rat = std::time::Instant::now();
+    let ov_rat_p = json(&e_ov, "items_page_sorted", r#"["vod","",0,30,"rating",0]"#);
+    let ov_rating = t_ov_rat.elapsed();
+    assert_eq!(ov_rat_p["total"], 150_000);
+    assert!(ov_rat_p["items"][0]["imdb"]["r"].as_f64().unwrap_or(0.0) >= 9.0);
 
     eprintln!(
-        "BENCH 300k: cold_default={cold_default:?} bg_ready={bg_ready:?} dedup_default={dedup_default:?} cursor_default={cursor_default:?} cold_rating={cold_rating:?} cursor_rating={cursor_rating:?} item_with_progress={warm_item:?} refresh_1_source={refresh_one:?}"
+        "BENCH 300k (150k total overlap + IMDb): cold_default={ov_cold:?} bg_ready={ov_bg:?} dedup_default={ov_dedup:?} cold_rating={ov_rating:?} stats={stats_ov}"
     );
+
+    assert!(ov_cold.as_millis() <= 150, "ov_cold={ov_cold:?}");
+    assert!(ov_dedup.as_millis() <= 150, "ov_dedup={ov_dedup:?}");
+    assert!(ov_rating.as_millis() <= 150, "ov_rating={ov_rating:?}");
+    assert!(stats_ov["max_write_lock_ms"].as_f64().unwrap() <= 50.0, "max_write_lock_ms ov={stats_ov}");
 }
 // ------------------------------------------------------------------ áudio por perfil
 
@@ -1254,4 +1372,118 @@ fn menores_rodada2_cursor_tag_extra_locked_xtream_canal_numero_e_tkey_detalhes()
     st.update_vod_details("s1", "v1", (None, Some("ok"), Some(2023), None)).unwrap();
     let (u, _) = st.distinct_tkeys("s1", 1, iptv_core::model::CategoryKind::Vod).unwrap();
     assert_eq!(u, vec![iptv_core::versions::stable_tkey(iptv_core::model::CategoryKind::Vod, "Sem Ano", Some(2023))]);
+}
+
+#[test]
+fn menores_rodada3_nota_minima_na_segunda_copia_e_lock_category_compose() {
+    use iptv_core::model::{Category, CategoryKind, Source, SourceKind, Vod};
+    use iptv_ffi::MediaKind;
+    use iptv_ratings::{Kind as RKind, RatingRecord};
+    use iptv_store::{Catalog, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let make_src = |id: &str, name: &str| Source {
+            id: id.into(),
+            name: name.into(),
+            kind: SourceKind::Xtream,
+            url: format!("http://{id}.invalid"),
+            username: Some("u".into()),
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        };
+        st.add_source(&make_src("sa", "SA")).unwrap();
+        st.add_source(&make_src("sb", "SB")).unwrap();
+        // Duas cópias com o mesmo `tkey` ("O Rei (2020)") mas chaves IMDb diferentes:
+        // cópia A tem nota 5.0; cópia B (com subtítulo limpo só pela chave) tem nota 8.6.
+        // No filtro min_rating >= 7.0 a segunda cópia precisa aparecer em vez de sumir o título.
+        let mut ca = Catalog::default();
+        ca.categories.push(Category { id: "c1".into(), name: "Abertos".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false });
+        ca.categories.push(Category { id: "c2".into(), name: "Restritos".into(), kind: CategoryKind::Vod, order: 1, hidden: false, locked: false });
+        ca.vod.push(Vod {
+            id: "v_low".into(),
+            source_id: "sa".into(),
+            title: "Tom & Jerry (2020)".into(),
+            cover: None,
+            plot: None,
+            year: Some(2020),
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: Some("c1".into()),
+            url: "http://sa.invalid/1.mp4".into(),
+        });
+        ca.vod.push(Vod {
+            id: "v_lock".into(),
+            source_id: "sa".into(),
+            title: "Ocultavel (2021)".into(),
+            cover: None,
+            plot: None,
+            year: Some(2021),
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: Some("c2".into()),
+            url: "http://sa.invalid/2.mp4".into(),
+        });
+        st.refresh_source("sa", &ca).unwrap();
+
+        let mut cb = Catalog::default();
+        cb.categories.push(Category { id: "c1".into(), name: "Abertos".into(), kind: CategoryKind::Vod, order: 0, hidden: false, locked: false });
+        cb.vod.push(Vod {
+            id: "v_high".into(),
+            source_id: "sb".into(),
+            title: "Tom Jerry (2020)".into(),
+            cover: None,
+            plot: None,
+            year: Some(2020),
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: Some("c1".into()),
+            url: "http://sb.invalid/1.mp4".into(),
+        });
+        st.refresh_source("sb", &cb).unwrap();
+
+        let k_low = iptv_ratings::item_key("Tom & Jerry (2020)", Some(2020)).unwrap();
+        let k_high = iptv_ratings::item_key("Tom Jerry (2020)", Some(2020)).unwrap();
+        assert_ne!(k_low, k_high);
+        st.merge_imdb_matches(
+            &[
+                RatingRecord { k: "m".into(), key: k_low.clone(), imdb_id: "tt1".into(), rating10: 50, votes: 1000, confidence: 100, matched_at: 1000 },
+                RatingRecord { k: "m".into(), key: k_high.clone(), imdb_id: "tt2".into(), rating10: 86, votes: 5000, confidence: 100, matched_at: 1000 },
+            ],
+            &[(RKind::Movie, k_low), (RKind::Movie, k_high)],
+            1000,
+        ).unwrap();
+    }
+
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let _ = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert!(e.wait_idle(20_000));
+
+    // Sem nota mínima: cópia A vem primeiro e unifica as duas (total = 2: O Rei + Ocultavel)
+    let all = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",0]"#);
+    assert_eq!(all["total"], 2);
+    assert_eq!(all["items"][0]["id"], "v_low");
+    // Com nota mínima >= 7.0: cópia A (5.0) não passa, mas cópia B (8.6) precisa aparecer!
+    let high = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",70]"#);
+    assert_eq!(high["total"], 1, "segunda cópia >= 7.0 sumiu por causa da primeira cópia < 7.0: {high}");
+    assert_eq!(high["items"][0]["id"], "v_high");
+
+    // Compose lock_category / unlock_category limpam cache web imediatamente
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    e.lock_category(MediaKind::Movie, "c2".into()).unwrap();
+    let after_lock = json(&e, "items_page", r#"["vod","",0,10]"#);
+    let ids_after: Vec<&str> = after_lock["items"].as_array().unwrap().iter().filter_map(|v| v["id"].as_str()).collect();
+    assert!(!ids_after.contains(&"v_lock"), "lock_category Compose não invalidou cache web: {after_lock}");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 1);
+    e.unlock_category(MediaKind::Movie, "c2".into(), "1234".into()).unwrap();
+    let _ = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert!(e.wait_idle(20_000));
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 2);
 }
