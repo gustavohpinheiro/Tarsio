@@ -30,8 +30,8 @@ import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey }
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
 import { installSamsungVoice, samsungVoiceApi } from '../input/samsung-voice';
-import { routeVoiceCommand } from '../input/voice';
-import { voiceSupported } from '../input/dictation';
+import { deliverVoiceText, focusedVoiceField, isEditableVoiceField, routeVoiceCommand, type EditableVoiceField } from '../input/voice';
+import { dictate, voiceSupported } from '../input/dictation';
 import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
 import { altUrlForItem } from '../core/altserver';
 import { withCastNotice, withVoiceNotice } from './voice-notice';
@@ -95,6 +95,7 @@ export class App implements Ctx {
   private screen: Screen | null = null;
   private screenKey = '';
   private voiceGeneration = -1;
+  private pendingVoiceQuery: string | null = null;
   private playerScreen: PlayerScreen | null = null;
   private overlay: Screen | null = null;
   private detailHistory: Screen[] = [];
@@ -534,13 +535,14 @@ export class App implements Ctx {
     // Samsung (Tizen 6+): comandos do assistente da TV; sem a API (TV de 2020, outra marca) nada acontece.
     installSamsungVoice(samsungVoiceApi(), {
       isPlayer: () => this.core.snapshot().screen === 'player',
+      canSearch: () => this.canStartVoiceSearch(),
       authorize: action => withVoiceNotice(this.store, this.modal, action),
-      run: cmd => { routeVoiceCommand(cmd, {
-        openSearch: () => this.openVoiceSearch(),
+      run: (cmd, text) => { routeVoiceCommand(cmd, {
+        openSearch: (q) => this.openVoiceSearch(q),
         playerState: () => this.playback.state,
         togglePause: () => this.playback.togglePause(),
         seekBy: ms => this.playback.seekBy(ms),
-      }); },
+      }, text); },
     });
     // Android (casco web): a tecla de voz/busca do controle chega por aqui (a Samsung usa a API acima).
     (window as unknown as { __tnVoiceKey?: () => boolean }).__tnVoiceKey = () => { this.openVoiceSearch(); return true; };
@@ -563,12 +565,16 @@ export class App implements Ctx {
       e.preventDefault();
       this.pressBack();
     });
-    // segurança dos dados: grava a posição ao sair/esconder o app (síncrono)
+    // segurança dos dados: grava a posição ao sair/esconder e suspende o player (sem conexão oculto)
     const flush = () => this.playback.saveProgress(true);
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { flush(); this.hiddenAt = Date.now(); }
-      else {
+      if (document.hidden) {
+        flush();
+        this.playback.suspendForBackground();
+        this.hiddenAt = Date.now();
+      } else {
         this.fit();
+        this.playback.resumeFromBackground();
         this.reopenIfLong();
       }
     });
@@ -1057,24 +1063,95 @@ export class App implements Ctx {
     this.navigateTo(route);
   }
 
-  /** Abre a Busca e, onde há microfone (casco Android), já começa a ouvir; nos demais, só abre a Busca. */
-  openVoiceSearch(): void {
-    if (this.modal.open) return;
-    // com o player aberto a tecla de voz/comando de busca não tira o usuário do vídeo
-    if (this.core.snapshot().screen === 'player') return;
+  private voiceAuthPending(): boolean {
+    try {
+      return Boolean((JSON.parse(this.core.raw.profiles()) as { auth_pending?: boolean }).auth_pending);
+    } catch {
+      return false;
+    }
+  }
+
+  private voiceSensitiveAllowed(): boolean {
+    return this.core.raw.sensitive_allowed ? this.core.raw.sensitive_allowed() : true;
+  }
+
+  private canStartVoiceSearch(): boolean {
+    if (this.core.snapshot().screen === 'player' || this.voiceAuthPending()) return false;
+    const screen = this.core.snapshot().screen;
+    const target = focusedVoiceField();
+    if (target) return !((this.modal.open || screen === 'settings') && !this.voiceSensitiveAllowed());
+    if (this.modal.open) return false;
+    if (screen === 'settings' && !this.voiceSensitiveAllowed()) return false;
+    return true;
+  }
+
+  private deliverVoice(text: string, preferred?: EditableVoiceField | null): boolean {
+    const sc = this.screen as (Screen & { setVoiceQuery?: (q: string) => void }) | null;
+    return deliverVoiceText(text, {
+      isPlayer: () => this.core.snapshot().screen === 'player',
+      isAuthPending: () => this.voiceAuthPending(),
+      isModalOpen: () => this.modal.open,
+      isSettings: () => this.core.snapshot().screen === 'settings',
+      sensitiveAllowed: () => this.voiceSensitiveAllowed(),
+      focusedField: () => focusedVoiceField() ?? (preferred && isEditableVoiceField(preferred) ? preferred : null),
+      onSearchScreen: () => this.screenKey === 'search' && typeof sc?.setVoiceQuery === 'function',
+      setSearchScreenQuery: (q) => sc?.setVoiceQuery?.(q),
+      openSearchWithQuery: (q) => {
+        this.pendingVoiceQuery = q;
+        this.voiceGeneration = this.navigationGeneration + 1;
+        this.go('search');
+      },
+    });
+  }
+
+  /** Abre a Busca (com termo já falado, no campo em foco, ou ouvindo onde há microfone). */
+  openVoiceSearch(query?: string): void {
+    if (query !== undefined) {
+      this.deliverVoice(query);
+      return;
+    }
+    if (!this.canStartVoiceSearch()) return;
+    const target = focusedVoiceField();
+    if (target) {
+      if (!voiceSupported()) return;
+      withVoiceNotice(this.store, this.modal, () => {
+        void dictate(getLang()).then((r) => {
+          if (r.status === 'ok') this.deliverVoice(r.text, target);
+          else if (r.status === 'denied') this.toast(tr('voice.denied'));
+          else if (r.status === 'unavailable') this.toast(tr('voice.unavailable'));
+          else if (r.status === 'error') this.toast(tr('voice.error'));
+        });
+      });
+      return;
+    }
     const sc = this.screen as (Screen & { speak?: () => void }) | null;
-    if (!voiceSupported()) { this.go('search'); return; }
+    if (!voiceSupported()) { this.pendingVoiceQuery = null; this.go('search'); return; }
     if (this.screenKey === 'search' && sc?.speak) { sc.speak(); return; }
     // o pedido vale só para a navegação que o criou: outra navegação (ou abertura manual da Busca) o invalida
+    this.pendingVoiceQuery = null;
     this.voiceGeneration = this.navigationGeneration + 1;
     this.go('search');
   }
 
   /** A Busca recém-aberta consulta (uma vez) se foi aberta por voz. */
   takeVoiceRequest(): boolean {
+    if (this.pendingVoiceQuery !== null) return false;
     const r = this.voiceGeneration === this.navigationGeneration;
     this.voiceGeneration = -1;
     return r;
+  }
+
+  /** Termo falado pelo assistente antes de navegar para a Busca. */
+  takeVoiceQuery(): string | null {
+    if (this.voiceGeneration !== this.navigationGeneration) {
+      this.pendingVoiceQuery = null;
+      return null;
+    }
+    const q = this.pendingVoiceQuery;
+    if (q === null) return null;
+    this.pendingVoiceQuery = null;
+    this.voiceGeneration = -1;
+    return q;
   }
 
   /**

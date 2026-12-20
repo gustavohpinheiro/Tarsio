@@ -123,6 +123,8 @@ export class SearchScreen extends MainScreen {
     super.onShow();
     // PC: o cursor já está no campo, dá para digitar sem apertar nada
     if (!usesSystemKeyboard() && this.zone === 'content') this.field.edit();
+    const voiceQuery = this.ctx.takeVoiceQuery?.();
+    if (voiceQuery) { this.setVoiceQuery(voiceQuery); return; }
     if (this.ctx.takeVoiceRequest?.()) this.speak();
   }
 
@@ -185,6 +187,14 @@ export class SearchScreen extends MainScreen {
     return true;
   }
 
+  /** Preenche o campo com texto reconhecido por voz e busca imediatamente. */
+  setVoiceQuery(text: string): void {
+    if (this.zone !== 'content') this.setZone('content');
+    this.setZone2('field', false);
+    this.field.setValue(text);
+    if (this.results.length) this.setZone2('results');
+  }
+
   /**
    * Busca por voz: aviso de privacidade na primeira vez, depois o reconhecedor do sistema; o texto entra no campo como
    * se tivesse sido digitado (mesmo caminho da busca).
@@ -195,9 +205,7 @@ export class SearchScreen extends MainScreen {
     withVoiceNotice(this.ctx.store, this.ctx.modal, () => {
       void dictate(getLang()).then((r) => {
         if (r.status === 'ok') {
-          this.setZone2('field', false);
-          this.field.setValue(r.text);
-          if (this.results.length) this.setZone2('results');
+          this.setVoiceQuery(r.text);
         } else if (r.status === 'denied') this.ctx.toast(tr('voice.denied'));
         else if (r.status === 'unavailable') this.ctx.toast(tr('voice.unavailable'));
         else if (r.status === 'error') this.ctx.toast(tr('voice.error'));

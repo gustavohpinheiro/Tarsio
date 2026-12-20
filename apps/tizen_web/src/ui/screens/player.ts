@@ -13,9 +13,10 @@ import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
 import { PercentThrottle, STEP_DEBOUNCE_MS } from '../../player/buffering';
 import { streamType, type AspectMode } from '../../player/adapter';
+import { shouldShowPlayerClock } from '../../core/storage';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import type { Ctx, Screen } from '../ctx';
-import { h, ICONS } from '../dom';
+import { h, ICONS, LOGO_SVG } from '../dom';
 import { loadingIndicator, setLoadingLabel } from '../loading';
 import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 
@@ -97,6 +98,13 @@ export class PlayerScreen implements Screen {
   private btnSkip: HTMLElement;
   private btnIntro: HTMLElement;
   private btnCredits: HTMLElement;
+  private pauseOverlay: HTMLElement;
+  private pauseBg: HTMLElement;
+  private pauseThumb: HTMLElement;
+  private pauseTitle: HTMLElement;
+  private pauseMeta: HTMLElement;
+  private pauseProgress: HTMLElement;
+  private pauseProgressFill: HTMLElement;
 
   constructor(private readonly ctx: Ctx) {
     this.subtitleQueue = new SubtitleQueue(ctx.core.raw);
@@ -171,10 +179,37 @@ export class PlayerScreen implements Screen {
     this.nextCard.appendChild(this.nextText); this.nextCard.appendChild(this.nextNow); this.nextCard.appendChild(this.nextCancel);
     this.nextCard.style.display = 'none';
     this.skipHint.addEventListener('click', e => { e.stopPropagation(); this.skipIntro(); });
-    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.osd);
+    this.pauseBg = h('img', { class: 'player-pause-bg', attrs: { alt: '' } });
+    this.pauseBg.style.display = 'none';
+    this.pauseThumb = h('img', { class: 'player-pause-thumb', attrs: { alt: '' } });
+    this.pauseThumb.style.display = 'none';
+    this.pauseTitle = h('div', { class: 'player-pause-title ell' });
+    this.pauseMeta = h('div', { class: 'player-pause-meta ell' });
+    this.pauseProgressFill = h('i');
+    this.pauseProgress = h('div', { class: 'player-pause-progress' }, this.pauseProgressFill);
+    const pauseBtn = h(
+      'span',
+      { class: 'btn primary focusable focus player-pause-btn' },
+      h('span', { html: ICONS.play, attrs: { 'aria-hidden': 'true' } }),
+      tr('player.pause_resume_hint'),
+    );
+    pauseBtn.addEventListener('click', (e) => { e.stopPropagation(); ctx.playback.resumeSuspended(); this.showOsd(); });
+    const pauseCard = h(
+      'div',
+      { class: 'player-pause-card' },
+      h('div', { class: 'player-pause-brand', html: `${LOGO_SVG}<span class="player-pause-brand-name">${tr('app.name')}</span>` }, h('span', { class: 'player-pause-badge', text: tr('player.paused_badge') })),
+      h('div', { class: 'player-pause-body' }, this.pauseThumb, h('div', { class: 'player-pause-info' }, this.pauseTitle, this.pauseMeta, this.pauseProgress)),
+      h('div', { class: 'player-pause-actions' }, pauseBtn),
+    );
+    pauseCard.addEventListener('click', (e) => e.stopPropagation());
+    this.pauseOverlay = h('div', { class: 'player-pause-overlay' }, this.pauseBg, pauseCard);
+    this.pauseOverlay.style.display = 'none';
+    this.pauseOverlay.addEventListener('click', (e) => { e.stopPropagation(); ctx.playback.resumeSuspended(); this.showOsd(); });
+    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.osd, this.pauseOverlay);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
     this.el.addEventListener('mousemove', () => this.pokeOsd());
     this.el.addEventListener('click', () => {
+      if (ctx.playback.suspended) { ctx.playback.resumeSuspended(); this.showOsd(); return; }
       if (!ctx.playback.live) ctx.playback.togglePause();
       this.showOsd();
     });
@@ -244,8 +279,12 @@ export class PlayerScreen implements Screen {
     const snap = this.ctx.snap();
     const pb = this.ctx.playback;
     const ch = snap.session?.channel;
-    this.set('clock', this.clock, fmtClock(this.ctx.nowSec()));
+    const live = ch ? (pb.live && ch.live) : pb.live;
+    const showClock = shouldShowPlayerClock(this.ctx.prefs?.().playerClock, live);
+    this.clock.style.display = showClock ? '' : 'none';
+    if (showClock) this.set('clock', this.clock, fmtClock(this.ctx.nowSec()));
     this.set('entry', this.entry, snap.entry ?? '');
+    this.drawPauseCard(snap, ch);
     const st = pb.state;
     if (st === 'error' && this.last.errorState !== st) this.showOsd();
     this.last.errorState = st;
@@ -279,7 +318,6 @@ export class PlayerScreen implements Screen {
     }
     this.status.classList.toggle('err', st === 'error' && pb.reconnecting === 0);
     if (!ch) return;
-    const live = pb.live && ch.live;
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
     // Transmitir: só com a ponte do casco, aparelho na rede e mídia compatível (sem cabeçalhos próprios nem MPEG-TS cru)
@@ -358,6 +396,85 @@ export class PlayerScreen implements Screen {
       this.set('tdur', this.tDur, fmtDuration(dur));
     }
     this.checkPrompt();
+  }
+
+  private drawPauseCard(snap: ReturnType<Ctx['snap']>, ch: NonNullable<ReturnType<Ctx['snap']>['session']>['channel'] | undefined): void {
+    const pb = this.ctx.playback;
+    const sup = pb.suspended;
+    if (!sup) {
+      if (this.last.pauseShown !== '0') {
+        this.last.pauseShown = '0';
+        this.pauseOverlay.style.display = 'none';
+        this.osd.style.display = '';
+      }
+      return;
+    }
+    this.last.pauseShown = '1';
+    this.osd.style.display = 'none';
+    this.pauseOverlay.style.display = 'flex';
+    const transparentVideoPlane = !sup.frameUrl && pb.adapter.name === 'avplay' && !sup.live && !sup.catchup && !sup.reopenFailed;
+    this.pauseOverlay.classList.toggle('has-video-plane', transparentVideoPlane);
+    const it = this.ctx.core.item?.(sup.id) ?? null;
+    const meta = !sup.live ? this.ctx.core.metadataGet?.(sup.id, this.ctx.nowSec()) ?? null : null;
+    const light = !!this.ctx.isLight?.();
+    const resolveTmdb = (p: string | null | undefined, size: 'w780' | 'w1280') => {
+      const s = (p ?? '').trim();
+      if (!s) return '';
+      if (/^https?:\/\//i.test(s)) return s;
+      return s.startsWith('/') ? `https://image.tmdb.org/t/p/${size}${s}` : '';
+    };
+    const fallbackCover = resolveTmdb(meta?.backdrop, 'w1280') || resolveTmdb(meta?.poster, 'w780') || it?.cover || it?.logo || ch?.logo || '';
+    const bgSrc = sup.frameUrl ? sup.frameUrl : (!transparentVideoPlane && !light && fallbackCover ? fallbackCover : '');
+    if (bgSrc) {
+      if (this.last.pauseBg !== bgSrc) {
+        this.last.pauseBg = bgSrc;
+        this.pauseBg.setAttribute('src', bgSrc);
+      }
+      this.pauseBg.classList.toggle('fallback', !sup.frameUrl);
+      this.pauseBg.style.display = '';
+    } else {
+      this.last.pauseBg = '';
+      this.pauseBg.style.display = 'none';
+    }
+    const logosEnabled = snap.settings?.logos ?? true;
+    const thumbSrc = sup.live
+      ? (logosEnabled ? (ch?.logo || it?.logo || '') : '')
+      : (!light ? (it?.cover || it?.logo || resolveTmdb(meta?.poster, 'w780')) : '');
+    if (thumbSrc) {
+      if (this.last.pauseThumb !== thumbSrc) {
+        this.last.pauseThumb = thumbSrc;
+        this.pauseThumb.setAttribute('src', thumbSrc);
+      }
+      this.pauseThumb.classList.toggle('live-logo', sup.live);
+      this.pauseThumb.style.display = '';
+    } else {
+      this.last.pauseThumb = '';
+      this.pauseThumb.style.display = 'none';
+    }
+    const entry = this.ctx.resume.get(sup.id);
+    const tag = !sup.live && entry ? episodeTag(entry) : '';
+    const baseName = ch?.name || it?.name || '';
+    const title = sup.live
+      ? (ch?.number ? `${ch.number} · ${baseName}` : baseName)
+      : (tag ? `${baseName}  ·  ${tag}` : baseName);
+    this.set('pauseTitle', this.pauseTitle, title);
+    if (sup.live) {
+      const nn = ch ? this.ctx.core.nowNext?.([ch.id], this.ctx.nowSec())?.[ch.id] : undefined;
+      const metaText = nn?.now ? `${fmtClock(nn.now.s)}–${fmtClock(nn.now.e)}  ${nn.now.t}` : tr('live.noepg');
+      this.set('pauseMeta', this.pauseMeta, metaText);
+      this.pauseProgress.style.display = 'none';
+    } else {
+      const posSec = sup.posMs / 1000;
+      const durSec = sup.durMs / 1000;
+      const metaText = durSec > 0 ? `${fmtDuration(posSec)} / ${fmtDuration(durSec)}` : fmtDuration(posSec);
+      this.set('pauseMeta', this.pauseMeta, metaText);
+      if (durSec > 0) {
+        this.pauseProgress.style.display = '';
+        this.pauseProgressFill.style.width = `${Math.min(100, Math.max(0, Math.round((posSec / durSec) * 100)))}%`;
+      } else {
+        this.pauseProgress.style.display = 'none';
+      }
+    }
   }
 
   /** Pergunta "Continuar de 12:34 / Do início" quando o item tem retomada pendente. */
@@ -477,6 +594,11 @@ export class PlayerScreen implements Screen {
     const pb = this.ctx.playback;
     const snap = this.ctx.snap();
     const live = pb.live;
+    if (pb.suspended) {
+      if (k === 'ok' || k === 'play' || k === 'play_pause') { pb.resumeSuspended(); this.showOsd(); return true; }
+      if (k === 'back' || k === 'stop') { pb.saveProgress(true); pb.stopAll(); this.ctx.dispatch({ type: 'key', key: 'back' }); return true; }
+      return true;
+    }
     if (this.nextId) {
       if (k === 'left' || k === 'right') { this.nextFocus = k === 'left' ? 0 : 1; this.updateConveniences(); return true; }
       if (k === 'ok') { if (this.nextFocus === 0) this.playNext(); else this.cancelNext(); return true; }

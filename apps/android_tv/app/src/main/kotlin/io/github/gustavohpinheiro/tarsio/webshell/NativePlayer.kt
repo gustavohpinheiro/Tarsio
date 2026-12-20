@@ -45,10 +45,16 @@ class NativePlayer(
     private val beforeOpen: (() -> Unit) -> Unit = { it() },
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val capturer = FrameCapturer(main)
     private var player: ExoPlayer? = null
     private var generation = 0
+    private var captureGeneration = 0
     private var lastState = ""
     private var lastQualityKey = ""
+
+    /** Último quadro capturado em JPEG (data URL) antes de pausar em segundo plano. */
+    @Volatile var lastFrameDataUrl: String? = null
+        private set
 
     /** Plano de áudio da interface web (normalização, equalizador, amplificador); vale para o vídeo atual e os próximos. */
     @Volatile private var audioPlan: AudioPlan = AudioPlan.NEUTRAL
@@ -161,7 +167,7 @@ class NativePlayer(
     }
 
     private fun openLocal(gen: Int, url: String, optsJson: String) {
-            release()
+            release(keepFrame = false)
             generation = gen
             lastState = ""
             lastQualityKey = ""
@@ -202,8 +208,24 @@ class NativePlayer(
 
     @JavascriptInterface fun playerPlay() { if (!trusted()) return; main.post { player?.play() } }
     @JavascriptInterface fun playerPause() { if (!trusted()) return; main.post { player?.pause() } }
-    @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release() } }
+    @JavascriptInterface fun playerStop() { if (!trusted()) return; main.post { release(keepFrame = false) } }
+    @JavascriptInterface fun playerSuspend() { if (!trusted()) return; main.post { release(keepFrame = true) } }
+    @JavascriptInterface fun playerLastFrame(): String = if (!trusted()) "" else lastFrameDataUrl ?: ""
     @JavascriptInterface fun playerSeek(ms: Double) { if (!trusted()) return; main.post { player?.seekTo(ms.toLong()) } }
+
+    /** Captura o quadro atual da SurfaceView antes de o app ser ocultado em segundo plano. */
+    fun captureFrame() {
+        val p = player ?: return
+        val vs = p.videoSize
+        if (vs.width <= 0 || vs.height <= 0) return
+        val capGen = captureGeneration
+        capturer.capture(surface, vs.width, vs.height) { url ->
+            if (url != null && captureGeneration == capGen) {
+                lastFrameDataUrl = url
+                emitEvent("frame_captured", "\"url\":${JSONObject.quote(url)}")
+            }
+        }
+    }
 
     /**
      * Plano de áudio (JSON de `audioPlanJson`, ver `core/audio.ts`). Troca ao vivo, sem reiniciar o vídeo,
@@ -250,8 +272,12 @@ class NativePlayer(
 
     @JavascriptInterface fun exitApp() { if (!trusted()) return; main.post { exit() } }
 
-    fun release() {
+    fun release(keepFrame: Boolean = false) {
         generation++
+        if (!keepFrame) {
+            captureGeneration++
+            lastFrameDataUrl = null
+        }
         main.removeCallbacks(ticker)
         player?.let {
             it.removeListener(listener)

@@ -61,6 +61,19 @@ export interface PendingResume {
   entry: ResumeEntry;
 }
 
+/** Estado guardado ao minimizar/ocultar o app durante a reprodução para voltar pausado sem tela preta. */
+export interface SuspendedPlayback {
+  id: string;
+  live: boolean;
+  catchup: boolean;
+  posMs: number;
+  durMs: number;
+  frameUrl: string | null;
+  reopening: boolean;
+  reopenReady: boolean;
+  reopenFailed: boolean;
+}
+
 interface OpenArgs {
   id: string;
   req: PlayRequest;
@@ -68,6 +81,7 @@ interface OpenArgs {
   live: boolean;
   startMs: number;
   preview?: boolean;
+  startPaused?: boolean;
 }
 
 export class PlaybackController implements PlayerPort {
@@ -88,6 +102,7 @@ export class PlaybackController implements PlayerPort {
   /** Escolha prévia do usuário para o próximo item VOD (botão "Continuar"/"Do início"). */
   choice: 'resume' | 'start' | null = null;
   pending: PendingResume | null = null;
+  suspended: SuspendedPlayback | null = null;
   /** Reconexão automática em curso (tentativa 1..N). */
   reconnecting = 0;
   reconnectTotal = 0;
@@ -123,6 +138,12 @@ export class PlaybackController implements PlayerPort {
     d.adapter.on('time', (pos, dur) => this.onTime(pos, dur));
     d.adapter.on('tracks', () => this.notify());
     d.adapter.on('subtitle', cue => { for (const cb of this.subtitleListeners) cb(cue); });
+    d.adapter.on('frame', url => {
+      if (this.suspended && url) {
+        this.suspended.frameUrl = url;
+        this.notify();
+      }
+    });
   }
 
   /** Registra um ouvinte de mudanças; devolve a função que o remove. */
@@ -172,6 +193,12 @@ export class PlaybackController implements PlayerPort {
 
   private onState(s: PlayerState): void {
     const prev = this.state;
+    if (this.suspended && !this.suspended.reopenReady) {
+      this.clearStall();
+      this.state = 'paused';
+      this.notify();
+      return;
+    }
     this.state = s;
     this.clearStall();
     if (s === 'playing') {
@@ -209,6 +236,16 @@ export class PlaybackController implements PlayerPort {
 
   private onError(message: string): void {
     this.clearStall();
+    if (this.suspended && !this.suspended.reopenReady) {
+      this.suspended.reopening = false;
+      this.suspended.reopenReady = false;
+      this.suspended.reopenFailed = true;
+      this.d.adapter.stop(true);
+      this.d.onVideoVisibilityChanged?.(false);
+      this.state = 'paused';
+      this.notify();
+      return;
+    }
     if (this.retryTimer) return;
     this.lastError = message;
     this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, this.hasPlayed);
@@ -433,7 +470,7 @@ export class PlaybackController implements PlayerPort {
     this.currentFormat = formatted ? format : null;
     const url = this.d.net.playbackUrl(altUrlForItem(formatted ?? a.req.url, a.id, this.d.altServers()), ua);
     this.openStarted = this.nowMs();
-    this.lastOpen = a;
+    this.lastOpen = { ...a, startPaused: false };
     this.currentId = a.id;
     this.currentUrl = a.req.url;
     this.live = a.live;
@@ -463,9 +500,17 @@ export class PlaybackController implements PlayerPort {
         bufferMs: snap.settings.buffer_ms,
         bufferTimeoutSec: this.d.core.raw?.buffer_timeout_seconds?.(snap.settings.buffer_ms),
         startMs: a.startMs,
+        startPaused: !!a.startPaused,
         headers: a.req.headers,
         audioPassthrough: snap.settings.audio_passthrough,
       });
+      if (generation === this.openGeneration && this.suspended?.reopening) {
+        this.suspended.reopening = false;
+        this.suspended.reopenReady = this.state !== 'error';
+        this.suspended.reopenFailed = this.state === 'error';
+        this.state = 'paused';
+        this.notify();
+      }
     } catch (e) {
       if (generation === this.openGeneration) this.onError(e instanceof Error ? e.message : String(e));
     }
@@ -484,6 +529,7 @@ export class PlaybackController implements PlayerPort {
     this.choice = null;
     this.pending = null;
     this.pendingArgs = null;
+    this.suspended = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     if (live && !this.catchup && id) this.d.resume.setLastLive(id, snap.session?.channel.name ?? '');
@@ -583,6 +629,7 @@ export class PlaybackController implements PlayerPort {
     this.lastOpen = null;
     this.pending = null;
     this.pendingArgs = null;
+    this.suspended = null;
     this.reconnecting = 0;
     this.state = 'idle';
     this.notify();
@@ -619,6 +666,105 @@ export class PlaybackController implements PlayerPort {
 
   stopPreview(): void {
     if (this.lastOpen?.preview) this.stopAll();
+  }
+
+  /**
+   * App ficou oculto/minimizado: grava progresso, captura o quadro quando possível e fecha toda conexão
+   * ao provedor imediatamente (nenhuma conexão aberta enquanto oculto).
+   */
+  suspendForBackground(): void {
+    if (this.isPreview()) {
+      this.stopPreview();
+      return;
+    }
+    if (this.suspended) {
+      this.openGeneration++;
+      this.clearStall();
+      if (this.d.adapter.suspend) this.d.adapter.suspend();
+      else this.d.adapter.stop(true);
+      this.d.onVideoVisibilityChanged?.(false);
+      this.suspended.reopening = false;
+      this.suspended.reopenReady = false;
+      this.state = 'paused';
+      this.notify();
+      return;
+    }
+    if (!this.lastOpen || !this.currentId || this.pending) return;
+    if (!['playing', 'paused', 'buffering', 'loading'].includes(this.state)) return;
+    const posMs = !this.live || this.catchup
+      ? Math.max(0, this.d.adapter.position() || this.lastPosMs)
+      : 0;
+    const durMs = !this.live || this.catchup
+      ? Math.max(0, this.d.adapter.duration() || this.lastDurMs)
+      : 0;
+    if (!this.live && !this.catchup) this.saveProgress(true, posMs, durMs);
+    const frameUrl = this.d.adapter.captureFrame?.() ?? null;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.clearOfflineWait();
+    this.openGeneration++;
+    this.clearStall();
+    if (this.d.adapter.suspend) this.d.adapter.suspend();
+    else this.d.adapter.stop(true);
+    this.d.onVideoVisibilityChanged?.(false);
+    this.suspended = {
+      id: this.currentId,
+      live: this.live,
+      catchup: this.catchup,
+      posMs,
+      durMs,
+      frameUrl,
+      reopening: false,
+      reopenReady: false,
+      reopenFailed: false,
+    };
+    this.state = 'paused';
+    this.notify();
+  }
+
+  /**
+   * App voltou de minimizado: recolhe quadro capturado (Android) ou, no Tizen AVPlay VOD/série,
+   * reabre PAUSADO na posição salva (prepare + seek sem play, uma só conexão).
+   */
+  resumeFromBackground(): void {
+    const sup = this.suspended;
+    if (!sup) return;
+    this.checkAccess();
+    if (!this.suspended) return;
+    if (!sup.frameUrl) {
+      const late = this.d.adapter.lastFrame?.() ?? null;
+      if (late) sup.frameUrl = late;
+    }
+    if (this.d.adapter.name === 'avplay' && !sup.live && !sup.catchup && this.lastOpen) {
+      sup.reopening = true;
+      sup.reopenReady = false;
+      sup.reopenFailed = false;
+      this.d.onVideoVisibilityChanged?.(true);
+      this.state = 'paused';
+      this.notify();
+      void this.open({ ...this.lastOpen, startMs: sup.posMs, startPaused: true });
+      return;
+    }
+    this.d.onVideoVisibilityChanged?.(false);
+    this.state = 'paused';
+    this.notify();
+  }
+
+  /** Usuário apertou OK / Play no cartão de pausa ao voltar de minimizado. */
+  resumeSuspended(): void {
+    const sup = this.suspended;
+    if (!sup) return;
+    this.suspended = null;
+    if (sup.reopenReady) {
+      this.d.onVideoVisibilityChanged?.(true);
+      this.d.adapter.play();
+      this.notify();
+      return;
+    }
+    const args = this.lastOpen;
+    if (!args) return;
+    void this.open({ ...args, startMs: sup.live ? 0 : sup.posMs, startPaused: false });
+    this.notify();
   }
 
   setRect(r: Rect): void {

@@ -93,6 +93,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   private aspectSignature = '';
   private cached: TrackInfo[] = [];
   private opened = false;
+  private pausedHold = false;
   private generation = 0;
   private quality: (VideoQuality & { sar: number | null }) | null = null;
   private qualityCheckedAt = -Infinity;
@@ -119,6 +120,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   open(url: string, o: OpenOptions): Promise<void> {
     this.flushTeardown();
     this.close();
+    this.pausedHold = !!o.startPaused;
     const generation = ++this.generation;
     const current = () => generation === this.generation;
     const a = this.api;
@@ -135,7 +137,7 @@ export class AvPlayAdapter implements PlayerAdapter {
         a.setListener({
           onbufferingstart: () => { if (current()) { this.bufferingPercent = null; this.setState('buffering'); } },
           onbufferingprogress: (percent) => { if (current() && Number.isFinite(percent)) this.bufferingPercent = Math.max(0, Math.min(100, percent)); },
-          onbufferingcomplete: () => { if (current()) { this.bufferingPercent = null; this.setState('playing'); } },
+          onbufferingcomplete: () => { if (current()) { this.bufferingPercent = null; this.setState(this.pausedHold ? 'paused' : 'playing'); } },
           oncurrentplaytime: (ms) => {
             if (!current()) return;
             if ((this.state === 'playing' || this.state === 'paused') && Date.now() - this.qualityCheckedAt >= 5000) this.refreshAspect();
@@ -165,6 +167,14 @@ export class AvPlayAdapter implements PlayerAdapter {
             try {
               if (o.canStart && !o.canStart()) { this.close(); resolve(); return; }
               if (o.startMs && !o.live) a.seekTo(o.startMs);
+              if (o.startPaused) {
+                this.setState('paused');
+                this.refreshAspect(true);
+                this.cached = this.readTracks();
+                this.ev.emit('tracks', this.cached);
+                resolve();
+                return;
+              }
               a.play();
               this.setState('playing');
               this.refreshAspect(true);
@@ -214,6 +224,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   }
 
   play(): void {
+    this.pausedHold = false;
     try {
       this.api.play();
       this.setState('playing');
@@ -223,6 +234,7 @@ export class AvPlayAdapter implements PlayerAdapter {
   }
 
   pause(): void {
+    this.pausedHold = false;
     try {
       this.api.pause();
       this.setState('paused');
@@ -276,6 +288,7 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   private close(deferred = false): void {
     this.generation++;
+    this.pausedHold = false;
     this.bufferingPercent = null;
     if (!this.opened) return;
     this.opened = false;

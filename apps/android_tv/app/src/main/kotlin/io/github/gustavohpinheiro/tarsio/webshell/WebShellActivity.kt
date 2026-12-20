@@ -217,11 +217,16 @@ open class WebShellActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onPause() {
+        player.captureFrame()
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         voice.onActivityStop()
         web.onPause()
-        player.release()
+        player.release(keepFrame = true)
     }
 
     override fun onStart() {

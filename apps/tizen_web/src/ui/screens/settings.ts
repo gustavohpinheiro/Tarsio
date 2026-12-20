@@ -759,6 +759,22 @@ export class SettingsScreen extends MainScreen {
         rows.push({ label: tr('set.auto_next'), value: this.ctx.prefs().autoNextEpisode !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ autoNextEpisode: this.ctx.prefs().autoNextEpisode === false }); this.refresh(); } });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });
+        const clockMode = this.ctx.prefs().playerClock ?? 'always';
+        const clockModes = ['always', 'live', 'never'] as const;
+        rows.push({
+          label: tr('set.player_clock'),
+          value: tr('set.player_clock_' + clockMode),
+          run: () => {
+            this.ctx.modal.choose(
+              tr('set.player_clock'),
+              clockModes.map((value) => ({ label: tr('set.player_clock_' + value), value, selected: value === clockMode })),
+              (value) => {
+                this.ctx.savePrefs({ playerClock: value });
+                this.refresh();
+              },
+            );
+          },
+        });
         rows.push({ label: tr('set.shortcuts'), value: tr('set.profile_' + detectKeyProfile(this.ctx.core.raw, navigator.userAgent)), run: () => this.shortcuts() });
         rows.push({
           label: tr('set.buffer'),
