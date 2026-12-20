@@ -119,19 +119,21 @@ describe('relay commands from the paired phone', () => {
     expect(received).toHaveLength(2);
   });
 
-  it('drops keys without order, out-of-order or delayed more than 3 s relative to connection start', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(100_000);
+  it('drops keys without order, out-of-order or delayed more than 3 s relative to connection start, surviving Date jumps', async () => {
+    let mono = 100_000, wall = 1_700_000_000_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => mono);
+    vi.spyOn(Date, 'now').mockImplementation(() => wall);
     const { sockets, received, relay } = setup();
     const url = await relay.create();
     const phone1 = await phoneFor(url);
     await deliver(sockets[0], phone1, { type: 'key', key: 'ok' });
     await deliver(sockets[0], phone1, { type: 'key', key: 'up', seq: 1, at: 0 });
     await vi.waitFor(() => expect(received).toHaveLength(1));
-    vi.setSystemTime(101_000);
+    // wall-clock jump (e.g. NTP sync) must not affect key acceptance
+    mono = 101_000; wall += 600_000;
     await deliver(sockets[0], phone1, { type: 'key', key: 'down', seq: 2, at: 1000 });
     await vi.waitFor(() => expect(received).toHaveLength(2));
-    vi.setSystemTime(105_000);
+    mono = 105_000;
     // at=1500 arrived at t=5000 relative to baseline => 3500 ms late (> 3000 ms)
     await deliver(sockets[0], phone1, { type: 'key', key: 'left', seq: 3, at: 1500 });
     // on-time key after a delayed one still succeeds, while an older seq is dropped

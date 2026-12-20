@@ -16,7 +16,7 @@ export const RELAY_KEY_STALE_MS = 3000;
 /** Descarta teclas fora de ordem (seq por sessão) ou atrasadas (> 3 s relativo ao início da conexão). */
 export class RelayKeyGuard {
   private sessions = new Map<string, { lastSeq: number; origin: number }>();
-  accept(m: Record<string, unknown>, session: string, now = Date.now()): boolean {
+  accept(m: Record<string, unknown>, session: string, now = performance.now()): boolean {
     const seq = m.seq, at = m.at;
     if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1) return false;
     if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) return false;

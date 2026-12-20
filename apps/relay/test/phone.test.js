@@ -80,12 +80,14 @@ it('replaces pending text so only the latest value is sent when the queue is bus
   expect(await tv.decrypt(ctx.sockets[0].sent[0])).toEqual({ type: 'text', text: 'terceiro' });
 });
 
-it('resets key sequence and relative timestamp on reconnect', async () => {
-  vi.useFakeTimers();
+it('resets key sequence and relative timestamp on reconnect and ignores Date jumps', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  let mono = 10_000, wall = 1_700_000_000_000;
+  vi.spyOn(performance, 'now').mockImplementation(() => mono);
+  vi.spyOn(Date, 'now').mockImplementation(() => wall);
   const ctx = await load();
-  vi.setSystemTime(10_000);
   await open(ctx);
-  vi.setSystemTime(15_000);
+  mono = 15_000; wall += 600_000;
   ctx.keys[0].click();
   await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
   const tv = await ctx.tv();
@@ -94,13 +96,42 @@ it('resets key sequence and relative timestamp on reconnect', async () => {
   ctx.sockets[0].onclose({ code: 1006, reason: '' });
   vi.advanceTimersByTime(1000);
   await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
-  vi.setSystemTime(30_000);
+  mono = 30_000;
   ctx.sockets[1].readyState = 1;
   ctx.sockets[1].onopen();
-  vi.setSystemTime(30_250);
+  mono = 30_250; wall -= 300_000;
   ctx.keys[1].click();
   await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
   expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'key', key: 'ok', seq: 1, at: 250 });
+});
+
+it('does not lose pending text queued on a new connection when an older task finishes after reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const ctx = await load();
+  await open(ctx);
+  const origEncrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+  let releaseFirst;
+  const gate = new Promise(resolve => { releaseFirst = resolve; });
+  let first = true;
+  vi.spyOn(webcrypto.subtle, 'encrypt').mockImplementation(async (...args) => {
+    if (first) { first = false; await gate; }
+    return origEncrypt(...args);
+  });
+  ctx.element('m3u').value = 'https://example.test/a.m3u'; ctx.element('sendM3u').onclick();
+  await Promise.resolve();
+  ctx.element('text').value = 'old'; ctx.element('sendText').onclick();
+  ctx.sockets[0].readyState = 3;
+  ctx.sockets[0].onclose({ code: 1006, reason: '' });
+  vi.advanceTimersByTime(1000);
+  await vi.waitFor(() => expect(ctx.sockets.length).toBe(2));
+  ctx.sockets[1].readyState = 1;
+  ctx.sockets[1].onopen();
+  ctx.element('text').value = 'new'; ctx.element('sendText').onclick();
+  releaseFirst();
+  await vi.waitFor(() => expect(ctx.sockets[1].sent.length).toBe(1));
+  const tv = await ctx.tv();
+  expect(await tv.decrypt(ctx.sockets[1].sent[0])).toEqual({ type: 'text', text: 'new' });
+  expect(ctx.element('status').textContent).toBe('Connected');
 });
 
 it('drops keys beyond the per-minute budget instead of queueing stale commands', async () => {

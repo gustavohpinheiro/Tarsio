@@ -52,7 +52,7 @@ document.querySelectorAll('[data-i18n-label]').forEach(el => el.setAttribute('ar
 document.documentElement.lang = words[lang] ? lang : 'pt';
 const STORE = 'tarsio.relay.pair.v1', TTL = 90 * 86400000, LIMIT = 100, STALE_KEY_MS = 3000;
 let pair, channel, token, ws, timer, retry, delay = 1000, sendQueue = Promise.resolve(), receiveQueue = Promise.resolve(), stopped = false;
-let connectedAt = 0, keySeq = 0, pendingText = null, textScheduled = false;
+let connectedAt = 0, keySeq = 0, pendingText = null;
 const sent = [];
 let queued = 0;
 function status(text) { $('status').textContent = text; }
@@ -94,7 +94,7 @@ function connect() {
   let activeChannel = channel;
   socket.onopen = () => {
     if (ws !== socket) return;
-    delay = 1000; connectedAt = Date.now(); keySeq = 0;
+    delay = 1000; connectedAt = performance.now(); keySeq = 0;
     activeChannel = channel = makeChannel();
     status(t.connected); link(true);
     timer = setInterval(() => { if (socket.readyState === WebSocket.OPEN) { if (Date.now() - lastPong > 70000) socket.close(); else socket.send('ping'); } }, 30000);
@@ -107,7 +107,7 @@ function connect() {
   };
   socket.onclose = e => {
     if (ws !== socket) return;
-    clearInterval(timer); link(false); pendingText = null; textScheduled = false;
+    clearInterval(timer); link(false); pendingText = null;
     if (e.code === 1008 && (e.reason === 'Revoked' || e.reason === 'Expired')) { stopped = true; pair = null; localStorage.removeItem(STORE); status(t.scan); return; }
     if (!stopped && !document.hidden) { status(t.disconnected); retry = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); }
   };
@@ -122,30 +122,39 @@ function acknowledged(message) {
 // "up" arriving seconds later would move the TV focus unexpectedly. Pending text uses latest-wins.
 function send(message, key = false) {
   if (!ws || ws.readyState !== WebSocket.OPEN || !channel) { status(t.notConnected); return; }
+  const activeWs = ws, activeChannel = channel;
   const isText = message && message.type === 'text';
   if (isText) {
-    pendingText = message;
-    if (textScheduled) return;
-    textScheduled = true;
+    if (pendingText && pendingText.ws === activeWs && pendingText.channel === activeChannel) {
+      pendingText.message = message;
+      return;
+    }
+    pendingText = { message, ws: activeWs, channel: activeChannel };
   }
-  const at = Date.now();
+  const at = performance.now();
   if (key && budget() + queued >= LIMIT) { status(t.tooFast); return; }
   const payload = key ? { ...message, seq: ++keySeq, at: Math.max(0, at - connectedAt) } : message;
-  const activeWs = ws, activeChannel = channel;
   queued++;
   sendQueue = sendQueue.then(async () => {
-    if (key && Date.now() - at > STALE_KEY_MS) return;
-    const body = isText ? (() => { const next = pendingText; pendingText = null; textScheduled = false; return next; })() : payload;
+    if (key && performance.now() - at > STALE_KEY_MS) return;
+    if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) {
+      if (pendingText && pendingText.ws === activeWs && pendingText.channel === activeChannel) pendingText = null;
+      if (isText || key) return;
+      throw Error('closed');
+    }
+    const body = isText ? (() => {
+      if (!pendingText || pendingText.ws !== activeWs || pendingText.channel !== activeChannel) return null;
+      const next = pendingText.message; pendingText = null; return next;
+    })() : payload;
     if (!body) return;
-    if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
     for (const frame of await activeChannel.encrypt(body)) {
       if (budget() >= LIMIT) await new Promise(resolve => setTimeout(resolve, Math.max(0, 61000 - (Date.now() - sent[0]))));
       budget();
-      if (key && Date.now() - at > STALE_KEY_MS) return;
+      if (key && performance.now() - at > STALE_KEY_MS) return;
       if (ws !== activeWs || channel !== activeChannel || ws.readyState !== WebSocket.OPEN || !pair) throw Error('closed');
       activeWs.send(frame); sent.push(Date.now());
     }
-  }).catch(() => { if (!stopped) status(t.disconnected); }).then(() => { queued--; });
+  }).catch(() => { if (!stopped && ws === activeWs) status(t.disconnected); }).then(() => { queued--; });
 }
 document.querySelectorAll('[data-key]').forEach(el => el.addEventListener('click', () => send({ type: 'key', key: el.dataset.key }, true)));
 const sendText = () => send({ type: 'text', text: $('text').value });
@@ -153,6 +162,6 @@ $('sendText').onclick = sendText;
 $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); sendText(); } });
 $('sendM3u').onclick = () => { const value = $('m3u').value; if (!pair?.upload && !/^https?:\/\//i.test(value)) { status(t.needUrl); return; } send({ type: 'source', kind: 'm3u', value }); };
 $('sendXtream').onclick = () => send({ type: 'source', kind: 'xtream', url: $('url').value, username: $('username').value, password: $('password').value });
-$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; textScheduled = false; channel = null; localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
+$('forget').onclick = () => { stopped = true; clearTimeout(retry); clearInterval(timer); pendingText = null; channel = null; localStorage.removeItem(STORE); pair = null; link(false); if (ws) ws.close(); status(t.scan); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (ws) ws.close(); } else if (pair && !stopped && (!ws || ws.readyState > 1)) connect(); });
 initialize().catch(() => status(t.scan));
