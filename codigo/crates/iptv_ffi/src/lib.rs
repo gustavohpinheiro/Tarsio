@@ -10,7 +10,7 @@ mod web;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use iptv_app::i18n::{self, Lang};
@@ -94,8 +94,10 @@ pub struct Engine {
     web_unlocked: AtomicU64,
     /// Revisão do progresso de retomada (muda a cada gravação/limpeza de `progress`).
     progress_revision: AtomicU64,
-    /// Casco web fino: chaves de título por fonte/geração e listas agrupadas já calculadas.
-    web_versions: Mutex<web::versions::VersionCache>,
+    /// Casco web fino: índice persistido de repetidos, cursores, irmãs e progresso.
+    web_versions: Arc<Mutex<web::versions::VersionCache>>,
+    /// Sinaliza trabalho em segundo plano do índice de versões (`> 0` = montando).
+    versions_cond: Arc<(Mutex<usize>, Condvar)>,
 }
 
 /// Mudança de acesso em andamento no motor. Ao ser criada invalida os tickets em voo; ao ser
@@ -566,7 +568,7 @@ impl Engine {
         if let Some(u) = legacy_epg.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let _ = rt.write(|st| st.migrate_legacy_epg_url(Some(u)));
         }
-        Ok(Arc::new(Self {
+        let engine = Arc::new(Self {
             anonymous: AtomicBool::new(false),
             rt,
             data_dir: dir,
@@ -578,8 +580,11 @@ impl Engine {
             access_gate: Mutex::new(()),
             web_unlocked: AtomicU64::new(0),
             progress_revision: AtomicU64::new(0),
-            web_versions: Mutex::default(),
-        }))
+            web_versions: Arc::default(),
+            versions_cond: Arc::new((Mutex::new(0), Condvar::new())),
+        });
+        engine.ensure_versions_bg();
+        Ok(engine)
     }
 
     // ------------------------------------------------------------ estado e eventos
@@ -761,6 +766,7 @@ impl Engine {
         self.rt.import_m3u_bytes(&source, &bytes)?;
         self.rt.reload_sources()?;
         self.after_source_added();
+        self.ensure_versions_bg();
         Ok(id)
     }
 
@@ -3029,7 +3035,6 @@ impl Engine {
             Ok(())
         })?;
         access_change.changed = true;
-        self.forget_web_caches();
         Ok(())
     }
 
@@ -3052,7 +3057,6 @@ impl Engine {
             }
             Ok(())
         })?;
-        self.forget_web_caches();
         Ok(())
     }
 
@@ -3219,8 +3223,28 @@ impl Engine {
 
     /// Espera os trabalhos em segundo plano terminarem (testes).
     pub fn wait_idle(&self, timeout_ms: u64) -> bool {
-        self.rt
-            .wait_idle(std::time::Duration::from_millis(timeout_ms))
+        let start = std::time::Instant::now();
+        let deadline = std::time::Duration::from_millis(timeout_ms);
+        if !self.rt.wait_idle(deadline) {
+            return false;
+        }
+        self.ensure_versions_bg();
+        let rem = deadline.saturating_sub(start.elapsed());
+        let (lock_bg, cv) = &*self.versions_cond;
+        let mut guard = lock_bg.lock().unwrap_or_else(|e| e.into_inner());
+        let wait_start = std::time::Instant::now();
+        while *guard > 0 {
+            let left = rem.saturating_sub(wait_start.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            let (g, res) = cv.wait_timeout(guard, left).unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            if res.timed_out() && *guard > 0 {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -3246,11 +3270,10 @@ impl Engine {
             Ok(())
         })?;
         access_change.changed = true;
-        self.forget_web_caches();
         Ok(())
     }
 
-    /// Casco web fino: bloqueia ou desbloqueia pares explícitos `(fonte, tipo, id cru)` em todas as fontes selecionadas.
+    /// Casco web fino: bloqueia ou desbloqueia pares explícitos `(fonte, tipo, id cru)` em todas as fontes cadastradas.
     pub(crate) fn web_set_category_locked_targets(&self, targets: &[(String, CategoryKind, String)], lock_it: bool) -> Res<()> {
         let access_gate = lock(&self.access_gate);
         let mut access_change = self.begin_access_change(lock_it, access_gate)?;
@@ -3265,7 +3288,6 @@ impl Engine {
             Ok::<_, iptv_store::StoreError>(())
         })?;
         access_change.changed = true;
-        self.forget_web_caches();
         Ok(())
     }
 

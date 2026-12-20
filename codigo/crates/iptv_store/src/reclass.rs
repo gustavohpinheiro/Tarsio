@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use iptv_core::episode::{classify, extension_of, series_key, EntryClass};
 use iptv_core::m3u::stable_id;
 use iptv_core::m3u_catalog::{episode_id_for, series_id_for};
+use iptv_core::model::CategoryKind;
+use iptv_core::versions::stable_tkey;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
@@ -119,8 +121,8 @@ impl Store {
                     tx.prepare_cached(
                         "INSERT OR IGNORE INTO vod
                          (source_id, generation, id, position, title, cover, cover_pfx, container,
-                          category_id, url, url_pfx, rkey)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                          category_id, url, url_pfx, rkey, tkey)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                     )?
                     .execute(params![
                         source_id,
@@ -134,7 +136,8 @@ impl Store {
                         row.category_id,
                         row.url,
                         row.url_pfx,
-                        rkey(&row.name)
+                        rkey(&row.name),
+                        stable_tkey(CategoryKind::Vod, &row.name, None)
                     ])?;
                     vod_pos += 1;
                     stats.movies += 1;
@@ -152,8 +155,8 @@ impl Store {
                         tx.prepare_cached(
                             "INSERT OR IGNORE INTO series
                              (source_id, generation, id, position, title, cover, cover_pfx,
-                              category_id, rkey)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                              category_id, rkey, tkey)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                         )?
                         .execute(params![
                             source_id,
@@ -164,7 +167,8 @@ impl Store {
                             row.logo,
                             row.logo_pfx,
                             row.category_id,
-                            rkey(&name)
+                            rkey(&name),
+                            stable_tkey(CategoryKind::Series, &name, None)
                         ])?;
                         series_pos += 1;
                         stats.series += 1;
@@ -254,9 +258,62 @@ impl Store {
         Ok(stats)
     }
 
+    /// Preenche em lote incremental a coluna `tkey` em bancos migrados da versão <= 13 (`needs_tkey`).
+    /// Devolve `true` quando não restam linhas pendentes.
+    pub fn backfill_tkey_step(&mut self, limit: usize) -> Result<bool> {
+        if self.get_setting("needs_tkey")?.as_deref() != Some("1") {
+            return Ok(true);
+        }
+        let lim = limit.max(1) as i64;
+        let tx = self.conn.transaction()?;
+        let mut left = lim;
+        let mut updated = 0usize;
+        {
+            let batch: Vec<(String, i64, String, String, Option<i32>)> = {
+                let mut st = tx.prepare(
+                    "SELECT source_id, generation, id, title, year FROM vod WHERE tkey IS NULL LIMIT ?1",
+                )?;
+                let rows = st.query_map([left], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut up = tx.prepare(
+                "UPDATE vod SET tkey = ?1 WHERE source_id = ?2 AND generation = ?3 AND id = ?4",
+            )?;
+            for (src, gen, id, title, year) in &batch {
+                let tk = stable_tkey(CategoryKind::Vod, title, *year);
+                up.execute(params![tk, src, gen, id])?;
+                updated += 1;
+            }
+            left -= batch.len() as i64;
+        }
+        if left > 0 {
+            let batch: Vec<(String, i64, String, String)> = {
+                let mut st = tx.prepare(
+                    "SELECT source_id, generation, id, title FROM series WHERE tkey IS NULL LIMIT ?1",
+                )?;
+                let rows = st.query_map([left], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            let mut up = tx.prepare(
+                "UPDATE series SET tkey = ?1 WHERE source_id = ?2 AND generation = ?3 AND id = ?4",
+            )?;
+            for (src, gen, id, title) in &batch {
+                let tk = stable_tkey(CategoryKind::Series, title, None);
+                up.execute(params![tk, src, gen, id])?;
+                updated += 1;
+            }
+        }
+        let done = updated == 0;
+        if done {
+            tx.execute("DELETE FROM settings WHERE key = 'needs_tkey'", [])?;
+        }
+        tx.commit()?;
+        Ok(done)
+    }
+
     /// Há passos longos pendentes depois de uma migração (reclassificação, índice, compactação)?
     pub fn has_pending_upgrades(&self) -> bool {
-        ["needs_reclass", "needs_fts", "needs_optimize"]
+        ["needs_reclass", "needs_fts", "needs_optimize", "needs_tkey"]
             .iter()
             .any(|k| matches!(self.get_setting(k), Ok(Some(v)) if v == "1"))
     }
@@ -296,6 +353,9 @@ impl Store {
             }
             self.conn
                 .execute("DELETE FROM settings WHERE key = 'needs_fts'", [])?;
+        }
+        if self.get_setting("needs_tkey")?.as_deref() == Some("1") {
+            while !self.backfill_tkey_step(5000)? {}
         }
         if self.get_setting("needs_optimize")?.as_deref() == Some("1") {
             let _ = self.optimize_after_import();

@@ -396,6 +396,17 @@ CREATE TABLE item_taste (
 CREATE INDEX idx_item_taste_seen ON item_taste (seen_at);
 ";
 
+/// Migração 14: chave `tkey` persistida em `vod`/`series` para agrupamento de versões sem varredura em Rust.
+/// Linhas antigas ficam com `tkey IS NULL` e são preenchidas em lotes incrementais (`needs_tkey`).
+const V14_TKEY_VERSOES: &str = "
+ALTER TABLE vod ADD COLUMN tkey INTEGER;
+ALTER TABLE series ADD COLUMN tkey INTEGER;
+CREATE INDEX idx_vod_tkey ON vod (source_id, generation, tkey, position) WHERE tkey IS NOT NULL AND tkey != 0;
+CREATE INDEX idx_series_tkey ON series (source_id, generation, tkey, position) WHERE tkey IS NOT NULL AND tkey != 0;
+INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'needs_tkey', '1' WHERE EXISTS (SELECT 1 FROM vod) OR EXISTS (SELECT 1 FROM series);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -411,6 +422,7 @@ pub const MIGRATIONS: &[&str] = &[
     V11_IMDB_IDS,
     V12_EPG_SCANS,
     V13_GOSTO_POR_TITULO,
+    V14_TKEY_VERSOES,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.
@@ -429,6 +441,7 @@ const HOOKS: &[Option<Hook>] = &[
     None,
     None,
     Some(crate::taste::backfill),
+    None,
 ];
 
 /// Versão mais recente do esquema.

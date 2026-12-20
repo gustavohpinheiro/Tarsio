@@ -44,13 +44,15 @@ export class Core {
     return JSON.parse(this.raw.categories(kind)) as CategoryInfo[];
   }
 
-  page(kind: Kind, category: string, offset: number, limit: number): Page {
-    return JSON.parse(this.raw.items_page(kind, category, offset, limit)) as Page;
+  page(kind: Kind, category: string, offset: number, limit: number, cursor?: string): Page {
+    const s = cursor ? this.raw.items_page(kind, category, offset, limit, cursor) : this.raw.items_page(kind, category, offset, limit);
+    return JSON.parse(s) as Page;
   }
 
   /** Página com ordem por nota do IMDb (`rating`) e nota mínima x10. */
-  pageSorted(kind: Kind, category: string, offset: number, limit: number, sort: string, min10: number): Page {
-    return JSON.parse(this.raw.items_page_sorted(kind, category, offset, limit, sort, min10)) as Page;
+  pageSorted(kind: Kind, category: string, offset: number, limit: number, sort: string, min10: number, cursor?: string): Page {
+    const s = cursor ? this.raw.items_page_sorted(kind, category, offset, limit, sort, min10, cursor) : this.raw.items_page_sorted(kind, category, offset, limit, sort, min10);
+    return JSON.parse(s) as Page;
   }
 
   item(id: string): Item | null {

@@ -17,6 +17,29 @@ pub fn title_key(kind: CategoryKind, title: &str, year: Option<i32>) -> Option<(
     (!normalized.is_empty()).then_some((kind, normalized, year))
 }
 
+/// Chave de agrupamento persistida no SQLite (FNV-1a 64 bits com bit 0 ligado -> nunca zero).
+/// Devolve `0` quando não há chave (sem ano ou título discordando). Estável entre versões do compilador.
+pub fn stable_tkey(kind: CategoryKind, title: &str, year: Option<i32>) -> i64 {
+    let Some((k, norm, y)) = title_key(kind, title, year) else {
+        return 0;
+    };
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&[match k {
+        CategoryKind::Live => 1,
+        CategoryKind::Vod => 2,
+        CategoryKind::Series => 3,
+    }]);
+    mix(norm.as_bytes());
+    mix(&y.to_le_bytes());
+    (h | 1) as i64
+}
+
 /// Chave de agrupamento da versão compacta: 8 bytes por item em vez de uma `String` por título.
 /// Só serve para achar candidatos; quem agrupa de fato confere a chave exata (`split_exact`),
 /// então uma colisão de hash nunca junta títulos diferentes.

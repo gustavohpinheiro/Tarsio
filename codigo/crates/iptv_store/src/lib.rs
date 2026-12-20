@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iptv_core::model::{CategoryKind, Source, SourceKind};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-pub use catalog::{Catalog, Cursor, CursorPage, PageOpts, RefreshStats};
+pub use catalog::{Catalog, Cursor, CursorPage, MultiSourceScope, PageOpts, RefreshStats};
 pub use epg_robusto::{ChannelBinding, TopicGuidePage, TopicProgrammeRow};
 pub use error::{Result, StoreError};
 pub use extras::{RecentItem, VodProgressRow};
@@ -115,6 +115,19 @@ impl Store {
     /// [`Store::run_pending_upgrades`] (o executor os roda numa thread, sem travar a abertura).
     pub fn open_deferred(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Connection::open(path)?)
+    }
+
+    /// Conexão somente-leitura para consultas em segundo plano sem disputar o leitor da UI (WAL).
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        extras::register_functions(&conn)?;
+        Ok(Self {
+            conn,
+            record_taste: true,
+            recommendation_cache: std::sync::Mutex::new(None),
+        })
     }
 
     /// Banco em memória (testes, modo efêmero). Sem WAL.

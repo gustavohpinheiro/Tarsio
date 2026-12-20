@@ -585,8 +585,8 @@ export class App implements Ctx {
     // cache offline primeiro; depois atualiza o que faltar ou estiver vencido
     const loadCatalog = () => {
     if (thin) {
-      // catálogo no SQLite nativo: nada a restaurar nem a indexar na página (sem IndexedDB, wasm ou Workers)
-      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.screenKey = ''; this.refresh(); };
+      // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM
+      (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); };
       this.bootCatalogReady = true;
       this.bootReady = true;
       this.refresh();
@@ -1392,15 +1392,26 @@ export class App implements Ctx {
   private prepareAccess(): void {
     const step = this.core.raw.prepare_access_step;
     if (!step || this.accessPreparing) return;
+    const wasVersionsReady = !!this.core.snapshot().versions_ready;
+    if (step.call(this.core.raw, 64)) {
+      if (!wasVersionsReady && this.core.snapshot().versions_ready) this.refresh();
+      return;
+    }
     this.accessPreparing = true;
     const run = async () => {
       try {
         let done = false;
         while (!done) {
-          await tick();
-          const start = performance.now();
-          do { done = step.call(this.core.raw, 32); } while (!done && performance.now() - start < 8);
+          if (isThinShell()) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 30));
+            done = step.call(this.core.raw, 64);
+          } else {
+            await tick();
+            const start = performance.now();
+            do { done = step.call(this.core.raw, 64); } while (!done && performance.now() - start < 8);
+          }
         }
+        if (!wasVersionsReady && this.core.snapshot().versions_ready) this.refresh();
       } finally { this.accessPreparing = false; }
     };
     void run().catch(() => { /* consultas preservam a verificação direta */ });

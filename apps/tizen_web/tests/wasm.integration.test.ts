@@ -41,6 +41,7 @@ interface Eng {
   favorite_folder_items(id: string): string;
   set_favorites_batch(ids: string, on: boolean): void;
   load_m3u(id: string, bytes: Uint8Array, base?: string | null): string;
+  prepare_access_step(budget: number): boolean;
   counts(): string;
   categories(kind: string): string;
   organize_categories(source: string, kind: string, hidden: boolean): string;
@@ -207,6 +208,8 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const e = new Engine();
     e.load_m3u('a', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) HD\nhttp://x/movie/a.mp4\n'), null);
     e.load_m3u('b', new TextEncoder().encode('#EXTM3U\n#EXTINF:-1 group-title="F",Filme (2020) DUB\nhttp://x/movie/b.mp4\n'), null);
+    expect(JSON.parse(e.items_page('vod', '', 0, 10)).total).toBe(2);
+    while (!e.prepare_access_step(256)) {}
     const first = JSON.parse(e.items_page('vod', '', 0, 10));
     expect(first.total).toBe(1);
     const versions = JSON.parse(e.versions(first.items[0].id)) as { id: string }[];

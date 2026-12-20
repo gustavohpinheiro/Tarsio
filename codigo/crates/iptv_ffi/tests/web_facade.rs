@@ -350,6 +350,7 @@ fn engine_with_two_lists() -> (tempfile::TempDir, Arc<Engine>, String, String) {
     let a = e.add_source_m3u_bytes("A".into(), list_of("a.invalid", &["Filme Bom (2020) HD", "So em A (2019)", "Filme Raro (2018)", "Filme Bom (2020) 4K"])).unwrap();
     let b = e.add_source_m3u_bytes("B".into(), list_of("b.invalid", &["Filme Bom (2020) DUB", "So em B (2021)"])).unwrap();
     e.set_active_source(a.clone());
+    assert!(e.wait_idle(20_000));
     (dir, e, a, b)
 }
 
@@ -385,11 +386,13 @@ fn grade_agrupa_titulos_iguais_entre_listas_e_na_mesma_lista() {
     // desligar a lista B tira a versão dela e o título só dela
     assert_eq!(call(&e, "source_enabled", &format!(r#"["{b}"]"#)), "b1");
     assert_eq!(call(&e, "set_source_enabled", &format!(r#"["{b}",false]"#)), "u");
+    assert!(e.wait_idle(20_000));
     assert_eq!(call(&e, "source_enabled", &format!(r#"["{b}"]"#)), "b0");
     let only_a = json(&e, "items_page", r#"["vod","",0,10]"#);
     assert_eq!(only_a["total"], 3);
     assert_eq!(names(&only_a), ["Filme Bom (2020) HD", "So em A (2019)", "Filme Raro (2018)"]);
     assert_eq!(call(&e, "set_source_enabled", &format!(r#"["{b}",true]"#)), "u");
+    assert!(e.wait_idle(20_000));
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 4);
     let _ = a;
 }
@@ -450,20 +453,20 @@ fn versoes_oferecem_a_proxima_fonte_igual_ao_wasm() {
 fn dedup_incremental_so_refaz_o_hash_da_lista_atualizada() {
     let (dir, e, a, b) = engine_with_two_lists();
     let scans = |e: &Engine| call(e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
-    assert_eq!(scans(&e), 0, "nada varrido antes da primeira grade");
+    let initial = scans(&e);
+    assert_eq!(initial, 4, "uma verificação por lista e tipo (vod/series)");
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 4);
-    assert_eq!(scans(&e), 2, "uma varredura por lista");
     // outras páginas, busca e versões reaproveitam
     json(&e, "items_page", r#"["vod","",1,2]"#);
     json(&e, "search", r#"["filme",20]"#);
-    assert_eq!(scans(&e), 2);
-    // atualizar só a lista B (arquivo novo + geração nova): só B é varrida de novo, e o resultado muda
+    assert_eq!(scans(&e), initial);
+    // atualizar só a lista B (arquivo novo + geração nova): só B é verificada de novo, e o resultado muda
     let file = dir.path().join("lists").join(format!("{b}.m3u"));
     std::fs::write(&file, list_of("b.invalid", &["Filme Bom (2020) DUB", "So em B (2021)", "Filme Raro (2018) LEG"])).unwrap();
     e.refresh_source(b.clone());
     assert!(e.wait_idle(20_000));
     let page = json(&e, "items_page", r#"["vod","",0,10]"#);
-    assert_eq!(scans(&e), 3, "A reaproveitada pela geração; só B refeita");
+    assert_eq!(scans(&e), initial + 2, "A reaproveitada pela geração; só B refeita");
     assert_eq!(page["total"], 4, "Filme Raro de B agora agrupa com o de A");
     let _ = a;
 }
@@ -512,6 +515,7 @@ fn series_iguais_em_duas_listas_tambem_viram_um_objeto() {
     let a = e.add_source_m3u_bytes("A".into(), list("a.invalid", "")).unwrap();
     e.add_source_m3u_bytes("B".into(), list("b.invalid", "")).unwrap();
     e.set_active_source(a);
+    assert!(e.wait_idle(20_000));
     let page = json(&e, "items_page", r#"["series","",0,10]"#);
     // "Serie Boa" (2019) nas duas listas é um objeto só; "Outra Serie" (sem ano) nunca junta
     let titles = names(&page);
@@ -682,6 +686,7 @@ fn m3_mudar_notas_imdb_e_invalidate_recomputam_dedup_por_nota() {
     let a = e.add_source_m3u_bytes("A".into(), list_of("a.invalid", &["Filme Alfa (2020) HD", "Filme Bom (2020) HD"])).unwrap();
     e.add_source_m3u_bytes("B".into(), list_of("b.invalid", &["Filme Bom (2020) DUB"])).unwrap();
     e.set_active_source(a);
+    assert!(e.wait_idle(20_000));
 
     // Antes de ter notas no banco: filtro por nota >= 7.0 devolve 0 (e isso entra no cache)
     let before = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",70]"#);
@@ -749,6 +754,7 @@ fn menores_remocao_fonte_desconhecido_continue_paginado_e_ids_iguais() {
     let a = e.add_source_m3u_bytes("A".into(), same_m3u_a.as_bytes().to_vec()).unwrap();
     let b = e.add_source_m3u_bytes("B".into(), same_m3u_b.as_bytes().to_vec()).unwrap();
     e.set_active_source(a.clone());
+    assert!(e.wait_idle(20_000));
 
     // Minor 2: version_siblings de desconhecido ou bloqueado devolve [] (igual ao wasm)
     assert_eq!(json(&e, "version_siblings", r#"["nao-existe"]"#), Value::Array(vec![]));
@@ -764,12 +770,22 @@ fn menores_remocao_fonte_desconhecido_continue_paginado_e_ids_iguais() {
     assert_eq!(call(&e, "set_category_locked", r#"["Filmes",false]"#), "u");
     assert_eq!(call(&e, "lock_now", "[]"), "u");
 
-    // Minor 7: mesmo id bruto em duas listas (filme com mesma URL e série com mesmo nome+ano)
+    // Minor 7 e estabilidade de ids:
+    // - Séries com servidores distintos usam `vsrc:` estável por ordem de `source_id` (não muda ao trocar a fonte ativa)
+    // - Filmes M3U com a mesma URL têm o mesmo id sem `vsrc:` (progresso salvo não se perde ao desligar/trocar a ativa)
     let serie_id_a = json(&e, "items_page", r#"["series","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
     let serie_vers = json(&e, "versions", &format!(r#"["{serie_id_a}"]"#));
     assert_eq!(serie_vers.as_array().unwrap().len(), 2);
     let serie_id_b = serie_vers.as_array().unwrap().iter().find(|v| v["source"] == b.as_str()).unwrap()["id"].as_str().unwrap().to_string();
-    assert_ne!(serie_id_a, serie_id_b, "segunda fonte precisa de id qualificado para não colidir no web_lookup");
+    assert_ne!(serie_id_a, serie_id_b, "segunda fonte de série precisa de id qualificado para abrir os episódios certos");
+    e.set_active_source(b.clone());
+    assert!(e.wait_idle(20_000));
+    let serie_vers_reordered = json(&e, "versions", &format!(r#"["{serie_id_b}"]"#));
+    let serie_id_a2 = serie_vers_reordered.as_array().unwrap().iter().find(|v| v["source"] == a.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(serie_id_a2, serie_id_a, "vsrc: não pode depender da fonte ativa");
+    e.set_active_source(a.clone());
+    assert!(e.wait_idle(20_000));
+
     let ep_a = json(&e, "series_info", &format!(r#"["{serie_id_a}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
     let ep_b = json(&e, "series_info", &format!(r#"["{serie_id_b}"]"#))["seasons"][0]["episodes"][0]["id"].as_str().unwrap().to_string();
     assert_ne!(ep_a, ep_b, "series_info na versão B precisa devolver o episódio da lista B");
@@ -780,8 +796,12 @@ fn menores_remocao_fonte_desconhecido_continue_paginado_e_ids_iguais() {
     let filme_vers = json(&e, "versions", &format!(r#"["{filme_igual_a}"]"#));
     assert_eq!(filme_vers.as_array().unwrap().len(), 2);
     let filme_igual_b = filme_vers.as_array().unwrap().iter().find(|v| v["source"] == b.as_str()).unwrap()["id"].as_str().unwrap().to_string();
-    assert_ne!(filme_igual_a, filme_igual_b);
-    assert_eq!(json(&e, "version_siblings", &format!(r#"["{filme_igual_a}"]"#)), serde_json::json!([filme_igual_b.clone()]));
+    assert_eq!(filme_igual_a, filme_igual_b, "cópia com mesmo id M3U (mesma URL) é o mesmo item, sem vsrc:");
+    save(&e, &a, &filme_igual_a, 33);
+    e.set_active_source(b.clone());
+    assert_eq!(json(&e, "item", &format!(r#"["{filme_igual_a}"]"#))["pos"], 33);
+    e.set_active_source(a.clone());
+    assert!(e.wait_idle(20_000));
     assert!(json(&e, "playback_request", &format!(r#"["{filme_igual_b}"]"#))["url"].as_str().unwrap().contains("77.mp4"));
 
     // Minor 6: remove_progress e restore_progress via fachada web
@@ -812,6 +832,86 @@ fn menores_remocao_fonte_desconhecido_continue_paginado_e_ids_iguais() {
 }
 
 #[test]
+fn b1_bloquear_com_b_desligada_e_categoria_nova_herdada() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list_a = "#EXTM3U\n#EXTINF:-1 group-title=\"Livres\",Filme Livre (2020)\nhttp://a.invalid/movie/1.mp4\n#EXTINF:-1 group-title=\"Adultos\",Proibido A (2020)\nhttp://a.invalid/movie/2.mp4\n";
+    let list_b = "#EXTM3U\n#EXTINF:-1 group-title=\"Livres\",Livre B (2021)\nhttp://b.invalid/movie/1.mp4\n#EXTINF:-1 group-title=\"Adultos\",Proibido B (2021)\nhttp://b.invalid/movie/2.mp4\n";
+
+    // Cenário 1: bloqueia "Adultos" com B desligada, depois liga B -> "Adultos" de B continua bloqueado na grade "todos"
+    let a = e.add_source_m3u_bytes("A".into(), list_a.as_bytes().to_vec()).unwrap();
+    let b = e.add_source_m3u_bytes("B".into(), list_b.as_bytes().to_vec()).unwrap();
+    e.set_active_source(a.clone());
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "set_source_enabled", &format!(r#"["{b}",false]"#)), "u");
+    assert_eq!(call(&e, "set_category_locked", r#"["Adultos",true]"#), "u");
+    assert_eq!(call(&e, "set_source_enabled", &format!(r#"["{b}",true]"#)), "u");
+    assert!(e.wait_idle(20_000));
+    let titles = names(&json(&e, "items_page", r#"["vod","",0,20]"#));
+    assert!(!titles.iter().any(|t| t.contains("Proibido")), "B1 vazou com B desligada ao bloquear: {titles:?}");
+    assert_eq!(json(&e, "items_page", r#"["vod","Adultos",0,10]"#)["locked"], true);
+
+    // Cenário 2: adiciona uma nova fonte C que contém "Adultos" (categoria nova herda `locked` na importação)
+    let list_c = "#EXTM3U\n#EXTINF:-1 group-title=\"Adultos\",Proibido C (2022)\nhttp://c.invalid/movie/3.mp4\n";
+    let _c = e.add_source_m3u_bytes("C".into(), list_c.as_bytes().to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let titles_with_c = names(&json(&e, "items_page", r#"["vod","",0,20]"#));
+    assert!(!titles_with_c.iter().any(|t| t.contains("Proibido C")), "categoria nova de C não herdou locked: {titles_with_c:?}");
+}
+
+#[test]
+fn desempenho_nao_espera_versoes_cursor_e_unlock_sem_limpar() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let mut a_m3u = String::from("#EXTM3U\n");
+    for i in 0..8 {
+        a_m3u.push_str(&format!("#EXTINF:-1 group-title=\"G\",Filme {i} (2020) HD\nhttp://a.invalid/movie/{i}.mp4\n"));
+    }
+    a_m3u.push_str("#EXTINF:-1 group-title=\"Adulto\",Restrito (2020)\nhttp://a.invalid/movie/99.mp4\n");
+    let b_m3u = "#EXTM3U\n#EXTINF:-1 group-title=\"G\",Filme 0 (2020) DUB\nhttp://b.invalid/movie/0.mp4\n";
+    let a = e.add_source_m3u_bytes("A".into(), a_m3u.into_bytes()).unwrap();
+    let _b = e.add_source_m3u_bytes("B".into(), b_m3u.as_bytes().to_vec()).unwrap();
+    e.set_active_source(a);
+    assert!(e.wait_idle(20_000));
+
+    // Enquanto `versions_ready` for true, paginação por cursor percorre todos os 9 itens únicos em blocos de 3 sem repetir ninguém
+    let mut collected = Vec::new();
+    let mut cursor = String::new();
+    let mut offset = 0usize;
+    loop {
+        let args = if cursor.is_empty() {
+            format!(r#"["vod","", {offset}, 3]"#)
+        } else {
+            format!(r#"["vod","", {offset}, 3, "{cursor}"]"#)
+        };
+        let p = json(&e, "items_page", &args);
+        assert_eq!(p["total"], 9);
+        let chunk = names(&p);
+        offset += chunk.len();
+        collected.extend(chunk);
+        match p.get("next").and_then(Value::as_str) {
+            Some(c) => cursor = c.to_string(),
+            None => break,
+        }
+    }
+    assert_eq!(collected.len(), 9);
+    assert_eq!(collected.iter().filter(|t| t.starts_with("Filme 0")).count(), 1);
+
+    // Unlock, wrong PIN e lock_now NÃO limpam o índice de fontes nem o contador de varreduras
+    let scans = |e: &Engine| call(e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+    let before_scans = scans(&e);
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "set_category_locked", r#"["Adulto",true]"#), "u");
+    assert_eq!(call(&e, "unlock", r#"["0000"]"#), "b0");
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,20]"#)["total"], 9);
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    assert_eq!(json(&e, "items_page", r#"["vod","",0,20]"#)["total"], 8);
+    assert_eq!(json(&e, "snapshot_json", "[]")["versions_ready"], true);
+    assert_eq!(scans(&e), before_scans);
+}
+
+#[test]
 #[ignore = "benchmark em release com 300 mil filmes"]
 fn bench_dedup_300k_filmes() {
     let build = |host: &str, unique_start: usize, shared: usize, unique: usize| {
@@ -832,24 +932,37 @@ fn bench_dedup_300k_filmes() {
     let b = e.add_source_m3u_bytes("B".into(), build("b.invalid", 200_000, 20_000, 130_000).into_bytes()).unwrap();
     e.set_active_source(a.clone());
 
+    // 1. Primeira grade imediata (cold, não espera o agrupamento em segundo plano): meta <= 150 ms
     let t0 = std::time::Instant::now();
-    let p1 = json(&e, "items_page", r#"["vod","",0,30]"#);
+    let p_cold = json(&e, "items_page", r#"["vod","",0,30]"#);
     let cold_default = t0.elapsed();
-    assert_eq!(p1["total"], 280_000);
+    assert_eq!(p_cold["items"].as_array().unwrap().len(), 30);
 
+    // 2. Espera o índice de versões terminar em segundo plano e redesenha com dedup (280 000 objetos)
+    let t_bg = std::time::Instant::now();
+    assert!(e.wait_idle(60_000));
+    let bg_ready = t_bg.elapsed();
+    let t_dedup = std::time::Instant::now();
+    let p1 = json(&e, "items_page", r#"["vod","",0,30]"#);
+    let dedup_default = t_dedup.elapsed();
+    assert_eq!(p1["total"], 280_000);
+    let cur1 = p1["next"].as_str().unwrap().to_string();
+
+    // 3. Próxima página por cursor (sem OFFSET)
     let t1 = std::time::Instant::now();
-    let p2 = json(&e, "items_page", r#"["vod","",50000,30]"#);
-    let warm_default = t1.elapsed();
+    let p2 = json(&e, "items_page", &format!(r#"["vod","",30,30,"{cur1}"]"#));
+    let cursor_default = t1.elapsed();
     assert_eq!(p2["items"].as_array().unwrap().len(), 30);
 
+    // 4. Ordem por nota + página seguinte por cursor
     let t2 = std::time::Instant::now();
     let p_rat = json(&e, "items_page_sorted", r#"["vod","",0,30,"rating",0]"#);
     let cold_rating = t2.elapsed();
     assert_eq!(p_rat["total"], 280_000);
-
+    let rat_cur = p_rat["next"].as_str().unwrap().to_string();
     let t3 = std::time::Instant::now();
-    let _p_rat2 = json(&e, "items_page_sorted", r#"["vod","",50000,30,"rating",0]"#);
-    let warm_rating = t3.elapsed();
+    let _p_rat2 = json(&e, "items_page_sorted", &format!(r#"["vod","",30,30,"rating",0,"{rat_cur}"]"#));
+    let cursor_rating = t3.elapsed();
 
     let item_id = p1["items"][0]["id"].as_str().unwrap().to_string();
     save(&e, &a, &item_id, 45);
@@ -858,16 +971,20 @@ fn bench_dedup_300k_filmes() {
     let warm_item = t4.elapsed();
     assert_eq!(got["pos"], 45);
 
+    // 5. Refresh de 1 fonte: grade imediata + pronto após wait_idle sem re-escanear A
+    let scans = |e: &Engine| call(e, "version_scans", "[]")[1..].parse::<f64>().unwrap() as u64;
+    let scans_before = scans(&e);
     let file_b = dir.path().join("lists").join(format!("{b}.m3u"));
     std::fs::write(&file_b, build("b.invalid", 200_000, 20_000, 130_000)).unwrap();
     e.refresh_source(b);
-    assert!(e.wait_idle(60_000));
+    assert!(e.wait_idle(120_000));
     let t5 = std::time::Instant::now();
     let p_after = json(&e, "items_page", r#"["vod","",0,30]"#);
     let refresh_one = t5.elapsed();
     assert_eq!(p_after["total"], 280_000);
+    assert_eq!(scans(&e) - scans_before, 2, "fonte A reaproveitada, só B verificada");
 
     eprintln!(
-        "BENCH 300k: cold_default={cold_default:?} warm_default={warm_default:?} cold_rating={cold_rating:?} warm_rating={warm_rating:?} item_with_progress={warm_item:?} refresh_1_source={refresh_one:?}"
+        "BENCH 300k: cold_default={cold_default:?} bg_ready={bg_ready:?} dedup_default={dedup_default:?} cursor_default={cursor_default:?} cold_rating={cold_rating:?} cursor_rating={cursor_rating:?} item_with_progress={warm_item:?} refresh_1_source={refresh_one:?}"
     );
 }

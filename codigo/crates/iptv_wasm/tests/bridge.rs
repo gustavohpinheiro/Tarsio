@@ -59,6 +59,7 @@ fn versoes_exigem_ano_e_escolha_e_por_perfil() {
     let mut e = Engine::new();
     let playlist = b"#EXTM3U\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) HD\nhttp://x/movie/a.mp4\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2020) DUB\nhttp://x/movie/b.mp4\n#EXTINF:-1 group-title=\"Filmes\",Arvore (2021) HD\nhttp://x/movie/c.mp4\n";
     e.load_m3u("s", playlist, None).unwrap();
+    while !e.prepare_access_step(256) {}
     let first_page = page(&e, "vod", "", 0, 10);
     assert_eq!(first_page["total"], 2);
     let first = first_page["items"][0]["id"].as_str().unwrap();
@@ -71,6 +72,7 @@ fn versoes_exigem_ano_e_escolha_e_por_perfil() {
     let mut restored = Engine::new();
     restored.load_user_json(&saved).unwrap();
     restored.load_m3u("s", playlist, None).unwrap();
+    while !restored.prepare_access_step(256) {}
     assert_eq!(page(&restored, "vod", "", 0, 10)["items"][0]["id"], other);
     e.add_profile("p", "Pessoa").unwrap();
     e.select_profile("p").unwrap();
@@ -88,6 +90,7 @@ fn titulo_igual_em_duas_listas_vira_um_objeto_com_favorito_e_voto_compartilhados
 ");
     e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
     e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+    while !e.prepare_access_step(256) {}
     // 4 itens, 2 objetos
     assert_eq!(page(&e, "vod", "", 0, 10)["total"], 2);
     let item = page(&e, "vod", "", 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
@@ -106,6 +109,7 @@ fn titulo_igual_em_duas_listas_vira_um_objeto_com_favorito_e_voto_compartilhados
     assert_eq!(e.vote(&ids[0]), 0);
     // desligar uma lista tira a fonte do objeto sem apagar o catálogo
     e.set_source_enabled("b", false).unwrap();
+    while !e.prepare_access_step(256) {}
     assert_eq!(page(&e, "vod", "", 0, 10)["total"], 2);
     assert_eq!(e.versions(&item).unwrap().as_array().unwrap().len(), 1);
     assert_eq!(e.source_counts("b")["vod"], 2);
@@ -567,6 +571,8 @@ fn atualizacao_e_segunda_fonte_incrementais_preservam_geracao_e_resultado() {
         incremental.parsed_cache_commit_indexed().unwrap();
         while !incremental.retired_cleanup_step(1) {}
         sync.load_m3u("b", bytes, None).unwrap();
+        while !sync.prepare_access_step(256) {}
+        while !incremental.prepare_access_step(256) {}
         for kind in ["live", "vod", "series"] {
             assert_eq!(page(&incremental, kind, "", 0, 10), page(&sync, kind, "", 0, 10));
             assert_eq!(incremental.categories(kind).unwrap(), sync.categories(kind).unwrap());
@@ -1641,4 +1647,37 @@ fn continuar_assistindo_ignora_conclusao_de_irma_em_categoria_bloqueada() {
     assert_eq!(cont_locked[0]["id"], open_id.as_str());
     assert!(e.unlock("1234"));
     assert!(e.continue_watching(10).as_array().unwrap().is_empty());
+}
+
+#[test]
+fn grade_e_item_nao_montam_versoes_sincronamente_antes_do_prepare_access_step() {
+    let mut e = Engine::new();
+    let list = |u: &str| format!("#EXTM3U\n#EXTINF:-1 group-title=\"F\",Arvore (2020) HD\n{u}\n");
+    e.load_m3u("a", list("http://x/movie/a.mp4").as_bytes(), None).unwrap();
+    e.load_m3u("b", list("http://y/movie/b.mp4").as_bytes(), None).unwrap();
+
+    assert!(!e.versions_ready());
+    assert_eq!(e.snapshot()["versions_ready"], false);
+    // Grade retorna imediatamente sem agrupar e sem montar o índice completo
+    let raw = page(&e, "vod", "", 0, 10);
+    assert_eq!(raw["total"], 2);
+    assert!(!e.versions_ready());
+
+    let id_a = raw["items"][0]["id"].as_str().unwrap().to_string();
+    let id_b = raw["items"][1]["id"].as_str().unwrap().to_string();
+    e.set_progress(&id_a, 120, 600, 1000);
+    // item() devolve só o progresso próprio enquanto VersionJob não terminou
+    assert!(e.item(&id_b).unwrap().get("pos").is_none());
+    assert!(e.version_siblings_of(&id_a).is_empty());
+    assert!(!e.versions_ready());
+
+    let epoch_before = e.catalog_epoch();
+    while !e.prepare_access_step(256) {}
+    assert!(e.versions_ready());
+    assert_eq!(e.snapshot()["versions_ready"], true);
+    assert_ne!(e.catalog_epoch(), epoch_before);
+
+    assert_eq!(page(&e, "vod", "", 0, 10)["total"], 1);
+    assert_eq!(e.item(&id_b).unwrap()["pos"], 120);
+    assert_eq!(e.version_siblings_of(&id_a), vec![id_b]);
 }

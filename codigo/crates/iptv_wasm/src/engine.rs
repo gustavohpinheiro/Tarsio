@@ -675,6 +675,7 @@ pub struct Engine {
     child_counts_cache: RefCell<Option<(u64, u64, Value)>>,
     history_seeded: HashMap<String, u64>,
     version_indexes: RefCell<[Option<VersionIndex>; 3]>,
+    version_build: Option<(u64, VersionJob)>,
     access_index: RefCell<Option<AccessIndex>>,
     access_build: Option<AccessJob>,
     retired: Vec<RetiredGeneration>,
@@ -756,6 +757,10 @@ impl VersionJob {
     fn new() -> Self {
         Self { kind: 0, pos: 0, candidates: Vec::new(), pending: None, exact: Vec::new(), index: None,
             active: None, ready: [None, None, None] }
+    }
+
+    fn new_media() -> Self {
+        Self { kind: 1, ..Self::new() }
     }
 
     fn exact_key(store: &Store, kind: Kind, pos: u32) -> Option<VersionKey> {
@@ -1113,6 +1118,7 @@ impl Engine {
             child_counts_cache: RefCell::new(None),
             history_seeded: HashMap::new(),
             version_indexes: RefCell::new([None, None, None]),
+            version_build: None,
             access_index: RefCell::new(None),
             access_build: None,
             retired: Vec::new(),
@@ -2819,18 +2825,46 @@ impl Engine {
         locked_in_store(&self.store, &self.user, self.unlocked, kind, pos)
     }
 
-    /// Prepara permissões da geração e do perfil atual sem bloquear consultas entre fatias.
+    fn version_index_ready(&self, kind: Kind) -> bool {
+        if kind == Kind::Live || self.store.len(kind) == 0 {
+            return true;
+        }
+        self.version_indexes.borrow()[kind as usize]
+            .as_ref()
+            .is_some_and(|idx| idx.epoch == self.store.epoch)
+    }
+
+    pub fn versions_ready(&self) -> bool {
+        self.version_index_ready(Kind::Vod) && self.version_index_ready(Kind::Series)
+    }
+
+    /// Prepara permissões e índice de versões da geração atual em fatias pequenas, sem travar a UI.
     pub fn prepare_access_step(&mut self, budget: usize) -> bool {
         let restricted = self.active_child() || !self.user.source_selection.disabled.is_empty()
             || !self.user.hidden_categories.is_empty() || (!self.unlocked && !self.user.locked_categories.is_empty());
-        if !restricted { self.access_build = None; return true; }
-        if self.access_index.borrow().as_ref().is_some_and(|index| index.epoch == self.store.epoch && index.revision == self.access_revision) { return true; }
-        if self.access_build.as_ref().is_none_or(|job| job.index.epoch != self.store.epoch || job.index.revision != self.access_revision) {
-            self.access_build = Some(AccessJob::new(self.store.epoch, self.access_revision));
+        if !restricted {
+            self.access_build = None;
+        } else if !self.access_index.borrow().as_ref().is_some_and(|index| index.epoch == self.store.epoch && index.revision == self.access_revision) {
+            if self.access_build.as_ref().is_none_or(|job| job.index.epoch != self.store.epoch || job.index.revision != self.access_revision) {
+                self.access_build = Some(AccessJob::new(self.store.epoch, self.access_revision));
+            }
+            let job = self.access_build.as_mut().expect("permissões em construção");
+            if !job.step(&self.store, &self.user, self.unlocked, budget) { return false; }
+            *self.access_index.borrow_mut() = self.access_build.take().map(|job| job.index);
         }
-        let job = self.access_build.as_mut().expect("permissões em construção");
-        if !job.step(&self.store, &self.user, self.unlocked, budget) { return false; }
-        *self.access_index.borrow_mut() = self.access_build.take().map(|job| job.index);
+        if self.versions_ready() {
+            self.version_build = None;
+            return true;
+        }
+        if self.version_build.as_ref().is_none_or(|(ep, _)| *ep != self.store.epoch) {
+            self.version_build = Some((self.store.epoch, VersionJob::new_media()));
+        }
+        let (_, job) = self.version_build.as_mut().expect("versões em construção");
+        if !job.step(&self.store, budget.max(64)) {
+            return false;
+        }
+        let ready = self.version_build.take().expect("versões prontas").1.ready;
+        *self.version_indexes.borrow_mut() = ready;
         true
     }
 
@@ -3358,27 +3392,42 @@ impl Engine {
         } else {
             it
         };
-        self.prepare_version_index(k);
-        let indexes = self.version_indexes.borrow();
-        let versions = indexes[k as usize].as_ref().expect("índice preparado");
+        // Não bloqueia a grade esperando o índice inteiro: se ainda não terminou, devolve a página sem agrupar.
+        let ready = self.version_index_ready(k);
         let mut total = 0usize;
-        let mut seen_versions = HashSet::new();
-        let mut items = Vec::new();
-        for mut p in it.filter(|p| !self.locked(k, *p)) {
-            let group = versions.groups[p as usize];
-            if group != u32::MAX {
-                if !seen_versions.insert(group) { continue; }
-                let key = &versions.keys[group as usize];
-                if let Some((chosen_kind, chosen_pos)) = self.user.version_choices.get(key).and_then(|id| self.store.by_id.get(id)).copied() {
-                    let favorite_ok = category != FAVORITES || self.user.version_choices.get(key).is_some_and(|id| self.is_fav(id));
-                    if chosen_kind == k && favorite_ok && !self.locked(k, chosen_pos) && versions.groups[chosen_pos as usize] == group && (category.is_empty() || category == FAVORITES || self.store.category_of(k, chosen_pos) == Some(category)) { p = chosen_pos; }
+        let mut picked = Vec::with_capacity(limit);
+        {
+            let indexes = self.version_indexes.borrow();
+            let versions = ready.then(|| indexes[k as usize].as_ref()).flatten();
+            let mut seen_versions = HashSet::new();
+            let pos_id = |pos: u32| match k {
+                Kind::Live => self.store.live.get(pos as usize).map(|x| x.id.as_str()),
+                Kind::Vod => self.store.vod.get(pos as usize).map(|x| x.id.as_str()),
+                Kind::Series => self.store.series.get(pos as usize).map(|x| x.id.as_str()),
+            };
+            for mut p in it.filter(|p| !self.locked(k, *p)) {
+                if let Some(versions) = versions {
+                    let group = versions.groups[p as usize];
+                    if group != u32::MAX {
+                        if !seen_versions.insert(group) { continue; }
+                        let key = &versions.keys[group as usize];
+                        if let Some((chosen_kind, chosen_pos)) = self.user.version_choices.get(key).and_then(|id| self.store.by_id.get(id)).copied() {
+                            let favorite_ok = category != FAVORITES
+                                || (!self.user.profile_auth_pending
+                                    && versions.members[group as usize]
+                                        .iter()
+                                        .any(|&mp| pos_id(mp).is_some_and(|sid| self.user.favorites.iter().any(|f| f == sid))));
+                            if chosen_kind == k && favorite_ok && !self.locked(k, chosen_pos) && versions.groups[chosen_pos as usize] == group && (category.is_empty() || category == FAVORITES || self.store.category_of(k, chosen_pos) == Some(category)) { p = chosen_pos; }
+                        }
+                    }
                 }
+                if total >= offset && picked.len() < limit {
+                    picked.push(p);
+                }
+                total += 1;
             }
-            if total >= offset && items.len() < limit {
-                items.push(self.summary(k, p));
-            }
-            total += 1;
         }
+        let items: Vec<Value> = picked.into_iter().map(|p| self.summary(k, p)).collect();
         Ok(json!({"total": total, "items": items}))
     }
 
@@ -5710,6 +5759,10 @@ impl Engine {
     }
 
     fn with_object_vod_progress(&self, id: &str, mut v: Value) -> Value {
+        // Enquanto o índice de versões ainda está sendo montado, devolve só o progresso próprio (não trava item/detalhe).
+        if !self.version_index_ready(Kind::Vod) {
+            return v;
+        }
         if let Some(pr) = self.object_vod_progress(id) {
             v["pos"] = json!(pr.pos);
             if pr.dur > 0 {
@@ -5721,11 +5774,11 @@ impl Engine {
         v
     }
 
-    /// Época do catálogo e das fontes ativas, sem oscilar com contagens parciais de importação.
+    /// Época do catálogo, fontes ativas e estado de prontidão das versões, sem oscilar com contagens parciais.
     pub fn catalog_epoch(&self) -> String {
         let mut disabled: Vec<&str> = self.user.source_selection.disabled.iter().map(String::as_str).collect();
         disabled.sort_unstable();
-        format!("{}:{}", self.store.epoch, disabled.join(","))
+        format!("{}:{}:{}", self.store.epoch, disabled.join(","), if self.versions_ready() { 1 } else { 0 })
     }
 
     pub fn continue_watching(&self, limit: usize) -> Value {
@@ -5766,9 +5819,11 @@ impl Engine {
     }
 
     /// Ids das outras versões (fontes) visíveis do mesmo título, sem o próprio id. A página usa para unificar
-    /// progresso de retomada e "assistido" pelo objeto.
+    /// progresso de retomada e "assistido" pelo objeto. Só consulta se o índice já estiver pronto (não trava cartão).
     pub fn version_siblings_of(&self, id: &str) -> Vec<String> {
         if self.user.profile_auth_pending || !self.allowed_id(id) { return Vec::new(); }
+        let Some(&(kind, _)) = self.store.by_id.get(id) else { return Vec::new(); };
+        if !self.version_index_ready(kind) { return Vec::new(); }
         self.version_siblings(id).into_iter().filter(|s| self.allowed_id(s)).collect()
     }
 
@@ -6205,7 +6260,19 @@ impl Engine {
     pub fn set_category_locked(&mut self, id: &str, locked: bool) {
         self.recommendation_revision += 1;
         self.access_revision += 1;
+        let prev_epoch = self.store.epoch;
         self.store.epoch += 1;
+        // Índice de versões não guarda estado de PIN: reaproveita na nova época sem revarrer.
+        for idx in self.version_indexes.borrow_mut().iter_mut().flatten() {
+            if idx.epoch == prev_epoch {
+                idx.epoch = self.store.epoch;
+            }
+        }
+        if let Some((ep, _)) = &mut self.version_build {
+            if *ep == prev_epoch {
+                *ep = self.store.epoch;
+            }
+        }
         self.user.locked_categories.retain(|c| c != id);
         if locked {
             self.user.locked_categories.push(id.to_string());
@@ -6315,6 +6382,7 @@ impl Engine {
             "counts": self.counts(),
             "has_pin": self.has_pin(),
             "unlocked": self.is_unlocked(),
+            "versions_ready": self.versions_ready(),
         })
     }
 

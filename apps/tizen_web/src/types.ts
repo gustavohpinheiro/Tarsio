@@ -86,6 +86,7 @@ export interface Page {
   total: number;
   items: Item[];
   locked?: boolean;
+  next?: string | null;
 }
 
 export interface CategoryInfo {
@@ -266,6 +267,7 @@ export interface Snapshot {
   counts: { live: number; vod: number; series: number; epg_channels: number; epg_matched: number };
   has_pin: boolean;
   unlocked: boolean;
+  versions_ready?: boolean;
 }
 
 export interface PlayRequest {
@@ -490,8 +492,8 @@ export interface EngineApi {
   set_source_enabled(source: string, enabled: boolean): void;
   use_only_source(source: string): void;
   enable_all_sources(): void;
-  items_page(kind: string, category: string, offset: number, limit: number): string;
-  items_page_sorted(kind: string, category: string, offset: number, limit: number, sort: string, min_rating10: number): string;
+  items_page(kind: string, category: string, offset: number, limit: number, cursor?: string): string;
+  items_page_sorted(kind: string, category: string, offset: number, limit: number, sort: string, min_rating10: number, cursor?: string): string;
   imdb_job(year: number): ImdbJobApi;
   imdb_job_prepare_begin?(year: number): void;
   imdb_job_prepare_step?(limit: number): boolean;

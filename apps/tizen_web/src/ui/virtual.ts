@@ -135,17 +135,19 @@ export function moveInGrid(index: number, dir: 'up' | 'down' | 'left' | 'right',
 /** Cache de páginas do núcleo: busca blocos de `size` itens sob demanda e guarda os `maxPages` mais recentes. */
 export class PageCache<T> {
   private pages = new Map<number, T[]>();
+  private cursors = new Map<number, string>();
   total = 0;
   fetches = 0;
 
   constructor(
-    private readonly fetchPage: (offset: number, limit: number) => { total: number; items: T[] },
+    private readonly fetchPage: (offset: number, limit: number, cursor?: string) => { total: number; items: T[]; next?: string | null },
     readonly size = profile().pageSize,
     private readonly maxPages = profile().maxPages,
   ) {}
 
   reset(): void {
     this.pages.clear();
+    this.cursors.clear();
     this.total = this.fetchPage(0, 1).total;
   }
 
@@ -159,8 +161,10 @@ export class PageCache<T> {
       this.pages.set(p, page);
     } else {
       this.fetches++;
-      const r = this.fetchPage(p * this.size, this.size);
+      const cursor = p > 0 ? this.cursors.get(p) : undefined;
+      const r = this.fetchPage(p * this.size, this.size, cursor);
       this.total = r.total;
+      if (r.next) this.cursors.set(p + 1, r.next);
       page = r.items;
       this.pages.set(p, page);
       while (this.pages.size > this.maxPages) {

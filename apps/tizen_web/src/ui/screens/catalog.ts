@@ -165,8 +165,9 @@ export class CatalogScreen extends MainScreen {
   }
 
   refresh(): void {
-    const c = this.ctx.snap().counts;
-    const sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
+    const s = this.ctx.snap();
+    const c = s.counts;
+    const sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
     if (sig === this.sig) return;
     this.build();
   }
@@ -174,8 +175,9 @@ export class CatalogScreen extends MainScreen {
   onHide(): void { clearTimeout(this.buildTimer); this.loading.dispose(); }
 
   private build(): void {
-    const c = this.ctx.snap().counts;
-    this.sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}`;
+    const s = this.ctx.snap();
+    const c = s.counts;
+    this.sig = `${this.ctx.stateRevision()}|${c.vod}|${c.series}|${this.ctx.isLight() ? 1 : 0}|${s.versions_ready ? 1 : 0}`;
     this.scoped.invalidate();
     const infos = this.ctx.core.categories(this.kind);
     this.cats = [
@@ -196,8 +198,8 @@ export class CatalogScreen extends MainScreen {
     this.buildTimer = undefined;
     this.catId = id;
     const [sortKey, min10] = sortParams(this.sort);
-    const cache = new PageCache<Item>((o, l) =>
-      this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10),
+    const cache = new PageCache<Item>((o, l, cursor) =>
+      this.sort === 'default' ? this.ctx.core.page(this.kind, id, o, l, cursor) : this.ctx.core.pageSorted(this.kind, id, o, l, sortKey, min10, cursor),
     );
     cache.reset();
     const probe = this.ctx.core.page(this.kind, id, 0, 1);

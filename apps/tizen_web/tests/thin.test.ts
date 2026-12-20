@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createThinRaw, loadThinCore, thinDevice, thinDeviceClass, thinImageUrl, type ThinBridge } from '../src/core/thin';
 import { parseDeviceClass, perfProfile } from '../src/core/perf';
 import { imageUrl, setImageUrlRewriter } from '../src/ui/img';
+import { PageCache } from '../src/ui/virtual';
 
 /** Ponte simulada: responde no protocolo tipado (`s` texto, `n` número, `b` booleano, `u` indefinido). */
 function bridge(replies: Record<string, string>, calls: [string, string][] = []): ThinBridge {
@@ -90,5 +91,48 @@ describe('perfil e PIN pela ponte', () => {
     const raw = createThinRaw(bridge({ select_profile_with_pin: 'u' }, calls));
     raw.select_profile_with_pin('3', '1234');
     expect(calls[0]).toEqual(['select_profile_with_pin', '["3","1234"]']);
+  });
+});
+
+describe('cursor sequencial e versions_ready', () => {
+  it('o Core encaminha cursor para items_page e items_page_sorted e lê versions_ready', () => {
+    const calls: [string, string][] = [];
+    const core = loadThinCore(bridge({
+      snapshot_json: 's{"screen":"movies","versions_ready":false,"counts":{"live":0,"vod":2,"series":0}}',
+      items_page: 's{"total":2,"items":[{"id":"a","kind":"vod","name":"F1"}],"next":"c1"}',
+      items_page_sorted: 's{"total":2,"items":[{"id":"b","kind":"vod","name":"F2"}],"next":"c2"}',
+    }, calls));
+    expect(core.snapshot().versions_ready).toBe(false);
+    const p = core.page('vod', '', 1, 1, 'cur0');
+    expect(p.next).toBe('c1');
+    expect(calls.find(([m]) => m === 'items_page')?.[1]).toBe('["vod","",1,1,"cur0"]');
+    const ps = core.pageSorted('vod', '', 1, 1, 'rating', 70, 'cur1');
+    expect(ps.next).toBe('c2');
+    expect(calls.find(([m]) => m === 'items_page_sorted')?.[1]).toBe('["vod","",1,1,"rating",70,"cur1"]');
+  });
+
+  it('PageCache propaga next em páginas consecutivas e omite quando há salto', () => {
+    const seen: { offset: number; cursor?: string }[] = [];
+    const cache = new PageCache<{ id: string }>((offset, limit, cursor) => {
+      seen.push({ offset, cursor });
+      const p = Math.floor(offset / limit);
+      return {
+        total: 10,
+        items: Array.from({ length: limit }, (_, i) => ({ id: `${offset + i}` })),
+        next: `cur-${p + 1}`,
+      };
+    }, 2, 12);
+    cache.reset();
+    expect(cache.get(0)?.id).toBe('0');
+    expect(cache.get(2)?.id).toBe('2');
+    expect(cache.get(4)?.id).toBe('4');
+    expect(cache.get(8)?.id).toBe('8');
+    expect(seen).toEqual([
+      { offset: 0, cursor: undefined },
+      { offset: 0, cursor: undefined },
+      { offset: 2, cursor: 'cur-1' },
+      { offset: 4, cursor: 'cur-2' },
+      { offset: 8, cursor: undefined },
+    ]);
   });
 });

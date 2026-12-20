@@ -21,28 +21,16 @@ use super::*;
 
 pub(crate) mod versions;
 use iptv_core::model::SourceKind;
-use versions::{decode_source_id, raw_cat_for_source, web_cat_id, Scope};
+use versions::{decode_source_id, raw_cat_for_source, web_cat_id};
 
-/// Totais por tipo da fonte ativa (`snapshot_json` é chamado a cada tecla; contar 300 mil linhas
-/// toda vez custava ~90 ms no emulador). Zerado quando a fonte é atualizada ou removida.
-type TypeCounts = (usize, usize, usize);
-static COUNTS: Mutex<Option<(String, TypeCounts)>> = Mutex::new(None);
-/// Total de cada listagem (tipo, categoria, nota) já contada; mesma regra de invalidação de `COUNTS`.
-static TOTALS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
-
-fn forget_counts() {
-    *lock(&COUNTS) = None;
-    *lock(&TOTALS) = None;
+fn encode_multi_cursor(source_idx: usize, cur: &iptv_store::Cursor) -> String {
+    format!("m{source_idx}:{}", cur.encode())
 }
 
-/// Total da listagem, contando uma vez só (`count` roda se ainda não estiver guardado).
-fn cached_total(key: String, count: impl FnOnce() -> Result<usize, iptv_store::StoreError>) -> Result<usize, iptv_store::StoreError> {
-    if let Some(n) = lock(&TOTALS).as_ref().and_then(|m| m.get(&key)) {
-        return Ok(*n);
-    }
-    let n = count()?;
-    lock(&TOTALS).get_or_insert_with(HashMap::new).insert(key, n);
-    Ok(n)
+fn decode_multi_cursor(s: &str) -> Option<(usize, iptv_store::Cursor)> {
+    let rest = s.strip_prefix('m')?;
+    let (idx_s, cur_s) = rest.split_once(':')?;
+    Some((idx_s.parse().ok()?, iptv_store::Cursor::decode(cur_s)?))
 }
 
 /// Resposta com tipo (ver o contrato no cabeçalho do módulo).
@@ -331,7 +319,7 @@ impl Engine {
             return false;
         }
         let web_id = web_cat_id(&m.source_id, sk, &cat);
-        !self.web_locked_set(&sources_kind, kind).contains(&web_id)
+        !self.web_locked_set(kind).contains(&web_id)
     }
 
     /// O item da retomada pode ser aberto pelo perfil? (episódio vale pela série; desconhecido só para adulto)
@@ -380,6 +368,8 @@ impl Engine {
         let notice = s.notice.as_ref().map(|nt| json!({"key": nt.key(), "text": i18n::t(lang, nt.key())}));
         let st = &s.settings;
         let pid = self.profile_id();
+        self.ensure_versions_bg();
+        let versions_ready = self.web_versions_ready();
         let counts = {
             let sources = self.web_sources();
             if sources.is_empty() {
@@ -387,20 +377,24 @@ impl Engine {
             } else {
                 // a assinatura traz a geração de cada fonte: atualizar uma lista invalida a contagem sozinha
                 let key = format!("{}|{pid}|{}", self.web_signature(&sources), self.access_revision());
-                let mut cache = lock(&COUNTS);
-                match cache.as_ref() {
-                    Some((id, c)) if *id == key => *c,
-                    _ => {
-                        let c = self.rt.read(|d| {
-                            let sum = |k| sources.iter().map(|src| d.count_items_for_profile(Some(pid), k, src, None, PageOpts::default()).unwrap_or(0)).sum::<usize>();
-                            (sum(CategoryKind::Live), sum(CategoryKind::Vod), sum(CategoryKind::Series))
-                        });
-                        // contagem zerada = importação ainda em curso: não guarda
-                        if c != (0, 0, 0) {
-                            *cache = Some((key, c));
-                        }
-                        c
+                if let Some(cached) = self.web_counts_get(&key) {
+                    cached
+                } else {
+                    let extra_live = self.web_extra_locked_raw(CategoryKind::Live);
+                    let extra_vod = self.web_extra_locked_raw(CategoryKind::Vod);
+                    let extra_series = self.web_extra_locked_raw(CategoryKind::Series);
+                    let c = self.rt.read(|d| {
+                        let sum = |k, extra: &[String]| {
+                            let scope = iptv_store::MultiSourceScope { extra_locked_categories: extra, ..Default::default() };
+                            sources.iter().map(|src| d.count_items_multi(Some(pid), k, src, None, PageOpts::default(), false, &scope).unwrap_or(0)).sum::<usize>()
+                        };
+                        (sum(CategoryKind::Live, &extra_live), sum(CategoryKind::Vod, &extra_vod), sum(CategoryKind::Series, &extra_series))
+                    });
+                    // contagem zerada = importação ainda em curso: não guarda
+                    if c != (0, 0, 0) {
+                        self.web_counts_set(key, c);
                     }
+                    c
                 }
             }
         };
@@ -427,6 +421,7 @@ impl Engine {
             "counts": {"live": counts.0, "vod": counts.1, "series": counts.2, "epg_channels": 0, "epg_matched": 0},
             "has_pin": has_pin,
             "unlocked": self.web_session_unlocked(),
+            "versions_ready": versions_ready,
         })
     }
 
@@ -500,7 +495,7 @@ impl Engine {
         }
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
-        let locked_set = self.web_locked_set(&sources_kind, ck);
+        let locked_set = self.web_locked_set(ck);
         // categorias M3U de mesmo id viram uma só; categorias Xtream usam `{fonte}:{id}` para não colidir
         let mut order: Vec<String> = Vec::new();
         let mut merged: HashMap<String, (String, usize, bool)> = HashMap::new();
@@ -531,15 +526,20 @@ impl Engine {
         Ok(Value::Array(out).to_string())
     }
 
-    /// Página por deslocamento (`offset`/`limit`), como a web pede.
-    fn web_page(&self, a: &[Value]) -> Result<String, String> {
+    /// Página por cursor (ou deslocamento), como a web pede. Sem esperar o agrupamento em segundo plano.
+    fn web_page(&self, a: &[Value], is_sorted: bool) -> Result<String, String> {
         let kind = arg_str(a, 0);
         let mk = media_kind(&kind).ok_or("tipo desconhecido")?;
         let category = Some(arg_str(a, 1)).filter(|c| !c.is_empty());
         let offset = arg_f64(a, 2).max(0.0) as usize;
         let limit = (arg_f64(a, 3).max(1.0) as usize).min(500);
-        let by_rating = arg_str(a, 4) == "rating";
-        let min10 = arg_u32(a, 5).min(100) as u16;
+        let by_rating = is_sorted && arg_str(a, 4) == "rating";
+        let min10 = if is_sorted { arg_u32(a, 5).min(100) as u16 } else { 0 };
+        let explicit_cursor = a
+            .get(if is_sorted { 6 } else { 4 })
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .and_then(decode_multi_cursor);
         let opts = PageOpts { by_rating, min_rating10: min10 };
         let sources_kind = self.web_sources_with_kind();
         if sources_kind.is_empty() {
@@ -553,111 +553,179 @@ impl Engine {
         let signature = self.web_signature(&sources);
         let _guard = self.rt.profile_guard();
         let unlocked = self.web_session_unlocked();
-        let locked_set = self.web_locked_set(&sources_kind, ck);
-        // categoria bloqueada por PIN (em qualquer lista ligada): sem desbloqueio a página recebe `locked`
+        let locked_set = self.web_locked_set(ck);
+        // categoria bloqueada por PIN (em qualquer lista, mesmo desligada): sem desbloqueio a página recebe `locked`
         let cat_locked = cat.is_some_and(|wc| locked_set.contains(wc));
         if cat_locked && !unlocked {
             return Ok(json!({"total": 0, "items": [], "locked": true}).to_string());
         }
-        // sem categoria e com a sessão liberada, inclui os itens de categorias bloqueadas (como o wasm)
         let lk = cat_locked || (cat.is_none() && unlocked);
+        let extra_locked = if lk { Vec::new() } else { self.web_extra_locked_raw(ck) };
+        let ready = self.web_ready_for(&signature);
+        if ready.is_none() {
+            self.ensure_versions_bg();
+        }
+        let ready_flag = ready.is_some();
         let ratings_rev = if opts.joined() { self.rt.read(|st| st.ratings_revision()) } else { 0 };
-        let scope = Scope { pid, category: category.clone(), opts, lk, ratings_rev };
         let kc = match mk { MediaKind::Live => 'l', MediaKind::Movie => 'v', _ => 's' };
-        let counts: Vec<usize> = self
-            .rt
-            .read(|st| {
-                sources_kind
-                    .iter()
-                    .map(|(src, sk)| {
-                        let raw_cat = match cat {
-                            Some(wc) => match raw_cat_for_source(&sources_kind, src, *sk, wc) {
-                                Some(r) => Some(r),
-                                None => return Ok(0),
-                            },
-                            None => None,
-                        };
-                        cached_total(
-                            format!("{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}", raw_cat.unwrap_or_default()),
-                            || st.count_items_for_profile_ex(Some(pid), ck, src, raw_cat, opts, lk),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()
+        let mut prior_all: Vec<String> = Vec::with_capacity(sources_kind.len());
+        let mut counts: Vec<usize> = Vec::with_capacity(sources_kind.len());
+        let extra_key = extra_locked.join(",");
+        self.rt
+            .read(|st| -> Result<(), iptv_store::StoreError> {
+                for (src, sk) in &sources_kind {
+                    let raw_cat = match cat {
+                        Some(wc) => match raw_cat_for_source(&sources_kind, src, *sk, wc) {
+                            Some(r) => Some(r),
+                            None => {
+                                counts.push(0);
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
+                    let scope = match &ready {
+                        Some(r) => r.scope_for(ck, &prior_all, src, &extra_locked),
+                        None => iptv_store::MultiSourceScope { extra_locked_categories: &extra_locked, ..Default::default() },
+                    };
+                    let cnt = self.web_cached_total(
+                        format!("{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}|{ready_flag}|{extra_key}", raw_cat.unwrap_or_default()),
+                        || st.count_items_multi(Some(pid), ck, src, raw_cat, opts, lk, &scope),
+                    )?;
+                    counts.push(cnt);
+                    prior_all.push(src.clone());
+                }
+                Ok(())
             })
             .map_err(|e| e.to_string())?;
-        // títulos iguais (versões) viram um objeto só: as linhas repetidas saem da página e do total
-        let hidden = self.web_hidden(mk, &scope, &sources_kind, &counts, &signature)?;
-        let (start, len) = hidden.window(offset, limit);
-        let rows = self.rt.read(|st| self.web_raw_range(st, mk, &scope, &sources_kind, &counts, (start, len))).map_err(|e| e.to_string())?;
-        let mut raw = start;
-        let visible: Vec<MediaItem> = rows
-            .into_iter()
-            .filter(|_| {
-                let skip = hidden.contains(raw);
-                raw += 1;
-                !skip
+        let total: usize = counts.iter().sum();
+
+        let qkey = format!("{signature}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}|{ready_flag}|{extra_key}", cat.unwrap_or_default());
+        let (mut si, mut cur_opt, mut skip) = if let Some((s_idx, c)) = explicit_cursor {
+            (s_idx, Some(c), 0)
+        } else if let Some((s_idx, c)) = self.web_cursor_get(&qkey, offset) {
+            (s_idx, Some(c), 0)
+        } else {
+            let mut rem = offset;
+            let mut i = 0;
+            while i < counts.len() && rem >= counts[i] {
+                rem -= counts[i];
+                i += 1;
+            }
+            (i, None, rem)
+        };
+
+        let mut raw_items: Vec<MediaItem> = Vec::new();
+        let mut last_pos: Option<(usize, iptv_store::Cursor)> = None;
+        self.rt
+            .read(|st| -> Result<(), iptv_store::StoreError> {
+                while raw_items.len() < limit && si < sources_kind.len() {
+                    let (src, sk) = &sources_kind[si];
+                    if counts[si] == 0 {
+                        si += 1;
+                        cur_opt = None;
+                        skip = 0;
+                        continue;
+                    }
+                    let raw_cat = match cat {
+                        Some(wc) => match raw_cat_for_source(&sources_kind, src, *sk, wc) {
+                            Some(r) => Some(r),
+                            None => {
+                                si += 1;
+                                cur_opt = None;
+                                skip = 0;
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
+                    let prior_before: Vec<String> = sources_kind[..si]
+                        .iter()
+                        .filter(|(ps, psk)| cat.is_none_or(|wc| raw_cat_for_source(&sources_kind, ps, *psk, wc).is_some()))
+                        .map(|(ps, _)| ps.clone())
+                        .collect();
+                    let scope = match &ready {
+                        Some(r) => r.scope_for(ck, &prior_before, src, &extra_locked),
+                        None => iptv_store::MultiSourceScope { extra_locked_categories: &extra_locked, ..Default::default() },
+                    };
+                    let left = limit - raw_items.len();
+                    let (fetched, end_cur) = self.web_fetch_multi(st, mk, src, raw_cat, pid, opts, lk, cur_opt.as_ref(), skip, left, &scope)?;
+                    let got = fetched.len();
+                    raw_items.extend(fetched);
+                    if let Some(c) = end_cur {
+                        last_pos = Some((si, c));
+                    }
+                    if got < left {
+                        si += 1;
+                        cur_opt = None;
+                        skip = 0;
+                    } else {
+                        break;
+                    }
+                }
+                Ok(())
             })
-            .take(limit)
-            .collect();
-        let items = self.web_prefer(visible, mk, cat, &sources_kind, &signature);
+            .map_err(|e| e.to_string())?;
+
+        let next_cursor = if let Some((lsi, lc)) = last_pos {
+            if !raw_items.is_empty() && offset + raw_items.len() < total {
+                self.web_cursor_put(qkey, offset + raw_items.len(), lsi, lc);
+                Some(encode_multi_cursor(lsi, &lc))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let has_dups = ready.as_ref().is_some_and(|r| r.has_dups[versions::kix(ck)]);
+        let items = self.web_prefer(raw_items, mk, cat, &sources_kind, has_dups);
         let kinds = self.web_source_kinds();
         let out: Vec<Value> = self.rt.read(|st| {
             items
                 .iter()
                 .map(|m| {
-                    let wid = self.web_disambiguated_id(st, &sources, m);
+                    let wid = self.web_disambiguated_id(st, m);
                     item_json_for(m, &kinds, Some(&wid))
                 })
                 .collect()
         });
-        Ok(json!({"total": hidden.visible(), "items": out}).to_string())
-    }
-
-    /// Linhas brutas `[start, start + len)` da consulta, fonte a fonte (cada fonte com o seu deslocamento).
-    fn web_raw_range(&self, st: &Store, kind: MediaKind, sc: &Scope, sources_kind: &[(String, SourceKind)], counts: &[usize], (start, len): (usize, usize)) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
-        let mut out = Vec::new();
-        let (mut skip, mut left) = (start, len);
-        for ((src, sk), &n) in sources_kind.iter().zip(counts) {
-            if left == 0 {
-                break;
-            }
-            if skip >= n {
-                skip -= n;
-                continue;
-            }
-            let raw_cat = match sc.category.as_deref() {
-                Some(wc) => match raw_cat_for_source(sources_kind, src, *sk, wc) {
-                    Some(r) => Some(r),
-                    None => continue,
-                },
-                None => None,
-            };
-            let take = left.min(n - skip);
-            out.extend(self.web_fetch(st, kind, src, raw_cat, sc, skip, take)?);
-            left -= take;
-            skip = 0;
+        let mut resp = json!({"total": total, "items": out});
+        if let Some(nc) = next_cursor {
+            resp["next"] = json!(nc);
         }
-        Ok(out)
+        Ok(resp.to_string())
     }
 
-    /// Uma fatia (`offset`/`limit`) da consulta numa fonte, no formato resumido.
     #[allow(clippy::too_many_arguments)]
-    fn web_fetch(&self, st: &Store, kind: MediaKind, src: &str, cat: Option<&str>, sc: &Scope, offset: usize, limit: usize) -> Result<Vec<MediaItem>, iptv_store::StoreError> {
+    fn web_fetch_multi(
+        &self,
+        st: &Store,
+        kind: MediaKind,
+        src: &str,
+        cat: Option<&str>,
+        pid: i64,
+        opts: PageOpts,
+        lk: bool,
+        after: Option<&iptv_store::Cursor>,
+        offset: usize,
+        limit: usize,
+        scope: &iptv_store::MultiSourceScope<'_>,
+    ) -> Result<(Vec<MediaItem>, Option<iptv_store::Cursor>), iptv_store::StoreError> {
         Ok(match kind {
             MediaKind::Live => {
                 let favs = self.fav_set(st, src, CategoryKind::Live);
-                let page = st.channels_page_for_profile_ex(sc.pid, src, cat, offset, limit, sc.lk)?;
-                page.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect()
+                let (rows, cur) = st.channels_page_multi(pid, src, cat, after, offset, limit, lk, scope)?;
+                (rows.into_iter().map(|c| { let f = favs.contains(&c.id); MediaItem::from_channel(c, f) }).collect(), cur)
             }
             MediaKind::Movie => {
                 let favs = self.fav_set(st, src, CategoryKind::Vod);
-                let page = st.vod_page_for_profile(sc.pid, src, cat, offset, limit, sc.opts, sc.lk)?;
-                page.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect()
+                let (rows, cur) = st.vod_page_multi(pid, src, cat, after, offset, limit, opts, lk, scope)?;
+                (rows.into_iter().map(|v| { let f = favs.contains(&v.id); with_imdb(st, MediaItem::from_vod(v, f, 0)) }).collect(), cur)
             }
             _ => {
                 let favs = self.fav_set(st, src, CategoryKind::Series);
-                let page = st.series_page_for_profile(sc.pid, src, cat, offset, limit, sc.opts, sc.lk)?;
-                page.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect()
+                let (rows, cur) = st.series_page_multi(pid, src, cat, after, offset, limit, opts, lk, scope)?;
+                (rows.into_iter().map(|s| { let f = favs.contains(&s.id); with_imdb(st, MediaItem::from_series(s, f)) }).collect(), cur)
             }
         })
     }
@@ -709,13 +777,11 @@ impl Engine {
                 self.web_unlocked.store(if ok { self.profile_id() as u64 + 1 } else { 0 }, Ordering::SeqCst);
                 // PIN errado também fecha a sessão: o que estiver tocando precisa ser conferido de novo (como o wasm)
                 self.web_access_changed();
-                self.forget_web_caches();
                 b(ok)
             }
             "lock" | "lock_now" => {
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                self.forget_web_caches();
                 if self.web_active_child() && self.rt.snapshot().screen == Screen::Settings {
                     self.rt.dispatch(Action::Navigate(Screen::Home));
                 }
@@ -728,7 +794,6 @@ impl Engine {
                 // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> criança -> adulto volta travado
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                self.forget_web_caches();
                 undef()
             }
             "profile_pin_wait_seconds" => n(self.profile_pin_wait_seconds(arg_pid(a, 0)?).map_err(|e| e.to_string())? as f64),
@@ -744,7 +809,6 @@ impl Engine {
                 self.remove_profile(arg_pid(a, 0)?).map_err(|e| e.to_string())?;
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                self.forget_web_caches();
                 undef()
             }
             "set_profile_avatar" => {
@@ -775,7 +839,6 @@ impl Engine {
                 }
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
-                self.forget_web_caches();
                 undef()
             }
             "configure_child" => {
@@ -821,14 +884,15 @@ impl Engine {
                 if !lock_it && !self.web_session_unlocked() {
                     return Err("desbloquear categoria exige o PIN".into());
                 }
-                let sources_kind = self.web_sources_with_kind();
+                // aplica em TODAS as fontes cadastradas, inclusive desligadas (B1)
+                let all_sources = self.web_all_sources_with_kind();
                 let mut targets: Vec<(String, CategoryKind, String)> = Vec::new();
                 self.rt
                     .read(|st| -> Result<(), iptv_store::StoreError> {
                         for k in [MediaKind::Live, MediaKind::Movie, MediaKind::Series] {
                             let ck = k.store_kind();
-                            for (src, sk) in &sources_kind {
-                                let Some(raw) = raw_cat_for_source(&sources_kind, src, *sk, &id) else { continue };
+                            for (src, sk) in &all_sources {
+                                let Some(raw) = raw_cat_for_source(&all_sources, src, *sk, &id) else { continue };
                                 if st.categories(src, ck, false)?.iter().any(|c| c.id == raw) {
                                     targets.push((src.clone(), ck, raw.to_string()));
                                 }
@@ -849,9 +913,13 @@ impl Engine {
                 self.forget_web_caches();
                 undef()
             }
-            "catalog_epoch" => s(self.web_signature(&self.web_sources())),
-            // passos de preparo do catálogo na página: no casco fino não há o que preparar (terminado)
-            "prepare_access_step" | "retired_cleanup_step" => b(true),
+            "catalog_epoch" => s(format!("{}|{}", self.web_signature(&self.web_sources()), if self.web_versions_ready() { 1 } else { 0 })),
+            // inicia/verifica montagem em segundo plano do agrupamento sem travar a UI
+            "prepare_access_step" => {
+                self.ensure_versions_bg();
+                b(self.web_versions_ready())
+            }
+            "retired_cleanup_step" => b(true),
             "access_revision" => n(self.access_revision() as f64),
             // como o wasm: ticket inteiro, ainda válido, e o item ainda visível para a sessão (PIN, categoria, perfil)
             "confirm_playback" => {
@@ -868,7 +936,8 @@ impl Engine {
 
             // ---- catálogo
             "categories" => s(self.web_categories(&arg_str(a, 0))?),
-            "items_page" | "items_page_sorted" => s(self.web_page(a)?),
+            "items_page" => s(self.web_page(a, false)?),
+            "items_page_sorted" => s(self.web_page(a, true)?),
             "item" | "vod_info" => {
                 let id = arg_str(a, 0);
                 let kinds = self.web_source_kinds();

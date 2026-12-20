@@ -17,7 +17,7 @@ use crate::{cat_kind_str, Store};
 /// Fonte, série, episódios vistos, total e carimbo da última conclusão.
 pub type WatchedSeriesRow = (String, String, u32, u32, i64);
 
-/// Registra a função SQL `fold(texto)` (minúsculas, sem acentos nem pontuação), usada na busca.
+/// Registra as funções SQL auxiliares (`fold` para busca e `tkey_same` para desempate de versões).
 pub(crate) fn register_functions(conn: &Connection) -> Result<()> {
     conn.create_scalar_function(
         "fold",
@@ -26,6 +26,31 @@ pub(crate) fn register_functions(conn: &Connection) -> Result<()> {
         |ctx| {
             let s: String = ctx.get(0)?;
             Ok(fold(&s))
+        },
+    )?;
+    conn.create_scalar_function(
+        "tkey_same",
+        5,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let ks = ctx.get_raw(0).as_str().unwrap_or("");
+            let kind = match ks {
+                "vod" => CategoryKind::Vod,
+                "series" => CategoryKind::Series,
+                _ => CategoryKind::Live,
+            };
+            let t1 = ctx.get_raw(1).as_str().unwrap_or("");
+            let y1: Option<i64> = ctx.get(2)?;
+            let t2 = ctx.get_raw(3).as_str().unwrap_or("");
+            let y2: Option<i64> = ctx.get(4)?;
+            let same = match (
+                iptv_core::versions::title_key(kind, t1, y1.map(|y| y as i32)),
+                iptv_core::versions::title_key(kind, t2, y2.map(|y| y as i32)),
+            ) {
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            Ok(i64::from(same))
         },
     )?;
     Ok(())
