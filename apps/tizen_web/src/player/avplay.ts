@@ -98,6 +98,9 @@ export class AvPlayAdapter implements PlayerAdapter {
   private quality: (VideoQuality & { sar: number | null }) | null = null;
   private qualityCheckedAt = -Infinity;
   private bufferingPercent: number | null = null;
+  private bufferTargetSec = 3;
+  private bufferResumeSec = 3;
+  private started = false;
 
   constructor(private readonly api: AvPlayApi, private readonly core: VideoRules) {
     // app oculto durante a janela do adiamento: conclui a parada nativa na hora
@@ -131,13 +134,16 @@ export class AvPlayAdapter implements PlayerAdapter {
         const ua = o.headers?.['User-Agent'];
         if (ua) a.setStreamingProperty('USER_AGENT', ua);
         const plan = bufferPlan(o.live, o.bufferMs);
+        this.bufferTargetSec = plan.playSec;
+        this.bufferResumeSec = plan.resumeSec;
+        this.started = false;
         a.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', plan.playSec);
         a.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', plan.resumeSec);
         a.setTimeoutForBuffer?.(o.bufferTimeoutSec ?? 20);
         a.setListener({
           onbufferingstart: () => { if (current()) { this.bufferingPercent = null; this.setState('buffering'); } },
           onbufferingprogress: (percent) => { if (current() && Number.isFinite(percent)) this.bufferingPercent = Math.max(0, Math.min(100, percent)); },
-          onbufferingcomplete: () => { if (current()) { this.bufferingPercent = null; this.setState(this.pausedHold ? 'paused' : 'playing'); } },
+          onbufferingcomplete: () => { if (current()) { this.bufferingPercent = null; this.started = true; this.setState(this.pausedHold ? 'paused' : 'playing'); } },
           oncurrentplaytime: (ms) => {
             if (!current()) return;
             if ((this.state === 'playing' || this.state === 'paused') && Date.now() - this.qualityCheckedAt >= 5000) this.refreshAspect();
@@ -330,6 +336,11 @@ export class AvPlayAdapter implements PlayerAdapter {
 
   bufferPercent(): number | null { return this.bufferingPercent; }
 
+  bufferInfo() {
+    if (!this.opened) return null;
+    return { targetSec: this.started ? this.bufferResumeSec : this.bufferTargetSec, percent: this.bufferingPercent };
+  }
+
   videoQuality(): (VideoQuality & { sar: number | null }) | null {
     return this.quality;
   }
@@ -343,7 +354,16 @@ export class AvPlayAdapter implements PlayerAdapter {
       if (!width || !height) return null;
       const hdr = this.core.video_hdr(JSON.stringify(info));
       const bitrate = Number(info.Bitrate || info.bitrate || info.bit_rate || 0);
-      return { width, height, bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : undefined, sar: parsePixelAspect(info.SAR ?? info.sar ?? info.PixelAspectRatio ?? info.pixel_aspect_ratio), codec: this.core.video_codec(String(info.fourCC || info.fourcc || info.codec || '')), hdr };
+      const dropped = Number(info.DroppedFrames ?? info.droppedFrames ?? info.dropped_frames);
+      return {
+        width,
+        height,
+        bitrate: Number.isFinite(bitrate) && bitrate > 0 ? bitrate : undefined,
+        droppedFrames: Number.isFinite(dropped) && dropped >= 0 ? dropped : undefined,
+        sar: parsePixelAspect(info.SAR ?? info.sar ?? info.PixelAspectRatio ?? info.pixel_aspect_ratio),
+        codec: this.core.video_codec(String(info.fourCC || info.fourcc || info.codec || '')),
+        hdr,
+      };
     } catch { return null; }
   }
 

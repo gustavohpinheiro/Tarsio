@@ -8,7 +8,7 @@ import { normalizeAltServer } from '../../core/altserver';
 import { applyEdit, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
-import { randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
+import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
@@ -63,6 +63,7 @@ const SECTIONS: { id: SectionId; key: string }[] = [
 ];
 
 const BUFFERS = [{ value: 1000, key: 'buffer.fast' }, { value: 2500, key: 'buffer.balanced' }, { value: 10000, key: 'buffer.unstable' }];
+const SKIP_INTRO_OPTIONS = [0, 30, 45, 60, 75, 85, 90, 120];
 
 function newId(): string {
   return 's' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
@@ -757,6 +758,21 @@ export class SettingsScreen extends MainScreen {
           });
         } });
         rows.push({ label: tr('set.auto_next'), value: this.ctx.prefs().autoNextEpisode !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ autoNextEpisode: this.ctx.prefs().autoNextEpisode === false }); this.refresh(); } });
+        const skipSec = this.ctx.prefs().manualSkipSeconds ?? 85;
+        rows.push({
+          label: tr('set.skip_intro_seconds'),
+          value: skipSec > 0 ? `${skipSec} s` : tr('set.skip_intro_off'),
+          run: () => {
+            this.ctx.modal.choose(
+              tr('set.skip_intro_seconds'),
+              SKIP_INTRO_OPTIONS.map((v) => ({ label: v > 0 ? `${v} s` : tr('set.skip_intro_off'), value: v, selected: v === skipSec })),
+              (v) => {
+                this.ctx.savePrefs({ manualSkipSeconds: v });
+                this.refresh();
+              },
+            );
+          },
+        });
         rows.push({ label: tr('set.invert_channels'), value: this.ctx.prefs().invertChannelKeys ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ invertChannelKeys: !this.ctx.prefs().invertChannelKeys }); this.refresh(); } });
         rows.push({ label: tr('set.close_guide'), value: this.ctx.prefs().closeGuideOnSelect !== false ? tr('common.on') : tr('common.off'), run: () => { this.ctx.savePrefs({ closeGuideOnSelect: this.ctx.prefs().closeGuideOnSelect === false }); this.refresh(); } });
         const clockMode = this.ctx.prefs().playerClock ?? 'always';
@@ -1411,7 +1427,13 @@ export class SettingsScreen extends MainScreen {
   }
 
   private exportConfigNow(): void {
-    const json = this.ctx.core.raw.export_config();
+    const rawJson = this.ctx.core.raw.export_config();
+    let json = rawJson;
+    try {
+      const obj = JSON.parse(rawJson) as Record<string, unknown>;
+      obj.player_prefs = exportPlayerPrefs(this.ctx.prefs());
+      json = JSON.stringify(obj, null, 2);
+    } catch { /* mantém exportação padrão do núcleo */ }
     this.ctx.store.save('backup', json);
     if (!isTizen() && typeof Blob !== 'undefined') {
       const a = document.createElement('a');
@@ -1433,6 +1455,18 @@ export class SettingsScreen extends MainScreen {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
+      try {
+        const obj = JSON.parse(text) as { player_prefs?: unknown };
+        if (obj && typeof obj === 'object' && obj.player_prefs !== undefined) {
+          const imported = importPlayerPrefs(obj.player_prefs);
+          if (Object.keys(imported).length > 0) {
+            this.ctx.savePrefs(imported);
+            if (imported.aspect) this.ctx.playback.setAspect(imported.aspect);
+            if (imported.videoPosition) this.ctx.playback.setVideoPosition(imported.videoPosition);
+            if (imported.theme) applyTheme(imported.theme);
+          }
+        }
+      } catch { /* mantém apenas o importado pelo núcleo */ }
       // o arquivo pode trazer o áudio dos perfis: grava o estado do núcleo e reaplica no player
       this.ctx.persistUser();
       this.ctx.playback.applyAudio();

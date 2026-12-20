@@ -12,6 +12,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -65,12 +67,18 @@ class NativePlayer(
     @Volatile var openedAt = 0L
     @Volatile var firstFrameMs = -1L
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun droppedFrames(p: ExoPlayer?): Int =
+        p?.videoDecoderCounters?.droppedBufferCount ?: -1
+
     private val ticker = object : Runnable {
         override fun run() {
             val p = player ?: return
             if (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING) {
                 val dur = if (p.duration == C.TIME_UNSET || p.isCurrentMediaItemLive) 0 else p.duration
-                emitEvent("time", "\"p\":${p.currentPosition},\"d\":$dur")
+                val aheadMs = (p.bufferedPosition - p.currentPosition).coerceAtLeast(0L)
+                val dropped = droppedFrames(p)
+                emitEvent("time", "\"p\":${p.currentPosition},\"d\":$dur,\"b\":$aheadMs,\"dr\":$dropped")
             }
             main.postDelayed(this, 500)
         }
@@ -112,7 +120,23 @@ class NativePlayer(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            emitEvent("error", "\"msg\":${JSONObject.quote(error.errorCodeName)}")
+            val httpCode = generateSequence<Throwable>(error) { it.cause }
+                .take(8)
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()
+                ?.responseCode
+            val msg = if (httpCode != null) "${error.errorCodeName} HTTP $httpCode" else error.errorCodeName
+            emitEvent("error", "\"msg\":${JSONObject.quote(msg)}")
+        }
+
+        override fun onCues(cueGroup: CueGroup) {
+            val pos = player?.currentPosition ?: return
+            val arr = JSONArray()
+            for (cue in cueGroup.cues) {
+                val text = cue.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                arr.put(text)
+            }
+            emitEvent("cues", "\"p\":$pos,\"list\":$arr")
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -141,10 +165,11 @@ class NativePlayer(
             val key = "${videoSize.width}x${videoSize.height}"
             if (videoSize.width > 0 && key != lastQualityKey) {
                 lastQualityKey = key
+                val dropped = droppedFrames(player)
                 emitEvent(
                     "quality",
                     "\"w\":${videoSize.width},\"h\":${videoSize.height},\"sar\":${videoSize.pixelWidthHeightRatio}," +
-                        "\"bitrate\":${f?.bitrate?.takeIf { it > 0 } ?: 0},\"codec\":${JSONObject.quote(f?.sampleMimeType ?: "")}",
+                        "\"bitrate\":${f?.bitrate?.takeIf { it > 0 } ?: 0},\"codec\":${JSONObject.quote(f?.sampleMimeType ?: "")},\"dropped\":$dropped",
                 )
             }
         }

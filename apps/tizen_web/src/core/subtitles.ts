@@ -27,5 +27,5 @@ export function safeSubtitleMarkup(text: string): string {
     .replace(/&lt;(\/?(?:i|b)|br\s*\/?)&gt;/gi, (_whole, tag: string) => '<' + tag.toLowerCase() + '>');
 }
 export function effectiveSubtitleDelay(core: SubtitleRules, delayMs: number, adapterName: string): number {
-  return core.subtitle_delay(delayMs, adapterName === 'avplay');
+  return core.subtitle_delay(delayMs, adapterName === 'avplay' || adapterName === 'android');
 }

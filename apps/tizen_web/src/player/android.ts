@@ -42,9 +42,10 @@ export interface NativeBridge {
 export type NativePlayerEvent =
   | { t: 'state'; g: number; v: PlayerState }
   | { t: 'ready'; g: number }
-  | { t: 'time'; g: number; p: number; d: number }
+  | { t: 'time'; g: number; p: number; d: number; b?: number; dr?: number }
   | { t: 'tracks'; g: number; list: TrackInfo[] }
-  | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string }
+  | { t: 'cues'; g: number; p: number; list: string[] }
+  | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string; dropped?: number }
   | { t: 'frame_captured'; g: number; fg?: number; url: string }
   | { t: 'error'; g: number; msg: string };
 
@@ -70,6 +71,9 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private suspended = false;
   private pos = 0;
   private dur = 0;
+  private bufferAheadMs: number | undefined;
+  private targetBufferSec: number | undefined;
+  private activeCues: { text: string; startMs: number }[] = [];
   private cached: TrackInfo[] = [];
   private quality: (VideoQuality & { sar: number | null }) | null = null;
   private pending: { resolve: () => void; reject: (e: Error) => void; generation: number } | null = null;
@@ -112,16 +116,35 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
       case 'time':
         this.pos = e.p;
         this.dur = e.d;
+        if (typeof e.b === 'number' && Number.isFinite(e.b) && e.b >= 0) this.bufferAheadMs = e.b;
+        if (typeof e.dr === 'number' && e.dr >= 0 && this.quality) this.quality.droppedFrames = e.dr;
         this.ev.emit('time', e.p, e.d);
         break;
       case 'tracks':
         this.cached = e.list;
         this.ev.emit('tracks', e.list);
         break;
-      case 'quality':
-        this.quality = { width: e.w, height: e.h, sar: e.sar > 0 ? e.sar : null, bitrate: e.bitrate > 0 ? e.bitrate : undefined, codec: e.codec || undefined };
+      case 'cues': {
+        const now = Number.isFinite(e.p) ? e.p : this.pos;
+        const incoming = Array.isArray(e.list) ? e.list.filter((s): s is string => typeof s === 'string' && s.length > 0) : [];
+        const stillActive: { text: string; startMs: number }[] = [];
+        for (const prev of this.activeCues) {
+          if (incoming.includes(prev.text)) stillActive.push(prev);
+          else this.ev.emit('subtitle', { text: prev.text, startMs: prev.startMs, endMs: Math.max(prev.startMs + 100, now) });
+        }
+        for (const text of incoming) {
+          if (!stillActive.some(c => c.text === text)) stillActive.push({ text, startMs: now });
+        }
+        this.activeCues = stillActive;
+        break;
+      }
+      case 'quality': {
+        const codec = this.core.video_codec(e.codec || '') || (e.codec ? e.codec.replace(/^video\//i, '').toUpperCase() : undefined);
+        const droppedFrames = typeof e.dropped === 'number' && e.dropped >= 0 ? e.dropped : undefined;
+        this.quality = { width: e.w, height: e.h, sar: e.sar > 0 ? e.sar : null, bitrate: e.bitrate > 0 ? e.bitrate : undefined, codec, droppedFrames };
         this.applyRect();
         break;
+      }
       case 'error':
         this.setState('error');
         this.ev.emit('error', e.msg);
@@ -137,6 +160,9 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     this.suspended = false;
     this.pos = 0;
     this.dur = 0;
+    this.bufferAheadMs = undefined;
+    this.targetBufferSec = Math.max(1, Math.round(o.bufferMs / 1000));
+    this.activeCues = [];
     this.quality = null;
     this.cached = [];
     return new Promise<void>((resolve, reject) => {
@@ -166,6 +192,8 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     if (!this.opened && !this.suspended) return;
     this.opened = false;
     this.suspended = false;
+    this.bufferAheadMs = undefined;
+    this.activeCues = [];
     this.quality = null;
     try { this.bridge.playerStop(); } catch { /* já parado */ }
     this.setState('idle');
@@ -181,6 +209,8 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
     if (this.opened) {
       this.opened = false;
       this.suspended = true;
+      this.bufferAheadMs = undefined;
+      this.activeCues = [];
       this.quality = null;
       try {
         if (this.bridge.playerSuspend) this.bridge.playerSuspend();
@@ -199,11 +229,27 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   seekTo(ms: number): void { try { this.bridge.playerSeek(Math.max(0, Math.floor(ms))); this.pos = Math.max(0, ms); } catch { /* fora de faixa */ } }
   position(): number { return this.pos; }
   duration(): number { return this.dur; }
+  bufferPercent(): number | null {
+    if ((this.state !== 'loading' && this.state !== 'buffering') || this.bufferAheadMs === undefined || !this.targetBufferSec) return null;
+    return Math.max(0, Math.min(99, Math.round((this.bufferAheadMs / (this.targetBufferSec * 1000)) * 100)));
+  }
+  bufferInfo() {
+    if (this.bufferAheadMs === undefined && !this.targetBufferSec) return null;
+    return {
+      aheadSec: this.bufferAheadMs !== undefined ? this.bufferAheadMs / 1000 : undefined,
+      targetSec: this.targetBufferSec,
+      percent: this.bufferPercent(),
+    };
+  }
+  liveSubtitleAt(effectivePositionMs: number): string {
+    return this.activeCues.filter(c => c.startMs <= effectivePositionMs).map(c => c.text).join('\n');
+  }
   tracks(): TrackInfo[] { return this.cached; }
   videoQuality(): (VideoQuality & { sar: number | null }) | null { return this.quality; }
 
   selectTrack(t: TrackInfo): void {
     try {
+      if (t.kind === 'subtitle' && t.index === -1) this.activeCues = [];
       this.bridge.playerSelectTrack(t.kind, t.index);
       this.cached = this.cached.map((x) => (x.kind === t.kind ? { ...x, selected: x.index === t.index } : x));
     } catch { /* faixa indisponível */ }

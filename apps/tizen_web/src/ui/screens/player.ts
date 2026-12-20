@@ -7,7 +7,7 @@
 import { verticalElement } from '../spatial';
 
 import type { LogicalKey } from '../../input/keys';
-import { rememberChannelFormat } from '../../core/format-memory';
+import { rememberChannelFormat, sourceIdOfItem } from '../../core/format-memory';
 import { castButtonMode, castItemEligible } from '../../core/cast';
 import { isDigit } from '../../input/keys';
 import { episodeTag, ratioOf, seriesIdOfEpisode } from '../../core/resume';
@@ -15,6 +15,7 @@ import { PercentThrottle, STEP_DEBOUNCE_MS } from '../../player/buffering';
 import { streamType, type AspectMode } from '../../player/adapter';
 import { shouldShowPlayerClock } from '../../core/storage';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
+import type { Item } from '../../types';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS, LOGO_SVG } from '../dom';
 import { loadingIndicator, setLoadingLabel } from '../loading';
@@ -22,6 +23,8 @@ import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 
 const OSD_MS = 5000;
 const SEEK_STEPS = [10, 30, 60, 300, 600];
+const SKIP_INTRO_STEPS = [0, 30, 45, 60, 75, 85, 90, 120];
+const MINI_GUIDE_ROWS = 8;
 
 export class PlayerScreen implements Screen {
   readonly el: HTMLElement;
@@ -98,6 +101,17 @@ export class PlayerScreen implements Screen {
   private btnSkip: HTMLElement;
   private btnIntro: HTMLElement;
   private btnCredits: HTMLElement;
+  private btnMiniGuide: HTMLElement;
+  private miniGuide: HTMLElement;
+  private miniGuideTitle: HTMLElement;
+  private miniGuideRows: { el: HTMLElement; num: HTMLElement; name: HTMLElement; epg: HTMLElement; bar: HTMLElement }[] = [];
+  private miniGuideOpen = false;
+  private miniGuideCat = '';
+  private miniGuideSavedCat = '';
+  private miniGuideIndex = 0;
+  private miniGuideTotal = 0;
+  private miniGuideWindowOffset = -1;
+  private miniGuideItems: Item[] = [];
   private pauseOverlay: HTMLElement;
   private pauseBg: HTMLElement;
   private pauseThumb: HTMLElement;
@@ -151,6 +165,7 @@ export class PlayerScreen implements Screen {
     btnCatchup.dataset.catchup = '1';
     const btnFav = mk(tr('live.favorite'), 'star', () => this.onKey('red'), '', 'live');
     const btnLast = mk(tr('player.last'), 'lastChannel', () => this.onKey('yellow'), '', 'live');
+    this.btnMiniGuide = mk(tr('player.mini_guide'), 'guide', () => this.openMiniGuide(), '', 'live');
     this.btnFormat = mk(tr('player.format'), 'format', () => this.formatMenu(), '', 'live');
     this.btnSkip = mk(tr('series.skip_intro'), 'skipIntro', () => this.skipIntro(), '', 'vod');
     this.btnIntro = mk(tr('series.intro_menu'), 'intro', () => this.introMenu(), '', 'vod');
@@ -161,7 +176,7 @@ export class PlayerScreen implements Screen {
     this.btnCast.style.display = 'none';
     const btnStats = mk(tr('player.stats'), 'stats', () => this.statsMenu());
     const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnCast, this.btnRetry, btnStats, btnBack);
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnCast, this.btnRetry, btnStats, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -205,10 +220,36 @@ export class PlayerScreen implements Screen {
     this.pauseOverlay = h('div', { class: 'player-pause-overlay' }, this.pauseBg, pauseCard);
     this.pauseOverlay.style.display = 'none';
     this.pauseOverlay.addEventListener('click', (e) => { e.stopPropagation(); ctx.playback.resumeSuspended(); this.showOsd(); });
-    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.osd, this.pauseOverlay);
+    this.miniGuideTitle = h('div', { class: 'mini-guide-head ell', text: tr('player.mini_guide') });
+    const miniGuideList = h('div', { class: 'mini-guide-list' });
+    for (let i = 0; i < MINI_GUIDE_ROWS; i++) {
+      const num = h('span', { class: 'mg-num' });
+      const name = h('div', { class: 'mg-name ell' });
+      const epg = h('div', { class: 'mg-epg ell' });
+      const bar = h('i');
+      const row = h('div', { class: 'mini-guide-row focusable' }, num, h('div', { class: 'mg-info' }, name, epg, h('div', { class: 'mini-progress mg-bar' }, bar)));
+      row.addEventListener('mouseenter', () => {
+        if (!this.miniGuideOpen) return;
+        const start = this.miniGuideStart();
+        if (start + i < this.miniGuideTotal) { this.miniGuideIndex = start + i; this.renderMiniGuide(); }
+      });
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!this.miniGuideOpen) return;
+        const start = this.miniGuideStart();
+        if (start + i < this.miniGuideTotal) { this.miniGuideIndex = start + i; this.tuneMiniGuide(); }
+      });
+      miniGuideList.appendChild(row);
+      this.miniGuideRows.push({ el: row, num, name, epg, bar });
+    }
+    this.miniGuide = h('div', { class: 'mini-guide' }, this.miniGuideTitle, miniGuideList, h('div', { class: 'mini-guide-hint', text: tr('player.mini_guide_hint') }));
+    this.miniGuide.style.display = 'none';
+    this.miniGuide.addEventListener('click', (e) => e.stopPropagation());
+    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.miniGuide, this.osd, this.pauseOverlay);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
     this.el.addEventListener('mousemove', () => this.pokeOsd());
     this.el.addEventListener('click', () => {
+      if (this.miniGuideOpen) { this.closeMiniGuide(); return; }
       if (ctx.playback.suspended) { ctx.playback.resumeSuspended(); this.showOsd(); return; }
       if (!ctx.playback.live) ctx.playback.togglePause();
       this.showOsd();
@@ -231,6 +272,7 @@ export class PlayerScreen implements Screen {
 
   onHide(): void {
     this.active = false;
+    this.closeMiniGuide();
     this.closeSeekMenu();
     if (this.tick && !this.sleepDeadline && !this.sleepAtEnd) { clearInterval(this.tick); this.tick = undefined; }
     if (this.subtitleTick) clearInterval(this.subtitleTick);
@@ -329,9 +371,21 @@ export class PlayerScreen implements Screen {
     const seriesId = !live ? this.seriesId() : null;
     this.btnIntro.style.display = seriesId ? '' : 'none';
     this.btnCredits.style.display = seriesId ? '' : 'none';
-    const canSkip = !!seriesId && this.introTarget() !== null;
+    const hasMarkedIntro = !!(seriesId && this.ctx.prefs?.().introBySeries?.[seriesId]);
+    const canSkipMarked = hasMarkedIntro && this.introTarget() !== null;
+    const manualSec = this.manualSkipSeconds();
+    const canSkipManual = !live && !hasMarkedIntro && manualSec > 0;
+    const canSkip = canSkipMarked || canSkipManual;
     this.btnSkip.style.display = canSkip ? '' : 'none';
-    this.skipHint.style.display = canSkip ? 'block' : 'none';
+    const skipLabel = canSkipMarked ? tr('series.skip_intro') : tr('series.skip_intro_manual', manualSec);
+    const skipText = this.btnSkip.querySelector('.pbtn-label');
+    if (skipText && skipText.textContent !== skipLabel) skipText.textContent = skipLabel;
+    this.btnSkip.setAttribute('aria-label', skipLabel);
+    this.skipHint.style.display = canSkipMarked ? 'block' : 'none';
+    if (this.miniGuideOpen) {
+      if (!live) this.closeMiniGuide();
+      else this.renderMiniGuide();
+    }
     this.updateConveniences();
     const id = pb.currentId;
     const catchupButton = this.buttons.find(b => b.el.dataset.catchup === '1');
@@ -516,6 +570,11 @@ export class PlayerScreen implements Screen {
     return seriesIdOfEpisode(id, sid => this.ctx.core.item(sid) !== null);
   }
 
+  private manualSkipSeconds(): number {
+    const v = this.ctx.prefs?.().manualSkipSeconds;
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 85;
+  }
+
   private introTarget(): number | null {
     const sid = this.seriesId(); if (!sid) return null;
     const mark = this.ctx.prefs().introBySeries?.[sid]; if (!mark) return null;
@@ -523,14 +582,38 @@ export class PlayerScreen implements Screen {
     const raw = this.ctx.core.raw;
     return raw.intro_skip_target(pos, mark.startMs, mark.endMs) ?? null;
   }
-  private skipIntro(): void { const target = this.introTarget(); if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(target); } }
+  private skipIntro(): void {
+    const sid = this.seriesId();
+    const hasMark = !!(sid && this.ctx.prefs?.().introBySeries?.[sid]);
+    if (hasMark) {
+      const target = this.introTarget();
+      if (target !== null) { this.subtitleQueue.clear(); this.ctx.playback.adapter.seekTo(target); }
+      return;
+    }
+    const sec = this.manualSkipSeconds();
+    if (!this.ctx.playback.live && sec > 0) {
+      this.subtitleQueue.clear();
+      this.ctx.playback.seekBy(sec * 1000);
+      this.noteCorner(tr('series.skipped_manual', sec));
+    }
+  }
   private introMenu(): void {
     const sid = this.seriesId(); if (!sid) return;
     const current = this.ctx.prefs().introBySeries ?? {};
+    const skipSec = this.manualSkipSeconds();
     this.ctx.modal.choose(tr('series.intro_menu'), [
       { label: tr('series.mark_intro'), value: 'mark' },
       { label: tr('series.clear_intro'), value: 'clear' },
+      { label: `${tr('set.skip_intro_seconds')}: ${skipSec > 0 ? `${skipSec} s` : tr('set.skip_intro_off')}`, value: 'manual' },
     ], choice => {
+      if (choice === 'manual') {
+        this.ctx.modal.choose(
+          tr('set.skip_intro_seconds'),
+          SKIP_INTRO_STEPS.map(v => ({ label: v > 0 ? `${v} s` : tr('set.skip_intro_off'), value: v, selected: v === skipSec })),
+          v => { this.ctx.savePrefs({ manualSkipSeconds: v }); this.draw(); },
+        );
+        return;
+      }
       const updated = { ...current };
       if (choice === 'clear') delete updated[sid];
       else { const endMs = Math.floor(this.ctx.playback.adapter.position()); if (endMs <= 0) return; updated[sid] = { startMs: 0, endMs }; }
@@ -612,6 +695,9 @@ export class PlayerScreen implements Screen {
       if (k === 'ok') { if (this.nextFocus === 0) this.playNext(); else this.cancelNext(); return true; }
       if (k === 'back') { this.cancelNext(); return true; }
     }
+    if (this.miniGuideOpen) {
+      return this.onMiniGuideKey(k);
+    }
     if (this.osdVisible) this.showOsd();
     if (this.seekMenu) {
       if (k === 'up' || k === 'down') { this.seekMenuIndex = Math.max(0, Math.min(SEEK_STEPS.length - 1, this.seekMenuIndex + (k === 'up' ? -1 : 1))); this.paintSeekMenu(); }
@@ -680,9 +766,17 @@ export class PlayerScreen implements Screen {
         this.ctx.dispatch({ type: 'key', key: 'last' });
         return true;
       case 'green':
-        if (!live && this.introTarget() !== null) { this.skipIntro(); return true; }
+        if (!live) {
+          if (this.introTarget() !== null || (!this.ctx.prefs?.().introBySeries?.[this.seriesId() ?? ''] && this.manualSkipSeconds() > 0)) {
+            this.skipIntro();
+            return true;
+          }
+        }
         this.catchupMenu();
         return true;
+      case 'guide':
+        if (live) { this.openMiniGuide(); return true; }
+        return false;
       case 'blue':
       case 'menu':
         this.trackMenu('audio');
@@ -823,8 +917,11 @@ export class PlayerScreen implements Screen {
     const styleKey = [style.size, style.color, style.background, style.high].join(':');
     if (styleKey !== this.subtitleStyleKey) { Object.assign(this.subtitle.style, subtitleCss(style)); this.subtitle.classList.toggle('subtitle-shadow', style.background === 'shadow'); this.subtitleStyleKey = styleKey; }
     const delay = (id ? prefs.subtitleDelayByTitle?.[id] : undefined) ?? prefs.subtitleDelayMs ?? 0;
+    const effective = effectiveSubtitleDelay(this.ctx.core.raw, delay, pb.adapter.name);
     if (this.subtitleEnabled) for (const cue of pb.adapter.subtitleCues?.(pos) ?? []) this.subtitleQueue.add(cue);
-    const text = this.subtitleQueue.textAt(pos, effectiveSubtitleDelay(this.ctx.core.raw, delay, pb.adapter.name));
+    const queued = this.subtitleQueue.textAt(pos, effective);
+    const liveText = this.subtitleEnabled ? (pb.adapter.liveSubtitleAt?.(pos - effective) ?? '') : '';
+    const text = queued && liveText && queued !== liveText ? `${queued}\n${liveText}` : (queued || liveText);
     if (this.last.subtitle !== text) { this.last.subtitle = text; this.subtitle.innerHTML = safeSubtitleMarkup(text); }
   }
 
@@ -857,7 +954,8 @@ export class PlayerScreen implements Screen {
     const id = this.ctx.playback.currentId; const prefs = this.ctx.prefs();
     const current = global ? prefs.subtitleDelayMs ?? 0 : (id && prefs.subtitleDelayByTitle?.[id]) ?? prefs.subtitleDelayMs ?? 0;
     const options = Array.from({ length: 101 }, (_, i) => (i - 50) * 100).map(v => ({ label: `${v > 0 ? '+' : ''}${(v / 1000).toFixed(1)} s`, value: v, selected: v === current }));
-    this.ctx.modal.choose(tr(global ? 'subtitle.default_delay' : 'subtitle.delay') + (this.ctx.playback.adapter.name === 'avplay' ? ' — ' + tr('subtitle.tv_limit') : ''), options, value => {
+    const limited = this.ctx.playback.adapter.name === 'avplay' || this.ctx.playback.adapter.name === 'android';
+    this.ctx.modal.choose(tr(global ? 'subtitle.default_delay' : 'subtitle.delay') + (limited ? ' — ' + tr('subtitle.tv_limit') : ''), options, value => {
       if (global) this.ctx.savePrefs({ subtitleDelayMs: value });
       else if (id) this.ctx.savePrefs({ subtitleDelayByTitle: { ...prefs.subtitleDelayByTitle, [id]: value } });
     });
@@ -869,7 +967,7 @@ export class PlayerScreen implements Screen {
     if (!id || !pb.currentFormat) return;
     this.ctx.modal.choose(tr('player.format'), (['ts', 'hls'] as const).map(format => ({ label: format.toUpperCase(), value: format, selected: pb.currentFormat === format })), format => {
       const prefs = this.ctx.prefs();
-      const source = this.ctx.snap().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+      const source = sourceIdOfItem(this.ctx.snap().sources.filter(s => s.kind === 'xtream'), id);
       if (!source) return;
       const updated = rememberChannelFormat(this.ctx.core.raw, prefs.xtreamChannelFormats, id, format, prefs.xtreamFormats?.[source.id] ?? 'ts');
       if (updated) this.ctx.savePrefs({ xtreamChannelFormats: updated });
@@ -880,16 +978,169 @@ export class PlayerScreen implements Screen {
   private statsMenu(): void {
     const pb = this.ctx.playback;
     const quality = pb.adapter.videoQuality?.();
+    const buf = pb.adapter.bufferInfo?.();
+    const bufferText = buf
+      ? (buf.aheadSec !== undefined && buf.targetSec
+        ? `${buf.aheadSec.toFixed(1)} s / ${buf.targetSec.toFixed(0)} s`
+        : buf.aheadSec !== undefined
+          ? `${buf.aheadSec.toFixed(1)} s`
+          : buf.targetSec
+            ? (buf.percent !== null && buf.percent !== undefined ? `${buf.targetSec.toFixed(0)} s (${buf.percent}%)` : `${buf.targetSec.toFixed(0)} s`)
+            : '—')
+      : '—';
     const info = [
       [tr('player.stats_resolution'), quality ? `${quality.width} × ${quality.height}` : '—'],
       [tr('player.stats_codec'), quality?.codec || '—'],
       [tr('player.stats_bitrate'), quality?.bitrate ? `${(quality.bitrate / 1000000).toFixed(1)} Mb/s` : '—'],
+      [tr('player.stats_buffer_detail'), bufferText],
+      [tr('player.stats_dropped'), typeof quality?.droppedFrames === 'number' ? String(quality.droppedFrames) : '—'],
       [tr('player.stats_format'), pb.currentFormat?.toUpperCase() ?? (pb.currentUrl ? streamType(pb.currentUrl).toUpperCase() : '—')],
       [tr('player.stats_buffer'), tr('player.state_' + pb.state)],
       [tr('player.stats_open'), pb.openingMs === null ? '—' : `${pb.openingMs} ms`],
       [tr('player.stats_reconnects'), String(pb.reconnectTotal)],
     ];
     this.ctx.modal.choose(tr('player.stats'), info.map(([label, value]) => ({ label: `${label}: ${value}`, value: false })), () => this.showOsd(), () => this.showOsd());
+  }
+
+  private miniGuideStart(): number {
+    if (this.miniGuideTotal <= MINI_GUIDE_ROWS) return 0;
+    const half = Math.floor(MINI_GUIDE_ROWS / 2);
+    return Math.max(0, Math.min(this.miniGuideTotal - MINI_GUIDE_ROWS, this.miniGuideIndex - half));
+  }
+
+  private loadMiniGuideWindow(force = false): void {
+    const start = this.miniGuideStart();
+    if (!force && start === this.miniGuideWindowOffset) return;
+    const page = this.ctx.core.page?.('live', this.miniGuideCat, start, MINI_GUIDE_ROWS);
+    if (!page || page.locked) {
+      this.miniGuideTotal = 0;
+      this.miniGuideItems = [];
+      this.miniGuideWindowOffset = -1;
+      return;
+    }
+    this.miniGuideTotal = page.total;
+    this.miniGuideItems = page.items;
+    this.miniGuideWindowOffset = start;
+    if (this.miniGuideTotal > 0 && this.miniGuideIndex >= this.miniGuideTotal) {
+      this.miniGuideIndex = this.miniGuideTotal - 1;
+      const clampedStart = this.miniGuideStart();
+      if (clampedStart !== start) this.loadMiniGuideWindow(true);
+    }
+  }
+
+  private openMiniGuide(): void {
+    if (!this.ctx.playback.live) return;
+    const saved = this.ctx.resume?.lastLiveCategory?.() ?? '';
+    this.miniGuideSavedCat = saved && saved !== '__fav' ? saved : '';
+    this.miniGuideCat = this.miniGuideSavedCat;
+    this.miniGuideIndex = 0;
+    this.miniGuideWindowOffset = -1;
+    const currentId = this.ctx.snap().session?.channel.id;
+    const probe = this.ctx.core.page?.('live', this.miniGuideCat, 0, Math.min(80, MINI_GUIDE_ROWS * 10));
+    if (probe && !probe.locked) {
+      this.miniGuideTotal = probe.total;
+      const hit = currentId ? probe.items.findIndex(it => it.id === currentId) : -1;
+      if (hit >= 0) this.miniGuideIndex = hit;
+    }
+    this.miniGuideOpen = true;
+    this.osdVisible = false;
+    this.osd.classList.add('hidden');
+    this.miniGuide.style.display = 'flex';
+    this.loadMiniGuideWindow(true);
+    this.renderMiniGuide();
+  }
+
+  private closeMiniGuide(): void {
+    if (!this.miniGuideOpen) return;
+    this.miniGuideOpen = false;
+    this.miniGuide.style.display = 'none';
+  }
+
+  private renderMiniGuide(): void {
+    if (!this.miniGuideOpen) return;
+    this.loadMiniGuideWindow();
+    const catLabel = this.miniGuideCat
+      ? (this.ctx.core.categories?.('live').find(c => c.id === this.miniGuideCat)?.name ?? tr('common.all'))
+      : tr('common.all');
+    this.miniGuideTitle.textContent = `${tr('player.mini_guide')} · ${catLabel}`;
+    const start = this.miniGuideStart();
+    const ids = this.miniGuideItems.map(it => it.id);
+    const nowSec = this.ctx.nowSec();
+    const epgMap = ids.length ? (this.ctx.core.nowNext?.(ids, nowSec) ?? {}) : {};
+    const currentId = this.ctx.snap().session?.channel.id;
+    for (let i = 0; i < MINI_GUIDE_ROWS; i++) {
+      const row = this.miniGuideRows[i];
+      const item = this.miniGuideItems[i];
+      if (!item) {
+        row.el.style.display = 'none';
+        row.el.classList.remove('focus');
+        continue;
+      }
+      row.el.style.display = '';
+      const globalIdx = start + i;
+      row.el.classList.toggle('focus', globalIdx === this.miniGuideIndex);
+      row.el.classList.toggle('current', item.id === currentId);
+      row.num.textContent = item.n ? String(item.n) : '';
+      row.name.textContent = (item.fav ? '★ ' : '') + item.name;
+      const nn = epgMap[item.id];
+      row.epg.textContent = nn?.now ? `${fmtClock(nn.now.s)} ${nn.now.t}` : tr('live.noepg');
+      row.bar.style.width = nn?.now?.p !== undefined ? `${Math.round(nn.now.p * 100)}%` : '0%';
+    }
+    if (this.miniGuideTotal === 0) {
+      this.miniGuideRows[0].el.style.display = '';
+      this.miniGuideRows[0].el.classList.remove('focus', 'current');
+      this.miniGuideRows[0].num.textContent = '';
+      this.miniGuideRows[0].name.textContent = tr('player.mini_guide_empty');
+      this.miniGuideRows[0].epg.textContent = '';
+      this.miniGuideRows[0].bar.style.width = '0%';
+    }
+  }
+
+  private tuneMiniGuide(): void {
+    const start = this.miniGuideStart();
+    const item = this.miniGuideItems[this.miniGuideIndex - start];
+    this.closeMiniGuide();
+    if (item) this.ctx.playItem(item.id);
+  }
+
+  private onMiniGuideKey(k: LogicalKey): boolean {
+    switch (k) {
+      case 'up':
+        if (this.miniGuideIndex > 0) this.miniGuideIndex--;
+        this.renderMiniGuide();
+        return true;
+      case 'down':
+        if (this.miniGuideIndex + 1 < this.miniGuideTotal) this.miniGuideIndex++;
+        this.renderMiniGuide();
+        return true;
+      case 'ch_up':
+        this.miniGuideIndex = Math.max(0, this.miniGuideIndex - MINI_GUIDE_ROWS);
+        this.renderMiniGuide();
+        return true;
+      case 'ch_down':
+        this.miniGuideIndex = Math.max(0, Math.min(this.miniGuideTotal - 1, this.miniGuideIndex + MINI_GUIDE_ROWS));
+        this.renderMiniGuide();
+        return true;
+      case 'left':
+      case 'right':
+        if (this.miniGuideSavedCat) {
+          this.miniGuideCat = this.miniGuideCat ? '' : this.miniGuideSavedCat;
+          this.miniGuideIndex = 0;
+          this.miniGuideWindowOffset = -1;
+          this.loadMiniGuideWindow(true);
+          this.renderMiniGuide();
+        }
+        return true;
+      case 'ok':
+        this.tuneMiniGuide();
+        return true;
+      case 'back':
+      case 'guide':
+        this.closeMiniGuide();
+        return true;
+      default:
+        return true;
+    }
   }
 
   private aspectMenu(): void {

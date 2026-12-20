@@ -4,7 +4,7 @@ import { Core } from '../core/engine';
 import { readCoreAudio, sanitizeAudio, type AudioPrefs } from '../core/audio';
 import { migrateAudioToCore } from '../core/audio-migration';
 import { diagnosticKey } from '../core/errors';
-import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
+import { ConnectionWarnings, rememberChannelFormat, sourceIdOfItem } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
 import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
@@ -408,7 +408,7 @@ export class App implements Ctx {
       audio: () => this.audioPrefs(),
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
-        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return null;
         const p = this.prefs();
         const value = this.core.raw.xtream_preferred_format?.(p.xtreamFormats?.[source.id], p.xtreamChannelFormats?.[id]);
@@ -416,14 +416,19 @@ export class App implements Ctx {
       },
       onFormatWorking: (id, format) => {
         if (this.core.raw.anonymous?.()) return;
-        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return;
         const p = this.prefs();
         const updated = rememberChannelFormat(this.core.raw, p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
         if (updated) this.savePrefs({ xtreamChannelFormats: updated });
       },
-      onOpenLive: (id) => {
-        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+      connectionInfoFor: (id) => {
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
+        if (!source) return undefined;
+        return this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {})[source.id];
+      },
+      onBeforeOpen: (id) => {
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return;
         const info = this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {})[source.id];
         if (info && this.connectionWarnings.shouldWarn(source.id, info, this.nowSec())) this.toast(tr('player.connection_limit', info.max));

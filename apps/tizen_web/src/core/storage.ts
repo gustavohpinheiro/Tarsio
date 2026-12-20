@@ -141,6 +141,7 @@ export interface Prefs {
   xtreamFormats?: Record<string, 'ts' | 'hls'>;
   xtreamChannelFormats?: Record<string, 'ts' | 'hls'>;
   seekStepSeconds?: number;
+  manualSkipSeconds?: number;
   playerClock?: PlayerClockMode;
   subtitleStyle?: import('./subtitles').SubtitleStyle;
   subtitleDelayMs?: number;
@@ -187,6 +188,7 @@ export interface Prefs {
 export const DEFAULT_PREFS: Prefs = {
   videoPosition: 'auto',
   playerClock: 'always',
+  manualSkipSeconds: 85,
   epgUrl: '',
   epgAutoUrl: '',
   epgRefreshHours: 12,
@@ -236,6 +238,71 @@ export function migrateSourceRefresh(store: Store): import('../types').SourceRec
 export function loadPrefs(store: Store): Prefs {
   store.migrateLegacyAspect();
   return { ...DEFAULT_PREFS, ...store.load<Partial<Prefs>>('prefs', {}) };
+}
+
+/** Preferências do player incluídas na exportação/backup (sem segredos nem caminhos locais). */
+export function exportPlayerPrefs(prefs: Prefs): Record<string, unknown> {
+  return {
+    aspect: prefs.aspect,
+    videoPosition: prefs.videoPosition,
+    playerClock: prefs.playerClock,
+    seekStepSeconds: prefs.seekStepSeconds,
+    manualSkipSeconds: prefs.manualSkipSeconds,
+    subtitleStyle: prefs.subtitleStyle,
+    subtitleDelayMs: prefs.subtitleDelayMs,
+    invertChannelKeys: prefs.invertChannelKeys,
+    closeGuideOnSelect: prefs.closeGuideOnSelect,
+    autoNextEpisode: prefs.autoNextEpisode,
+    reopenLastLive: prefs.reopenLastLive,
+    xtreamFormats: prefs.xtreamFormats,
+    xtreamChannelFormats: prefs.xtreamChannelFormats,
+    theme: prefs.theme,
+    langMode: prefs.langMode,
+  };
+}
+
+function sanitizeFormatMap(raw: unknown, maxEntries: number): Record<string, 'ts' | 'hls'> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, 'ts' | 'hls'> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= maxEntries) break;
+    if (k && (v === 'ts' || v === 'hls')) { out[k] = v; count++; }
+  }
+  return out;
+}
+
+/** Lê e valida preferências do player vindas de um arquivo de backup. */
+export function importPlayerPrefs(raw: unknown): Partial<Prefs> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const out: Partial<Prefs> = {};
+  if (typeof src.aspect === 'string' && ['auto', '16:9', '4:3', '21:9', 'zoom', 'fill'].includes(src.aspect)) out.aspect = src.aspect as Prefs['aspect'];
+  if (typeof src.videoPosition === 'string' && ['auto', 'normal', 'compat'].includes(src.videoPosition)) out.videoPosition = src.videoPosition as Prefs['videoPosition'];
+  if (typeof src.playerClock === 'string' && ['always', 'live', 'never'].includes(src.playerClock)) out.playerClock = src.playerClock as PlayerClockMode;
+  if (typeof src.seekStepSeconds === 'number' && [10, 30, 60, 300, 600].includes(src.seekStepSeconds)) out.seekStepSeconds = src.seekStepSeconds;
+  if (typeof src.manualSkipSeconds === 'number' && Number.isFinite(src.manualSkipSeconds) && src.manualSkipSeconds >= 0 && src.manualSkipSeconds <= 600) out.manualSkipSeconds = Math.round(src.manualSkipSeconds);
+  if (src.subtitleStyle && typeof src.subtitleStyle === 'object' && !Array.isArray(src.subtitleStyle)) {
+    const st = src.subtitleStyle as Record<string, unknown>;
+    const size = typeof st.size === 'string' && ['s', 'm', 'l', 'xl'].includes(st.size) ? st.size : 'm';
+    const color = typeof st.color === 'string' && ['white', 'yellow', 'cyan'].includes(st.color) ? st.color : 'white';
+    const background = typeof st.background === 'string' && ['none', 'shadow', 'box'].includes(st.background) ? st.background : 'shadow';
+    out.subtitleStyle = { size, color, background, high: st.high === true } as Prefs['subtitleStyle'];
+  }
+  if (typeof src.subtitleDelayMs === 'number' && Number.isFinite(src.subtitleDelayMs)) {
+    out.subtitleDelayMs = Math.max(-5000, Math.min(5000, Math.round(src.subtitleDelayMs / 100) * 100));
+  }
+  if (typeof src.invertChannelKeys === 'boolean') out.invertChannelKeys = src.invertChannelKeys;
+  if (typeof src.closeGuideOnSelect === 'boolean') out.closeGuideOnSelect = src.closeGuideOnSelect;
+  if (typeof src.autoNextEpisode === 'boolean') out.autoNextEpisode = src.autoNextEpisode;
+  if (typeof src.reopenLastLive === 'boolean') out.reopenLastLive = src.reopenLastLive;
+  const xtreamFormats = sanitizeFormatMap(src.xtreamFormats, 64);
+  if (xtreamFormats) out.xtreamFormats = xtreamFormats;
+  const xtreamChannelFormats = sanitizeFormatMap(src.xtreamChannelFormats, 500);
+  if (xtreamChannelFormats) out.xtreamChannelFormats = xtreamChannelFormats;
+  if (typeof src.theme === 'string' && ['dark', 'light', 'auto'].includes(src.theme)) out.theme = src.theme as Prefs['theme'];
+  if (typeof src.langMode === 'string' && ['auto', 'pt-BR', 'en', 'es'].includes(src.langMode)) out.langMode = src.langMode as Prefs['langMode'];
+  return out;
 }
 
 /** Senhas das fontes Xtream (sem cofre nativo no Tizen: ficam só no armazenamento do widget). */

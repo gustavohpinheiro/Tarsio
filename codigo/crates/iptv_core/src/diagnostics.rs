@@ -184,6 +184,42 @@ pub struct DiagnosticEvidence {
     pub max_connections: Option<u32>,
 }
 
+fn parse_http_status(message: &str) -> Option<u16> {
+    for prefix in ["http ", "http:", "status ", "status:", "code ", "code:"] {
+        let mut rest = message;
+        while let Some(pos) = rest.find(prefix) {
+            let after = rest[pos + prefix.len()..].trim_start();
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() == 3 {
+                if let Ok(code) = digits.parse::<u16>() {
+                    if (100..=599).contains(&code) {
+                        return Some(code);
+                    }
+                }
+            }
+            rest = &rest[pos + prefix.len()..];
+        }
+    }
+    None
+}
+
+/// Indica se o limite de conexões conhecido explica uma falha ambígua ou de recusa.
+pub fn connection_limit_explains(
+    diagnosis: &str,
+    max: u32,
+    active: u32,
+    checked_at: i64,
+    now: i64,
+) -> bool {
+    max > 0
+        && active >= max
+        && crate::retry::fresh_connection_info(checked_at as f64, now as f64)
+        && matches!(
+            diagnosis,
+            "auth" | "forbidden" | "network" | "timeout" | "unknown"
+        )
+}
+
 /// Chave estável para localização na interface; não expõe endereço nem credenciais.
 pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
     let message = e.message.to_ascii_lowercase();
@@ -224,6 +260,7 @@ pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
         || message.contains("enotfound")
         || message.contains("eai_again")
         || message.contains("unknownhost")
+        || message.contains("name_not_resolved")
     {
         return "dns";
     }
@@ -234,6 +271,10 @@ pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
     }
     if message.contains("not_supported")
         || message.contains("nosupport")
+        || message.contains("unsupported")
+        || message.contains("decoding_format")
+        || message.contains("decoder_init")
+        || message.contains("parsing_container")
         || message.contains("codec")
         || message.contains("erro de mídia 4")
         || message.contains("media_err_src_not_supported")
@@ -247,24 +288,22 @@ pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
     {
         return "timeout";
     }
-    let http = e.http_status.or_else(|| {
-        let text = message
-            .strip_prefix("http ")
-            .or_else(|| message.strip_prefix("http:"))?;
-        text.split(|c: char| !c.is_ascii_digit())
-            .next()?
-            .parse()
-            .ok()
-    });
+    let http = e.http_status.or_else(|| parse_http_status(&message));
     match http {
         Some(401) => "auth",
         Some(403) => "forbidden",
         Some(404 | 410) => "removed",
         Some(429) => "rate_limited",
         Some(500..=599) => "provider_down",
+        _ if message.contains("file_not_found") => "removed",
         _ if message.contains("network")
             || message.contains("failed to fetch")
             || message.contains("connection_failed")
+            || message.contains("connection_closed")
+            || message.contains("err_connection")
+            || message.contains("behind_live_window")
+            || message.contains("bad_http_status")
+            || message.contains("invalid_operation")
             || message.contains("erro de rede") =>
         {
             "network"
@@ -389,8 +428,42 @@ mod human_diagnostic_tests {
                 },
                 "playlist_invalid",
             ),
+            (
+                DiagnosticEvidence {
+                    message: "ERROR_CODE_DECODING_FORMAT_UNSUPPORTED".into(),
+                    ..Default::default()
+                },
+                "unsupported",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "ERROR_CODE_IO_BAD_HTTP_STATUS HTTP 403".into(),
+                    ..Default::default()
+                },
+                "forbidden",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "ERROR_CODE_IO_FILE_NOT_FOUND".into(),
+                    ..Default::default()
+                },
+                "removed",
+            ),
+            (
+                DiagnosticEvidence {
+                    message: "net::ERR_NAME_NOT_RESOLVED".into(),
+                    ..Default::default()
+                },
+                "dns",
+            ),
         ] {
             assert_eq!(diagnostic_key(&input), expected);
         }
+        assert!(connection_limit_explains("auth", 1, 1, 100, 200));
+        assert!(connection_limit_explains("network", 2, 2, 100, 200));
+        assert!(!connection_limit_explains("dns", 1, 1, 100, 200));
+        assert!(!connection_limit_explains("unsupported", 1, 1, 100, 200));
+        assert!(!connection_limit_explains("auth", 1, 1, 100, 500));
+        assert!(!connection_limit_explains("auth", 2, 1, 100, 200));
     }
 }

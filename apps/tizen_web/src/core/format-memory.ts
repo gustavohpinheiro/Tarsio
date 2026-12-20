@@ -1,5 +1,15 @@
 /** Hábitos de formato por canal: só diferenças do padrão, limitadas às mais recentes. */
 export type LiveFormat = 'ts' | 'hls';
+
+/** Resolve a fonte de um item pelos prefixos `<sourceId>:` / `v<sourceId>:` ou fonte única. */
+export function sourceIdOfItem<T extends { id: string }>(sources: T[], itemId: string): T | undefined {
+  const ordered = [...sources].sort((a, b) => b.id.length - a.id.length);
+  for (const s of ordered) {
+    if (itemId.startsWith(s.id + ':') || itemId.startsWith('v' + s.id + ':')) return s;
+  }
+  return sources.length === 1 ? sources[0] : undefined;
+}
+
 export function rememberChannelFormat(core: Pick<import('../types').EngineApi, 'remember_live_format'>, existing: Record<string, LiveFormat> | undefined, id: string, format: LiveFormat, account: LiveFormat): Record<string, LiveFormat> | null {
   const result = JSON.parse(core.remember_live_format(JSON.stringify(Object.entries(existing ?? {})), id, format, account)) as [string, LiveFormat][] | null;
   if (result === null) return null;

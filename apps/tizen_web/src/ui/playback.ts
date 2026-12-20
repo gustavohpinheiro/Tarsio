@@ -35,6 +35,10 @@ export interface PlaybackDeps {
   audio?: () => import('../core/audio').AudioPrefs;
   onAspectChanged?: (mode: AspectMode) => void;
   onOpenLive?: (id: string) => void;
+  /** Chamado antes de abrir qualquer reprodução fora de prévia (para avisos da conta). */
+  onBeforeOpen?: (id: string, live: boolean) => void;
+  /** Informação recente de conexões da conta do item (`max_connections` / `active_cons`). */
+  connectionInfoFor?: (id: string) => { max: number; active: number; checkedAt: number } | undefined;
   /** Avisa antes de abrir vídeo e depois de pará-lo, inclusive prévias e mini player. */
   onVideoVisibilityChanged?: (visible: boolean) => void;
   formatFor?: (id: string) => 'ts' | 'hls' | null;
@@ -188,10 +192,19 @@ export class PlaybackController implements PlayerPort {
   /** A abertura atual é a prévia do menu (não uma reprodução do usuário)? */
   isPreview(): boolean { return !!this.lastOpen?.preview; }
 
-  /** Texto amigável do último erro (português). */
+  /** Texto amigável do último erro (pt/en/es), explicando limite de conexões quando aplicável. */
   errorMessage(): string {
     const kind = this.lastErrorKind ?? classifyPlayerError(this.d.core.raw, this.lastError, this.hasPlayed);
     const key = diagnosticKey(this.d.core.raw, this.lastError, { has_played: this.hasPlayed });
+    const cause = key ?? (kind === 'timeout' ? 'timeout' : kind === 'dns' ? 'dns' : kind === 'unsupported' ? 'unsupported' : kind === 'network' ? 'network' : 'unknown');
+    const conn = this.currentId ? this.d.connectionInfoFor?.(this.currentId) : undefined;
+    if (conn && conn.max > 0 && conn.active >= conn.max) {
+      const explains = this.d.core.raw?.connection_limit_explains
+        ? this.d.core.raw.connection_limit_explains(cause, conn.max, conn.active, conn.checkedAt, this.d.nowSec())
+        : (this.d.core.raw?.fresh_connection_info?.(conn.checkedAt, this.d.nowSec()) !== false
+          && ['auth', 'forbidden', 'network', 'timeout', 'unknown'].includes(cause));
+      if (explains) return tr('diagnosis.connections_refused', conn.max);
+    }
     return key && key !== 'unknown' ? tr('diagnosis.' + key) : tr(errorTextKey(kind, !!this.d.tizen));
   }
 
@@ -263,13 +276,20 @@ export class PlaybackController implements PlayerPort {
     this.lastErrorKind = classifyPlayerError(this.d.core.raw, message, this.hasPlayed);
     if (this.lastOpen?.preview) { this.state = 'error'; this.notify(); return; }
     if (!this.live || this.catchup) this.saveProgress(true);
-    if (this.hasPlayed && this.offline()) { this.lastErrorKind = 'network'; this.waitForOnline(); return; }
+    if (this.hasPlayed && this.offline()) {
+      this.d.adapter.stop?.(true);
+      this.lastErrorKind = 'network';
+      this.waitForOnline();
+      return;
+    }
     const cause = diagnosticKey(this.d.core.raw, message, { has_played: this.hasPlayed });
     if (cause && ['offline', 'auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause)) {
       this.reconnecting = 0; this.state = 'error'; this.notify(); return;
     }
     const alternative = this.d.core.raw.alternate_live_format(this.live, this.currentFormat ?? '', this.formatFallbackTried, !!this.lastOpen, this.hasPlayed, this.lastErrorKind ?? '', !(typeof navigator !== 'undefined' && navigator.onLine === false));
     if (alternative) {
+      // Sempre fecha a conexão anterior antes de aguardar e reabrir no formato alternativo.
+      this.d.adapter.stop?.(true);
       this.formatFallbackTried = true;
       this.trialFormat = alternative as 'ts' | 'hls';
       this.attempt = 1; this.reconnectTotal++;
@@ -293,6 +313,8 @@ export class PlaybackController implements PlayerPort {
     if (!o) return false;
     const delay = this.d.core.raw.playback_retry_delay(this.attempt) ?? null;
     if (delay === null) return false;
+    // Fecha imediatamente antes da espera progressiva: nunca mantém duas conexões abertas.
+    this.d.adapter.stop?.(true);
     this.attempt++;
     this.reconnectTotal++;
     this.reconnecting = this.attempt;
@@ -504,7 +526,10 @@ export class PlaybackController implements PlayerPort {
       this.meta = a.live ? null : this.buildMeta(a.id);
     }
     this.lastSaveMs = this.nowMs();
-    if (!reconnect && a.live && !a.preview) this.d.onOpenLive?.(a.id);
+    if (!reconnect && !a.preview) {
+      this.d.onBeforeOpen?.(a.id, a.live);
+      if (a.live) this.d.onOpenLive?.(a.id);
+    }
     this.d.onVideoVisibilityChanged?.(true);
     this.d.adapter.setRect(this.d.toScreen(a.rect));
     this.d.adapter.setAspect(this.aspect);
@@ -574,6 +599,7 @@ export class PlaybackController implements PlayerPort {
         this.lastOpen.req.access_ticket = ticket;
         this.lastOpen.rect = FULLSCREEN;
         if (this.hasPlayed && this.d.core.raw.cache_record_use?.(id, this.d.nowSec())) this.d.onProgressSaved();
+        this.d.onBeforeOpen?.(id, true);
         this.d.onOpenLive?.(id);
       }
       this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));

@@ -77,7 +77,7 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
         let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         !m[..i].chars().next_back().is_some_and(word) && !m[i + 3..].chars().next().is_some_and(word)
     });
-    if contains(&["tn-error:dns", "enotfound", "getaddrinfo", "eai_again"]) || dns_word { return "dns"; }
+    if contains(&["tn-error:dns", "enotfound", "getaddrinfo", "eai_again", "name_not_resolved"]) || dns_word { return "dns"; }
     let code = m.match_indices("erro de m").find_map(|(i, _)| {
             let rest = &m[i + "erro de m".len()..];
             rest.strip_prefix("ídia").or_else(|| rest.strip_prefix("idia"))
@@ -91,9 +91,17 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
                 .or_else(|| word.chars().rev().find(|c| c.is_ascii_digit()))
         }));
     match code { Some('1') => return "aborted", Some('2') => return "network", Some('3') => return "decode", Some('4') => return if played { "network" } else { "unsupported" }, _ => {} }
-    if contains(&["not_supported", "invalid_uri", "nosupport"]) { return "unsupported"; }
+    if contains(&["not_supported", "invalid_uri", "nosupport", "unsupported", "decoding_format", "decoder_init", "parsing_container"]) { return "unsupported"; }
     if contains(&["timeout", "tempo esgotado"]) || m.match_indices("time").any(|(i, _)| m[i + 4..].chars().skip(1).collect::<String>().starts_with("out")) { return "timeout"; }
-    if let Some(status) = m.strip_prefix("http ").and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()).and_then(|s| s.parse::<u16>().ok()) {
+    if let Some(status) = ["http ", "http:"].iter().find_map(|prefix| {
+        m.find(prefix).and_then(|pos| {
+            m[pos + prefix.len()..]
+                .trim_start()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|s| s.parse::<u16>().ok())
+        })
+    }) {
         match status {
             408 => return "timeout",
             429 | 500..=599 => return "network",
@@ -102,7 +110,7 @@ pub fn player_error_kind(message: &str, played: bool) -> &'static str {
         }
     }
     let http5 = m.match_indices("http 5").any(|(i, _)| m[i + 6..].chars().take(2).filter(|c| c.is_ascii_digit()).count() == 2);
-    if contains(&["network", "connection_failed", "manifestload", "levelload", "fragload", "erro de rede", "failed to fetch"]) || http5 { return "network"; }
+    if contains(&["network", "connection_failed", "connection_closed", "err_connection", "behind_live_window", "bad_http_status", "manifestload", "levelload", "fragload", "erro de rede", "failed to fetch"]) || http5 { return "network"; }
     if contains(&["decode", "bufferappend", "media_error", "mediaerror", "codec"]) { return "decode"; }
     "unknown"
 }
