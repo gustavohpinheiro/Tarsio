@@ -197,13 +197,53 @@ function findTsSyncOffset(chunk: Uint8Array): number {
   return -1;
 }
 
-class TizenBackend implements RecordingBackend {
+/** Detecta proteção DRM/cifra em manifestos HLS (`#EXT-X-KEY`, `#EXT-X-SESSION-KEY`) ou DASH (`ContentProtection`). */
+export function detectProtectedManifest(text: string): boolean {
+  let isMpd = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^\uFEFF/, '');
+    if (!line) continue;
+    const upper = line.toUpperCase();
+    if (upper.startsWith('#EXT-X-SESSION-KEY')) return true;
+    if (upper.startsWith('#EXT-X-KEY')) {
+      const idx = upper.indexOf(':');
+      const attrs = idx >= 0 ? upper.slice(idx + 1) : '';
+      let method = '';
+      for (const part of attrs.split(',')) {
+        const p = part.trim();
+        if (!p.startsWith('METHOD')) continue;
+        const rhs = p.slice(6).trim();
+        if (rhs.startsWith('=')) {
+          method = rhs.slice(1).trim().replace(/^["']|["']$/g, '');
+          break;
+        }
+      }
+      if (method !== 'NONE') return true;
+    }
+    if (upper.includes('<MPD')) isMpd = true;
+    if (
+      (isMpd || upper.includes('URN:MPEG:DASH') || upper.includes('CONTENTPROTECTION')) &&
+      upper.includes('CONTENTPROTECTION')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export class TizenBackend implements RecordingBackend {
   readonly kind = 'tizen' as const;
   /** AVPlay não expõe os bytes do fluxo; gravar enquanto assiste exigiria 2ª conexão. */
   readonly supportsLiveTap = false;
   readonly supportsBackground = true;
   private abortCtl: AbortController | null = null;
+  private activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private activeWriter: Awaited<ReturnType<typeof openTizenRecordingWriter>> | null = null;
+  private activeTask: Promise<void> | null = null;
+  private wakeSleep: (() => void) | null = null;
   private stopped = false;
+  private finalized = false;
+  private stopInitiated = false;
   private activeSize = 0;
   private activePath = '';
   private activeStartMs = 0;
@@ -227,6 +267,8 @@ class TizenBackend implements RecordingBackend {
     onProgress: (ev: { status: RecordingStatus; sizeBytes: number; durationSecs: number; path: string; format?: string; reason?: string }) => void;
   }): Promise<{ ok: boolean; path?: string; format?: string; error?: string }> {
     this.stopped = false;
+    this.finalized = false;
+    this.stopInitiated = false;
     this.activeSize = 0;
     this.activeStartMs = Date.now();
     this.abortCtl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -237,23 +279,52 @@ class TizenBackend implements RecordingBackend {
     } catch {
       return { ok: false, error: 'storage_unavailable' };
     }
+    this.activeWriter = writer;
     this.activePath = writer.uri;
     const signal = this.abortCtl?.signal;
 
     const finish = (status: RecordingStatus, reason?: string) => {
-      writer.close();
+      if (this.finalized) return;
+      this.finalized = true;
+      this.stopped = true;
+      this.wakeSleep?.();
+      this.wakeSleep = null;
+      try { this.abortCtl?.abort(); } catch { /* ignorado */ }
+      try { void this.activeReader?.cancel(); } catch { /* ignorado */ }
+      this.activeReader = null;
       this.abortCtl = null;
-      args.onProgress({
-        status,
-        sizeBytes: this.activeSize,
-        durationSecs: Math.max(0, Math.floor((Date.now() - this.activeStartMs) / 1000)),
-        path: writer.uri,
-        format: 'ts',
-        reason,
-      });
+      writer.close();
+      if (this.activeWriter === writer) this.activeWriter = null;
+      if (reason === 'drm_protected' && this.activeSize === 0) {
+        void deleteTizenRecordingFile(writer.uri);
+      }
+      if (!this.stopInitiated) {
+        args.onProgress({
+          status: this.activeSize <= 0 && status !== 'failed' ? 'failed' : status,
+          sizeBytes: this.activeSize,
+          durationSecs: Math.max(0, Math.floor((Date.now() - this.activeStartMs) / 1000)),
+          path: writer.uri,
+          format: 'ts',
+          reason: this.activeSize <= 0 && status !== 'failed' ? (reason ?? 'empty_recording') : reason,
+        });
+      }
     };
 
-    void (async () => {
+    const waitMs = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (this.stopped) { resolve(); return; }
+        const t = setTimeout(() => {
+          this.wakeSleep = null;
+          resolve();
+        }, ms);
+        this.wakeSleep = () => {
+          clearTimeout(t);
+          this.wakeSleep = null;
+          resolve();
+        };
+      });
+
+    this.activeTask = (async () => {
       let lastCheckBytes = 0;
       let lastEmitMs = Date.now();
       let synced = false;
@@ -266,7 +337,22 @@ class TizenBackend implements RecordingBackend {
           synced = true;
         }
         if (data.length === 0) return true;
-        writer.write(data);
+        try {
+          writer.write(data);
+        } catch (err) {
+          let free: number | null = null;
+          try { free = await writer.freeBytes(); } catch { /* ignorado */ }
+          const msg = err instanceof Error ? `${err.name} ${err.message}` : String(err);
+          const looksFull =
+            (free !== null && free <= args.reserveBytes) ||
+            /quota|full|space|storage|enospc|edquot/i.test(msg);
+          this.stopped = true;
+          finish(
+            this.activeSize > 0 ? 'stopped' : 'failed',
+            looksFull ? 'storage_full' : 'io_error',
+          );
+          return false;
+        }
         this.activeSize += data.length;
         if (args.maxWriteBytes > 0 && this.activeSize >= args.maxWriteBytes) {
           this.stopped = true;
@@ -276,9 +362,14 @@ class TizenBackend implements RecordingBackend {
         if (this.activeSize - lastCheckBytes >= 256 * 1024) {
           lastCheckBytes = this.activeSize;
           const free = await writer.freeBytes();
-          if (free > 0 && free <= args.reserveBytes) {
+          if (free !== null && free <= args.reserveBytes) {
             this.stopped = true;
             finish('stopped', 'storage_full');
+            return false;
+          }
+          if (free === null && args.maxWriteBytes <= 0) {
+            this.stopped = true;
+            finish('stopped', 'insufficient_storage');
             return false;
           }
         }
@@ -303,9 +394,16 @@ class TizenBackend implements RecordingBackend {
           return;
         }
         const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-        const isHls = /\.m3u8(?:$|\?|#)/i.test(args.url) || ct.includes('mpegurl');
-        if (isHls) {
+        const isManifest =
+          /\.(?:m3u8|mpd)(?:$|\?|#)/i.test(args.url) ||
+          ct.includes('mpegurl') ||
+          ct.includes('dash+xml');
+        if (isManifest) {
           const initial = await res.text();
+          if (detectProtectedManifest(initial)) {
+            finish('failed', 'drm_protected');
+            return;
+          }
           let mediaUrl = args.url;
           let text = initial;
           if (/#EXT-X-STREAM-INF/i.test(text)) {
@@ -315,9 +413,17 @@ class TizenBackend implements RecordingBackend {
             const vr = await fetch(mediaUrl, signal ? { signal } : undefined);
             if (!vr.ok) { finish('failed', `HTTP ${vr.status}`); return; }
             text = await vr.text();
+            if (detectProtectedManifest(text)) {
+              finish('failed', 'drm_protected');
+              return;
+            }
           }
           const seen = new Set<string>();
           while (!this.stopped) {
+            if (detectProtectedManifest(text)) {
+              finish('failed', 'drm_protected');
+              return;
+            }
             const parsed = parseHlsMedia(mediaUrl, text);
             for (const segUrl of parsed.segments) {
               if (this.stopped) break;
@@ -327,18 +433,20 @@ class TizenBackend implements RecordingBackend {
               if (!sr.ok) continue;
               const reader = sr.body?.getReader();
               if (reader) {
+                this.activeReader = reader;
                 while (!this.stopped) {
                   const { done, value } = await reader.read();
                   if (done) break;
                   if (value && !(await writeChecked(value))) return;
                 }
+                if (this.activeReader === reader) this.activeReader = null;
               } else {
                 const buf = new Uint8Array(await sr.arrayBuffer());
                 if (!(await writeChecked(buf))) return;
               }
             }
             if (parsed.ended || this.stopped) break;
-            await new Promise<void>((r) => setTimeout(r, Math.min(4000, Math.max(1000, parsed.targetSec * 500))));
+            await waitMs(Math.min(4000, Math.max(1000, parsed.targetSec * 500)));
             if (this.stopped) break;
             const mr = await fetch(mediaUrl, signal ? { signal } : undefined);
             if (!mr.ok) break;
@@ -353,14 +461,17 @@ class TizenBackend implements RecordingBackend {
           finish('failed', 'stream_unsupported');
           return;
         }
+        this.activeReader = reader;
         while (!this.stopped) {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && !(await writeChecked(value))) return;
         }
+        if (this.activeReader === reader) this.activeReader = null;
         if (!this.stopped) finish(this.activeSize > 0 ? 'completed' : 'failed', this.activeSize > 0 ? undefined : 'empty_body');
       } catch {
         if (!this.stopped) finish(this.activeSize > 0 ? 'stopped' : 'failed', this.activeSize > 0 ? 'network_interrupted' : 'network_error');
+        else finish(this.activeSize > 0 ? 'stopped' : 'failed');
       }
     })();
 
@@ -368,10 +479,21 @@ class TizenBackend implements RecordingBackend {
   }
 
   async stop(status: 'stopped' | 'completed', reason?: string): Promise<{ sizeBytes?: number; durationSecs?: number; path?: string; format?: string } | null> {
-    if (this.stopped) return null;
+    if (this.stopped && this.finalized) return null;
     this.stopped = true;
+    this.stopInitiated = true;
+    this.wakeSleep?.();
+    this.wakeSleep = null;
     try { this.abortCtl?.abort(); } catch { /* ignorado */ }
+    try { void this.activeReader?.cancel(); } catch { /* ignorado */ }
+    if (this.activeTask) {
+      await Promise.race([this.activeTask, new Promise<void>((r) => setTimeout(r, 1500))]);
+    }
+    this.activeWriter?.close();
+    this.activeWriter = null;
+    this.activeReader = null;
     this.abortCtl = null;
+    this.finalized = true;
     void status;
     void reason;
     return {
@@ -443,7 +565,7 @@ export interface RecordingControllerDeps {
   connectionInfoFor: (sourceId: string) => { max: number; active: number; checkedAt: number } | undefined;
   isPlayerBusy: () => boolean;
   playingChannelId: () => string | null;
-  stopPlayer: () => void;
+  stopPlayer: () => void | Promise<void>;
   backend?: RecordingBackend;
   onChange?: () => void;
   onFinished?: (entry: RecordingEntry, reason?: string) => void;
@@ -453,6 +575,7 @@ export class RecordingController {
   readonly backend: RecordingBackend;
   private active: ActiveRecordingState | null = null;
   private lastSyncAt = 0;
+  private notifiedFinished = new Set<string>();
 
   constructor(private readonly d: RecordingControllerDeps) {
     this.backend = d.backend ?? createDefaultRecordingBackend();
@@ -503,8 +626,9 @@ export class RecordingController {
   }
 
   acceptNotice(profileId?: string): RecordingPrefs {
-    const id = profileId ?? this.activeProfile()?.id;
-    if (!id || !this.d.core.raw.accept_recording_notice) throw new Error('PIN necessário');
+    const active = this.activeProfile()?.id;
+    const id = profileId ?? active;
+    if (!id || id !== active || !this.d.core.raw.accept_recording_notice) throw new Error('PIN necessário');
     const updated = JSON.parse(this.d.core.raw.accept_recording_notice(id)) as RecordingPrefs;
     this.d.persistUser();
     this.d.onChange?.();
@@ -512,8 +636,9 @@ export class RecordingController {
   }
 
   savePrefs(patch: Partial<RecordingPrefs>, profileId?: string): void {
-    const id = profileId ?? this.activeProfile()?.id;
-    if (!id || !this.d.core.raw.set_recording_prefs) throw new Error('PIN necessário');
+    const active = this.activeProfile()?.id;
+    const id = profileId ?? active;
+    if (!id || id !== active || !this.d.core.raw.set_recording_prefs) throw new Error('PIN necessário');
     const next = { ...this.prefs(id), ...patch };
     this.d.core.raw.set_recording_prefs(id, JSON.stringify(next));
     this.d.persistUser();
@@ -577,8 +702,21 @@ export class RecordingController {
     }
   }
 
-  canStart(sourceId: string, reusingPlayerConn: boolean, freeBytes: number): RecordingCanStart {
+  canStart(
+    sourceId: string,
+    reusingPlayerConn: boolean,
+    freeBytes: number,
+    freedPlayerConn = false,
+    freeKnown = true,
+  ): RecordingCanStart {
     if (!this.d.core.raw.recording_can_start) return { ok: false, reason: 'unavailable' };
+    const prefs = this.prefs();
+    if (!freeKnown && prefs.limit_mb === 0) {
+      return { ok: false, reason: 'insufficient_storage' };
+    }
+    const effectiveFree = !freeKnown && prefs.limit_mb > 0
+      ? Math.max(freeBytes, prefs.limit_mb * 1024 * 1024 + MIN_FREE_RESERVE_BYTES)
+      : freeBytes;
     const conn = this.d.connectionInfoFor(sourceId);
     const playerBusyOther = !reusingPlayerConn && this.d.isPlayerBusy();
     const raw = this.d.core.raw.recording_can_start(
@@ -586,8 +724,9 @@ export class RecordingController {
       reusingPlayerConn,
       conn ? JSON.stringify(conn) : '',
       playerBusyOther,
-      freeBytes,
+      effectiveFree,
       this.d.nowSec(),
+      freedPlayerConn,
     );
     return JSON.parse(raw) as RecordingCanStart;
   }
@@ -611,8 +750,23 @@ export class RecordingController {
     const root = await this.selectedStorage();
     if (!root) return { ok: false, reason: 'storage_unavailable' };
 
-    const srcId = sourceIdForRecording(this.d.core.snapshot().sources, opts.item.id);
-    const check = this.canStart(srcId, opts.reusingPlayerConn, root.freeBytes);
+    const sources = this.d.core.snapshot().sources;
+    const srcId = sourceIdForRecording(sources, opts.item.id);
+    const freeKnown = root.freeKnown !== false;
+
+    // Pré-checagem (aviso/perfil/espaço) antes de eventualmente parar o player no modo 1-conexão.
+    const pre = this.canStart(srcId, true, root.freeBytes, false, freeKnown);
+    if (!pre.ok) return { ok: false, reason: pre.reason ?? 'blocked' };
+
+    let freedConn = false;
+    if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
+      const playingId = this.d.playingChannelId();
+      const prevSrc = playingId ? sourceIdForRecording(sources, playingId) : '';
+      await this.d.stopPlayer();
+      freedConn = prevSrc === srcId && !this.d.isPlayerBusy();
+    }
+
+    const check = this.canStart(srcId, opts.reusingPlayerConn, root.freeBytes, freedConn, freeKnown);
     if (!check.ok) return { ok: false, reason: check.reason ?? 'blocked' };
 
     const now = this.d.nowSec();
@@ -644,10 +798,6 @@ export class RecordingController {
       this.d.core.raw.recording_update?.(id, JSON.stringify({ status: 'recording', updated_at: now }));
     }
     this.d.persistUser();
-
-    if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
-      this.d.stopPlayer();
-    }
 
     const res = opts.reusingPlayerConn
       ? await this.backend.startActive({
@@ -700,6 +850,16 @@ export class RecordingController {
     return { ok: true };
   }
 
+  private emitFinishedOnce(entry: RecordingEntry, reason?: string): void {
+    if (this.notifiedFinished.has(entry.id)) return;
+    this.notifiedFinished.add(entry.id);
+    if (this.notifiedFinished.size > 128) {
+      const first = this.notifiedFinished.values().next().value;
+      if (first) this.notifiedFinished.delete(first);
+    }
+    this.d.onFinished?.(entry, reason);
+  }
+
   async stopRecording(status: 'stopped' | 'completed' = 'stopped', reason?: string): Promise<void> {
     const cur = this.active;
     if (!cur) return;
@@ -721,13 +881,28 @@ export class RecordingController {
         }),
       );
       this.d.persistUser();
-      if (raw) this.d.onFinished?.(JSON.parse(raw) as RecordingEntry, reason);
+      if (raw) this.emitFinishedOnce(JSON.parse(raw) as RecordingEntry, reason);
     } catch { /* ignorado */ }
     this.d.onChange?.();
   }
 
-  stopForAccessChange(): void {
-    if (this.active) void this.stopRecording('stopped', 'access_changed');
+  async stopForAccessChange(): Promise<void> {
+    if (this.active) await this.stopRecording('stopped', 'access_changed');
+  }
+
+  async cleanupProfileFiles(profileId: string, onRemoveCore: () => void): Promise<boolean> {
+    if (this.active) {
+      await this.stopRecording('stopped', 'profile_removed');
+    }
+    const rawPaths = this.d.core.raw.recording_paths_for_profile?.(profileId);
+    const paths = rawPaths ? (JSON.parse(rawPaths) as string[]) : [];
+    for (const p of paths) {
+      if (!p) continue;
+      const deleted = await this.backend.deleteFile(p);
+      if (!deleted) return false;
+    }
+    onRemoveCore();
+    return true;
   }
 
   scheduleProgram(item: Item, prog: ProgramInfo): RecordingEntry {
@@ -763,7 +938,8 @@ export class RecordingController {
     }
     const existing = this.list().find((r) => r.id === id);
     if (existing?.file_path) {
-      await this.backend.deleteFile(existing.file_path);
+      const removed = await this.backend.deleteFile(existing.file_path);
+      if (!removed) return false;
     }
     const ok = this.d.core.raw.recording_delete?.(id) ?? false;
     this.d.persistUser();
@@ -844,7 +1020,7 @@ export class RecordingController {
         );
         if (ended) {
           this.d.persistUser();
-          if (raw) this.d.onFinished?.(JSON.parse(raw) as RecordingEntry, ev.reason);
+          if (raw) this.emitFinishedOnce(JSON.parse(raw) as RecordingEntry, ev.reason);
         }
       } catch { /* ignorado */ }
     }

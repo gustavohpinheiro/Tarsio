@@ -455,12 +455,24 @@ export class SettingsScreen extends MainScreen {
                 return;
               }
               this.ctx.modal.confirm(tr('profile.remove') + ': ' + profile.name + '?', () => {
-                try {
+                const finishRemove = () => {
                   this.ctx.core.raw.remove_profile(profile.id);
                   this.ctx.resume.removeProfile(profile.id);
                   const active = (JSON.parse(this.ctx.core.raw.profiles()) as { active: string }).active;
                   this.ctx.selectProfile(active);
-                } catch { this.ctx.toast(tr('profile.error')); }
+                };
+                if (this.ctx.recorder) {
+                  void this.ctx.recorder
+                    .cleanupProfileFiles(profile.id, finishRemove)
+                    .then((ok) => {
+                      if (!ok) this.ctx.toast(tr('rec.err_delete_file'));
+                    })
+                    .catch(() => {
+                      this.ctx.toast(tr('profile.error'));
+                    });
+                } else {
+                  try { finishRemove(); } catch { this.ctx.toast(tr('profile.error')); }
+                }
               });
             });
           } });
@@ -927,6 +939,7 @@ export class SettingsScreen extends MainScreen {
               ? 'rec.platform_note_tizen'
               : 'rec.platform_note_unavailable';
         rows.push({ label: tr(noteKey), note: true });
+        rows.push({ label: tr('rec.schedule_app_open_hint'), note: true });
         break;
       }
       case 'network': {

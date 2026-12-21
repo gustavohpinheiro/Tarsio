@@ -363,6 +363,7 @@ export interface RecordingStorageRoot {
   freeBytes: number;
   totalBytes: number;
   removable: boolean;
+  freeKnown?: boolean;
 }
 
 export interface RecordingCanStart {
@@ -722,10 +723,13 @@ export interface EngineApi {
     playerBusyOther: boolean,
     freeBytes: number,
     nowSec: number,
+    freedPlayerConn?: boolean,
   ): string;
   recording_create?(json: string): string;
   recording_update?(id: string, patchJson: string): string;
   recording_delete?(id: string): boolean;
+  recording_paths_for_profile?(id: string): string;
+  recording_has_drm?(text: string): boolean;
   recording_reconcile_interrupted?(nowSec: number): number;
   recording_storage_summary?(freeBytes: number): string;
   avatar_search_results(body: string): string;

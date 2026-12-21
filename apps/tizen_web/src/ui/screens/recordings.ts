@@ -153,7 +153,7 @@ export class RecordingsScreen extends MainScreen {
 
     void rec.storageSummary().then((sum) => {
       const limitText = sum.limit_mb > 0 ? fmtBytes(sum.limit_mb * 1024 * 1024) : tr('rec.limit_unlimited');
-      this.summaryEl.textContent = tr('rec.summary', fmtBytes(sum.used_bytes), limitText, fmtBytes(sum.free_bytes));
+      this.summaryEl.textContent = `${tr('rec.summary', fmtBytes(sum.used_bytes), limitText, fmtBytes(sum.free_bytes))} · ${tr('rec.schedule_app_open_hint')}`;
     });
 
     this.paintFocus();
@@ -205,7 +205,10 @@ export class RecordingsScreen extends MainScreen {
         `${r.channel_name} · ${r.program_title ?? ''}`,
         [{ label: tr('rec.cancel_schedule'), value: 'delete' }],
         () => {
-          void this.ctx.recorder?.deleteRecording(r.id).then(() => this.build());
+          void this.ctx.recorder?.deleteRecording(r.id).then((ok) => {
+            if (!ok) this.ctx.toast(tr('rec.err_delete_file'));
+            this.build();
+          });
         },
       );
       return;
@@ -226,7 +229,10 @@ export class RecordingsScreen extends MainScreen {
     if (!r) return;
     const label = r.program_title?.trim() ? `${r.channel_name} — ${r.program_title}` : r.channel_name;
     this.ctx.modal.confirm(tr('rec.delete_confirm', label), () => {
-      void this.ctx.recorder?.deleteRecording(r.id).then(() => this.build());
+      void this.ctx.recorder?.deleteRecording(r.id).then((ok) => {
+        if (!ok) this.ctx.toast(tr('rec.err_delete_file'));
+        this.build();
+      });
     });
   }
 

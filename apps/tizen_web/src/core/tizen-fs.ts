@@ -80,27 +80,48 @@ export async function listTizenStorages(): Promise<RecordingStorageRoot[]> {
   });
   const out: RecordingStorageRoot[] = [];
   // Armazenamento interno garantido do widget (`wgt-private`) ou `downloads`.
-  const internalLabel = storages.find((s) => s.type === 'INTERNAL' && s.state === 'MOUNTED')?.label ?? 'wgt-private';
+  const internalEntry = storages.find((s) => s.type === 'INTERNAL' && s.state === 'MOUNTED');
+  const internalLabel = internalEntry?.label ?? 'wgt-private';
   const internalInfo = await getStorageInfo(internalLabel);
+  const internalAvail =
+    typeof internalInfo?.availableCapacity === 'number'
+      ? internalInfo.availableCapacity
+      : typeof internalEntry?.availableCapacity === 'number'
+        ? internalEntry.availableCapacity
+        : null;
+  const internalTotal =
+    typeof internalInfo?.capacity === 'number'
+      ? internalInfo.capacity
+      : typeof internalEntry?.capacity === 'number'
+        ? internalEntry.capacity
+        : 0;
   out.push({
     id: 'wgt-private',
     label: 'Armazenamento interno',
     path: 'wgt-private/recordings',
-    freeBytes: Number(internalInfo?.availableCapacity ?? 0),
-    totalBytes: Number(internalInfo?.capacity ?? 0),
+    freeBytes: internalAvail ?? 0,
+    totalBytes: Number(internalTotal),
     removable: false,
+    freeKnown: internalAvail !== null,
   });
 
   for (const s of storages) {
     if (s.type === 'EXTERNAL' && s.state === 'MOUNTED' && s.label) {
       const info = await getStorageInfo(s.label);
+      const avail =
+        typeof info?.availableCapacity === 'number'
+          ? info.availableCapacity
+          : typeof s.availableCapacity === 'number'
+            ? s.availableCapacity
+            : null;
       out.push({
         id: 'usb:' + s.label,
         label: `USB (${s.label})`,
         path: s.label + '/recordings',
-        freeBytes: Number(info?.availableCapacity ?? s.availableCapacity ?? 0),
+        freeBytes: avail ?? 0,
         totalBytes: Number(info?.capacity ?? s.capacity ?? 0),
         removable: true,
+        freeKnown: avail !== null,
       });
     }
   }
@@ -112,7 +133,7 @@ export interface TizenFileWriter {
   fullPath: string;
   write(chunk: Uint8Array): void;
   close(): void;
-  freeBytes(): Promise<number>;
+  freeBytes(): Promise<number | null>;
 }
 
 export async function openTizenRecordingWriter(storageId: string | null | undefined, fileName: string): Promise<TizenFileWriter> {
@@ -131,11 +152,13 @@ export async function openTizenRecordingWriter(storageId: string | null | undefi
   const uri = file.toURI();
   const fullPath = file.fullPath;
   const labelForStat = storageId && storageId.startsWith('usb:') ? storageId.slice(4) : '';
+  let closed = false;
 
   return {
     uri,
     fullPath,
     write(chunk: Uint8Array): void {
+      if (closed) throw new Error('stream closed');
       // Chromium 69 / Tizen FileStream.writeBytes espera array numérico em blocos moderados.
       const step = 32 * 1024;
       for (let off = 0; off < chunk.length; off += step) {
@@ -144,15 +167,21 @@ export async function openTizenRecordingWriter(storageId: string | null | undefi
       }
     },
     close(): void {
+      if (closed) return;
+      closed = true;
       try { stream.close(); } catch { /* já fechado */ }
     },
-    async freeBytes(): Promise<number> {
+    async freeBytes(): Promise<number | null> {
       if (labelForStat) {
         const info = await getStorageInfo(labelForStat);
-        if (info && typeof info.availableCapacity === 'number') return info.availableCapacity;
+        if (info && typeof info.availableCapacity === 'number' && Number.isFinite(info.availableCapacity)) {
+          return info.availableCapacity;
+        }
       }
       const roots = await listTizenStorages();
-      return roots.find((r) => r.id === (storageId || 'wgt-private'))?.freeBytes ?? 0;
+      const hit = roots.find((r) => r.id === (storageId || 'wgt-private'));
+      if (!hit || hit.freeKnown === false) return null;
+      return hit.freeBytes;
     },
   };
 }
@@ -165,12 +194,20 @@ export async function deleteTizenRecordingFile(pathOrUri: string): Promise<boole
     const slash = clean.lastIndexOf('/');
     if (slash <= 0) return false;
     const parentPath = clean.slice(0, slash);
+    const baseName = clean.slice(slash + 1);
     const parent = await resolveLoc(parentPath, 'rw');
+    try {
+      parent.resolve(baseName);
+    } catch (e) {
+      const name = (e as { name?: string } | null)?.name ?? '';
+      if (name === 'NotFoundError') return true;
+    }
     await new Promise<void>((resolve, reject) => {
       parent.deleteFile(clean, resolve, reject);
     });
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    const name = (e as { name?: string } | null)?.name ?? '';
+    return name === 'NotFoundError';
   }
 }

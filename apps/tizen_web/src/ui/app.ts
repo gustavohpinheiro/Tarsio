@@ -492,21 +492,34 @@ export class App implements Ctx {
       tizen: isTizen(),
       onAccessChanged: () => {
         this.cast.revalidate();
-        this.recorder?.stopForAccessChange();
+        void this.recorder?.stopForAccessChange();
       },
       castActive: () => this.cast.isCasting() || (this.recorder?.isBlockingPlayback() ?? false),
+      playbackBlocked: () => this.recorder?.isBlockingPlayback() ?? false,
+      onPlaybackBlocked: () => {
+        this.toast(tr('rec.blocked_playback'));
+        if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
+          this.dispatch({ type: 'back' });
+        }
+      },
     });
     this.recorder = new RecordingController({
       core,
       nowSec: () => this.nowSec(),
       persistUser: () => this.persistUser(),
       connectionInfoFor: (srcId) => this.xtreamAccounts()[srcId],
-      isPlayerBusy: () => isPlayingNow() || this.playback.isPreview(),
+      isPlayerBusy: () => this.playback.providerBusy() || this.playback.isPreview(),
       playingChannelId: () => this.playback.currentId,
-      stopPlayer: () => this.playback.stopAll(true),
+      stopPlayer: () => {
+        this.playback.stopAll(true);
+        if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
+          this.dispatch({ type: 'back' });
+        }
+      },
       onChange: () => this.refresh(),
       onFinished: (_entry, reason) => {
         if (reason === 'storage_full' || reason === 'storage_limit_reached') this.toast(tr('rec.stopped_space'));
+        else if (reason === 'drm_protected') this.toast(tr('rec.err_drm'));
         else if (reason === 'scheduled_end' || _entry.status === 'completed') this.toast(tr('rec.completed'));
         else if (_entry.status === 'failed') this.toast(tr('rec.failed', reason || _entry.error || 'erro'));
         else if (reason !== 'deleted') this.toast(tr('rec.stopped'));
@@ -1312,7 +1325,8 @@ export class App implements Ctx {
 
   private recordingErrorMessage(reason?: string): string {
     if (reason === 'connection_limit_reached') return tr('rec.err_conn_limit');
-    if (reason === 'insufficient_storage' || reason === 'storage_limit_reached') return tr('rec.err_space');
+    if (reason === 'insufficient_storage' || reason === 'storage_limit_reached' || reason === 'storage_full') return tr('rec.err_space');
+    if (reason === 'drm_protected') return tr('rec.err_drm');
     if (reason === 'storage_unavailable') return tr('rec.err_unavailable');
     if (reason === 'recording_already_active') return tr('rec.active_stop_first');
     return tr('rec.failed', reason || 'erro');
@@ -1421,19 +1435,28 @@ export class App implements Ctx {
       if (!item) return;
       const watchingThis = this.playback.currentId === entry.channel_id && this.playback.providerBusy();
       if (watchingThis && this.recorder.backend.supportsLiveTap) {
-        await this.recorder.startRecording({
+        const r = await this.recorder.startRecording({
           item,
           programTitle: entry.program_title ?? null,
           scheduledEndAt: entry.scheduled_end_at ?? null,
           reusingPlayerConn: true,
           existingId: entry.id,
         });
+        this.toast(r.ok ? tr('rec.started') : this.recordingErrorMessage(r.reason));
         return;
       }
-      if (!this.recorder.backend.supportsBackground) return;
+      if (!this.recorder.backend.supportsBackground) {
+        this.toast(tr('rec.err_unavailable'));
+        return;
+      }
       const startScheduledBg = async () => {
         let req: PlayRequest;
-        try { req = this.core.playbackRequest(item.id); } catch { return; }
+        try {
+          req = this.core.playbackRequest(item.id);
+        } catch {
+          this.toast(tr('rec.failed', 'indisponível'));
+          return;
+        }
         const p = this.prefs();
         const url = altUrlForItem(req.url, item.id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
         const r = await this.recorder.startRecording({
@@ -1445,7 +1468,13 @@ export class App implements Ctx {
           userAgent: req.headers['User-Agent'] ?? '',
           existingId: entry.id,
         });
-        if (r.ok) this.toast(tr('rec.started'));
+        if (r.ok) {
+          this.scheduledPromptedId = null;
+          this.toast(tr('rec.started'));
+        } else {
+          this.scheduledPromptedId = null;
+          this.toast(this.recordingErrorMessage(r.reason));
+        }
       };
       if (!this.playback.providerBusy() && !this.playback.isPreview()) {
         await startScheduledBg();
@@ -1550,11 +1579,15 @@ export class App implements Ctx {
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
     if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.playback.applyAudio(); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
-    const apply = (pin: string) => {
+    const apply = async (pin: string) => {
+      if (this.recorder?.isRecording()) {
+        await this.recorder.stopRecording('stopped', 'access_changed');
+      }
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       try {
         this.core.raw.select_profile_with_pin(id, pin);
+        this.recorder?.reconcileOnBoot();
         this.dropHomeLinkForProfile(id);
       }
       finally { this.persistUser(); }
@@ -1576,13 +1609,41 @@ export class App implements Ctx {
         this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
       };
       this.modal.pin(tr('set.pin_unlock'), pin => {
-        try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
+        // Verifica síncrono apenas o PIN antes de encerrar eventual gravação em andamento no perfil anterior.
+        const session = this.core.snapshot().session;
+        if (session) this.safeDispatch({ type: 'close_session', session: session.id });
+        try {
+          this.core.raw.select_profile_with_pin(id, pin);
+          void this.recorder?.stopForAccessChange();
+          this.recorder?.reconcileOnBoot();
+          this.dropHomeLinkForProfile(id);
+        } catch {
+          return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+        } finally {
+          this.persistUser();
+        }
+        this.resume.setProfile(id);
+        this.playback.applyAudio();
+        this.nextUp?.reset();
+        this.seedCacheHistory(id);
+        this.persistUser();
+        this.screenKey = '';
+        this.refresh();
+        if (onDone) window.setTimeout(() => onDone(), 0);
+        else if (isThinShell() && this.bootCatalogReady) window.setTimeout(() => void this.handleHomeLink(), 0);
+        return undefined;
       }, 4, 8, () => {
         this.discardHomeLink();
         if (onCancel) onCancel();
         else if (state.auth_pending) chooseAgain();
       });
-    } else { try { apply(''); } catch { this.discardHomeLink(); this.toast(tr('profile.pin_wait')); onCancel?.(); } }
+    } else {
+      void apply('').catch(() => {
+        this.discardHomeLink();
+        this.toast(tr('profile.pin_wait'));
+        onCancel?.();
+      });
+    }
   }
 
   persistUser(): void {

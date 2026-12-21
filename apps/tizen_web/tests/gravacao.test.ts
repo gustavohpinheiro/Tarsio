@@ -3,8 +3,14 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Core } from '../src/core/engine';
-import { RecordingController, type RecordingBackend } from '../src/core/recorder';
+import { EffectExecutor } from '../src/core/effects';
+import { Net } from '../src/core/net';
+import { RecordingController, TizenBackend, type RecordingBackend } from '../src/core/recorder';
+import { ResumeStore } from '../src/core/resume';
+import { MemoryKV, Store } from '../src/core/storage';
+import { PlaybackController } from '../src/ui/playback';
 import { setLang, tr } from '../src/ui/strings';
+import type { PlayerAdapter } from '../src/player/adapter';
 import type { EngineApi, Item, ProgramInfo, RecordingEntry, RecordingStorageRoot } from '../src/types';
 
 function loadCore(): Core {
@@ -76,12 +82,18 @@ function mockBackend(opts: {
 }
 
 describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
-  it('exibe o texto obrigatório com Tarsio em pt/en/es', () => {
-    for (const [lang, word] of [['pt-BR', 'conta e risco'], ['en', 'your own risk'], ['es', 'cuenta y riesgo']] as const) {
+  it('exibe o texto obrigatório com lei, termos, DRM, Tarsio e conta e risco em pt/en/es', () => {
+    for (const [lang, law, risk] of [
+      ['pt-BR', 'lei', 'conta e risco'],
+      ['en', 'laws', 'your own risk'],
+      ['es', 'leyes', 'cuenta y riesgo'],
+    ] as const) {
       setLang(lang);
       const body = tr('rec.notice_body');
       expect(body).toContain('Tarsio');
-      expect(body.toLowerCase()).toContain(word);
+      expect(body).toContain('DRM');
+      expect(body.toLowerCase()).toContain(law);
+      expect(body.toLowerCase()).toContain(risk);
     }
     setLang('pt-BR');
   });
@@ -256,5 +268,289 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
     const r = await rec.startRecording({ item: { id: 's1:1', kind: 'live', name: 'Canal' }, reusingPlayerConn: true });
     expect(r.ok).toBe(false);
     expect(r.reason).toBe('insufficient_storage');
+  });
+
+  it('bloqueia toda reprodução (efeito play, CH+/CH-, número, prévia, local) durante gravação sem assistir', async () => {
+    const core = loadCore();
+    core.raw.profiles();
+    const backend = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const rec = new RecordingController({
+      core,
+      nowSec: () => 1000,
+      persistUser: () => {},
+      connectionInfoFor: () => undefined,
+      isPlayerBusy: () => false,
+      playingChannelId: () => null,
+      stopPlayer: () => {},
+      backend,
+    });
+    rec.acceptNotice();
+    rec.savePrefs({ enabled: true });
+    const ch: Item = { id: 's1:1', kind: 'live', name: 'Canal 1' };
+    expect((await rec.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' })).ok).toBe(true);
+    expect(rec.isBlockingPlayback()).toBe(true);
+
+    let openCalls = 0;
+    let blockedEvents = 0;
+    const fakeAdapter: PlayerAdapter = {
+      name: 'avplay',
+      init() {},
+      on() {},
+      async open() { openCalls++; },
+      play() {},
+      pause() {},
+      stop() {},
+      seekTo() {},
+      position() { return 0; },
+      duration() { return 0; },
+      setRect() {},
+      setAspect() {},
+      tracks() { return []; },
+      selectTrack() {},
+      videoQuality() { return null; },
+      setAudio() {},
+      destroy() {},
+      audioSupport: 'none',
+    };
+    const pb = new PlaybackController({
+      core,
+      net: new Net(),
+      adapter: fakeAdapter,
+      toScreen: (r) => r,
+      nowSec: () => 1000,
+      onProgressSaved: () => {},
+      resume: new ResumeStore(new Store(new MemoryKV()), () => 1000),
+      altServers: () => ({ servers: {}, hosts: {} }),
+      playbackBlocked: () => rec.isBlockingPlayback(),
+      onPlaybackBlocked: () => { blockedEvents++; },
+    });
+    const ex = new EffectExecutor({
+      core,
+      store: new Store(new MemoryKV()),
+      loader: { refresh: async () => {}, forget: () => {} } as any,
+      player: pb,
+      onChange: () => {},
+      toast: () => {},
+      failText: () => '',
+    });
+
+    ex.execute(core.dispatch({ type: 'play_item', id: core.page('live', '', 0, 5).items[0].id }));
+    ex.execute(core.dispatch({ type: 'key', key: 'ch_up' }));
+    pb.preview(core.page('live', '', 0, 5).items[1].id, { x: 0, y: 0, w: 100, h: 100 });
+    await pb.playLocalFile('Grav', 'file:///rec/a.ts');
+
+    expect(openCalls).toBe(0);
+    expect(blockedEvents).toBeGreaterThanOrEqual(4);
+    await rec.stopRecording('stopped');
+  });
+
+  it('para o player antes de validar conexão, evita notificação duplicada e não apaga linha se arquivo falhar', async () => {
+    const core = loadCore();
+    core.raw.profiles();
+    let playerBusy = true;
+    const order: string[] = [];
+    let finishedCount = 0;
+    let allowDelete = false;
+    const base = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const backend: RecordingBackend = {
+      ...base,
+      async stop(status, reason) {
+        order.push('backend_stop');
+        return base.stop(status, reason);
+      },
+      async deleteFile(p) {
+        if (!allowDelete) return false;
+        return base.deleteFile(p);
+      },
+    };
+    const rec = new RecordingController({
+      core,
+      nowSec: () => 1000,
+      persistUser: () => {},
+      connectionInfoFor: () => ({ max: 1, active: 1, checkedAt: 995 }),
+      isPlayerBusy: () => playerBusy,
+      playingChannelId: () => 's1:1',
+      stopPlayer: () => {
+        order.push('stop_player');
+        playerBusy = false;
+      },
+      onFinished: () => {
+        finishedCount++;
+      },
+      backend,
+    });
+    rec.acceptNotice();
+    rec.savePrefs({ enabled: true });
+
+    const ch: Item = { id: 's1:1', kind: 'live', name: 'Canal 1' };
+    const started = await rec.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' });
+    expect(started.ok).toBe(true);
+    expect(order[0]).toBe('stop_player');
+
+    await rec.stopRecording('stopped');
+    const id = rec.list()[0].id;
+    (rec as any).onNativeEvent({ t: 'rec', id, status: 'stopped', sizeBytes: 4096, durationSecs: 15, path: '/data/rec/rec.ts' });
+    expect(finishedCount).toBe(1);
+
+    expect(await rec.deleteRecording(id)).toBe(false);
+    expect(rec.list().length).toBe(1);
+    allowDelete = true;
+    expect(await rec.deleteRecording(id)).toBe(true);
+    expect(rec.list().length).toBe(0);
+  });
+
+  it('TizenBackend aborta fetch/reader ao atingir limite, fecha arquivo na parada manual, trata disco cheio e recusa DRM', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = (globalThis as any).window;
+    let closedCount = 0;
+    let readerCancelled = 0;
+    let throwDiskFull = false;
+    let fakeFree: number | null = 2_000_000_000;
+
+    try {
+      const fakeStream = {
+        writeBytes() {
+          if (throwDiskFull) {
+            const err = new Error('QuotaExceededError: disk full');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+        },
+        close() {
+          closedCount++;
+        },
+      };
+      const fakeDir: any = {
+        resolve() { return fakeDir; },
+        createDirectory() { return fakeDir; },
+        createFile(name: string) {
+          return {
+            fullPath: 'wgt-private/recordings/' + name,
+            toURI: () => 'file:///opt/usr/recordings/' + name,
+            openStream(_m: string, ok: (s: any) => void) { ok(fakeStream); },
+          };
+        },
+        deleteFile(_p: string, ok: () => void) { ok(); },
+      };
+      (globalThis as any).window = {
+        tizen: {
+          filesystem: {
+            listStorages(ok: (l: any[]) => void) {
+              ok([{ label: 'wgt-private', type: 'INTERNAL', state: 'MOUNTED', availableCapacity: fakeFree, capacity: 4_000_000_000 }]);
+            },
+            getStorage(_l: string, ok: (s: any) => void) {
+              ok(fakeFree === null ? {} : { label: 'wgt-private', availableCapacity: fakeFree, capacity: 4_000_000_000 });
+            },
+            resolve(_loc: string, ok: (h: any) => void) { ok(fakeDir); },
+          },
+        },
+      };
+
+      let signalAborted = false;
+      const chunk = new Uint8Array(188);
+      chunk[0] = 0x47;
+      (globalThis as any).fetch = (_url: string, init?: RequestInit) => {
+        init?.signal?.addEventListener('abort', () => { signalAborted = true; });
+        let sent = false;
+        const body = {
+          getReader() {
+            return {
+              async read() {
+                if (!sent) { sent = true; return { done: false, value: chunk }; }
+                await new Promise((r) => setTimeout(r, 50));
+                return signalAborted ? { done: true, value: undefined } : { done: false, value: chunk };
+              },
+              async cancel() { readerCancelled++; },
+            };
+          },
+        };
+        return Promise.resolve({ ok: true, status: 200, headers: new Headers(), body });
+      };
+
+      const tb = new TizenBackend();
+      const started = await tb.startBackground({
+        id: 'tz1',
+        url: 'http://x.invalid/live.ts',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'CanalTZ',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: () => {},
+      });
+      expect(started.ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 30));
+      await tb.stop('stopped', 'user');
+      expect(signalAborted).toBe(true);
+      expect(readerCancelled).toBeGreaterThanOrEqual(1);
+      expect(closedCount).toBe(1);
+
+      signalAborted = false;
+      readerCancelled = 0;
+      const tbLimit = new TizenBackend();
+      let limitEv: any = null;
+      let abortedBeforeCallback = false;
+      await tbLimit.startBackground({
+        id: 'tz2',
+        url: 'http://x.invalid/live.ts',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'Limit',
+        maxWriteBytes: 100,
+        reserveBytes: 10,
+        onProgress: (ev) => {
+          if (ev.status === 'stopped') {
+            abortedBeforeCallback = signalAborted && readerCancelled > 0;
+            limitEv = ev;
+          }
+        },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(limitEv?.reason).toBe('storage_limit_reached');
+      expect(abortedBeforeCallback).toBe(true);
+
+      throwDiskFull = true;
+      fakeFree = 0;
+      let diskEv: any = null;
+      const tbFull = new TizenBackend();
+      await tbFull.startBackground({
+        id: 'tz3',
+        url: 'http://x.invalid/live.ts',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'Full',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: (ev) => { if (ev.status !== 'recording') diskEv = ev; },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(diskEv?.reason).toBe('storage_full');
+      throwDiskFull = false;
+      fakeFree = 2_000_000_000;
+
+      (globalThis as any).fetch = () => Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+        text: async () => '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://k.invalid/k"\n#EXTINF:4,\nseg.ts\n',
+      });
+      let drmEv: any = null;
+      const tbDrm = new TizenBackend();
+      await tbDrm.startBackground({
+        id: 'tz_drm',
+        url: 'http://x.invalid/live.m3u8',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'Drm',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: (ev) => { if (ev.status === 'failed') drmEv = ev; },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(drmEv?.reason).toBe('drm_protected');
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as any).window = origWindow;
+    }
   });
 });
