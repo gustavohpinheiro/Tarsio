@@ -534,12 +534,13 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
         headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
         text: async () => '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="https://k.invalid/k"\n#EXTINF:4,\nseg.ts\n',
       });
+      const core = loadCore();
+      const tbDrm = new TizenBackend((t) => !!core.raw.recording_has_drm?.(t));
       let drmEv: any = null;
-      const tbDrm = new TizenBackend();
       await tbDrm.startBackground({
         id: 'tz_drm',
         url: 'http://x.invalid/live.m3u8',
-        userAgent: 'UA',
+        userAgent: 'PlayerUA/2.0',
         storageId: 'wgt-private',
         titleHint: 'Drm',
         maxWriteBytes: 10_000_000,
@@ -548,9 +549,140 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
       });
       await new Promise((r) => setTimeout(r, 40));
       expect(drmEv?.reason).toBe('drm_protected');
+
+      // 5. Envia User-Agent do player, cancela body quando !sr.ok, recusa fMP4 (#EXT-X-MAP) e áudio separado.
+      const seenUas: string[] = [];
+      let cancelledErrBodies = 0;
+      (globalThis as any).fetch = (url: string, init?: RequestInit) => {
+        const ua = new Headers(init?.headers).get('User-Agent') ?? '';
+        seenUas.push(ua);
+        if (url.endsWith('bad.m3u8')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+            text: async () => '#EXTM3U\n#EXTINF:4,\nhttp://x.invalid/fail.ts\n',
+          });
+        }
+        if (url.endsWith('fail.ts')) {
+          return Promise.resolve({
+            ok: false,
+            status: 404,
+            headers: new Headers(),
+            body: { cancel: async () => { cancelledErrBodies++; } },
+          });
+        }
+        if (url.endsWith('fmp4.m3u8')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+            text: async () => '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\nseg.m4s\n',
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+          text: async () => '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="g",NAME="Audio",URI="a.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="g"\nv.m3u8\n',
+        });
+      };
+
+      const tbUa = new TizenBackend((t) => !!core.raw.recording_has_drm?.(t));
+      await tbUa.startBackground({
+        id: 'tz_ua',
+        url: 'http://x.invalid/bad.m3u8',
+        userAgent: 'CustomPlayerUA/9',
+        storageId: 'wgt-private',
+        titleHint: 'UA',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: () => {},
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(seenUas).toContain('CustomPlayerUA/9');
+      expect(cancelledErrBodies).toBeGreaterThanOrEqual(1);
+
+      let fmp4Ev: any = null;
+      const tbFmp4 = new TizenBackend((t) => !!core.raw.recording_has_drm?.(t));
+      await tbFmp4.startBackground({
+        id: 'tz_fmp4',
+        url: 'http://x.invalid/fmp4.m3u8',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'Fmp4',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: (ev) => { if (ev.status === 'failed') fmp4Ev = ev; },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(fmp4Ev?.reason).toBe('fmp4_unsupported');
+
+      let sepEv: any = null;
+      const tbSep = new TizenBackend((t) => !!core.raw.recording_has_drm?.(t));
+      await tbSep.startBackground({
+        id: 'tz_sep',
+        url: 'http://x.invalid/master.m3u8',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'Sep',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: (ev) => { if (ev.status === 'failed') sepEv = ev; },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(sepEv?.reason).toBe('hls_separate_audio');
     } finally {
       globalThis.fetch = origFetch;
       (globalThis as any).window = origWindow;
     }
+  });
+
+  it('marca isBlockingPlayback antes dos awaits de partida e reconfere isPlayerBusy antes do fetch', async () => {
+    const core = loadCore();
+    core.raw.profiles();
+    let releaseStorage!: () => void;
+    let playerBusy = false;
+    let startBgCalls = 0;
+    const base = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const backend: RecordingBackend = {
+      ...base,
+      listStorages() {
+        return new Promise((resolve) => {
+          releaseStorage = async () => resolve(await base.listStorages());
+        });
+      },
+      async startBackground(args) {
+        startBgCalls++;
+        return base.startBackground(args);
+      },
+    };
+    const rec = new RecordingController({
+      core,
+      nowSec: () => 1000,
+      persistUser: () => {},
+      connectionInfoFor: () => undefined,
+      isPlayerBusy: () => playerBusy,
+      playingChannelId: () => null,
+      stopPlayer: () => {},
+      backend,
+    });
+    rec.acceptNotice();
+    rec.savePrefs({ enabled: true });
+
+    const ch: Item = { id: 's1:1', kind: 'live', name: 'Canal 1' };
+    const startPromise = rec.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' });
+    // Antes mesmo de listStorages resolver, a trava já bloqueia prévia/reprodução!
+    expect(rec.isBlockingPlayback()).toBe(true);
+
+    // Simula player ocupado antes de completar abertura: startRecording aborta e limpa a trava em erro.
+    await new Promise((r) => setTimeout(r, 10));
+    playerBusy = true;
+    releaseStorage();
+    const res = await startPromise;
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('parallel_connection_forbidden');
+    expect(startBgCalls).toBe(0);
+    expect(rec.isBlockingPlayback()).toBe(false);
   });
 });

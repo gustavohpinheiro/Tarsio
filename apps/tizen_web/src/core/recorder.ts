@@ -66,6 +66,8 @@ export interface RecordingBackend {
     maxWriteBytes: number;
     reserveBytes: number;
     onProgress: (ev: { status: RecordingStatus; sizeBytes: number; durationSecs: number; path: string; format?: string; reason?: string }) => void;
+    hasDrm?: (text: string) => boolean;
+    isPlayerBusy?: () => boolean;
   }): Promise<{ ok: boolean; path?: string; format?: string; error?: string }>;
   stop(status: 'stopped' | 'completed', reason?: string): Promise<{ sizeBytes?: number; durationSecs?: number; path?: string; format?: string } | null>;
   deleteFile(path: string): Promise<boolean>;
@@ -197,38 +199,13 @@ function findTsSyncOffset(chunk: Uint8Array): number {
   return -1;
 }
 
-/** Detecta proteção DRM/cifra em manifestos HLS (`#EXT-X-KEY`, `#EXT-X-SESSION-KEY`) ou DASH (`ContentProtection`). */
-export function detectProtectedManifest(text: string): boolean {
-  let isMpd = false;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim().replace(/^\uFEFF/, '');
-    if (!line) continue;
-    const upper = line.toUpperCase();
-    if (upper.startsWith('#EXT-X-SESSION-KEY')) return true;
-    if (upper.startsWith('#EXT-X-KEY')) {
-      const idx = upper.indexOf(':');
-      const attrs = idx >= 0 ? upper.slice(idx + 1) : '';
-      let method = '';
-      for (const part of attrs.split(',')) {
-        const p = part.trim();
-        if (!p.startsWith('METHOD')) continue;
-        const rhs = p.slice(6).trim();
-        if (rhs.startsWith('=')) {
-          method = rhs.slice(1).trim().replace(/^["']|["']$/g, '');
-          break;
-        }
-      }
-      if (method !== 'NONE') return true;
-    }
-    if (upper.includes('<MPD')) isMpd = true;
-    if (
-      (isMpd || upper.includes('URN:MPEG:DASH') || upper.includes('CONTENTPROTECTION')) &&
-      upper.includes('CONTENTPROTECTION')
-    ) {
-      return true;
-    }
-  }
-  return false;
+function isSeparateAudioHls(text: string): boolean {
+  return /^#EXT-X-MEDIA:[^\r\n]*TYPE=AUDIO[^\r\n]*URI=/im.test(text);
+}
+
+function isFmp4Hls(text: string, segments: string[]): boolean {
+  if (/^#EXT-X-MAP:/im.test(text)) return true;
+  return segments.some((u) => /\.m4s(?:$|\?|#)/i.test(u));
 }
 
 export class TizenBackend implements RecordingBackend {
@@ -248,6 +225,8 @@ export class TizenBackend implements RecordingBackend {
   private activePath = '';
   private activeStartMs = 0;
 
+  constructor(private readonly defaultHasDrm?: (text: string) => boolean) {}
+
   async listStorages(): Promise<RecordingStorageRoot[]> {
     return listTizenStorages();
   }
@@ -265,6 +244,8 @@ export class TizenBackend implements RecordingBackend {
     maxWriteBytes: number;
     reserveBytes: number;
     onProgress: (ev: { status: RecordingStatus; sizeBytes: number; durationSecs: number; path: string; format?: string; reason?: string }) => void;
+    hasDrm?: (text: string) => boolean;
+    isPlayerBusy?: () => boolean;
   }): Promise<{ ok: boolean; path?: string; format?: string; error?: string }> {
     this.stopped = false;
     this.finalized = false;
@@ -279,9 +260,27 @@ export class TizenBackend implements RecordingBackend {
     } catch {
       return { ok: false, error: 'storage_unavailable' };
     }
+    if (args.isPlayerBusy?.()) {
+      writer.close();
+      void deleteTizenRecordingFile(writer.uri);
+      this.abortCtl = null;
+      return { ok: false, error: 'parallel_connection_forbidden' };
+    }
     this.activeWriter = writer;
     this.activePath = writer.uri;
     const signal = this.abortCtl?.signal;
+    const hasDrm = args.hasDrm ?? this.defaultHasDrm ?? (() => false);
+    const fetchOpts = (): RequestInit | undefined => {
+      const ua = args.userAgent?.trim();
+      if (!signal && !ua) return undefined;
+      const opts: RequestInit = {};
+      if (signal) opts.signal = signal;
+      if (ua) opts.headers = { 'User-Agent': ua };
+      return opts;
+    };
+    const cancelBody = (r: Response) => {
+      try { void r.body?.cancel(); } catch { /* ignorado */ }
+    };
 
     const finish = (status: RecordingStatus, reason?: string) => {
       if (this.finalized) return;
@@ -295,7 +294,7 @@ export class TizenBackend implements RecordingBackend {
       this.abortCtl = null;
       writer.close();
       if (this.activeWriter === writer) this.activeWriter = null;
-      if (reason === 'drm_protected' && this.activeSize === 0) {
+      if ((reason === 'drm_protected' || reason === 'fmp4_unsupported' || reason === 'hls_separate_audio') && this.activeSize === 0) {
         void deleteTizenRecordingFile(writer.uri);
       }
       if (!this.stopInitiated) {
@@ -388,8 +387,13 @@ export class TizenBackend implements RecordingBackend {
       };
 
       try {
-        const res = await fetch(args.url, signal ? { signal } : undefined);
+        if (args.isPlayerBusy?.()) {
+          finish('failed', 'parallel_connection_forbidden');
+          return;
+        }
+        const res = await fetch(args.url, fetchOpts());
         if (!res.ok) {
+          cancelBody(res);
           finish('failed', `HTTP ${res.status}`);
           return;
         }
@@ -400,8 +404,12 @@ export class TizenBackend implements RecordingBackend {
           ct.includes('dash+xml');
         if (isManifest) {
           const initial = await res.text();
-          if (detectProtectedManifest(initial)) {
+          if (hasDrm(initial)) {
             finish('failed', 'drm_protected');
+            return;
+          }
+          if (isSeparateAudioHls(initial)) {
+            finish('failed', 'hls_separate_audio');
             return;
           }
           let mediaUrl = args.url;
@@ -410,27 +418,38 @@ export class TizenBackend implements RecordingBackend {
             const firstVariant = pickHlsVariant(args.url, text);
             if (!firstVariant) { finish('failed', 'empty_playlist'); return; }
             mediaUrl = firstVariant;
-            const vr = await fetch(mediaUrl, signal ? { signal } : undefined);
-            if (!vr.ok) { finish('failed', `HTTP ${vr.status}`); return; }
+            const vr = await fetch(mediaUrl, fetchOpts());
+            if (!vr.ok) { cancelBody(vr); finish('failed', `HTTP ${vr.status}`); return; }
             text = await vr.text();
-            if (detectProtectedManifest(text)) {
+            if (hasDrm(text)) {
               finish('failed', 'drm_protected');
               return;
             }
           }
           const seen = new Set<string>();
           while (!this.stopped) {
-            if (detectProtectedManifest(text)) {
+            if (hasDrm(text)) {
               finish('failed', 'drm_protected');
               return;
             }
+            if (isSeparateAudioHls(text)) {
+              finish('failed', 'hls_separate_audio');
+              return;
+            }
             const parsed = parseHlsMedia(mediaUrl, text);
+            if (isFmp4Hls(text, parsed.segments)) {
+              finish('failed', 'fmp4_unsupported');
+              return;
+            }
             for (const segUrl of parsed.segments) {
               if (this.stopped) break;
               if (seen.has(segUrl)) continue;
               seen.add(segUrl);
-              const sr = await fetch(segUrl, signal ? { signal } : undefined);
-              if (!sr.ok) continue;
+              const sr = await fetch(segUrl, fetchOpts());
+              if (!sr.ok) {
+                cancelBody(sr);
+                continue;
+              }
               const reader = sr.body?.getReader();
               if (reader) {
                 this.activeReader = reader;
@@ -448,8 +467,11 @@ export class TizenBackend implements RecordingBackend {
             if (parsed.ended || this.stopped) break;
             await waitMs(Math.min(4000, Math.max(1000, parsed.targetSec * 500)));
             if (this.stopped) break;
-            const mr = await fetch(mediaUrl, signal ? { signal } : undefined);
-            if (!mr.ok) break;
+            const mr = await fetch(mediaUrl, fetchOpts());
+            if (!mr.ok) {
+              cancelBody(mr);
+              break;
+            }
             text = await mr.text();
           }
           if (!this.stopped) finish('completed');
@@ -551,12 +573,14 @@ function parseHlsMedia(baseUrl: string, text: string): { segments: string[]; end
   return { segments, ended, targetSec };
 }
 
-export function createDefaultRecordingBackend(): RecordingBackend {
+export function createDefaultRecordingBackend(hasDrm?: (text: string) => boolean): RecordingBackend {
   const bridge = androidBridge();
   if (bridge && typeof bridge.recStartActive === 'function') return new AndroidBackend(bridge);
-  if (isTizen() && hasTizenFs()) return new TizenBackend();
+  if (isTizen() && hasTizenFs()) return new TizenBackend(hasDrm);
   return new UnavailableBackend();
 }
+
+export const MAX_RECORDING_ENTRIES = 500;
 
 export interface RecordingControllerDeps {
   core: Core;
@@ -574,11 +598,12 @@ export interface RecordingControllerDeps {
 export class RecordingController {
   readonly backend: RecordingBackend;
   private active: ActiveRecordingState | null = null;
+  private startingBlocking = false;
   private lastSyncAt = 0;
   private notifiedFinished = new Set<string>();
 
   constructor(private readonly d: RecordingControllerDeps) {
-    this.backend = d.backend ?? createDefaultRecordingBackend();
+    this.backend = d.backend ?? createDefaultRecordingBackend((t) => !!this.d.core.raw.recording_has_drm?.(t));
     if (typeof window !== 'undefined') {
       const host = ((window as unknown as { __tnNative?: { onRec?: (e: NativeRecEvent) => void } }).__tnNative ??= {});
       host.onRec = (e) => this.onNativeEvent(e);
@@ -666,9 +691,9 @@ export class RecordingController {
     return this.active !== null && this.active.channelId === channelId;
   }
 
-  /** Gravação em segundo plano (ex.: Tizen "sem assistir") impede abrir outro stream no player. */
+  /** Gravação em segundo plano (ou em preparação de partida no modo sem assistir) bloqueia qualquer abertura no player. */
   isBlockingPlayback(): boolean {
-    return this.active !== null && !this.active.reusingPlayerConn;
+    return this.startingBlocking || (this.active !== null && !this.active.reusingPlayerConn);
   }
 
   reconcileOnBoot(): void {
@@ -740,114 +765,151 @@ export class RecordingController {
     userAgent?: string;
     existingId?: string;
   }): Promise<{ ok: boolean; reason?: string }> {
-    if (this.active) return { ok: false, reason: 'recording_already_active' };
+    if (this.active || this.startingBlocking) return { ok: false, reason: 'recording_already_active' };
     if (opts.reusingPlayerConn && !this.backend.supportsLiveTap) {
       return { ok: false, reason: 'tizen_no_live_tap' };
     }
     if (!opts.reusingPlayerConn && !this.backend.supportsBackground) {
       return { ok: false, reason: 'storage_unavailable' };
     }
-    const root = await this.selectedStorage();
-    if (!root) return { ok: false, reason: 'storage_unavailable' };
-
-    const sources = this.d.core.snapshot().sources;
-    const srcId = sourceIdForRecording(sources, opts.item.id);
-    const freeKnown = root.freeKnown !== false;
-
-    // Pré-checagem (aviso/perfil/espaço) antes de eventualmente parar o player no modo 1-conexão.
-    const pre = this.canStart(srcId, true, root.freeBytes, false, freeKnown);
-    if (!pre.ok) return { ok: false, reason: pre.reason ?? 'blocked' };
-
-    let freedConn = false;
-    if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
-      const playingId = this.d.playingChannelId();
-      const prevSrc = playingId ? sourceIdForRecording(sources, playingId) : '';
-      await this.d.stopPlayer();
-      freedConn = prevSrc === srcId && !this.d.isPlayerBusy();
+    if (!opts.reusingPlayerConn) {
+      this.startingBlocking = true;
     }
+    try {
+      const root = await this.selectedStorage();
+      if (!root) return { ok: false, reason: 'storage_unavailable' };
 
-    const check = this.canStart(srcId, opts.reusingPlayerConn, root.freeBytes, freedConn, freeKnown);
-    if (!check.ok) return { ok: false, reason: check.reason ?? 'blocked' };
+      const sources = this.d.core.snapshot().sources;
+      const srcId = sourceIdForRecording(sources, opts.item.id);
+      const freeKnown = root.freeKnown !== false;
 
-    const now = this.d.nowSec();
-    const id = opts.existingId ?? ('rec_' + now.toString(36) + '_' + Math.floor(Math.random() * 1e6).toString(36));
-    const prefs = this.prefs();
-    const titleHint = opts.programTitle?.trim() ? `${opts.item.name}_${opts.programTitle}` : opts.item.name;
-    const maxWrite = check.max_write_bytes ?? 0;
+      // Pré-checagem (aviso/perfil/espaço) antes de eventualmente parar o player no modo 1-conexão.
+      const pre = this.canStart(srcId, true, root.freeBytes, false, freeKnown);
+      if (!pre.ok) return { ok: false, reason: pre.reason ?? 'blocked' };
 
-    if (!opts.existingId) {
-      const entry: RecordingEntry = {
+      let freedConn = false;
+      if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
+        const playingId = this.d.playingChannelId();
+        const prevSrc = playingId ? sourceIdForRecording(sources, playingId) : '';
+        await this.d.stopPlayer();
+        freedConn = prevSrc === srcId && !this.d.isPlayerBusy();
+      }
+
+      const check = this.canStart(srcId, opts.reusingPlayerConn, root.freeBytes, freedConn, freeKnown);
+      if (!check.ok) return { ok: false, reason: check.reason ?? 'blocked' };
+
+      if (!opts.existingId) {
+        await this.enforceEntryCap();
+      }
+
+      const now = this.d.nowSec();
+      const id = opts.existingId ?? ('rec_' + now.toString(36) + '_' + Math.floor(Math.random() * 1e6).toString(36));
+      const prefs = this.prefs();
+      const titleHint = opts.programTitle?.trim() ? `${opts.item.name}_${opts.programTitle}` : opts.item.name;
+      const maxWrite = check.max_write_bytes ?? 0;
+
+      if (!opts.existingId) {
+        const entry: RecordingEntry = {
+          id,
+          source_id: srcId,
+          channel_id: opts.item.id,
+          channel_name: opts.item.name,
+          program_title: opts.programTitle ?? null,
+          started_at: now,
+          scheduled_end_at: opts.scheduledEndAt ?? null,
+          duration_secs: 0,
+          file_path: '',
+          size_bytes: 0,
+          status: 'recording',
+          format: 'ts',
+          error: null,
+          created_at: now,
+          updated_at: now,
+        };
+        this.d.core.raw.recording_create?.(JSON.stringify(entry));
+      } else {
+        this.d.core.raw.recording_update?.(id, JSON.stringify({ status: 'recording', updated_at: now }));
+      }
+      this.d.persistUser();
+
+      if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
+        this.d.core.raw.recording_update?.(
+          id,
+          JSON.stringify({ status: 'failed', error: 'parallel_connection_forbidden', updated_at: this.d.nowSec() }),
+        );
+        this.d.persistUser();
+        this.d.onChange?.();
+        return { ok: false, reason: 'parallel_connection_forbidden' };
+      }
+
+      const res = opts.reusingPlayerConn
+        ? await this.backend.startActive({
+            id,
+            storageId: prefs.storage_id ?? root.id,
+            titleHint,
+            maxWriteBytes: maxWrite,
+            reserveBytes: MIN_FREE_RESERVE_BYTES,
+          })
+        : await this.backend.startBackground({
+            id,
+            url: opts.playUrl ?? '',
+            userAgent: opts.userAgent ?? '',
+            storageId: prefs.storage_id ?? root.id,
+            titleHint,
+            maxWriteBytes: maxWrite,
+            reserveBytes: MIN_FREE_RESERVE_BYTES,
+            onProgress: (ev) => this.handleProgress(id, ev),
+            hasDrm: (text) => !!this.d.core.raw.recording_has_drm?.(text),
+            isPlayerBusy: () => this.d.isPlayerBusy(),
+          });
+
+      if (!res.ok) {
+        this.d.core.raw.recording_update?.(
+          id,
+          JSON.stringify({ status: 'failed', error: res.error ?? 'start_failed', updated_at: this.d.nowSec() }),
+        );
+        this.d.persistUser();
+        this.d.onChange?.();
+        return { ok: false, reason: res.error ?? 'start_failed' };
+      }
+
+      this.active = {
         id,
-        source_id: srcId,
-        channel_id: opts.item.id,
-        channel_name: opts.item.name,
-        program_title: opts.programTitle ?? null,
-        started_at: now,
-        scheduled_end_at: opts.scheduledEndAt ?? null,
-        duration_secs: 0,
-        file_path: '',
-        size_bytes: 0,
-        status: 'recording',
-        format: 'ts',
-        error: null,
-        created_at: now,
-        updated_at: now,
+        sourceId: srcId,
+        channelId: opts.item.id,
+        channelName: opts.item.name,
+        programTitle: opts.programTitle ?? null,
+        startedAt: now,
+        scheduledEndAt: opts.scheduledEndAt ?? null,
+        filePath: res.path ?? '',
+        sizeBytes: 0,
+        durationSecs: 0,
+        reusingPlayerConn: opts.reusingPlayerConn,
       };
-      this.d.core.raw.recording_create?.(JSON.stringify(entry));
-    } else {
-      this.d.core.raw.recording_update?.(id, JSON.stringify({ status: 'recording', updated_at: now }));
-    }
-    this.d.persistUser();
-
-    const res = opts.reusingPlayerConn
-      ? await this.backend.startActive({
-          id,
-          storageId: prefs.storage_id ?? root.id,
-          titleHint,
-          maxWriteBytes: maxWrite,
-          reserveBytes: MIN_FREE_RESERVE_BYTES,
-        })
-      : await this.backend.startBackground({
-          id,
-          url: opts.playUrl ?? '',
-          userAgent: opts.userAgent ?? '',
-          storageId: prefs.storage_id ?? root.id,
-          titleHint,
-          maxWriteBytes: maxWrite,
-          reserveBytes: MIN_FREE_RESERVE_BYTES,
-          onProgress: (ev) => this.handleProgress(id, ev),
-        });
-
-    if (!res.ok) {
       this.d.core.raw.recording_update?.(
         id,
-        JSON.stringify({ status: 'failed', error: res.error ?? 'start_failed', updated_at: this.d.nowSec() }),
+        JSON.stringify({ file_path: res.path ?? '', format: res.format ?? 'ts', updated_at: now }),
       );
       this.d.persistUser();
       this.d.onChange?.();
-      return { ok: false, reason: res.error ?? 'start_failed' };
+      return { ok: true };
+    } finally {
+      this.startingBlocking = false;
     }
+  }
 
-    this.active = {
-      id,
-      sourceId: srcId,
-      channelId: opts.item.id,
-      channelName: opts.item.name,
-      programTitle: opts.programTitle ?? null,
-      startedAt: now,
-      scheduledEndAt: opts.scheduledEndAt ?? null,
-      filePath: res.path ?? '',
-      sizeBytes: 0,
-      durationSecs: 0,
-      reusingPlayerConn: opts.reusingPlayerConn,
-    };
-    this.d.core.raw.recording_update?.(
-      id,
-      JSON.stringify({ file_path: res.path ?? '', format: res.format ?? 'ts', updated_at: now }),
-    );
-    this.d.persistUser();
-    this.d.onChange?.();
-    return { ok: true };
+  private async enforceEntryCap(): Promise<void> {
+    const entries = this.list();
+    if (entries.length < MAX_RECORDING_ENTRIES) return;
+    const candidates = entries
+      .filter((r) => r.status !== 'recording' && r.status !== 'scheduled')
+      .reverse();
+    let count = entries.length;
+    for (const old of candidates) {
+      if (count < MAX_RECORDING_ENTRIES) break;
+      const deleted = await this.deleteRecording(old.id);
+      if (deleted) count--;
+    }
   }
 
   private emitFinishedOnce(entry: RecordingEntry, reason?: string): void {

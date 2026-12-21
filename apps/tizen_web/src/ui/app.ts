@@ -520,6 +520,9 @@ export class App implements Ctx {
       onFinished: (_entry, reason) => {
         if (reason === 'storage_full' || reason === 'storage_limit_reached') this.toast(tr('rec.stopped_space'));
         else if (reason === 'drm_protected') this.toast(tr('rec.err_drm'));
+        else if (reason === 'hls_separate_audio') this.toast(tr('rec.err_hls_separate_audio'));
+        else if (reason === 'hls_variant_changed') this.toast(tr('rec.err_hls_variant_changed'));
+        else if (reason === 'fmp4_unsupported') this.toast(tr('rec.err_fmp4'));
         else if (reason === 'scheduled_end' || _entry.status === 'completed') this.toast(tr('rec.completed'));
         else if (_entry.status === 'failed') this.toast(tr('rec.failed', reason || _entry.error || 'erro'));
         else if (reason !== 'deleted') this.toast(tr('rec.stopped'));
@@ -1327,6 +1330,9 @@ export class App implements Ctx {
     if (reason === 'connection_limit_reached') return tr('rec.err_conn_limit');
     if (reason === 'insufficient_storage' || reason === 'storage_limit_reached' || reason === 'storage_full') return tr('rec.err_space');
     if (reason === 'drm_protected') return tr('rec.err_drm');
+    if (reason === 'hls_separate_audio') return tr('rec.err_hls_separate_audio');
+    if (reason === 'hls_variant_changed') return tr('rec.err_hls_variant_changed');
+    if (reason === 'fmp4_unsupported') return tr('rec.err_fmp4');
     if (reason === 'storage_unavailable') return tr('rec.err_unavailable');
     if (reason === 'recording_already_active') return tr('rec.active_stop_first');
     return tr('rec.failed', reason || 'erro');
