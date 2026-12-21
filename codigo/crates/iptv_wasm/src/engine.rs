@@ -6227,7 +6227,7 @@ impl Engine {
 
     pub fn set_recording_prefs(&mut self, id: &str, json: &str) -> Result<(), String> {
         self.ensure_profiles();
-        if !self.audio_write_allowed(id) {
+        if !self.sensitive_allowed() || id != self.user.active_profile {
             return Err("PIN necessário".into());
         }
         let mut prefs = iptv_core::recording::RecordingPrefs::parse_json(json)?;
@@ -6252,7 +6252,7 @@ impl Engine {
 
     pub fn accept_recording_notice(&mut self, id: &str) -> Result<Value, String> {
         self.ensure_profiles();
-        if !self.audio_write_allowed(id) {
+        if !self.sensitive_allowed() || id != self.user.active_profile {
             return Err("PIN necessário".into());
         }
         let profile = self
@@ -6297,6 +6297,7 @@ impl Engine {
         player_busy_other: bool,
         free_bytes: u64,
         now_sec: i64,
+        freed_player_conn: Option<bool>,
     ) -> Value {
         if self.user.profile_auth_pending {
             return json!({"ok": false, "reason": "pending_profile"});
@@ -6338,7 +6339,7 @@ impl Engine {
             .as_ref()
             .and_then(|v| v.get("checkedAt"))
             .and_then(Value::as_i64);
-        if let Err(code) = iptv_core::recording::check_connection_allowance(
+        if let Err(code) = iptv_core::recording::check_connection_allowance_with_freed(
             reusing_player_conn,
             self.active_recording_count(),
             max_conn,
@@ -6346,6 +6347,7 @@ impl Engine {
             checked_at,
             now_sec,
             player_busy_other,
+            freed_player_conn.unwrap_or(false),
         ) {
             return json!({"ok": false, "reason": code});
         }
@@ -6397,9 +6399,6 @@ impl Engine {
         }
         let val = serde_json::to_value(&entry).map_err(|e| e.to_string())?;
         self.user.recordings.insert(0, entry);
-        if self.user.recordings.len() > iptv_core::recording::MAX_RECORDING_ENTRIES {
-            self.user.recordings.truncate(iptv_core::recording::MAX_RECORDING_ENTRIES);
-        }
         Ok(val)
     }
 
@@ -6407,12 +6406,13 @@ impl Engine {
         if self.user.profile_auth_pending {
             return Err("PIN necessário".into());
         }
-        if self.active_child() {
-            return Err("perfil infantil não pode gravar".into());
-        }
         let patch: iptv_core::recording::RecordingUpdate =
             serde_json::from_str(patch_json).map_err(|e| format!("atualização inválida: {e}"))?;
-        if patch.status == Some(iptv_core::recording::RecordingStatus::Recording) {
+        let starting = patch.status == Some(iptv_core::recording::RecordingStatus::Recording);
+        if starting {
+            if self.active_child() {
+                return Err("perfil infantil não pode gravar".into());
+            }
             if !self.sensitive_allowed() {
                 return Err("PIN necessário".into());
             }
@@ -6427,12 +6427,34 @@ impl Engine {
                 return Err("já existe uma gravação em andamento".into());
             }
         }
-        let rec = self
+        let child_ids: Vec<String> = self
             .user
-            .recordings
-            .iter_mut()
-            .find(|r| r.id == id)
-            .ok_or("gravação inexistente")?;
+            .profiles
+            .iter()
+            .filter(|p| p.child)
+            .map(|p| p.id.clone())
+            .collect();
+        let active_id = self.user.active_profile.clone();
+        let rec = if let Some(r) = self.user.recordings.iter_mut().find(|r| r.id == id) {
+            if child_ids.iter().any(|c| c == &active_id) {
+                return Err("perfil infantil não pode gravar".into());
+            }
+            r
+        } else if !starting {
+            let mut found = None;
+            for (pid, pd) in &mut self.user.profile_data {
+                if child_ids.iter().any(|c| c == pid) {
+                    continue;
+                }
+                if let Some(r) = pd.recordings.iter_mut().find(|r| r.id == id) {
+                    found = Some(r);
+                    break;
+                }
+            }
+            found.ok_or("gravação inexistente")?
+        } else {
+            return Err("gravação inexistente".into());
+        };
         if let Some(d) = patch.duration_secs {
             rec.duration_secs = d.max(0);
         }
@@ -6469,24 +6491,56 @@ impl Engine {
         Ok(self.user.recordings.len() != before)
     }
 
-    pub fn recording_reconcile_interrupted(&mut self, now_sec: i64) -> u32 {
-        if self.user.profile_auth_pending {
-            return 0;
+    pub fn recording_paths_for_profile(&mut self, id: &str) -> Result<Value, String> {
+        self.ensure_profiles();
+        if !self.sensitive_allowed() || self.user.profile_pins.contains_key(id) {
+            return Err("PIN necessário".into());
         }
+        if self.user.profiles.len() <= 1 || !self.user.profiles.iter().any(|p| p.id == id) {
+            return Err("perfil inexistente ou último perfil".into());
+        }
+        let slice: &[iptv_core::recording::RecordingEntry] = if self.user.active_profile == id {
+            &self.user.recordings
+        } else {
+            self.user
+                .profile_data
+                .get(id)
+                .map(|pd| pd.recordings.as_slice())
+                .unwrap_or(&[])
+        };
+        let paths: Vec<String> = slice
+            .iter()
+            .filter(|r| !r.file_path.trim().is_empty())
+            .map(|r| r.file_path.clone())
+            .collect();
+        serde_json::to_value(paths).map_err(|e| e.to_string())
+    }
+
+    pub fn recording_has_drm(&self, text: &str) -> bool {
+        iptv_core::recording::detect_protected_manifest(text).is_some()
+    }
+
+    pub fn recording_reconcile_interrupted(&mut self, now_sec: i64) -> u32 {
         let mut count = 0u32;
-        for r in &mut self.user.recordings {
-            if r.status == iptv_core::recording::RecordingStatus::Recording {
-                if r.size_bytes > 0 && !r.file_path.is_empty() {
-                    r.status = iptv_core::recording::RecordingStatus::Stopped;
-                } else {
-                    r.status = iptv_core::recording::RecordingStatus::Failed;
-                    if r.error.is_none() {
-                        r.error = Some("interrupted".into());
+        let fix = |list: &mut Vec<iptv_core::recording::RecordingEntry>, count: &mut u32| {
+            for r in list {
+                if r.status == iptv_core::recording::RecordingStatus::Recording {
+                    if r.size_bytes > 0 && !r.file_path.is_empty() {
+                        r.status = iptv_core::recording::RecordingStatus::Stopped;
+                    } else {
+                        r.status = iptv_core::recording::RecordingStatus::Failed;
+                        if r.error.is_none() {
+                            r.error = Some("interrupted".into());
+                        }
                     }
+                    r.updated_at = now_sec;
+                    *count += 1;
                 }
-                r.updated_at = now_sec;
-                count += 1;
             }
+        };
+        fix(&mut self.user.recordings, &mut count);
+        for pd in self.user.profile_data.values_mut() {
+            fix(&mut pd.recordings, &mut count);
         }
         count
     }
@@ -6549,6 +6603,15 @@ impl Engine {
         self.user.profile_auth_pending = false;
         self.access_revision += 1;
         if self.user.active_profile == id { return Ok(()); }
+        for r in &mut self.user.recordings {
+            if r.status == iptv_core::recording::RecordingStatus::Recording {
+                r.status = if r.size_bytes > 0 && !r.file_path.is_empty() {
+                    iptv_core::recording::RecordingStatus::Stopped
+                } else {
+                    iptv_core::recording::RecordingStatus::Failed
+                };
+            }
+        }
         let old = PersonalData {
             favorites: std::mem::take(&mut self.user.favorites),
             progress: std::mem::take(&mut self.user.progress),

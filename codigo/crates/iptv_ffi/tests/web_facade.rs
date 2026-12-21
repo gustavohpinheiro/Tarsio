@@ -2639,10 +2639,25 @@ fn gravacao_na_fachada_web_espelha_wasm_guarded_pin_infantil_e_conexoes() {
     assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
     assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
     assert!(call(&e, "accept_recording_notice", &format!(r#"["{kid}"]"#)).starts_with('x'));
+    // Nunca aceita aviso ou altera preferências de outro perfil pelo id (mesmo desbloqueado).
+    assert!(call(&e, "accept_recording_notice", &format!(r#"["{active}"]"#)).starts_with('x'));
+    assert!(call(&e, "set_recording_prefs", &format!(r#"["{active}","{{\"enabled\":false}}"]"#)).starts_with('x'));
     assert_eq!(json(&e, "recordings", "[]"), serde_json::json!([]));
 
-    // Com auth_pending, todos os métodos protegidos recusam (`x...`) e can_start devolve pending_profile.
+    // Ao reaproveitar a conexão do player (`reusing=true`) ou logo após pará-lo (`freed=true`), max=1/active=1 não bloqueia.
     assert_eq!(call(&e, "select_profile_with_pin", &format!(r#"["{active}","1234"]"#)), "u");
+    assert_eq!(
+        json(&e, "recording_can_start", &format!(r#"["{xt}",true,"",false,5000000000,{now}]"#))["ok"],
+        true
+    );
+    assert_eq!(
+        json(&e, "recording_can_start", &format!(r#"["{xt}",false,"",false,5000000000,{now},true]"#))["ok"],
+        true
+    );
+    assert_eq!(call(&e, "recording_has_drm", r##"["#EXTM3U\n#EXT-X-KEY:METHOD=AES-128\n"]"##), "b1");
+    assert_eq!(call(&e, "recording_has_drm", r##"["#EXTM3U\n#EXTINF:4,\nseg.ts\n"]"##), "b0");
+
+    // Com auth_pending, todos os métodos protegidos recusam (`x...`) e can_start devolve pending_profile.
     assert_eq!(call(&e, "set_profile_pin", &format!(r#"["{active}","1234","4321",true]"#)), "u");
     drop(e);
     let e2 = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();

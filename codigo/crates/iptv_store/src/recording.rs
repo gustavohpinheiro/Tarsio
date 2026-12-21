@@ -189,15 +189,47 @@ impl Store {
         Ok(())
     }
 
-    /// Atualiza progresso, caminho, tamanho ou estado de uma gravação do perfil.
+    /// Lista todos os caminhos de arquivo registrados para um perfil (para remoção limpa em disco).
+    pub fn recording_paths_for_profile(&self, profile_id: i64) -> Result<Vec<String>> {
+        if !self.profiles()?.iter().any(|p| p.id == profile_id) {
+            return Err(StoreError::NotFound(format!("perfil {profile_id}")));
+        }
+        let mut st = self.conn.prepare(
+            "SELECT file_path FROM recordings WHERE profile_id = ?1 AND file_path != ''",
+        )?;
+        let rows = st.query_map([profile_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Atualiza progresso, caminho, tamanho ou estado de uma gravação usando o `profile_id` dono da gravação.
     pub fn update_recording(
         &mut self,
         profile_id: i64,
         id: &str,
         patch: &RecordingUpdate,
     ) -> Result<RecordingEntry> {
-        self.ensure_adult_profile(profile_id)?;
-        let Some(mut cur) = self.recording_by_id(profile_id, id)? else {
+        let starting = patch.status == Some(RecordingStatus::Recording);
+        if starting {
+            self.ensure_adult_profile(profile_id)?;
+        }
+        let owner_pid: i64 = self
+            .conn
+            .query_row(
+                "SELECT profile_id FROM recordings WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("gravação {id}")))?;
+        if starting && owner_pid != profile_id {
+            return Err(StoreError::NotFound(format!("gravação {id}")));
+        }
+        self.ensure_adult_profile(owner_pid)?;
+        let Some(mut cur) = self.recording_by_id(owner_pid, id)? else {
             return Err(StoreError::NotFound(format!("gravação {id}")));
         };
         if let Some(d) = patch.duration_secs {
@@ -239,7 +271,7 @@ impl Store {
                 cur.error,
                 cur.updated_at,
                 id,
-                profile_id
+                owner_pid
             ],
         )?;
         Ok(cur)

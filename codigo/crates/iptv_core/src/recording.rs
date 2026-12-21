@@ -215,12 +215,53 @@ pub fn validate_recording_ready(
     Ok(())
 }
 
+/// Detecta proteção DRM / cifra em manifestos HLS (`#EXT-X-KEY`, `#EXT-X-SESSION-KEY`) ou DASH (`ContentProtection`).
+pub fn detect_protected_manifest(text: &str) -> Option<&'static str> {
+    let mut is_mpd = false;
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            continue;
+        }
+        let upper = line.to_ascii_uppercase();
+        if upper.starts_with("#EXT-X-SESSION-KEY") {
+            return Some("drm_protected");
+        }
+        if upper.starts_with("#EXT-X-KEY") {
+            let attrs = upper.split_once(':').map(|(_, rhs)| rhs).unwrap_or("");
+            let method = attrs
+                .split(',')
+                .find_map(|part| {
+                    let p = part.trim();
+                    let rest = p.strip_prefix("METHOD")?;
+                    let eq = rest.trim_start().strip_prefix('=')?;
+                    Some(eq.trim().trim_matches('"').trim_matches('\''))
+                })
+                .unwrap_or("");
+            if method != "NONE" {
+                return Some("drm_protected");
+            }
+        }
+        if upper.contains("<MPD") {
+            is_mpd = true;
+        }
+        if (is_mpd || upper.contains("URN:MPEG:DASH") || upper.contains("CONTENTPROTECTION"))
+            && (upper.contains("<CONTENTPROTECTION") || upper.contains("CONTENTPROTECTION"))
+        {
+            return Some("drm_protected");
+        }
+    }
+    None
+}
+
 /// Verifica a regra inviolável de rede e o limite `max_connections` do provedor.
 ///
 /// - Nunca permite mais de 1 gravação simultânea.
-/// - Sem reaproveitar a conexão ativa do player (`!reusing_player_conn`), nunca inicia se o
-///   player já estiver ocupando outra conexão ao provedor.
-/// - Respeita `max_connections` recente (`checked_at` até 5 min): se `active >= max`, recusa.
+/// - Ao reaproveitar a conexão ativa do player (`reusing_player_conn`), nenhuma conexão nova é
+///   aberta, portanto não deve ser bloqueada por `active >= max`.
+/// - Sem reaproveitar (`!reusing_player_conn`), nunca inicia se o player ainda estiver ocupando
+///   conexão ao provedor, e respeita `max_connections` recente (descontando 1 conexão apenas se
+///   o próprio player acabou de fechá-la nesta origem).
 #[allow(clippy::too_many_arguments)]
 pub fn check_connection_allowance(
     reusing_player_conn: bool,
@@ -231,15 +272,46 @@ pub fn check_connection_allowance(
     now: i64,
     player_busy_other: bool,
 ) -> Result<(), &'static str> {
+    check_connection_allowance_with_freed(
+        reusing_player_conn,
+        active_recordings,
+        max_connections,
+        active_cons,
+        checked_at,
+        now,
+        player_busy_other,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn check_connection_allowance_with_freed(
+    reusing_player_conn: bool,
+    active_recordings: usize,
+    max_connections: Option<u32>,
+    active_cons: Option<u32>,
+    checked_at: Option<i64>,
+    now: i64,
+    player_busy_other: bool,
+    freed_player_conn: bool,
+) -> Result<(), &'static str> {
     if active_recordings > 0 {
         return Err("recording_already_active");
     }
-    if !reusing_player_conn && player_busy_other {
+    if reusing_player_conn {
+        return Ok(());
+    }
+    if player_busy_other {
         return Err("parallel_connection_forbidden");
     }
     if let (Some(max), Some(active), Some(at)) = (max_connections, active_cons, checked_at) {
+        let effective_active = if freed_player_conn {
+            active.saturating_sub(1)
+        } else {
+            active
+        };
         if max > 0
-            && active >= max
+            && effective_active >= max
             && crate::retry::fresh_connection_info(at as f64, now as f64)
         {
             return Err("connection_limit_reached");
@@ -387,10 +459,38 @@ mod tests {
             check_connection_allowance(true, 1, Some(2), Some(0), Some(now - 60), now, false),
             Err("recording_already_active")
         );
-        // Reaproveitar a conexão do player quando max=2 e active=1 funciona.
-        assert!(check_connection_allowance(true, 0, Some(2), Some(1), Some(now - 60), now, false).is_ok());
+        // Reaproveitar a conexão do player quando max=1 e active=1 (a própria conexão do player) funciona.
+        assert!(check_connection_allowance(true, 0, Some(1), Some(1), Some(now - 60), now, false).is_ok());
+        // Logo após parar o player que usava a única conexão da fonte, libera 1 gravação; se havia outra ativa, bloqueia.
+        assert!(check_connection_allowance_with_freed(false, 0, Some(1), Some(1), Some(now - 60), now, false, true).is_ok());
+        assert_eq!(
+            check_connection_allowance_with_freed(false, 0, Some(1), Some(2), Some(now - 60), now, false, true),
+            Err("connection_limit_reached")
+        );
         // Medição velha (> 5 min) não bloqueia indevidamente.
         assert!(check_connection_allowance(false, 0, Some(1), Some(1), Some(now - 600), now, false).is_ok());
+    }
+
+    #[test]
+    fn recusa_conteudo_protegido_drm_ou_cifrado() {
+        assert_eq!(detect_protected_manifest("#EXTM3U\n#EXTINF:4,\nseg.ts\n"), None);
+        assert_eq!(detect_protected_manifest("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,\nseg.ts\n"), None);
+        assert_eq!(
+            detect_protected_manifest("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://k.invalid/k\"\n"),
+            Some("drm_protected")
+        );
+        assert_eq!(
+            detect_protected_manifest("#EXTM3U\n#EXT-X-KEY:METHOD=\"SAMPLE-AES\",URI=\"skd://x\"\n"),
+            Some("drm_protected")
+        );
+        assert_eq!(
+            detect_protected_manifest("#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128\n"),
+            Some("drm_protected")
+        );
+        assert_eq!(
+            detect_protected_manifest("<MPD><Period><AdaptationSet><ContentProtection schemeIdUri=\"urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed\"/></AdaptationSet></Period></MPD>"),
+            Some("drm_protected")
+        );
     }
 
     #[test]

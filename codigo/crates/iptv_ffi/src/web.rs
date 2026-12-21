@@ -99,6 +99,8 @@ const GUARDED_METHODS: &[&str] = &[
     "recording_create",
     "recording_update",
     "recording_delete",
+    "recording_paths_for_profile",
+    "recording_has_drm",
     "recording_reconcile_interrupted",
     "recording_storage_summary",
     "lock",
@@ -1360,8 +1362,12 @@ impl Engine {
             }
             "select_profile" | "select_profile_with_pin" => {
                 let id = arg_pid(a, 0)?;
+                let prev = self.profile_id();
                 let r = if method == "select_profile" { self.select_profile(id) } else { self.select_profile_with_pin(id, arg_str(a, 1)) };
                 r.map_err(|e| e.to_string())?;
+                if prev != id {
+                    let _ = self.rt.write(|st| st.reconcile_interrupted_recordings(unix_now()));
+                }
                 // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> criança -> adulto volta travado
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
@@ -2004,7 +2010,7 @@ impl Engine {
             "set_recording_prefs" => {
                 self.require_sensitive().map_err(web_err)?;
                 let id = arg_pid(a, 0)?;
-                if id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id)).map_err(store_err)? {
+                if id != self.profile_id() {
                     return Err("PIN necessário".into());
                 }
                 let prefs = iptv_core::recording::RecordingPrefs::parse_json(&arg_str(a, 1))?;
@@ -2014,7 +2020,7 @@ impl Engine {
             "accept_recording_notice" => {
                 self.require_sensitive().map_err(web_err)?;
                 let id = arg_pid(a, 0)?;
-                if id != self.profile_id() && self.rt.read(|st| st.has_profile_pin(id)).map_err(store_err)? {
+                if id != self.profile_id() {
                     return Err("PIN necessário".into());
                 }
                 let updated = self.rt.write(|st| st.accept_recording_notice(id)).map_err(store_err)?;
@@ -2042,6 +2048,7 @@ impl Engine {
                     let v = arg_f64(a, 5);
                     if v.is_finite() && v > 0.0 { v as i64 } else { unix_now() }
                 };
+                let freed_player_conn = arg_bool(a, 6);
                 let (is_child, prefs, active_recs, used_bytes, db_conn) = self
                     .rt
                     .read(|st| -> Result<_, iptv_store::StoreError> {
@@ -2074,7 +2081,7 @@ impl Engine {
                 let max_conn = conn_val.as_ref().and_then(|v| v.get("max")).and_then(Value::as_u64).map(|x| x as u32);
                 let active_conn = conn_val.as_ref().and_then(|v| v.get("active")).and_then(Value::as_u64).map(|x| x as u32);
                 let checked_at = conn_val.as_ref().and_then(|v| v.get("checkedAt")).and_then(Value::as_i64);
-                if let Err(code) = iptv_core::recording::check_connection_allowance(
+                if let Err(code) = iptv_core::recording::check_connection_allowance_with_freed(
                     reusing_player_conn,
                     active_recs,
                     max_conn,
@@ -2082,6 +2089,7 @@ impl Engine {
                     checked_at,
                     now_sec,
                     player_busy_other,
+                    freed_player_conn,
                 ) {
                     return Ok(s(json!({"ok": false, "reason": code}).to_string()));
                 }
@@ -2125,6 +2133,24 @@ impl Engine {
                 let id = arg_str(a, 0);
                 b(self.rt.write(|st| st.delete_recording(pid, &id)).map_err(store_err)?)
             }
+            "recording_paths_for_profile" => {
+                self.require_sensitive().map_err(web_err)?;
+                let id = arg_pid(a, 0)?;
+                let paths = self
+                    .rt
+                    .read(|st| -> Result<Vec<String>, iptv_store::StoreError> {
+                        if st.has_profile_pin(id)? {
+                            return Err(iptv_store::StoreError::WrongPin);
+                        }
+                        if st.profiles()?.len() <= 1 {
+                            return Err(iptv_store::StoreError::Invalid("não é possível remover o último perfil".into()));
+                        }
+                        st.recording_paths_for_profile(id)
+                    })
+                    .map_err(store_err)?;
+                s(serde_json::to_string(&paths).map_err(|e| e.to_string())?)
+            }
+            "recording_has_drm" => b(iptv_core::recording::detect_protected_manifest(&arg_str(a, 0)).is_some()),
             "recording_reconcile_interrupted" => {
                 if self.rt.pending_profile_id().is_some() {
                     return Ok(n(0.0));

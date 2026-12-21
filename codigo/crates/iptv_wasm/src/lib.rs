@@ -1518,6 +1518,7 @@ impl Engine {
         player_busy_other: bool,
         free_bytes: f64,
         now_sec: f64,
+        freed_player_conn: Option<bool>,
     ) -> String {
         self.inner
             .recording_can_start(
@@ -1527,12 +1528,15 @@ impl Engine {
                 player_busy_other,
                 free_bytes.max(0.0) as u64,
                 now_sec as i64,
+                freed_player_conn,
             )
             .to_string()
     }
     pub fn recording_create(&mut self, json: &str) -> Result<String, JsError> { self.inner.recording_create(json).map(|v| v.to_string()).map_err(js) }
     pub fn recording_update(&mut self, id: &str, patch_json: &str) -> Result<String, JsError> { self.inner.recording_update(id, patch_json).map(|v| v.to_string()).map_err(js) }
     pub fn recording_delete(&mut self, id: &str) -> Result<bool, JsError> { self.inner.recording_delete(id).map_err(js) }
+    pub fn recording_paths_for_profile(&mut self, id: &str) -> Result<String, JsError> { self.inner.recording_paths_for_profile(id).map(|v| v.to_string()).map_err(js) }
+    pub fn recording_has_drm(&self, text: &str) -> bool { self.inner.recording_has_drm(text) }
     pub fn recording_reconcile_interrupted(&mut self, now_sec: f64) -> u32 { self.inner.recording_reconcile_interrupted(now_sec as i64) }
     pub fn recording_storage_summary(&self, free_bytes: f64) -> Result<String, JsError> { self.inner.recording_storage_summary(free_bytes.max(0.0) as u64).map(|v| v.to_string()).map_err(js) }
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), JsError> { self.inner.rename_profile(id, name).map_err(js) }

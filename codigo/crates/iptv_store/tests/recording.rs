@@ -141,4 +141,23 @@ fn perfil_infantil_nao_acessa_nem_cria_gravacao_e_reconcilia_interrompidas() {
     assert_eq!(st.reconcile_interrupted_recordings(1_700_000_999).unwrap(), 1);
     let list = st.recordings(DEFAULT_PROFILE_ID).unwrap();
     assert_eq!(list[0].status, RecordingStatus::Stopped);
+
+    // Atualiza gravação pelo profile_id dono mesmo se outro perfil estiver selecionado na sessão.
+    let updated_cross = st
+        .update_recording(
+            kid,
+            "rec_ok",
+            &RecordingUpdate {
+                size_bytes: Some(4096),
+                duration_secs: Some(90),
+                status: Some(RecordingStatus::Completed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_cross.size_bytes, 4096);
+    assert_eq!(
+        st.recording_paths_for_profile(DEFAULT_PROFILE_ID).unwrap(),
+        vec!["/tmp/rec_ok.ts".to_string()]
+    );
 }
