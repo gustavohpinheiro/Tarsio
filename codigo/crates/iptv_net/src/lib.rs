@@ -12,7 +12,7 @@ pub mod imdb;
 pub mod tmdb;
 pub mod xtream_client;
 
-pub use client::{decode_xmltv, decode_xmltv_with, ConditionalM3u, ApiReply, CancelReader, Fetched, RawXmltv, ResumePoint, HttpClient, NetConfig, RemoteMeta, RequestOpts};
+pub use client::{decode_xmltv, decode_xmltv_with, ConditionalM3u, ConditionalM3uCatalog, ApiReply, CancelReader, Fetched, RawXmltv, ResumePoint, HttpClient, NetConfig, RemoteMeta, RequestOpts};
 pub use diag::{set_log_hook, CountingReader, TransferProbe};
 pub use dns::{ConfigurableResolver, DnsHandle, DnsMode};
 pub use error::NetError;

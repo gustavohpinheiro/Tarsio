@@ -2,7 +2,7 @@
 
 import type { Core } from './engine';
 import { otherConnections } from './format-memory';
-import { xtreamJsonBatches } from './xtream-batches';
+import { XtreamJsonBatchStream, xtreamJsonBatches } from './xtream-batches';
 import { MAX_DECODED_JSON, MAX_DECODED_M3U, type Net } from './net';
 import type { BlobStore, Prefs, Secrets, Store } from './storage';
 import { isPackedBlob, isPackedStore, packBytes, StreamPacker, tick, type PackedBlobStore } from './blobs';
@@ -904,7 +904,7 @@ export class SourceLoader {
     if (s.kind === 'xtream') {
       const acc = this.account(s);
       const manifestBytes = await this.d.blobs.get(`xtream:${s.id}:manifest`);
-      const manifest = manifestBytes ? JSON.parse(dec(manifestBytes)) as Record<string, string> : null;
+      const manifest = manifestBytes ? JSON.parse(dec(manifestBytes)) as Record<string, string | string[]> : null;
       const complete = manifest ? null : await this.d.blobs.get(`xtream:${s.id}:complete`);
       const data: Record<string, { cats: string; items: string }> = complete
         ? JSON.parse(dec(complete)) as Record<string, { cats: string; items: string }> : {};
@@ -920,7 +920,32 @@ export class SourceLoader {
         throw new Error('núcleo sem staging Xtream');
       raw.xtream_stage_begin(s.id);
       for (const part of XTREAM_PARTS) {
-        const blob = manifest ? await this.d.blobs.get(manifest[part.kind]) : null;
+        const partKey = manifest ? manifest[part.kind] : null;
+        const pageKeys = manifest ? manifest[`${part.kind}_pages`] : null;
+        const blob = typeof partKey === 'string' ? await this.d.blobs.get(partKey) : null;
+        if (manifest && Array.isArray(pageKeys) && raw.xtream_stage_chunk) {
+          const meta = blob ? JSON.parse(dec(blob)) as { cats: string } : null;
+          if (!meta) throw new Error('cache Xtream incompleto');
+          if (!pageKeys.length) {
+            raw.xtream_stage_chunk(acc.base, acc.user, acc.pass, part.kind, meta.cats, '[]', true);
+          } else {
+            for (let i = 0; i < pageKeys.length; i++) {
+              const pageBlob = await this.d.blobs.get(pageKeys[i]);
+              if (!pageBlob) throw new Error('cache Xtream incompleto');
+              raw.xtream_stage_chunk(
+                acc.base,
+                acc.user,
+                acc.pass,
+                part.kind,
+                i === 0 ? meta.cats : '[]',
+                dec(pageBlob),
+                i === pageKeys.length - 1,
+              );
+              await tick();
+            }
+          }
+          continue;
+        }
         const entry = manifest ? (blob ? JSON.parse(dec(blob)) as { cats: string; items: string } : null) : data[part.kind];
         if (!entry) throw new Error('cache Xtream incompleto');
         await this.stageXtreamPart(acc, part.kind, entry.cats, entry.items, () => undefined);
@@ -1704,7 +1729,13 @@ export class SourceLoader {
     if (!raw.xtream_stage_begin || !raw.xtream_stage_part || !raw.xtream_stage_validate || !raw.xtream_stage_commit)
       throw new Error('núcleo sem staging Xtream');
     const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const manifest: Record<string, string> = {};
+    const manifest: Record<string, string | string[]> = {};
+    const deleteManifest = (m: Record<string, string | string[]>) => {
+      for (const val of Object.values(m)) {
+        if (typeof val === 'string') void this.d.blobs.delete(val);
+        else if (Array.isArray(val)) for (const k of val) void this.d.blobs.delete(k);
+      }
+    };
     let newsKeys: string[] = [];
     let oldManifestBytes: Uint8Array | null = null;
     let manifestPublished = false;
@@ -1715,15 +1746,59 @@ export class SourceLoader {
         checkCurrent();
         this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})` });
         const cats = await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000, maxBytes: MAX_DECODED_JSON });
-        const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000, maxBytes: MAX_DECODED_JSON });
-        this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
-        await nextFrame();
-        await this.waitUntilIdle();
-        checkCurrent();
-        totals[part.kind] = await this.stageXtreamPart(acc, part.kind, cats, items, checkCurrent);
         const key = `xtream:${s.id}:stage:${nonce}:${part.kind}`;
-        await this.d.blobs.put(key, enc(JSON.stringify({ cats, items })));
-        manifest[part.kind] = key;
+        if (typeof this.d.net.fetchStream === 'function' && raw.xtream_stage_chunk) {
+          const pageKeys: string[] = [];
+          let first = true;
+          let cacheBuf: string[] = [];
+          let cacheBytes = 0;
+          const flushCachePage = async () => {
+            if (!cacheBuf.length) return;
+            const pageKey = `${key}:p:${pageKeys.length}`;
+            await this.d.blobs.put(pageKey, enc('[' + cacheBuf.join(',') + ']'));
+            pageKeys.push(pageKey);
+            cacheBuf = [];
+            cacheBytes = 0;
+          };
+          const stream = new XtreamJsonBatchStream(async (batch, last) => {
+            await this.waitUntilIdle(); checkCurrent();
+            const result = JSON.parse(raw.xtream_stage_chunk!(acc.base, acc.user, acc.pass, part.kind, first ? cats : '[]', batch, last)) as { items: number };
+            first = false;
+            totals[part.kind] += result.items;
+            if (batch.length > 2) {
+              cacheBuf.push(batch.slice(1, -1));
+              cacheBytes += batch.length;
+              if (cacheBytes >= 512 * 1024) await flushCachePage();
+            }
+            if (last) await flushCachePage();
+          });
+          await this.d.net.fetchStream(url(part.items), {
+            userAgent: ua,
+            timeoutMs: 120_000,
+            maxBytes: MAX_DECODED_JSON,
+            signal: this.d.cancelSignal?.(),
+            onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})`, loaded, total }),
+          }, async (chunk) => {
+            checkCurrent();
+            await stream.push(chunk);
+          });
+          this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
+          await this.waitUntilIdle();
+          checkCurrent();
+          await stream.finish();
+          await this.d.blobs.put(key, enc(JSON.stringify({ cats })));
+          manifest[part.kind] = key;
+          manifest[`${part.kind}_pages`] = pageKeys;
+        } else {
+          const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000, maxBytes: MAX_DECODED_JSON });
+          this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
+          await nextFrame();
+          await this.waitUntilIdle();
+          checkCurrent();
+          totals[part.kind] = await this.stageXtreamPart(acc, part.kind, cats, items, checkCurrent);
+          await this.d.blobs.put(key, enc(JSON.stringify({ cats, items })));
+          manifest[part.kind] = key;
+        }
       }
       await this.waitUntilIdle();
       checkCurrent();
@@ -1739,8 +1814,7 @@ export class SourceLoader {
       raw.xtream_stage_commit();
       committed = true;
       if (oldManifestBytes) {
-        const old = JSON.parse(dec(oldManifestBytes)) as Record<string, string>;
-        for (const key of Object.values(old)) void this.d.blobs.delete(key);
+        deleteManifest(JSON.parse(dec(oldManifestBytes)) as Record<string, string | string[]>);
       }
       for (const part of XTREAM_PARTS) void this.d.blobs.delete(`xtream:${s.id}:${part.kind}`);
       void this.d.blobs.delete(`xtream:${s.id}:complete`);
@@ -1760,7 +1834,7 @@ export class SourceLoader {
         if (oldManifestBytes) await this.d.blobs.put(`xtream:${s.id}:manifest`, oldManifestBytes);
         else await this.d.blobs.delete(`xtream:${s.id}:manifest`);
       }
-      for (const key of Object.values(manifest)) void this.d.blobs.delete(key);
+      deleteManifest(manifest);
       for (const key of newsKeys) void this.d.blobs.delete(key);
       throw error;
     }
@@ -2216,7 +2290,12 @@ export class SourceLoader {
     void this.d.blobs.delete(`upload:${sourceId}`);
     void this.d.blobs.get(`xtream:${sourceId}:manifest`).then((bytes) => {
       if (bytes) {
-        try { for (const key of Object.values(JSON.parse(dec(bytes)) as Record<string, string>)) void this.d.blobs.delete(key); } catch { /* cache antigo inválido */ }
+        try {
+          for (const val of Object.values(JSON.parse(dec(bytes)) as Record<string, string | string[]>)) {
+            if (typeof val === 'string') void this.d.blobs.delete(val);
+            else if (Array.isArray(val)) for (const k of val) void this.d.blobs.delete(k);
+          }
+        } catch { /* cache antigo inválido */ }
       }
       void this.d.blobs.delete(`xtream:${sourceId}:manifest`);
     });

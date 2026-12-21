@@ -287,79 +287,55 @@ pub struct ParsedChannels {
     pub warnings: usize,
 }
 
-/// Tamanho dos blocos de [`parse_channels`].
-const CHANNELS_CHUNK: usize = 1 << 20;
-
-/// Analisa a lista e já converte em canais, bloco a bloco (cortes sempre antes de `#EXTINF`):
-/// as entradas intermediárias de um bloco somem antes do próximo, então o pico de memória é o dos
-/// canais mais um bloco, em vez de lista inteira + canais. O resultado é o mesmo de
-/// `parse(..).channels(..)`.
+/// Analisa a lista e já converte em canais, em fluxo: não mantém os bytes crus nem todas as
+/// entradas intermediárias na memória. O resultado é equivalente a `parse(..).channels(..)`.
 pub fn parse_channels(bytes: &[u8], base: Option<&Url>, source_id: &str) -> ParsedChannels {
-    parse_channels_with(bytes, base, source_id, CHANNELS_CHUNK)
+    parse_channels_reader(std::io::Cursor::new(bytes), base, source_id)
+        .expect("leitura em memória não falha")
 }
 
+/// Analisa a lista a partir de um leitor em fluxo e converte em canais sem carregar o arquivo inteiro.
+pub fn parse_channels_reader<R: std::io::Read>(
+    reader: R,
+    base: Option<&Url>,
+    source_id: &str,
+) -> std::io::Result<ParsedChannels> {
+    let mut out = ParsedChannels::default();
+    let mut header: BTreeMap<String, String> = BTreeMap::new();
+    let summary = stream_reader(reader, base, true, |ev| match ev {
+        M3uEvent::Header(h) => {
+            header = h.clone();
+            out.epg_urls = epg_urls_from_header(&header);
+        }
+        M3uEvent::Entry(e) => out.channels.push(entry_to_channel(&e, source_id, &header)),
+        M3uEvent::Nested(_) => {}
+        M3uEvent::Warning(_) => out.warnings += 1,
+    })?;
+    let _ = summary;
+    Ok(out)
+}
+
+#[cfg(test)]
 fn parse_channels_with(
     bytes: &[u8],
     base: Option<&Url>,
     source_id: &str,
     chunk: usize,
 ) -> ParsedChannels {
-    let mut out = ParsedChannels::default();
-    let mut header: BTreeMap<String, String> = BTreeMap::new();
-    scan_chunks(bytes, base, chunk, |pl, first, _last| {
-        if first {
-            header = pl.header_attrs.clone();
-            out.epg_urls = pl.epg_urls();
-        }
-        out.warnings += pl.warnings.len();
-        out.channels.reserve(pl.entries.len());
-        for e in &pl.entries {
-            out.channels.push(entry_to_channel(e, source_id, &header));
-        }
-    });
-    out
-}
-
-/// Percorre a lista em blocos (cortes sempre antes de `#EXTINF`); `f` recebe o bloco já
-/// analisado e se é o primeiro (o único com o cabeçalho `#EXTM3U` verdadeiro).
-fn scan_chunks(
-    bytes: &[u8],
-    base: Option<&Url>,
-    chunk: usize,
-    mut f: impl FnMut(&Playlist, bool, bool),
-) {
-    const MARK: &[u8] = b"\n#EXTINF";
-    // HLS é um canal só e não pode ser cortado em blocos (as `#EXTINF` são segmentos)
-    if let Some(pl) = crate::hls::parse(bytes, base) {
-        f(&pl, true, true);
-        return;
+    struct ChunkedReader<'a> {
+        rest: &'a [u8],
+        chunk: usize,
     }
-    let mut start = 0usize;
-    let mut first = true;
-    while start < bytes.len() || first {
-        let target = start.saturating_add(chunk);
-        let end = if target >= bytes.len() {
-            bytes.len()
-        } else {
-            bytes[target..]
-                .windows(MARK.len())
-                .position(|w| w == MARK)
-                .map_or(bytes.len(), |p| target + p + 1)
-        };
-        let part = &bytes[start..end];
-        // HLS já foi decidido sobre o arquivo inteiro acima: aqui nunca mais
-        let pl = if first {
-            parse_plain(part, base)
-        } else {
-            let mut buf = Vec::with_capacity(part.len() + 8);
-            buf.extend_from_slice(b"#EXTM3U\n");
-            buf.extend_from_slice(part);
-            parse_plain(&buf, base)
-        };
-        f(&pl, first, end == bytes.len());
-        first = false;
-        start = end;
+    impl std::io::Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.chunk).min(self.rest.len());
+            buf[..n].copy_from_slice(&self.rest[..n]);
+            self.rest = &self.rest[n..];
+            Ok(n)
+        }
     }
+    parse_channels_reader(ChunkedReader { rest: bytes, chunk: chunk.max(1) }, base, source_id)
+        .expect("leitura em memória não falha")
 }
 
 /// Resultado de [`parse_catalog`].
@@ -370,36 +346,51 @@ pub struct ParsedCatalog {
     pub warnings: usize,
     /// Entrada EXTINF incompleta indica arquivo truncado.
     pub incomplete: bool,
+    /// Primeiros bytes indicam HTML/JSON de erro ou conteúdo binário (não é playlist).
+    pub invalid_prefix: bool,
     pub invalid_entries: usize,
     pub valid_entries: usize,
 }
 
 /// Como [`parse_channels`], mas classifica cada entrada (ao vivo, filme, episódio) e já devolve
-/// categorias, canais, filmes, séries e episódios (`m3u_catalog`). Mesmo percurso em blocos.
+/// categorias, canais, filmes, séries e episódios (`m3u_catalog`), sem carregar o texto inteiro.
 pub fn parse_catalog(bytes: &[u8], base: Option<&Url>, source_id: &str) -> ParsedCatalog {
+    parse_catalog_reader(std::io::Cursor::new(bytes), base, source_id)
+        .expect("leitura em memória não falha")
+}
+
+/// Lê e classifica o catálogo M3U diretamente de um fluxo (`Read`), mantendo em memória apenas o
+/// catálogo resultante e o buffer curto da linha atual.
+pub fn parse_catalog_reader<R: std::io::Read>(
+    reader: R,
+    base: Option<&Url>,
+    source_id: &str,
+) -> std::io::Result<ParsedCatalog> {
     let mut out = ParsedCatalog::default();
     let mut b = crate::m3u_catalog::M3uCatalogBuilder::new(source_id);
-    scan_chunks(bytes, base, CHANNELS_CHUNK, |pl, first, last| {
-        if first {
-            b.set_header(pl.header_attrs.clone());
-            out.epg_urls = pl.epg_urls();
+    let summary = stream_reader(reader, base, true, |ev| match ev {
+        M3uEvent::Header(h) => {
+            out.epg_urls = epg_urls_from_header(h);
+            b.set_header(h.clone());
         }
-        out.incomplete |= last && pl.trailing_orphan;
-        out.invalid_entries += pl
-            .warnings
-            .iter()
-            .filter(|w| matches!(w, Warning::OrphanExtinf(_)))
-            .count();
-        out.valid_entries += pl.entries.len();
-        out.warnings += pl.warnings.len();
-        for e in &pl.entries {
-            b.push_entry(e);
+        M3uEvent::Entry(e) => {
+            out.valid_entries += 1;
+            b.push_entry(&e);
         }
-    });
-    out.incomplete |= out.invalid_entries.saturating_mul(5)
-        > out.valid_entries.saturating_add(out.invalid_entries);
+        M3uEvent::Nested(_) => {}
+        M3uEvent::Warning(w) => {
+            if matches!(w, Warning::OrphanExtinf(_)) {
+                out.invalid_entries += 1;
+            }
+            out.warnings += 1;
+        }
+    })?;
+    out.incomplete = summary.trailing_orphan
+        || out.invalid_entries.saturating_mul(5)
+            > out.valid_entries.saturating_add(out.invalid_entries);
+    out.invalid_prefix = summary.invalid_prefix;
     out.catalog = b.finish();
-    out
+    Ok(out)
 }
 
 const CP1252_HIGH: [u16; 32] = [
@@ -550,60 +541,159 @@ pub fn invalid_payload_prefix(bytes: &[u8]) -> bool {
     trimmed.starts_with('<') || trimmed.starts_with('{') || trimmed.starts_with('[')
 }
 
+fn epg_urls_from_header(header: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in ["url-tvg", "x-tvg-url"] {
+        if let Some(v) = header.get(key) {
+            for part in v.split(',') {
+                let p = part.trim();
+                if !p.is_empty() && !out.iter().any(|o| o == p) {
+                    out.push(p.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Faz o parsing de uma playlist M3U. `base` (URL da playlist) resolve URLs relativas.
 pub fn parse(bytes: &[u8], base: Option<&Url>) -> Playlist {
-    match crate::hls::parse(bytes, base) {
-        Some(hls) => hls,
-        None => parse_plain(bytes, base),
-    }
+    parse_reader(std::io::Cursor::new(bytes), base).expect("leitura em memória não falha")
+}
+
+/// Faz o parsing incremental de uma playlist M3U a partir de um leitor (`Read`), sem carregar o
+/// texto bruto inteiro na memória.
+pub fn parse_reader<R: std::io::Read>(
+    reader: R,
+    base: Option<&Url>,
+) -> std::io::Result<Playlist> {
+    let mut pl = Playlist::default();
+    let summary = stream_reader(reader, base, true, |ev| match ev {
+        M3uEvent::Header(h) => pl.header_attrs = h.clone(),
+        M3uEvent::Entry(e) => pl.entries.push(e),
+        M3uEvent::Nested(u) => pl.nested.push(u),
+        M3uEvent::Warning(w) => pl.warnings.push(w),
+    })?;
+    pl.trailing_orphan = summary.trailing_orphan;
+    Ok(pl)
 }
 
 /// Como [`parse`], mas sem detectar HLS: para blocos de continuação de uma lista de canais
 /// (uma etiqueta `#EXT-X-...` perdida no meio nunca pode transformar o bloco em um canal).
 pub fn parse_plain(bytes: &[u8], base: Option<&Url>) -> Playlist {
-    let (text, fallback) = decode_text(bytes);
     let mut pl = Playlist::default();
-    if fallback {
-        pl.warnings.push(Warning::Encoding);
-    }
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut pending: Option<Pending> = None;
-    let mut seen_first = false;
+    let summary = stream_reader(std::io::Cursor::new(bytes), base, false, |ev| match ev {
+        M3uEvent::Header(h) => pl.header_attrs = h.clone(),
+        M3uEvent::Entry(e) => pl.entries.push(e),
+        M3uEvent::Nested(u) => pl.nested.push(u),
+        M3uEvent::Warning(w) => pl.warnings.push(w),
+    })
+    .expect("leitura em memória não falha");
+    pl.trailing_orphan = summary.trailing_orphan;
+    pl
+}
 
-    for (idx, raw_line) in normalized.split('\n').enumerate() {
-        let line_no = idx + 1;
-        let line = raw_line.trim();
+enum M3uEvent<'a> {
+    Header(&'a BTreeMap<String, String>),
+    Entry(M3uEntry),
+    Nested(String),
+    Warning(Warning),
+}
+
+struct StreamSummary {
+    trailing_orphan: bool,
+    invalid_prefix: bool,
+}
+
+fn decode_cp1252_into(bytes: &[u8], out: &mut String) {
+    out.clear();
+    out.reserve(bytes.len());
+    for &b in bytes {
+        let ch = match b {
+            0x80..=0x9F => char::from_u32(CP1252_HIGH[(b - 0x80) as usize] as u32)
+                .unwrap_or('\u{FFFD}'),
+            _ => b as char,
+        };
+        out.push(ch);
+    }
+}
+
+struct M3uStreamState<'a> {
+    base: Option<&'a Url>,
+    line_no: usize,
+    seen_first: bool,
+    saw_encoding_warning: bool,
+    pending: Option<Pending>,
+    pending_cr: bool,
+    stripped_bom: bool,
+    line_buf: Vec<u8>,
+    scratch: String,
+    trailing_orphan: bool,
+}
+
+impl<'a> M3uStreamState<'a> {
+    fn new(base: Option<&'a Url>) -> Self {
+        Self {
+            base,
+            line_no: 0,
+            seen_first: false,
+            saw_encoding_warning: false,
+            pending: None,
+            pending_cr: false,
+            stripped_bom: false,
+            line_buf: Vec::new(),
+            scratch: String::new(),
+            trailing_orphan: false,
+        }
+    }
+
+    fn process_line_bytes(&mut self, raw: &[u8], on_event: &mut impl FnMut(M3uEvent<'_>)) {
+        self.line_no += 1;
+        let line_no = self.line_no;
+        let raw_str: &str = match std::str::from_utf8(raw) {
+            Ok(s) => s,
+            Err(_) => {
+                if !self.saw_encoding_warning {
+                    self.saw_encoding_warning = true;
+                    on_event(M3uEvent::Warning(Warning::Encoding));
+                }
+                decode_cp1252_into(raw, &mut self.scratch);
+                &self.scratch
+            }
+        };
+        let line = raw_str.trim();
         if line.is_empty() {
-            continue;
+            return;
         }
         let upper_prefix = |p: &str| {
             line.len() >= p.len()
                 && line.is_char_boundary(p.len())
                 && line[..p.len()].eq_ignore_ascii_case(p)
         };
-        if !seen_first {
-            seen_first = true;
+        if !self.seen_first {
+            self.seen_first = true;
             if upper_prefix("#EXTM3U") {
                 let rest: Vec<char> = line["#EXTM3U".len()..].chars().collect();
-                pl.header_attrs = parse_attrs(&rest, 0).0;
-                continue;
+                let header = parse_attrs(&rest, 0).0;
+                on_event(M3uEvent::Header(&header));
+                return;
             }
-            pl.warnings.push(Warning::MissingHeader);
+            on_event(M3uEvent::Warning(Warning::MissingHeader));
         }
         if upper_prefix("#EXTINF:") {
-            if let Some(p) = pending.take() {
-                pl.warnings.push(Warning::OrphanExtinf(p.line));
+            if let Some(p) = self.pending.take() {
+                on_event(M3uEvent::Warning(Warning::OrphanExtinf(p.line)));
             }
-            pending = Some(parse_extinf(&line["#EXTINF:".len()..], line_no));
+            self.pending = Some(parse_extinf(&line["#EXTINF:".len()..], line_no));
         } else if upper_prefix("#EXTGRP:") {
-            if let Some(p) = pending.as_mut() {
+            if let Some(p) = self.pending.as_mut() {
                 let g = line["#EXTGRP:".len()..].trim();
                 if !g.is_empty() {
                     p.ext_group = Some(g.to_string());
                 }
             }
         } else if upper_prefix("#EXTVLCOPT:") {
-            if let Some(p) = pending.as_mut() {
+            if let Some(p) = self.pending.as_mut() {
                 if let Some((k, v)) = line["#EXTVLCOPT:".len()..].split_once('=') {
                     let v = v.trim().trim_matches('"').to_string();
                     match k.trim().to_ascii_lowercase().as_str() {
@@ -614,14 +704,14 @@ pub fn parse_plain(bytes: &[u8], base: Option<&Url>) -> Playlist {
                 }
             }
         } else if upper_prefix("#KODIPROP:") {
-            if let Some(p) = pending.as_mut() {
+            if let Some(p) = self.pending.as_mut() {
                 p.props.push(line["#KODIPROP:".len()..].trim().to_string());
             }
         } else if line.starts_with('#') {
             // comentário ou diretiva desconhecida: ignora
         } else {
-            let url = resolve_url(line, base);
-            match pending.take() {
+            let url = resolve_url(line, self.base);
+            match self.pending.take() {
                 Some(p) => {
                     let group = p
                         .attrs
@@ -629,16 +719,14 @@ pub fn parse_plain(bytes: &[u8], base: Option<&Url>) -> Playlist {
                         .filter(|g| !g.is_empty())
                         .cloned()
                         .or(p.ext_group);
-                    // SS IPTV: `content-type="playlist"` (ou `type="playlist"`) aponta para outra
-                    // lista, não para um stream tocável
                     let nested = ["content-type", "type"]
                         .iter()
                         .any(|k| p.attrs.get(*k).is_some_and(|v| v.eq_ignore_ascii_case("playlist")));
                     if nested {
-                        pl.nested.push(url);
-                        continue;
+                        on_event(M3uEvent::Nested(url));
+                        return;
                     }
-                    pl.entries.push(M3uEntry {
+                    on_event(M3uEvent::Entry(M3uEntry {
                         attrs: p.attrs,
                         duration: p.duration,
                         title: p.title,
@@ -647,11 +735,10 @@ pub fn parse_plain(bytes: &[u8], base: Option<&Url>) -> Playlist {
                         options: p.options,
                         props: p.props,
                         line: p.line,
-                    });
+                    }));
                 }
                 None => {
-                    // URL solta (M3U simples, sem #EXTINF)
-                    pl.entries.push(M3uEntry {
+                    on_event(M3uEvent::Entry(M3uEntry {
                         attrs: BTreeMap::new(),
                         duration: -1.0,
                         title: url.clone(),
@@ -660,16 +747,143 @@ pub fn parse_plain(bytes: &[u8], base: Option<&Url>) -> Playlist {
                         options: StreamOptions::default(),
                         props: Vec::new(),
                         line: line_no,
-                    });
+                    }));
                 }
             }
         }
     }
-    if let Some(p) = pending.take() {
-        pl.trailing_orphan = true;
-        pl.warnings.push(Warning::OrphanExtinf(p.line));
+
+    fn feed(&mut self, mut chunk: &[u8], on_event: &mut impl FnMut(M3uEvent<'_>)) {
+        if !self.stripped_bom {
+            self.stripped_bom = true;
+            if let Some(rest) = chunk.strip_prefix(&[0xEF, 0xBB, 0xBF][..]) {
+                chunk = rest;
+            }
+        }
+        let mut pos = 0usize;
+        if self.pending_cr {
+            self.pending_cr = false;
+            if chunk.first() == Some(&b'\n') {
+                pos = 1;
+            }
+        }
+        while pos < chunk.len() {
+            let rest = &chunk[pos..];
+            if let Some(rel) = rest.iter().position(|&b| b == b'\n' || b == b'\r') {
+                let end = pos + rel;
+                if self.line_buf.is_empty() {
+                    self.process_line_bytes(&chunk[pos..end], on_event);
+                } else {
+                    self.line_buf.extend_from_slice(&chunk[pos..end]);
+                    let owned = std::mem::take(&mut self.line_buf);
+                    self.process_line_bytes(&owned, on_event);
+                    self.line_buf = owned;
+                    self.line_buf.clear();
+                }
+                if chunk[end] == b'\r' {
+                    if end + 1 < chunk.len() {
+                        if chunk[end + 1] == b'\n' {
+                            pos = end + 2;
+                        } else {
+                            pos = end + 1;
+                        }
+                    } else {
+                        self.pending_cr = true;
+                        pos = end + 1;
+                    }
+                } else {
+                    pos = end + 1;
+                }
+            } else {
+                self.line_buf.extend_from_slice(rest);
+                break;
+            }
+        }
     }
-    pl
+
+    fn finish(&mut self, on_event: &mut impl FnMut(M3uEvent<'_>)) {
+        if !self.line_buf.is_empty() {
+            let owned = std::mem::take(&mut self.line_buf);
+            self.process_line_bytes(&owned, on_event);
+        }
+        if let Some(p) = self.pending.take() {
+            self.trailing_orphan = true;
+            on_event(M3uEvent::Warning(Warning::OrphanExtinf(p.line)));
+        }
+    }
+}
+
+fn stream_reader<R: std::io::Read>(
+    mut reader: R,
+    base: Option<&Url>,
+    detect_hls: bool,
+    mut on_event: impl FnMut(M3uEvent<'_>),
+) -> std::io::Result<StreamSummary> {
+    const SNIFF_LIMIT: usize = 64 * 1024;
+    const HLS_CAP: usize = 256 * 1024;
+    let mut buf = [0u8; 64 * 1024];
+    let mut sniff = Vec::new();
+    let mut eof = false;
+
+    while sniff.len() < SNIFF_LIMIT {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            eof = true;
+            break;
+        }
+        sniff.extend_from_slice(&buf[..n]);
+    }
+    let invalid_prefix = invalid_payload_prefix(&sniff);
+
+    if detect_hls && crate::hls::detect(&sniff).is_some() {
+        while !eof && sniff.len() < HLS_CAP {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                eof = true;
+                break;
+            }
+            sniff.extend_from_slice(&buf[..n]);
+        }
+        // Drena o restante (se houver) para que LimitReader/CountingReader valide o corpo inteiro.
+        if !eof {
+            while reader.read(&mut buf)? > 0 {}
+        }
+        if let Some(hls) = crate::hls::parse(&sniff, base) {
+            on_event(M3uEvent::Header(&hls.header_attrs));
+            for w in hls.warnings {
+                on_event(M3uEvent::Warning(w));
+            }
+            for e in hls.entries {
+                on_event(M3uEvent::Entry(e));
+            }
+            for u in hls.nested {
+                on_event(M3uEvent::Nested(u));
+            }
+            return Ok(StreamSummary {
+                trailing_orphan: hls.trailing_orphan,
+                invalid_prefix,
+            });
+        }
+    }
+
+    let mut state = M3uStreamState::new(base);
+    state.feed(&sniff, &mut on_event);
+    drop(sniff);
+
+    if !eof {
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            state.feed(&buf[..n], &mut on_event);
+        }
+    }
+    state.finish(&mut on_event);
+    Ok(StreamSummary {
+        trailing_orphan: state.trailing_orphan,
+        invalid_prefix,
+    })
 }
 
 #[cfg(test)]

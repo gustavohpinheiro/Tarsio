@@ -3,7 +3,7 @@
 export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' }) => Promise<ResponseLike>;
 export const MAX_DECODED_XMLTV = 1024 * 1024 * 1024;
 export const MAX_DECODED_M3U = 512 * 1024 * 1024;
-export const MAX_DECODED_JSON = 256 * 1024 * 1024;
+export const MAX_DECODED_JSON = 384 * 1024 * 1024;
 const MAX_BODY_BYTES = MAX_DECODED_M3U;
 
 export interface ResponseLike {

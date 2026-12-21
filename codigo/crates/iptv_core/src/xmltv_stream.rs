@@ -357,7 +357,7 @@ mod tests {
         for (dados, tamanho) in [(&gzip[..], 1024), (&gzip[..], 4096), (&xml[..], 65536)] {
             let erro = rodar(dados, 1024 * 1024, tamanho).expect_err("deveria estourar o teto");
             assert!(matches!(&erro, XmltvError::Io(e) if crate::limits::decoded_too_large(e).is_some()), "{erro:?}");
-            assert!(erro.to_string().contains("bomba de compressão"), "{erro}");
+            assert!(erro.to_string().contains("arquivo grande demais"), "{erro}");
         }
     }
 

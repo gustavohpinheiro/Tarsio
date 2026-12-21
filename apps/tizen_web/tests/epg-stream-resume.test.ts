@@ -554,7 +554,7 @@ describe('retomada do guia: pontos menores da 3ª revisão', () => {
   it('bomba de descompressão no guia falha com epg_too_large e apaga parciais', async () => {
     expect(MAX_DECODED_XMLTV).toBe(1024 * 1024 * 1024);
     expect(MAX_DECODED_M3U).toBe(512 * 1024 * 1024);
-    expect(MAX_DECODED_JSON).toBe(256 * 1024 * 1024);
+    expect(MAX_DECODED_JSON).toBe(384 * 1024 * 1024);
 
     // Bomba sintética (2 MiB de espaços -> poucos KB em gzip) com teto de 512 KiB no fluxo.
     const big = new TextEncoder().encode(`<tv><channel id="a"><display-name>A</display-name></channel>${' '.repeat(2 * 1024 * 1024)}</tv>`);

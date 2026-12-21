@@ -30,8 +30,8 @@ pub enum NetError {
     TooManyRedirects,
     #[error("resposta maior que o limite permitido")]
     TooLarge,
-    /// O fluxo DESCOMPRIMIDO passou do teto do tipo de recurso (possível bomba de descompressão).
-    #[error("o conteúdo descomprimido passa do limite de {limit_mib} MiB (possível bomba de compressão); nada foi aproveitado")]
+    /// O fluxo DESCOMPRIMIDO passou do teto do tipo de recurso (arquivo ou resposta grande demais).
+    #[error("o conteúdo descomprimido passa do limite de {limit_mib} MiB (arquivo grande demais); nada foi aproveitado")]
     DecodedTooLarge { limit_mib: u64 },
     #[error("erro de E/S: {0}")]
     Io(String),

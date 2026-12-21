@@ -157,6 +157,14 @@ pub enum ConditionalM3u {
     Body { bytes: Vec<u8>, meta: RemoteMeta, fingerprint: String },
 }
 
+/// Resultado condicional de uma lista analisada em fluxo direto para catálogo.
+pub enum ConditionalM3uCatalog {
+    NotModified,
+    Body { parsed: Box<m3u::ParsedCatalog>, meta: RemoteMeta, fingerprint: String },
+}
+
+type M3uReader = (Box<dyn BufRead + Send>, RemoteMeta, TransferProbe);
+
 pub struct HttpClient {
     /// Agente único (um só pool de conexões: provedores com limite de 1 conexão não contam duas).
     /// Os prazos são por requisição: curto para APIs, por fase para downloads grandes.
@@ -464,14 +472,26 @@ impl HttpClient {
         Ok(buf)
     }
 
+    /// Leitor em fluxo para catálogos grandes (sem acumular `Vec<u8>` inteiro na memória).
+    /// Com `cancel`, cancelar solta a conexão na próxima leitura.
+    pub fn get_bulk_reader(
+        &self,
+        url: &str,
+        opts: &RequestOpts,
+        kind: ResourceKind,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Box<dyn Read + Send>, NetError> {
+        let r = self.get_bulk_kind(url, opts, kind)?;
+        Ok(match cancel {
+            Some(flag) => Box::new(CancelReader::new(r, Arc::clone(flag))),
+            None => r,
+        })
+    }
+
     /// Como [`get_bytes`](Self::get_bytes), para catálogos grandes. Com `cancel`, cancelar solta a
     /// conexão na próxima leitura.
     pub fn get_bytes_bulk(&self, url: &str, opts: &RequestOpts, cancel: Option<&Arc<AtomicBool>>) -> Result<Vec<u8>, NetError> {
-        let r = self.get_bulk_kind(url, opts, ResourceKind::Json)?;
-        let mut r: Box<dyn Read + Send> = match cancel {
-            Some(flag) => Box::new(CancelReader::new(r, Arc::clone(flag))),
-            None => r,
-        };
+        let mut r = self.get_bulk_reader(url, opts, ResourceKind::Json, cancel)?;
         let mut buf = Vec::new();
         r.read_to_end(&mut buf).map_err(|e| map_io(&e))?;
         Ok(buf)
@@ -500,8 +520,7 @@ impl HttpClient {
         self.fetch_m3u_inner(source, &RequestOpts::for_source(source), Some(cancel))
     }
 
-    /// Baixa os bytes da lista (descompacta gzip) sem interpretar: o chamador analisa em blocos
-    /// e não precisa manter a lista interpretada inteira na memória.
+    /// Baixa os bytes da lista (descompacta gzip) sem interpretar.
     pub fn fetch_m3u_bytes_cancel(
         &self,
         source: &Source,
@@ -510,42 +529,110 @@ impl HttpClient {
         self.fetch_m3u_raw(source, &RequestOpts::for_source(source), Some(cancel))
     }
 
+    /// Baixa e classifica uma lista M3U em fluxo (sem acumular o texto inteiro na memória).
+    pub fn fetch_m3u_catalog_cancel(
+        &self,
+        source: &Source,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<m3u::ParsedCatalog, NetError> {
+        match self.open_m3u_reader(source, &RequestOpts::for_source(source), None, Some(cancel))? {
+            None => Err(NetError::Http(304)),
+            Some((mut reader, _meta, probe)) => {
+                let base = Url::parse(&source.url).ok();
+                let res = m3u::parse_catalog_reader(&mut reader, base.as_ref(), &source.id)
+                    .map_err(|e| map_io(&e));
+                match &res {
+                    Ok(_) => diag::log(&probe.report("download da lista", "ok")),
+                    Err(e) => diag::log(&probe.report("download da lista", e.label())),
+                }
+                res
+            }
+        }
+    }
+
+    /// Obtém lista com validadores e classifica em fluxo enquanto calcula o resumo dos bytes.
+    pub fn fetch_m3u_catalog_conditional(
+        &self,
+        source: &Source,
+        prior: Option<&RemoteMeta>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<ConditionalM3uCatalog, NetError> {
+        match self.open_m3u_reader(source, &RequestOpts::for_source(source), prior, Some(cancel))? {
+            None => Ok(ConditionalM3uCatalog::NotModified),
+            Some((reader, meta, probe)) => {
+                let base = Url::parse(&source.url).ok();
+                let mut fp = FingerprintReader::new(reader);
+                let res = m3u::parse_catalog_reader(&mut fp, base.as_ref(), &source.id)
+                    .map_err(|e| map_io(&e));
+                match res {
+                    Ok(parsed) => {
+                        diag::log(&probe.report("download da lista", "ok"));
+                        Ok(ConditionalM3uCatalog::Body {
+                            parsed: Box::new(parsed),
+                            meta,
+                            fingerprint: fp.finish(),
+                        })
+                    }
+                    Err(e) => {
+                        diag::log(&probe.report("download da lista", e.label()));
+                        Err(e)
+                    }
+                }
+            }
+        }
+    }
+
     /// Obtém lista com validadores e calcula o resumo durante a leitura.
     pub fn fetch_m3u_conditional(&self, source: &Source, prior: Option<&RemoteMeta>, cancel: &Arc<AtomicBool>) -> Result<ConditionalM3u, NetError> {
-        if source.kind != SourceKind::M3uUrl { return Err(NetError::Unsupported("fonte não é M3U por URL".into())); }
-        let (body, meta) = match self.send(&source.url, &RequestOpts::for_source(source), false, prior, MAX_BODY, true, Some(ResourceKind::M3u))? {
-            Fetched::NotModified => return Ok(ConditionalM3u::NotModified),
+        match self.open_m3u_reader(source, &RequestOpts::for_source(source), prior, Some(cancel))? {
+            None => Ok(ConditionalM3u::NotModified),
+            Some((reader, meta, probe)) => {
+                let mut fp = FingerprintReader::new(reader);
+                let mut bytes = Vec::new();
+                match fp.read_to_end(&mut bytes).map_err(|e| map_io(&e)) {
+                    Ok(_) => {
+                        diag::log(&probe.report("download da lista", "ok"));
+                        Ok(ConditionalM3u::Body { bytes, meta, fingerprint: fp.finish() })
+                    }
+                    Err(e) => {
+                        diag::log(&probe.report("download da lista", e.label()));
+                        Err(e)
+                    }
+                }
+            }
+        }
+    }
+
+    fn open_m3u_reader(
+        &self,
+        source: &Source,
+        opts: &RequestOpts,
+        prior: Option<&RemoteMeta>,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Option<M3uReader>, NetError> {
+        if source.kind != SourceKind::M3uUrl {
+            return Err(NetError::Unsupported(
+                "fetch_m3u exige uma fonte M3U por URL".into(),
+            ));
+        }
+        let (body, meta) = match self.send(&source.url, opts, false, prior, MAX_BODY, true, Some(ResourceKind::M3u))? {
+            Fetched::NotModified => return Ok(None),
             Fetched::Body { reader, meta } => (reader, meta),
         };
         let probe = TransferProbe::new(meta.length);
-        let body = CancelReader::new(CountingReader::new(body, probe.clone()), Arc::clone(cancel));
-        let m3u_limit = self.cfg.max_decoded.m3u;
-        let read = || -> Result<(Vec<u8>, String), NetError> {
-            let mut reader = maybe_gzip_send(BufReader::new(body), m3u_limit).map_err(|e| map_io(&e))?;
-            let mut bytes = Vec::new(); let mut chunk = [0u8; 16 * 1024];
-            let mut first = 2166136261u32; let mut second = 0x9e3779b9u32;
-            loop {
-                let n = reader.read(&mut chunk).map_err(|e| map_io(&e))?;
-                if n == 0 { break; }
-                for &b in &chunk[..n] {
-                    first = (first ^ u32::from(b)).wrapping_mul(16777619);
-                    second = (second ^ (u32::from(b) + 1)).wrapping_mul(2246822519);
-                }
-                bytes.extend_from_slice(&chunk[..n]);
-            }
-            let fingerprint = format!("{}:{first:x}:{second:x}", bytes.len());
-            Ok((bytes, fingerprint))
+        let body: Box<dyn Read + Send> = Box::new(CountingReader::new(body, probe.clone()));
+        let body: Box<dyn Read + Send> = match cancel {
+            Some(flag) => Box::new(CancelReader::new(body, Arc::clone(flag))),
+            None => body,
         };
-        match read() {
-            Ok((bytes, fingerprint)) => {
-                diag::log(&probe.report("download da lista", "ok"));
-                Ok(ConditionalM3u::Body { bytes, meta, fingerprint })
-            }
+        let reader = match maybe_gzip_send(BufReader::new(body), self.cfg.max_decoded.m3u).map_err(|e| map_io(&e)) {
+            Ok(r) => r,
             Err(e) => {
                 diag::log(&probe.report("download da lista", e.label()));
-                Err(e)
+                return Err(e);
             }
-        }
+        };
+        Ok(Some((reader, meta, probe)))
     }
 
     fn fetch_m3u_inner(
@@ -554,9 +641,16 @@ impl HttpClient {
         opts: &RequestOpts,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Playlist, NetError> {
-        let bytes = self.fetch_m3u_raw(source, opts, cancel)?;
+        let Some((mut reader, _meta, probe)) = self.open_m3u_reader(source, opts, None, cancel)? else {
+            return Err(NetError::Http(304));
+        };
         let base = Url::parse(&source.url).ok();
-        Ok(m3u::parse(&bytes, base.as_ref()))
+        let res = m3u::parse_reader(&mut reader, base.as_ref()).map_err(|e| map_io(&e));
+        match &res {
+            Ok(_) => diag::log(&probe.report("download da lista", "ok")),
+            Err(e) => diag::log(&probe.report("download da lista", e.label())),
+        }
+        res
     }
 
     fn fetch_m3u_raw(
@@ -565,29 +659,20 @@ impl HttpClient {
         opts: &RequestOpts,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Vec<u8>, NetError> {
-        if source.kind != SourceKind::M3uUrl {
-            return Err(NetError::Unsupported(
-                "fetch_m3u exige uma fonte M3U por URL".into(),
-            ));
-        }
-        let body = self.get_bulk_kind(&source.url, opts, ResourceKind::M3u)?;
-        let probe = TransferProbe::new(None);
-        let body: Box<dyn Read + Send> = Box::new(CountingReader::new(body, probe.clone()));
-        let body: Box<dyn Read + Send> = match cancel {
-            Some(flag) => Box::new(CancelReader::new(body, Arc::clone(flag))),
-            None => body,
+        let Some((mut reader, _meta, probe)) = self.open_m3u_reader(source, opts, None, cancel)? else {
+            return Err(NetError::Http(304));
         };
-        let result = (|| -> Result<Vec<u8>, NetError> {
-            let mut r = maybe_gzip_send(BufReader::new(body), self.cfg.max_decoded.m3u).map_err(|e| map_io(&e))?;
-            let mut bytes = Vec::new();
-            r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
-            Ok(bytes)
-        })();
-        match &result {
-            Ok(_) => diag::log(&probe.report("download da lista", "ok")),
-            Err(e) => diag::log(&probe.report("download da lista", e.label())),
+        let mut bytes = Vec::new();
+        match reader.read_to_end(&mut bytes).map_err(|e| map_io(&e)) {
+            Ok(_) => {
+                diag::log(&probe.report("download da lista", "ok"));
+                Ok(bytes)
+            }
+            Err(e) => {
+                diag::log(&probe.report("download da lista", e.label()));
+                Err(e)
+            }
         }
-        result
     }
 
     /// Abre um XMLTV em fluxo; `.gz` é detectado pelos bytes mágicos.
@@ -741,6 +826,36 @@ pub fn decode_xmltv(reader: Box<dyn Read + Send>) -> Result<Box<dyn BufRead + Se
 /// é `NetError::DecodedTooLarge` na leitura, nunca truncamento.
 pub fn decode_xmltv_with(reader: Box<dyn Read + Send>, max_decoded: u64) -> Result<Box<dyn BufRead + Send>, NetError> {
     maybe_gzip_send(BufReader::new(reader), max_decoded).map_err(|e| map_io(&e))
+}
+
+/// Leitor que calcula o resumo FNV/comprimento durante a leitura em fluxo sem guardar os bytes.
+struct FingerprintReader<R> {
+    inner: R,
+    len: usize,
+    first: u32,
+    second: u32,
+}
+
+impl<R> FingerprintReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, len: 0, first: 2166136261u32, second: 0x9e3779b9u32 }
+    }
+
+    fn finish(self) -> String {
+        format!("{}:{:x}:{:x}", self.len, self.first, self.second)
+    }
+}
+
+impl<R: Read> Read for FingerprintReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.len = self.len.saturating_add(n);
+        for &b in &buf[..n] {
+            self.first = (self.first ^ u32::from(b)).wrapping_mul(16777619);
+            self.second = (self.second ^ (u32::from(b) + 1)).wrapping_mul(2246822519);
+        }
+        Ok(n)
+    }
 }
 
 /// Leitor que falha assim que o sinalizador de cancelamento é acionado.

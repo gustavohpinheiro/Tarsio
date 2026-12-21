@@ -1595,12 +1595,12 @@ impl Inner {
                 if valid { reader.get_setting(&key).ok().flatten().and_then(|s| SourceHttpCache::parse(&s)).filter(|s| s.signature == signature) } else { None }
             };
             let http = sync::client_for(&effective, &self.net_cfg, &hosts);
-            match http.fetch_m3u_conditional(&effective, previous.as_ref().map(|p| &p.meta), cancel)
+            match http.fetch_m3u_catalog_conditional(&effective, previous.as_ref().map(|p| &p.meta), cancel)
                 .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))? {
-                iptv_net::ConditionalM3u::NotModified => {
+                iptv_net::ConditionalM3uCatalog::NotModified => {
                     return previous.map(|p| p.stats()).ok_or_else(|| RuntimeError::Invalid("resposta condicional sem cache".into()));
                 }
-                iptv_net::ConditionalM3u::Body { bytes, meta, fingerprint } => {
+                iptv_net::ConditionalM3uCatalog::Body { parsed, meta, fingerprint } => {
                     if cancel.load(Ordering::Relaxed) { return Err(RuntimeError::Cancelled); }
                     if let Some(mut old) = previous {
                         if old.fingerprint == fingerprint {
@@ -1609,7 +1609,7 @@ impl Inner {
                             return Ok(old.stats());
                         }
                     }
-                    let fetched = sync::from_m3u_bytes(&effective, &bytes);
+                    let fetched = sync::from_parsed_catalog(&effective, *parsed);
                     let stats = self.store_fetched(source, fetched, cancel)?;
                     let saved = SourceHttpCache { signature, meta, fingerprint, generation: stats.generation,
                         categories: stats.categories, channels: stats.channels, vod: stats.vod, series: stats.series, episodes: stats.episodes };

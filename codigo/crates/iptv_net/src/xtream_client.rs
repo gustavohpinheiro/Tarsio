@@ -1,14 +1,19 @@
 //! Cliente da API `player_api.php` (Xtream Codes) sobre [`HttpClient`].
 
+use std::io::{BufReader, Read};
+use std::marker::PhantomData;
+use std::sync::{Arc, Mutex};
+
+use iptv_core::limits::ResourceKind;
 use iptv_core::model::{Source, SourceKind};
 use iptv_core::xtream::{
     AuthResponse, ShortEpg, XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod,
 };
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use url::Url;
 
 use crate::client::{HttpClient, RequestOpts};
-use crate::error::NetError;
+use crate::error::{map_io, NetError};
 
 /// Cliente de um painel Xtream. A senha vem do cofre de segredos e fica só em memória.
 pub struct XtreamClient<'a> {
@@ -80,7 +85,6 @@ impl<'a> XtreamClient<'a> {
         self.fetch_value_with(action, extra, false)
     }
 
-    /// `bulk`: catálogos grandes usam o agente de download longo (com limite de espera parada).
     fn fetch_value_with(
         &self,
         action: Option<&str>,
@@ -97,19 +101,22 @@ impl<'a> XtreamClient<'a> {
     }
 
     /// Listas vazias aparecem como `[]`, `{}`, `false` ou `null`, conforme o painel.
+    /// Catálogos grandes são desserializados em fluxo direto do leitor HTTP, sem acumular o JSON
+    /// inteiro nem montar `serde_json::Value` na memória.
     fn fetch_list<T: DeserializeOwned>(
         &self,
         action: &str,
         extra: &[(&str, &str)],
     ) -> Result<Vec<T>, NetError> {
-        // Só os catálogos grandes (`*_streams`, `get_series`) usam o download longo.
         let bulk = matches!(action, "get_live_streams" | "get_vod_streams" | "get_series");
-        match self.fetch_value_with(Some(action), extra, bulk)? {
-            v @ serde_json::Value::Array(_) => {
-                serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
-            }
-            _ => Ok(Vec::new()),
-        }
+        let url = self.api_url(Some(action), extra);
+        let reader = if bulk {
+            self.http
+                .get_bulk_reader(&url, &self.opts, ResourceKind::Json, self.cancel.as_ref())?
+        } else {
+            self.http.get(&url, &self.opts)?
+        };
+        stream_json_list(reader)
     }
 
     /// `player_api.php` sem `action`: dados da conta e do servidor.
@@ -178,5 +185,96 @@ impl<'a> XtreamClient<'a> {
         }
         let v = self.fetch_value(Some("get_short_epg"), &extra)?;
         serde_json::from_value(v).map_err(|e| NetError::Parse(e.to_string()))
+    }
+}
+
+struct CaptureReader<R> {
+    inner: R,
+    err: Arc<Mutex<Option<NetError>>>,
+}
+
+impl<R: Read> Read for CaptureReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.inner.read(buf) {
+            Ok(n) => Ok(n),
+            Err(e) => {
+                *self.err.lock().unwrap_or_else(|p| p.into_inner()) = Some(map_io(&e));
+                Err(e)
+            }
+        }
+    }
+}
+
+struct StreamListVisitor<T>(PhantomData<T>);
+
+impl<'de, T: DeserializeOwned> Visitor<'de> for StreamListVisitor<T> {
+    type Value = Vec<T>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("array JSON (ou {}, false, null para lista vazia)")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+        let mut out = Vec::new();
+        while let Some(elem) = seq.next_element::<T>()? {
+            out.push(elem);
+        }
+        Ok(out)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Vec<T>, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(Vec::new())
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Vec<T>, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Vec<T>, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+/// Desserializa um array JSON em fluxo diretamente de `reader`, item a item, preservando erros de rede/teto.
+pub(crate) fn stream_json_list<T: DeserializeOwned>(reader: Box<dyn Read + Send>) -> Result<Vec<T>, NetError> {
+    let err_slot = Arc::new(Mutex::new(None));
+    let cap = CaptureReader { inner: reader, err: Arc::clone(&err_slot) };
+    let mut de = serde_json::Deserializer::from_reader(BufReader::new(cap));
+    let parsed = de
+        .deserialize_any(StreamListVisitor::<T>(PhantomData))
+        .and_then(|list| de.end().map(|()| list));
+    match parsed {
+        Ok(list) => Ok(list),
+        Err(e) => {
+            if let Some(net_err) = err_slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                return Err(net_err);
+            }
+            Err(NetError::Parse(e.to_string()))
+        }
     }
 }

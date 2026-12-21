@@ -11,8 +11,8 @@ use std::io::{self, Read};
 pub const MAX_DECODED_XMLTV: u64 = 1024 * 1024 * 1024;
 /// Lista M3U descomprimida: 512 MiB (uma lista de 300 mil títulos tem ~100 MB).
 pub const MAX_DECODED_M3U: u64 = 512 * 1024 * 1024;
-/// JSON de catálogo Xtream descomprimido: 256 MiB.
-pub const MAX_DECODED_JSON: u64 = 256 * 1024 * 1024;
+/// JSON de catálogo Xtream descomprimido: 384 MiB (listas muito grandes sem cortar em falsos positivos).
+pub const MAX_DECODED_JSON: u64 = 384 * 1024 * 1024;
 
 /// Tipo de recurso baixado (decide o teto descomprimido).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +68,7 @@ impl fmt::Display for DecodedTooLarge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "o conteúdo descomprimido passa do limite de {} MiB (possível bomba de compressão); nada foi aproveitado",
+            "o conteúdo descomprimido passa do limite de {} MiB (arquivo grande demais); nada foi aproveitado",
             self.limit / (1024 * 1024)
         )
     }
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(out.len(), 100);
         let error = LimitReader::new(&[7u8; 101][..], 100).read_to_end(&mut Vec::new()).unwrap_err();
         assert_eq!(decoded_too_large(&error), Some(DecodedTooLarge { limit: 100 }));
-        assert!(error.to_string().contains("bomba de compressão"));
+        assert!(error.to_string().contains("arquivo grande demais"));
     }
 
     #[test]

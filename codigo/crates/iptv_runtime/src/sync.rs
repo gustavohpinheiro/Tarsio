@@ -82,28 +82,36 @@ pub fn fetch_catalog(
     extra_hosts: &[String],
     cancel: &Arc<AtomicBool>,
 ) -> Result<Fetched> {
-    match source.kind {
+        match source.kind {
         SourceKind::M3uUrl => {
             let http = client_for(source, cfg, extra_hosts);
-            let bytes = http
-                .fetch_m3u_bytes_cancel(source, cancel)
+            let parsed = http
+                .fetch_m3u_catalog_cancel(source, cancel)
                 .map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
-            Ok(from_m3u_bytes(source, &bytes))
+            Ok(from_parsed_catalog(source, parsed))
         }
         SourceKind::M3uFile => {
-            let bytes = std::fs::read(&source.url).map_err(|e| RuntimeError::Io(e.to_string()))?;
-            Ok(from_m3u_bytes(source, &bytes))
+            let file = std::fs::File::open(&source.url).map_err(|e| RuntimeError::Io(e.to_string()))?;
+            let limited = iptv_core::limits::LimitReader::new(std::io::BufReader::new(file), cfg.max_decoded.m3u);
+            let base = url::Url::parse(&source.url).ok();
+            let parsed = iptv_core::m3u::parse_catalog_reader(limited, base.as_ref(), &source.id)
+                .map_err(|e| {
+                    if let Some(too_large) = iptv_core::limits::decoded_too_large(&e) {
+                        RuntimeError::Net(iptv_net::NetError::DecodedTooLarge {
+                            limit_mib: too_large.limit / (1024 * 1024),
+                        })
+                    } else {
+                        RuntimeError::Io(e.to_string())
+                    }
+                })?;
+            Ok(from_parsed_catalog(source, parsed))
         }
         SourceKind::Xtream => fetch_xtream(source, secrets, cfg, extra_hosts, cancel),
     }
 }
 
-/// Interpreta bytes de uma lista M3U já em memória.
-pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
-    let base = url::Url::parse(&source.url).ok();
-    // em blocos: as entradas intermediárias não coexistem com o catálogo (pico de memória menor);
-    // cada entrada é classificada em ao vivo / filme / série+episódio (mesmo código do motor wasm)
-    let p = iptv_core::m3u::parse_catalog(bytes, base.as_ref(), &source.id);
+/// Converte um [`ParsedCatalog`] em [`Fetched`].
+pub fn from_parsed_catalog(source: &Source, p: iptv_core::m3u::ParsedCatalog) -> Fetched {
     let provider_epg_url = if p.epg_urls.is_empty() {
         iptv_core::m3u::provider_epg_url(&source.url).or_else(|| p.catalog.channels.iter().find_map(|ch| iptv_core::m3u::provider_epg_url(&ch.url)))
     } else { None };
@@ -112,9 +120,15 @@ pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
         epg_urls: p.epg_urls,
         provider_epg_url,
         warnings: p.warnings,
-        incomplete: p.incomplete || iptv_core::m3u::invalid_payload_prefix(bytes),
+        incomplete: p.incomplete || p.invalid_prefix,
         xtream_connections: None,
     }
+}
+
+/// Interpreta bytes de uma lista M3U já em memória.
+pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
+    let base = url::Url::parse(&source.url).ok();
+    from_parsed_catalog(source, iptv_core::m3u::parse_catalog(bytes, base.as_ref(), &source.id))
 }
 
 fn categories(
