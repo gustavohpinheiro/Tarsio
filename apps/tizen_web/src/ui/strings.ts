@@ -286,6 +286,11 @@ const S: Record<string, Row> = {
   'set.backup': ['Exportar / importar', 'Export / import', 'Exportar / importar'],
   'set.about': ['Sobre', 'About', 'Acerca de'],
   'set.copyright': ['Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later'],
+  'ffmpeg.about': [
+    'FFmpeg 6.0.1 (LGPL-2.1-or-later) e Media3 decoder_ffmpeg (Apache-2.0): decodificação de áudio por software no Android em biblioteca dinâmica (libffmpegJNI.so).',
+    'FFmpeg 6.0.1 (LGPL-2.1-or-later) and Media3 decoder_ffmpeg (Apache-2.0): Android software audio decoding via dynamically linked library (libffmpegJNI.so).',
+    'FFmpeg 6.0.1 (LGPL-2.1-or-later) y Media3 decoder_ffmpeg (Apache-2.0): decodificación de audio por software en Android mediante biblioteca dinámica (libffmpegJNI.so).',
+  ],
   'set.add_m3u_url': ['Adicionar lista M3U (URL)', 'Add M3U playlist (URL)', 'Añadir lista M3U (URL)'],
   'set.add_m3u_file': ['Arquivo M3U local (dev)', 'Local M3U file (dev)', 'Archivo M3U local (dev)'],
   'set.add_xtream': ['Adicionar Xtream', 'Add Xtream', 'Añadir Xtream'],

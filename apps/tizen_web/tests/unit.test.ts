@@ -172,6 +172,17 @@ describe('textos', () => {
       for (const t of r) expect(t.trim().length, k).toBeGreaterThan(0);
     }
   });
+
+  it('tela Sobre cita a LGPL-2.1 do FFmpeg e Apache-2.0 do decoder_ffmpeg nos três idiomas', () => {
+    const r = rowOf('ffmpeg.about')!;
+    expect(r.length).toBe(3);
+    for (const t of r) {
+      expect(t).toContain('FFmpeg');
+      expect(t).toContain('LGPL-2.1-or-later');
+      expect(t).toContain('Apache-2.0');
+      expect(t).toContain('decoder_ffmpeg');
+    }
+  });
 });
 
 describe('armazenamento versionado', () => {

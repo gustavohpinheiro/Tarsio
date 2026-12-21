@@ -978,6 +978,7 @@ export class SettingsScreen extends MainScreen {
           label: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }),
         });
         rows.push({ label: tr('set.copyright'), note: true });
+        rows.push({ label: tr('ffmpeg.about'), note: true });
         rows.push({ label: tr('set.clear_cache'), run: () => this.clearCache() });
         rows.push({ label: tr('imdb.attribution'), note: true });
         rows.push({ label: tr('imdb.noncommercial'), note: true });
