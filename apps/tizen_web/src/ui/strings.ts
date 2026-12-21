@@ -8,6 +8,8 @@ type Row = [pt: string, en: string, es: string];
 
 const S: Record<string, Row> = {
   'anonymous.mode': ['Modo anônimo', 'Anonymous mode', 'Modo anónimo'],
+  'set.smart_hub_preview': ['Smart Hub Preview (experimental)', 'Smart Hub Preview (experimental)', 'Smart Hub Preview (experimental)'],
+  'set.smart_hub_preview_hint': ['Exibe "Continuar assistindo" no ícone do app na TV Samsung (2016–2021). Requer build empacotado com certificado de parceiro Samsung.', 'Shows "Continue watching" on the Samsung TV app tile (2016–2021). Requires a build signed with a Samsung partner certificate.', 'Muestra "Seguir viendo" en el mosaico de la TV Samsung (2016–2021). Requiere compilación firmada con certificado de socio de Samsung.'],
   'anonymous.badge': ['Anônimo', 'Anonymous', 'Anónimo'],
   'anonymous.description': ['O histórico não será salvo nesta sessão. Favoritos e configurações alterados continuam sendo salvos.', 'History will not be saved this session. Changes to favorites and settings are still saved.', 'El historial no se guardará en esta sesión. Los cambios en favoritos y ajustes se seguirán guardando.'],
   'history.confirm_remove': ['Remover do histórico?', 'Remove from history?', '¿Quitar del historial?'],

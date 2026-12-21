@@ -640,6 +640,7 @@ export interface EngineApi {
   profiles(): string;
   can_access_resume(id: string, seriesId: string): boolean;
   select_profile_with_pin(id: string, pin: string): void;
+  verify_current_profile_access?(id: string, pin: string): boolean;
   profile_pin_wait_seconds(id: string): number;
   set_profile_pin(id: string, auth: string, pin: string, askOnOpen: boolean): void;
   configure_child(id: string, child: boolean, pin: string): void;
@@ -668,6 +669,9 @@ export interface EngineApi {
   lock_now(): void;
   set_category_locked(id: string, locked: boolean): void;
   dispatch(action_json: string): string;
+  take_home_link?(): string;
+  resolve_home_link?(uri: string, pin: string): string;
+  home_refresh?(): void;
   snapshot_json(): string;
   settings_json(): string;
   sources_json(): string;

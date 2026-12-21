@@ -35,6 +35,8 @@ interface Eng {
   configure_child(id: string, child: boolean, pin: string): void;
   set_child_grant(id: string, source: string, kind: string, category: string, allow: boolean, pin: string): void;
   select_profile_with_pin(id: string, pin: string): void;
+  verify_current_profile_access(id: string, pin: string): boolean;
+  access_revision(): number;
   item(id: string): string | undefined;
   favorite_folder_create(id: string, name: string): void;
   favorite_folder_transfer(origin: string, destination: string, ids: string, moving: boolean): void;
@@ -338,4 +340,18 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     expect(JSON.parse(e.snapshot_json()).screen).toBe('player');
     console.log(`parse+indexação de 100k canais: ${ms} ms (${(bytes.length / 1048576).toFixed(1)} MB)`);
   }, 120_000);
+
+  it('verify_current_profile_access valida PIN pessoal e parental sem trocar perfil nem alterar access_revision', () => {
+    const req = createRequire(import.meta.url);
+    const { Engine } = req(glue) as { Engine: new () => Eng };
+    const e = new Engine();
+    e.profiles();
+    e.set_pin('9999', '');
+    e.set_profile_pin('default', '9999', '1234', false);
+    const revBefore = e.access_revision();
+    expect(e.verify_current_profile_access('default', '0000')).toBe(false);
+    expect(e.verify_current_profile_access('default', '1234')).toBe(true);
+    expect(e.verify_current_profile_access('default', '9999')).toBe(true);
+    expect(e.access_revision()).toBe(revBefore);
+  });
 });

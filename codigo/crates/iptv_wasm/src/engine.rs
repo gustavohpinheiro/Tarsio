@@ -6442,6 +6442,13 @@ impl Engine {
         Ok(())
     }
 
+    /// Verifica o PIN pessoal (ou recuperação parental) do perfil atual sem trocar perfil nem encerrar sessões.
+    pub fn verify_current_profile_access(&mut self, id: &str, pin: &str) -> bool {
+        if self.user.profile_auth_pending || self.user.active_profile != id { return false; }
+        if !self.user.profile_pins.contains_key(id) { return false; }
+        self.verify_profile_pin(id, pin) || (self.has_pin() && self.verify_parental_for_profile(id, pin))
+    }
+
     /// Libera o conteúdo bloqueado até `lock_now`.
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.recommendation_revision += 1;

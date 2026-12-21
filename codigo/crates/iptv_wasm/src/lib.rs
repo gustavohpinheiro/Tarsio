@@ -1523,6 +1523,10 @@ impl Engine {
 
     pub fn change_pin(&mut self, current: &str, pin: &str, salt: &str) -> Result<(), JsError> { self.inner.change_pin(current, pin, salt).map_err(js) }
 
+    pub fn verify_current_profile_access(&mut self, id: &str, pin: &str) -> bool {
+        self.inner.verify_current_profile_access(id, pin)
+    }
+
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.inner.unlock(pin)
     }

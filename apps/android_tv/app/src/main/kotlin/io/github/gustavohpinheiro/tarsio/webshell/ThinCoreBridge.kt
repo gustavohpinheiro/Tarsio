@@ -15,13 +15,26 @@ import uniffi.iptv_ffi.Engine
  * vão para o logcat e a página recebe `u` (indefinido).
  */
 class ThinCoreBridge(
-    private val engine: Engine,
+    private val webCall: (String, String) -> String,
     private val trusted: () -> Boolean,
     /** Perfil de aparelho (`economy`, RAM) para a página escolher o orçamento de memória. */
     private val deviceProfile: () -> String,
     /** Marco da página (ex.: catálogo pronto): o casco aproveita para devolver memória quando ela ficar parada. */
     private val onMark: (String) -> Unit = {},
+    /** Mudança de progresso/voto/favorito/histórico: atualiza o Watch Next e o canal da tela inicial em segundo plano. */
+    private val onHomeDirty: () -> Unit = {},
+    /** Manipulador de deep link da tela inicial (`take_home_link`, `resolve_home_link`). */
+    private val homeHandler: ((String, String) -> String?)? = null,
 ) {
+    constructor(
+        engine: Engine,
+        trusted: () -> Boolean,
+        deviceProfile: () -> String,
+        onMark: (String) -> Unit = {},
+        onHomeDirty: () -> Unit = {},
+        homeHandler: ((String, String) -> String?)? = null,
+    ) : this(engine::webCall, trusted, deviceProfile, onMark, onHomeDirty, homeHandler)
+
     @JavascriptInterface
     fun call(method: String, argsJson: String): String {
         if (!trusted()) return "u"
@@ -31,8 +44,15 @@ class ThinCoreBridge(
             onMark(argsJson)
             return "u"
         }
+        if (method == "home_refresh") {
+            onHomeDirty()
+            return "u"
+        }
+        if (method == "take_home_link" || method == "resolve_home_link") {
+            return homeHandler?.invoke(method, argsJson) ?: if (method == "take_home_link") "s" else "s{\"status\":\"unavailable\"}"
+        }
         val reply = try {
-            engine.webCall(method, argsJson)
+            webCall(method, argsJson)
         } catch (e: Exception) {
             Log.w(TAG, "$method: ${e.javaClass.simpleName}")
             return "u"
@@ -40,6 +60,9 @@ class ThinCoreBridge(
         if (reply.startsWith("e")) {
             Log.w(TAG, clean(reply))
             return "u"
+        }
+        if (method in HOME_DIRTY_METHODS && !reply.startsWith("x")) {
+            onHomeDirty()
         }
         // `x`: erro de perfil/PIN; vai à página (que lança), sem argumentos nem segredos no log
         if (reply.startsWith("x")) Log.w(TAG, "$method: " + clean(reply))
@@ -51,5 +74,17 @@ class ThinCoreBridge(
 
     private companion object {
         const val TAG = "TarsioCore"
+        val HOME_DIRTY_METHODS = setOf(
+            "set_progress",
+            "remove_progress",
+            "restore_progress",
+            "clear_history",
+            "set_recommendation_watched",
+            "toggle_vote",
+            "toggle_favorite",
+            "set_favorites_batch",
+            "clear_recommendation_history",
+            "set_anonymous",
+        )
     }
 }
