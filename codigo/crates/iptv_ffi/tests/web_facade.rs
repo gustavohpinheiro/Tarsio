@@ -2632,3 +2632,138 @@ fn cloud_backup_fachada_web_preserva_cofre_nativo_e_respeita_pin_principal() {
     assert_eq!(call(&e, "cloud_backup_forget_code", &serde_json::json!([backup_id, "4321"]).to_string()), "b1");
     assert_eq!(call(&e, "cloud_backup_has_code", "[]"), "b0");
 }
+
+#[test]
+fn gravacao_na_fachada_web_espelha_wasm_guarded_pin_infantil_e_conexoes() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering as AtOrd};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let srv = std::thread::spawn(move || {
+        let _ = listener.set_nonblocking(true);
+        while !stop_srv.load(AtOrd::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body: String = if req.contains("action=get_live_categories") {
+                r#"[{"category_id":"1","category_name":"Canais"}]"#.into()
+            } else if req.contains("action=get_live_streams") {
+                r#"[{"num":1,"name":"Canal Um","stream_id":1,"category_id":"1"}]"#.into()
+            } else if req.contains("action=get_") {
+                r#"[]"#.into()
+            } else {
+                r#"{"user_info":{"auth":1,"active_cons":"1","max_connections":"1"}}"#.into()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let xt = e
+        .add_source_xtream("XT".into(), format!("http://127.0.0.1:{port}"), "u".into(), "p".into(), None, None)
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+    stop.store(true, AtOrd::Relaxed);
+    let _ = srv.join();
+
+    let active = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    // Método desconhecido contendo "recording" cai em looks_guarded (`x...`), nunca `u`.
+    assert!(call(&e, "recording_desconhecido", "[]").starts_with('x'));
+
+    // Desligada e sem aceite por padrão.
+    assert_eq!(json(&e, "recording_prefs", &format!(r#"["{active}"]"#))["enabled"], false);
+    assert!(call(&e, "set_recording_prefs", &format!(r#"["{active}","{{\"enabled\":true}}"]"#)).starts_with('x'));
+    assert_eq!(
+        json(&e, "recording_can_start", &format!(r#"["{xt}",true,"",false,5000000000,0]"#))["reason"],
+        "notice_required"
+    );
+
+    // Aceita aviso e ativa.
+    assert_eq!(json(&e, "accept_recording_notice", &format!(r#"["{active}"]"#))["notice_accepted"], true);
+    assert_eq!(call(&e, "set_recording_prefs", &format!(r#"["{active}","{{\"enabled\":true,\"limit_mb\":2048}}"]"#)), "u");
+
+    // `xtream_conn:{xt}` no SQLite tem max=1, active=1: barra nova gravação sem precisar de dica do cliente!
+    let info = json(&e, "xtream_account_info", "[]");
+    let now = info[&xt]["checkedAt"].as_i64().unwrap() + 5;
+    assert_eq!(
+        json(&e, "recording_can_start", &format!(r#"["{xt}",false,"",false,5000000000,{now}]"#))["reason"],
+        "connection_limit_reached"
+    );
+
+    // Cria, lista, reconcilia e apaga gravação.
+    let entry = serde_json::json!({
+        "id": "rec_web_1",
+        "source_id": xt,
+        "channel_id": format!("{xt}:1"),
+        "channel_name": "Canal Um",
+        "program_title": "Programa EPG",
+        "started_at": now,
+        "scheduled_end_at": now + 3600,
+        "duration_secs": 0,
+        "file_path": "/rec/web1.ts",
+        "size_bytes": 512,
+        "status": "recording",
+        "format": "ts",
+        "created_at": now,
+        "updated_at": now
+    });
+    assert_eq!(json(&e, "recording_create", &serde_json::json!([entry.to_string()]).to_string())["id"], "rec_web_1");
+    assert_eq!(json(&e, "recordings", "[]").as_array().unwrap().len(), 1);
+    assert_eq!(call(&e, "recording_reconcile_interrupted", &format!("[{}]", now + 10)), "n1");
+    assert_eq!(json(&e, "recordings", "[]")[0]["status"], "stopped");
+
+    // Perfil infantil não acessa nem cria gravação.
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "add_profile", r#"["","Criança"]"#), "u");
+    let kid = json(&e, "profiles", "[]")["profiles"].as_array().unwrap()[1]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#)), "u");
+    assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    assert!(call(&e, "accept_recording_notice", &format!(r#"["{kid}"]"#)).starts_with('x'));
+    // Nunca aceita aviso ou altera preferências de outro perfil pelo id (mesmo desbloqueado).
+    assert!(call(&e, "accept_recording_notice", &format!(r#"["{active}"]"#)).starts_with('x'));
+    assert!(call(&e, "set_recording_prefs", &format!(r#"["{active}","{{\"enabled\":false}}"]"#)).starts_with('x'));
+    assert_eq!(json(&e, "recordings", "[]"), serde_json::json!([]));
+
+    // Ao reaproveitar a conexão do player (`reusing=true`) ou logo após pará-lo (`freed=true`), max=1/active=1 não bloqueia.
+    assert_eq!(call(&e, "select_profile_with_pin", &format!(r#"["{active}","1234"]"#)), "u");
+    assert_eq!(
+        json(&e, "recording_can_start", &format!(r#"["{xt}",true,"",false,5000000000,{now}]"#))["ok"],
+        true
+    );
+    assert_eq!(
+        json(&e, "recording_can_start", &format!(r#"["{xt}",false,"",false,5000000000,{now},true]"#))["ok"],
+        true
+    );
+    assert_eq!(call(&e, "recording_has_drm", r##"["#EXTM3U\n#EXT-X-KEY:METHOD=AES-128\n"]"##), "b1");
+    assert_eq!(call(&e, "recording_has_drm", r##"["#EXTM3U\n#EXTINF:4,\nseg.ts\n"]"##), "b0");
+
+    // Com auth_pending, todos os métodos protegidos recusam (`x...`) e can_start devolve pending_profile.
+    assert_eq!(call(&e, "set_profile_pin", &format!(r#"["{active}","1234","4321",true]"#)), "u");
+    drop(e);
+    let e2 = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert!(call(&e2, "recording_prefs", &format!(r#"["{active}"]"#)).starts_with('x'));
+    assert!(call(&e2, "recordings", "[]").starts_with('x'));
+    assert!(call(&e2, "recording_delete", r#"["rec_web_1"]"#).starts_with('x'));
+    assert_eq!(
+        json(&e2, "recording_can_start", &format!(r#"["{xt}",true,"",false,5000000000,{now}]"#))["reason"],
+        "pending_profile"
+    );
+    assert_eq!(call(&e2, "select_profile_with_pin", &format!(r#"["{active}","4321"]"#)), "u");
+    assert_eq!(call(&e2, "recording_delete", r#"["rec_web_1"]"#), "b1");
+}

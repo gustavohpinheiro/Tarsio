@@ -61,6 +61,9 @@ import { PlayerScreen } from './screens/player';
 import { SearchScreen } from './screens/search';
 import { SettingsScreen } from './screens/settings';
 import { WatchedScreen } from './screens/watched';
+import { RecordingsScreen } from './screens/recordings';
+import { RecordingController } from '../core/recorder';
+import type { ProgramInfo, RecordingEntry } from '../types';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
@@ -77,6 +80,7 @@ const RUST_SCREEN: Record<Route, string> = {
   watched: 'home',
   guide: 'guide',
   favorites: 'home',
+  recordings: 'home',
   search: 'search',
   settings: 'settings',
 };
@@ -93,6 +97,7 @@ export class App implements Ctx {
   imdb!: ImdbManager;
   tmdb!: TmdbManager;
   epg!: EpgManager;
+  recorder!: RecordingController;
   modal!: ModalHost;
   core!: Core;
   private wishlist!: WishlistBanner;
@@ -108,6 +113,8 @@ export class App implements Ctx {
   private detailHistory: Screen[] = [];
   private suspended: { key: string; screen: Screen } | null = null;
   private override: Route | null = null;
+  private localRecordingOpen = false;
+  private scheduledPromptedId: string | null = null;
   private lastRust = '';
   private lastNotice = '';
   private toastEl: HTMLElement | null = null;
@@ -233,6 +240,7 @@ export class App implements Ctx {
     let lastLiveOffered = false;
     const offerAfterProfile = () => {
       if (!profileReady || !this.bootCatalogReady) return;
+      this.recorder?.reconcileOnBoot();
       if (isThinShell()) void this.handleHomeLink();
       else if (isTizen()) this.handleTizenAppControl();
       if (lastLiveOffered) return;
@@ -483,8 +491,44 @@ export class App implements Ctx {
         return { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} };
       },
       tizen: isTizen(),
-      onAccessChanged: () => this.cast.revalidate(),
-      castActive: () => this.cast.isCasting(),
+      onAccessChanged: () => {
+        this.cast.revalidate();
+        void this.recorder?.stopForAccessChange();
+      },
+      castActive: () => this.cast.isCasting() || (this.recorder?.isBlockingPlayback() ?? false),
+      playbackBlocked: () => this.recorder?.isBlockingPlayback() ?? false,
+      onPlaybackBlocked: () => {
+        this.toast(tr('rec.blocked_playback'));
+        if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
+          this.dispatch({ type: 'back' });
+        }
+      },
+    });
+    this.recorder = new RecordingController({
+      core,
+      nowSec: () => this.nowSec(),
+      persistUser: () => this.persistUser(),
+      connectionInfoFor: (srcId) => this.xtreamAccounts()[srcId],
+      isPlayerBusy: () => this.playback.providerBusy() || this.playback.isPreview(),
+      isAppHidden: () => typeof document !== 'undefined' && !!document.hidden,
+      playingChannelId: () => this.playback.currentId,
+      stopPlayer: () => {
+        this.playback.stopAll(true);
+        if (this.core.snapshot().screen === 'player' && !this.localRecordingOpen) {
+          this.dispatch({ type: 'back' });
+        }
+      },
+      onChange: () => this.refresh(),
+      onFinished: (_entry, reason) => {
+        if (reason === 'storage_full' || reason === 'storage_limit_reached') this.toast(tr('rec.stopped_space'));
+        else if (reason === 'drm_protected') this.toast(tr('rec.err_drm'));
+        else if (reason === 'hls_separate_audio') this.toast(tr('rec.err_hls_separate_audio'));
+        else if (reason === 'hls_variant_changed') this.toast(tr('rec.err_hls_variant_changed'));
+        else if (reason === 'fmp4_unsupported') this.toast(tr('rec.err_fmp4'));
+        else if (reason === 'scheduled_end' || _entry.status === 'completed') this.toast(tr('rec.completed'));
+        else if (_entry.status === 'failed') this.toast(tr('rec.failed', reason || _entry.error || 'erro'));
+        else if (reason !== 'deleted') this.toast(tr('rec.stopped'));
+      },
     });
     images.setIdleCheck(() => !isPlayingNow() && !this.exec?.isLoading() && performance.now() - this.lastInteraction >= 800);
     const metaNow = (id: string) => this.core.metadataGet(id, this.nowSec());
@@ -620,6 +664,7 @@ export class App implements Ctx {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         flush();
+        this.recorder?.stopForAccessChange();
         this.playback.suspendForBackground();
         this.hiddenAt = Date.now();
       } else {
@@ -746,6 +791,7 @@ export class App implements Ctx {
     // requestAnimationFrame pode parar quando o aplicativo está oculto.
     window.setTimeout(beginCatalog, 100);
     setInterval(() => this.tick(), 500);
+    setInterval(() => { void this.pollScheduledRecordings(); }, 15_000);
     // casco fino: as fontes são do núcleo nativo; a página não importa nada sozinha
     if (!isThinShell()) setInterval(() => this.autoRefresh(this.store.load<SourceRecord[]>('sources', [])), 15 * 60_000);
   }
@@ -1077,6 +1123,11 @@ export class App implements Ctx {
   dispatch(action: Record<string, unknown>): void {
     let fx;
     try {
+      if (this.localRecordingOpen && action.type === 'key' && action.key === 'back') {
+        this.localRecordingOpen = false;
+        this.refresh();
+        return;
+      }
       if (action.type === 'key' && typeof action.key === 'string' && /^[0-9]$/.test(action.key)) {
         this.tick();
         if (this.entryTimer) clearTimeout(this.entryTimer);
@@ -1254,11 +1305,205 @@ export class App implements Ctx {
   }
 
   private navigateTo(route: Route): void {
-    this.override = route === 'favorites' || route === 'continue' || route === 'watched' ? route : null;
+    if (route === 'recordings' && this.recorder?.isChildProfile()) {
+      this.toast(tr('profile.child_pin_required'));
+      return;
+    }
+    this.localRecordingOpen = false;
+    this.override = route === 'favorites' || route === 'continue' || route === 'watched' || route === 'recordings' ? route : null;
     if (route === 'settings' && this.screenKey === 'settings') this.screenKey = '';
     this.dispatch({ type: 'navigate', screen: RUST_SCREEN[route] });
     this.lastRust = '';
     this.refresh();
+  }
+
+  askRecordingNotice(onAccepted: () => void): void {
+    this.modal.confirm(
+      `${tr('rec.notice_title')}\n\n${tr('rec.notice_body')}`,
+      () => {
+        try {
+          this.recorder.acceptNotice();
+          onAccepted();
+        } catch {
+          this.toast(tr('profile.child_pin_required'));
+        }
+      },
+      tr('rec.notice_accept'),
+      false,
+    );
+  }
+
+  private recordingErrorMessage(reason?: string): string {
+    if (reason === 'connection_limit_reached') return tr('rec.err_conn_limit');
+    if (reason === 'insufficient_storage' || reason === 'storage_limit_reached' || reason === 'storage_full') return tr('rec.err_space');
+    if (reason === 'drm_protected') return tr('rec.err_drm');
+    if (reason === 'hls_separate_audio') return tr('rec.err_hls_separate_audio');
+    if (reason === 'hls_variant_changed') return tr('rec.err_hls_variant_changed');
+    if (reason === 'fmp4_unsupported') return tr('rec.err_fmp4');
+    if (reason === 'storage_unavailable') return tr('rec.err_unavailable');
+    if (reason === 'recording_already_active') return tr('rec.active_stop_first');
+    return tr('rec.failed', reason || 'erro');
+  }
+
+  startOrToggleRecording(item: Item, programTitle?: string | null, scheduledEndAt?: number | null): void {
+    if (!this.recorder || this.recorder.isChildProfile()) return;
+    if (this.recorder.isRecordingChannel(item.id)) {
+      void this.recorder.stopRecording('stopped');
+      return;
+    }
+    if (this.recorder.isRecording()) {
+      this.toast(tr('rec.active_stop_first'));
+      return;
+    }
+    const rp = this.recorder.prefs();
+    if (!rp.notice_accepted) {
+      this.askRecordingNotice(() => this.startOrToggleRecording(item, programTitle, scheduledEndAt));
+      return;
+    }
+    if (!rp.enabled) {
+      this.toast(tr('rec.enable'));
+      return;
+    }
+    const watchingThis = this.playback.currentId === item.id && this.playback.providerBusy();
+    if (watchingThis && this.recorder.backend.supportsLiveTap) {
+      void this.recorder
+        .startRecording({ item, programTitle, scheduledEndAt, reusingPlayerConn: true })
+        .then((r) => {
+          this.toast(r.ok ? tr('rec.started') : this.recordingErrorMessage(r.reason));
+        });
+      return;
+    }
+    if (!this.recorder.backend.supportsBackground) {
+      this.toast(tr('rec.err_unavailable'));
+      return;
+    }
+    const startBg = () => {
+      let req: PlayRequest;
+      try {
+        req = this.core.playbackRequest(item.id);
+      } catch {
+        this.toast(tr('rec.failed', 'indisponível'));
+        return;
+      }
+      const p = this.prefs();
+      const url = altUrlForItem(req.url, item.id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
+      void this.recorder
+        .startRecording({
+          item,
+          programTitle,
+          scheduledEndAt,
+          reusingPlayerConn: false,
+          playUrl: this.net.playbackUrl(url, req.headers['User-Agent']),
+          userAgent: req.headers['User-Agent'] ?? '',
+        })
+        .then((r) => {
+          this.toast(r.ok ? tr('rec.started') : this.recordingErrorMessage(r.reason));
+        });
+    };
+    if (watchingThis && !this.recorder.backend.supportsLiveTap) {
+      this.modal.confirm(tr('rec.tizen_no_watch'), startBg, tr('common.ok'), false);
+      return;
+    }
+    if (this.playback.providerBusy() || this.playback.isPreview()) {
+      this.modal.confirm(tr('rec.switch_to_record', item.name), startBg, tr('common.ok'), false);
+      return;
+    }
+    startBg();
+  }
+
+  scheduleRecording(item: Item, prog: ProgramInfo): void {
+    if (!this.recorder || this.recorder.isChildProfile()) return;
+    if (!this.recorder.prefs().notice_accepted) {
+      this.askRecordingNotice(() => this.scheduleRecording(item, prog));
+      return;
+    }
+    try {
+      this.recorder.scheduleProgram(item, prog);
+      this.toast(tr('rec.scheduled_ok', prog.t));
+    } catch (e) {
+      this.toast(this.recordingErrorMessage(e instanceof Error ? e.message : undefined));
+    }
+  }
+
+  playRecording(rec: RecordingEntry): void {
+    if (this.recorder?.isBlockingPlayback()) {
+      this.toast(tr('rec.blocked_playback'));
+      return;
+    }
+    if (!rec.file_path) {
+      this.toast(tr('rec.err_unavailable'));
+      return;
+    }
+    this.localRecordingOpen = true;
+    const title = rec.program_title?.trim() ? `${rec.channel_name} · ${rec.program_title}` : rec.channel_name;
+    const uri = rec.file_path.startsWith('file://') ? rec.file_path : 'file://' + rec.file_path;
+    void this.playback.playLocalFile(title, uri);
+    this.refresh();
+  }
+
+  private async pollScheduledRecordings(): Promise<void> {
+    if (!this.bootReady || !this.recorder) return;
+    await this.recorder.pollScheduled(async (entry) => {
+      const item = this.core.item(entry.channel_id);
+      if (!item) return;
+      const watchingThis = this.playback.currentId === entry.channel_id && this.playback.providerBusy();
+      if (watchingThis && this.recorder.backend.supportsLiveTap) {
+        const r = await this.recorder.startRecording({
+          item,
+          programTitle: entry.program_title ?? null,
+          scheduledEndAt: entry.scheduled_end_at ?? null,
+          reusingPlayerConn: true,
+          existingId: entry.id,
+        });
+        this.toast(r.ok ? tr('rec.started') : this.recordingErrorMessage(r.reason));
+        return;
+      }
+      if (!this.recorder.backend.supportsBackground) {
+        this.toast(tr('rec.err_unavailable'));
+        return;
+      }
+      const startScheduledBg = async () => {
+        let req: PlayRequest;
+        try {
+          req = this.core.playbackRequest(item.id);
+        } catch {
+          this.toast(tr('rec.failed', 'indisponível'));
+          return;
+        }
+        const p = this.prefs();
+        const url = altUrlForItem(req.url, item.id, { servers: p.altServers ?? {}, hosts: p.srcHosts ?? {} });
+        const r = await this.recorder.startRecording({
+          item,
+          programTitle: entry.program_title ?? null,
+          scheduledEndAt: entry.scheduled_end_at ?? null,
+          reusingPlayerConn: false,
+          playUrl: this.net.playbackUrl(url, req.headers['User-Agent']),
+          userAgent: req.headers['User-Agent'] ?? '',
+          existingId: entry.id,
+        });
+        if (r.ok) {
+          this.scheduledPromptedId = null;
+          this.toast(tr('rec.started'));
+        } else {
+          this.scheduledPromptedId = null;
+          this.toast(this.recordingErrorMessage(r.reason));
+        }
+      };
+      if (!this.playback.providerBusy() && !this.playback.isPreview()) {
+        await startScheduledBg();
+        return;
+      }
+      // Nunca abre 2ª conexão ao provedor: se outro canal está tocando, pergunta antes de parar/trocar.
+      if (this.scheduledPromptedId !== entry.id && !this.modal.open) {
+        this.scheduledPromptedId = entry.id;
+        this.modal.confirm(
+          tr('rec.scheduled_prompt', entry.program_title ?? entry.channel_name, entry.channel_name),
+          () => { void startScheduledBg(); },
+          tr('common.ok'),
+          false,
+        );
+      }
+    });
   }
 
   toast(text: string, ms = 3500): void {
@@ -1347,11 +1592,15 @@ export class App implements Ctx {
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
     if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.playback.applyAudio(); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
-    const apply = (pin: string) => {
+    const apply = async (pin: string) => {
+      if (this.recorder?.isRecording() || this.recorder?.isBlockingPlayback()) {
+        await this.recorder.stopForAccessChange();
+      }
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });
       try {
         this.core.raw.select_profile_with_pin(id, pin);
+        this.recorder?.reconcileOnBoot();
         this.dropHomeLinkForProfile(id);
       }
       finally { this.persistUser(); }
@@ -1373,13 +1622,41 @@ export class App implements Ctx {
         this.modal.choose(tr('profile.select'), current.profiles.map(p => ({ label: (p.has_pin ? '🔒 ' : '') + p.name, avatar: p.avatar, value: p.id })), selected => this.selectProfile(selected, onDone, chooseAgain), chooseAgain);
       };
       this.modal.pin(tr('set.pin_unlock'), pin => {
-        try { apply(pin); } catch { return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong'); }
+        // Verifica síncrono apenas o PIN antes de encerrar eventual gravação em andamento no perfil anterior.
+        const session = this.core.snapshot().session;
+        if (session) this.safeDispatch({ type: 'close_session', session: session.id });
+        try {
+          this.core.raw.select_profile_with_pin(id, pin);
+          void this.recorder?.stopForAccessChange();
+          this.recorder?.reconcileOnBoot();
+          this.dropHomeLinkForProfile(id);
+        } catch {
+          return tr(this.core.raw.profile_pin_wait_seconds(id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+        } finally {
+          this.persistUser();
+        }
+        this.resume.setProfile(id);
+        this.playback.applyAudio();
+        this.nextUp?.reset();
+        this.seedCacheHistory(id);
+        this.persistUser();
+        this.screenKey = '';
+        this.refresh();
+        if (onDone) window.setTimeout(() => onDone(), 0);
+        else if (isThinShell() && this.bootCatalogReady) window.setTimeout(() => void this.handleHomeLink(), 0);
+        return undefined;
       }, 4, 8, () => {
         this.discardHomeLink();
         if (onCancel) onCancel();
         else if (state.auth_pending) chooseAgain();
       });
-    } else { try { apply(''); } catch { this.discardHomeLink(); this.toast(tr('profile.pin_wait')); onCancel?.(); } }
+    } else {
+      void apply('').catch(() => {
+        this.discardHomeLink();
+        this.toast(tr('profile.pin_wait'));
+        onCancel?.();
+      });
+    }
   }
 
   persistUser(): void {
@@ -1704,6 +1981,11 @@ export class App implements Ctx {
   }
 
   playItem(id: string, choice?: 'resume' | 'start'): void {
+    if (this.recorder?.isBlockingPlayback()) {
+      this.toast(tr('rec.blocked_playback'));
+      return;
+    }
+    this.localRecordingOpen = false;
     if (!this.inVersionFallback) this.versionsTried.clear();
     this.versionOutcomeFor = '';
     const generation = ++this.playGeneration;
@@ -1750,12 +2032,17 @@ export class App implements Ctx {
     this.playback.checkAccess();
     this.prepareAccess();
     const snap = this.core.snapshot();
+    if (this.override === 'recordings' && this.recorder?.isChildProfile()) {
+      this.override = null;
+    }
     // as versões do mesmo título mudam com fontes, catálogo e acesso (perfil, PIN), sem invalidar por contagens de importação
     const catEpoch = this.core.raw.catalog_epoch?.() ?? sourcesKey;
     this.siblingEpoch = catEpoch + '|' + (this.core.raw.access_revision?.() ?? '');
     this.entryIndicator.textContent = snap.screen === 'live' ? snap.entry ?? '' : '';
     this.entryIndicator.style.display = this.entryIndicator.textContent ? 'block' : 'none';
-    document.body.classList.toggle('has-player', snap.screen === 'player');
+    const key: string = this.localRecordingOpen ? 'player' : (this.override ?? snap.screen);
+    const playing = key === 'player';
+    document.body.classList.toggle('has-player', playing);
     if (this.lightApplied !== snap.settings.light_mode) {
       this.lightApplied = snap.settings.light_mode;
       setLight(snap.settings.light_mode);
@@ -1769,8 +2056,6 @@ export class App implements Ctx {
     }
     this.lastNotice = snap.notice?.key ?? '';
 
-    const key: string = this.override ?? snap.screen;
-    const playing = snap.screen === 'player';
     // Com um detalhe aberto, a tela de baixo está coberta: não a refaz nem a refaz de novo a cada mudança.
     const covered = !!this.overlay && !playing;
     if (key !== this.screenKey) this.mount(key, snap);
@@ -1858,6 +2143,9 @@ export class App implements Ctx {
         break;
       case 'favorites':
         s = new FavoritesScreen(this);
+        break;
+      case 'recordings':
+        s = new RecordingsScreen(this);
         break;
       case 'search':
         s = new SearchScreen(this);

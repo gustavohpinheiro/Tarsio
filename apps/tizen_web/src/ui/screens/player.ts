@@ -16,6 +16,7 @@ import { streamType, type AspectMode } from '../../player/adapter';
 import { shouldShowPlayerClock } from '../../core/storage';
 import { DEFAULT_SUBTITLE_STYLE, SubtitleQueue, subtitleCss, effectiveSubtitleDelay, safeSubtitleMarkup, type SubtitleStyle } from '../../core/subtitles';
 import type { Item } from '../../types';
+import { fmtBytes, fmtRecDuration } from '../../core/recorder';
 import type { Ctx, Screen } from '../ctx';
 import { h, ICONS, LOGO_SVG } from '../dom';
 import { loadingIndicator, setLoadingLabel } from '../loading';
@@ -102,9 +103,12 @@ export class PlayerScreen implements Screen {
   private btnSkip: HTMLElement;
   private btnIntro: HTMLElement;
   private btnCredits: HTMLElement;
+  private btnRecord: HTMLElement;
+  private recBadge: HTMLElement;
   private btnMiniGuide: HTMLElement;
   private miniGuide: HTMLElement;
   private miniGuideTitle: HTMLElement;
+  private miniGuideHint: HTMLElement;
   private miniGuideRows: { el: HTMLElement; num: HTMLElement; name: HTMLElement; epg: HTMLElement; bar: HTMLElement }[] = [];
   private miniGuideOpen = false;
   private miniGuideCat = '';
@@ -174,12 +178,14 @@ export class PlayerScreen implements Screen {
     this.btnIntro = mk(tr('series.intro_menu'), 'intro', () => this.introMenu(), '', 'vod');
     this.btnCredits = mk(tr('series.mark_credits'), 'credits', () => this.markCredits(), '', 'vod');
     const btnSleep = mk(tr('sleep.menu'), 'sleep', () => this.sleepMenu());
+    this.btnRecord = mk(tr('rec.button'), 'record', () => this.toggleRecord());
+    this.btnRecord.style.display = 'none';
     this.btnRetry = mk(tr('player.retry'), 'retry', () => ctx.playback.retry());
     this.btnCast = mk(tr('cast.button'), 'cast', () => this.castNow());
     this.btnCast.style.display = 'none';
     const btnStats = mk(tr('player.stats'), 'stats', () => this.statsMenu());
     const btnBack = mk(tr('player.back'), 'back', () => this.onKey('back'), 'back');
-    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnCast, this.btnRetry, btnStats, btnBack);
+    const ctl = h('div', { class: 'ctl' }, this.btnRew, this.btnPlay, this.btnFwd, this.btnDown, this.btnUp, btnAudio, btnSub, btnAspect, btnNext, btnCatchup, btnFav, btnLast, this.btnMiniGuide, this.btnFormat, this.btnSkip, this.btnIntro, this.btnCredits, btnSleep, this.btnRecord, this.btnCast, this.btnRetry, btnStats, btnBack);
     // clique na barra = ir para aquele ponto (somente VOD)
     this.bar.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -245,10 +251,13 @@ export class PlayerScreen implements Screen {
       miniGuideList.appendChild(row);
       this.miniGuideRows.push({ el: row, num, name, epg, bar });
     }
-    this.miniGuide = h('div', { class: 'mini-guide' }, this.miniGuideTitle, miniGuideList, h('div', { class: 'mini-guide-hint', text: tr('player.mini_guide_hint') }));
+    this.miniGuideHint = h('div', { class: 'mini-guide-hint', text: tr('player.mini_guide_hint') });
+    this.miniGuide = h('div', { class: 'mini-guide' }, this.miniGuideTitle, miniGuideList, this.miniGuideHint);
     this.miniGuide.style.display = 'none';
     this.miniGuide.addEventListener('click', (e) => e.stopPropagation());
-    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.miniGuide, this.osd, this.pauseOverlay);
+    this.recBadge = h('div', { class: 'player-rec-badge' });
+    this.recBadge.style.display = 'none';
+    this.el = h('div', { class: 'player' }, this.subtitle, this.clock, this.recBadge, this.entry, this.status, this.cornerNote, this.skipHint, this.nextCard, this.miniGuide, this.osd, this.pauseOverlay);
     // mouse: mexer mostra o OSD; clicar no vídeo pausa/retoma (VOD) ou mostra o OSD (ao vivo)
     this.el.addEventListener('mousemove', () => this.pokeOsd());
     this.el.addEventListener('click', () => {
@@ -377,16 +386,46 @@ export class PlayerScreen implements Screen {
       }
     }
     this.status.classList.toggle('err', st === 'error' && pb.reconnecting === 0);
-    if (!ch) return;
+    const activeRec = this.ctx.recorder?.activeState() ?? null;
+    if (activeRec) {
+      this.recBadge.style.display = '';
+      this.set('recBadge', this.recBadge, `● REC ${fmtRecDuration(activeRec.durationSecs)} · ${fmtBytes(activeRec.sizeBytes)}`);
+    } else {
+      this.recBadge.style.display = 'none';
+    }
+    const localTitle = pb.localTitle;
+    if (!ch && !localTitle) return;
+    const isLocal = !ch && !!localTitle;
     for (const b of this.buttons) b.el.style.display = b.kind === 'both' || (live ? b.kind === 'live' : b.kind === 'vod') ? '' : 'none';
+    if (isLocal) {
+      this.buttons.find(b => b.el.dataset.nextEpisode === '1')?.el && ((this.buttons.find(b => b.el.dataset.nextEpisode === '1')!).el.style.display = 'none');
+      this.btnIntro.style.display = 'none';
+      this.btnCredits.style.display = 'none';
+      this.btnSkip.style.display = 'none';
+      this.btnFormat.style.display = 'none';
+      this.btnCast.style.display = 'none';
+    }
     this.btnRetry.style.display = st === 'error' ? '' : 'none';
+    const recEnabled = !isLocal && !!this.ctx.recorder?.isRecordingEnabled();
+    this.btnRecord.style.display = recEnabled ? '' : 'none';
+    if (recEnabled) {
+      const recordingThis = !!(pb.currentId && this.ctx.recorder?.isRecordingChannel(pb.currentId));
+      const recLabel = tr(recordingThis ? 'rec.stop' : 'rec.button');
+      if (this.last.recLabel !== recLabel) {
+        this.last.recLabel = recLabel;
+        const lbl = this.btnRecord.querySelector('.pbtn-label');
+        if (lbl) lbl.textContent = recLabel;
+        this.btnRecord.setAttribute('aria-label', recLabel);
+      }
+      this.btnRecord.classList.toggle('recording-on', recordingThis);
+    }
     // Transmitir: só com a ponte do casco, aparelho na rede e mídia compatível (sem cabeçalhos próprios nem MPEG-TS cru)
-    const castOk = !pb.isCatchup?.() && castItemEligible(live, pb.currentUrl, pb.hasCustomHeaders, pb.currentFormat, u => this.ctx.core.raw?.xtream_live_format?.(u, 'hls'));
+    const castOk = !isLocal && !pb.isCatchup?.() && castItemEligible(live, pb.currentUrl, pb.hasCustomHeaders, pb.currentFormat, u => this.ctx.core.raw?.xtream_live_format?.(u, 'hls'));
     const castMode = castButtonMode(this.ctx.cast, pb.currentId, castOk);
     this.btnCast.style.display = castMode === 'hidden' ? 'none' : '';
     this.setCastLabel(castMode === 'stop');
-    this.btnFormat.style.display = live && pb.currentFormat ? '' : 'none';
-    const seriesId = !live ? this.seriesId() : null;
+    this.btnFormat.style.display = !isLocal && live && pb.currentFormat ? '' : 'none';
+    const seriesId = !isLocal && !live ? this.seriesId() : null;
     this.btnIntro.style.display = seriesId ? '' : 'none';
     this.btnCredits.style.display = seriesId ? '' : 'none';
     const hasMarkedIntro = !!(seriesId && this.ctx.prefs?.().introBySeries?.[seriesId]);
@@ -407,11 +446,11 @@ export class PlayerScreen implements Screen {
     this.updateConveniences();
     const id = pb.currentId;
     const catchupButton = this.buttons.find(b => b.el.dataset.catchup === '1');
-    if (catchupButton) catchupButton.el.style.display = live && ch.catchup_days > 0 ? '' : 'none';
+    if (catchupButton) catchupButton.el.style.display = !isLocal && live && ch && ch.catchup_days > 0 ? '' : 'none';
     const nextButton = this.buttons.find(b => b.el.dataset.nextEpisode === '1');
     if (nextButton) {
-      nextButton.el.style.display = !live && id && pb.nextEpisodeCached(id) ? '' : 'none';
-      if (!live && id && !pb.nextEpisodeCached(id) && !pb.providerBusy() && this.nextButtonLoading !== id) {
+      nextButton.el.style.display = !isLocal && !live && id && pb.nextEpisodeCached(id) ? '' : 'none';
+      if (!isLocal && !live && id && !pb.nextEpisodeCached(id) && !pb.providerBusy() && this.nextButtonLoading !== id) {
         this.nextButtonLoading = id;
         void pb.nextEpisodeOf(id).then(next => {
           if (pb.currentId === id) nextButton.el.style.display = next ? '' : 'none';
@@ -419,10 +458,11 @@ export class PlayerScreen implements Screen {
       }
     }
     this.paintFocus();
-    this.set('num', this.chNum, ch.number ? String(ch.number) : '');
-    const entry = pb.currentId ? this.ctx.resume.get(pb.currentId) : undefined;
+    this.set('num', this.chNum, !isLocal && ch?.number ? String(ch.number) : '');
+    const entry = !isLocal && pb.currentId ? this.ctx.resume.get(pb.currentId) : undefined;
     const tag = entry ? episodeTag(entry) : '';
-    this.set('name', this.chName, tag ? `${ch.name}  ·  ${tag}` : ch.name);
+    const titleName = isLocal ? (localTitle ?? '') : (ch?.name ?? '');
+    this.set('name', this.chName, tag ? `${titleName}  ·  ${tag}` : titleName);
     const quality = pb.adapter.videoQuality?.() || null;
     const grade = quality ? this.ctx.core.raw.video_resolution(quality.width, quality.height) || null : null;
     const signature = [grade, quality?.hdr, quality?.codec].join('|');
@@ -443,7 +483,7 @@ export class PlayerScreen implements Screen {
       (this.btnPlay.querySelector('.pbtn-icon') as HTMLElement).innerHTML = ICONS[st === 'paused' ? 'play' : 'pause'];
     }
     this.btnPlay.style.display = live ? 'none' : '';
-    if (live) {
+    if (live && ch) {
       const nn = this.ctx.core.nowNext([ch.id], this.ctx.nowSec())[ch.id];
       if (nn?.now) {
         this.set('prog', this.progLine, `${fmtClock(nn.now.s)}–${fmtClock(nn.now.e)}  ${nn.now.t}`);
@@ -738,10 +778,38 @@ export class PlayerScreen implements Screen {
     switch (k) {
       case 'back':
         if (this.seekTarget !== null) { this.finishSeek(false); return true; }
+        if (pb.localTitle) {
+          pb.stopAll(true);
+          this.ctx.dispatch({ type: 'key', key: 'back' });
+          return true;
+        }
+        if (pb.currentId && this.ctx.recorder?.isRecordingChannel(pb.currentId)) {
+          this.ctx.modal.confirm(tr('rec.exit_confirm'), () => {
+            void this.ctx.recorder?.stopRecording('stopped').then(() => {
+              pb.saveProgress(true);
+              this.ctx.dispatch({ type: 'key', key: 'back' });
+            });
+          });
+          return true;
+        }
         pb.saveProgress(true);
         this.ctx.dispatch({ type: 'key', key: 'back' });
         return true;
       case 'stop':
+        if (pb.localTitle) {
+          pb.stopAll(true);
+          this.ctx.dispatch({ type: 'key', key: 'back' });
+          return true;
+        }
+        if (pb.currentId && this.ctx.recorder?.isRecordingChannel(pb.currentId)) {
+          this.ctx.modal.confirm(tr('rec.exit_confirm'), () => {
+            void this.ctx.recorder?.stopRecording('stopped').then(() => {
+              pb.saveProgress(true);
+              this.ctx.dispatch({ type: 'key', key: 'back' });
+            });
+          });
+          return true;
+        }
         pb.saveProgress(true); this.ctx.dispatch({ type: 'key', key: 'back' }); return true;
       case 'ok':
         if (this.seekTarget !== null) this.finishSeek(true);
@@ -1097,6 +1165,7 @@ export class PlayerScreen implements Screen {
     if (!this.miniGuideOpen) return;
     this.loadMiniGuideWindow();
     const title = `${tr('player.mini_guide')} · ${this.miniGuideCatLabel || tr('common.all')}`;
+    this.miniGuideHint.textContent = tr('player.mini_guide_hint') + (this.ctx.recorder?.isRecordingEnabled() ? tr('rec.mini_guide_hint') : '');
     if (this.miniGuideTitle.textContent !== title) this.miniGuideTitle.textContent = title;
     const start = this.miniGuideStart();
     const nowSec = this.ctx.nowSec();
@@ -1179,6 +1248,17 @@ export class PlayerScreen implements Screen {
       case 'ok':
         this.tuneMiniGuide();
         return true;
+      case 'red':
+        if (this.ctx.recorder?.isRecordingEnabled()) {
+          const start = this.miniGuideStart();
+          const item = this.miniGuideItems[this.miniGuideIndex - start];
+          if (item) {
+            const nn = this.miniGuideEpgCache?.map?.[item.id];
+            this.closeMiniGuide();
+            this.ctx.startOrToggleRecording?.(item, nn?.now?.t ?? null, nn?.now?.e ?? null);
+          }
+        }
+        return true;
       case 'back':
       case 'guide':
         this.closeMiniGuide();
@@ -1186,6 +1266,25 @@ export class PlayerScreen implements Screen {
       default:
         return true;
     }
+  }
+
+  private toggleRecord(): void {
+    const pb = this.ctx.playback;
+    const id = pb.currentId;
+    if (!id) return;
+    if (this.ctx.recorder?.isRecordingChannel(id)) {
+      void this.ctx.recorder.stopRecording('stopped');
+      return;
+    }
+    const ch = this.ctx.snap().session?.channel;
+    const item: Item = this.ctx.core.item(id) ?? {
+      id,
+      kind: pb.live ? 'live' : 'vod',
+      name: ch?.name ?? '',
+      n: ch?.number ?? null,
+    };
+    const nn = pb.live && ch ? this.ctx.core.nowNext([ch.id], this.ctx.nowSec())?.[ch.id] : undefined;
+    this.ctx.startOrToggleRecording?.(item, nn?.now?.t ?? null, nn?.now?.e ?? null);
   }
 
   private aspectMenu(): void {

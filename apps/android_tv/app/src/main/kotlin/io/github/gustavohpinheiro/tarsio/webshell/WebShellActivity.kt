@@ -242,7 +242,7 @@ open class WebShellActivity : ComponentActivity() {
 
     override fun onDestroy() {
         voice.release()
-        player.release()
+        player.releaseAll()
         root.removeAllViews()
         web.destroy()
         super.onDestroy()

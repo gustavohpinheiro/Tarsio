@@ -14,7 +14,7 @@ import type { PlaybackController } from './playback';
 import type { ModalHost } from './modal';
 import type { TvRelay } from '../core/relay';
 
-export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'watched' | 'guide' | 'favorites' | 'search' | 'settings';
+export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'watched' | 'guide' | 'favorites' | 'recordings' | 'search' | 'settings';
 
 export interface Ctx {
   relay?: TvRelay;
@@ -29,6 +29,11 @@ export interface Ctx {
   imdb: ImdbManager;
   tmdb: TmdbManager;
   epg: EpgManager;
+  recorder?: import('../core/recorder').RecordingController;
+  startOrToggleRecording?(item: Item, programTitle?: string | null, scheduledEndAt?: number | null): void;
+  scheduleRecording?(item: Item, prog: import('../types').ProgramInfo): void;
+  playRecording?(rec: import('../types').RecordingEntry): void;
+  askRecordingNotice?(onAccepted: () => void): void;
   snap(): Snapshot;
   dispatch(action: Record<string, unknown>): void;
   applyEffects?(effects: Effect[]): void;

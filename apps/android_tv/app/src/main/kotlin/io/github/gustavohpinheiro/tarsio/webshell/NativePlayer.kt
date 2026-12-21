@@ -18,6 +18,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.gustavohpinheiro.tarsio.player.AudioPlan
 import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
@@ -50,12 +51,26 @@ class NativePlayer(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val capturer = FrameCapturer(main)
+    private val recorder = StreamRecorder(context, http) { type, body ->
+        if (type == "rec" && !isTapRecordingNow() && videoVariantLockedForTap) {
+            runOnMain { if (!isTapRecordingNow()) unlockVideoVariantAfterTap() }
+        }
+        emitEvent(type, body)
+    }
     private var player: ExoPlayer? = null
     private var generation = 0
     private var captureGeneration = 0
     private var currentStreamUrl = ""
     private var lastState = ""
     private var lastQualityKey = ""
+    @Volatile private var videoVariantLockedForTap = false
+    private var savedVideoOverrides: List<TrackSelectionOverride> = emptyList()
+
+    private fun isTapRecordingNow(): Boolean = recorder.isTapActive()
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == main.looper) block() else main.post(block)
+    }
 
     /** Último quadro capturado em JPEG (data URL) antes de pausar em segundo plano. */
     @Volatile var lastFrameDataUrl: String? = null
@@ -142,6 +157,10 @@ class NativePlayer(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            val p = player
+            if (p != null && recorder.isTapActive() && !videoVariantLockedForTap) {
+                lockVideoVariantFromTracks(p, tracks)
+            }
             val list = JSONArray()
             var idx = 0
             for (g in tracks.groups) {
@@ -152,11 +171,22 @@ class NativePlayer(
                 }
                 for (i in 0 until g.length) {
                     val f = g.getTrackFormat(i)
+                    if (f.drmInitData != null) {
+                        recorder.markPlaybackDrm(currentStreamUrl)
+                    }
                     list.put(
                         JSONObject().put("index", idx).put("kind", kind).put("lang", f.language ?: "")
                             .put("label", f.label ?: f.language ?: "").put("selected", g.isTrackSelected(i)),
                     )
                     idx++
+                }
+            }
+            for (g in tracks.groups) {
+                if (g.type == C.TRACK_TYPE_AUDIO || g.type == C.TRACK_TYPE_TEXT) continue
+                for (i in 0 until g.length) {
+                    if (g.getTrackFormat(i).drmInitData != null) {
+                        recorder.markPlaybackDrm(currentStreamUrl)
+                    }
                 }
             }
             emitEvent("tracks", "\"list\":$list")
@@ -194,8 +224,14 @@ class NativePlayer(
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun openLocal(gen: Int, url: String, optsJson: String) {
+            if (recorder.isActive() && !recorder.isTapActive()) {
+                emitEvent("error", "\"msg\":\"recording_active\"")
+                return
+            }
             release(keepFrame = false)
+            recorder.resetPlaybackDrm()
             generation = gen
             currentStreamUrl = url
             lastState = ""
@@ -206,7 +242,8 @@ class NativePlayer(
             val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
             val live = o.optBoolean("live", false)
             val bufMs = o.optInt("bufferMs", 0).coerceIn(0, 60_000)
-            val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(http).setUserAgent(ua))
+            val okHttpFactory = OkHttpDataSource.Factory(http).setUserAgent(ua)
+            val factory = DefaultMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
             val minBuf = if (live && bufMs > 0) bufMs.coerceAtLeast(1500) else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
             val load = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(minBuf, maxOf(minBuf, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS), 1000, 2000)
@@ -220,6 +257,11 @@ class NativePlayer(
             val renderers = renderersFactory(context, listOf(processor), passthrough, swAudio)
             val p = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).setLoadControl(load).build()
             p.addListener(listener)
+            p.addAnalyticsListener(object : AnalyticsListener {
+                override fun onDrmSessionAcquired(eventTime: AnalyticsListener.EventTime, state: Int) {
+                    recorder.markPlaybackDrm(currentStreamUrl)
+                }
+            })
             p.setVideoSurfaceView(surface)
             p.setMediaItem(MediaItem.fromUri(url))
             val start = o.optLong("startMs", 0)
@@ -306,9 +348,103 @@ class NativePlayer(
         }
     }
 
+    @JavascriptInterface fun recStorages(): String = if (!trusted()) "[]" else RecordingStorage.toJson(RecordingStorage.listRoots(context))
+
+    @JavascriptInterface
+    fun recStartActive(id: String, storageId: String, titleHint: String, maxWriteBytes: Double, reserveBytes: Double): String {
+        if (!trusted()) return "{\"ok\":false,\"error\":\"untrusted\"}"
+        if (player == null) return "{\"ok\":false,\"error\":\"no_active_player\"}"
+        val res = recorder.startActiveTap(id, storageId.ifBlank { null }, titleHint, maxWriteBytes.toLong().coerceAtLeast(0L), reserveBytes.toLong().coerceAtLeast(0L))
+        if (res.optBoolean("ok")) {
+            runOnMain { lockVideoVariantForTap() }
+        }
+        return res.toString()
+    }
+
+    @JavascriptInterface
+    fun recStartBackground(id: String, url: String, optsJson: String, storageId: String, titleHint: String, maxWriteBytes: Double, reserveBytes: Double): String {
+        if (!trusted()) return "{\"ok\":false,\"error\":\"untrusted\"}"
+        if (player != null) return "{\"ok\":false,\"error\":\"parallel_connection_forbidden\"}"
+        val o = try { JSONObject(optsJson) } catch (_: Exception) { JSONObject() }
+        val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
+        return recorder.startBackground(id, url, ua, storageId.ifBlank { null }, titleHint, maxWriteBytes.toLong().coerceAtLeast(0L), reserveBytes.toLong().coerceAtLeast(0L)).toString()
+    }
+
+    @JavascriptInterface
+    fun recStop(status: String, reason: String): String {
+        if (!trusted()) return "null"
+        val st = status.ifBlank { "stopped" }
+        val rs = reason.ifBlank { null }
+        val res = recorder.stop(st, rs)
+        if (!recorder.isTapActive()) {
+            runOnMain { unlockVideoVariantAfterTap() }
+        }
+        return res?.toString() ?: "null"
+    }
+
+    internal fun currentVideoOverridesForTest(): List<TrackSelectionOverride> =
+        player?.trackSelectionParameters?.overrides?.values?.filter { it.type == C.TRACK_TYPE_VIDEO } ?: emptyList()
+
+    private fun lockVideoVariantForTap() {
+        val p = player ?: return
+        lockVideoVariantFromTracks(p, p.currentTracks)
+    }
+
+    internal fun lockVideoVariantFromTracks(tracks: Tracks): Boolean {
+        val p = player ?: return false
+        return lockVideoVariantFromTracks(p, tracks)
+    }
+
+    private fun lockVideoVariantFromTracks(p: ExoPlayer, tracks: Tracks): Boolean {
+        if (videoVariantLockedForTap) return true
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until g.length) {
+                if (g.isTrackSelected(i)) {
+                    val cur = p.trackSelectionParameters
+                    savedVideoOverrides = cur.overrides.values.filter { it.type == C.TRACK_TYPE_VIDEO }
+                    p.trackSelectionParameters = cur.buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                        .build()
+                    videoVariantLockedForTap = true
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    internal fun unlockVideoVariantAfterTap() {
+        if (!videoVariantLockedForTap) return
+        val p = player
+        if (p != null) {
+            val b = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            for (ov in savedVideoOverrides) {
+                b.addOverride(ov)
+            }
+            p.trackSelectionParameters = b.build()
+        }
+        videoVariantLockedForTap = false
+        savedVideoOverrides = emptyList()
+    }
+
+    @JavascriptInterface fun recStatus(): String = if (!trusted()) "null" else (recorder.status()?.toString() ?: "null")
+
+    @JavascriptInterface fun recDeleteFile(path: String): Boolean = trusted() && RecordingStorage.deletePath(context, path)
+
     @JavascriptInterface fun exitApp() { if (!trusted()) return; main.post { exit() } }
 
+    fun releaseAll() {
+        recorder.stop("stopped", "app_closed")
+        release(keepFrame = false)
+    }
+
     fun release(keepFrame: Boolean = false) {
+        if (recorder.isTapActive()) {
+            recorder.stop("completed", null)
+        }
+        unlockVideoVariantAfterTap()
+        recorder.resetPlaybackDrm()
         generation++
         if (!keepFrame) {
             currentStreamUrl = ""

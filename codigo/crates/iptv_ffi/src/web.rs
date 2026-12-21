@@ -100,6 +100,18 @@ const GUARDED_METHODS: &[&str] = &[
     "set_favorites_batch",
     "organize_categories",
     "organize_categories_batch",
+    "recording_prefs",
+    "set_recording_prefs",
+    "accept_recording_notice",
+    "recordings",
+    "recording_can_start",
+    "recording_create",
+    "recording_update",
+    "recording_delete",
+    "recording_paths_for_profile",
+    "recording_has_drm",
+    "recording_reconcile_interrupted",
+    "recording_storage_summary",
     "lock",
     "lock_now",
 ];
@@ -113,7 +125,9 @@ fn is_guarded(method: &str) -> bool {
 
 /// Só para método que o casco não conhece: nome de perfil, PIN ou parental lança em vez de virar `undefined`.
 fn looks_guarded(method: &str) -> bool {
-    ["pin", "profile", "child", "parental", "lock", "grant"].iter().any(|k| method.contains(k))
+    ["pin", "profile", "child", "parental", "lock", "grant", "recording"]
+        .iter()
+        .any(|k| method.contains(k))
 }
 
 fn web_err(e: FfiError) -> String {
@@ -121,6 +135,10 @@ fn web_err(e: FfiError) -> String {
         FfiError::Locked | FfiError::WrongPin => "PIN necessário".into(),
         other => other.to_string(),
     }
+}
+
+fn store_err(e: iptv_store::StoreError) -> String {
+    web_err(e.into())
 }
 
 fn arg_str(a: &[Value], i: usize) -> String {
@@ -1356,8 +1374,12 @@ impl Engine {
             }
             "select_profile" | "select_profile_with_pin" => {
                 let id = arg_pid(a, 0)?;
+                let prev = self.profile_id();
                 let r = if method == "select_profile" { self.select_profile(id) } else { self.select_profile_with_pin(id, arg_str(a, 1)) };
                 r.map_err(|e| e.to_string())?;
+                if prev != id {
+                    let _ = self.rt.write(|st| st.reconcile_interrupted_recordings(unix_now()));
+                }
                 // trocar de perfil sempre volta a bloquear (como o wasm): adulto -> criança -> adulto volta travado
                 self.web_unlocked.store(0, Ordering::SeqCst);
                 self.web_access_changed();
@@ -1996,6 +2018,190 @@ impl Engine {
             "subtitle_delay" => n(self.subtitle_delay(arg_f64(a, 0), arg_bool(a, 1))),
             "alternate_live_format" => s(self.alternate_live_format(arg_bool(a, 0), arg_str(a, 1), arg_bool(a, 2), arg_bool(a, 3), arg_bool(a, 4), arg_str(a, 5), arg_bool(a, 6))),
             "remember_live_format" => s(self.remember_live_format(arg_str(a, 0), arg_str(a, 1), arg_str(a, 2), arg_str(a, 3)).map_err(|e| e.to_string())?),
+
+            // ---- gravação por perfil
+            "recording_prefs" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Err("PIN necessário".into());
+                }
+                let id = arg_pid(a, 0)?;
+                s(self.rt.read(|st| st.recording_prefs(id)).map_err(store_err)?.to_json())
+            }
+            "set_recording_prefs" => {
+                self.require_sensitive().map_err(web_err)?;
+                let id = arg_pid(a, 0)?;
+                if id != self.profile_id() {
+                    return Err("PIN necessário".into());
+                }
+                let prefs = iptv_core::recording::RecordingPrefs::parse_json(&arg_str(a, 1))?;
+                self.rt.write(|st| st.set_recording_prefs(id, &prefs)).map_err(store_err)?;
+                undef()
+            }
+            "accept_recording_notice" => {
+                self.require_sensitive().map_err(web_err)?;
+                let id = arg_pid(a, 0)?;
+                if id != self.profile_id() {
+                    return Err("PIN necessário".into());
+                }
+                let updated = self.rt.write(|st| st.accept_recording_notice(id)).map_err(store_err)?;
+                s(updated.to_json())
+            }
+            "recordings" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Err("PIN necessário".into());
+                }
+                let pid = self.profile_id();
+                let list = self.rt.read(|st| st.recordings(pid)).map_err(store_err)?;
+                s(serde_json::to_string(&list).map_err(|e| e.to_string())?)
+            }
+            "recording_can_start" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Ok(s(json!({"ok": false, "reason": "pending_profile"}).to_string()));
+                }
+                let pid = self.profile_id();
+                let source_id = arg_str(a, 0);
+                let reusing_player_conn = arg_bool(a, 1);
+                let conn_json = arg_str(a, 2);
+                let player_busy_other = arg_bool(a, 3);
+                let free_bytes = arg_f64(a, 4).max(0.0) as u64;
+                let now_sec = {
+                    let v = arg_f64(a, 5);
+                    if v.is_finite() && v > 0.0 { v as i64 } else { unix_now() }
+                };
+                let freed_player_conn = arg_bool(a, 6);
+                let (is_child, prefs, active_recs, used_bytes, db_conn) = self
+                    .rt
+                    .read(|st| -> Result<_, iptv_store::StoreError> {
+                        let child = st.child_policy(pid)?.child;
+                        let prefs = st.recording_prefs(pid)?;
+                        let active = st.active_recording_count()?;
+                        let used = st.total_recording_bytes()?;
+                        let raw_conn = if source_id.is_empty() {
+                            None
+                        } else {
+                            st.get_setting(&format!("xtream_conn:{source_id}"))?
+                        };
+                        Ok((child, prefs, active, used, raw_conn))
+                    })
+                    .map_err(store_err)?;
+                if let Err(reason) = iptv_core::recording::validate_recording_ready(&prefs, is_child, false) {
+                    let code = if is_child {
+                        "child_forbidden"
+                    } else if !prefs.notice_accepted {
+                        "notice_required"
+                    } else {
+                        "disabled"
+                    };
+                    return Ok(s(json!({"ok": false, "reason": code, "detail": reason}).to_string()));
+                }
+                let conn_val: Option<Value> = db_conn
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .or_else(|| (!conn_json.trim().is_empty()).then(|| serde_json::from_str(&conn_json).ok()).flatten());
+                let max_conn = conn_val.as_ref().and_then(|v| v.get("max")).and_then(Value::as_u64).map(|x| x as u32);
+                let active_conn = conn_val.as_ref().and_then(|v| v.get("active")).and_then(Value::as_u64).map(|x| x as u32);
+                let checked_at = conn_val.as_ref().and_then(|v| v.get("checkedAt")).and_then(Value::as_i64);
+                if let Err(code) = iptv_core::recording::check_connection_allowance_with_freed(
+                    reusing_player_conn,
+                    active_recs,
+                    max_conn,
+                    active_conn,
+                    checked_at,
+                    now_sec,
+                    player_busy_other,
+                    freed_player_conn,
+                ) {
+                    return Ok(s(json!({"ok": false, "reason": code}).to_string()));
+                }
+                let budget = iptv_core::recording::storage_budget(free_bytes, used_bytes, prefs.limit_mb);
+                if !budget.can_start {
+                    return Ok(s(json!({"ok": false, "reason": budget.reason.unwrap_or("insufficient_storage")}).to_string()));
+                }
+                s(json!({
+                    "ok": true,
+                    "max_write_bytes": budget.max_write_bytes,
+                    "limit_mb": prefs.limit_mb,
+                    "used_bytes": used_bytes,
+                }).to_string())
+            }
+            "recording_create" => {
+                self.require_sensitive().map_err(web_err)?;
+                let pid = self.profile_id();
+                let entry: iptv_core::recording::RecordingEntry =
+                    serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("gravação inválida: {e}"))?;
+                self.rt.write(|st| st.create_recording(pid, &entry)).map_err(store_err)?;
+                let created = self.rt.read(|st| st.recording_by_id(pid, &entry.id)).map_err(store_err)?;
+                s(serde_json::to_string(&created).map_err(|e| e.to_string())?)
+            }
+            "recording_update" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Err("PIN necessário".into());
+                }
+                let pid = self.profile_id();
+                let id = arg_str(a, 0);
+                let patch: iptv_core::recording::RecordingUpdate =
+                    serde_json::from_str(&arg_str(a, 1)).map_err(|e| format!("atualização inválida: {e}"))?;
+                if patch.status == Some(iptv_core::recording::RecordingStatus::Recording) {
+                    self.require_sensitive().map_err(web_err)?;
+                }
+                let updated = self.rt.write(|st| st.update_recording(pid, &id, &patch)).map_err(store_err)?;
+                s(serde_json::to_string(&updated).map_err(|e| e.to_string())?)
+            }
+            "recording_delete" => {
+                self.require_sensitive().map_err(web_err)?;
+                let pid = self.profile_id();
+                let id = arg_str(a, 0);
+                b(self.rt.write(|st| st.delete_recording(pid, &id)).map_err(store_err)?)
+            }
+            "recording_paths_for_profile" => {
+                self.require_sensitive().map_err(web_err)?;
+                let id = arg_pid(a, 0)?;
+                let paths = self
+                    .rt
+                    .read(|st| -> Result<Vec<String>, iptv_store::StoreError> {
+                        if st.has_profile_pin(id)? {
+                            return Err(iptv_store::StoreError::WrongPin);
+                        }
+                        if st.profiles()?.len() <= 1 {
+                            return Err(iptv_store::StoreError::Invalid("não é possível remover o último perfil".into()));
+                        }
+                        st.recording_paths_for_profile(id)
+                    })
+                    .map_err(store_err)?;
+                s(serde_json::to_string(&paths).map_err(|e| e.to_string())?)
+            }
+            "recording_has_drm" => b(iptv_core::recording::detect_protected_manifest(&arg_str(a, 0)).is_some()),
+            "recording_reconcile_interrupted" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Ok(n(0.0));
+                }
+                let now_sec = {
+                    let v = arg_f64(a, 0);
+                    if v.is_finite() && v > 0.0 { v as i64 } else { unix_now() }
+                };
+                let count = self.rt.write(|st| st.reconcile_interrupted_recordings(now_sec)).map_err(store_err)?;
+                n(count as f64)
+            }
+            "recording_storage_summary" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Err("PIN necessário".into());
+                }
+                let pid = self.profile_id();
+                let free_bytes = arg_f64(a, 0).max(0.0) as u64;
+                let (prefs, used_bytes) = self
+                    .rt
+                    .read(|st| Ok::<_, iptv_store::StoreError>((st.recording_prefs(pid)?, st.total_recording_bytes()?)))
+                    .map_err(store_err)?;
+                let budget = iptv_core::recording::storage_budget(free_bytes, used_bytes, prefs.limit_mb);
+                s(json!({
+                    "used_bytes": used_bytes,
+                    "limit_mb": prefs.limit_mb,
+                    "free_bytes": free_bytes,
+                    "can_start": budget.can_start,
+                    "max_write_bytes": budget.max_write_bytes,
+                    "reason": budget.reason,
+                }).to_string())
+            }
 
             m if looks_guarded(m) => return Err(format!("{m}: {NOT_IMPLEMENTED}")),
             _ => undef(),

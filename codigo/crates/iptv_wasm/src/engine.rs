@@ -577,6 +577,7 @@ pub struct UserData {
     pub category_order: HashMap<String, Vec<String>>,
     pub source_selection: iptv_core::source_selection::SourceSelection,
     pub version_choices: HashMap<String, String>,
+    pub recordings: Vec<iptv_core::recording::RecordingEntry>,
     pub epg_sources: Vec<EpgSourceConfig>,
     pub epg_overrides: HashMap<String, ManualEpgBinding>,
     pub epg_wishlist: Vec<String>,
@@ -621,6 +622,9 @@ pub struct Profile {
     /// Áudio do perfil; sem registro = padrão desligado, que não é gravado.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<iptv_core::audio::AudioPrefs>,
+    /// Gravação do perfil; sem registro = padrão desligado e sem aceite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<iptv_core::recording::RecordingPrefs>,
 }
 
 fn deserialize_profile_avatar<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<iptv_core::avatar::Avatar>, D::Error> {
@@ -643,6 +647,7 @@ pub struct PersonalData {
     favorite_folders: iptv_core::favorites::FavoriteFolders,
     favorite_keys: HashMap<String, iptv_core::favorites::FavoriteKey>,
     version_choices: HashMap<String, String>,
+    recordings: Vec<iptv_core::recording::RecordingEntry>,
 }
 
 pub struct Engine {
@@ -6093,7 +6098,7 @@ impl Engine {
 
     fn ensure_profiles(&mut self) {
         if self.user.profiles.is_empty() {
-            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()), audio: None });
+            self.user.profiles.push(Profile { id: "default".into(), name: t(self.core.snapshot().settings.language, "profile.default").into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar::default_profile()), audio: None, recording: None });
         }
         for profile in &mut self.user.profiles {
             if profile.avatar.is_none() { profile.avatar = Some(iptv_core::avatar::Avatar::default_profile()); }
@@ -6122,7 +6127,7 @@ impl Engine {
         }
         let used: Vec<u8> = self.user.profiles.iter().filter_map(|p| p.avatar.as_ref().map(|a| a.gallery)).collect();
         let gallery = (0..iptv_core::avatar::Avatar::GALLERY_SIZE).find(|n| !used.contains(n)).unwrap_or(0);
-        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }), audio: None });
+        self.user.profiles.push(Profile { id: id.into(), name: name.into(), child: false, allowed: Vec::new(), avatar: Some(iptv_core::avatar::Avatar { gallery, tmdb_path: None }), audio: None, recording: None });
         Ok(())
     }
 
@@ -6182,6 +6187,414 @@ impl Engine {
         Ok(done)
     }
 
+    // ------------------------------------------------------------ gravação por perfil
+
+    fn total_recording_bytes(&self) -> u64 {
+        let active_sum: u64 = self.user.recordings.iter().map(|r| r.size_bytes).sum();
+        let other_sum: u64 = self
+            .user
+            .profile_data
+            .values()
+            .flat_map(|pd| pd.recordings.iter())
+            .map(|r| r.size_bytes)
+            .sum();
+        active_sum.saturating_add(other_sum)
+    }
+
+    fn active_recording_count(&self) -> usize {
+        self.user
+            .recordings
+            .iter()
+            .filter(|r| r.status == iptv_core::recording::RecordingStatus::Recording)
+            .count()
+            + self
+                .user
+                .profile_data
+                .values()
+                .flat_map(|pd| pd.recordings.iter())
+                .filter(|r| r.status == iptv_core::recording::RecordingStatus::Recording)
+                .count()
+    }
+
+    pub fn recording_prefs(&self, id: &str) -> Result<Value, String> {
+        if self.user.profile_auth_pending {
+            return Err("PIN necessário".into());
+        }
+        let p = self
+            .user
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or("perfil inexistente")?;
+        if p.child {
+            return Ok(iptv_core::recording::RecordingPrefs::default().to_value());
+        }
+        Ok(p.recording.clone().unwrap_or_default().sanitize().to_value())
+    }
+
+    pub fn set_recording_prefs(&mut self, id: &str, json: &str) -> Result<(), String> {
+        self.ensure_profiles();
+        if !self.sensitive_allowed() || id != self.user.active_profile {
+            return Err("PIN necessário".into());
+        }
+        let mut prefs = iptv_core::recording::RecordingPrefs::parse_json(json)?;
+        let profile = self
+            .user
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or("perfil inexistente")?;
+        if profile.child {
+            return Err("perfil infantil não pode gravar".into());
+        }
+        let current = profile.recording.clone().unwrap_or_default().sanitize();
+        prefs.notice_accepted = current.notice_accepted;
+        if prefs.enabled && !prefs.notice_accepted {
+            return Err("aviso de gravação não aceito".into());
+        }
+        let prefs = prefs.sanitize();
+        profile.recording = (!prefs.is_default()).then_some(prefs);
+        Ok(())
+    }
+
+    pub fn accept_recording_notice(&mut self, id: &str) -> Result<Value, String> {
+        self.ensure_profiles();
+        if !self.sensitive_allowed() || id != self.user.active_profile {
+            return Err("PIN necessário".into());
+        }
+        let profile = self
+            .user
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or("perfil inexistente")?;
+        if profile.child {
+            return Err("perfil infantil não pode gravar".into());
+        }
+        let mut next = profile.recording.clone().unwrap_or_default().sanitize();
+        next.notice_accepted = true;
+        let next = next.sanitize();
+        let val = next.to_value();
+        profile.recording = Some(next);
+        Ok(val)
+    }
+
+    pub fn recordings(&self) -> Result<Value, String> {
+        if self.user.profile_auth_pending {
+            return Err("PIN necessário".into());
+        }
+        if self.active_child() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let mut list = self.user.recordings.clone();
+        list.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
+        serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn recording_can_start(
+        &self,
+        _source_id: &str,
+        reusing_player_conn: bool,
+        conn_json: &str,
+        player_busy_other: bool,
+        free_bytes: u64,
+        now_sec: i64,
+        freed_player_conn: Option<bool>,
+    ) -> Value {
+        if self.user.profile_auth_pending {
+            return json!({"ok": false, "reason": "pending_profile"});
+        }
+        let is_child = self.active_child();
+        let prefs = self
+            .user
+            .profiles
+            .iter()
+            .find(|p| p.id == self.user.active_profile)
+            .and_then(|p| p.recording.clone())
+            .unwrap_or_default()
+            .sanitize();
+        if let Err(detail) = iptv_core::recording::validate_recording_ready(&prefs, is_child, false)
+        {
+            let code = if is_child {
+                "child_forbidden"
+            } else if !prefs.notice_accepted {
+                "notice_required"
+            } else {
+                "disabled"
+            };
+            return json!({"ok": false, "reason": code, "detail": detail});
+        }
+        let conn_val: Option<Value> = (!conn_json.trim().is_empty())
+            .then(|| serde_json::from_str(conn_json).ok())
+            .flatten();
+        let max_conn = conn_val
+            .as_ref()
+            .and_then(|v| v.get("max"))
+            .and_then(Value::as_u64)
+            .map(|x| x as u32);
+        let active_conn = conn_val
+            .as_ref()
+            .and_then(|v| v.get("active"))
+            .and_then(Value::as_u64)
+            .map(|x| x as u32);
+        let checked_at = conn_val
+            .as_ref()
+            .and_then(|v| v.get("checkedAt"))
+            .and_then(Value::as_i64);
+        if let Err(code) = iptv_core::recording::check_connection_allowance_with_freed(
+            reusing_player_conn,
+            self.active_recording_count(),
+            max_conn,
+            active_conn,
+            checked_at,
+            now_sec,
+            player_busy_other,
+            freed_player_conn.unwrap_or(false),
+        ) {
+            return json!({"ok": false, "reason": code});
+        }
+        let used_bytes = self.total_recording_bytes();
+        let budget = iptv_core::recording::storage_budget(free_bytes, used_bytes, prefs.limit_mb);
+        if !budget.can_start {
+            return json!({"ok": false, "reason": budget.reason.unwrap_or("insufficient_storage")});
+        }
+        json!({
+            "ok": true,
+            "max_write_bytes": budget.max_write_bytes,
+            "limit_mb": prefs.limit_mb,
+            "used_bytes": used_bytes,
+        })
+    }
+
+    pub fn recording_create(&mut self, json_str: &str) -> Result<Value, String> {
+        self.ensure_profiles();
+        if !self.sensitive_allowed() {
+            return Err("PIN necessário".into());
+        }
+        let is_child = self.active_child();
+        let prefs = self
+            .user
+            .profiles
+            .iter()
+            .find(|p| p.id == self.user.active_profile)
+            .and_then(|p| p.recording.clone())
+            .unwrap_or_default()
+            .sanitize();
+        iptv_core::recording::validate_recording_ready(&prefs, is_child, self.user.profile_auth_pending)
+            .map_err(|e| e.to_string())?;
+        let entry: iptv_core::recording::RecordingEntry =
+            serde_json::from_str(json_str).map_err(|e| format!("gravação inválida: {e}"))?;
+        if entry.id.trim().is_empty()
+            || entry.source_id.trim().is_empty()
+            || entry.channel_id.trim().is_empty()
+            || entry.channel_name.trim().is_empty()
+        {
+            return Err("metadados de gravação incompletos".into());
+        }
+        if entry.status == iptv_core::recording::RecordingStatus::Recording
+            && self.active_recording_count() > 0
+        {
+            return Err("já existe uma gravação em andamento".into());
+        }
+        if self.user.recordings.iter().any(|r| r.id == entry.id) {
+            return Err("gravação duplicada".into());
+        }
+        let val = serde_json::to_value(&entry).map_err(|e| e.to_string())?;
+        self.user.recordings.insert(0, entry);
+        // Remove apenas entradas antigas já encerradas e sem arquivo em disco ao passar de 500, preservando todas com arquivo.
+        while self.user.recordings.len() > iptv_core::recording::MAX_RECORDING_ENTRIES {
+            let drop_idx = self.user.recordings.iter().rposition(|r| {
+                r.file_path.trim().is_empty()
+                    && r.status != iptv_core::recording::RecordingStatus::Recording
+                    && r.status != iptv_core::recording::RecordingStatus::Scheduled
+            });
+            if let Some(idx) = drop_idx {
+                self.user.recordings.remove(idx);
+            } else {
+                break;
+            }
+        }
+        Ok(val)
+    }
+
+    pub fn recording_update(&mut self, id: &str, patch_json: &str) -> Result<Value, String> {
+        if self.user.profile_auth_pending {
+            return Err("PIN necessário".into());
+        }
+        let patch: iptv_core::recording::RecordingUpdate =
+            serde_json::from_str(patch_json).map_err(|e| format!("atualização inválida: {e}"))?;
+        let starting = patch.status == Some(iptv_core::recording::RecordingStatus::Recording);
+        if starting {
+            if self.active_child() {
+                return Err("perfil infantil não pode gravar".into());
+            }
+            if !self.sensitive_allowed() {
+                return Err("PIN necessário".into());
+            }
+            if self
+                .user
+                .recordings
+                .iter()
+                .find(|r| r.id == id)
+                .is_some_and(|r| r.status != iptv_core::recording::RecordingStatus::Recording)
+                && self.active_recording_count() > 0
+            {
+                return Err("já existe uma gravação em andamento".into());
+            }
+        }
+        let child_ids: Vec<String> = self
+            .user
+            .profiles
+            .iter()
+            .filter(|p| p.child)
+            .map(|p| p.id.clone())
+            .collect();
+        let active_id = self.user.active_profile.clone();
+        let rec = if let Some(r) = self.user.recordings.iter_mut().find(|r| r.id == id) {
+            if child_ids.iter().any(|c| c == &active_id) {
+                return Err("perfil infantil não pode gravar".into());
+            }
+            r
+        } else if !starting {
+            let mut found = None;
+            for (pid, pd) in &mut self.user.profile_data {
+                if child_ids.iter().any(|c| c == pid) {
+                    continue;
+                }
+                if let Some(r) = pd.recordings.iter_mut().find(|r| r.id == id) {
+                    found = Some(r);
+                    break;
+                }
+            }
+            found.ok_or("gravação inexistente")?
+        } else {
+            return Err("gravação inexistente".into());
+        };
+        if let Some(d) = patch.duration_secs {
+            rec.duration_secs = d.max(0);
+        }
+        if let Some(p) = patch.file_path {
+            rec.file_path = p;
+        }
+        if let Some(sz) = patch.size_bytes {
+            rec.size_bytes = sz;
+        }
+        if let Some(st) = patch.status {
+            rec.status = st;
+        }
+        if let Some(fmt) = patch.format {
+            rec.format = fmt;
+        }
+        if let Some(err) = patch.error {
+            rec.error = (!err.trim().is_empty()).then_some(err);
+        }
+        if let Some(u) = patch.updated_at {
+            rec.updated_at = u;
+        }
+        serde_json::to_value(rec).map_err(|e| e.to_string())
+    }
+
+    pub fn recording_delete(&mut self, id: &str) -> Result<bool, String> {
+        if !self.sensitive_allowed() {
+            return Err("PIN necessário".into());
+        }
+        if self.active_child() {
+            return Err("perfil infantil não pode gravar".into());
+        }
+        let before = self.user.recordings.len();
+        self.user.recordings.retain(|r| r.id != id);
+        Ok(self.user.recordings.len() != before)
+    }
+
+    pub fn recording_paths_for_profile(&mut self, id: &str) -> Result<Value, String> {
+        self.ensure_profiles();
+        if !self.sensitive_allowed() || self.user.profile_pins.contains_key(id) {
+            return Err("PIN necessário".into());
+        }
+        if self.user.profiles.len() <= 1 || !self.user.profiles.iter().any(|p| p.id == id) {
+            return Err("perfil inexistente ou último perfil".into());
+        }
+        let slice: &[iptv_core::recording::RecordingEntry] = if self.user.active_profile == id {
+            &self.user.recordings
+        } else {
+            self.user
+                .profile_data
+                .get(id)
+                .map(|pd| pd.recordings.as_slice())
+                .unwrap_or(&[])
+        };
+        let paths: Vec<String> = slice
+            .iter()
+            .filter(|r| !r.file_path.trim().is_empty())
+            .map(|r| r.file_path.clone())
+            .collect();
+        serde_json::to_value(paths).map_err(|e| e.to_string())
+    }
+
+    pub fn recording_has_drm(&self, text: &str) -> bool {
+        iptv_core::recording::detect_protected_manifest(text).is_some()
+    }
+
+    pub fn recording_reconcile_interrupted(&mut self, now_sec: i64) -> u32 {
+        if self.user.profile_auth_pending {
+            return 0;
+        }
+        let mut count = 0u32;
+        let fix = |list: &mut Vec<iptv_core::recording::RecordingEntry>, count: &mut u32| {
+            for r in list {
+                if r.status == iptv_core::recording::RecordingStatus::Recording {
+                    if r.size_bytes > 0 && !r.file_path.is_empty() {
+                        r.status = iptv_core::recording::RecordingStatus::Stopped;
+                    } else {
+                        r.status = iptv_core::recording::RecordingStatus::Failed;
+                        if r.error.is_none() {
+                            r.error = Some("interrupted".into());
+                        }
+                    }
+                    r.updated_at = now_sec;
+                    *count += 1;
+                }
+            }
+        };
+        fix(&mut self.user.recordings, &mut count);
+        for pd in self.user.profile_data.values_mut() {
+            fix(&mut pd.recordings, &mut count);
+        }
+        count
+    }
+
+    pub fn recording_storage_summary(&self, free_bytes: u64) -> Result<Value, String> {
+        if self.user.profile_auth_pending {
+            return Err("PIN necessário".into());
+        }
+        let prefs = if self.active_child() {
+            iptv_core::recording::RecordingPrefs::default()
+        } else {
+            self.user
+                .profiles
+                .iter()
+                .find(|p| p.id == self.user.active_profile)
+                .and_then(|p| p.recording.clone())
+                .unwrap_or_default()
+                .sanitize()
+        };
+        let used_bytes = self.total_recording_bytes();
+        let budget = iptv_core::recording::storage_budget(free_bytes, used_bytes, prefs.limit_mb);
+        Ok(json!({
+            "used_bytes": used_bytes,
+            "limit_mb": prefs.limit_mb,
+            "free_bytes": free_bytes,
+            "can_start": budget.can_start,
+            "max_write_bytes": budget.max_write_bytes,
+            "reason": budget.reason,
+        }))
+    }
+
     pub fn rename_profile(&mut self, id: &str, name: &str) -> Result<(), String> {
         if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
         self.ensure_profiles();
@@ -6213,6 +6626,15 @@ impl Engine {
         self.user.profile_auth_pending = false;
         self.access_revision += 1;
         if self.user.active_profile == id { return Ok(()); }
+        for r in &mut self.user.recordings {
+            if r.status == iptv_core::recording::RecordingStatus::Recording {
+                r.status = if r.size_bytes > 0 && !r.file_path.is_empty() {
+                    iptv_core::recording::RecordingStatus::Stopped
+                } else {
+                    iptv_core::recording::RecordingStatus::Failed
+                };
+            }
+        }
         let old = PersonalData {
             favorites: std::mem::take(&mut self.user.favorites),
             progress: std::mem::take(&mut self.user.progress),
@@ -6226,6 +6648,7 @@ impl Engine {
             favorite_folders: std::mem::take(&mut self.user.favorite_folders),
             favorite_keys: std::mem::take(&mut self.user.favorite_keys),
             version_choices: std::mem::take(&mut self.user.version_choices),
+            recordings: std::mem::take(&mut self.user.recordings),
         };
         self.user.profile_data.insert(self.user.active_profile.clone(), old);
         let next = self.user.profile_data.remove(id).unwrap_or_default();
@@ -6241,6 +6664,7 @@ impl Engine {
         self.user.favorite_folders = next.favorite_folders;
         self.user.favorite_keys = next.favorite_keys;
         self.user.version_choices = next.version_choices;
+        self.user.recordings = next.recordings;
         self.user.active_profile = id.into();
         self.cache_seed_history();
         self.access_revision += 1;

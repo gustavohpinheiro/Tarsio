@@ -349,10 +349,13 @@ export class GuideScreen extends MainScreen {
       const lay = slotLayout(p, this.winStart);
       if (!lay) continue;
       const selected = activeRow && this.cursor >= p.s && this.cursor < p.e;
+      const scheduled = !!this.ctx.recorder?.list().some(
+        (r) => r.channel_id === it.id && r.started_at === p.s && (r.status === 'scheduled' || r.status === 'recording'),
+      );
       const s = h(
         'div',
-        { class: 'slot focusable' + (p.s <= now && now < p.e ? ' now' : '') + (selected ? ' focus' : '') },
-        h('div', { class: 'ell', text: p.t }),
+        { class: 'slot focusable' + (p.s <= now && now < p.e ? ' now' : '') + (selected ? ' focus' : '') + (scheduled ? ' rec-scheduled' : '') },
+        h('div', { class: 'ell', text: (scheduled ? '● REC ' : '') + p.t }),
         h('div', { class: 'ts', text: `${fmtClock(p.s)}–${fmtClock(p.e)}` }),
       );
       s.style.left = `${lay.left}px`;
@@ -561,10 +564,40 @@ export class GuideScreen extends MainScreen {
         v.refreshVisible();
         return true;
       }
+      case 'red': {
+        const c = this.current();
+        if (!c || !this.ctx.recorder?.isRecordingEnabled()) return false;
+        const now = this.ctx.nowSec();
+        if (c.prog && c.prog.s > now) {
+          this.ctx.scheduleRecording?.(c.it, c.prog);
+          this.view.refreshVisible();
+        } else {
+          this.ctx.startOrToggleRecording?.(c.it, c.prog?.t ?? null, c.prog?.e ?? null);
+        }
+        return true;
+      }
       case 'ok': {
         const c = this.current();
         if (!c) return true;
         const now = this.ctx.nowSec();
+        if (c.prog && c.prog.s > now && this.ctx.recorder?.isRecordingEnabled()) {
+          this.ctx.modal.choose(
+            `${c.it.name} · ${c.prog.t}`,
+            [
+              { label: tr('rec.watch_now'), value: 'watch' },
+              { label: tr('rec.schedule_btn'), value: 'schedule' },
+            ],
+            (choice) => {
+              if (choice === 'schedule') {
+                this.ctx.scheduleRecording?.(c.it, c.prog!);
+                this.view.refreshVisible();
+              } else {
+                this.ctx.playItem(c.it.id);
+              }
+            },
+          );
+          return true;
+        }
         if (!c.prog || (c.prog.s <= now && now < c.prog.e) || c.prog.s > now) {
           this.ctx.playItem(c.it.id);
         } else if ((c.it.catchup ?? 0) > 0) {

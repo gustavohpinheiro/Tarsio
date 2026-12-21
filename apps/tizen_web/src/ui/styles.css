@@ -2654,3 +2654,105 @@ body.theme-light .mini-guide-row.focus {
   border-radius: 8px;
   padding: 8px;
 }
+
+/* Gravações — compatível com Chromium 69 (sem flex gap, foco com borda de 3px) */
+.player-rec-badge {
+  position: absolute;
+  top: 28px;
+  left: 36px;
+  z-index: 14;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: var(--palette-danger-overlay);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+}
+.pbtn.recording-on {
+  background: var(--palette-danger-overlay);
+  color: #fff;
+}
+.recordings-summary {
+  font-size: 22px;
+  margin-bottom: 14px;
+}
+.rec-active-banner {
+  display: flex;
+  align-items: center;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 2px solid var(--accent);
+}
+.rec-active-banner > * + * {
+  margin-left: 16px;
+}
+.rec-dot {
+  color: #ff5b5b;
+  font-weight: 700;
+  font-size: 22px;
+  flex: none;
+}
+.rec-active-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 23px;
+}
+.rec-stop-btn {
+  flex: none;
+}
+.rec-row {
+  display: flex;
+  align-items: center;
+  padding: 12px 16px;
+  border: 3px solid transparent;
+  box-sizing: border-box;
+}
+.rec-row > * + * {
+  margin-left: 16px;
+}
+.rec-row.focus {
+  border-color: var(--accent);
+}
+body.theme-light .rec-row.focus {
+  border-color: var(--focus-ring);
+}
+.rec-main {
+  flex: 1;
+  min-width: 0;
+}
+.rec-title {
+  font-size: 24px;
+  font-weight: 600;
+}
+.rec-meta {
+  font-size: 19px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.rec-badge {
+  flex: none;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 18px;
+  font-weight: 700;
+}
+.rec-badge-recording {
+  background: var(--palette-danger-overlay);
+  color: #fff;
+}
+.rec-badge-completed {
+  background: var(--accent);
+  color: #05100f;
+}
+.rec-del {
+  flex: none;
+  padding: 6px 12px;
+  font-size: 22px;
+  color: var(--muted);
+}
+.slot.rec-scheduled {
+  border-color: #ff5b5b;
+}

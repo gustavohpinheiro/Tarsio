@@ -15,6 +15,7 @@ export const MENU: { route: Route; icon: string; key: string }[] = [
   { route: 'watched', icon: 'watched', key: 'nav.watched' },
   { route: 'guide', icon: 'guide', key: 'nav.guide' },
   { route: 'favorites', icon: 'favorites', key: 'nav.favorites' },
+  { route: 'recordings', icon: 'record', key: 'nav.recordings' },
   { route: 'search', icon: 'search', key: 'nav.search' },
   { route: 'settings', icon: 'settings', key: 'nav.settings' },
 ];
@@ -24,6 +25,7 @@ export abstract class MainScreen implements Screen {
   protected readonly content: HTMLElement;
   protected zone: 'menu' | 'content' = 'content';
   private menuIdx: number;
+  private visibleMenu: typeof MENU;
   private items: HTMLElement[] = [];
 
   constructor(
@@ -33,10 +35,13 @@ export abstract class MainScreen implements Screen {
     /** Menu só com ícones (abre por cima do conteúdo ao receber foco): sobra largura para colunas. */
     compactMenu = false,
   ) {
-    this.menuIdx = Math.max(0, MENU.findIndex((m) => m.route === route));
+    const profileState = JSON.parse(ctx.core.raw.profiles()) as { active: string; profiles: { id: string; name: string; child?: boolean; has_pin: boolean; avatar?: Avatar }[] };
+    const profile = profileState.profiles.find(p => p.id === profileState.active);
+    this.visibleMenu = MENU.filter((m) => !(m.route === 'recordings' && profile?.child));
+    this.menuIdx = Math.max(0, this.visibleMenu.findIndex((m) => m.route === route));
     this.content = h('div', { class: 'content' });
     const menu = h('div', { class: 'menu' }, h('div', { class: 'brand', html: `${LOGO_SVG}<span class="brand-words"><strong>TARSIO</strong><small>OPEN IPTV PLAYER</small></span>` }));
-    MENU.forEach((m, i) => {
+    this.visibleMenu.forEach((m, i) => {
       const it = h('div', { class: 'menu-item focusable' + (m.route === 'settings' ? ' menu-settings' : ''), html: `${ICONS[m.icon]}<span>${tr(m.key)}</span>` });
       // mouse: passar por cima foca; clicar abre (o D-pad continua valendo: o foco é um só)
       it.addEventListener('mouseenter', () => {
@@ -52,8 +57,6 @@ export abstract class MainScreen implements Screen {
       this.items.push(it);
       menu.appendChild(it);
     });
-    const state = JSON.parse(ctx.core.raw.profiles()) as { active: string; profiles: { id: string; name: string; has_pin: boolean; avatar?: Avatar }[] };
-    const profile = state.profiles.find(p => p.id === state.active);
     if (profile) {
       const index = this.items.length;
       const item = h('div', { class: 'menu-item menu-profile focusable' }, profile.avatar ? avatarImage(profile.avatar, profile.name) : h('div', { class: 'menu-profile-fallback', text: profile.name.slice(0, 1).toUpperCase() }), h('span', { class: 'ell', text: profile.name }), h('span', { class: 'anonymous-badge', text: '◉ ' + tr('anonymous.badge') }));
@@ -123,7 +126,7 @@ export abstract class MainScreen implements Screen {
     this.el?.classList.toggle('menu-open', this.zone === 'menu');
     for (let i = 0; i < this.items.length; i++) {
       const it = this.items[i];
-      it.classList.toggle('current', i < MENU.length && MENU[i].route === this.route);
+      it.classList.toggle('current', i < this.visibleMenu.length && this.visibleMenu[i].route === this.route);
       it.classList.toggle('focus', this.zone === 'menu' && i === this.menuIdx);
     }
   }
@@ -145,8 +148,8 @@ export abstract class MainScreen implements Screen {
           this.setZone('content');
           return true;
         case 'ok': {
-          if (this.menuIdx >= MENU.length) { this.openProfiles(); return true; }
-          const target = MENU[this.menuIdx].route;
+          if (this.menuIdx >= this.visibleMenu.length) { this.openProfiles(); return true; }
+          const target = this.visibleMenu[this.menuIdx].route;
           if (target === this.route) this.setZone('content');
           else this.ctx.go(target);
           return true;

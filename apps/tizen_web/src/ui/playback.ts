@@ -57,6 +57,9 @@ export interface PlaybackDeps {
   onAccessChanged?: () => void;
   /** Há transmissão para o Chromecast em andamento? Então nenhuma prévia abre (o provedor já tem a conexão do Chromecast). */
   castActive?: () => boolean;
+  /** Gravação sem assistir em andamento: bloqueia toda tentativa de abrir reprodução (play, canal +/-, número, prévia, retomada). */
+  playbackBlocked?: () => boolean;
+  onPlaybackBlocked?: () => void;
 }
 
 /** Reprodução aguardando a escolha "Continuar / Do início". */
@@ -116,6 +119,7 @@ export class PlaybackController implements PlayerPort {
   reconnectTotal = 0;
   openingMs: number | null = null;
   currentFormat: 'ts' | 'hls' | null = null;
+  localTitle: string | null = null;
   /** O stream atual exigiu cabeçalhos próprios (`User-Agent`/`Referer`)? O receptor padrão do Cast não os envia. */
   hasCustomHeaders = false;
   private openStarted = 0;
@@ -499,6 +503,11 @@ export class PlaybackController implements PlayerPort {
   // ------------------------------------------------------------------ abertura
 
   private async open(a: OpenArgs, reconnect = false): Promise<void> {
+    if (this.d.playbackBlocked?.()) {
+      this.stopAll(true);
+      this.d.onPlaybackBlocked?.();
+      return;
+    }
     const generation = ++this.openGeneration;
     if (this.accessRevision === undefined) this.accessRevision = this.d.core.raw?.access_revision?.();
     const canStart = () => generation === this.openGeneration && (!this.d.core.raw?.confirm_playback || (a.req.access_ticket !== undefined && this.d.core.raw.confirm_playback(a.id, a.req.access_ticket)));
@@ -579,8 +588,56 @@ export class PlaybackController implements PlayerPort {
     }
   }
 
+  /** Reprodução de arquivo gravado localmente (sem nenhuma chamada ao provedor). */
+  async playLocalFile(title: string, fileUrl: string): Promise<void> {
+    if (this.d.playbackBlocked?.()) {
+      this.d.onPlaybackBlocked?.();
+      return;
+    }
+    this.stopAll(true);
+    const generation = ++this.openGeneration;
+    const snap = this.d.core.snapshot();
+    this.localTitle = title;
+    this.currentId = null;
+    this.currentUrl = fileUrl;
+    this.live = false;
+    this.catchup = false;
+    this.lastError = '';
+    this.lastErrorKind = null;
+    this.hasPlayed = false;
+    this.reconnecting = 0;
+    this.reconnectTotal = 0;
+    this.openingMs = null;
+    this.openStarted = this.nowMs();
+    this.lastOpen = null;
+    this.d.onVideoVisibilityChanged?.(true);
+    this.d.adapter.setRect(this.d.toScreen(FULLSCREEN));
+    this.d.adapter.setAspect(this.aspect);
+    if (this.d.audio) this.d.adapter.setAudio?.(this.d.audio());
+    try {
+      await this.d.adapter.open(fileUrl, {
+        canStart: () => generation === this.openGeneration,
+        live: false,
+        bufferMs: snap.settings.buffer_ms,
+        bufferTimeoutSec: this.d.core.raw?.buffer_timeout_seconds?.(snap.settings.buffer_ms),
+        startMs: 0,
+        startPaused: false,
+        audioPassthrough: snap.settings.audio_passthrough,
+        swAudioDecoder: snap.settings.sw_audio_decoder,
+      });
+    } catch (e) {
+      if (generation === this.openGeneration) this.onError(e instanceof Error ? e.message : String(e));
+    }
+    this.notify();
+  }
+
   /** Efeito `play` do núcleo (tela cheia). Reaproveita a prévia se for o mesmo fluxo. */
   play(_session: number, liveUrl: string, headers: Record<string, string>, itemId?: string, ticket?: number): void {
+    if (this.d.playbackBlocked?.()) {
+      this.stopAll(true);
+      this.d.onPlaybackBlocked?.();
+      return;
+    }
     const url = this.overrideNext ?? liveUrl;
     this.catchup = this.overrideNext !== null;
     this.overrideNext = null;
@@ -689,6 +746,7 @@ export class PlaybackController implements PlayerPort {
     this.clearFrameReadyTimer();
     this.d.adapter.stop(immediate);
     this.d.onVideoVisibilityChanged?.(false);
+    this.localTitle = null;
     this.currentId = null;
     this.currentUrl = null;
     this.hasCustomHeaders = false;
@@ -807,6 +865,10 @@ export class PlaybackController implements PlayerPort {
    * reabre PAUSADO na posição salva (prepare + seek sem play, uma só conexão).
    */
   resumeFromBackground(): void {
+    if (this.d.playbackBlocked?.()) {
+      this.stopAll(true);
+      return;
+    }
     const sup = this.suspended;
     if (!sup || sup.reopening || sup.reopenReady) return;
     this.checkAccess();

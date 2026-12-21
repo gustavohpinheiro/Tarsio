@@ -21,6 +21,7 @@ mod prefix;
 mod ratings;
 mod reclass;
 mod recommendations;
+mod recording;
 mod taste;
 mod tmdb;
 mod user;
