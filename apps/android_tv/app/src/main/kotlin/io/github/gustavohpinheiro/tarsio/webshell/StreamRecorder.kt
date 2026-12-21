@@ -60,6 +60,7 @@ class StreamRecorder(
         var continuousOffset: Long = 0L,
         var hlsDir: File? = null,
         var hlsPlaylistFile: File? = null,
+        var hlsMediaPlaylistUri: String? = null,
         val hlsSegments: MutableList<Pair<String, Double>> = ArrayList(),
         val hlsSeenUris: MutableSet<String> = HashSet(),
         var hlsInitFileName: String? = null,
@@ -79,7 +80,9 @@ class StreamRecorder(
     @Volatile private var session: ActiveSession? = null
     @Volatile private var closingSession: ActiveSession? = null
     @Volatile private var playbackDrmProtected: Boolean = false
+    @Volatile private var playbackSeparateAudio: Boolean = false
     private val hlsSegmentDurations = ConcurrentHashMap<String, Double>()
+    private val hlsSegmentPlaylist = ConcurrentHashMap<String, String>()
     private val hlsInitUris = ConcurrentHashMap.newKeySet<String>()
     private var cachedInitSegment: Pair<String, ByteArray>? = null
     private val bgExecutor = Executors.newSingleThreadExecutor()
@@ -89,6 +92,7 @@ class StreamRecorder(
 
     fun resetPlaybackDrm() {
         playbackDrmProtected = false
+        playbackSeparateAudio = false
     }
 
     fun markPlaybackDrm(uri: String?) {
@@ -100,6 +104,20 @@ class StreamRecorder(
         if (active != null) {
             synchronized(lock) {
                 stopInternalLocked(active, "failed", "drm_protected")
+            }
+        }
+        void(uri)
+    }
+
+    private fun markPlaybackSeparateAudio(uri: String?) {
+        playbackSeparateAudio = true
+        val active: ActiveSession?
+        synchronized(lock) {
+            active = session?.takeIf { !it.isBackground }
+        }
+        if (active != null) {
+            synchronized(lock) {
+                stopInternalLocked(active, "failed", "hls_separate_audio")
             }
         }
         void(uri)
@@ -135,6 +153,9 @@ class StreamRecorder(
             }
             if (playbackDrmProtected) {
                 return JSONObject().put("ok", false).put("error", "drm_protected")
+            }
+            if (playbackSeparateAudio) {
+                return JSONObject().put("ok", false).put("error", "hls_separate_audio")
             }
             val root = RecordingStorage.resolveRoot(context, storageId)
             val free = RecordingStorage.statBytes(root.dir).first
@@ -200,6 +221,10 @@ class StreamRecorder(
                 try {
                     runBackgroundLoop(active, url, userAgent)
                 } finally {
+                    synchronized(lock) {
+                        if (session === active) session = null
+                        if (closingSession === active) closingSession = null
+                    }
                     active.finishedLatch.countDown()
                 }
             }
@@ -210,18 +235,23 @@ class StreamRecorder(
         }
     }
 
-    fun stop(finalStatus: String = "stopped", reason: String? = null): JSONObject? {
+    @JvmOverloads
+    fun stop(finalStatus: String = "stopped", reason: String? = null, awaitTimeoutMs: Long = 5000L): JSONObject? {
         val active: ActiveSession
         synchronized(lock) {
-            active = session ?: return null
-            if (!active.stopped.compareAndSet(false, true)) return null
+            active = session ?: closingSession ?: return null
+            active.stopped.set(true)
             closingSession = active
-            session = null
+            if (session === active) session = null
             active.sleepLatch.countDown()
             active.activeCall?.cancel()
         }
         if (active.isBackground) {
-            runCatching { active.finishedLatch.await(5, TimeUnit.SECONDS) }
+            val finished = runCatching { active.finishedLatch.await(awaitTimeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!finished) {
+                // Thread de fundo ainda não terminou de fechar a conexão; mantém isActive()=true.
+                return statusJson(active, "stopping", reason)
+            }
         }
         synchronized(lock) {
             if (closingSession === active) closingSession = null
@@ -242,12 +272,19 @@ class StreamRecorder(
             markPlaybackDrm(uri)
             return
         }
+        if (detectSeparateAudioHls(text)) {
+            markPlaybackSeparateAudio(uri)
+            return
+        }
         val base = runCatching { URI(uri) }.getOrNull() ?: return
         var pendingDur = 6.0
+        var isMaster = false
         for (rawLine in text.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+            if (line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true)) {
+                isMaster = true
+            } else if (line.startsWith("#EXTINF:", ignoreCase = true)) {
                 val num = line.substring(8).substringBefore(',').trim().toDoubleOrNull()
                 if (num != null && num > 0.0 && num <= 300.0) pendingDur = num
             } else if (line.startsWith("#EXT-X-MAP:", ignoreCase = true)) {
@@ -257,11 +294,19 @@ class StreamRecorder(
                     if (resolved != null) hlsInitUris.add(resolved)
                 }
             } else if (!line.startsWith("#")) {
+                if (isMaster) {
+                    isMaster = false
+                    continue
+                }
                 val resolved = resolveUri(base, line) ?: continue
                 hlsSegmentDurations[resolved] = pendingDur
+                hlsSegmentPlaylist[resolved] = uri
             }
         }
-        if (hlsSegmentDurations.size > 2000) hlsSegmentDurations.clear()
+        if (hlsSegmentDurations.size > 2000) {
+            hlsSegmentDurations.clear()
+            hlsSegmentPlaylist.clear()
+        }
     }
 
     internal fun onInitSegmentFetched(uri: String, bytes: ByteArray) {
@@ -279,6 +324,16 @@ class StreamRecorder(
         synchronized(lock) {
             val active = session ?: return null
             if (active.isBackground || active.stopped.get() || openedAtMs < active.startedMs) return null
+            val playlistUri = hlsSegmentPlaylist[uri]
+            if (playlistUri != null) {
+                if (active.hlsMediaPlaylistUri == null) {
+                    active.hlsMediaPlaylistUri = playlistUri
+                } else if (active.hlsMediaPlaylistUri != playlistUri) {
+                    // Troca de variante/qualidade no meio da gravação HLS: encerra mantendo variante única íntegra.
+                    stopInternalLocked(active, "stopped", "hls_variant_changed")
+                    return null
+                }
+            }
             if (!active.hlsSeenUris.add(uri)) return null
             if (active.hlsDir == null) {
                 val slug = sanitizeSlug(active.outputFile?.nameWithoutExtension ?: active.id)
@@ -475,17 +530,19 @@ class StreamRecorder(
         runCatching { playlist.writeText(sb.toString(), Charsets.UTF_8) }
     }
 
-    private fun executeCall(active: ActiveSession, req: Request): Response? {
+    private inline fun <T> withCall(active: ActiveSession, req: Request, block: (Response) -> T): T? {
         if (active.stopped.get()) return null
         val call = http.newCall(req)
         active.activeCall = call
         if (active.stopped.get()) {
             call.cancel()
-            active.activeCall = null
+            if (active.activeCall === call) active.activeCall = null
             return null
         }
         return try {
-            call.execute()
+            call.execute().use { resp ->
+                if (active.stopped.get()) null else block(resp)
+            }
         } catch (e: Exception) {
             if (active.stopped.get()) null else throw e
         } finally {
@@ -493,58 +550,70 @@ class StreamRecorder(
         }
     }
 
+    private sealed class BgInitialOutcome {
+        data class Finish(val status: String, val reason: String?) : BgInitialOutcome()
+        data class HlsText(val text: String) : BgInitialOutcome()
+    }
+
     private fun runBackgroundLoop(active: ActiveSession, url: String, userAgent: String) {
         val ua = userAgent.ifBlank { "Tarsio/0.1" }
         try {
             if (looksLikeHlsUrl(url) || looksLikeDashUrl(url)) {
                 runBackgroundHls(active, url, ua)
-            } else {
-                val req = Request.Builder().url(url).header("User-Agent", ua).build()
-                val resp = executeCall(active, req) ?: run {
-                    finalizeBackground(active, "stopped", null)
-                    return
+                return
+            }
+            val req = Request.Builder().url(url).header("User-Agent", ua).build()
+            val outcome = withCall(active, req) { r ->
+                if (!r.isSuccessful) {
+                    BgInitialOutcome.Finish("failed", "HTTP ${r.code}")
+                } else {
+                    val body = r.body
+                    if (body == null) {
+                        BgInitialOutcome.Finish("failed", "empty_body")
+                    } else {
+                        val ct = r.header("Content-Type").orEmpty().lowercase()
+                        val buf = ByteArray(32 * 1024)
+                        val stream = body.byteStream()
+                        val firstLen = stream.read(buf)
+                        if (firstLen <= 0) {
+                            BgInitialOutcome.Finish("failed", "empty_body")
+                        } else {
+                            val headText = String(buf, 0, minOf(firstLen, 128), Charsets.UTF_8).trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+                            if (ct.contains("mpegurl") || ct.contains("dash+xml") || headText.startsWith("#EXTM3U") || headText.startsWith("<MPD", ignoreCase = true)) {
+                                val rest = stream.readBytes()
+                                val full = ByteArray(firstLen + rest.size)
+                                System.arraycopy(buf, 0, full, 0, firstLen)
+                                System.arraycopy(rest, 0, full, firstLen, rest.size)
+                                BgInitialOutcome.HlsText(String(full, Charsets.UTF_8))
+                            } else {
+                                val out = ensureContinuousStream(active)
+                                if (out == null) {
+                                    BgInitialOutcome.Finish("failed", "io_error")
+                                } else {
+                                    val sync = findTsSyncOffset(buf, 0, firstLen)
+                                    val startOff = if (sync >= 0) sync else 0
+                                    out.write(buf, startOff, firstLen - startOff)
+                                    active.bytesWritten += (firstLen - startOff).toLong()
+                                    while (!active.stopped.get()) {
+                                        val n = stream.read(buf)
+                                        if (n < 0) break
+                                        if (n == 0) continue
+                                        out.write(buf, 0, n)
+                                        active.bytesWritten += n.toLong()
+                                        synchronized(lock) { checkProgressAndSpace(active) }
+                                    }
+                                    BgInitialOutcome.Finish(if (active.stopped.get()) "stopped" else "completed", null)
+                                }
+                            }
+                        }
+                    }
                 }
-                resp.use { r ->
-                    if (!r.isSuccessful) {
-                        finalizeBackground(active, "failed", "HTTP ${r.code}")
-                        return
-                    }
-                    val body = r.body ?: run {
-                        finalizeBackground(active, "failed", "empty_body")
-                        return
-                    }
-                    val ct = r.header("Content-Type").orEmpty().lowercase()
-                    val buf = ByteArray(32 * 1024)
-                    val stream = body.byteStream()
-                    val firstLen = stream.read(buf)
-                    if (firstLen <= 0) {
-                        finalizeBackground(active, "failed", "empty_body")
-                        return
-                    }
-                    val headText = String(buf, 0, minOf(firstLen, 128), Charsets.UTF_8).trimStart('\uFEFF', ' ', '\r', '\n', '\t')
-                    if (ct.contains("mpegurl") || ct.contains("dash+xml") || headText.startsWith("#EXTM3U") || headText.startsWith("<MPD", ignoreCase = true)) {
-                        val rest = stream.readBytes()
-                        val full = ByteArray(firstLen + rest.size)
-                        System.arraycopy(buf, 0, full, 0, firstLen)
-                        System.arraycopy(rest, 0, full, firstLen, rest.size)
-                        runBackgroundHlsText(active, url, ua, String(full, Charsets.UTF_8))
-                        return
-                    }
-                    val out = ensureContinuousStream(active) ?: return
-                    val sync = findTsSyncOffset(buf, 0, firstLen)
-                    val startOff = if (sync >= 0) sync else 0
-                    out.write(buf, startOff, firstLen - startOff)
-                    active.bytesWritten += (firstLen - startOff).toLong()
-                    while (!active.stopped.get()) {
-                        val n = stream.read(buf)
-                        if (n < 0) break
-                        if (n == 0) continue
-                        out.write(buf, 0, n)
-                        active.bytesWritten += n.toLong()
-                        synchronized(lock) { checkProgressAndSpace(active) }
-                    }
-                    finalizeBackground(active, if (active.stopped.get()) "stopped" else "completed", null)
-                }
+            }
+            // Só emite/finaliza após `withCall` fechar `Response` e zerar `activeCall`.
+            when (outcome) {
+                is BgInitialOutcome.HlsText -> runBackgroundHlsText(active, url, ua, outcome.text)
+                is BgInitialOutcome.Finish -> finalizeBackground(active, outcome.status, outcome.reason)
+                null -> finalizeBackground(active, "stopped", null)
             }
         } catch (_: Exception) {
             if (!active.stopped.get()) finalizeBackground(active, "failed", "network_error")
@@ -563,6 +632,10 @@ class StreamRecorder(
     private fun runBackgroundHlsText(active: ActiveSession, playlistUrl: String, ua: String, initialText: String) {
         if (detectProtectedManifest(initialText)) {
             finalizeBackground(active, "failed", "drm_protected")
+            return
+        }
+        if (detectSeparateAudioHls(initialText)) {
+            finalizeBackground(active, "failed", "hls_separate_audio")
             return
         }
         var mediaUrl = playlistUrl
@@ -632,7 +705,6 @@ class StreamRecorder(
         synchronized(lock) {
             active.stopped.set(true)
             if (session === active) session = null
-            if (closingSession === active) closingSession = null
         }
         finalizeSession(active, finalStatus, reason)
     }
@@ -640,8 +712,7 @@ class StreamRecorder(
     private fun fetchTextSingle(active: ActiveSession, url: String, ua: String): String? = runCatching {
         if (active.stopped.get()) return null
         val req = Request.Builder().url(url).header("User-Agent", ua).build()
-        val resp = executeCall(active, req) ?: return null
-        resp.use { r ->
+        withCall(active, req) { r ->
             if (!r.isSuccessful) null else r.body?.string()
         }
     }.getOrNull()
@@ -649,10 +720,9 @@ class StreamRecorder(
     private fun fetchBytesToFile(active: ActiveSession, url: String, ua: String, dest: File): Long? = runCatching {
         if (active.stopped.get()) return null
         val req = Request.Builder().url(url).header("User-Agent", ua).build()
-        val resp = executeCall(active, req) ?: return null
-        resp.use { r ->
-            if (!r.isSuccessful) return null
-            val body = r.body ?: return null
+        withCall(active, req) { r ->
+            if (!r.isSuccessful) return@withCall null
+            val body = r.body ?: return@withCall null
             var total = 0L
             BufferedOutputStream(FileOutputStream(dest), 32 * 1024).use { out ->
                 val buf = ByteArray(32 * 1024)
@@ -667,7 +737,7 @@ class StreamRecorder(
             }
             if (active.stopped.get()) {
                 dest.delete()
-                return null
+                return@withCall null
             }
             total
         }
@@ -768,13 +838,18 @@ class StreamRecorder(
                         out.write(buffer, offset, length)
                         segBytes += length.toLong()
                     }
+                    if (position >= 0L) position += length.toLong()
                     return
                 }
                 // Segmento já estava aberto antes da gravação começar: descarta para não gerar trecho quebrado.
-                if (recorder.isKnownHlsSegment(uri)) return
+                if (recorder.isKnownHlsSegment(uri)) {
+                    if (position >= 0L) position += length.toLong()
+                    return
+                }
             }
             // Fluxo contínuo (MPEG-TS / arquivo progressivo)
             recorder.writeContinuous(uri, position, buffer, offset, length)
+            if (position >= 0L) position += length.toLong()
         }
 
         override fun close() {
@@ -866,6 +941,16 @@ class StreamRecorder(
         private fun looksLikeDashUrl(url: String): Boolean {
             val path = url.substringBefore('?').substringBefore('#').lowercase()
             return path.endsWith(".mpd")
+        }
+
+        internal fun detectSeparateAudioHls(text: String): Boolean {
+            for (raw in text.lineSequence()) {
+                val upper = raw.trim().uppercase()
+                if (upper.startsWith("#EXT-X-MEDIA") && upper.contains("TYPE=AUDIO") && upper.contains("URI=")) {
+                    return true
+                }
+            }
+            return false
         }
 
         internal fun detectProtectedManifest(text: String): Boolean {

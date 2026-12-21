@@ -8,6 +8,7 @@ import android.net.Uri
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -304,6 +305,177 @@ class StreamRecorderTest {
         assertTrue(bgRes.getBoolean("ok"))
         assertTrue(doneLatch.await(5, TimeUnit.SECONDS))
         server.shutdown()
+    }
+
+    @Test
+    fun `se await do stop expirar isActive continua true ate thread terminar e evento final so sai apos fechar resposta`() {
+        val bodyClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val releaseRead = CountDownLatch(1)
+        val readingStarted = CountDownLatch(1)
+        val finalizedAfterClose = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val blockingClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val rawBody = object : okhttp3.ResponseBody() {
+                    override fun contentType() = null
+                    override fun contentLength() = -1L
+                    override fun source(): okio.BufferedSource {
+                        val s = object : okio.Source {
+                            private var sent = false
+                            override fun read(sink: okio.Buffer, byteCount: Long): Long {
+                                if (!sent) {
+                                    sent = true
+                                    val pkt = ByteArray(188) { idx -> if (idx == 0) 0x47 else 0x11 }
+                                    sink.write(pkt)
+                                    return 188L
+                                }
+                                readingStarted.countDown()
+                                releaseRead.await(3, TimeUnit.SECONDS)
+                                return -1L
+                            }
+                            override fun timeout() = okio.Timeout.NONE
+                            override fun close() { bodyClosed.set(true) }
+                        }
+                        return s.buffer()
+                    }
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(rawBody)
+                    .build()
+            }
+            .build()
+
+        val doneLatch = CountDownLatch(1)
+        val recorder = StreamRecorder(context, blockingClient) { _, body ->
+            if (body.contains("\"stopped\"")) {
+                finalizedAfterClose.set(bodyClosed.get())
+                doneLatch.countDown()
+            }
+        }
+        val res = recorder.startBackground("slow1", "http://prov.invalid/live.ts", "UA", "internal", "Slow", 10L * 1024 * 1024, 1024L * 1024)
+        assertTrue(res.getBoolean("ok"))
+        assertTrue(readingStarted.await(3, TimeUnit.SECONDS))
+
+        // `awaitTimeoutMs = 40`: expira antes da thread soltar `releaseRead`, logo `isActive()` NÃO pode liberar!
+        val stopEarly = recorder.stop("stopped", "user", awaitTimeoutMs = 40L)
+        assertEquals("stopping", stopEarly?.getString("status"))
+        assertTrue(recorder.isActive())
+
+        // Agora libera a thread de leitura: resposta fecha, evento final dispara e `isActive()` cai para falso.
+        releaseRead.countDown()
+        assertTrue(doneLatch.await(3, TimeUnit.SECONDS))
+        Thread.sleep(30)
+        assertTrue(finalizedAfterClose.get())
+        assertFalse(recorder.isActive())
+        RecordingStorage.deletePath(context, res.getString("path"))
+    }
+
+    @Test
+    fun `TapDataSink avanca position em leitura sequencial aberta no meio do VOD sem disparar seek_interrupt`() {
+        val payload = ByteArray(564) { idx -> if (idx % 188 == 0) 0x47 else 0x2a }
+        val upstreamFactory = DataSource.Factory {
+            object : DataSource {
+                private val input = ByteArrayInputStream(payload)
+                private var currentUri: Uri? = null
+                override fun addTransferListener(transferListener: TransferListener) {}
+                override fun open(dataSpec: DataSpec): Long {
+                    currentUri = dataSpec.uri
+                    return payload.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    input.read(buffer, offset, length)
+                override fun getUri(): Uri? = currentUri
+                override fun close() { input.close() }
+            }
+        }
+        val events = ArrayList<String>()
+        val recorder = StreamRecorder(context, OkHttpClient()) { _, body -> events += body }
+        val startRes = recorder.startActiveTap("vodmid", "internal", "VodMeio", 10L * 1024 * 1024, 1024L * 1024)
+        assertTrue(startRes.getBoolean("ok"))
+
+        val ds = recorder.wrapDataSourceFactory(upstreamFactory).createDataSource()
+        ds.open(DataSpec(Uri.parse("http://prov.invalid/movie/1.ts"), 188L, -1L))
+        val chunk = ByteArray(188)
+        while (ds.read(chunk, 0, chunk.size) >= 0) {}
+        ds.close()
+        val stopRes = recorder.stop("completed", null)!!
+        assertEquals("completed", stopRes.getString("status"))
+        assertEquals(payload.size.toLong(), stopRes.getLong("sizeBytes"))
+        assertFalse("events=$events", events.any { it.contains("\"reason\":\"seek_interrupt\"") })
+        assertTrue(RecordingStorage.deletePath(context, startRes.getString("path")))
+    }
+
+    @Test
+    fun `HLS recusa audio separado e interrompe ao trocar de variante para nao misturar segmentos`() {
+        // 1. Master com #EXT-X-MEDIA TYPE=AUDIO,URI=... é recusado.
+        val sepManifest = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"PT\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO=\"aac\"\nvideo.m3u8\n"
+        assertTrue(StreamRecorder.detectSeparateAudioHls(sepManifest))
+        val recSep = StreamRecorder(context, OkHttpClient()) { _, _ -> }
+        recSep.onHlsManifest("http://prov.invalid/master.m3u8", sepManifest)
+        val sepRes = recSep.startActiveTap("sep", "internal", "SepAudio", 10L * 1024 * 1024, 1024L * 1024)
+        assertFalse(sepRes.getBoolean("ok"))
+        assertEquals("hls_separate_audio", sepRes.getString("error"))
+
+        // 2. Troca de variante (playlist A -> playlist B) interrompe mantendo só a variante A íntegra.
+        val m720 = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nhttp://prov.invalid/720_0.ts\n"
+        val m1080 = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nhttp://prov.invalid/1080_1.ts\n"
+        val seg = ByteArray(188) { idx -> if (idx == 0) 0x47 else 0x77 }
+        val map = mapOf(
+            "http://prov.invalid/720.m3u8" to m720.toByteArray(),
+            "http://prov.invalid/1080.m3u8" to m1080.toByteArray(),
+            "http://prov.invalid/720_0.ts" to seg,
+            "http://prov.invalid/1080_1.ts" to seg,
+        )
+        val upstreamFactory = DataSource.Factory {
+            object : DataSource {
+                private var input: ByteArrayInputStream? = null
+                private var currentUri: Uri? = null
+                override fun addTransferListener(transferListener: TransferListener) {}
+                override fun open(dataSpec: DataSpec): Long {
+                    currentUri = dataSpec.uri
+                    val bytes = map[dataSpec.uri.toString()] ?: ByteArray(0)
+                    input = ByteArrayInputStream(bytes)
+                    return bytes.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    input?.read(buffer, offset, length) ?: -1
+                override fun getUri(): Uri? = currentUri
+                override fun close() { input?.close() }
+            }
+        }
+        val recAbr = StreamRecorder(context, OkHttpClient()) { _, _ -> }
+        val wrapped = recAbr.wrapDataSourceFactory(upstreamFactory)
+        val buf = ByteArray(512)
+        for (u in listOf("http://prov.invalid/720.m3u8", "http://prov.invalid/1080.m3u8")) {
+            val d = wrapped.createDataSource()
+            d.open(DataSpec(Uri.parse(u)))
+            while (d.read(buf, 0, buf.size) >= 0) {}
+            d.close()
+        }
+        val abrRes = recAbr.startActiveTap("abr", "internal", "AbrCanal", 10L * 1024 * 1024, 1024L * 1024)
+        assertTrue(abrRes.getBoolean("ok"))
+        val d0 = wrapped.createDataSource()
+        d0.open(DataSpec(Uri.parse("http://prov.invalid/720_0.ts")))
+        while (d0.read(buf, 0, buf.size) >= 0) {}
+        d0.close()
+        val d1 = wrapped.createDataSource()
+        d1.open(DataSpec(Uri.parse("http://prov.invalid/1080_1.ts")))
+        while (d1.read(buf, 0, buf.size) >= 0) {}
+        d1.close()
+        Thread.sleep(60)
+        assertFalse(recAbr.isActive())
+        val playlistFile = File(File(RecordingStorage.resolveRoot(context, "internal").dir, "abrcanal_abr_hls"), "index.m3u8")
+        if (playlistFile.exists()) {
+            val text = playlistFile.readText()
+            assertTrue(text.contains("seg_00000.ts"))
+            assertFalse(text.contains("seg_00001.ts"))
+            RecordingStorage.deletePath(context, playlistFile.absolutePath)
+        }
     }
 
     @Test
