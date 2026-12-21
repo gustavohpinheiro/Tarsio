@@ -36,6 +36,8 @@ pub struct Fetched {
     pub provider_epg_url: Option<String>,
     pub warnings: usize,
     pub incomplete: bool,
+    /// Contagem de conexões da conta Xtream (`active_cons`, `max_connections`) lida na autenticação.
+    pub xtream_connections: Option<(i64, i64)>,
 }
 
 fn percent_encode(seg: &str) -> String {
@@ -111,6 +113,7 @@ pub fn from_m3u_bytes(source: &Source, bytes: &[u8]) -> Fetched {
         provider_epg_url,
         warnings: p.warnings,
         incomplete: p.incomplete || iptv_core::m3u::invalid_payload_prefix(bytes),
+        xtream_connections: None,
     }
 }
 
@@ -157,6 +160,7 @@ fn fetch_xtream(
     if !auth.is_authenticated() {
         return Err(RuntimeError::AuthFailed);
     }
+    let xtream_connections = auth.user_info.active_cons.zip(auth.user_info.max_connections);
     check(cancel)?;
 
     let mut names = std::collections::HashMap::new();
@@ -231,6 +235,7 @@ fn fetch_xtream(
         provider_epg_url,
         warnings: 0,
         incomplete: false,
+        xtream_connections,
     })
 }
 

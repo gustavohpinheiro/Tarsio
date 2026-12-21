@@ -65,6 +65,10 @@ export interface PlayerAdapter {
   duration(): number;
   /** Percentual informado pelo AVPlay durante buffer, quando disponível. */
   bufferPercent?(): number | null;
+  /** Estado atual do buffer (segundos à frente e alvo configurado), quando disponível. */
+  bufferInfo?(): { aheadSec?: number; targetSec?: number; percent?: number | null } | null;
+  /** Fala de legenda ativa em tempo real no adaptador nativo (Android Media3). */
+  liveSubtitleAt?(effectivePositionMs: number): string;
   tracks(): TrackInfo[];
   subtitleCues?(positionMs: number): import('../core/subtitles').SubtitleCue[];
   videoQuality?(): VideoQuality | null;
@@ -142,7 +146,7 @@ export function sniffBytes(b: Uint8Array): 'hls' | 'ts' | 'file' {
   return 'file';
 }
 
-export interface VideoQuality { width: number; height: number; hdr?: boolean; codec?: string; bitrate?: number }
+export interface VideoQuality { width: number; height: number; hdr?: boolean; codec?: string; bitrate?: number; droppedFrames?: number; totalFrames?: number }
 
 export type VideoRules = Pick<import('../types').EngineApi, 'video_resolution' | 'video_codec' | 'video_hdr' | 'video_layout'>;
 export function videoLayout(core: VideoRules, r: Rect, mode: AspectMode, width = 0, height = 0, sar: number | null = null, automatic = false): { rect: Rect; avplay_method: string; object_fit: string } {

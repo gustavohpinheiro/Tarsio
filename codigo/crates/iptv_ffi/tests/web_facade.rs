@@ -1897,3 +1897,75 @@ fn cancelamento_cedo_de_montagem_obsoleta_converge_sem_vazar_web_dups() {
     assert!(e.wait_idle(20_000));
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 400);
 }
+
+#[test]
+fn xtream_account_info_volta_pela_fachada_sem_nova_consulta_ao_provedor() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtOrd};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _ = listener.set_nonblocking(true);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let srv = std::thread::spawn(move || {
+        while !stop_srv.load(AtOrd::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            hits_srv.fetch_add(1, AtOrd::Relaxed);
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let body: String = if req.contains("action=get_live_categories") {
+                r#"[{"category_id":"1","category_name":"Canais"}]"#.into()
+            } else if req.contains("action=get_live_streams") {
+                r#"[{"num":1,"name":"Canal Um","stream_id":1,"category_id":"1"}]"#.into()
+            } else if req.contains("action=get_") {
+                r#"[]"#.into()
+            } else {
+                r#"{"user_info":{"auth":1,"active_cons":"2","max_connections":"2"}}"#.into()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let xt = e
+        .add_source_xtream("XT".into(), format!("http://127.0.0.1:{port}"), "u".into(), "p".into(), None, None)
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+    let after_sync_hits = hits.load(AtOrd::Relaxed);
+    stop.store(true, AtOrd::Relaxed);
+    let _ = srv.join();
+
+    let info = json(&e, "xtream_account_info", "[]");
+    assert_eq!(info[&xt]["max"], 2);
+    assert_eq!(info[&xt]["active"], 2);
+    assert!(info[&xt]["checkedAt"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(hits.load(AtOrd::Relaxed), after_sync_hits);
+
+    let now = info[&xt]["checkedAt"].as_i64().unwrap_or(0) + 10;
+    assert_eq!(
+        call(&e, "connection_limit_explains", &format!(r#"["auth",2,2,{},{now},false]"#, info[&xt]["checkedAt"])),
+        "b1"
+    );
+    assert_eq!(
+        call(&e, "connection_limit_explains", &format!(r#"["auth",2,2,{},{now},true]"#, info[&xt]["checkedAt"])),
+        "b0"
+    );
+    assert_eq!(
+        call(&e, "connection_limit_explains", &format!(r#"["unknown",2,2,{},{now},false]"#, info[&xt]["checkedAt"])),
+        "b0"
+    );
+}

@@ -98,6 +98,26 @@ impl Engine {
         Ok(iptv_core::diagnostics::diagnostic_key(&evidence).to_owned())
     }
 
+    /// Indica se o limite de conexões conhecido explica uma falha antes da reprodução iniciar.
+    pub fn connection_limit_explains(
+        &self,
+        diagnosis: &str,
+        max: u32,
+        active: u32,
+        checked_at: f64,
+        now: f64,
+        has_played: bool,
+    ) -> bool {
+        iptv_core::diagnostics::connection_limit_explains(
+            diagnosis,
+            max,
+            active,
+            checked_at as i64,
+            now as i64,
+            has_played,
+        )
+    }
+
     pub fn buffer_timeout_seconds(&self, buffer_ms: u32) -> u32 {
         iptv_core::playback::buffer_timeout_seconds(buffer_ms)
     }

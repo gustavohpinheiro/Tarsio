@@ -4,7 +4,7 @@ import { Core } from '../core/engine';
 import { readCoreAudio, sanitizeAudio, type AudioPrefs } from '../core/audio';
 import { migrateAudioToCore } from '../core/audio-migration';
 import { diagnosticKey } from '../core/errors';
-import { ConnectionWarnings, rememberChannelFormat } from '../core/format-memory';
+import { ConnectionWarnings, rememberChannelFormat, sourceIdOfItem } from '../core/format-memory';
 import { MaintenanceStamp } from '../core/maintenance-stamp';
 import { autoRefreshDelay, nextMaintenanceCheck } from '../core/boot-delay';
 import { bootMeasure, bootStart, bootTime, setBootStage, subscribeBootStages } from '../core/boot-metrics';
@@ -168,6 +168,25 @@ export class App implements Ctx {
   private playingNow: () => boolean = () => false;
   private prefetchWasPlaying = false;
   private sourcesKey = '';
+  private xtreamAccountsCache: { rev: string; map: Record<string, { max: number; active: number; checkedAt: number }> } | null = null;
+
+  private xtreamAccounts(): Record<string, { max: number; active: number; checkedAt: number }> {
+    const rev = isThinShell()
+      ? (this.core.raw.catalog_epoch?.() ?? String(this.core.snapshot().sources.length))
+      : String(this.store.revision('xtream_account_info'));
+    if (this.xtreamAccountsCache?.rev === rev) return this.xtreamAccountsCache.map;
+    let map: Record<string, { max: number; active: number; checkedAt: number }> = {};
+    if (isThinShell()) {
+      const raw = this.core.raw.xtream_account_info?.();
+      if (raw) {
+        try { map = JSON.parse(raw) as typeof map; } catch { map = {}; }
+      }
+    } else {
+      map = this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {});
+    }
+    this.xtreamAccountsCache = { rev, map };
+    return map;
+  }
 
   /** Quando a reprodução começa, nenhum pedido de pré-busca (provedor ou imagem) pode continuar competindo com o vídeo. */
   private syncPlaying(): void {
@@ -408,7 +427,7 @@ export class App implements Ctx {
       audio: () => this.audioPrefs(),
       onAspectChanged: (aspect) => this.savePrefs({ aspect }),
       formatFor: (id) => {
-        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return null;
         const p = this.prefs();
         const value = this.core.raw.xtream_preferred_format?.(p.xtreamFormats?.[source.id], p.xtreamChannelFormats?.[id]);
@@ -416,16 +435,20 @@ export class App implements Ctx {
       },
       onFormatWorking: (id, format) => {
         if (this.core.raw.anonymous?.()) return;
-        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return;
         const p = this.prefs();
         const updated = rememberChannelFormat(this.core.raw, p.xtreamChannelFormats, id, format, p.xtreamFormats?.[source.id] ?? 'ts');
         if (updated) this.savePrefs({ xtreamChannelFormats: updated });
       },
-      onOpenLive: (id) => {
-        const source = this.core.snapshot().sources.filter(s => s.kind === 'xtream' && id.startsWith(s.id + ':')).sort((a, b) => b.id.length - a.id.length)[0];
+      connectionInfoFor: (id) => {
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
+        return source ? this.xtreamAccounts()[source.id] : undefined;
+      },
+      onBeforeOpen: (id) => {
+        const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return;
-        const info = this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {})[source.id];
+        const info = this.xtreamAccounts()[source.id];
         if (info && this.connectionWarnings.shouldWarn(source.id, info, this.nowSec())) this.toast(tr('player.connection_limit', info.max));
       },
       // AVPlay desenha em coordenadas reais da tela; o <video> do HTML5 já fica no palco escalado por CSS

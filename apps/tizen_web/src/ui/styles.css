@@ -2525,3 +2525,81 @@ body.anonymous .anonymous-badge { display: inline; font-size: 13px; color: var(-
 .player-pause-btn svg {
   margin-right: 10px;
 }
+
+.mini-guide {
+  position: absolute;
+  top: 44px;
+  left: 44px;
+  bottom: 44px;
+  width: 620px;
+  z-index: 15;
+  background: var(--overlay-bg);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+.mini-guide-head {
+  font-size: 30px;
+  font-weight: 700;
+  margin-bottom: 14px;
+  color: var(--accent);
+}
+.mini-guide-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.mini-guide-row {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 3px solid transparent;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+}
+.mini-guide-row.current .mg-name {
+  color: var(--accent);
+}
+.mini-guide-row.focus {
+  transform: none;
+  background: var(--raised);
+  border-color: var(--accent);
+}
+body.theme-light .mini-guide-row.focus {
+  border-color: var(--focus-ring);
+}
+.mini-guide-row .mg-num {
+  width: 64px;
+  flex: none;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--accent);
+  text-align: right;
+  margin-right: 14px;
+}
+.mini-guide-row .mg-info {
+  flex: 1;
+  min-width: 0;
+}
+.mini-guide-row .mg-name {
+  font-size: 24px;
+  font-weight: 600;
+}
+.mini-guide-row .mg-epg {
+  font-size: 19px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.mini-guide-row .mg-bar {
+  margin-top: 6px;
+}
+.mini-guide-hint {
+  margin-top: 10px;
+  font-size: 19px;
+  color: var(--muted);
+}

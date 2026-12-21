@@ -25,7 +25,7 @@ interface HlsLike {
   destroy(): void;
   on(ev: string, cb: (...a: unknown[]) => void): void;
   currentLevel?: number;
-  levels?: { bitrate?: number }[];
+  levels?: { bitrate?: number; videoCodec?: string; codecs?: string }[];
   audioTracks: { name?: string; lang?: string }[];
   audioTrack: number;
   subtitleTracks: { name?: string; lang?: string }[];
@@ -332,16 +332,29 @@ export class Html5Adapter implements PlayerAdapter {
     if (this.video) this.video.currentTime = Math.max(0, ms / 1000);
   }
 
-  /** Estimativa por buffered contra o alvo do buffer (sem eventos próprios: só é lida pela tela, com limite de frequência). */
-  bufferPercent(): number | null {
+  private bufferedAheadSec(): number | undefined {
     const v = this.video;
-    if (!v || (this.state !== 'loading' && this.state !== 'buffering')) return null;
+    if (!v) return undefined;
     let ahead = 0;
     const b = v.buffered;
+    if (!b) return undefined;
     for (let i = 0; i < b.length; i++) {
       if (b.start(i) <= v.currentTime + 0.5 && b.end(i) >= v.currentTime) ahead = b.end(i) - v.currentTime;
     }
-    return estimateBufferPercent(ahead, this.bufferTargetSec);
+    return ahead;
+  }
+
+  /** Estimativa por buffered contra o alvo do buffer (sem eventos próprios: só é lida pela tela, com limite de frequência). */
+  bufferPercent(): number | null {
+    if (this.state !== 'loading' && this.state !== 'buffering') return null;
+    const ahead = this.bufferedAheadSec();
+    return ahead === undefined ? null : estimateBufferPercent(ahead, this.bufferTargetSec);
+  }
+
+  bufferInfo() {
+    const aheadSec = this.bufferedAheadSec();
+    if (aheadSec === undefined && !this.bufferTargetSec) return null;
+    return { aheadSec, targetSec: this.bufferTargetSec, percent: this.bufferPercent() };
   }
 
   position(): number {
@@ -356,8 +369,21 @@ export class Html5Adapter implements PlayerAdapter {
   videoQuality() {
     const v = this.video;
     const level = this.hls?.currentLevel;
-    const bitrate = typeof level === 'number' && level >= 0 ? this.hls?.levels?.[level]?.bitrate : undefined;
-    return v && v.videoWidth && v.videoHeight ? { width: v.videoWidth, height: v.videoHeight, bitrate } : null;
+    const hlsLevel = typeof level === 'number' && level >= 0 ? this.hls?.levels?.[level] : undefined;
+    const bitrate = hlsLevel?.bitrate;
+    const rawCodec = hlsLevel?.videoCodec || hlsLevel?.codecs || '';
+    const codec = rawCodec ? this.core.video_codec(rawCodec) || rawCodec : undefined;
+    const pq = (v as unknown as { getVideoPlaybackQuality?: () => { droppedVideoFrames?: number; totalVideoFrames?: number }; webkitDroppedFrameCount?: number } | null);
+    const q = pq?.getVideoPlaybackQuality?.();
+    const droppedFrames = typeof q?.droppedVideoFrames === 'number'
+      ? q.droppedVideoFrames
+      : typeof pq?.webkitDroppedFrameCount === 'number'
+        ? pq.webkitDroppedFrameCount
+        : undefined;
+    const totalFrames = typeof q?.totalVideoFrames === 'number' ? q.totalVideoFrames : undefined;
+    return v && v.videoWidth && v.videoHeight
+      ? { width: v.videoWidth, height: v.videoHeight, bitrate, codec, droppedFrames, totalFrames }
+      : null;
   }
 
   /** Lê cues já disponíveis, inclusive futuras, para antecipar legendas. */
