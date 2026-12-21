@@ -258,6 +258,8 @@ pub struct MultiSourceScope<'a> {
     pub rated_count_hint: Option<usize>,
     /// Dica opcional pré-aquecida em segundo plano: maior `rating10` existente na fonte (pula faixas vazias no topo de `imdb_ratings`).
     pub rated_max_r10: Option<u16>,
+    /// Quando verdadeiro, não preenche a parte sem nota (usado na mesclagem global por nota entre fontes).
+    pub rated_only: bool,
 }
 
 /// Linha de duplicata gravada em lote na tabela `web_dups`.
@@ -883,6 +885,41 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     fn page_scoped<T>(
         &self,
+        profile_id: Option<i64>,
+        kind: CategoryKind,
+        cols: (&str, usize),
+        source_id: &str,
+        category: Option<&str>,
+        start: Start<'_>,
+        limit: usize,
+        allow_locked: bool,
+        opts: PageOpts,
+        allowed_categories: Option<&[String]>,
+        scope: &MultiSourceScope<'_>,
+        map: fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<(Vec<T>, Option<Cursor>)> {
+        let rows = self.page_scoped_items(
+            profile_id,
+            kind,
+            cols,
+            source_id,
+            category,
+            start,
+            limit,
+            allow_locked,
+            opts,
+            allowed_categories,
+            scope,
+            map,
+        )?;
+        let last = rows.last().map(|(_, c)| *c);
+        let items = rows.into_iter().map(|(it, _)| it).collect();
+        Ok((items, last))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn page_scoped_items<T>(
+        &self,
         _profile_id: Option<i64>,
         kind: CategoryKind,
         (cols, ncols): (&str, usize),
@@ -895,7 +932,7 @@ impl Store {
         allowed_categories: Option<&[String]>,
         scope: &MultiSourceScope<'_>,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<(Vec<T>, Option<Cursor>)> {
+    ) -> Result<Vec<(T, Cursor)>> {
         if let Some(cat) = category {
             if !allow_locked && (self.is_locked(source_id, kind, cat)? || scope.extra_locked_categories.iter().any(|x| x == cat)) {
                 return Err(StoreError::Locked);
@@ -903,7 +940,7 @@ impl Store {
         }
         let has_ratings = if opts.joined() && kind != CategoryKind::Live { self.has_ratings_of(kind)? } else { false };
         if opts.min_rating10 > 0 && kind != CategoryKind::Live && !has_ratings {
-            return Ok((Vec::new(), None));
+            return Ok(Vec::new());
         }
         let has_blocked = self.has_blocked_categories(source_id, kind, allow_locked)?;
         let table = table_of(kind);
@@ -1072,13 +1109,10 @@ impl Store {
             Ok((item, cur))
         })?;
         let mut items = Vec::new();
-        let mut last = None;
         for row in rows {
-            let (item, cur) = row?;
-            items.push(item);
-            last = Some(cur);
+            items.push(row?);
         }
-        Ok((items, last))
+        Ok(items)
     }
 
     /// Paginação por nota conduzida pelos índices `(kind, rating10 DESC, votes DESC, k)` e `(source_id, generation, rkey, position)`
@@ -1098,7 +1132,7 @@ impl Store {
         scope: &MultiSourceScope<'_>,
         has_blocked: bool,
         map: fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Option<(Vec<T>, Option<Cursor>)>> {
+    ) -> Result<Option<Vec<(T, Cursor)>>> {
         let table = table_of(kind);
         let kind_s = cat_kind_str(kind);
         let rk = if kind == CategoryKind::Vod { 'm' } else { 's' };
@@ -1136,8 +1170,7 @@ impl Store {
             Ok((af, es))
         };
 
-        let mut items: Vec<T> = Vec::with_capacity(limit);
-        let mut last: Option<Cursor> = None;
+        let mut items: Vec<(T, Cursor)> = Vec::with_capacity(limit);
         let mut unrated_offset: usize = 0;
 
         if matches!(start, Start::After(Some(Cursor::Pos(_)))) {
@@ -1232,16 +1265,14 @@ impl Store {
                         Ok((item, Cursor::Rating { nulls: 0, neg_rating: -r10, neg_votes: -votes, pos: p }))
                     })?;
                     for row in rows {
-                        let (it, cur) = row?;
-                        items.push(it);
-                        last = Some(cur);
+                        items.push(row?);
                     }
                 }
             }
 
             // 1b: notas/votos estritamente menores; testa uma janela curta em `imdb_ratings` primeiro (caso comum ~1 ms)
             // e, se for esparso/fim da cauda (< limit em 1000 linhas IMDb), cai na varredura ordenada por `idx_*_rkey` (evita varrer 280 mil linhas do IMDb).
-            const IMDB_WIN: i64 = 1_000;
+            const IMDB_WIN: i64 = 2_500;
             let scan_bounds: Vec<(&str, Vec<rusqlite::types::Value>)> = match after_rated {
                 None => match scope.rated_max_r10 {
                     Some(mr) => vec![("AND r.rating10 <= ?5", vec![i64::from(mr).into()])],
@@ -1257,7 +1288,6 @@ impl Store {
                     break;
                 }
                 let saved_len = items.len();
-                let saved_last = last;
                 let mut args: Vec<rusqlite::types::Value> = vec![
                     source_id.to_string().into(),
                     gen.into(),
@@ -1299,8 +1329,7 @@ impl Store {
                     if cur_rv.is_some_and(|rv| rv != (r10, votes)) {
                         bucket.sort_unstable_by_key(|x| x.1);
                         for (it, _, cur) in bucket.drain(..) {
-                            items.push(it);
-                            last = Some(cur);
+                            items.push((it, cur));
                             if items.len() >= limit {
                                 full = true;
                                 break;
@@ -1340,42 +1369,64 @@ impl Store {
                         if !bucket.is_empty() {
                             bucket.sort_unstable_by_key(|x| x.1);
                             for (it, _, cur) in bucket {
-                                items.push(it);
-                                last = Some(cur);
+                                items.push((it, cur));
                                 if items.len() >= limit {
                                     break;
                                 }
                             }
                         }
                     } else {
-                        // Caso esparso/cauda: varre pela fonte em ordem de `rkey` (índice cobrindo `id`/`position`) e só expande `{cols}` nos 30 escolhidos.
+                        // Caso esparso/cauda: varre pela fonte em ordem de `rkey` (índice cobrindo `position`) e só expande `{cols}` nos 30 escolhidos.
                         drop(bucket);
                         items.truncate(saved_len);
-                        last = saved_last;
                         let rem = (limit - items.len()) as i64;
                         let mut bargs = args;
                         bargs.push(rem.into());
                         let rem_p = bargs.len();
-                        let sql_b = format!(
-                            "WITH best AS MATERIALIZED (
-                                SELECT ch.id AS wid, ch.position AS wpos, r.rating10 AS wr10, r.votes AS wvotes
-                                FROM {table} ch {rkey_idx}
-                                CROSS JOIN imdb_ratings r
-                                WHERE ch.source_id = ?1 AND ch.generation = ?2
-                                  AND ch.rkey IS NOT NULL AND ch.rkey != ''
-                                  AND r.kind = '{rk}' AND r.k = ch.rkey
-                                  AND (?3 = 0 OR r.rating10 >= ?3)
-                                  {bound_sql}
-                                  {cat_filter} {cat_block} {af} {es}
-                                ORDER BY r.rating10 DESC, r.votes DESC, ch.position ASC
-                                LIMIT ?{rem_p}
-                             )
-                             SELECT {cols}, best.wpos, best.wr10, best.wvotes
-                             FROM best
-                             CROSS JOIN {table} ch
-                             WHERE ch.source_id = ?1 AND ch.generation = ?2 AND ch.id = best.wid
-                             ORDER BY best.wr10 DESC, best.wvotes DESC, best.wpos ASC"
-                        );
+                        let covering = category.is_none() && allowed_categories.is_none() && !has_blocked;
+                        let sql_b = if covering {
+                            format!(
+                                "WITH best AS MATERIALIZED (
+                                    SELECT ch.position AS wpos, r.rating10 AS wr10, r.votes AS wvotes
+                                    FROM {table} ch {rkey_idx}
+                                    CROSS JOIN imdb_ratings r
+                                    WHERE ch.source_id = ?1 AND ch.generation = ?2
+                                      AND ch.rkey IS NOT NULL AND ch.rkey != ''
+                                      AND r.kind = '{rk}' AND r.k = ch.rkey
+                                      AND (?3 = 0 OR r.rating10 >= ?3)
+                                      {bound_sql}
+                                      {es}
+                                    ORDER BY r.rating10 DESC, r.votes DESC, ch.position ASC
+                                    LIMIT ?{rem_p}
+                                 )
+                                 SELECT {cols}, best.wpos, best.wr10, best.wvotes
+                                 FROM best
+                                 CROSS JOIN {table} ch {pos_idx}
+                                 WHERE ch.source_id = ?1 AND ch.generation = ?2 AND ch.position = best.wpos
+                                 ORDER BY best.wr10 DESC, best.wvotes DESC, best.wpos ASC"
+                            )
+                        } else {
+                            format!(
+                                "WITH best AS MATERIALIZED (
+                                    SELECT ch.id AS wid, ch.position AS wpos, r.rating10 AS wr10, r.votes AS wvotes
+                                    FROM {table} ch {rkey_idx}
+                                    CROSS JOIN imdb_ratings r
+                                    WHERE ch.source_id = ?1 AND ch.generation = ?2
+                                      AND ch.rkey IS NOT NULL AND ch.rkey != ''
+                                      AND r.kind = '{rk}' AND r.k = ch.rkey
+                                      AND (?3 = 0 OR r.rating10 >= ?3)
+                                      {bound_sql}
+                                      {cat_filter} {cat_block} {af} {es}
+                                    ORDER BY r.rating10 DESC, r.votes DESC, ch.position ASC
+                                    LIMIT ?{rem_p}
+                                 )
+                                 SELECT {cols}, best.wpos, best.wr10, best.wvotes
+                                 FROM best
+                                 CROSS JOIN {table} ch
+                                 WHERE ch.source_id = ?1 AND ch.generation = ?2 AND ch.id = best.wid
+                                 ORDER BY best.wr10 DESC, best.wvotes DESC, best.wpos ASC"
+                            )
+                        };
                         let mut sb = self.conn.prepare_cached(&sql_b)?;
                         let rows_b = sb.query_map(rusqlite::params_from_iter(bargs), |r| {
                             let item = map(r)?;
@@ -1385,17 +1436,15 @@ impl Store {
                             Ok((item, Cursor::Rating { nulls: 0, neg_rating: -r10, neg_votes: -votes, pos: p }))
                         })?;
                         for row in rows_b {
-                            let (it, cur) = row?;
-                            items.push(it);
-                            last = Some(cur);
+                            items.push(row?);
                         }
                     }
                 }
             }
         }
 
-        // Arm 2: itens sem nota (`nulls = 1`, apenas quando `min_rating10 == 0` e faltam itens para completar a página)
-        if items.len() < limit && opts.min_rating10 == 0 {
+        // Arm 2: itens sem nota (`nulls = 1`, apenas quando `min_rating10 == 0`, `!scope.rated_only` e faltam itens para completar a página)
+        if items.len() < limit && opts.min_rating10 == 0 && !scope.rated_only {
             let after_unrated = match start {
                 Start::After(Some(Cursor::Rating { nulls: 1, pos, .. })) => Some(*pos),
                 _ => None,
@@ -1443,13 +1492,11 @@ impl Store {
                 Ok((item, Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: p }))
             })?;
             for row in rows {
-                let (it, cur) = row?;
-                items.push(it);
-                last = Some(cur);
+                items.push(row?);
             }
         }
 
-        Ok(Some((items, last)))
+        Ok(Some(items))
     }
 
     /// Página por deslocamento (API antiga), só os itens.
@@ -2057,12 +2104,28 @@ impl Store {
         self.page_scoped(Some(profile_id), CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), source_id, category, start, limit, allow_locked, opts, allowed.as_deref(), scope, vod_from_row)
     }
 
+    /// Página de filmes multi-fonte por cursor devolvendo o cursor de cada linha (para mesclagem global por nota).
+    #[allow(clippy::too_many_arguments)]
+    pub fn vod_page_multi_with_cursors(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&Cursor>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool, scope: &MultiSourceScope<'_>) -> Result<Vec<(Vod, Cursor)>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Vod)?;
+        let start = match after { Some(c) => Start::After(Some(c)), None if offset > 0 => Start::Offset(offset), None => Start::After(None) };
+        self.page_scoped_items(Some(profile_id), CategoryKind::Vod, (VOD_COLS, VOD_NCOLS), source_id, category, start, limit, allow_locked, opts, allowed.as_deref(), scope, vod_from_row)
+    }
+
     /// Página de séries multi-fonte por cursor e com marcas `web_dups`.
     #[allow(clippy::too_many_arguments)]
     pub fn series_page_multi(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&Cursor>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool, scope: &MultiSourceScope<'_>) -> Result<(Vec<Series>, Option<Cursor>)> {
         let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
         let start = match after { Some(c) => Start::After(Some(c)), None if offset > 0 => Start::Offset(offset), None => Start::After(None) };
         self.page_scoped(Some(profile_id), CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), source_id, category, start, limit, allow_locked, opts, allowed.as_deref(), scope, series_from_row)
+    }
+
+    /// Página de séries multi-fonte por cursor devolvendo o cursor de cada linha (para mesclagem global por nota).
+    #[allow(clippy::too_many_arguments)]
+    pub fn series_page_multi_with_cursors(&self, profile_id: i64, source_id: &str, category: Option<&str>, after: Option<&Cursor>, offset: usize, limit: usize, opts: PageOpts, allow_locked: bool, scope: &MultiSourceScope<'_>) -> Result<Vec<(Series, Cursor)>> {
+        let allowed = self.profile_categories(profile_id, source_id, CategoryKind::Series)?;
+        let start = match after { Some(c) => Start::After(Some(c)), None if offset > 0 => Start::Offset(offset), None => Start::After(None) };
+        self.page_scoped_items(Some(profile_id), CategoryKind::Series, (SERIES_COLS, SERIES_NCOLS), source_id, category, start, limit, allow_locked, opts, allowed.as_deref(), scope, series_from_row)
     }
 
     /// Total bruto (ou filtrado por B1/nota/dups) sem `NOT EXISTS` por `tkey`.

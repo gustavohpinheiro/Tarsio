@@ -1596,6 +1596,10 @@ impl Engine {
 
     /// Série com temporadas e episódios (carregados sob demanda no Xtream).
     pub fn series_info(&self, source_id: String, series_id: String) -> Res<Option<SeriesDetails>> {
+        self.series_info_ex(source_id, series_id, false)
+    }
+
+    pub(crate) fn series_info_ex(&self, source_id: String, series_id: String, allow_locked: bool) -> Res<Option<SeriesDetails>> {
         let visible = self.rt.read(|st| st.series(&source_id, &series_id).map(|s| s.is_some_and(|s| Self::category_allowed(st, self.profile_id(), &source_id, CategoryKind::Series, s.category_id.as_deref()))))?;
         if !visible { return Ok(None); }
         let has_eps = self
@@ -1604,6 +1608,16 @@ impl Engine {
         if !has_eps {
             let _ = self.rt.load_series_info_blocking(&source_id, &series_id);
         }
+        let siblings = self
+            .versions_ex(
+                FavoriteRef {
+                    source_id: source_id.clone(),
+                    kind: MediaKind::Series,
+                    item_id: series_id.clone(),
+                },
+                allow_locked,
+            )
+            .unwrap_or_default();
         let _profile_guard = self.rt.profile_guard();
         self.rt.read(|st| {
             let pid = self.profile_id();
@@ -1611,17 +1625,61 @@ impl Engine {
                 return Ok(None);
             };
             if !Self::category_allowed(st, pid, &source_id, CategoryKind::Series, s.category_id.as_deref()) { return Ok(None); }
+            let mut sib_progress: HashMap<(u32, u32), (i64, bool, i64)> = HashMap::new();
+            for sib in &siblings {
+                if sib.source_id == source_id && sib.id == series_id {
+                    continue;
+                }
+                let Some(ss) = st.series(&sib.source_id, &sib.id)? else { continue };
+                if !Self::category_allowed(st, pid, &sib.source_id, CategoryKind::Series, ss.category_id.as_deref()) {
+                    continue;
+                }
+                if !allow_locked
+                    && ss.category_id.as_deref().is_some_and(|c| st.is_locked(&sib.source_id, CategoryKind::Series, c).unwrap_or(false))
+                {
+                    continue;
+                }
+                for se in st.episodes(&sib.source_id, &sib.id)? {
+                    if se.season == 0 || se.number == 0 {
+                        continue;
+                    }
+                    if let Some(p) = st.get_progress(pid, &sib.source_id, CategoryKind::Series, &se.id).ok().flatten() {
+                        let finished = p.duration_secs.is_some_and(|d| iptv_core::resume::finished(p.position_secs, d));
+                        sib_progress
+                            .entry((se.season, se.number))
+                            .and_modify(|cur| {
+                                if p.updated_at > cur.2 {
+                                    *cur = (p.position_secs, finished, p.updated_at);
+                                }
+                            })
+                            .or_insert((p.position_secs, finished, p.updated_at));
+                    }
+                }
+            }
             let fav = st
                 .is_favorite(pid, &source_id, CategoryKind::Series, &s.id)
                 .unwrap_or(false);
             let mut seasons: Vec<SeasonInfo> = Vec::new();
             for e in st.episodes(&source_id, &series_id)? {
-                let prog = st
+                let own_p = st
                     .get_progress(pid, &source_id, CategoryKind::Series, &e.id)
                     .ok()
-                    .flatten()
-                    .map(|p| p.position_secs)
-                    .unwrap_or(0);
+                    .flatten();
+                let sib_p = if e.season > 0 && e.number > 0 {
+                    sib_progress.get(&(e.season, e.number)).copied()
+                } else {
+                    None
+                };
+                let prog = match (own_p, sib_p) {
+                    (Some(op), Some((spos, sfin, sat))) if sat > op.updated_at => {
+                        if sfin { e.duration_secs.unwrap_or(spos) } else { spos }
+                    }
+                    (Some(op), _) => op.position_secs,
+                    (None, Some((spos, sfin, _))) => {
+                        if sfin { e.duration_secs.unwrap_or(spos) } else { spos }
+                    }
+                    (None, None) => 0,
+                };
                 let season = e.season;
                 let item = MediaItem::from_episode(e, &source_id, prog);
                 match seasons.last_mut() {
@@ -2734,27 +2792,53 @@ impl Engine {
         })
     }
 
-    /// Contagem de episódios assistidos por série (da fonte ativa).
+    /// Contagem de episódios assistidos por série (da fonte ativa, unificada entre versões por temporada+número).
     pub fn series_watch_counts(&self) -> Res<Vec<SeriesWatch>> {
         let _profile_guard = self.rt.profile_guard();
         let src = self.active_source()?;
         let pid = self.profile_id();
-        let v = self.rt.read(|st| -> Result<_, iptv_store::StoreError> {
-            let all = st.series_watch_counts(pid, &src)?;
-            let mut visible = Vec::new();
-            for entry in all {
-                let category = st.series(&src, &entry.0)?.and_then(|s| s.category_id);
-                if Self::category_allowed(st, pid, &src, CategoryKind::Series, category.as_deref()) { visible.push(entry); }
+        self.rt.read(|st| {
+            let (groups, order) = collect_watched_series_groups(st, pid, false)?;
+            let mut emitted_groups = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for (series_id, own_watched, total) in st.series_watch_counts(pid, &src)? {
+                let Some(s) = st.series(&src, &series_id)? else { continue };
+                if !series_visible(st, pid, &src, &s, false) { continue; }
+                let gkey = series_group_key(&s);
+                let watched = groups.get(&gkey).map_or(own_watched, |g| g.eps.len() as u32);
+                emitted_groups.insert(gkey);
+                out.push(SeriesWatch { series_id, watched, total });
             }
-            Ok(visible)
-        })?;
-        Ok(v.into_iter()
-            .map(|(series_id, watched, total)| SeriesWatch {
-                series_id,
-                watched,
-                total,
-            })
-            .collect())
+            let indexed = st.title_index_ready()?;
+            for gkey in order {
+                if emitted_groups.contains(&gkey) { continue; }
+                let SeriesGroupKey::Title(ref tk) = gkey else { continue };
+                let Some(g) = groups.get(&gkey) else { continue };
+                let watched = g.eps.len() as u32;
+                let mut offset = 0;
+                loop {
+                    let rows = if indexed && tk.1.chars().any(char::is_alphanumeric) {
+                        st.series_matching_title_ex(&src, &tk.1, VERSION_PAGE, offset, false)?
+                    } else {
+                        st.series_page_for_profile(pid, &src, None, offset, VERSION_PAGE, PageOpts::default(), false)?
+                    };
+                    let read = rows.len();
+                    for s in rows {
+                        if iptv_core::versions::title_key(CategoryKind::Series, &s.title, None).as_ref() != Some(tk) {
+                            continue;
+                        }
+                        if !series_visible(st, pid, &src, &s, false) {
+                            continue;
+                        }
+                        let total = st.series_episode_count(&src, &s.id)?;
+                        out.push(SeriesWatch { series_id: s.id, watched, total });
+                    }
+                    if read < VERSION_PAGE { break; }
+                    offset += VERSION_PAGE;
+                }
+            }
+            Ok(out)
+        })
     }
 
     /// Resumo local de assistidos do perfil (filmes concluídos e séries com episódios vistos,
@@ -2773,6 +2857,9 @@ impl Engine {
                 if !Self::category_allowed(st, pid, &src, CategoryKind::Vod, v.category_id.as_deref()) {
                     continue;
                 }
+                if v.category_id.as_deref().is_some_and(|c| st.is_locked(&src, CategoryKind::Vod, c).unwrap_or(false)) {
+                    continue;
+                }
                 let fav = st.is_favorite(pid, &src, CategoryKind::Vod, &v.id).unwrap_or(false);
                 let prog = st
                     .get_progress(pid, &src, CategoryKind::Vod, &v.id)
@@ -2787,23 +2874,21 @@ impl Engine {
             for (src, id) in st.watched_episode_keys_all(pid)? {
                 let Some(e) = st.episode(&src, &id)? else { continue };
                 let Some(s) = st.series(&src, &e.series_id)? else { continue };
-                if Self::category_allowed(st, pid, &src, CategoryKind::Series, s.category_id.as_deref()) {
+                if series_visible(st, pid, &src, &s, false) {
                     episode_ids.push(id);
                 }
             }
 
-            for (src, series_id, watched, total, updated_at) in st.watched_series_ordered(pid)? {
-                let Some(s) = st.series(&src, &series_id)? else { continue };
-                if !Self::category_allowed(st, pid, &src, CategoryKind::Series, s.category_id.as_deref()) {
-                    continue;
-                }
-                let fav = st.is_favorite(pid, &src, CategoryKind::Series, &s.id).unwrap_or(false);
+            let (mut groups, order) = collect_watched_series_groups(st, pid, false)?;
+            for gkey in order {
+                let Some(g) = groups.remove(&gkey) else { continue };
+                let fav = st.is_favorite(pid, &g.series.source_id, CategoryKind::Series, &g.series.id).unwrap_or(false);
                 series_counts.push(SeriesWatch {
-                    series_id: s.id.clone(),
-                    watched,
-                    total,
+                    series_id: g.series.id.clone(),
+                    watched: g.eps.len() as u32,
+                    total: g.latest_total,
                 });
-                stamped.push((updated_at, with_imdb(st, MediaItem::from_series(s, fav))));
+                stamped.push((g.latest_at, with_imdb(st, MediaItem::from_series(g.series, fav))));
             }
 
             stamped.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
@@ -3406,6 +3491,99 @@ fn with_imdb(st: &Store, mut m: MediaItem) -> MediaItem {
         m.imdb_pending = st.imdb_is_queued(kind, &m.title, m.year);
     }
     m
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+enum SeriesGroupKey {
+    Title((CategoryKind, String, i32)),
+    Raw(String, String),
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum EpCoordKey {
+    SeasonNum(u32, u32),
+    Raw(String, String),
+}
+
+struct WatchedSeriesGroup {
+    series: iptv_core::model::Series,
+    latest_at: i64,
+    latest_total: u32,
+    eps: std::collections::HashSet<EpCoordKey>,
+}
+
+fn series_visible(
+    st: &Store,
+    pid: i64,
+    source: &str,
+    s: &iptv_core::model::Series,
+    allow_locked: bool,
+) -> bool {
+    Engine::category_allowed(st, pid, source, CategoryKind::Series, s.category_id.as_deref())
+        && (allow_locked
+            || !s
+                .category_id
+                .as_deref()
+                .is_some_and(|c| st.is_locked(source, CategoryKind::Series, c).unwrap_or(false)))
+}
+
+fn series_group_key(s: &iptv_core::model::Series) -> SeriesGroupKey {
+    match iptv_core::versions::title_key(CategoryKind::Series, &s.title, None) {
+        Some(k) => SeriesGroupKey::Title(k),
+        None => SeriesGroupKey::Raw(s.source_id.clone(), s.id.clone()),
+    }
+}
+
+fn collect_watched_series_groups(
+    st: &Store,
+    pid: i64,
+    allow_locked: bool,
+) -> Result<(HashMap<SeriesGroupKey, WatchedSeriesGroup>, Vec<SeriesGroupKey>), iptv_store::StoreError> {
+    let mut series_cache: HashMap<(String, String), Option<iptv_core::model::Series>> = HashMap::new();
+    let mut groups: HashMap<SeriesGroupKey, WatchedSeriesGroup> = HashMap::new();
+    let mut order: Vec<SeriesGroupKey> = Vec::new();
+    for (src, sid, season, number, ep_id, updated_at) in st.watched_episode_coords_all(pid)? {
+        let cache_key = (src.clone(), sid.clone());
+        let s_opt = if let Some(cached) = series_cache.get(&cache_key) {
+            cached.clone()
+        } else {
+            let loaded = st
+                .series(&src, &sid)?
+                .filter(|s| series_visible(st, pid, &src, s, allow_locked));
+            series_cache.insert(cache_key, loaded.clone());
+            loaded
+        };
+        let Some(s) = s_opt else { continue };
+        let gkey = series_group_key(&s);
+        let ep_key = if season > 0 && number > 0 {
+            EpCoordKey::SeasonNum(season, number)
+        } else {
+            EpCoordKey::Raw(src.clone(), ep_id)
+        };
+        if let Some(g) = groups.get_mut(&gkey) {
+            g.eps.insert(ep_key);
+            if updated_at > g.latest_at {
+                g.latest_total = st.series_episode_count(&s.source_id, &s.id)?;
+                g.series = s;
+                g.latest_at = updated_at;
+            }
+        } else {
+            order.push(gkey.clone());
+            let total = st.series_episode_count(&s.source_id, &s.id)?;
+            let mut eps = std::collections::HashSet::new();
+            eps.insert(ep_key);
+            groups.insert(
+                gkey,
+                WatchedSeriesGroup {
+                    series: s,
+                    latest_at: updated_at,
+                    latest_total: total,
+                    eps,
+                },
+            );
+        }
+    }
+    Ok((groups, order))
 }
 
 /// Retoma só se houver progresso relevante e ainda não concluído.

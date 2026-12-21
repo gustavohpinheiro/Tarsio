@@ -30,6 +30,7 @@ export async function toggleWatched(ctx: Ctx, it: Item): Promise<boolean> {
   const ids = [it.id];
   if (it.kind === 'series') {
     const info = ctx.core.seriesInfo(it.id);
+    if (info?.seasons) ctx.resume.rememberEpisodes?.(it.id, info.seasons);
     for (const s of info?.seasons ?? []) for (const e of s.episodes) ids.push(e.id);
     if (!on) for (const eid of ctx.resume.watchedEpisodeIds(it.id)) ids.push(eid);
   }
@@ -60,11 +61,13 @@ export async function unmarkWatched(ctx: Ctx, it: Item): Promise<void> {
   const ids = new Set<string>([it.id, ...siblings]);
   const seriesKeys = [it.id, ...siblings];
   if (it.kind === 'series') {
+    const info = ctx.core.seriesInfo(it.id);
+    if (info?.seasons) ctx.resume.rememberEpisodes?.(it.id, info.seasons);
     for (const sid of seriesKeys) {
       for (const eid of ctx.resume.watchedEpisodeIds(sid)) ids.add(eid);
       for (const entry of ctx.resume.all()) if (entry.seriesId === sid || entry.id.startsWith('ep:' + sid + ':')) ids.add(entry.id);
     }
-    for (const season of ctx.core.seriesInfo(it.id)?.seasons ?? []) for (const ep of season.episodes) ids.add(ep.id);
+    for (const season of info?.seasons ?? []) for (const ep of season.episodes) ids.add(ep.id);
   }
   const rawUser = ctx.core.raw.user_json?.();
   const user = (rawUser ? JSON.parse(rawUser) : {}) as { progress?: Record<string, [number, number, number]>; recommendation_history?: Record<string, [number, number, number]> };

@@ -460,9 +460,18 @@ impl Store {
         Ok(())
     }
 
-    /// Revisão incremental de `tkey` da fonte (sobe quando `update_vod_details` muda o ano/`tkey` sem mudar `generation`).
+    /// Revisão incremental de `tkey` da fonte (sobe quando `update_vod_details` muda o ano/`tkey` com colisão).
     pub fn tkey_revision(&self, source_id: &str) -> i64 {
         self.get_setting(&format!("tkey_rev:{source_id}"))
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// Revisão local de `tkey` da fonte (sobe sempre que `update_vod_details` muda `tkey`, mesmo sem colisão).
+    pub fn tkey_local_revision(&self, source_id: &str) -> i64 {
+        self.get_setting(&format!("tkey_local_rev:{source_id}"))
             .ok()
             .flatten()
             .and_then(|s| s.parse().ok())
@@ -508,6 +517,9 @@ impl Store {
                     params![source_id, id, rkey, tkey],
                 )?;
                 if old_tkey != Some(tkey) {
+                    let lkey = format!("tkey_local_rev:{source_id}");
+                    let lprev: i64 = self.get_setting(&lkey)?.and_then(|s| s.parse().ok()).unwrap_or(0);
+                    self.set_setting(&lkey, &(lprev + 1).to_string())?;
                     let old_hits = old_tkey.is_some_and(|ot| {
                         ot != 0 && self.has_other_vod_tkey(ot, source_id, id).unwrap_or(true)
                     });
@@ -782,6 +794,47 @@ impl Store {
                 r.get::<_, u32>(3)?,
                 r.get::<_, u32>(2)?,
                 r.get::<_, i64>(4)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Quantidade de episódios já carregados para uma série (da geração atual).
+    pub fn series_episode_count(&self, source_id: &str, series_id: &str) -> Result<u32> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT COUNT(*) FROM episodes
+             WHERE source_id = ?1
+               AND generation = (SELECT generation FROM sources WHERE id = ?1)
+               AND series_id = ?2",
+        )?;
+        let n: u32 = st.query_row(params![source_id, series_id], |r| r.get(0))?;
+        Ok(n)
+    }
+
+    /// Episódios concluídos (>= 95%) do perfil em todas as fontes:
+    /// `(source_id, series_id, season, number, episode_id, updated_at)`.
+    #[allow(clippy::type_complexity)]
+    pub fn watched_episode_coords_all(
+        &self,
+        profile_id: i64,
+    ) -> Result<Vec<(String, String, u32, u32, String, i64)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT p.source_id, e.series_id, e.season, e.number, p.item_key, p.updated_at
+             FROM progress p
+             JOIN sources s ON s.id = p.source_id
+             JOIN episodes e ON e.source_id = p.source_id AND e.generation = s.generation AND e.id = p.item_key
+             WHERE p.profile_id = ?1 AND p.kind = 'series'
+               AND p.duration_secs > 0 AND p.position_secs * 100 >= p.duration_secs * 95
+             ORDER BY p.updated_at DESC, p.item_key",
+        )?;
+        let rows = st.query_map(params![profile_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, u32>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

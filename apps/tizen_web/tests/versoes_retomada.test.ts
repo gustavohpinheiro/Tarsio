@@ -239,4 +239,46 @@ describe('retomada pelo objeto (versões do mesmo título)', () => {
     expect(rs2.isWatched(raw)).toBe(false);
     expect(rs2.isWatched(vsrcB)).toBe(false);
   });
+
+  it('episódios assistidos de série unificam por temporada+número entre versões sem consultar o núcleo por cartão', () => {
+    const { rs, clock, calls } = setup();
+    const seasonsA = [{ season: 1, episodes: [{ id: 'epA1', season: 1, number: 1 }, { id: 'epA2', season: 1, number: 2 }] }];
+    const seasonsB = [{ season: 1, episodes: [{ id: 'epB1', season: 1, number: 1 }, { id: 'epB2', season: 1, number: 2 }, { id: 'epB3', season: 1, number: 3 }] }];
+
+    // S1E1 concluído em SA, S1E2 concluído em SB e S1E1 marcado à mão em SB -> dedup por (temporada, número) = 2
+    rs.rememberEpisodes('SA', seasonsA);
+    rs.rememberEpisodes('SB', seasonsB);
+    rs.save({ id: 'epA1', kind: 'episode', name: 'Ep 1', seriesId: 'SA', season: 1, number: 1 }, 590, 600);
+    clock.now = 1500;
+    rs.setEpisodeWatched('SB', 1, 1, 'epB1', true);
+    clock.now = 2000;
+    rs.save({ id: 'epB2', kind: 'episode', name: 'Ep 2', seriesId: 'SB', season: 1, number: 2 }, 590, 600);
+
+    expect(rs.watchedCount('SA')).toBe(2);
+    expect(rs.watchedCount('SB')).toBe(2);
+    expect(rs.isEpisodeWatched('SB', 1, 1, 'epB1')).toBe(true);
+    expect(rs.isEpisodeWatched('SA', 1, 2, 'epA2')).toBe(true);
+    expect(rs.isEpisodeWatched('SB', 1, 3, 'epB3')).toBe(false);
+
+    // Cartões de outras 500 séries sem dados não disparam consulta ao resolvedor
+    const before = calls.n;
+    for (let i = 0; i < 500; i++) rs.watchedCount('OUTRAS_' + i);
+    expect(calls.n).toBe(before);
+
+    // Progresso em andamento no S1E3 de SA aparece no S1E3 de SB
+    clock.now = 2500;
+    rs.save({ id: 'epA3', kind: 'episode', name: 'Ep 3', seriesId: 'SA', season: 1, number: 3 }, 180, 600);
+    expect(rs.episodeEntry('SB', 1, 3, 'epB3')?.pos).toBe(180);
+
+    // Reassistir S1E1 em SB (<95% com carimbo mais novo) tira ✓ de S1E1 e deixa em andamento
+    clock.now = 3000;
+    rs.save({ id: 'epB1', kind: 'episode', name: 'Ep 1', seriesId: 'SB', season: 1, number: 1 }, 120, 600);
+    expect(rs.isEpisodeWatched('SB', 1, 1, 'epB1')).toBe(false);
+    expect(rs.isEpisodeWatched('SA', 1, 1, 'epA1')).toBe(false);
+
+    // Desmarcar S1E2 por SB limpa epA2 e epB2 dos assistidos
+    rs.setEpisodeWatched('SB', 1, 2, 'epB2', false);
+    expect(rs.isEpisodeWatched('SA', 1, 2, 'epA2')).toBe(false);
+    expect(rs.watchedCount('SA')).toBe(1); // só epA1 continua done
+  });
 });

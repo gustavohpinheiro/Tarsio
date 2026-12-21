@@ -1206,7 +1206,17 @@ fn bench_dedup_300k_filmes() {
     eprintln!(
         "BENCH 300k (~10% rated / 280k global IMDb): rating_top={rating_10pct_top:?} unrated_jump_offset={unrated_jump:?} unrated_cursor={unrated_cursor:?} unrated_boundary_1b_2={unrated_boundary:?}"
     );
+    // Verifica intercalação global por nota entre as 2 fontes no topo da página 0:
+    // Exclusivo 200_xxx (B10, mais votos) e Exclusivo xxx (A10) empatados em nota 7.4 ordenam por votos globais
+    let top_names = names(&p10_top);
+    assert!(top_names.iter().any(|n| n.contains("200")), "topo global deve trazer itens com maior nota da fonte B10: {top_names:?}");
+    let t_10_mid = std::time::Instant::now();
+    let p10_mid = json(&e_10, "items_page_sorted", r#"["vod","",5000,30,"rating",0]"#);
+    let global_mid_offset = t_10_mid.elapsed();
+    assert_eq!(p10_mid["items"].as_array().unwrap().len(), 30);
+    assert!(p10_mid["items"][0]["imdb"].is_object());
     assert!(rating_10pct_top.as_millis() <= 150, "rating_10pct_top={rating_10pct_top:?}");
+    assert!(global_mid_offset.as_millis() <= 150, "global_mid_offset={global_mid_offset:?}");
     assert!(unrated_jump.as_millis() <= 150, "unrated_jump={unrated_jump:?}");
     assert!(unrated_cursor.as_millis() <= 150, "unrated_cursor={unrated_cursor:?}");
     assert!(unrated_boundary.as_millis() <= 150, "unrated_boundary={unrated_boundary:?}");
@@ -1896,4 +1906,224 @@ fn cancelamento_cedo_de_montagem_obsoleta_converge_sem_vazar_web_dups() {
     let _ = call(&e, "prepare_access_step", "[]");
     assert!(e.wait_idle(20_000));
     assert_eq!(json(&e, "items_page", r#"["vod","",0,10]"#)["total"], 400);
+}
+
+#[test]
+fn tkey_alterado_sem_colisao_invalida_so_a_fonte_e_detecta_par_futuro() {
+    use iptv_core::model::{Source, SourceKind, Vod};
+    use iptv_store::{Catalog, Store};
+
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let src = |id: &str| Source {
+            id: id.into(),
+            name: id.into(),
+            kind: SourceKind::Xtream,
+            url: format!("http://{id}.invalid"),
+            username: Some("u".into()),
+            secret_ref: None,
+            user_agent: None,
+            refresh_hours: None,
+        };
+        st.add_source(&src("sa")).unwrap();
+        let mut ca = Catalog::default();
+        ca.vod.push(Vod {
+            id: "va".into(),
+            source_id: "sa".into(),
+            title: "Planeta".into(),
+            cover: None,
+            plot: None,
+            year: None,
+            rating: None,
+            duration_secs: None,
+            container: None,
+            category_id: None,
+            url: "http://sa.invalid/1.mp4".into(),
+        });
+        st.refresh_source("sa", &ca).unwrap();
+    }
+
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    // Índice inicial montado enquanto Planeta não tem ano (tkey=0)
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+
+    // Enriquecimento descobre ano 2022 SEM colisão no catálogo atual (ainda há só `sa`).
+    // `tkey_local_rev:sa` deve subir para descartar `source_tkeys` cacheado de `sa`.
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        st.update_vod_details("sa", "va", (None, Some("ok"), Some(2022), None)).unwrap();
+    }
+
+    // Depois entra segunda fonte `sb` com "Planeta (2022)": precisa detectar o par e agrupar para total=1!
+    let sb_m3u = b"#EXTM3U\n#EXTINF:-1 group-title=\"Cinema\",Planeta (2022)\nhttp://sb.invalid/1.mp4\n";
+    let _sb = e.add_source_m3u_bytes("SB".into(), sb_m3u.to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    let p = json(&e, "items_page", r#"["vod","",0,10]"#);
+    assert_eq!(p["total"], 1, "par com a fonte nova precisa ser detectado após mudança prévia de tkey sem colisão: {p}");
+}
+
+#[test]
+fn ordem_global_por_nota_entre_multiplas_fontes_no_casco_fino() {
+    use iptv_ratings::{item_key, Kind as RKind, RatingRecord};
+    use iptv_store::Store;
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Cinema\",Comum (2020) HD\nhttp://a.invalid/comum.mp4\n\
+#EXTINF:-1 group-title=\"Cinema\",Alfa Baixo (2020)\nhttp://a.invalid/alfa_b.mp4\n\
+#EXTINF:-1 group-title=\"Cinema\",Alfa Medio (2020)\nhttp://a.invalid/alfa_m.mp4\n\
+#EXTINF:-1 group-title=\"Cinema\",Alfa SemNota (2020)\nhttp://a.invalid/alfa_s.mp4\n";
+    let list_b = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Cinema\",Comum (2020) 4K\nhttp://b.invalid/comum.mp4\n\
+#EXTINF:-1 group-title=\"Cinema\",Beta Topo (2021)\nhttp://b.invalid/beta_t.mp4\n\
+#EXTINF:-1 group-title=\"Cinema\",Beta Meio (2021)\nhttp://b.invalid/beta_m.mp4\n\
+#EXTINF:-1 group-title=\"Cinema\",Beta SemNota (2021)\nhttp://b.invalid/beta_s.mp4\n";
+    let a = e.add_source_m3u_bytes("A".into(), list_a.as_bytes().to_vec()).unwrap();
+    let _b = e.add_source_m3u_bytes("B".into(), list_b.as_bytes().to_vec()).unwrap();
+    e.set_active_source(a);
+    assert!(e.wait_idle(20_000));
+
+    {
+        let mut st = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+        let entries = [
+            ("Beta Topo", 2021, "tt0000001", 92u16, 1000u32),
+            ("Alfa Medio", 2020, "tt0000002", 80, 900),
+            ("Beta Meio", 2021, "tt0000003", 75, 800),
+            ("Comum", 2020, "tt0000004", 70, 700),
+            ("Alfa Baixo", 2020, "tt0000005", 50, 500),
+        ];
+        let mut records = Vec::new();
+        let mut processed = Vec::new();
+        for (title, y, imdb, r10, votes) in entries {
+            let k = item_key(title, Some(y)).unwrap();
+            records.push(RatingRecord {
+                k: "m".into(),
+                key: k.clone(),
+                imdb_id: imdb.into(),
+                rating10: r10,
+                votes,
+                confidence: 100,
+                matched_at: 1_700_000_000,
+            });
+            processed.push((RKind::Movie, k));
+        }
+        st.merge_imdb_matches(&records, &processed, 1_700_000_000).unwrap();
+    }
+
+    let _ = call(&e, "prepare_access_step", "[]");
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "prepare_access_step", "[]"), "b1");
+
+    // Ordem global: Beta Topo (9.2, B), Alfa Medio (8.0, A), Beta Meio (7.5, B), Comum (7.0, dedup), Alfa Baixo (5.0), depois sem nota
+    let p0 = json(&e, "items_page_sorted", r#"["vod","",0,3,"rating",0]"#);
+    assert_eq!(p0["total"], 7);
+    assert_eq!(names(&p0), vec!["Beta Topo (2021)", "Alfa Medio (2020)", "Beta Meio (2021)"]);
+
+    let cur1 = p0["next"].as_str().unwrap().to_string();
+    let p1 = json(&e, "items_page_sorted", &format!(r#"["vod","",3,2,"rating",0,"{cur1}"]"#));
+    assert_eq!(names(&p1), vec!["Comum (2020) HD", "Alfa Baixo (2020)"]);
+
+    let cur2 = p1["next"].as_str().unwrap().to_string();
+    let p2 = json(&e, "items_page_sorted", &format!(r#"["vod","",5,5,"rating",0,"{cur2}"]"#));
+    assert_eq!(names(&p2), vec!["Alfa SemNota (2020)", "Beta SemNota (2021)"]);
+
+    // Salto por offset direto na fronteira com nota -> sem nota e com nota mínima (75 -> só 3 itens >= 7.5)
+    let jump = json(&e, "items_page_sorted", r#"["vod","",4,2,"rating",0]"#);
+    assert_eq!(names(&jump), vec!["Alfa Baixo (2020)", "Alfa SemNota (2020)"]);
+    let filtered = json(&e, "items_page_sorted", r#"["vod","",0,10,"rating",75]"#);
+    assert_eq!(filtered["total"], 3);
+    assert_eq!(names(&filtered), vec!["Beta Topo (2021)", "Alfa Medio (2020)", "Beta Meio (2021)"]);
+}
+
+#[test]
+fn series_unificam_episodios_e_categorias_respeitam_ordem_ocultacao_e_pin_por_fonte() {
+    use iptv_core::model::CategoryKind;
+    use iptv_ffi::MediaKind;
+    use iptv_store::Store;
+
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Drama\",Minha Serie (2020) S01E01\nhttp://a.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Drama\",Minha Serie (2020) S01E02\nhttp://a.invalid/s/e2.mp4\n\
+#EXTINF:-1 group-title=\"Acao\",Filme A1 (2020)\nhttp://a.invalid/m/1.mp4\n\
+#EXTINF:-1 group-title=\"Restrito\",Filme Adulto (2020)\nhttp://a.invalid/m/2.mp4\n";
+    let list_b = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Comedia\",Minha Serie (2020) S01E01\nhttp://b.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Comedia\",Minha Serie (2020) S01E02\nhttp://b.invalid/s/e2.mp4\n\
+#EXTINF:-1 group-title=\"Comedia\",Minha Serie (2020) S01E03\nhttp://b.invalid/s/e3.mp4\n\
+#EXTINF:-1 group-title=\"Drama\",Filme B1 (2020)\nhttp://b.invalid/m/1.mp4\n";
+    let sa = e.add_source_m3u_bytes("SA".into(), list_a.as_bytes().to_vec()).unwrap();
+    let sb = e.add_source_m3u_bytes("SB".into(), list_b.as_bytes().to_vec()).unwrap();
+    e.set_active_source(sa.clone());
+    assert!(e.wait_idle(20_000));
+
+    // 1. Episódios assistidos unificados por temporada+número entre versões da série
+    let ser_a = e.items_page(MediaKind::Series, None, None, 10).unwrap().items.into_iter().next().unwrap();
+    e.set_active_source(sb.clone());
+    let ser_b = e.items_page(MediaKind::Series, None, None, 10).unwrap().items.into_iter().next().unwrap();
+    e.set_active_source(sa.clone());
+
+    let det_a = e.series_info(sa.clone(), ser_a.id.clone()).unwrap().unwrap();
+    let det_b = e.series_info(sb.clone(), ser_b.id.clone()).unwrap().unwrap();
+    let ep_a1 = &det_a.seasons[0].episodes[0];
+    let ep_b1 = &det_b.seasons[0].episodes[0];
+    let ep_b2 = &det_b.seasons[0].episodes[1];
+    let ep_b3 = &det_b.seasons[0].episodes[2];
+
+    e.set_watched(MediaKind::Episode, sa.clone(), ep_a1.id.clone(), true, Some(100)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    e.set_watched(MediaKind::Episode, sb.clone(), ep_b1.id.clone(), true, Some(100)).unwrap();
+    e.set_watched(MediaKind::Episode, sb.clone(), ep_b2.id.clone(), true, Some(100)).unwrap();
+    e.save_progress(MediaKind::Episode, sb.clone(), ep_b3.id.clone(), 240, Some(1200)).unwrap();
+
+    // S01E01 assistido nas duas listas conta 1 vez + S01E02 = 2 episódios unificados
+    let counts = e.series_watch_counts().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!((counts[0].watched, counts[0].total), (2, 2));
+    let sum = e.watched_summary().unwrap();
+    assert_eq!(sum.series_counts.len(), 1);
+    assert_eq!((sum.series_counts[0].watched, sum.series_counts[0].total), (2, 3));
+
+    // web_series_info em SA enxerga S01E01/E02 concluídos e progresso S01E03 vindo de SB
+    let wsi = json(&e, "series_info", &format!(r#"["{}"]"#, ser_a.id));
+    let eps = wsi["seasons"][0]["episodes"].as_array().unwrap();
+    assert!(eps[0]["pos"].as_i64().unwrap() > 0);
+    assert!(eps[1]["pos"].as_i64().unwrap() > 0);
+
+    // 2. organize_categories, organize_categories_batch, ordem por fonte e categorias ocultas por fonte + PIN
+    let cats_before = json(&e, "categories", r#"["vod"]"#);
+    assert_eq!(cats_before.as_array().unwrap().len(), 3);
+    // Coloca "Drama" no topo na fonte SB: reflete na lista combinada de categorias sem afetar PIN/ocultação
+    assert_eq!(call(&e, "organize_categories_batch", &format!(r#"["{sb}","vod","[\"Drama\"]","top"]"#)), "u");
+    let cats_reordered = json(&e, "categories", r#"["vod"]"#);
+    assert_eq!(cats_reordered[0]["id"], "Drama");
+
+    // Ocultar "Restrito" só na fonte SA some das categorias e dos itens
+    assert_eq!(call(&e, "organize_categories_batch", &format!(r#"["{sa}","vod","[\"Restrito\"]","hide"]"#)), "u");
+    let cats_after_hide = json(&e, "categories", r#"["vod"]"#);
+    assert!(!cats_after_hide.as_array().unwrap().iter().any(|c| c["id"] == "Restrito"));
+    assert!(!names(&json(&e, "items_page", r#"["vod","",0,10]"#)).iter().any(|n| n.contains("Adulto")));
+    assert!(json(&e, "organize_categories", &format!(r#"["{sa}","vod",true]"#)).as_array().unwrap().iter().any(|c| c["id"] == "Restrito" && c["hidden"] == true));
+    assert_eq!(call(&e, "organize_categories_batch", &format!(r#"["{sa}","vod","[\"Restrito\"]","show"]"#)), "u");
+
+    // Com PIN + perfil infantil: organize_categories exige desbloqueio (retorna erro x...)
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "add_profile", r#"["novo","Kids"]"#), "u");
+    let kid = json(&e, "profiles", "[]")["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "configure_child", &format!(r#"["{kid}",true,"1234"]"#)), "u");
+    assert_eq!(call(&e, "select_profile", &format!(r#"["{kid}"]"#)), "u");
+    assert!(call(&e, "organize_categories", &format!(r#"["{sa}","vod",false]"#)).starts_with('x'));
+    assert!(call(&e, "organize_categories_batch", &format!(r#"["{sa}","vod","[\"Acao\"]","hide"]"#)).starts_with('x'));
+    // Desbloqueando o PIN, organize_categories volta a permitir listar categorias permitidas ao perfil
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let st_check = Store::open(iptv_runtime::Runtime::db_path_in(dir.path())).unwrap();
+    let _ = st_check.categories(&sa, CategoryKind::Vod, false).unwrap();
+    assert!(json(&e, "organize_categories", &format!(r#"["{sa}","vod",false]"#)).is_array());
 }

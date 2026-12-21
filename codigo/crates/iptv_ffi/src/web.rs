@@ -86,6 +86,8 @@ const GUARDED_METHODS: &[&str] = &[
     "set_child_grant",
     "child_categories",
     "set_category_locked",
+    "organize_categories",
+    "organize_categories_batch",
     "lock",
     "lock_now",
 ];
@@ -536,33 +538,46 @@ impl Engine {
         let _profile_guard = self.rt.profile_guard();
         let pid = self.profile_id();
         let locked_set = self.web_locked_set(ck);
+        let ck_name = match ck {
+            CategoryKind::Live => "live",
+            CategoryKind::Vod => "vod",
+            CategoryKind::Series => "series",
+        };
         // categorias M3U de mesmo id viram uma só; categorias Xtream usam `{fonte}:{id}` para não colidir
         let mut order: Vec<String> = Vec::new();
-        let mut merged: HashMap<String, (String, usize, bool)> = HashMap::new();
+        let mut merged: HashMap<String, (String, usize, bool, usize)> = HashMap::new();
+        let mut any_ordered = false;
         for (src, sk) in &sources_kind {
-            let (counts, list) = self
+            let (counts, list, ordered) = self
                 .rt
                 .read(|st| -> Result<_, iptv_store::StoreError> {
                     let counts = st.category_item_counts(src, ck)?;
                     let list: Vec<_> = st.categories(src, ck, false)?.into_iter().filter(|c| Self::category_allowed(st, pid, src, ck, Some(&c.id))).collect();
-                    Ok((counts, list))
+                    let ordered = st.get_setting(&format!("category_order:{src}:{ck_name}"))?.as_deref() == Some("1");
+                    Ok((counts, list, ordered))
                 })
                 .map_err(|e| e.to_string())?;
+            any_ordered |= ordered;
             for c in list.into_iter().filter(|c| !c.hidden) {
                 let count = counts.get(&c.id).copied().unwrap_or(0);
                 if count == 0 {
                     continue;
                 }
+                let rank = if ordered { c.order as usize } else { usize::MAX };
                 let web_id = web_cat_id(src, *sk, &c.id);
                 let entry = merged.entry(web_id.clone()).or_insert_with(|| {
                     order.push(web_id.clone());
-                    (c.name.clone(), 0, false)
+                    (c.name.clone(), 0, false, usize::MAX)
                 });
                 entry.1 += count;
                 entry.2 |= c.locked || locked_set.contains(&web_id);
+                entry.3 = entry.3.min(rank);
             }
         }
-        let out: Vec<Value> = order.into_iter().filter_map(|id| merged.remove(&id).map(|(name, count, locked)| json!({"id": id, "name": name, "count": count, "locked": locked}))).collect();
+        if any_ordered {
+            order.sort_by_key(|id| merged[id].3);
+        }
+        let out: Vec<Value> = order.into_iter().filter_map(|id| merged.remove(&id).map(|(name, count, locked, _)| json!({"id": id, "name": name, "count": count, "locked": locked}))).collect();
         Ok(Value::Array(out).to_string())
     }
 
@@ -677,86 +692,116 @@ impl Engine {
         let qkey = format!("{signature}|{pid}|{rev}|{lk}|{kc}|{}|{min10}|{by_rating}|{ratings_rev}|{ready_flag}|{extra_key}", cat.unwrap_or_default());
         let expected_tag = cursor_tag(&qkey);
         let explicit = explicit_cursor.filter(|(tag, s_idx, _)| *tag == expected_tag && *s_idx < sources_kind.len());
-        let (mut si, mut cur_opt, mut skip) = if let Some((_, s_idx, c)) = explicit {
-            (s_idx, Some(c), 0)
-        } else if let Some((s_idx, c)) = self.web_cursor_get(&qkey, offset) {
-            (s_idx, Some(c), 0)
-        } else {
-            let mut rem = offset;
-            let mut i = 0;
-            while i < counts.len() && rem >= counts[i] {
-                rem -= counts[i];
-                i += 1;
-            }
-            (i, None, rem)
-        };
+        let active_sources_count = counts.iter().filter(|&&c| c > 0).count();
+        let has_ratings = by_rating && mk != MediaKind::Live && active_sources_count > 1
+            && self.rt.read(|st| st.has_ratings_of(ck).unwrap_or(false));
 
         let mut raw_items: Vec<MediaItem> = Vec::new();
         let mut last_pos: Option<(usize, iptv_store::Cursor)> = None;
-        self.rt
-            .read(|st| -> Result<(), iptv_store::StoreError> {
-                while raw_items.len() < limit && si < sources_kind.len() {
-                    let (src, sk) = &sources_kind[si];
-                    if counts[si] == 0 {
-                        si += 1;
-                        cur_opt = None;
-                        skip = 0;
-                        continue;
-                    }
-                    let raw_cat = match cat {
-                        Some(wc) => match raw_cat_for_source(&sources_kind, src, *sk, wc) {
-                            Some(r) => Some(r),
-                            None => {
-                                si += 1;
-                                cur_opt = None;
-                                skip = 0;
-                                continue;
+        if has_ratings {
+            let start_cur = explicit
+                .map(|(_, s_idx, c)| (s_idx, c))
+                .or_else(|| self.web_cursor_get(&qkey, offset));
+            (raw_items, last_pos) = self
+                .web_page_global_rating(
+                    mk,
+                    cat,
+                    offset,
+                    limit,
+                    min10,
+                    pid,
+                    rev,
+                    lk,
+                    ratings_rev,
+                    &signature,
+                    &extra_locked,
+                    &extra_key,
+                    &sources_kind,
+                    &counts,
+                    ready.as_ref(),
+                    start_cur,
+                )
+                .map_err(|e| e.to_string())?;
+        } else {
+            let (mut si, mut cur_opt, mut skip) = if let Some((_, s_idx, c)) = explicit {
+                (s_idx, Some(c), 0)
+            } else if let Some((s_idx, c)) = self.web_cursor_get(&qkey, offset) {
+                (s_idx, Some(c), 0)
+            } else {
+                let mut rem = offset;
+                let mut i = 0;
+                while i < counts.len() && rem >= counts[i] {
+                    rem -= counts[i];
+                    i += 1;
+                }
+                (i, None, rem)
+            };
+
+            self.rt
+                .read(|st| -> Result<(), iptv_store::StoreError> {
+                    while raw_items.len() < limit && si < sources_kind.len() {
+                        let (src, sk) = &sources_kind[si];
+                        if counts[si] == 0 {
+                            si += 1;
+                            cur_opt = None;
+                            skip = 0;
+                            continue;
+                        }
+                        let raw_cat = match cat {
+                            Some(wc) => match raw_cat_for_source(&sources_kind, src, *sk, wc) {
+                                Some(r) => Some(r),
+                                None => {
+                                    si += 1;
+                                    cur_opt = None;
+                                    skip = 0;
+                                    continue;
+                                }
+                            },
+                            None => None,
+                        };
+                        let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { &extra_locked };
+                        let extra_src_key = if *sk == SourceKind::Xtream { "" } else { extra_key.as_str() };
+                        let mut scope = match &ready {
+                            Some(r) => r.scope_for(ck, src, cat, extra_src, min10),
+                            None => iptv_store::MultiSourceScope {
+                                extra_locked_categories: extra_src,
+                                ..Default::default()
+                            },
+                        };
+                        if raw_cat.is_none() && by_rating && mk != MediaKind::Live {
+                            let hkey = format!(
+                                "hist|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{ratings_rev}|{extra_src_key}"
+                            );
+                            if let Some(hist) = lock(&self.web_versions).rating_hists.get(&hkey).copied() {
+                                if min10 == 0 {
+                                    let dup_rated = ready
+                                        .as_ref()
+                                        .and_then(|r| r.dup_rated_counts[versions::kix(ck)].get(src).copied())
+                                        .unwrap_or(0);
+                                    scope.rated_count_hint = Some(hist[0].saturating_sub(dup_rated));
+                                }
+                                scope.rated_max_r10 = hist.iter().rposition(|&c| c > 0).map(|x| x as u16);
                             }
-                        },
-                        None => None,
-                    };
-                    let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { &extra_locked };
-                    let extra_src_key = if *sk == SourceKind::Xtream { "" } else { extra_key.as_str() };
-                    let mut scope = match &ready {
-                        Some(r) => r.scope_for(ck, src, cat, extra_src, min10),
-                        None => iptv_store::MultiSourceScope {
-                            extra_locked_categories: extra_src,
-                            ..Default::default()
-                        },
-                    };
-                    if raw_cat.is_none() && by_rating && mk != MediaKind::Live {
-                        let hkey = format!(
-                            "hist|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{ratings_rev}|{extra_src_key}"
-                        );
-                        if let Some(hist) = lock(&self.web_versions).rating_hists.get(&hkey).copied() {
-                            if min10 == 0 {
-                                let dup_rated = ready
-                                    .as_ref()
-                                    .and_then(|r| r.dup_rated_counts[versions::kix(ck)].get(src).copied())
-                                    .unwrap_or(0);
-                                scope.rated_count_hint = Some(hist[0].saturating_sub(dup_rated));
-                            }
-                            scope.rated_max_r10 = hist.iter().rposition(|&c| c > 0).map(|x| x as u16);
+                        }
+                        let left = limit - raw_items.len();
+                        let (fetched, end_cur) = self.web_fetch_multi(st, mk, src, raw_cat, pid, opts, lk, cur_opt.as_ref(), skip, left, &scope)?;
+                        let got = fetched.len();
+                        raw_items.extend(fetched);
+                        if let Some(c) = end_cur {
+                            last_pos = Some((si, c));
+                        }
+                        if got < left {
+                            si += 1;
+                            cur_opt = None;
+                            skip = 0;
+                        } else {
+                            break;
                         }
                     }
-                    let left = limit - raw_items.len();
-                    let (fetched, end_cur) = self.web_fetch_multi(st, mk, src, raw_cat, pid, opts, lk, cur_opt.as_ref(), skip, left, &scope)?;
-                    let got = fetched.len();
-                    raw_items.extend(fetched);
-                    if let Some(c) = end_cur {
-                        last_pos = Some((si, c));
-                    }
-                    if got < left {
-                        si += 1;
-                        cur_opt = None;
-                        skip = 0;
-                    } else {
-                        break;
-                    }
-                }
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+        }
 
         let next_cursor = if let Some((lsi, lc)) = last_pos {
             if !raw_items.is_empty() && offset + raw_items.len() < total {
@@ -786,6 +831,375 @@ impl Engine {
             resp["next"] = json!(nc);
         }
         Ok(resp.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn web_page_global_rating(
+        &self,
+        mk: MediaKind,
+        cat: Option<&str>,
+        offset: usize,
+        limit: usize,
+        min10: u16,
+        pid: i64,
+        rev: u64,
+        lk: bool,
+        ratings_rev: u64,
+        signature: &str,
+        extra_locked: &[String],
+        extra_key: &str,
+        sources_kind: &[(String, SourceKind)],
+        counts: &[usize],
+        ready: Option<&versions::ReadyVersions>,
+        start_cur: Option<(usize, iptv_store::Cursor)>,
+    ) -> Result<(Vec<MediaItem>, Option<(usize, iptv_store::Cursor)>), iptv_store::StoreError> {
+        use iptv_store::Cursor;
+        let ck = mk.store_kind();
+        let ki = versions::kix(ck);
+        let kc = match mk { MediaKind::Movie => 'v', _ => 's' };
+        let opts = PageOpts { by_rating: true, min_rating10: min10 };
+
+        let raw_cats: Vec<Option<&str>> = sources_kind
+            .iter()
+            .enumerate()
+            .map(|(si, (src, sk))| {
+                if counts[si] == 0 {
+                    return None;
+                }
+                match cat {
+                    Some(wc) => raw_cat_for_source(sources_kind, src, *sk, wc),
+                    None => Some(""),
+                }
+            })
+            .collect();
+        let mut hists: Vec<Option<[usize; 101]>> = vec![None; sources_kind.len()];
+        let mut rated_net: Vec<Option<usize>> = vec![None; sources_kind.len()];
+        let mut rated_max: Vec<Option<u16>> = vec![None; sources_kind.len()];
+        if cat.is_none() {
+            let cache = lock(&self.web_versions);
+            for (si, (src, sk)) in sources_kind.iter().enumerate() {
+                if counts[si] == 0 {
+                    continue;
+                }
+                let extra_src_key = if *sk == SourceKind::Xtream { "" } else { extra_key };
+                let hkey = format!("hist|{signature}|{src}|{pid}|{rev}|{lk}|{kc}|{ratings_rev}|{extra_src_key}");
+                if let Some(hist) = cache.rating_hists.get(&hkey).copied() {
+                    let dup_rated = ready
+                        .and_then(|r| r.dup_rated_counts[ki].get(src).copied())
+                        .unwrap_or(0);
+                    rated_net[si] = Some(hist[0].saturating_sub(dup_rated));
+                    rated_max[si] = hist.iter().rposition(|&c| c > 0).map(|x| x as u16);
+                    hists[si] = Some(hist);
+                }
+            }
+        }
+
+        let scope_for_si = |si: usize, rated_only: bool| -> iptv_store::MultiSourceScope<'_> {
+            let (src, sk) = &sources_kind[si];
+            let extra_src: &[String] = if *sk == SourceKind::Xtream { &[] } else { extra_locked };
+            let mut scope = match ready {
+                Some(r) => r.scope_for(ck, src, cat, extra_src, min10),
+                None => iptv_store::MultiSourceScope {
+                    extra_locked_categories: extra_src,
+                    ..Default::default()
+                },
+            };
+            scope.rated_count_hint = rated_net[si];
+            scope.rated_max_r10 = rated_max[si];
+            scope.rated_only = rated_only;
+            scope
+        };
+
+        let rating_sort_key = |si: usize, c: &Cursor| -> (i64, i64, i64, usize, i64) {
+            match *c {
+                Cursor::Rating { nulls, neg_rating, neg_votes, pos } => (nulls, neg_rating, neg_votes, si, pos),
+                Cursor::Pos(pos) => (1, 0, 0, si, pos),
+            }
+        };
+
+        let per_source_from = |last_si: usize, c: Cursor| -> Vec<Option<Cursor>> {
+            let Cursor::Rating { nulls, neg_rating, neg_votes, pos } = c else {
+                return vec![None; sources_kind.len()];
+            };
+            (0..sources_kind.len())
+                .map(|si| {
+                    let adj_pos = if si < last_si { i64::MAX } else if si == last_si { pos } else { -1 };
+                    Some(Cursor::Rating { nulls, neg_rating, neg_votes, pos: adj_pos })
+                })
+                .collect()
+        };
+
+        let mut raw_items: Vec<MediaItem> = Vec::with_capacity(limit);
+        let mut last_pos: Option<(usize, Cursor)> = None;
+
+        self.rt.read(|st| -> Result<(), iptv_store::StoreError> {
+            let merge_rated = |per_source_after: &[Option<Cursor>], step_limit: usize| -> Result<Vec<(usize, MediaItem, Cursor)>, iptv_store::StoreError> {
+                let mut merged: Vec<(usize, MediaItem, Cursor)> = Vec::new();
+                for (si, (src, _)) in sources_kind.iter().enumerate() {
+                    let Some(rc_opt) = raw_cats[si] else { continue };
+                    let raw_cat = cat.map(|_| rc_opt);
+                    if rated_net[si] == Some(0) {
+                        continue;
+                    }
+                    if let Some(rmax) = rated_max[si] {
+                        if rmax < min10 {
+                            continue;
+                        }
+                        if merged.len() >= step_limit {
+                            merged.sort_unstable_by_key(|(s, _, c)| rating_sort_key(*s, c));
+                            if let Some((_, _, Cursor::Rating { neg_rating, .. })) = merged.get(step_limit - 1) {
+                                if -(*neg_rating) > i64::from(rmax) {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    let scope = scope_for_si(si, true);
+                    let rows = self.web_fetch_multi_cursors(st, mk, src, raw_cat, pid, opts, lk, per_source_after[si].as_ref(), 0, step_limit, &scope)?;
+                    for (it, cur) in rows {
+                        merged.push((si, it, cur));
+                    }
+                }
+                merged.sort_unstable_by_key(|(si, _, c)| rating_sort_key(*si, c));
+                merged.truncate(step_limit);
+                Ok(merged)
+            };
+
+            let fill_unrated_tail = |start_si: usize, start_cur: Option<Cursor>, raw_items: &mut Vec<MediaItem>, last_pos: &mut Option<(usize, Cursor)>| -> Result<(), iptv_store::StoreError> {
+                if min10 > 0 {
+                    return Ok(());
+                }
+                let mut si = start_si;
+                let mut cur_opt = start_cur;
+                while raw_items.len() < limit && si < sources_kind.len() {
+                    let Some(rc_opt) = raw_cats[si] else {
+                        si += 1;
+                        cur_opt = Some(Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: -1 });
+                        continue;
+                    };
+                    let raw_cat = cat.map(|_| rc_opt);
+                    let left = limit - raw_items.len();
+                    let scope = scope_for_si(si, false);
+                    let rows = self.web_fetch_multi_cursors(st, mk, &sources_kind[si].0, raw_cat, pid, opts, lk, cur_opt.as_ref(), 0, left, &scope)?;
+                    let got = rows.len();
+                    for (it, cur) in rows {
+                        raw_items.push(it);
+                        *last_pos = Some((si, cur));
+                    }
+                    if got < left {
+                        si += 1;
+                        cur_opt = Some(Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: -1 });
+                    } else {
+                        break;
+                    }
+                }
+                Ok(())
+            };
+
+            // 1. Cursor explícito ou em cache
+            if let Some((lsi, lc)) = start_cur {
+                if let Cursor::Rating { nulls: 1, .. } = lc {
+                    fill_unrated_tail(lsi, Some(lc), &mut raw_items, &mut last_pos)?;
+                    return Ok(());
+                }
+                let per_source = per_source_from(lsi, lc);
+                for (si, it, cur) in merge_rated(&per_source, limit)? {
+                    raw_items.push(it);
+                    last_pos = Some((si, cur));
+                }
+                if raw_items.len() < limit && min10 == 0 {
+                    let unrated_start = Some(Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: -1 });
+                    fill_unrated_tail(0, unrated_start, &mut raw_items, &mut last_pos)?;
+                }
+                return Ok(());
+            }
+
+            // 2. Offset == 0 (página inicial)
+            if offset == 0 {
+                let per_source = vec![None; sources_kind.len()];
+                for (si, it, cur) in merge_rated(&per_source, limit)? {
+                    raw_items.push(it);
+                    last_pos = Some((si, cur));
+                }
+                if raw_items.len() < limit && min10 == 0 {
+                    let unrated_start = Some(Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: -1 });
+                    fill_unrated_tail(0, unrated_start, &mut raw_items, &mut last_pos)?;
+                }
+                return Ok(());
+            }
+
+            // 3. Salto direto na parte sem nota (`offset >= total_rated`) quando os histogramas estão prontos
+            if cat.is_none() && min10 == 0 && rated_net.iter().enumerate().all(|(si, rn)| counts[si] == 0 || rn.is_some()) {
+                let total_rated: usize = rated_net.iter().flatten().sum();
+                if offset >= total_rated {
+                    let mut rem_unrated = offset - total_rated;
+                    let mut si = 0usize;
+                    while raw_items.len() < limit && si < sources_kind.len() {
+                        let rn = rated_net[si].unwrap_or(0);
+                        let unrated_si = counts[si].saturating_sub(rn);
+                        if rem_unrated >= unrated_si {
+                            rem_unrated -= unrated_si;
+                            si += 1;
+                            continue;
+                        }
+                        let left = limit - raw_items.len();
+                        let scope = scope_for_si(si, false);
+                        let rows = self.web_fetch_multi_cursors(st, mk, &sources_kind[si].0, None, pid, opts, lk, None, rn + rem_unrated, left, &scope)?;
+                        let got = rows.len();
+                        for (it, cur) in rows {
+                            raw_items.push(it);
+                            last_pos = Some((si, cur));
+                        }
+                        rem_unrated = 0;
+                        if got < left {
+                            si += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+
+            // 4. Salto por offset dentro dos itens com nota (via histograma líquido quando disponível, ou em lotes)
+            let mut to_skip = offset;
+            let mut per_source = vec![None; sources_kind.len()];
+            if cat.is_none()
+                && hists.iter().enumerate().all(|(si, h)| counts[si] == 0 || h.is_some())
+                && (ready.is_some() || counts.iter().filter(|&&c| c > 0).count() <= 1)
+            {
+                let mut net_hist = [0usize; 101];
+                for (si, (src, _)) in sources_kind.iter().enumerate() {
+                    let Some(h) = hists[si] else { continue };
+                    let dup_h = ready
+                        .and_then(|r| r.dup_rated_hist[ki].get(src).copied())
+                        .unwrap_or([0usize; 101]);
+                    for r in (min10 as usize)..=100 {
+                        net_hist[r] += h[r].saturating_sub(dup_h[r]);
+                    }
+                }
+                if let Some(target_r10) = ((min10 as usize)..=100).rev().find(|&r| net_hist[r] > offset) {
+                    let above = if target_r10 == 100 { 0 } else { net_hist[target_r10 + 1] };
+                    to_skip = offset - above;
+                    let start = Cursor::Rating {
+                        nulls: 0,
+                        neg_rating: -(target_r10 as i64 + 1),
+                        neg_votes: 0,
+                        pos: i64::MAX,
+                    };
+                    per_source = vec![Some(start); sources_kind.len()];
+                }
+            }
+
+            while raw_items.len() < limit {
+                let batch = (to_skip + (limit - raw_items.len())).clamp(limit, 500);
+                let merged = merge_rated(&per_source, batch)?;
+                if merged.is_empty() {
+                    break;
+                }
+                let mlen = merged.len();
+                let last_entry = merged.last().map(|(si, _, cur)| (*si, *cur));
+                if mlen <= to_skip {
+                    to_skip -= mlen;
+                } else {
+                    for (si, it, cur) in merged.into_iter().skip(to_skip) {
+                        raw_items.push(it);
+                        last_pos = Some((si, cur));
+                        if raw_items.len() >= limit {
+                            break;
+                        }
+                    }
+                    to_skip = 0;
+                }
+                if mlen < batch {
+                    break;
+                }
+                if let Some((lsi, lc)) = last_entry {
+                    per_source = per_source_from(lsi, lc);
+                } else {
+                    break;
+                }
+            }
+            if raw_items.len() < limit && min10 == 0 {
+                // Caso raro: offset caiu perto da transição entre com nota e sem nota.
+                let mut si = 0usize;
+                let mut cur_opt = Some(Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: -1 });
+                while raw_items.len() < limit && si < sources_kind.len() {
+                    let Some(rc_opt) = raw_cats[si] else {
+                        si += 1;
+                        continue;
+                    };
+                    let raw_cat = cat.map(|_| rc_opt);
+                    let left = to_skip + (limit - raw_items.len());
+                    let scope = scope_for_si(si, false);
+                    let rows = self.web_fetch_multi_cursors(st, mk, &sources_kind[si].0, raw_cat, pid, opts, lk, cur_opt.as_ref(), 0, left, &scope)?;
+                    let got = rows.len();
+                    let last_cur = rows.last().map(|(_, c)| *c);
+                    if got <= to_skip {
+                        to_skip -= got;
+                    } else {
+                        for (it, cur) in rows.into_iter().skip(to_skip) {
+                            raw_items.push(it);
+                            last_pos = Some((si, cur));
+                            if raw_items.len() >= limit {
+                                break;
+                            }
+                        }
+                        to_skip = 0;
+                    }
+                    if got < left {
+                        si += 1;
+                        cur_opt = Some(Cursor::Rating { nulls: 1, neg_rating: 0, neg_votes: 0, pos: -1 });
+                    } else if to_skip > 0 {
+                        cur_opt = last_cur;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+
+        Ok((raw_items, last_pos))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn web_fetch_multi_cursors(
+        &self,
+        st: &Store,
+        kind: MediaKind,
+        src: &str,
+        cat: Option<&str>,
+        pid: i64,
+        opts: PageOpts,
+        lk: bool,
+        after: Option<&iptv_store::Cursor>,
+        offset: usize,
+        limit: usize,
+        scope: &iptv_store::MultiSourceScope<'_>,
+    ) -> Result<Vec<(MediaItem, iptv_store::Cursor)>, iptv_store::StoreError> {
+        Ok(match kind {
+            MediaKind::Movie => {
+                let favs = self.fav_set(st, src, CategoryKind::Vod);
+                st.vod_page_multi_with_cursors(pid, src, cat, after, offset, limit, opts, lk, scope)?
+                    .into_iter()
+                    .map(|(v, cur)| {
+                        let f = favs.contains(&v.id);
+                        (with_imdb(st, MediaItem::from_vod(v, f, 0)), cur)
+                    })
+                    .collect()
+            }
+            _ => {
+                let favs = self.fav_set(st, src, CategoryKind::Series);
+                st.series_page_multi_with_cursors(pid, src, cat, after, offset, limit, opts, lk, scope)?
+                    .into_iter()
+                    .map(|(s, cur)| {
+                        let f = favs.contains(&s.id);
+                        (with_imdb(st, MediaItem::from_series(s, f)), cur)
+                    })
+                    .collect()
+            }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -825,7 +1239,7 @@ impl Engine {
     fn web_series_info(&self, id: &str) -> Result<String, String> {
         let m = self.web_lookup(id).filter(|m| m.kind == MediaKind::Series && self.web_item_visible(m));
         let Some(m) = m else { return Ok(s("null")) };
-        let det = self.series_info(m.source_id.clone(), m.id.clone()).map_err(|e| e.to_string())?;
+        let det = self.series_info_ex(m.source_id.clone(), m.id.clone(), self.web_session_unlocked()).map_err(|e| e.to_string())?;
         let Some(det) = det else { return Ok(s("null")) };
         let kinds = self.web_source_kinds();
         let mut v = item_json_for(&det.item, &kinds, Some(id));
@@ -1053,6 +1467,36 @@ impl Engine {
 
             // ---- catálogo
             "categories" => s(self.web_categories(&arg_str(a, 0))?),
+            "organize_categories" => {
+                if !self.web_sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
+                let src = arg_str(a, 0);
+                let mk = media_kind(&arg_str(a, 1)).ok_or("tipo desconhecido")?;
+                let include_hidden = arg_bool(a, 2);
+                let list = self.categories_for_source(src, mk, include_hidden).map_err(|e| e.to_string())?;
+                s(Value::Array(list.into_iter().map(|c| json!({"id": c.id, "name": c.name, "hidden": c.hidden})).collect()).to_string())
+            }
+            "organize_categories_batch" => {
+                if !self.web_sensitive_allowed() {
+                    return Err("PIN necessário".into());
+                }
+                let src = arg_str(a, 0);
+                let mk = media_kind(&arg_str(a, 1)).ok_or("tipo desconhecido")?;
+                let ids: Vec<String> = serde_json::from_str(&arg_str(a, 2)).map_err(|e| format!("ids inválidos: {e}"))?;
+                let action = arg_str(a, 3);
+                match action.as_str() {
+                    "hide" | "show" => {
+                        self.hide_categories(src, mk, ids, action == "hide").map_err(|e| e.to_string())?;
+                    }
+                    "up" | "down" | "top" => {
+                        self.reorder_categories(src, mk, ids, action).map_err(|e| e.to_string())?;
+                        self.forget_web_caches();
+                    }
+                    _ => return Err("ação desconhecida".into()),
+                }
+                undef()
+            }
             "items_page" => s(self.web_page(a, false)?),
             "items_page_sorted" => s(self.web_page(a, true)?),
             "item" | "vod_info" => {
@@ -1073,6 +1517,7 @@ impl Engine {
             "version_siblings" => s(json!(self.web_version_siblings(&arg_str(a, 0))).to_string()),
             // medição e teste: quantas varreduras de títulos de uma fonte já rodaram (o cache por geração não conta)
             "version_scans" => n(lock(&self.web_versions).scans as f64),
+            "version_bg_attempts" => n(lock(&self.web_versions).bg_attempts as f64),
             "version_stats" => s(lock(&self.web_versions).stats.to_json().to_string()),
             "choose_version" => {
                 self.web_choose_version(&arg_str(a, 0))?;

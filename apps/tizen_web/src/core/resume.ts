@@ -43,7 +43,7 @@ export interface LastLive {
 }
 
 export interface RemovedLive { profile: string; item: LastLive; index: number; wasLast: boolean }
-export interface WatchedSnapshot { profile: string; entries: Record<string, ResumeEntry | null>; manual: string[]; watchedAt: Record<string, number> }
+export interface WatchedSnapshot { profile: string; entries: Record<string, ResumeEntry | null>; manual: string[]; watchedAt: Record<string, number>; epCoords?: Record<string, [string, number, number]> }
 
 export function isFinished(pos: number, dur: number): boolean {
   return dur > 0 && pos / dur >= FINISH_RATIO;
@@ -140,6 +140,23 @@ export interface SiblingResolver {
 
 const NONE: string[] = [];
 
+interface EpState {
+  watchedAt: number;
+  undated: boolean;
+  activeAt: number;
+  bestEntry?: ResumeEntry;
+  epIds: Set<string>;
+}
+
+interface PeerIndex {
+  revision: number;
+  map: Map<string, string[]>;
+  watchedKeysBySeries: Map<string, Set<string>>;
+  watchedEpIdsBySeries: Map<string, Set<string>>;
+  totalsBySeries: Map<string, number>;
+  epStates: Map<string, EpState>;
+}
+
 export class ResumeStore {
   private anonymous = false;
   setAnonymous(enabled: boolean): void { this.anonymous = enabled; }
@@ -154,7 +171,7 @@ export class ResumeStore {
   private resolver: SiblingResolver | null = null;
   private sibCache = new Map<string, string[]>();
   private sibEpoch = '';
-  private peerIndex: { revision: number; map: Map<string, string[]> } | null = null;
+  private peerIndex: PeerIndex | null = null;
 
   /** Liga a unificação por versões (`null` desliga). Sem isso, tudo vale por id, como antes. */
   setSiblings(resolver: SiblingResolver | null): void {
@@ -206,33 +223,174 @@ export class ResumeStore {
     return list.length > 1 ? list.sort()[0] : id;
   }
 
+  private seriesTargets(seriesId: string): string[] {
+    const out = this.resolver ? [seriesId, ...this.sib(seriesId)] : [seriesId];
+    const raw = this.rawLegacyAlias(seriesId);
+    if (raw && out.indexOf(raw) < 0) out.push(raw);
+    return out;
+  }
+
+  private epStateKey(seriesId: string, season: number, number: number): string {
+    return `${this.canon(seriesId)}|${season}|${number}`;
+  }
+
+  private coordOf(epId: string, entry?: ResumeEntry): [string, number, number] | null {
+    const mem = this.epCoordsMem.get(epId) ?? this.epCoordsMap()[epId];
+    if (entry && entry.kind === 'episode') {
+      const sid = entry.seriesId ?? mem?.[0] ?? seriesOfEpisodeId(epId);
+      if (sid) return [sid, entry.season || mem?.[1] || 0, entry.number || mem?.[2] || 0];
+    }
+    if (mem) return mem;
+    const sid = seriesOfEpisodeId(epId);
+    return sid ? [sid, 0, 0] : null;
+  }
+
+  /** Registra em memória temporada/número dos episódios abertos para unificar séries equivalentes. */
+  rememberEpisodes(
+    seriesId: string,
+    seasons: { season: number; episodes: { id: string; season?: number; number?: number }[] }[],
+  ): void {
+    const manual = this.manualSet();
+    const coords = this.epCoordsMap();
+    let dirtyCoords = false;
+    let bumped = false;
+    for (const s of seasons) {
+      for (const e of s.episodes) {
+        const sn = e.season || s.season || 0;
+        const num = e.number || 0;
+        const next: [string, number, number] = [seriesId, sn, num];
+        const prev = this.epCoordsMem.get(e.id);
+        if (!prev || prev[0] !== next[0] || prev[1] !== next[1] || prev[2] !== next[2]) {
+          this.epCoordsMem.set(e.id, next);
+          bumped = true;
+        }
+        if (manual.has(e.id) && sn > 0 && num > 0) {
+          const cur = coords[e.id];
+          if (!cur || cur[0] !== next[0] || cur[1] !== next[1] || cur[2] !== next[2]) {
+            coords[e.id] = next;
+            dirtyCoords = true;
+          }
+        }
+      }
+    }
+    if (dirtyCoords) { this.saveEpCoords(); bumped = true; }
+    if (bumped) this.revision++;
+  }
+
+  private ensurePeerIndex(): PeerIndex {
+    this.checkEpoch();
+    if (this.peerIndex && this.peerIndex.revision === this.revision) return this.peerIndex;
+
+    const manual = this.manualSet();
+    const ent = this.load().entries;
+    const data = new Set<string>(manual);
+    for (const k of Object.keys(ent)) data.add(k);
+
+    const map = new Map<string, string[]>();
+    const watchedKeysBySeries = new Map<string, Set<string>>();
+    const watchedEpIdsBySeries = new Map<string, Set<string>>();
+    const totalsBySeries = new Map<string, number>();
+    const epStates = new Map<string, EpState>();
+    const epCoords = this.epCoordsMap();
+
+    const addMapLink = (m: string, d: string) => {
+      const l = map.get(m);
+      if (l) {
+        if (l.indexOf(d) < 0) l.push(d);
+      } else {
+        map.set(m, [d]);
+      }
+    };
+
+    for (const d of data) {
+      if (this.resolver) {
+        const targets = [d, ...this.sib(d)];
+        const raw = this.rawLegacyAlias(d);
+        if (raw) targets.push(raw);
+        for (const m of targets) addMapLink(m, d);
+      }
+
+      const e = ent[d];
+      const isManual = manual.has(d);
+      const isDone = Boolean(e && e.done);
+      const hasCoordRecord = Boolean(epCoords[d] || this.epCoordsMem.has(d));
+      const isEp = Boolean((e && e.kind === 'episode') || d.startsWith('ep:') || hasCoordRecord);
+      if (!isEp) continue;
+
+      const coord = this.coordOf(d, e);
+      if (!coord) continue;
+      const [sid, season, number] = coord;
+      const targets = this.seriesTargets(sid);
+
+      if (isManual || isDone) {
+        const epKey = season > 0 && number > 0 ? `s${season}e${number}` : `id:${d}`;
+        for (const t of targets) {
+          let ks = watchedKeysBySeries.get(t);
+          if (!ks) { ks = new Set(); watchedKeysBySeries.set(t, ks); }
+          ks.add(epKey);
+          let ids = watchedEpIdsBySeries.get(t);
+          if (!ids) { ids = new Set(); watchedEpIdsBySeries.set(t, ids); }
+          ids.add(d);
+        }
+      }
+
+      if (season > 0 && number > 0) {
+        const sk = this.epStateKey(sid, season, number);
+        let st = epStates.get(sk);
+        if (!st) {
+          st = { watchedAt: 0, undated: false, activeAt: 0, epIds: new Set() };
+          epStates.set(sk, st);
+        }
+        st.epIds.add(d);
+        if (isManual || isDone) {
+          const ts = this.watchedTimestamp(d);
+          if (ts > 0) st.watchedAt = Math.max(st.watchedAt, ts);
+          else st.undated = true;
+        }
+        if (e && !e.done && e.pos >= MIN_RESUME_SEC) {
+          st.activeAt = Math.max(st.activeAt, e.at);
+        }
+        if (e && (!st.bestEntry || e.at > st.bestEntry.at)) {
+          st.bestEntry = e;
+        }
+      }
+    }
+
+    if (this.resolver) {
+      for (const st of epStates.values()) {
+        if (st.epIds.size <= 1) continue;
+        const arr = Array.from(st.epIds);
+        for (const a of arr) for (const b of arr) addMapLink(a, b);
+      }
+    }
+
+    const totals = this.totalsMap();
+    for (const sid of Object.keys(totals)) {
+      const total = totals[sid];
+      if (!(total > 0)) continue;
+      for (const t of this.seriesTargets(sid)) {
+        if (!totalsBySeries.has(t)) totalsBySeries.set(t, total);
+      }
+    }
+
+    this.peerIndex = {
+      revision: this.revision,
+      map,
+      watchedKeysBySeries,
+      watchedEpIdsBySeries,
+      totalsBySeries,
+      epStates,
+    };
+    return this.peerIndex;
+  }
+
   /**
    * Ids que já têm dados (progresso, concluído ou marcado) nas outras versões do mesmo título. O índice sai só dos
    * ids com dados (poucos) e das versões deles, então desenhar um cartão nunca consulta o núcleo.
    */
   private peers(id: string): string[] {
     if (!this.resolver) return NONE;
-    this.checkEpoch();
-    if (!this.peerIndex || this.peerIndex.revision !== this.revision) {
-      const data = new Set<string>(this.manualSet());
-      for (const k of Object.keys(this.load().entries)) data.add(k);
-      const map = new Map<string, string[]>();
-      for (const d of data) {
-        const targets = [d, ...this.sib(d)];
-        const raw = this.rawLegacyAlias(d);
-        if (raw) targets.push(raw);
-        for (const m of targets) {
-          const l = map.get(m);
-          if (l) {
-            if (l.indexOf(d) < 0) l.push(d);
-          } else {
-            map.set(m, [d]);
-          }
-        }
-      }
-      this.peerIndex = { revision: this.revision, map };
-    }
-    const list = this.peerIndex.map.get(id);
+    const list = this.ensurePeerIndex().map.get(id);
     return list ? list.filter((p) => p !== id) : NONE;
   }
 
@@ -262,17 +420,21 @@ export class ResumeStore {
     this.manual = null;
     this.watchedAt = null;
     this.totals = null;
+    this.epCoords = null;
+    this.epCoordsMem.clear();
     this.revision++;
   }
 
   removeProfile(id: string): void {
-    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive', 'lastlivecategory'];
+    const keys = ['resume', 'watched', 'watchedat', 'seriestotals', 'epcoords', 'lastlive', 'recentlive', 'lastlivecategory'];
     for (const key of keys) this.store.remove(id === 'default' ? key : 'profile:' + id + ':' + key);
     if (id === this.profile) {
       this.cache = null;
       this.manual = null;
       this.watchedAt = null;
       this.totals = null;
+      this.epCoords = null;
+      this.epCoordsMem.clear();
       this.revision++;
     }
   }
@@ -287,6 +449,9 @@ export class ResumeStore {
   private watchedAt: Record<string, number> | null = null;
   /** Totais de episódios por série (gravados quando a série é aberta). */
   private totals: Record<string, number> | null = null;
+  /** Coordenadas `[seriesId, season, number]` dos episódios marcados à mão (`tn:epcoords`). */
+  private epCoords: Record<string, [string, number, number]> | null = null;
+  private epCoordsMem = new Map<string, [string, number, number]>();
 
   private load(): Data {
     if (this.cache) return this.cache;
@@ -318,6 +483,15 @@ export class ResumeStore {
   private totalsMap(): Record<string, number> {
     if (!this.totals) this.totals = this.store.load<Record<string, number>>(this.key('seriestotals'), {}) ?? {};
     return this.totals;
+  }
+
+  private epCoordsMap(): Record<string, [string, number, number]> {
+    if (!this.epCoords) this.epCoords = this.store.load<Record<string, [string, number, number]>>(this.key('epcoords'), {}) ?? {};
+    return this.epCoords;
+  }
+
+  private saveEpCoords(): void {
+    this.store.save(this.key('epcoords'), this.epCoordsMap());
   }
 
   // ---------------------------------------------------------------- assistidos
@@ -355,20 +529,13 @@ export class ResumeStore {
     return t > 0 && this.watchedCount(id) >= t;
   }
 
-  /** Episódios assistidos de uma série (varre só os assistidos, nunca o catálogo). */
+  /** Episódios assistidos de uma série (unificados por temporada+número entre versões; varre só os assistidos). */
   watchedCount(seriesId: string): number {
+    const idx = this.ensurePeerIndex();
+    const sids = this.seriesIdsFor(seriesId);
+    if (sids.length === 1) return idx.watchedKeysBySeries.get(seriesId)?.size ?? 0;
     const seen = new Set<string>();
-    const ent = this.load().entries;
-    for (const sid of this.seriesIdsFor(seriesId)) {
-      const prefix = 'ep:' + sid + ':';
-      this.manualSet().forEach((id) => {
-        if (id.startsWith(prefix)) seen.add(id);
-      });
-      for (const id of Object.keys(ent)) {
-        const e = ent[id];
-        if (e.done && (id.startsWith(prefix) || e.seriesId === sid)) seen.add(id);
-      }
-    }
+    for (const sid of sids) idx.watchedKeysBySeries.get(sid)?.forEach((k) => seen.add(k));
     return seen.size;
   }
 
@@ -376,6 +543,10 @@ export class ResumeStore {
     const totals = this.totalsMap();
     for (const sid of this.seriesIdsFor(seriesId)) {
       if (totals[sid] !== undefined) return totals[sid];
+    }
+    if (this.resolver) {
+      const fromIdx = this.ensurePeerIndex().totalsBySeries.get(seriesId);
+      if (fromIdx !== undefined) return fromIdx;
     }
     return 0;
   }
@@ -385,7 +556,44 @@ export class ResumeStore {
     const t = this.totalsMap();
     if (t[seriesId] === total) return;
     t[seriesId] = total;
+    this.revision++;
     this.store.save(this.key('seriestotals'), t);
+  }
+
+  /** Estado assistido de um episódio considerando todas as versões da série por `(temporada, número)`. */
+  isEpisodeWatched(seriesId: string, season: number, number: number, epId: string): boolean {
+    if (this.isWatched(epId)) return true;
+    if (!(season > 0 && number > 0)) return false;
+    const st = this.ensurePeerIndex().epStates.get(this.epStateKey(seriesId, season, number));
+    if (!st) return false;
+    const own = this.load().entries[epId];
+    if (own && !own.done && own.pos >= MIN_RESUME_SEC && !st.undated && own.at > st.watchedAt) return false;
+    return st.undated || (st.watchedAt > 0 && st.watchedAt >= st.activeAt);
+  }
+
+  /** Progresso de episódio mais recente entre este id e episódios de outras versões com mesmo `(temporada, número)`. */
+  episodeEntry(seriesId: string, season: number, number: number, epId: string): ResumeEntry | undefined {
+    const own = this.get(epId);
+    if (!(season > 0 && number > 0)) return own ?? this.objectEntry(epId);
+    const sibBest = this.ensurePeerIndex().epStates.get(this.epStateKey(seriesId, season, number))?.bestEntry;
+    if (!own) return sibBest;
+    if (!sibBest) return own;
+    return sibBest.at > own.at ? sibBest : own;
+  }
+
+  /** Marca ou desmarca um episódio e seus equivalentes `(temporada, número)` nas versões irmãs da série. */
+  setEpisodeWatched(seriesId: string, season: number, number: number, epId: string, on: boolean): void {
+    if (season > 0 && number > 0) this.epCoordsMem.set(epId, [seriesId, season, number]);
+    if (on) {
+      this.setWatched(epId, true);
+      return;
+    }
+    const targets = new Set<string>([epId]);
+    if (season > 0 && number > 0) {
+      const st = this.ensurePeerIndex().epStates.get(this.epStateKey(seriesId, season, number));
+      if (st) st.epIds.forEach((id) => targets.add(id));
+    }
+    this.setWatchedMany(Array.from(targets), false);
   }
 
   /** Todos os ids assistidos (marcados + concluídos). */
@@ -409,19 +617,12 @@ export class ResumeStore {
     return Math.max(this.load().entries[id]?.at ?? 0, this.watchedAtMap()[id] ?? 0);
   }
 
-  /** Ids de episódios assistidos de uma série (marcados ou concluídos). */
+  /** Ids de episódios assistidos de uma série (marcados ou concluídos, incluindo versões irmãs). */
   watchedEpisodeIds(seriesId: string): string[] {
+    const idx = this.ensurePeerIndex();
     const out = new Set<string>();
-    const ent = this.load().entries;
     for (const sid of this.seriesIdsFor(seriesId)) {
-      const prefix = 'ep:' + sid + ':';
-      this.manualSet().forEach((id) => {
-        if (id.startsWith(prefix)) out.add(id);
-      });
-      for (const id of Object.keys(ent)) {
-        const e = ent[id];
-        if (e.done && (id.startsWith(prefix) || e.seriesId === sid)) out.add(id);
-      }
+      idx.watchedEpIdsBySeries.get(sid)?.forEach((id) => out.add(id));
     }
     return Array.from(out);
   }
@@ -435,7 +636,7 @@ export class ResumeStore {
     const ent = this.load().entries;
     const touch = (rawId: string, at: number, order: number) => {
       const e = ent[rawId];
-      const targetId = e?.kind === 'episode' ? (e.seriesId ?? seriesOfEpisodeId(rawId) ?? rawId) : (seriesOfEpisodeId(rawId) ?? rawId);
+      const targetId = this.coordOf(rawId, e)?.[0] ?? seriesOfEpisodeId(rawId) ?? rawId;
       const prev = map.get(targetId);
       if (!prev) map.set(targetId, { at, order });
       else map.set(targetId, { at: Math.max(prev.at, at), order: Math.max(prev.order, order) });
@@ -467,10 +668,12 @@ export class ResumeStore {
 
   /** Marca/desmarca. Marcar tira o item de "Continuar assistindo"; desmarcar limpa o "concluído" (de todas as versões do título). */
   setWatched(id: string, on: boolean): void {
-    this.revision++;
+    const targets = on ? [id] : [id, ...this.peers(id)];
     const m = this.manualSet();
     const d = this.load();
     const wat = this.watchedAtMap();
+    const coords = this.epCoordsMap();
+    let coordsDirty = false;
     const now = this.nowSec();
     if (on) {
       m.add(id);
@@ -480,11 +683,17 @@ export class ResumeStore {
         d.entries[id] = { ...e, done: true, pos: 0, at: now };
         this.store.save(this.key('resume'), d);
       }
+      const c = this.coordOf(id, e);
+      if (c && c[1] > 0 && c[2] > 0) {
+        coords[id] = c;
+        coordsDirty = true;
+      }
     } else {
       let touched = false;
-      for (const target of [id, ...this.peers(id)]) {
+      for (const target of targets) {
         m.delete(target);
         delete wat[target];
+        if (target in coords) { delete coords[target]; coordsDirty = true; }
         const e = d.entries[target];
         if (e && (target === id || e.done)) {
           delete d.entries[target];
@@ -495,25 +704,36 @@ export class ResumeStore {
     }
     this.saveWatchedAt();
     this.saveManual();
+    if (coordsDirty) this.saveEpCoords();
+    this.revision++;
+    this.peerIndex = null;
   }
 
   /** Marca/desmarca vários de uma vez (episódios de uma série), com uma única gravação. */
   setWatchedMany(ids: string[], on: boolean): void {
-    this.revision++;
+    const targets = on ? ids : ids.flatMap((x) => [x, ...this.peers(x)]);
     const m = this.manualSet();
     const d = this.load();
     const wat = this.watchedAtMap();
+    const coords = this.epCoordsMap();
+    let coordsDirty = false;
     const now = this.nowSec();
     const requested = new Set(ids);
-    for (const id of on ? ids : ids.flatMap((x) => [x, ...this.peers(x)])) {
+    for (const id of targets) {
       if (on) {
         m.add(id);
         wat[id] = now;
         const e = d.entries[id];
         if (e) d.entries[id] = { ...e, done: true, pos: 0, at: now };
+        const c = this.coordOf(id, e);
+        if (c && c[1] > 0 && c[2] > 0) {
+          coords[id] = c;
+          coordsDirty = true;
+        }
       } else {
         m.delete(id);
         delete wat[id];
+        if (id in coords) { delete coords[id]; coordsDirty = true; }
         const e = d.entries[id];
         if (e && (requested.has(id) || e.done)) delete d.entries[id];
       }
@@ -521,6 +741,9 @@ export class ResumeStore {
     this.store.save(this.key('resume'), d);
     this.saveWatchedAt();
     this.saveManual();
+    if (coordsDirty) this.saveEpCoords();
+    this.revision++;
+    this.peerIndex = null;
   }
 
   get(id: string): ResumeEntry | undefined {
@@ -636,26 +859,35 @@ export class ResumeStore {
     const entries: Record<string, ResumeEntry | null> = {};
     const manual: string[] = [];
     const watchedAt: Record<string, number> = {};
+    const epCoords: Record<string, [string, number, number]> = {};
+    const coords = this.epCoordsMap();
     for (const id of ids) {
       const entry = this.get(id);
       entries[id] = entry ? { ...entry } : null;
       if (this.manualSet().has(id)) manual.push(id);
       if (id in this.watchedAtMap()) watchedAt[id] = this.watchedAtMap()[id];
+      if (id in coords) epCoords[id] = [...coords[id]] as [string, number, number];
     }
-    return { profile: this.profile, entries, manual, watchedAt };
+    return { profile: this.profile, entries, manual, watchedAt, epCoords };
   }
 
   restoreWatched(snapshot: WatchedSnapshot): boolean {
     if (snapshot.profile !== this.profile) return false;
+    const coords = this.epCoordsMap();
+    let coordsDirty = false;
     for (const id of Object.keys(snapshot.entries)) {
       if (this.get(id) || this.manualSet().has(id) || id in this.watchedAtMap()) continue;
       const entry = snapshot.entries[id];
       if (entry) this.load().entries[id] = { ...entry };
       if (snapshot.manual.includes(id)) this.manualSet().add(id);
       if (id in snapshot.watchedAt) this.watchedAtMap()[id] = snapshot.watchedAt[id];
+      const sc = snapshot.epCoords?.[id];
+      if (sc) { coords[id] = sc; coordsDirty = true; }
     }
     this.store.save(this.key('resume'), this.load());
-    this.saveManual(); this.saveWatchedAt(); this.revision++;
+    this.saveManual(); this.saveWatchedAt();
+    if (coordsDirty) this.saveEpCoords();
+    this.revision++;
     return true;
   }
 
@@ -684,13 +916,14 @@ export class ResumeStore {
   }
 
   clearHistory(): void {
-    for (const key of ['resume', 'watched', 'watchedat', 'seriestotals', 'lastlive', 'recentlive']) this.store.remove(this.key(key));
+    for (const key of ['resume', 'watched', 'watchedat', 'seriestotals', 'epcoords', 'lastlive', 'recentlive']) this.store.remove(this.key(key));
     this.store.save(this.key('lastlivecategory'), '');
     if (this.profile === 'default') {
       const prefs = this.store.load<Record<string, unknown>>('prefs', {});
       if (prefs && typeof prefs === 'object' && 'lastLiveCategory' in prefs) { delete prefs.lastLiveCategory; this.store.save('prefs', prefs); }
     }
     this.cache = null; this.manual = null; this.watchedAt = null; this.totals = null;
+    this.epCoords = null; this.epCoordsMem.clear();
     this.revision++;
   }
 

@@ -239,8 +239,8 @@ impl Store {
             }
         }
         self.conn.execute(
-            "DELETE FROM settings WHERE key = ?1",
-            [format!("tkey_rev:{id}")],
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            [format!("tkey_rev:{id}"), format!("tkey_local_rev:{id}")],
         )?;
         Ok(self
             .conn

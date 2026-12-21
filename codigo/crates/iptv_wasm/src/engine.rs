@@ -1177,7 +1177,7 @@ impl Engine {
         base: Option<&str>,
     ) -> Result<Value, String> {
         self.load_m3u_begin(source_id, base, M3U_CHUNK)?;
-        let r = crate::blob::unpack_stream(packed, |c| self.load_m3u_push(c));
+        let r = crate::blob::unpack_stream_limited(packed, iptv_core::limits::MAX_DECODED_M3U, |c| self.load_m3u_push(c));
         match r {
             Ok(()) => self.load_m3u_end(),
             Err(e) => {
@@ -4320,6 +4320,7 @@ impl Engine {
     }
 
     pub fn series_info(&self, id: &str) -> Option<Value> {
+        let is_preview = self.preview_store().is_some();
         let (store, mut out) = if let (Some(store), Some((Kind::Series, pos))) = (self.preview_store(), self.preview_pos(id)) {
             (store, self.summary_from(store, Kind::Series, pos))
         } else {
@@ -4327,16 +4328,63 @@ impl Engine {
             if k != Kind::Series || self.locked(k, p) { return None; }
             (&self.store, self.summary(Kind::Series, p))
         };
+        let mut coord_best: HashMap<(u32, u32), (&Progress, String)> = HashMap::new();
+        let mut coord_done: HashMap<(u32, u32), i64> = HashMap::new();
+        if !is_preview {
+            let sibs = self.version_siblings_of(id);
+            for sib in std::iter::once(id).chain(sibs.iter().map(String::as_str)) {
+                if let Some(seps) = store.episodes_of(sib) {
+                    for se in seps {
+                        if se.season == 0 || se.number == 0 {
+                            continue;
+                        }
+                        if let Some(d) = self.user.recommendation_history.get(&se.id) {
+                            coord_done
+                                .entry((se.season, se.number))
+                                .and_modify(|cur| *cur = (*cur).max(d.at))
+                                .or_insert(d.at);
+                        }
+                        if let Some(p) = self.user.progress.get(&se.id).filter(|p| p.pos > 0) {
+                            coord_best
+                                .entry((se.season, se.number))
+                                .and_modify(|cur| {
+                                    if p.at > cur.0.at || (p.at == cur.0.at && sib == id) {
+                                        *cur = (p, se.id.clone());
+                                    }
+                                })
+                                .or_insert_with(|| (p, se.id));
+                        }
+                    }
+                }
+            }
+        }
         match store.episodes_of(id) {
             None => out["loaded"] = json!(false),
             Some(eps) => {
                 out["loaded"] = json!(true);
                 let mut seasons: Vec<(u32, Vec<Value>)> = Vec::new();
                 for e in &eps {
+                    let pos = if e.season > 0 && e.number > 0 {
+                        let done_at = coord_done.get(&(e.season, e.number)).copied();
+                        coord_best
+                            .get(&(e.season, e.number))
+                            .map(|(p, eid)| (*p, eid.as_str()))
+                            .or_else(|| self.user.progress.get(&e.id).filter(|p| p.pos > 0).map(|p| (p, e.id.as_str())))
+                            .filter(|(p, _)| done_at.is_none_or(|d| p.at >= d))
+                    } else {
+                        self.user.progress.get(&e.id).filter(|p| p.pos > 0).map(|p| (p, e.id.as_str()))
+                    }
+                    .map(|(p, eid)| {
+                        if eid != e.id && iptv_core::resume::finished(p.pos, p.dur) {
+                            e.duration_secs.filter(|&d| d > 0).unwrap_or(p.pos)
+                        } else {
+                            p.pos
+                        }
+                    });
                     let ev = json!({
                         "id": e.id, "kind": "episode", "name": e.title, "number": e.number,
                         "season": e.season, "dur": e.duration_secs,
-                        "pos": self.user.progress.get(&e.id).map(|p| p.pos),
+                        "pos": pos,
                     });
                     match seasons.last_mut().filter(|(s, _)| *s == e.season) {
                         Some((_, l)) => l.push(ev),
@@ -5678,7 +5726,22 @@ impl Engine {
         // concluído (>95%): limpa para não ficar em "continuar assistindo"
         if iptv_core::resume::finished(pos, dur) {
             self.user.progress.remove(id);
-            if self
+            if let Some(ep) = self.store.find_episode(id) {
+                if ep.season > 0 && ep.number > 0 {
+                    for sib in self.version_siblings_of(&ep.series_id) {
+                        if let Some(seps) = self.store.episodes_of(&sib) {
+                            for se in seps {
+                                if se.season == ep.season
+                                    && se.number == ep.number
+                                    && self.user.progress.get(&se.id).is_some_and(|p| p.at <= now)
+                                {
+                                    self.user.progress.remove(&se.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if self
                 .store
                 .by_id
                 .get(id)
