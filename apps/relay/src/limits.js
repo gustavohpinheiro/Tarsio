@@ -9,3 +9,4 @@ export const MAX_BACKUP_ROWS = 200000;
 export const MAX_BACKUP_TOTAL_BYTES = 400 * 1024 * 1024;
 export const MAX_BACKUP_IP_DAILY_IDS = 5;
 export const MAX_BACKUP_IP_DAILY_BYTES = 2 * 1024 * 1024;
+export const MAX_BACKUP_GLOBAL_DAILY_BYTES = 20 * 1024 * 1024;
