@@ -668,6 +668,9 @@ export interface EngineApi {
   lock_now(): void;
   set_category_locked(id: string, locked: boolean): void;
   dispatch(action_json: string): string;
+  take_home_link?(): string;
+  resolve_home_link?(uri: string, pin: string): string;
+  home_refresh?(): void;
   snapshot_json(): string;
   settings_json(): string;
   sources_json(): string;

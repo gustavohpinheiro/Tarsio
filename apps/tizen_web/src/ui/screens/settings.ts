@@ -932,6 +932,18 @@ export class SettingsScreen extends MainScreen {
             this.refresh();
           },
         });
+        if (isTizen()) {
+          rows.push({
+            label: tr('set.smart_hub_preview'),
+            value: p.smartHubPreview ? tr('common.on') : tr('common.off'),
+            hint: tr('set.smart_hub_preview_hint'),
+            run: () => {
+              this.ctx.savePrefs({ smartHubPreview: !this.ctx.prefs().smartHubPreview });
+              this.ctx.persistUser();
+              this.refresh();
+            },
+          });
+        }
         break;
       }
       case 'backup': {
@@ -1366,6 +1378,7 @@ export class SettingsScreen extends MainScreen {
     const snap = this.ctx.snap();
     if (snap.unlocked) {
       this.ctx.core.raw.lock_now();
+      this.ctx.persistUser();
       this.ctx.refresh();
     } else this.withPin(() => this.ctx.refresh());
   }

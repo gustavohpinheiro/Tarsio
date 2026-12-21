@@ -185,6 +185,8 @@ export interface Prefs {
   lightRule?: number;
   /** Dica "reabrir último canal" já recusada nesta sessão não é persistida; guarda só o ligar/desligar. */
   reopenLastLive: boolean;
+  /** Smart Hub Preview no Tizen (desligado por padrão: exige certificado de parceiro Samsung e TV 2016–2021). */
+  smartHubPreview?: boolean;
   /** Pasta local com os .gz do IMDb (somente DEV no PC; vazio = baixar). */
   imdbDir?: string;
   /** Tema visual da interface ('dark' padrão | 'light' | 'auto' via prefers-color-scheme). */
@@ -211,6 +213,7 @@ export const DEFAULT_PREFS: Prefs = {
   srcHosts: {},
   lightChecked: false,
   reopenLastLive: true,
+  smartHubPreview: false,
   theme: 'dark',
   langMode: 'auto',
 };

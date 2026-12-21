@@ -26,6 +26,12 @@ import { WishlistBanner } from './wishlist_banner';
 import { PackedBlobStore, tick } from '../core/blobs';
 import { createBlobStore, createKV, loadPrefs, migrateSourceRefresh, effectiveRefreshHours, isReopen, REFRESH_ON_OPEN, Store, type Prefs } from '../core/storage';
 import { isThinShell, thinMark } from '../core/thin';
+import {
+  parseSmartHubActionData,
+  readTizenAppControlPayload,
+  SmartHubPreviewController,
+  TizenSmartHubTransport,
+} from '../core/smart-hub-preview';
 import { isDigit, mapKey, detectKeyProfile, registerTizenKeys, type LogicalKey } from '../input/keys';
 import { createPlayer, isNativeVideo } from '../player';
 import { androidBridge } from '../player/android';
@@ -169,6 +175,9 @@ export class App implements Ctx {
   private prefetchWasPlaying = false;
   private sourcesKey = '';
   private xtreamAccountsCache: { rev: string; map: Record<string, { max: number; active: number; checkedAt: number }> } | null = null;
+  private homeLinkRunning = false;
+  private smartHubPreview = new SmartHubPreviewController(new TizenSmartHubTransport());
+  private smartHubEnabledBefore = false;
 
   private xtreamAccounts(): Record<string, { max: number; active: number; checkedAt: number }> {
     const rev = isThinShell()
@@ -220,9 +229,14 @@ export class App implements Ctx {
     let profileReady = false;
     let lastLiveOffered = false;
     const offerAfterProfile = () => {
-      if (!profileReady || !this.bootCatalogReady || lastLiveOffered) return;
+      if (!profileReady || !this.bootCatalogReady) return;
+      if (isThinShell()) void this.handleHomeLink();
+      else if (isTizen()) this.handleTizenAppControl();
+      if (lastLiveOffered) return;
       lastLiveOffered = true;
-      this.offerLastLive();
+      if (!this.homeLinkRunning && !this.modal.open && !this.overlay && this.core.snapshot().screen === 'home') {
+        this.offerLastLive();
+      }
     };
     const watchdog = new BootStageWatchdog((stage) => {
       if (overlayFinished) return;
@@ -514,13 +528,13 @@ export class App implements Ctx {
     const sources = thin ? [] : migrateSourceRefresh(this.store);
     if (!thin) this.safeDispatch({ type: 'sources_loaded', sources: sources.map(({ ...s }) => s) });
     // gravado como objeto (antes era um texto JSON dentro do JSON, com todas as aspas escapadas)
-    this.userWritable = this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
+    this.userWritable = thin ? true : this.store.restoreUser(json => core.raw.load_user_json(json), Date.now());
     // curtidas do formato antigo (sem data) passam a envelhecer a partir de agora
-    if (this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
+    if (!thin && this.userWritable && core.raw.stamp_undated_votes?.(this.nowSec())) this.persistUser();
     this.migrateAudio(thin);
     const activeProfile = (JSON.parse(core.raw.profiles()) as { active: string }).active;
     this.resume.setProfile(activeProfile);
-    this.seedCacheHistory(activeProfile);
+    if (!thin) this.seedCacheHistory(activeProfile);
     const rawPrefs = this.store.load<Partial<Prefs>>('prefs', {});
     const prefs = this.prefs();
     const coreLang = core.snapshot().settings.language as Lang;
@@ -624,6 +638,12 @@ export class App implements Ctx {
     if (thin) {
       // catálogo no SQLite nativo: redesenha a tela montada sem recriar o DOM (sem IndexedDB, wasm ou Workers)
       (window as unknown as { __tnThinChanged?: () => void }).__tnThinChanged = () => { this.userRev++; this.refresh(); };
+      (window as unknown as { __tnThinAccessChanged?: () => void }).__tnThinAccessChanged = () => {
+        this.playback.checkAccess();
+        this.userRev++;
+        this.refresh();
+      };
+      (window as unknown as { __tnHomeLink?: () => void }).__tnHomeLink = () => { void this.handleHomeLink(); };
       this.syncAltServersToCore(this.prefs().altServers);
       // inicia o CastContext fora do caminho de abrir vídeo (assíncrono no lado nativo)
       if (this.cast.supported()) setTimeout(() => this.cast.getState(), 0);
@@ -635,6 +655,9 @@ export class App implements Ctx {
       finishBootOverlay();
       offerAfterProfile();
       return;
+    }
+    if (isTizen()) {
+      window.addEventListener('appcontrol', () => this.handleTizenAppControl());
     }
     const cacheStart = bootTime();
     setBootStage({ id: 'catalog', label: 'boot.catalog', status: 'running', percent: 0 });
@@ -1303,6 +1326,8 @@ export class App implements Ctx {
     this.core.raw.set_anonymous(enabled);
     this.resume.setAnonymous(enabled);
     document.body.classList.toggle('anonymous', enabled);
+    if (isThinShell()) this.core.raw.home_refresh?.();
+    else this.syncSmartHubPreview();
   }
 
   selectProfile(id: string, onDone?: () => void, onCancel?: () => void): void {
@@ -1338,8 +1363,151 @@ export class App implements Ctx {
     this.playback?.checkAccess();
     if (!this.userWritable) return;
     this.userRev++;
+    if (isThinShell()) {
+      this.core.raw.home_refresh?.();
+      return;
+    }
     this.store.save('user', JSON.parse(this.core.raw.user_json()) as Record<string, unknown>);
     if (this.bootCatalogReady) this.loader?.scheduleHomeWrite();
+    this.syncSmartHubPreview();
+  }
+
+  private async handleHomeLink(): Promise<void> {
+    if (this.homeLinkRunning || !isThinShell()) return;
+    const take = this.core.raw.take_home_link;
+    const resolve = this.core.raw.resolve_home_link;
+    if (!take || !resolve) return;
+    const uri = take.call(this.core.raw);
+    if (!uri) return;
+    this.homeLinkRunning = true;
+    try {
+      const openResolved = (action: string, item: Item): void => {
+        if (action === 'detail') {
+          if (this.core.snapshot().screen === 'player') {
+            this.playback.stopAll();
+            this.navigateTo('home');
+          }
+          this.openDetail(item);
+        } else {
+          this.playItem(item.id, 'resume');
+        }
+      };
+      type HomeRes =
+        | { status: 'ok'; action: 'play' | 'detail'; item: Item }
+        | { status: 'pin_required' }
+        | { status: 'pin_wrong'; wait?: number }
+        | { status: 'unavailable' };
+      const res = JSON.parse(resolve.call(this.core.raw, uri, '')) as HomeRes;
+      if (res.status === 'ok') {
+        openResolved(res.action, res.item);
+        return;
+      }
+      if (res.status === 'pin_required') {
+        this.modal.pin(tr('set.pin_unlock'), (pin) => {
+          try {
+            const next = JSON.parse(resolve.call(this.core.raw, uri, pin)) as HomeRes;
+            if (next.status === 'ok') {
+              window.setTimeout(() => openResolved(next.action, next.item), 0);
+              return;
+            }
+            if (next.status === 'pin_wrong') return tr(next.wait && next.wait > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+            window.setTimeout(() => this.toast(tr('common.none')), 0);
+          } catch {
+            return tr('set.pin_wrong');
+          }
+        }, 4, 8);
+      } else {
+        this.toast(tr('common.none'));
+      }
+    } finally {
+      this.homeLinkRunning = false;
+    }
+  }
+
+  private lockedCategoriesFor(kind: 'vod' | 'series'): Set<string> {
+    const out = new Set<string>();
+    try {
+      for (const c of this.core.categories(kind)) {
+        if (c.locked) out.add(c.id);
+      }
+    } catch { /* sem fonte cadastrada */ }
+    return out;
+  }
+
+  private syncSmartHubPreview(): void {
+    if (!isTizen() || isThinShell() || !this.core || !this.resume) return;
+    const enabled = this.prefs().smartHubPreview === true;
+    if (!enabled && !this.smartHubEnabledBefore) return;
+    this.smartHubEnabledBefore = enabled;
+    try {
+      const state = JSON.parse(this.core.raw.profiles()) as {
+        active: string;
+        auth_pending?: boolean;
+        profiles: { id: string; has_pin: boolean }[];
+      };
+      const active = state.profiles.find((p) => p.id === state.active);
+      const snap = this.core.snapshot();
+      this.smartHubPreview.sync({
+        policy: {
+          enabled,
+          authPending: !!state.auth_pending,
+          activeProfileHasPin: active ? active.has_pin : true,
+          anonymous: !!this.core.raw.anonymous?.(),
+          showImages: !!snap.settings.logos && !this.isLight(),
+        },
+        sectionTitle: tr('home.continue'),
+        entries: this.resume.continueList(20),
+        resolveItem: (id) => this.core.item(id),
+        canAccessResume: (id, sid) => this.core.raw.can_access_resume(id, sid),
+        lockedVodCategories: this.lockedCategoriesFor('vod'),
+        lockedSeriesCategories: this.lockedCategoriesFor('series'),
+      });
+    } catch { /* estado ainda indisponível */ }
+  }
+
+  private handleTizenAppControl(): void {
+    if (!isTizen() || isThinShell() || this.prefs().smartHubPreview !== true) return;
+    const action = parseSmartHubActionData(readTizenAppControlPayload());
+    if (!action) return;
+    const tryOpen = (): void => {
+      const sid = action.seriesId ?? '';
+      if (!this.core.raw.can_access_resume(action.id, sid)) { this.toast(tr('common.none')); return; }
+      const item = this.core.item(action.id);
+      if (!item) { this.toast(tr('common.none')); return; }
+      if (action.kind === 'vod') {
+        if (item.cat && this.lockedCategoriesFor('vod').has(item.cat)) { this.toast(tr('common.none')); return; }
+      } else {
+        const parent = sid ? this.core.item(sid) : null;
+        if (sid && !parent) { this.toast(tr('common.none')); return; }
+        const lockedSeries = this.lockedCategoriesFor('series');
+        if ((parent?.cat && lockedSeries.has(parent.cat)) || (item.cat && lockedSeries.has(item.cat))) {
+          this.toast(tr('common.none'));
+          return;
+        }
+      }
+      this.playItem(action.id, 'resume');
+    };
+    try {
+      const state = JSON.parse(this.core.raw.profiles()) as {
+        active: string;
+        auth_pending?: boolean;
+        profiles: { id: string; has_pin: boolean }[];
+      };
+      if (state.auth_pending) return;
+      const active = state.profiles.find((p) => p.id === state.active);
+      if (!active || active.has_pin) {
+        this.modal.pin(tr('set.pin_unlock'), (pin) => {
+          try {
+            this.core.raw.select_profile_with_pin(state.active, pin);
+            window.setTimeout(tryOpen, 0);
+          } catch {
+            return tr(this.core.raw.profile_pin_wait_seconds(state.active) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+          }
+        }, 4, 8);
+        return;
+      }
+      tryOpen();
+    } catch { /* ignorado */ }
   }
 
   private homeExtraIds(): string[] {
