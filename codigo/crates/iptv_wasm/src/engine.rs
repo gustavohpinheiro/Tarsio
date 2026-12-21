@@ -7149,7 +7149,10 @@ impl Engine {
 
             let pid = if let Some(id) = target_id {
                 if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) {
-                    p.child = dp.child;
+                    // Sincronização é monotônica: só restringe (adulto -> infantil), nunca libera.
+                    if dp.child {
+                        p.child = true;
+                    }
                     if let Some(av) = &dp.avatar {
                         if av.valid() {
                             p.avatar = Some(av.clone());
@@ -7352,6 +7355,21 @@ impl Engine {
         serde_json::to_string(&next_env).map_err(|e| e.to_string())
     }
 
+    pub fn account_rotate_recovery(&self, envelope_json: &str, dek_b64: &str) -> Result<String, String> {
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let recovery_code = account::generate_recovery_code();
+        let rec = account::derive_recovery_keys(&recovery_code).map_err(|e| e.to_string())?;
+        let next_env = account::rewrap_envelope_recovery(&env, &dek, &rec).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "recovery_code": recovery_code,
+            "new_recovery_id": rec.recovery_id,
+            "new_recovery_token": &*rec.write_token,
+            "envelope": next_env,
+        })
+        .to_string())
+    }
+
     pub fn account_seal_drawer(&self, dek_b64: &str, drawer_id: &str, payload_json: &str) -> Result<String, String> {
         let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
         let payload: account::DrawerPayload = serde_json::from_str(payload_json).map_err(|e| format!("gaveta inválida: {e}"))?;
@@ -7534,6 +7552,27 @@ impl Engine {
         let added = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && !cur_sources.contains(&s.id)).count();
         let updated = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && cur_sources.contains(&s.id)).count();
         let fav_count: usize = payload.profiles.iter().map(|p| p.favorites.len()).sum();
+        let mut child_restrictions_added: Vec<String> = Vec::new();
+        let mut child_unlock_ignored: Vec<String> = Vec::new();
+        let mut pin_profiles_unchanged: Vec<String> = Vec::new();
+        for dp in &payload.profiles {
+            let name = dp.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(existing) = self.user.profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+                if dp.child && !existing.child {
+                    child_restrictions_added.push(existing.name.clone());
+                } else if !dp.child && existing.child {
+                    child_unlock_ignored.push(existing.name.clone());
+                }
+                if self.user.profile_pins.contains_key(&existing.id) {
+                    pin_profiles_unchanged.push(existing.name.clone());
+                }
+            } else if dp.child {
+                child_restrictions_added.push(name.to_string());
+            }
+        }
         Ok(json!({
             "payload": payload,
             "summary": {
@@ -7546,6 +7585,9 @@ impl Engine {
                 "sources_updated": updated,
                 "profiles_count": payload.profiles.len(),
                 "favorites_count": fav_count,
+                "child_restrictions_added": child_restrictions_added,
+                "child_unlock_ignored": child_unlock_ignored,
+                "pin_profiles_unchanged": pin_profiles_unchanged,
             }
         })
         .to_string())
@@ -7584,6 +7626,16 @@ impl Engine {
     ) -> Result<String, String> {
         self.authorize_main_profile_pin(pin)?;
         self.account_rewrap_password(envelope_json, dek_b64, new_username, new_password)
+    }
+
+    pub fn account_tv_rotate_recovery(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        self.account_rotate_recovery(envelope_json, dek_b64)
     }
 
     pub fn account_tv_bind_device(

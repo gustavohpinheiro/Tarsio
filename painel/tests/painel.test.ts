@@ -8,8 +8,10 @@ import {
   deleteAccountFromPanel,
   fetchDrawerHistory,
   recoverPanelAccount,
+  refreshAllDrawers,
   removeTvDevice,
   restoreDrawerHistoryVersion,
+  rotateRecoveryCodePanel,
   saveDrawerPayload,
   signInPanel,
   transferBetweenTvs,
@@ -43,13 +45,23 @@ function makeRelayBackend() {
     const [, id1, id2, isHist, histItem] = m;
 
     if (id2 === 'rotate' && method === 'POST') {
-      const body = JSON.parse(String(init?.body || '{}')) as { new_id: string; new_token: string; envelope: string };
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        new_id: string;
+        new_token: string;
+        new_recovery_id?: string;
+        new_recovery_token?: string;
+        envelope: string;
+      };
       const found = [...accounts.values()].find((a) => (a.id === id1 && a.token === tok) || (a.recovery_id === id1 && a.recovery_token === tok));
       if (!found) return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
       const oldId = found.id;
       accounts.delete(oldId);
       found.id = body.new_id;
       found.token = body.new_token;
+      if (body.new_recovery_id && body.new_recovery_token) {
+        found.recovery_id = body.new_recovery_id;
+        found.recovery_token = body.new_recovery_token;
+      }
       found.envelope = body.envelope;
       found.version += 1;
       accounts.set(found.id, found);
@@ -235,5 +247,71 @@ describe('Painel estático (wasm + fluxos)', () => {
     await deleteAccountFromPanel(recovered);
     expect(srv.accounts.size).toBe(0);
     expect(srv.drawers.size).toBe(0);
+  });
+
+  it('rejects weak passwords, wrong credentials/codes, 409, 429, 507, timeouts, rollbacks, and rotates recovery code', async () => {
+    const srv = makeRelayBackend();
+    vi.stubGlobal('fetch', srv.fetchMock);
+    const wasm = makeWasm();
+
+    // Senhas previsíveis ou fracas são recusadas no núcleo WASM
+    expect(JSON.parse(wasm.account_password_strength('abcabcabcabc', 'ana')).accepted).toBe(false);
+    expect(JSON.parse(wasm.account_password_strength('Flamengo2024', 'ana')).accepted).toBe(false);
+    expect(JSON.parse(wasm.account_password_strength('qwertyuiopasdf', 'ana')).accepted).toBe(false);
+    await expect(createAccountFromPanel(wasm, 'https://relay.invalid', 'ana', 'abcabcabcabc')).rejects.toThrow();
+
+    const { recoveryCode, session } = await createAccountFromPanel(wasm, 'https://relay.invalid', 'Bruno.Dias', 'monte rio azul vento');
+
+    // Senha errada e código de recuperação errado
+    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'senha errada qualquer um')).rejects.toThrow('auth.invalid_cred');
+    await expect(recoverPanelAccount(wasm, 'https://relay.invalid', 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow();
+
+    // Rotação do código de recuperação invalida o antigo e valida o novo
+    const rot = await rotateRecoveryCodePanel(wasm, session);
+    expect(rot.recoveryCode).not.toBe(recoveryCode);
+    await expect(recoverPanelAccount(wasm, 'https://relay.invalid', recoveryCode, 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('auth.invalid_cred');
+    const recOk = await recoverPanelAccount(wasm, 'https://relay.invalid', rot.recoveryCode, 'bruno.dias', 'nova frase forte quatro');
+
+    // Proteção contra rollback de logical_clock no painel
+    recOk.index.devices.push({ id: '23456789ABCDEFGH', name: 'Sala', created_at: 100, last_sync_at: 100 });
+    const nextEnv = wasm.account_seal_index(JSON.stringify(recOk.envelope), recOk.dekB64, JSON.stringify(recOk.index));
+    await fetch('https://relay.invalid/backup/' + recOk.accountId, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${recOk.writeToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelope: nextEnv }),
+    });
+    recOk.envelope = JSON.parse(nextEnv);
+    await saveDrawerPayload(wasm, recOk, '23456789ABCDEFGH', {
+      v: 1,
+      device_id: '23456789ABCDEFGH',
+      device_name: 'Sala',
+      logical_clock: 10,
+      updated_at: 200,
+      config: { version: 1, sources: [], preferences: {} },
+      profiles: [],
+    });
+    const curDrawer = srv.drawers.get(`${recOk.accountId}:23456789ABCDEFGH`)!;
+    curDrawer.logical_clock = 1;
+    await expect(refreshAllDrawers(wasm, recOk)).rejects.toThrow('account.rollback');
+
+    // Erros HTTP específicos: 409, 429, 507 e timeout
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })));
+    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.conflict');
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'rate' }), { status: 429 })));
+    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('auth.rate_limit');
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'full' }), { status: 507 })));
+    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.too_large');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        throw err;
+      })
+    );
+    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.timeout');
   });
 });

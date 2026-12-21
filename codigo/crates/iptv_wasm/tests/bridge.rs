@@ -2023,3 +2023,58 @@ fn conta_tarsio_e_gavetas_respeitam_pin_e_reembrulham_dek_em_wasm() {
     assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").is_err());
     assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "4321").is_ok());
 }
+
+#[test]
+fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao() {
+    let mut tv1 = Engine::new();
+    tv1.add_profile("kids", "Kids").unwrap();
+    tv1.configure_child("kids", true, "").unwrap();
+    tv1.add_profile("extra", "ExtraKid").unwrap();
+    tv1.configure_child("extra", true, "").unwrap();
+
+    let created_raw = tv1.account_tv_create("Clara.Nova", "livro vento oceano pedra", "Sala", 1_780_000_000, "").unwrap();
+    let created: Value = serde_json::from_str(&created_raw).unwrap();
+    let dek_b64 = created["dek_b64"].as_str().unwrap().to_string();
+    let device_id = created["device_id"].as_str().unwrap().to_string();
+    let old_code = created["recovery_code"].as_str().unwrap().to_string();
+    let env_json = created["envelope"].to_string();
+
+    // Rotação de código de recuperação invalida o antigo e preserva a DEK
+    let rotated_raw = tv1.account_tv_rotate_recovery(&env_json, &dek_b64, "").unwrap();
+    let rotated: Value = serde_json::from_str(&rotated_raw).unwrap();
+    let new_code = rotated["recovery_code"].as_str().unwrap().to_string();
+    let next_env = rotated["envelope"].to_string();
+    assert_ne!(old_code, new_code);
+    assert!(tv1.account_tv_unlock_recovery(&old_code, &next_env, "").is_err());
+    let unlocked_new: Value = serde_json::from_str(&tv1.account_tv_unlock_recovery(&new_code, &next_env, "").unwrap()).unwrap();
+    assert_eq!(unlocked_new["dek_b64"].as_str().unwrap(), dek_b64);
+
+    // Gaveta vinda de TV adulta (Kids=false) NÃO pode desbloquear perfil já infantil na TV local,
+    // mas perfil novo infantil (ExtraKid=true) nasce infantil.
+    let sealed_kids_raw = tv1
+        .account_tv_seal_drawer(&dek_b64, &device_id, "Sala", 2, 1_780_000_050, "{}", "{}", "")
+        .unwrap();
+    let blob_kids = serde_json::from_str::<Value>(&sealed_kids_raw).unwrap()["blob_b64"].as_str().unwrap().to_string();
+
+    let mut tv_adulto_para_infantil = Engine::new();
+    tv_adulto_para_infantil.add_profile("kids", "Kids").unwrap();
+    let prev1: Value = serde_json::from_str(&tv_adulto_para_infantil.account_tv_preview_drawer(&dek_b64, &device_id, &blob_kids, "").unwrap()).unwrap();
+    assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "Kids"));
+    assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "ExtraKid"));
+    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_kids, "").unwrap();
+    let profs1 = tv_adulto_para_infantil.profiles();
+    assert_eq!(profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+    assert_eq!(profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "ExtraKid").unwrap()["child"], true);
+
+    // Agora o inverso: TV origem coloca Kids=false e tenta aplicar numa TV destino onde Kids é infantil
+    tv1.configure_child("kids", false, "").unwrap();
+    let sealed_unlock_raw = tv1
+        .account_tv_seal_drawer(&dek_b64, &device_id, "Sala", 3, 1_780_000_080, "{}", "{}", "")
+        .unwrap();
+    let blob_unlock = serde_json::from_str::<Value>(&sealed_unlock_raw).unwrap()["blob_b64"].as_str().unwrap().to_string();
+    let prev2: Value = serde_json::from_str(&tv_adulto_para_infantil.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
+    assert!(prev2["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "Kids"));
+    tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
+    let profs2 = tv_adulto_para_infantil.profiles();
+    assert_eq!(profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+}

@@ -106,6 +106,7 @@ const GUARDED_METHODS: &[&str] = &[
     "account_tv_preview_drawer",
     "account_tv_apply_drawer",
     "account_tv_rewrap_password",
+    "account_tv_rotate_recovery",
     "audio_prefs",
     "set_audio_prefs",
     "migrate_audio_prefs",
@@ -1492,6 +1493,7 @@ impl Engine {
             "account_tv_preview_drawer" => s(self.account_tv_preview_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
             "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
             "account_tv_rewrap_password" => s(self.account_tv_rewrap_password_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
+            "account_tv_rotate_recovery" => s(self.account_tv_rotate_recovery_json(&arg_str(a, 0), &arg_str(a, 2)).map_err(web_err)?),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()

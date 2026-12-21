@@ -69,6 +69,7 @@ struct AccountSessionVault {
     device_name: String,
     username_display: String,
     logical_clock: u64,
+    max_seen_clock: u64,
     last_synced_version: u64,
     dirty: bool,
     last_sync_at: i64,
@@ -78,6 +79,8 @@ impl AccountSessionVault {
     fn from_json_str(text: &str) -> Result<Self, String> {
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         let gs = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        let logical_clock = v.get("logical_clock").and_then(|x| x.as_u64()).unwrap_or(0);
+        let max_seen_clock = v.get("max_seen_clock").and_then(|x| x.as_u64()).unwrap_or(0);
         Ok(Self {
             account_id: gs("account_id"),
             write_token: gs("write_token"),
@@ -85,7 +88,8 @@ impl AccountSessionVault {
             device_id: gs("device_id"),
             device_name: gs("device_name"),
             username_display: gs("username_display"),
-            logical_clock: v.get("logical_clock").and_then(|x| x.as_u64()).unwrap_or(0),
+            logical_clock,
+            max_seen_clock: max_seen_clock.max(logical_clock),
             last_synced_version: v.get("last_synced_version").and_then(|x| x.as_u64()).unwrap_or(0),
             dirty: v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false),
             last_sync_at: v.get("last_sync_at").and_then(|x| x.as_i64()).unwrap_or(0),
@@ -101,6 +105,7 @@ impl AccountSessionVault {
             "device_name": self.device_name,
             "username_display": self.username_display,
             "logical_clock": self.logical_clock,
+            "max_seen_clock": self.max_seen_clock,
             "last_synced_version": self.last_synced_version,
             "dirty": self.dirty,
             "last_sync_at": self.last_sync_at,
@@ -3694,6 +3699,7 @@ impl Engine {
             "device_name": v.device_name,
             "username_display": v.username_display,
             "logical_clock": v.logical_clock,
+            "max_seen_clock": v.max_seen_clock,
             "last_synced_version": v.last_synced_version,
             "dirty": v.dirty,
             "last_sync_at": v.last_sync_at,
@@ -3716,6 +3722,7 @@ impl Engine {
             "device_name": v.device_name,
             "username_display": v.username_display,
             "logical_clock": v.logical_clock,
+            "max_seen_clock": v.max_seen_clock,
             "last_synced_version": v.last_synced_version,
             "dirty": v.dirty,
             "last_sync_at": v.last_sync_at,
@@ -3741,6 +3748,10 @@ impl Engine {
         }
         if let Some(c) = patch.get("logical_clock").and_then(|x| x.as_u64()) {
             v.logical_clock = c;
+            v.max_seen_clock = v.max_seen_clock.max(c);
+        }
+        if let Some(m) = patch.get("max_seen_clock").and_then(|x| x.as_u64()) {
+            v.max_seen_clock = m;
         }
         if let Some(ver) = patch.get("last_synced_version").and_then(|x| x.as_u64()) {
             v.last_synced_version = ver;
@@ -3764,6 +3775,7 @@ impl Engine {
         v.dirty = dirty;
         if dirty {
             v.logical_clock = v.logical_clock.saturating_add(1).max(1);
+            v.max_seen_clock = v.max_seen_clock.max(v.logical_clock);
         }
         self.save_account_vault(&v)
     }
@@ -3816,6 +3828,7 @@ impl Engine {
             device_name: clean_name.to_string(),
             username_display: norm_user,
             logical_clock: 1,
+            max_seen_clock: 1,
             last_synced_version: 0,
             dirty: false,
             last_sync_at: now_secs,
@@ -3855,6 +3868,7 @@ impl Engine {
             device_name: String::new(),
             username_display: norm_user,
             logical_clock: 1,
+            max_seen_clock: 0,
             last_synced_version: 0,
             dirty: false,
             last_sync_at: 0,
@@ -3998,6 +4012,10 @@ impl Engine {
             } else {
                 self.rt.write(|st| st.add_profile(name))?
             };
+            // Sincronização é monotônica: só restringe (adulto -> infantil), nunca libera.
+            if dp.child {
+                self.rt.write(|st| st.restrict_profile_to_child(pid))?;
+            }
             if let Some(av) = &dp.avatar {
                 if av.valid() {
                     let _ = self.rt.write(|st| st.set_profile_avatar(pid, av));
@@ -4085,6 +4103,29 @@ impl Engine {
         let added = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && !cur_sources.contains(&s.id)).count();
         let updated = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && cur_sources.contains(&s.id)).count();
         let fav_count: usize = payload.profiles.iter().map(|p| p.favorites.len()).sum();
+        let cur_profiles = self.rt.read(|st| st.profiles())?;
+        let mut child_restrictions_added: Vec<String> = Vec::new();
+        let mut child_unlock_ignored: Vec<String> = Vec::new();
+        let mut pin_profiles_unchanged: Vec<String> = Vec::new();
+        for dp in &payload.profiles {
+            let name = dp.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(existing) = cur_profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+                let cur_child = self.rt.read(|st| st.child_policy(existing.id)).map(|c| c.child).unwrap_or(false);
+                if dp.child && !cur_child {
+                    child_restrictions_added.push(existing.name.clone());
+                } else if !dp.child && cur_child {
+                    child_unlock_ignored.push(existing.name.clone());
+                }
+                if self.rt.read(|st| st.has_profile_pin(existing.id)).unwrap_or(false) {
+                    pin_profiles_unchanged.push(existing.name.clone());
+                }
+            } else if dp.child {
+                child_restrictions_added.push(name.to_string());
+            }
+        }
         Ok(serde_json::json!({
             "payload": payload,
             "summary": {
@@ -4097,6 +4138,9 @@ impl Engine {
                 "sources_updated": updated,
                 "profiles_count": payload.profiles.len(),
                 "favorites_count": fav_count,
+                "child_restrictions_added": child_restrictions_added,
+                "child_unlock_ignored": child_unlock_ignored,
+                "pin_profiles_unchanged": pin_profiles_unchanged,
             }
         })
         .to_string())
@@ -4142,6 +4186,23 @@ impl Engine {
         Ok(serde_json::json!({
             "new_account_id": new_auth.account_id,
             "new_write_token": &*new_auth.write_token,
+            "envelope": next_env,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_rotate_recovery_json(&self, envelope_json: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let recovery_code = account::generate_recovery_code();
+        let rec = account::derive_recovery_keys(&recovery_code).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let next_env = account::rewrap_envelope_recovery(&env, &dek, &rec).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        Ok(serde_json::json!({
+            "recovery_code": recovery_code,
+            "new_recovery_id": rec.recovery_id,
+            "new_recovery_token": &*rec.write_token,
             "envelope": next_env,
         })
         .to_string())

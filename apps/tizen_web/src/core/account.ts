@@ -43,9 +43,11 @@ export interface AccountPublicInfo {
   device_name: string;
   username_display: string;
   logical_clock: number;
+  max_seen_clock?: number;
   last_synced_version: number;
   dirty: boolean;
   last_sync_at: number;
+  remembered?: boolean;
 }
 
 interface StoredAccountSession {
@@ -56,9 +58,11 @@ interface StoredAccountSession {
   device_name: string;
   username_display: string;
   logical_clock: number;
+  max_seen_clock?: number;
   last_synced_version: number;
   dirty: boolean;
   last_sync_at: number;
+  remembered?: boolean;
 }
 
 export interface AccountRemoteDrawerMeta {
@@ -87,6 +91,9 @@ export interface DrawerPreviewSummary {
   sources_updated: number;
   profiles_count: number;
   favorites_count: number;
+  child_restrictions_added?: string[];
+  child_unlock_ignored?: string[];
+  pin_profiles_unchanged?: string[];
 }
 
 export type SyncOutcome =
@@ -112,29 +119,83 @@ function relayJoin(base: string, path: string): string {
   return base.replace(/\/+$/, '') + '/backup/' + path.replace(/^\/+/, '');
 }
 
+const ACCOUNT_FETCH_TIMEOUT_MS = 15000;
+let memorySession: StoredAccountSession | null = null;
+
 function nativeVault(raw: EngineApi): boolean {
   return typeof raw.account_has_session === 'function';
 }
 
+export function isNativeAccountVault(raw: EngineApi): boolean {
+  return nativeVault(raw);
+}
+
+async function fetchAccountHttp(url: string, init: RequestInit): Promise<Response> {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const reqInit: RequestInit = ctrl ? { ...init, signal: ctrl.signal } : init;
+    return await Promise.race([
+      fetch(url, reqInit),
+      new Promise<Response>((_, reject) => {
+        timer = setTimeout(() => {
+          try {
+            ctrl?.abort();
+          } catch {
+            /* noop */
+          }
+          reject(new Error('account.timeout'));
+        }, ACCOUNT_FETCH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (e) {
+    if (e instanceof Error && e.message === 'account.timeout') throw e;
+    if (e && typeof e === 'object' && (e as { name?: string }).name === 'AbortError') {
+      throw new Error('account.timeout');
+    }
+    throw e;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 function loadLocalSession(store: StoreLike): StoredAccountSession | null {
+  if (memorySession) return memorySession;
   const all = store.load<Secrets>('secrets', {});
   const text = all[ACCOUNT_SESSION_SECRET_KEY];
   if (!text || !text.trim()) return null;
   try {
     const parsed = JSON.parse(text) as StoredAccountSession;
-    return parsed && typeof parsed.account_id === 'string' ? parsed : null;
+    return parsed && typeof parsed.account_id === 'string' ? { ...parsed, remembered: parsed.remembered !== false } : null;
   } catch {
     return null;
   }
 }
 
-function saveLocalSession(store: StoreLike, s: StoredAccountSession): void {
+function saveLocalSession(store: StoreLike, s: StoredAccountSession, remember?: boolean): void {
+  const keepStored = remember !== undefined ? remember : (s.remembered !== false && memorySession === null);
+  const next: StoredAccountSession = {
+    ...s,
+    max_seen_clock: Math.max(s.max_seen_clock || 0, s.logical_clock || 0),
+    remembered: keepStored,
+  };
+  if (!keepStored) {
+    memorySession = next;
+    const all = store.load<Secrets>('secrets', {});
+    if (ACCOUNT_SESSION_SECRET_KEY in all) {
+      delete all[ACCOUNT_SESSION_SECRET_KEY];
+      store.save('secrets', all);
+    }
+    return;
+  }
+  memorySession = null;
   const all = store.load<Secrets>('secrets', {});
-  all[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify(s);
+  all[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify(next);
   store.save('secrets', all);
 }
 
 function clearLocalSession(store: StoreLike): void {
+  memorySession = null;
   const all = store.load<Secrets>('secrets', {});
   if (ACCOUNT_SESSION_SECRET_KEY in all) {
     delete all[ACCOUNT_SESSION_SECRET_KEY];
@@ -189,9 +250,11 @@ export function readAccountInfo(raw: EngineApi, store: StoreLike): AccountPublic
     device_name: s.device_name,
     username_display: s.username_display,
     logical_clock: s.logical_clock,
+    max_seen_clock: s.max_seen_clock,
     last_synced_version: s.last_synced_version,
     dirty: s.dirty,
     last_sync_at: s.last_sync_at,
+    remembered: s.remembered !== false,
   };
 }
 
@@ -207,7 +270,10 @@ export function markAccountDirty(raw: EngineApi, store: StoreLike, dirty = true)
   const s = loadLocalSession(store);
   if (!s || !s.account_id || !s.device_id) return;
   s.dirty = dirty;
-  if (dirty) s.logical_clock = Math.max(1, (s.logical_clock || 0) + 1);
+  if (dirty) {
+    s.logical_clock = Math.max(1, (s.logical_clock || 0) + 1);
+    s.max_seen_clock = Math.max(s.max_seen_clock || 0, s.logical_clock);
+  }
   saveLocalSession(store, s);
 }
 
@@ -261,7 +327,7 @@ function httpErrCode(status: number, fallback: string): string {
 }
 
 export async function fetchAccountRemote(relayUrl: string, id: string, token: string): Promise<AccountRemoteGetResult> {
-  const res = await fetch(relayJoin(relayUrl, id), {
+  const res = await fetchAccountHttp(relayJoin(relayUrl, id), {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -302,7 +368,7 @@ export async function putAccountRemote(
   if (typeof extra?.expected_version === 'number') {
     payload.expected_version = extra.expected_version;
   }
-  const res = await fetch(relayJoin(relayUrl, accountId), {
+  const res = await fetchAccountHttp(relayJoin(relayUrl, accountId), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -320,19 +386,25 @@ export async function rotateAccountRemote(
   currentToken: string,
   newId: string,
   newToken: string,
-  envelope: AccountEnvelopeDoc
+  envelope: AccountEnvelopeDoc,
+  extra?: { new_recovery_id?: string; new_recovery_token?: string }
 ): Promise<void> {
-  const res = await fetch(relayJoin(relayUrl, `${currentId}/rotate`), {
+  const body: Record<string, unknown> = {
+    new_id: newId,
+    new_token: newToken,
+    envelope: JSON.stringify(envelope),
+  };
+  if (extra?.new_recovery_id && extra?.new_recovery_token) {
+    body.new_recovery_id = extra.new_recovery_id;
+    body.new_recovery_token = extra.new_recovery_token;
+  }
+  const res = await fetchAccountHttp(relayJoin(relayUrl, `${currentId}/rotate`), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${currentToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      new_id: newId,
-      new_token: newToken,
-      envelope: JSON.stringify(envelope),
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
 }
@@ -343,7 +415,7 @@ export async function fetchDrawerRemote(
   drawerId: string,
   token: string
 ): Promise<{ blobB64: string; version: number; logicalClock: number; updatedAt: number } | null> {
-  const res = await fetch(relayJoin(relayUrl, `${accountId}/${drawerId}`), {
+  const res = await fetchAccountHttp(relayJoin(relayUrl, `${accountId}/${drawerId}`), {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -371,7 +443,7 @@ export async function putDrawerRemote(
   if (bytes.byteLength > MAX_DRAWER_BYTES) {
     throw new Error('account.too_large');
   }
-  const res = await fetch(relayJoin(relayUrl, `${accountId}/${drawerId}`), {
+  const res = await fetchAccountHttp(relayJoin(relayUrl, `${accountId}/${drawerId}`), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -398,7 +470,8 @@ export async function createTvAccount(
   password: string,
   deviceName: string,
   playerPrefsJson: string,
-  pin: string
+  pin: string,
+  remember = true
 ): Promise<{ account_id: string; device_id: string; device_name: string; recovery_code: string }> {
   if (!raw.account_tv_create || !raw.account_tv_seal_drawer) {
     throw new Error('profile.error');
@@ -431,24 +504,30 @@ export async function createTvAccount(
       JSON.stringify({
         last_synced_version: putRes.version || 1,
         logical_clock: putRes.logical_clock || 1,
+        max_seen_clock: putRes.logical_clock || 1,
         dirty: false,
         last_sync_at: now,
       }),
       pin
     );
   } else {
-    saveLocalSession(store, {
-      account_id: created.account_id,
-      write_token: created.write_token,
-      dek_b64: dekB64,
-      device_id: created.device_id,
-      device_name: created.device_name,
-      username_display: normUser,
-      logical_clock: putRes.logical_clock || 1,
-      last_synced_version: putRes.version || 1,
-      dirty: false,
-      last_sync_at: now,
-    });
+    saveLocalSession(
+      store,
+      {
+        account_id: created.account_id,
+        write_token: created.write_token,
+        dek_b64: dekB64,
+        device_id: created.device_id,
+        device_name: created.device_name,
+        username_display: normUser,
+        logical_clock: putRes.logical_clock || 1,
+        max_seen_clock: putRes.logical_clock || 1,
+        last_synced_version: putRes.version || 1,
+        dirty: false,
+        last_sync_at: now,
+      },
+      remember
+    );
   }
   return {
     account_id: created.account_id,
@@ -507,7 +586,8 @@ export async function finishTvSignInDevice(
   },
   deviceId: string,
   deviceName: string,
-  pin: string
+  pin: string,
+  remember = true
 ): Promise<{ device_id: string; device_name: string }> {
   if (!raw.account_tv_bind_device) throw new Error('profile.error');
   const now = Math.floor(Date.now() / 1000);
@@ -518,20 +598,25 @@ export async function finishTvSignInDevice(
     expected_version: unlocked.remoteVersion,
   });
   if (!nativeVault(raw)) {
-    saveLocalSession(store, {
-      account_id: unlocked.account_id,
-      write_token: unlocked.write_token,
-      dek_b64: unlocked.dek_b64,
-      device_id: bound.device_id,
-      device_name: bound.device_name,
-      username_display: unlocked.username_display,
-      logical_clock: 1,
-      last_synced_version: 0,
-      dirty: true,
-      last_sync_at: 0,
-    });
+    saveLocalSession(
+      store,
+      {
+        account_id: unlocked.account_id,
+        write_token: unlocked.write_token,
+        dek_b64: unlocked.dek_b64,
+        device_id: bound.device_id,
+        device_name: bound.device_name,
+        username_display: unlocked.username_display,
+        logical_clock: 1,
+        max_seen_clock: 0,
+        last_synced_version: 0,
+        dirty: true,
+        last_sync_at: 0,
+      },
+      remember
+    );
   } else {
-    updateStoredMeta(raw, store, { username_display: unlocked.username_display, dirty: true, last_synced_version: 0 }, pin);
+    updateStoredMeta(raw, store, { username_display: unlocked.username_display, max_seen_clock: 0, dirty: true, last_synced_version: 0 }, pin);
   }
   return { device_id: bound.device_id, device_name: bound.device_name };
 }
@@ -571,18 +656,25 @@ export async function syncTvAccountNow(
       raw.account_tv_seal_drawer(s.dek_b64, s.device_id, s.device_name, nextClock, now, playerPrefsJson, secretsJson, pin)
     ) as { blob_b64: string };
     const putRes = await putDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token, sealed.blob_b64, 0, nextClock);
+    const committedClock = putRes.logical_clock || nextClock;
     updateStoredMeta(
       raw,
       store,
       {
-        logical_clock: putRes.logical_clock || nextClock,
+        logical_clock: committedClock,
+        max_seen_clock: Math.max(s.max_seen_clock || 0, committedClock),
         last_synced_version: putRes.version || 1,
         dirty: false,
         last_sync_at: now,
       },
       pin
     );
-    return { kind: 'pushed', version: putRes.version || 1, logicalClock: putRes.logical_clock || nextClock, devices };
+    return { kind: 'pushed', version: putRes.version || 1, logicalClock: committedClock, devices };
+  }
+
+  const lastSeen = Math.max(s.max_seen_clock || 0, s.last_synced_version > 0 ? (s.logical_clock || 0) : 0);
+  if (remoteDrawer.logicalClock < lastSeen) {
+    throw new Error('account.rollback');
   }
 
   const res = raw.account_resolve_conflict(
@@ -594,12 +686,12 @@ export async function syncTvAccountNow(
   );
 
   if (res === 'in_sync') {
-    updateStoredMeta(raw, store, { last_sync_at: now }, pin);
+    updateStoredMeta(raw, store, { max_seen_clock: Math.max(lastSeen, remoteDrawer.logicalClock), last_sync_at: now }, pin);
     return { kind: 'in_sync', devices };
   }
 
   if (res === 'push_local' || res === 'local_wins_push') {
-    const nextClock = Math.max((s.logical_clock || 0) + 1, remoteDrawer.logicalClock + 1);
+    const nextClock = Math.max((s.logical_clock || 0) + 1, remoteDrawer.logicalClock + 1, lastSeen + 1);
     const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
     const sealed = JSON.parse(
       raw.account_tv_seal_drawer(s.dek_b64, s.device_id, s.device_name, nextClock, now, playerPrefsJson, secretsJson, pin)
@@ -614,11 +706,13 @@ export async function syncTvAccountNow(
       nextClock
     );
     if (!putRes.conflict) {
+      const committedClock = putRes.logical_clock || nextClock;
       updateStoredMeta(
         raw,
         store,
         {
-          logical_clock: putRes.logical_clock || nextClock,
+          logical_clock: committedClock,
+          max_seen_clock: Math.max(lastSeen, committedClock),
           last_synced_version: putRes.version || remoteDrawer.version + 1,
           dirty: false,
           last_sync_at: now,
@@ -628,16 +722,22 @@ export async function syncTvAccountNow(
       return {
         kind: 'pushed',
         version: putRes.version || remoteDrawer.version + 1,
-        logicalClock: putRes.logical_clock || nextClock,
+        logicalClock: committedClock,
         devices,
       };
     }
     // Outro escritor venceu entre o GET e o PUT: busca a versão nova e pede confirmação
     const refreshed = await fetchDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token);
     if (!refreshed) throw new Error('account.conflict');
+    if (refreshed.logicalClock < lastSeen) {
+      throw new Error('account.rollback');
+    }
     const prev = JSON.parse(raw.account_tv_preview_drawer(s.dek_b64, s.device_id, refreshed.blobB64, pin)) as {
       summary: DrawerPreviewSummary;
     };
+    if ((prev.summary.logical_clock || 0) < lastSeen) {
+      throw new Error('account.rollback');
+    }
     return {
       kind: 'confirm_apply',
       discardedLocal: true,
@@ -653,6 +753,9 @@ export async function syncTvAccountNow(
   const preview = JSON.parse(raw.account_tv_preview_drawer(s.dek_b64, s.device_id, remoteDrawer.blobB64, pin)) as {
     summary: DrawerPreviewSummary;
   };
+  if ((preview.summary.logical_clock || 0) < lastSeen) {
+    throw new Error('account.rollback');
+  }
   return {
     kind: 'confirm_apply',
     discardedLocal: res === 'remote_wins_local_discarded',
@@ -685,12 +788,14 @@ export function applyConfirmedDrawer(
     player_prefs?: Record<string, unknown>;
     logical_clock?: number;
   };
+  const nextClock = Math.max(remoteClock, res.logical_clock || 0);
   const now = Math.floor(Date.now() / 1000);
   updateStoredMeta(
     raw,
     store,
     {
-      logical_clock: Math.max(remoteClock, res.logical_clock || 0),
+      logical_clock: nextClock,
+      max_seen_clock: Math.max(s.max_seen_clock || 0, nextClock),
       last_synced_version: remoteVersion,
       dirty: false,
       last_sync_at: now,
@@ -732,6 +837,30 @@ export async function changeTvAccountPassword(
   );
 }
 
+export async function rotateTvRecoveryCode(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  pin: string
+): Promise<{ recovery_code: string }> {
+  if (!raw.account_tv_rotate_recovery) throw new Error('profile.error');
+  const s = readAuthForSync(raw, store, pin);
+  const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+  const rotated = JSON.parse(
+    raw.account_tv_rotate_recovery(JSON.stringify(remote.envelope), s.dek_b64, pin)
+  ) as {
+    recovery_code: string;
+    new_recovery_id: string;
+    new_recovery_token: string;
+    envelope: AccountEnvelopeDoc;
+  };
+  await rotateAccountRemote(relayUrl, s.account_id, s.write_token, s.account_id, s.write_token, rotated.envelope, {
+    new_recovery_id: rotated.new_recovery_id,
+    new_recovery_token: rotated.new_recovery_token,
+  });
+  return { recovery_code: rotated.recovery_code };
+}
+
 export async function recoverTvAccountByCode(
   raw: EngineApi,
   store: StoreLike,
@@ -740,7 +869,8 @@ export async function recoverTvAccountByCode(
   newUsername: string,
   newPassword: string,
   deviceName: string,
-  pin: string
+  pin: string,
+  remember = true
 ): Promise<{ account_id: string; device_id: string; device_name: string; devices: AccountDeviceEntry[] }> {
   if (
     !raw.account_derive_recovery ||
@@ -778,20 +908,25 @@ export async function recoverTvAccountByCode(
   );
   const normUser = raw.account_normalize_username ? raw.account_normalize_username(newUsername) : newUsername.trim().toLowerCase();
   if (!nativeVault(raw)) {
-    saveLocalSession(store, {
-      account_id: rewrapped.new_account_id,
-      write_token: rewrapped.new_write_token,
-      dek_b64: dekB64,
-      device_id: bound.device_id,
-      device_name: bound.device_name,
-      username_display: normUser,
-      logical_clock: 1,
-      last_synced_version: 0,
-      dirty: true,
-      last_sync_at: 0,
-    });
+    saveLocalSession(
+      store,
+      {
+        account_id: rewrapped.new_account_id,
+        write_token: rewrapped.new_write_token,
+        dek_b64: dekB64,
+        device_id: bound.device_id,
+        device_name: bound.device_name,
+        username_display: normUser,
+        logical_clock: 1,
+        max_seen_clock: 0,
+        last_synced_version: 0,
+        dirty: true,
+        last_sync_at: 0,
+      },
+      remember
+    );
   } else {
-    updateStoredMeta(raw, store, { username_display: normUser, dirty: true, last_synced_version: 0 }, pin);
+    updateStoredMeta(raw, store, { username_display: normUser, max_seen_clock: 0, dirty: true, last_synced_version: 0 }, pin);
   }
   return {
     account_id: rewrapped.new_account_id,

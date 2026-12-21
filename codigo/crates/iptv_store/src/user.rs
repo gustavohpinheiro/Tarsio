@@ -205,6 +205,16 @@ impl Store {
         self.set_setting(&Self::child_policy_key(id), &serde_json::to_string(policy)?)
     }
 
+    /// Restringe o perfil ao modo infantil sem nunca afrouxar (`true -> false` é impossível aqui).
+    pub fn restrict_profile_to_child(&mut self, id: i64) -> Result<()> {
+        let mut policy = self.child_policy(id)?;
+        if !policy.child {
+            policy.child = true;
+            self.set_setting(&Self::child_policy_key(id), &serde_json::to_string(&policy)?)?;
+        }
+        Ok(())
+    }
+
     pub fn profiles(&self) -> Result<Vec<Profile>> {
         let mut st = self
             .conn

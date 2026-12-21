@@ -52,7 +52,7 @@ pub const MIN_PASSPHRASE_WORDS: usize = 4;
 const MAX_USERNAME_LEN: usize = 64;
 const MIN_USERNAME_LEN: usize = 2;
 
-/// Lista pequena embutida de senhas comuns (pt/en/es + padrões triviais), já em minúsculas.
+/// Lista embutida de senhas comuns e bases previsíveis (pt/en/es + clubes + teclado), em minúsculas.
 const COMMON_PASSWORDS: &[&str] = &[
     "123456",
     "12345678",
@@ -63,22 +63,34 @@ const COMMON_PASSWORDS: &[&str] = &[
     "012345678901",
     "000000000000",
     "111111111111",
+    "222222222222",
+    "999999999999",
     "123123123123",
     "123412341234",
+    "123456123456",
     "password",
     "password123",
     "password1234",
     "password12345",
+    "password2024",
+    "password2025",
+    "password2026",
     "passw0rd1234",
+    "p@ssword1234",
     "qwerty",
     "qwerty123",
     "qwerty123456",
     "qwertyuiop",
     "qwertyuiop12",
+    "qwertyuiopas",
+    "qwertyuiopasdf",
     "asdfghjkl123",
+    "asdfghjklasd",
     "zxcvbnm12345",
+    "zxcvbnmasdfg",
     "abc123456789",
     "abcdefghijkl",
+    "abcdefgh1234",
     "admin1234567",
     "administrator",
     "letmein12345",
@@ -94,24 +106,47 @@ const COMMON_PASSWORDS: &[&str] = &[
     "master123456",
     "superman1234",
     "batman123456",
+    "spiderman123",
+    "liverpool123",
+    "barcelona123",
+    "realmadrid12",
     "senhaforte12",
     "senhasegura1",
     "minhasenha12",
+    "minhasenhapt",
     "senha1234567",
     "senha12345678",
     "mudar1234567",
     "trocarsenha1",
     "brasil123456",
+    "brasil202425",
     "flamengo1234",
+    "flamengo2024",
+    "flamengo2025",
+    "flamengo2026",
     "corinthians1",
     "palmeiras123",
+    "saopaulo1234",
+    "vascodagama1",
+    "cruzeiro1234",
+    "atletico1234",
+    "botafogo1234",
+    "fluminense12",
     "contrasena12",
     "contraseña12",
     "micontrasena",
+    "micontraseña",
     "clave1234567",
+    "seguridad123",
+    "bienvenido12",
+    "teamo1234567",
     "tarsio123456",
     "tarsioiptv12",
     "iptv12345678",
+    "iptvpassword",
+    "smarttv12345",
+    "samsungtv123",
+    "androidtv123",
     "correcthorsebatterystaple",
     "correct horse battery staple",
 ];
@@ -184,7 +219,14 @@ fn is_repeated_or_sequential(s: &str) -> bool {
     if unique.len() <= 2 && chars.len() >= 8 {
         return true;
     }
-    // Verifica sequência monotônica de código ASCII (+1 ou -1)
+    let lower: Vec<char> = s.chars().flat_map(|c| c.to_lowercase()).collect();
+    // Padrão cíclico/repetido: ex. "abcabcabcabc", "ab12ab12ab12", "aaaa..."
+    for p in 1..=(lower.len() / 2).min(6) {
+        if lower.len() >= p * 2 && lower.iter().enumerate().all(|(i, c)| *c == lower[i % p]) {
+            return true;
+        }
+    }
+    // Verifica sequência monotônica de código ASCII (+1 ou -1) ou faixa longa >= 6 seguidos (ex: qwertyuiop)
     if chars.len() >= 8 && chars.iter().all(|c| c.is_ascii_alphanumeric()) {
         let mut asc = true;
         let mut desc = true;
@@ -202,6 +244,34 @@ fn is_repeated_or_sequential(s: &str) -> bool {
             return true;
         }
     }
+    // Caminhos contínuos de teclado comuns (prefixos/fatias com >= 6 chars)
+    const KEYBOARD_ROWS: &[&str] = &["qwertyuiop", "asdfghjkl", "zxcvbnm", "1234567890"];
+    let folded_ascii: String = lower.iter().collect();
+    for row in KEYBOARD_ROWS {
+        for win in row.as_bytes().windows(6) {
+            if let Ok(pat) = std::str::from_utf8(win) {
+                if folded_ascii.contains(pat) {
+                    return true;
+                }
+            }
+        }
+    }
+    // Padrão previsível de palavra única + ano/dígitos no final (ex.: Flamengo2024, Senha2025!)
+    let trimmed_sym = lower
+        .iter()
+        .copied()
+        .collect::<String>();
+    let without_trailing_sym = trimmed_sym.trim_end_matches(|c: char| !c.is_alphanumeric());
+    if !without_trailing_sym.is_empty() && !without_trailing_sym.contains(' ') {
+        let letters_prefix: usize = without_trailing_sym
+            .chars()
+            .take_while(|c| c.is_alphabetic())
+            .count();
+        let tail: String = without_trailing_sym.chars().skip(letters_prefix).collect();
+        if letters_prefix >= 3 && !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) && chars.len() < 16 {
+            return true;
+        }
+    }
     false
 }
 
@@ -216,8 +286,10 @@ fn is_common_password(password: &str) -> bool {
 
 /// Avalia força da senha no núcleo (obrigatória: >= 12 caracteres ou >= 4 palavras, sem senhas comuns).
 pub fn evaluate_password(password: &str, username: Option<&str>) -> PasswordStrength {
-    let char_count = password.chars().count();
-    let words: Vec<&str> = password.split_whitespace().filter(|w| !w.is_empty()).collect();
+    let pw_nfc: Zeroizing<String> = Zeroizing::new(password.nfc().collect());
+    let pw = pw_nfc.as_str();
+    let char_count = pw.chars().count();
+    let words: Vec<&str> = pw.split_whitespace().filter(|w| !w.is_empty()).collect();
     let word_count = words.len();
     let non_ws_chars: usize = words.iter().map(|w| w.chars().count()).sum();
     let unique_words: HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
@@ -233,17 +305,17 @@ pub fn evaluate_password(password: &str, username: Option<&str>) -> PasswordStre
     if !meets_length {
         reasons.push("too_short".to_string());
     }
-    let common = is_common_password(password);
+    let common = is_common_password(pw);
     if common {
         reasons.push("common".to_string());
     }
-    let simple_pattern = is_repeated_or_sequential(password.trim());
+    let simple_pattern = is_repeated_or_sequential(pw.trim());
     if simple_pattern && !common {
         reasons.push("pattern".to_string());
     }
     let norm_user = username.and_then(|u| normalize_username(u).ok());
     let matches_user = norm_user.as_ref().is_some_and(|u| {
-        let lp: String = password.nfkc().collect::<String>().to_lowercase();
+        let lp: String = pw.nfkc().collect::<String>().to_lowercase();
         lp == *u || (u.chars().count() >= 4 && lp.contains(u.as_str()) && lp.chars().count() <= u.chars().count() + 4)
     });
     if matches_user {
@@ -251,16 +323,16 @@ pub fn evaluate_password(password: &str, username: Option<&str>) -> PasswordStre
     }
 
     let mut classes = 0u8;
-    if password.chars().any(|c| c.is_lowercase()) {
+    if pw.chars().any(|c| c.is_lowercase()) {
         classes += 1;
     }
-    if password.chars().any(|c| c.is_uppercase()) {
+    if pw.chars().any(|c| c.is_uppercase()) {
         classes += 1;
     }
-    if password.chars().any(|c| c.is_ascii_digit()) {
+    if pw.chars().any(|c| c.is_ascii_digit()) {
         classes += 1;
     }
-    if password.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace()) {
+    if pw.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace()) {
         classes += 1;
     }
 
@@ -406,10 +478,11 @@ fn hkdf_expand_32(hk: &Hkdf<sha2_010::Sha256>, label: &[u8]) -> Result<Zeroizing
     Ok(out)
 }
 
-/// Deriva `(account_id, kek, write_token)` a partir do usuário (normalizado) e da senha via Argon2id + HKDF.
+/// Deriva `(account_id, kek, write_token)` a partir do usuário (normalizado) e da senha (em NFC) via Argon2id + HKDF.
 pub fn derive_account_keys(username: &str, password: &str) -> Result<DerivedAuthKeys, AccountError> {
     let norm = normalize_username(username)?;
-    if password.is_empty() {
+    let pw_nfc: Zeroizing<String> = Zeroizing::new(password.nfc().collect());
+    if pw_nfc.is_empty() {
         return Err(AccountError::WeakPassword);
     }
     let mut salt_hasher = Sha256::new();
@@ -422,7 +495,7 @@ pub fn derive_account_keys(username: &str, password: &str) -> Result<DerivedAuth
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut master = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(password.as_bytes(), &salt_full[..16], &mut *master)
+        .hash_password_into(pw_nfc.as_bytes(), &salt_full[..16], &mut *master)
         .map_err(|_| AccountError::KdfFailed)?;
 
     let hk = Hkdf::<sha2_010::Sha256>::new(Some(b"tarsio/account/hkdf/v1"), &*master);
@@ -636,6 +709,24 @@ pub fn rewrap_envelope_password(
         v: 1,
         wrapped_pw: BASE64_STD.encode(wrapped_pw),
         wrapped_rec: env.wrapped_rec.clone(),
+        index: env.index.clone(),
+    })
+}
+
+/// Reembrulha a DEK com a KEK de um novo código de recuperação sem tocar em `wrapped_pw` nem nos dados.
+pub fn rewrap_envelope_recovery(
+    env: &AccountEnvelope,
+    dek: &[u8; 32],
+    new_rec: &DerivedRecoveryKeys,
+) -> Result<AccountEnvelope, AccountError> {
+    if env.v != 1 {
+        return Err(AccountError::InvalidFormat);
+    }
+    let wrapped_rec = wrap_key_tsbk(&new_rec.kek, &new_rec.recovery_id, dek)?;
+    Ok(AccountEnvelope {
+        v: 1,
+        wrapped_pw: env.wrapped_pw.clone(),
+        wrapped_rec: BASE64_STD.encode(wrapped_rec),
         index: env.index.clone(),
     })
 }
@@ -1066,5 +1157,64 @@ mod tests {
         eprintln!(
             "[account bench] argon2id m={ARGON2_M_COST_KIB} KiB t={ARGON2_T_COST} p={ARGON2_P_COST} => {ms:.2} ms"
         );
+    }
+
+    #[test]
+    fn nfc_e_nfd_na_senha_derivam_mesmas_chaves() {
+        let k_nfc = derive_account_keys("Joao", "café nuvem estrela rio").unwrap();
+        let k_nfd = derive_account_keys("Joao", "cafe\u{0301} nuvem estrela rio").unwrap();
+        assert_eq!(k_nfc.account_id, k_nfd.account_id);
+        assert_eq!(*k_nfc.kek, *k_nfd.kek);
+        assert_eq!(*k_nfc.write_token, *k_nfd.write_token);
+
+        let rec = derive_recovery_keys(&generate_recovery_code()).unwrap();
+        let dek = generate_dek();
+        let env = create_account_envelope(&k_nfc, &rec, &dek, &AccountIndex::default()).unwrap();
+        let (opened_dek, _) = open_envelope_with_password(&k_nfd, &env).unwrap();
+        assert_eq!(*opened_dek, *dek);
+    }
+
+    #[test]
+    fn recusa_padroes_repetidos_teclado_e_palavra_com_ano() {
+        for weak in [
+            "abcabcabcabc",
+            "ab12ab12ab12",
+            "Flamengo2024",
+            "Palmeiras2025!",
+            "qwertyuiopasdf",
+            "corinthians1",
+        ] {
+            let ev = evaluate_password(weak, Some("usuario"));
+            assert!(!ev.accepted, "esperava recusa para {weak}");
+        }
+        assert!(evaluate_password("M3!xQ9$kL2#pZ", Some("usuario")).accepted);
+        assert!(evaluate_password("cafe nuvem estrela rio", Some("usuario")).accepted);
+    }
+
+    #[test]
+    fn gaveta_de_um_aparelho_nao_abre_como_outro_e_codigo_recuperacao_rotaciona() {
+        let k = derive_account_keys("ana", "aurora vento folha rio").unwrap();
+        let rec1 = derive_recovery_keys(&generate_recovery_code()).unwrap();
+        let rec2 = derive_recovery_keys(&generate_recovery_code()).unwrap();
+        let dek = generate_dek();
+        let env1 = create_account_envelope(&k, &rec1, &dek, &AccountIndex::default()).unwrap();
+
+        let payload = DrawerPayload {
+            v: 1,
+            device_id: "DEV_A".into(),
+            device_name: "Sala".into(),
+            logical_clock: 1,
+            updated_at: 100,
+            config: sample_config("Lista"),
+            profiles: vec![],
+        };
+        let blob_a = seal_drawer(&dek, "DEV_A", &payload).unwrap();
+        assert!(open_drawer(&dek, "DEV_A", &blob_a).is_ok());
+        assert_eq!(open_drawer(&dek, "DEV_B", &blob_a).err(), Some(AccountError::DecryptFailed));
+
+        let env2 = rewrap_envelope_recovery(&env1, &dek, &rec2).unwrap();
+        assert_eq!(open_envelope_with_recovery(&rec1, &env2).err(), Some(AccountError::DecryptFailed));
+        let (opened_dek, _) = open_envelope_with_recovery(&rec2, &env2).unwrap();
+        assert_eq!(*opened_dek, *dek);
     }
 }

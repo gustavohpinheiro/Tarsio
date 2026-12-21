@@ -100,6 +100,7 @@ export interface PanelSession {
   accountVersion: number;
   index: AccountIndex;
   drawers: Record<string, LoadedDrawer>;
+  maxSeenClocks: Record<string, number>;
 }
 
 export interface WasmCore {
@@ -111,6 +112,7 @@ export interface WasmCore {
   account_unlock_password(username: string, password: string, envelopeJson: string): string;
   account_unlock_recovery(code: string, envelopeJson: string): string;
   account_rewrap_password(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string): string;
+  account_rotate_recovery(envelopeJson: string, dekB64: string): string;
   account_seal_index(envelopeJson: string, dekB64: string, indexJson: string): string;
   account_seal_drawer(dekB64: string, drawerId: string, payloadJson: string): string;
   account_open_drawer(dekB64: string, drawerId: string, blobB64: string): string;
@@ -141,6 +143,8 @@ export function b64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+const PANEL_FETCH_TIMEOUT_MS = 15000;
+
 function mapStatusErr(status: number): Error {
   if (status === 404 || status === 401 || status === 403) return new Error('auth.invalid_cred');
   if (status === 429) return new Error('auth.rate_limit');
@@ -149,12 +153,34 @@ function mapStatusErr(status: number): Error {
   return new Error(`HTTP ${status}`);
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      fetch(url, { ...init, signal: ctrl.signal }),
+      new Promise<Response>((_, reject) => {
+        timer = setTimeout(() => {
+          ctrl.abort();
+          reject(new Error('account.timeout'));
+        }, PANEL_FETCH_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (e) {
+    if (e instanceof Error && e.message === 'account.timeout') throw e;
+    if (e instanceof Error && e.name === 'AbortError') throw new Error('account.timeout');
+    throw e;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function fetchAccount(relayUrl: string, id: string, token: string): Promise<{
   envelope: AccountEnvelope;
   version: number;
   drawers: { drawer_id: string; version: number; logical_clock: number; updated_at: number }[];
 }> {
-  const res = await fetch(relayEndpoint(relayUrl, id), {
+  const res = await fetchWithTimeout(relayEndpoint(relayUrl, id), {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -191,7 +217,7 @@ export async function createAccountFromPanel(
     index: AccountIndex;
     dek_b64: string;
   };
-  const res = await fetch(relayEndpoint(relayUrl, bundle.account_id), {
+  const res = await fetchWithTimeout(relayEndpoint(relayUrl, bundle.account_id), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${bundle.write_token}`,
@@ -217,6 +243,7 @@ export async function createAccountFromPanel(
       accountVersion: 1,
       index: bundle.index,
       drawers: {},
+      maxSeenClocks: {},
     },
   };
 }
@@ -244,6 +271,7 @@ export async function signInPanel(
     accountVersion: remote.version,
     index: unlocked.index,
     drawers: {},
+    maxSeenClocks: {},
   };
   await refreshAllDrawers(wasm, session, remote.drawers);
   return session;
@@ -266,7 +294,7 @@ export async function recoverPanelAccount(
     wasm.account_rewrap_password(JSON.stringify(remote.envelope), unlocked.dek_b64, newUsername, newPassword)
   ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelope };
 
-  const rotRes = await fetch(relayEndpoint(relayUrl, `${rec.recovery_id}/rotate`), {
+  const rotRes = await fetchWithTimeout(relayEndpoint(relayUrl, `${rec.recovery_id}/rotate`), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${rec.recovery_token}`,
@@ -291,6 +319,7 @@ export async function recoverPanelAccount(
     accountVersion: nextRemote.version,
     index: unlocked.index,
     drawers: {},
+    maxSeenClocks: {},
   };
   await refreshAllDrawers(wasm, session, nextRemote.drawers);
   return session;
@@ -316,7 +345,7 @@ export async function refreshAllDrawers(
       next[dev.id] = { device: dev, version: 0, logical_clock: 0, updated_at: 0, payload: null };
       continue;
     }
-    const res = await fetch(relayEndpoint(session.relayUrl, `${session.accountId}/${dev.id}`), {
+    const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${dev.id}`), {
       method: 'GET',
       headers: { Authorization: `Bearer ${session.writeToken}` },
     });
@@ -326,10 +355,16 @@ export async function refreshAllDrawers(
     }
     const blobB64 = bytesToB64(new Uint8Array(await res.arrayBuffer()));
     const payload = JSON.parse(wasm.account_open_drawer(session.dekB64, dev.id, blobB64)) as DrawerPayload;
+    const remoteClock = Number(res.headers.get('X-Drawer-Clock') || payload.logical_clock);
+    const prevMax = session.maxSeenClocks[dev.id] || 0;
+    if (remoteClock < prevMax || payload.logical_clock < prevMax) {
+      throw new Error('account.rollback');
+    }
+    session.maxSeenClocks[dev.id] = Math.max(prevMax, remoteClock);
     next[dev.id] = {
       device: dev,
       version: Number(res.headers.get('X-Drawer-Version') || m.version),
-      logical_clock: Number(res.headers.get('X-Drawer-Clock') || payload.logical_clock),
+      logical_clock: remoteClock,
       updated_at: Number(res.headers.get('X-Drawer-Updated') || payload.updated_at),
       payload,
     };
@@ -346,6 +381,7 @@ export async function saveDrawerPayload(
   const cur = session.drawers[drawerId];
   const baseVersion = cur ? cur.version : 0;
   const now = Math.floor(Date.now() / 1000);
+  const nextClock = Math.max((cur?.logical_clock || 0) + 1, (payload.logical_clock || 0) + 1, (session.maxSeenClocks[drawerId] || 0) + 1);
   const nextPayload: DrawerPayload = {
     ...payload,
     config: {
@@ -359,12 +395,12 @@ export async function saveDrawerPayload(
         secret_required: Boolean(s.secret_required),
       })),
     },
-    logical_clock: Math.max((cur?.logical_clock || 0) + 1, (payload.logical_clock || 0) + 1),
+    logical_clock: nextClock,
     updated_at: now,
   };
   const blobB64 = wasm.account_seal_drawer(session.dekB64, drawerId, JSON.stringify(nextPayload));
   const bytes = b64ToBytes(blobB64);
-  const res = await fetch(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}`), {
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}`), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${session.writeToken}`,
@@ -390,6 +426,7 @@ export async function saveDrawerPayload(
     payload: nextPayload,
   };
   session.drawers[drawerId] = updated;
+  session.maxSeenClocks[drawerId] = Math.max(session.maxSeenClocks[drawerId] || 0, ok.logical_clock);
   return updated;
 }
 
@@ -455,7 +492,7 @@ export async function fetchDrawerHistory(
   session: PanelSession,
   drawerId: string
 ): Promise<DrawerHistoryEntry[]> {
-  const res = await fetch(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}/history`), {
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}/history`), {
     method: 'GET',
     headers: { Authorization: `Bearer ${session.writeToken}` },
   });
@@ -470,7 +507,7 @@ export async function restoreDrawerHistoryVersion(
   drawerId: string,
   historyId: number
 ): Promise<LoadedDrawer> {
-  const res = await fetch(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}/history/${historyId}`), {
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${drawerId}/history/${historyId}`), {
     method: 'GET',
     headers: { Authorization: `Bearer ${session.writeToken}` },
   });
@@ -485,7 +522,7 @@ export async function removeTvDevice(
   session: PanelSession,
   deviceId: string
 ): Promise<void> {
-  const delRes = await fetch(relayEndpoint(session.relayUrl, `${session.accountId}/${deviceId}`), {
+  const delRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/${deviceId}`), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${session.writeToken}` },
   });
@@ -496,7 +533,7 @@ export async function removeTvDevice(
     devices: session.index.devices.filter((d) => d.id !== deviceId),
   };
   const nextEnvJson = wasm.account_seal_index(JSON.stringify(session.envelope), session.dekB64, JSON.stringify(nextIndex));
-  const putRes = await fetch(relayEndpoint(session.relayUrl, session.accountId), {
+  const putRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, session.accountId), {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${session.writeToken}`,
@@ -513,6 +550,7 @@ export async function removeTvDevice(
   session.envelope = JSON.parse(nextEnvJson) as AccountEnvelope;
   session.index = nextIndex;
   delete session.drawers[deviceId];
+  delete session.maxSeenClocks[deviceId];
 }
 
 export async function changePanelPassword(
@@ -524,7 +562,7 @@ export async function changePanelPassword(
     wasm.account_rewrap_password(JSON.stringify(session.envelope), session.dekB64, session.username, newPassword)
   ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelope };
 
-  const rotRes = await fetch(relayEndpoint(session.relayUrl, `${session.accountId}/rotate`), {
+  const rotRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/rotate`), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${session.writeToken}`,
@@ -541,6 +579,38 @@ export async function changePanelPassword(
   session.writeToken = rewrapped.new_write_token;
   session.envelope = rewrapped.envelope;
   session.accountVersion += 1;
+}
+
+export async function rotateRecoveryCodePanel(
+  wasm: WasmCore,
+  session: PanelSession
+): Promise<{ recoveryCode: string }> {
+  const rotated = JSON.parse(
+    wasm.account_rotate_recovery(JSON.stringify(session.envelope), session.dekB64)
+  ) as {
+    recovery_code: string;
+    new_recovery_id: string;
+    new_recovery_token: string;
+    envelope: AccountEnvelope;
+  };
+  const rotRes = await fetchWithTimeout(relayEndpoint(session.relayUrl, `${session.accountId}/rotate`), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${session.writeToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      new_id: session.accountId,
+      new_token: session.writeToken,
+      new_recovery_id: rotated.new_recovery_id,
+      new_recovery_token: rotated.new_recovery_token,
+      envelope: JSON.stringify(rotated.envelope),
+    }),
+  });
+  if (!rotRes.ok) throw mapStatusErr(rotRes.status);
+  session.envelope = rotated.envelope;
+  session.accountVersion += 1;
+  return { recoveryCode: rotated.recovery_code };
 }
 
 export function buildOwnDataExport(session: PanelSession): string {
@@ -562,7 +632,7 @@ export function buildOwnDataExport(session: PanelSession): string {
 }
 
 export async function deleteAccountFromPanel(session: PanelSession): Promise<void> {
-  const res = await fetch(relayEndpoint(session.relayUrl, session.accountId), {
+  const res = await fetchWithTimeout(relayEndpoint(session.relayUrl, session.accountId), {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${session.writeToken}` },
   });

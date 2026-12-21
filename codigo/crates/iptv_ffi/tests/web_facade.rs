@@ -2727,3 +2727,65 @@ fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
     assert_eq!(call(&dst_engine, "account_session_clear", r#"["4321"]"#), "b1");
     assert_eq!(call(&dst_engine, "account_has_session", "[]"), "b0");
 }
+
+#[test]
+fn fachada_web_conta_tarsio_e_monotonica_para_infantil_e_rotaciona_recuperacao() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let vault1 = Arc::new(Vault::default());
+    let vault2 = Arc::new(Vault::default());
+    let src_engine = Engine::new(dir1.path().to_string_lossy().into_owned(), vault1, "teste".into()).unwrap();
+    let dst_engine = Engine::new(dir2.path().to_string_lossy().into_owned(), vault2, "teste".into()).unwrap();
+
+    // Cria perfil infantil Kids e perfil novo infantil NovoKids no aparelho origem
+    assert_eq!(call(&src_engine, "add_profile", r#"["k","Kids"]"#), "u");
+    assert_eq!(call(&src_engine, "add_profile", r#"["nk","NovoKids"]"#), "u");
+    let src_profs = json(&src_engine, "profiles", "[]");
+    let kids_id = src_profs["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["id"].as_str().unwrap().to_string();
+    let nk_id = src_profs["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "NovoKids").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&src_engine, "configure_child", &format!(r#"["{kids_id}",true,""]"#)), "u");
+    assert_eq!(call(&src_engine, "configure_child", &format!(r#"["{nk_id}",true,""]"#)), "u");
+
+    let created_reply = call(&src_engine, "account_tv_create", r#"["Clara.Ffi","livro vento oceano pedra","Sala",1780000000,""]"#);
+    assert!(created_reply.starts_with('s'), "{created_reply}");
+    let created: Value = serde_json::from_str(&created_reply[1..]).unwrap();
+    let device_id = created["device_id"].as_str().unwrap().to_string();
+    let old_code = created["recovery_code"].as_str().unwrap().to_string();
+    let env_json = created["envelope"].to_string();
+
+    // Rotação de código de recuperação na TV
+    let rot_reply = call(&src_engine, "account_tv_rotate_recovery", &serde_json::json!([env_json, "", ""]).to_string());
+    assert!(rot_reply.starts_with('s'), "{rot_reply}");
+    let rotated: Value = serde_json::from_str(&rot_reply[1..]).unwrap();
+    let new_code = rotated["recovery_code"].as_str().unwrap().to_string();
+    let next_env = rotated["envelope"].to_string();
+    assert_ne!(old_code, new_code);
+    assert!(call(&src_engine, "account_tv_unlock_recovery", &serde_json::json!([old_code, next_env, ""]).to_string()).starts_with('x'));
+    assert!(call(&src_engine, "account_tv_unlock_recovery", &serde_json::json!([new_code, next_env, ""]).to_string()).starts_with('s'));
+
+    let sealed_reply = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 2, 1780000050, "{}", "{}", ""]).to_string());
+    let blob_kids = serde_json::from_str::<Value>(&sealed_reply[1..]).unwrap()["blob_b64"].as_str().unwrap().to_string();
+
+    // Destino tem Kids adulto; ao aplicar gaveta infantil, Kids vira infantil e NovoKids nasce infantil
+    assert!(call(&dst_engine, "account_tv_unlock", &serde_json::json!(["clara.ffi", "livro vento oceano pedra", next_env, ""]).to_string()).starts_with('s'));
+    assert_eq!(call(&dst_engine, "add_profile", r#"["k2","Kids"]"#), "u");
+    let prev1 = serde_json::from_str::<Value>(&call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_kids, ""]).to_string())[1..]).unwrap();
+    assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "Kids"));
+    assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "NovoKids"));
+    assert!(call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_kids, ""]).to_string()).starts_with('s'));
+
+    let dst_profs1 = json(&dst_engine, "profiles", "[]");
+    assert_eq!(dst_profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+    assert_eq!(dst_profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "NovoKids").unwrap()["child"], true);
+
+    // Origem tenta liberar Kids (child=false); destino mantém Kids infantil e avisa na confirmação
+    assert_eq!(call(&src_engine, "configure_child", &format!(r#"["{kids_id}",false,""]"#)), "u");
+    let sealed_unlock = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 3, 1780000080, "{}", "{}", ""]).to_string());
+    let blob_unlock = serde_json::from_str::<Value>(&sealed_unlock[1..]).unwrap()["blob_b64"].as_str().unwrap().to_string();
+
+    let prev2 = serde_json::from_str::<Value>(&call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_unlock, ""]).to_string())[1..]).unwrap();
+    assert!(prev2["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "Kids"));
+    assert!(call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_unlock, ""]).to_string()).starts_with('s'));
+    let dst_profs2 = json(&dst_engine, "profiles", "[]");
+    assert_eq!(dst_profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+}

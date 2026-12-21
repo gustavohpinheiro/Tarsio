@@ -16,6 +16,7 @@ import {
   DRAWER_HISTORY_TTL,
   MAX_ACCOUNT_DRAWERS,
   MAX_ACCOUNT_ENVELOPE_BYTES,
+  MAX_ACCOUNT_IP_DAILY_FAILS,
   MAX_ACCOUNT_IP_DAILY_READS,
   MAX_BACKUP_BYTES,
   MAX_BACKUP_GLOBAL_DAILY_BYTES,
@@ -35,17 +36,10 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
   const acctDaily = new Map();
   const failWin = new Map();
   const usage = { ...initialUsage };
-  return {
-    rows,
-    daily,
-    accounts,
-    drawers,
-    drawerHistory,
-    acctDaily,
-    failWin,
-    usage,
-    prepare(sql) {
-      const exec = (...args) => ({
+  const makePrepared = (sql) => {
+    const exec = (...args) => ({
+            sql,
+            args,
             async all() {
               if (sql.startsWith('SELECT drawer_id, version, logical_clock, updated_at, bytes FROM account_drawers')) {
                 const results = [...drawers.values()]
@@ -76,6 +70,10 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
               }
               if (sql.startsWith('SELECT rows, bytes FROM backup_usage')) {
                 return { ...usage };
+              }
+              if (sql.startsWith('SELECT fail_count FROM account_ip_daily')) {
+                const c = acctDaily.get(`${args[0]}:${args[1]}`);
+                return c ? { fail_count: c.fail_count || 0 } : null;
               }
               if (sql.startsWith('SELECT failures FROM account_fail_window')) {
                 const f = failWin.get(args[0]);
@@ -258,12 +256,20 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
                 failWin.set(args[0], (failWin.get(args[0]) || 0) + 1);
                 return { meta: { changes: 1 } };
               }
+              if (sql.startsWith('INSERT INTO account_ip_daily (day, ip_hash, fail_count)')) {
+                const [day, ip_hash] = args;
+                const k = `${day}:${ip_hash}`;
+                const cur = acctDaily.get(k);
+                if (!cur) acctDaily.set(k, { day, ip_hash, read_count: 0, new_accounts: 0, new_bytes: 0, fail_count: 1 });
+                else cur.fail_count = (cur.fail_count || 0) + 1;
+                return { meta: { changes: 1 } };
+              }
               if (sql.startsWith('INSERT INTO account_ip_daily (day, ip_hash, read_count, new_accounts, new_bytes) VALUES (?, ?, 1, 0, 0)')) {
                 const [day, ip_hash, maxReads] = args;
                 const k = `${day}:${ip_hash}`;
                 const cur = acctDaily.get(k);
                 if (!cur) {
-                  acctDaily.set(k, { day, ip_hash, read_count: 1, new_accounts: 0, new_bytes: 0 });
+                  acctDaily.set(k, { day, ip_hash, read_count: 1, new_accounts: 0, new_bytes: 0, fail_count: 0 });
                   return { meta: { changes: 1 } };
                 }
                 if (cur.read_count + 1 > maxReads) return { meta: { changes: 0 } };
@@ -319,13 +325,35 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
                 return { meta: { changes: 1 } };
               }
               if (sql.startsWith('UPDATE accounts SET id = ?')) {
-                const [newId, token_hash, envelope, bytes, version, updated_at, expires_at, oldId] = args;
+                const [newId, nextRecId, token_hash, recTokenHash, envelope, bytes, version, updated_at, expires_at, oldId] = args;
                 const a = accounts.get(oldId);
                 if (!a) return { meta: { changes: 0 } };
                 accounts.delete(oldId);
                 usage.bytes = usage.bytes - a.bytes + bytes;
-                accounts.set(newId, { ...a, id: newId, token_hash, envelope, bytes, version, updated_at, expires_at });
+                accounts.set(newId, { ...a, id: newId, recovery_id: nextRecId, token_hash, recovery_token_hash: recTokenHash, envelope, bytes, version, updated_at, expires_at });
                 return { meta: { changes: 1 } };
+              }
+              if (sql.startsWith('DELETE FROM account_drawer_history WHERE account_id NOT IN')) {
+                let changes = 0;
+                for (let i = drawerHistory.length - 1; i >= 0; i--) {
+                  if (!accounts.has(drawerHistory[i].account_id)) {
+                    usage.rows--; usage.bytes -= drawerHistory[i].bytes;
+                    drawerHistory.splice(i, 1);
+                    changes++;
+                  }
+                }
+                return { meta: { changes } };
+              }
+              if (sql.startsWith('DELETE FROM account_drawers WHERE account_id NOT IN')) {
+                let changes = 0;
+                for (const [k, d] of drawers.entries()) {
+                  if (!accounts.has(d.account_id)) {
+                    usage.rows--; usage.bytes -= d.bytes;
+                    drawers.delete(k);
+                    changes++;
+                  }
+                }
+                return { meta: { changes } };
               }
               if (sql.startsWith('UPDATE accounts SET updated_at = ?, expires_at = ? WHERE id = ?')) {
                 const a = accounts.get(args[2]);
@@ -460,11 +488,50 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
             },
       });
       return {
+        sql,
+        args: [],
         bind: (...args) => exec(...args),
         first: () => exec().first(),
         run: () => exec().run(),
         all: () => exec().all(),
       };
+  };
+  return {
+    rows,
+    daily,
+    accounts,
+    drawers,
+    drawerHistory,
+    acctDaily,
+    failWin,
+    usage,
+    prepare: makePrepared,
+    async batch(stmts) {
+      const snapAccounts = new Map([...accounts.entries()].map(([k, v]) => [k, { ...v }]));
+      const snapDrawers = new Map([...drawers.entries()].map(([k, v]) => [k, { ...v, blob: new Uint8Array(v.blob) }]));
+      const snapHistory = drawerHistory.map((h) => ({ ...h, blob: new Uint8Array(h.blob) }));
+      const snapUsage = { ...usage };
+      const snapNextHist = nextHistoryId;
+      try {
+        const out = [];
+        for (let i = 0; i < stmts.length; i++) {
+          if (opts.failBatchAt !== undefined && i === opts.failBatchAt) {
+            throw new Error('simulated mid-batch D1 failure');
+          }
+          out.push(await stmts[i].run());
+        }
+        return out;
+      } catch (err) {
+        accounts.clear();
+        for (const [k, v] of snapAccounts.entries()) accounts.set(k, v);
+        drawers.clear();
+        for (const [k, v] of snapDrawers.entries()) drawers.set(k, v);
+        drawerHistory.splice(0, drawerHistory.length, ...snapHistory);
+        usage.rows = snapUsage.rows;
+        usage.bytes = snapUsage.bytes;
+        nextHistoryId = snapNextHist;
+        throw err;
+      }
     },
   };
 }
@@ -743,14 +810,17 @@ const DRAWER_1 = '23456789ABCDEFGH'; // 16 chars
 const DRAWER_2 = '33456789ABCDEFGH';
 
 describe('Zero-knowledge accounts and multi-TV drawers', () => {
-  it('allows GitHub Pages Painel origin and rejects unknown origins', async () => {
+  it('allows only configured PAINEL_ORIGINS and rejects unconfigured origins', async () => {
     const { env } = setup();
+    const defaultPages = await worker.fetch(req('OPTIONS', ACCT_1, { origin: 'https://gustavohpinheiro.github.io', token: null }), env);
+    expect(defaultPages.status).toBe(403);
+
+    env.PAINEL_ORIGINS = 'https://gustavohpinheiro.github.io, https://custom-panel.example';
     const ok = await worker.fetch(req('OPTIONS', ACCT_1, { origin: 'https://gustavohpinheiro.github.io', token: null }), env);
     expect(ok.status).toBe(204);
     expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('https://gustavohpinheiro.github.io');
     expect(ok.headers.get('Access-Control-Allow-Methods')).toContain('POST');
 
-    env.PAINEL_ORIGINS = 'https://custom-panel.example';
     const customOk = await worker.fetch(req('OPTIONS', ACCT_1, { origin: 'https://custom-panel.example', token: null }), env);
     expect(customOk.status).toBe(204);
     expect(customOk.headers.get('Access-Control-Allow-Origin')).toBe('https://custom-panel.example');
@@ -781,13 +851,32 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
     expect(wrongMs).toBeGreaterThanOrEqual(ACCOUNT_AUTH_FLOOR_MS - 5);
   });
 
-  it('enforces per-IP daily read limit and global failure slowdown with ceiling', async () => {
+  it('enforces per-IP daily fail and read limits, applies global delay only to failures, and cleans IP hashes on day rollover', async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-04-01T12:00:00Z'));
       const { env, db } = setup();
+      const envelope = JSON.stringify({ v: 1, wrapped_pw: 'x'.repeat(80), wrapped_rec: 'y'.repeat(80), index: 'z'.repeat(80) });
+      expect((await backup(req('PUT', ACCT_1, { body: JSON.stringify({ recovery_id: REC_1, recovery_token: REC_TOKEN, envelope }), ip: '198.51.100.250' }), env)).status).toBe(200);
 
-      // Exceed global failure threshold via different IPs so per-IP daily read limit isn't hit first
+      // Single IP hitting PUT/POST/GET auth failures gets capped at MAX_ACCOUNT_IP_DAILY_FAILS before hitting global threshold
+      const attackerIp = '198.51.100.249';
+      for (let i = 0; i < MAX_ACCOUNT_IP_DAILY_FAILS; i++) {
+        const method = i % 2 === 0 ? 'POST' : 'GET';
+        const path = i % 2 === 0 ? `${ACCT_1}/rotate` : ACCT_2;
+        const body = i % 2 === 0 ? JSON.stringify({ new_id: ACCT_2, new_token: OTHER_TOKEN, envelope }) : undefined;
+        const p = backup(req(method, path, { token: OTHER_TOKEN, ip: attackerIp, body }), env);
+        await vi.advanceTimersByTimeAsync(ACCOUNT_FAIL_MAX_DELAY_MS);
+        expect((await p).status).toBe(404);
+      }
+      const blockedIp = await backup(req('POST', `${ACCT_1}/rotate`, {
+        token: OTHER_TOKEN,
+        ip: attackerIp,
+        body: JSON.stringify({ new_id: ACCT_2, new_token: OTHER_TOKEN, envelope }),
+      }), env);
+      expect(blockedIp.status).toBe(429);
+
+      // Distributed failures beyond threshold trigger global delay on failures, NEVER on successful responses
       for (let i = 0; i < ACCOUNT_FAIL_THRESHOLD + 5; i++) {
         const p = backup(req('GET', ACCT_2, { token: VALID_TOKEN, ip: `198.51.100.${(i % 200) + 1}` }), env);
         await vi.advanceTimersByTimeAsync(ACCOUNT_FAIL_MAX_DELAY_MS);
@@ -795,11 +884,12 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
         expect(r.status).toBe(404);
       }
 
-      // Now global delay applies to everyone (including valid reads), capped at ACCOUNT_FAIL_MAX_DELAY_MS
       const win = Math.floor(Date.now() / 1000 / 300);
-      expect(db.failWin.get(win)).toBe(ACCOUNT_FAIL_THRESHOLD + 5);
-      const expectedDelay = Math.min(ACCOUNT_FAIL_MAX_DELAY_MS, 5 * ACCOUNT_FAIL_STEP_MS);
-      expect(expectedDelay).toBeGreaterThan(ACCOUNT_AUTH_FLOOR_MS);
+      expect(db.failWin.get(win)).toBe(ACCOUNT_FAIL_THRESHOLD + 5 + MAX_ACCOUNT_IP_DAILY_FAILS);
+
+      // Valid GET succeeds immediately WITHOUT sleeping for globalDelay
+      const validRes = await backup(req('GET', ACCT_1, { token: VALID_TOKEN, ip: '203.0.113.10' }), env);
+      expect(validRes.status).toBe(200);
 
       // Daily read limit per IP and day-rollover IP hash cleanup
       const readerIp = '203.0.113.55';
@@ -822,6 +912,34 @@ describe('Zero-knowledge accounts and multi-TV drawers', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('rolls back failed atomic rotation without leaving orphan drawers and cleans up orphaned rows', async () => {
+    const { env: envFail, db: dbFail } = setup(undefined, { failBatchAt: 1 });
+    const envJson = JSON.stringify({ v: 1, wrapped_pw: 'p'.repeat(80), wrapped_rec: 'r'.repeat(80), index: 'i'.repeat(80) });
+    expect((await backup(req('PUT', ACCT_1, { body: JSON.stringify({ recovery_id: REC_1, recovery_token: REC_TOKEN, envelope: envJson }) }), envFail)).status).toBe(200);
+
+    // Manually seed an existing drawer + history to simulate atomic failure during rotation
+    dbFail.drawers.set(`${ACCT_1}:${DRAWER_1}`, { account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(5), bytes: 80, version: 1, logical_clock: 1, updated_at: 100 });
+    dbFail.drawerHistory.push({ id: 99, account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(4), bytes: 80, version: 1, logical_clock: 1, replaced_at: 99, expires_at: 9999999999 });
+    const rotFail = await backup(req('POST', `${ACCT_1}/rotate`, {
+      token: VALID_TOKEN,
+      body: JSON.stringify({ new_id: ACCT_2, new_token: OTHER_TOKEN, envelope: envJson }),
+    }), envFail);
+    expect(rotFail.status).toBe(503);
+    // Rollback kept ACCT_1 intact and left zero drawers orphaned at ACCT_2
+    expect(dbFail.accounts.has(ACCT_1)).toBe(true);
+    expect(dbFail.accounts.has(ACCT_2)).toBe(false);
+    expect(dbFail.drawers.has(`${ACCT_1}:${DRAWER_1}`)).toBe(true);
+    expect(dbFail.drawers.has(`${ACCT_2}:${DRAWER_1}`)).toBe(false);
+
+    // Orphan cleanup deletes drawers & history whose account_id is absent from accounts
+    const { env: envClean, db: dbClean } = setup();
+    dbClean.drawers.set(`${ACCT_1}:${DRAWER_1}`, { account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(1), bytes: 80, version: 1, logical_clock: 1, updated_at: 100 });
+    dbClean.drawerHistory.push({ id: 1, account_id: ACCT_1, drawer_id: DRAWER_1, blob: new Uint8Array(80).fill(2), bytes: 80, version: 1, logical_clock: 1, replaced_at: 100, expires_at: 9999999999 });
+    await cleanupBackup(envClean, 1_780_000_000);
+    expect(dbClean.drawers.size).toBe(0);
+    expect(dbClean.drawerHistory.length).toBe(0);
   });
 
   it('manages drawers, conflict resolution, 30-day history, rotation, deletion, and 180-day cleanup without logging content', async () => {

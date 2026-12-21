@@ -13,6 +13,7 @@ import {
   readAccountInfo,
   recoverTvAccountByCode,
   renameTvAccountDevice,
+  rotateTvRecoveryCode,
   signOutTvAccount,
   syncTvAccountNow,
   unlockTvAccountPassword,
@@ -47,7 +48,13 @@ function makeFakeRelayServer() {
     const tok = authOf(init?.headers);
 
     if (id2 === 'rotate' && method === 'POST') {
-      const body = JSON.parse(String(init?.body || '{}')) as { new_id: string; new_token: string; envelope: string };
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        new_id: string;
+        new_token: string;
+        new_recovery_id?: string;
+        new_recovery_token?: string;
+        envelope: string;
+      };
       let found: (typeof accounts extends Map<string, infer V> ? V : never) | undefined;
       for (const a of accounts.values()) {
         if ((a.id === id1 && a.token === tok) || (a.recovery_id === id1 && a.recovery_token === tok)) {
@@ -60,6 +67,10 @@ function makeFakeRelayServer() {
       accounts.delete(oldId);
       found.id = body.new_id;
       found.token = body.new_token;
+      if (body.new_recovery_id && body.new_recovery_token) {
+        found.recovery_id = body.new_recovery_id;
+        found.recovery_token = body.new_recovery_token;
+      }
       found.envelope = body.envelope;
       found.version += 1;
       accounts.set(found.id, found);
@@ -242,8 +253,39 @@ describe('Conta Tarsio zero-knowledge client (TV)', () => {
     const recRes = await recoverTvAccountByCode(raw3, store3, 'https://relay.invalid', created.recovery_code, 'carlos.dias', 'estrela livro cafe rio', 'Cozinha', '');
     expect(recRes.device_name).toBe('Cozinha');
     expect(hasAccountSession(raw3, store3)).toBe(true);
+
+    // Rotacionar código de recuperação invalida o anterior e mantém acesso com o novo
+    const rotated = await rotateTvRecoveryCode(raw3, store3, 'https://relay.invalid', '');
+    expect(rotated.recovery_code).not.toBe(created.recovery_code);
+    await expect(
+      recoverTvAccountByCode(makeEngine(), new Store(new MemoryKV()), 'https://relay.invalid', created.recovery_code, 'carlos.dias', 'nova frase forte quatro', 'Outra', '')
+    ).rejects.toThrow('account.invalid_cred');
+
+    // Proteção contra rollback: servidor devolvendo logical_clock menor que o último visto é rejeitado
+    const syncInfo = readAccountInfo(raw3, store3);
+    await syncTvAccountNow(raw3, store3, 'https://relay.invalid', '{}', '');
+    const dKey = `${syncInfo.account_id}:${syncInfo.device_id}`;
+    const dCur = srv.drawers.get(dKey)!;
+    srv.drawers.set(dKey, { ...dCur, version: dCur.version + 1, logical_clock: 0 });
+    await expect(syncTvAccountNow(raw3, store3, 'https://relay.invalid', '{}', '')).rejects.toThrow('account.rollback');
+
     signOutTvAccount(raw3, store3, '');
     expect(hasAccountSession(raw3, store3)).toBe(false);
     expect(tr('account.lgpd_title')).toContain('Por que o servidor não guarda senhas');
+  });
+
+  it('supports Tizen RAM-only session (remember=false) without saving keys to localStorage', async () => {
+    const srv = makeFakeRelayServer();
+    vi.stubGlobal('fetch', srv.fetchMock);
+
+    const raw = makeEngine();
+    const kv = new MemoryKV();
+    const store = new Store(kv);
+    await createTvAccount(raw, store, 'https://relay.invalid', 'Marina.Ram', 'nuvem ponte livro rio', 'TV Sala', '{}', '', false);
+    expect(hasAccountSession(raw, store)).toBe(true);
+    expect(readAccountInfo(raw, store).remembered).toBe(false);
+    // Nenhuma credencial gravada no Store
+    expect(store.load<Secrets>('secrets', {})[ACCOUNT_SESSION_SECRET_KEY]).toBeUndefined();
+    signOutTvAccount(raw, store, '');
   });
 });

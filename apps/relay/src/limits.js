@@ -21,6 +21,7 @@ export const DRAWER_HISTORY_TTL = 30 * 24 * 60 * 60;
 export const MAX_ACCOUNT_IP_DAILY_READS = 120;
 export const MAX_ACCOUNT_IP_DAILY_ACCOUNTS = 10;
 export const MAX_ACCOUNT_IP_DAILY_BYTES = 8 * 1024 * 1024;
+export const MAX_ACCOUNT_IP_DAILY_FAILS = 25;
 export const ACCOUNT_FAIL_WINDOW_SECS = 300;
 export const ACCOUNT_FAIL_THRESHOLD = 30;
 export const ACCOUNT_FAIL_STEP_MS = 40;

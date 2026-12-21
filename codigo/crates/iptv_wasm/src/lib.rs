@@ -1638,6 +1638,10 @@ impl Engine {
         self.inner.account_rewrap_password(envelope_json, dek_b64, new_username, new_password).map_err(js)
     }
 
+    pub fn account_rotate_recovery(&self, envelope_json: &str, dek_b64: &str) -> Result<String, JsError> {
+        self.inner.account_rotate_recovery(envelope_json, dek_b64).map_err(js)
+    }
+
     pub fn account_seal_index(&self, envelope_json: &str, dek_b64: &str, index_json: &str) -> Result<String, JsError> {
         self.inner.account_seal_index(envelope_json, dek_b64, index_json).map_err(js)
     }
@@ -1769,6 +1773,15 @@ impl Engine {
         pin: Option<String>,
     ) -> Result<String, JsError> {
         self.inner.account_tv_rewrap_password(envelope_json, dek_b64, new_username, new_password, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_rotate_recovery(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_rotate_recovery(envelope_json, dek_b64, pin.as_deref().unwrap_or("")).map_err(js)
     }
 
     pub fn account_tv_bind_device(

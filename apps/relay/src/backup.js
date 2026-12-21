@@ -11,6 +11,7 @@ import {
   MAX_ACCOUNT_ENVELOPE_BYTES,
   MAX_ACCOUNT_IP_DAILY_ACCOUNTS,
   MAX_ACCOUNT_IP_DAILY_BYTES,
+  MAX_ACCOUNT_IP_DAILY_FAILS,
   MAX_ACCOUNT_IP_DAILY_READS,
   MAX_ACCOUNT_TOTAL_BYTES,
   MAX_BACKUP_BYTES,
@@ -27,7 +28,6 @@ import {
 const TV_ORIGINS = [
   'null',
   'https://appassets.androidplatform.net',
-  'https://gustavohpinheiro.github.io',
 ];
 const BACKUP_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10})$/;
 const ACCOUNT_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{32})$/;
@@ -223,7 +223,9 @@ export async function cleanupBackup(env, now = Math.floor(Date.now() / 1000)) {
   await env.BACKUP_DB.prepare('DELETE FROM backups WHERE expires_at <= ?').bind(now).run();
   await env.BACKUP_DB.prepare('DELETE FROM backup_ip_daily WHERE day < ?').bind(today).run();
 
-  // Contas e gavetas inativas (180 dias) + versões anteriores de gaveta vencidas (30 dias)
+  // Contas e gavetas inativas (180 dias), versões vencidas (30 dias) e eventuais órfãs sem conta pai
+  await env.BACKUP_DB.prepare('DELETE FROM account_drawer_history WHERE account_id NOT IN (SELECT id FROM accounts)').run().catch(() => {});
+  await env.BACKUP_DB.prepare('DELETE FROM account_drawers WHERE account_id NOT IN (SELECT id FROM accounts)').run().catch(() => {});
   await env.BACKUP_DB.prepare('DELETE FROM account_drawer_history WHERE expires_at <= ?').bind(now).run().catch(() => {});
   await env.BACKUP_DB.prepare(
     'DELETE FROM account_drawer_history WHERE account_id IN (SELECT id FROM accounts WHERE expires_at <= ?)'
@@ -248,7 +250,10 @@ async function readGlobalFailureDelay(db, now) {
   return globalFailureDelayMs(Number(row?.failures || 0));
 }
 
-async function recordGlobalFailure(db, now) {
+async function recordGlobalFailure(db, now, day, ipHash) {
+  await db.prepare(
+    'INSERT INTO account_ip_daily (day, ip_hash, fail_count) VALUES (?, ?, 1) ON CONFLICT(day, ip_hash) DO UPDATE SET fail_count = account_ip_daily.fail_count + 1'
+  ).bind(day, ipHash).run().catch(() => {});
   const win = Math.floor(now / ACCOUNT_FAIL_WINDOW_SECS);
   await db.prepare(
     'INSERT INTO account_fail_window (window, failures) VALUES (?, 1) ON CONFLICT(window) DO UPDATE SET failures = account_fail_window.failures + 1'
@@ -257,8 +262,8 @@ async function recordGlobalFailure(db, now) {
   return globalFailureDelayMs(Number(row?.failures || 0));
 }
 
-async function accountNotFoundOrWrongCred(db, now, startMs, extraDelayMs, origin, url, env) {
-  const afterFailDelay = await recordGlobalFailure(db, now);
+async function accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, extraDelayMs, origin, url, env) {
+  const afterFailDelay = await recordGlobalFailure(db, now, day, ipHash);
   const targetDelay = Math.max(ACCOUNT_AUTH_FLOOR_MS, Math.max(extraDelayMs, afterFailDelay));
   const elapsed = Date.now() - startMs;
   if (elapsed < targetDelay) await sleepMs(targetDelay - elapsed);
@@ -304,6 +309,15 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
   await db.prepare('DELETE FROM account_ip_daily WHERE day < ?').bind(day).run();
   const ipHash = await hmacSha256Hex(pepper, `${day}|${ip}`);
 
+  const ipFailRow = await db
+    .prepare('SELECT fail_count FROM account_ip_daily WHERE day = ? AND ip_hash = ?')
+    .bind(day, ipHash)
+    .first()
+    .catch(() => null);
+  if (Number(ipFailRow?.fail_count || 0) >= MAX_ACCOUNT_IP_DAILY_FAILS) {
+    return jsonReply({ error: 'daily fail limit exceeded' }, 429, origin, url, env);
+  }
+
   const authMatch = WRITE_TOKEN.exec((request.headers.get('Authorization') || '').trim());
   if (!authMatch) return jsonReply({ error: 'unauthorized' }, 401, origin, url, env);
   const tokenHash = await sha256Hex(authMatch[1]);
@@ -327,9 +341,8 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     if (request.method === 'GET') {
       const auth = await authenticateAccount(db, targetId, tokenHash, now);
       if (!auth.ok) {
-        return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+        return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
       }
-      await sleepMs(globalDelay);
       await touchAccountIfNeeded(db, auth.row, now);
       const drawersRes = await db
         .prepare('SELECT drawer_id, version, logical_clock, updated_at, bytes FROM account_drawers WHERE account_id = ? ORDER BY updated_at DESC')
@@ -354,11 +367,13 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     if (request.method === 'DELETE') {
       const auth = await authenticateAccount(db, targetId, tokenHash, now);
       if (!auth.ok || !auth.byPrimary) {
-        return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+        return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
       }
-      await db.prepare('DELETE FROM account_drawer_history WHERE account_id = ?').bind(auth.row.id).run();
-      await db.prepare('DELETE FROM account_drawers WHERE account_id = ?').bind(auth.row.id).run();
-      await db.prepare('DELETE FROM accounts WHERE id = ?').bind(auth.row.id).run();
+      await db.batch([
+        db.prepare('DELETE FROM account_drawer_history WHERE account_id = ?').bind(auth.row.id),
+        db.prepare('DELETE FROM account_drawers WHERE account_id = ?').bind(auth.row.id),
+        db.prepare('DELETE FROM accounts WHERE id = ?').bind(auth.row.id),
+      ]);
       return jsonReply({ ok: true }, 200, origin, url, env);
     }
 
@@ -390,7 +405,7 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
 
       if (activeExisting) {
         if (!equalHex(activeExisting.token_hash, tokenHash)) {
-          return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+          return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
         }
         const expectedVersion = data?.expected_version;
         if (typeof expectedVersion === 'number' && expectedVersion !== Number(activeExisting.version)) {
@@ -509,11 +524,20 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     }
     const newId = String(data?.new_id || '');
     const newToken = String(data?.new_token || '');
+    const hasNewRecovery = data?.new_recovery_id !== undefined || data?.new_recovery_token !== undefined;
+    const newRecId = hasNewRecovery ? String(data?.new_recovery_id || '') : '';
+    const newRecToken = hasNewRecovery ? String(data?.new_recovery_token || '') : '';
     const envelopeStr = typeof data?.envelope === 'string'
       ? data.envelope
       : (data?.envelope && typeof data.envelope === 'object' ? JSON.stringify(data.envelope) : '');
     const envBytes = UTF8.encode(envelopeStr).byteLength;
-    if (!ID_32_RE.test(newId) || !RAW_TOKEN_RE.test(newToken) || !envelopeStr || envBytes < MIN_BACKUP_BYTES) {
+    if (
+      !ID_32_RE.test(newId) ||
+      !RAW_TOKEN_RE.test(newToken) ||
+      (hasNewRecovery && (!ID_32_RE.test(newRecId) || !RAW_TOKEN_RE.test(newRecToken) || newRecId === newId)) ||
+      !envelopeStr ||
+      envBytes < MIN_BACKUP_BYTES
+    ) {
       return jsonReply({ error: 'invalid payload' }, 400, origin, url, env);
     }
     if (envBytes > MAX_ACCOUNT_ENVELOPE_BYTES) {
@@ -522,33 +546,48 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
 
     const auth = await authenticateAccount(db, targetId, tokenHash, now);
     if (!auth.ok) {
-      return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+      return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
     }
-    await sleepMs(globalDelay);
 
     const oldId = auth.row.id;
+    const batch = [];
     if (newId !== oldId) {
       const conflict = await db.prepare('SELECT 1 FROM accounts WHERE (id = ? OR recovery_id = ?) AND id != ? AND expires_at > ?')
         .bind(newId, newId, oldId, now).first();
       if (conflict) {
         return jsonReply({ error: 'conflict' }, 409, origin, url, env);
       }
-      // Remove eventual registro expirado no endereço de destino
-      await db.prepare('DELETE FROM account_drawer_history WHERE account_id = ?').bind(newId).run();
-      await db.prepare('DELETE FROM account_drawers WHERE account_id = ?').bind(newId).run();
-      await db.prepare('DELETE FROM accounts WHERE id = ? AND expires_at <= ?').bind(newId, now).run();
+      batch.push(
+        db.prepare('DELETE FROM account_drawer_history WHERE account_id = ?').bind(newId),
+        db.prepare('DELETE FROM account_drawers WHERE account_id = ?').bind(newId),
+        db.prepare('DELETE FROM accounts WHERE id = ? AND expires_at <= ?').bind(newId, now),
+      );
+    }
+    if (hasNewRecovery && newRecId !== auth.row.recovery_id) {
+      const recConflict = await db.prepare('SELECT 1 FROM accounts WHERE (id = ? OR recovery_id = ?) AND id != ? AND expires_at > ?')
+        .bind(newRecId, newRecId, oldId, now).first();
+      if (recConflict) {
+        return jsonReply({ error: 'conflict' }, 409, origin, url, env);
+      }
     }
 
     const newTokenHash = await sha256Hex(newToken);
+    const nextRecId = hasNewRecovery ? newRecId : auth.row.recovery_id;
+    const nextRecHash = hasNewRecovery ? await sha256Hex(newRecToken) : auth.row.recovery_token_hash;
     const nextVersion = Number(auth.row.version) + 1;
     const expiresAt = now + BACKUP_TTL;
-    await db.prepare(
-      'UPDATE accounts SET id = ?, token_hash = ?, envelope = ?, bytes = ?, version = ?, updated_at = ?, expires_at = ? WHERE id = ?'
-    ).bind(newId, newTokenHash, envelopeStr, envBytes, nextVersion, now, expiresAt, oldId).run();
+    batch.push(
+      db.prepare(
+        'UPDATE accounts SET id = ?, recovery_id = ?, token_hash = ?, recovery_token_hash = ?, envelope = ?, bytes = ?, version = ?, updated_at = ?, expires_at = ? WHERE id = ?'
+      ).bind(newId, nextRecId, newTokenHash, nextRecHash, envelopeStr, envBytes, nextVersion, now, expiresAt, oldId)
+    );
     if (newId !== oldId) {
-      await db.prepare('UPDATE account_drawers SET account_id = ? WHERE account_id = ?').bind(newId, oldId).run();
-      await db.prepare('UPDATE account_drawer_history SET account_id = ? WHERE account_id = ?').bind(newId, oldId).run();
+      batch.push(
+        db.prepare('UPDATE account_drawers SET account_id = ? WHERE account_id = ?').bind(newId, oldId),
+        db.prepare('UPDATE account_drawer_history SET account_id = ? WHERE account_id = ?').bind(newId, oldId),
+      );
     }
+    await db.batch(batch);
     return jsonReply({ ok: true, id: newId, version: nextVersion, updated_at: now, expires_at: expiresAt }, 200, origin, url, env);
   }
 
@@ -559,7 +598,7 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     const [, accountId, drawerId, historyIdStr] = histItemMatch;
     const auth = await authenticateAccount(db, accountId, tokenHash, now);
     if (!auth.ok || !auth.byPrimary) {
-      return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+      return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
     }
     const historyId = Number(historyIdStr);
     const row = await db.prepare(
@@ -581,7 +620,7 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     const [, accountId, drawerId] = histListMatch;
     const auth = await authenticateAccount(db, accountId, tokenHash, now);
     if (!auth.ok || !auth.byPrimary) {
-      return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+      return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
     }
     const res = await db.prepare(
       'SELECT id, version, logical_clock, replaced_at, expires_at, bytes FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? AND expires_at > ? ORDER BY id DESC'
@@ -603,9 +642,8 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     const [, accountId, drawerId] = drawerMatch;
     const auth = await authenticateAccount(db, accountId, tokenHash, now);
     if (!auth.ok || !auth.byPrimary) {
-      return accountNotFoundOrWrongCred(db, now, startMs, globalDelay, origin, url, env);
+      return accountNotFoundOrWrongCred(db, now, day, ipHash, startMs, globalDelay, origin, url, env);
     }
-    await sleepMs(globalDelay);
 
     if (request.method === 'GET') {
       const row = await db.prepare(
@@ -706,23 +744,26 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
       const nextClock = existing ? Math.max(Number(existing.logical_clock) + 1, Math.floor(clientClock)) : Math.max(1, Math.floor(clientClock));
 
       try {
+        const batch = [];
         if (existing) {
           const histExpires = now + DRAWER_HISTORY_TTL;
-          await db.prepare(
-            'INSERT INTO account_drawer_history (account_id, drawer_id, blob, bytes, version, logical_clock, replaced_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-          ).bind(accountId, drawerId, existing.blob, Number(existing.bytes), Number(existing.version), Number(existing.logical_clock), now, histExpires).run();
-          // Mantém no máximo N versões mais recentes no histórico de 30 dias
-          await db.prepare(
-            'DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? AND id NOT IN (SELECT id FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? ORDER BY id DESC LIMIT ?)'
-          ).bind(accountId, drawerId, accountId, drawerId, MAX_DRAWER_HISTORY_PER_DRAWER).run();
+          batch.push(
+            db.prepare(
+              'INSERT INTO account_drawer_history (account_id, drawer_id, blob, bytes, version, logical_clock, replaced_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            ).bind(accountId, drawerId, existing.blob, Number(existing.bytes), Number(existing.version), Number(existing.logical_clock), now, histExpires),
+            db.prepare(
+              'DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? AND id NOT IN (SELECT id FROM account_drawer_history WHERE account_id = ? AND drawer_id = ? ORDER BY id DESC LIMIT ?)'
+            ).bind(accountId, drawerId, accountId, drawerId, MAX_DRAWER_HISTORY_PER_DRAWER),
+          );
         }
-
-        await db.prepare(
-          'INSERT INTO account_drawers (account_id, drawer_id, blob, bytes, version, logical_clock, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, drawer_id) DO UPDATE SET blob = excluded.blob, bytes = excluded.bytes, version = excluded.version, logical_clock = excluded.logical_clock, updated_at = excluded.updated_at'
-        ).bind(accountId, drawerId, body.bytes, size, nextVer, nextClock, now).run();
-
-        await db.prepare('UPDATE accounts SET updated_at = ?, expires_at = ? WHERE id = ?')
-          .bind(now, now + BACKUP_TTL, accountId).run();
+        batch.push(
+          db.prepare(
+            'INSERT INTO account_drawers (account_id, drawer_id, blob, bytes, version, logical_clock, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(account_id, drawer_id) DO UPDATE SET blob = excluded.blob, bytes = excluded.bytes, version = excluded.version, logical_clock = excluded.logical_clock, updated_at = excluded.updated_at'
+          ).bind(accountId, drawerId, body.bytes, size, nextVer, nextClock, now),
+          db.prepare('UPDATE accounts SET updated_at = ?, expires_at = ? WHERE id = ?')
+            .bind(now, now + BACKUP_TTL, accountId),
+        );
+        await db.batch(batch);
       } catch (err) {
         if (deltaBytes > 0) {
           await releaseGlobalDailyQuota(db, day, deltaBytes);

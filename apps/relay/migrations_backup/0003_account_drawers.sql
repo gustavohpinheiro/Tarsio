@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS account_ip_daily (
   read_count INTEGER NOT NULL DEFAULT 0,
   new_accounts INTEGER NOT NULL DEFAULT 0,
   new_bytes INTEGER NOT NULL DEFAULT 0,
+  fail_count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, ip_hash)
 );
 CREATE INDEX IF NOT EXISTS account_ip_daily_day ON account_ip_daily(day);

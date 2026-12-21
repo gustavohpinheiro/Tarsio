@@ -695,6 +695,7 @@ export interface EngineApi {
   account_unlock_password?(username: string, password: string, envelopeJson: string): string;
   account_unlock_recovery?(code: string, envelopeJson: string): string;
   account_rewrap_password?(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string): string;
+  account_rotate_recovery?(envelopeJson: string, dekB64: string): string;
   account_seal_index?(envelopeJson: string, dekB64: string, indexJson: string): string;
   account_seal_drawer?(dekB64: string, drawerId: string, payloadJson: string): string;
   account_open_drawer?(dekB64: string, drawerId: string, blobB64: string): string;
@@ -715,6 +716,7 @@ export interface EngineApi {
   account_tv_preview_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
   account_tv_apply_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
   account_tv_rewrap_password?(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string, pin?: string): string;
+  account_tv_rotate_recovery?(envelopeJson: string, dekB64: string, pin?: string): string;
   t(key: string): string;
 }
 

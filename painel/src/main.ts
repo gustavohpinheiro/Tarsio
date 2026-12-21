@@ -10,6 +10,7 @@ import {
   recoverPanelAccount,
   removeTvDevice,
   restoreDrawerHistoryVersion,
+  rotateRecoveryCodePanel,
   saveDrawerPayload,
   signInPanel,
   transferBetweenTvs,
@@ -159,33 +160,38 @@ function renderHeader(): HTMLElement {
   );
 }
 
+async function renderPendingRecoveryView(root: HTMLElement): Promise<void> {
+  if (!state.pendingRecovery) return;
+  const { code, session } = state.pendingRecovery;
+  const qrUrl = await QRCode.toDataURL(code, { width: 220, margin: 2 }).catch(() => '');
+  const chk = h('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' }) as HTMLInputElement;
+  const contBtn = h('button', { class: 'primary', disabled: true, text: t('auth.enter_panel') }) as HTMLButtonElement;
+  chk.addEventListener('change', () => {
+    contBtn.disabled = !chk.checked;
+  });
+  contBtn.addEventListener('click', () => {
+    state.session = session;
+    state.pendingRecovery = null;
+    if (state.tab !== 'security') state.tab = 'tvs';
+    void render();
+  });
+  root.appendChild(
+    h(
+      'div',
+      { class: 'card' },
+      h('h2', { text: t('auth.recovery_title') }),
+      h('div', { class: 'code-box', text: code }),
+      qrUrl ? h('img', { class: 'qr-img', src: qrUrl, alt: t('auth.recovery_title') }) : null,
+      h('p', { class: 'muted', text: t('auth.recovery_warn') }),
+      h('label', { class: 'row', style: 'margin:12px 0' }, chk, h('span', { text: t('auth.recovery_ack') })),
+      contBtn
+    )
+  );
+}
+
 async function renderAuthView(root: HTMLElement, relayUrl: string, wasm: WasmCore): Promise<void> {
   if (state.pendingRecovery) {
-    const { code, session } = state.pendingRecovery;
-    const qrUrl = await QRCode.toDataURL(code, { width: 220, margin: 2 }).catch(() => '');
-    const chk = h('input', { type: 'checkbox', style: 'width:auto;margin-right:8px' }) as HTMLInputElement;
-    const contBtn = h('button', { class: 'primary', disabled: true, text: t('auth.enter_panel') }) as HTMLButtonElement;
-    chk.addEventListener('change', () => {
-      contBtn.disabled = !chk.checked;
-    });
-    contBtn.addEventListener('click', () => {
-      state.session = session;
-      state.pendingRecovery = null;
-      state.tab = 'tvs';
-      void render();
-    });
-    root.appendChild(
-      h(
-        'div',
-        { class: 'card' },
-        h('h2', { text: t('auth.recovery_title') }),
-        h('div', { class: 'code-box', text: code }),
-        qrUrl ? h('img', { class: 'qr-img', src: qrUrl, alt: t('auth.recovery_title') }) : null,
-        h('p', { class: 'muted', text: t('auth.recovery_warn') }),
-        h('label', { class: 'row', style: 'margin:12px 0' }, chk, h('span', { text: t('auth.recovery_ack') })),
-        contBtn
-      )
-    );
+    await renderPendingRecoveryView(root);
     return;
   }
 
@@ -679,6 +685,24 @@ function renderSecuritySection(root: HTMLElement, session: PanelSession, wasm: W
     })();
   });
 
+  const rotBtn = h('button', { text: t('sec.rotate_rec_btn') });
+  rotBtn.addEventListener('click', () => {
+    void (async () => {
+      state.busy = true;
+      await render();
+      try {
+        const res = await rotateRecoveryCodePanel(wasm, session);
+        state.pendingRecovery = { code: res.recoveryCode, session };
+        state.banner = { kind: 'ok', text: t('sec.rec_rotated') };
+      } catch (e) {
+        setBanner('err', e);
+      } finally {
+        state.busy = false;
+        await render();
+      }
+    })();
+  });
+
   const exportBtn = h('button', { text: t('sec.export') });
   exportBtn.addEventListener('click', () => {
     const json = buildOwnDataExport(session);
@@ -720,6 +744,15 @@ function renderSecuritySection(root: HTMLElement, session: PanelSession, wasm: W
       changeBtn
     )
   );
+  root.appendChild(
+    h(
+      'div',
+      { class: 'card' },
+      h('h2', { text: t('sec.rotate_rec') }),
+      h('p', { class: 'muted', text: t('sec.rotate_rec_hint') }),
+      rotBtn
+    )
+  );
   root.appendChild(h('div', { class: 'card row' }, exportBtn, deleteBtn));
 }
 
@@ -739,6 +772,11 @@ async function render(): Promise<void> {
   }
 
   const wasm = await getWasm();
+  if (state.pendingRecovery) {
+    await renderPendingRecoveryView(shell);
+    root.appendChild(shell);
+    return;
+  }
   if (!state.session) {
     await renderAuthView(shell, relayUrl, wasm);
     root.appendChild(shell);
