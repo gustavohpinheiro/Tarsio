@@ -4,7 +4,7 @@
  */
 
 export const SCHEMA_VERSION = 1;
-const PREFIX = 'tn:';
+const PREFIX = 'tarsio:';
 
 export interface KV {
   getItem(key: string): string | null;
@@ -542,8 +542,8 @@ export function createBlobStore(): BlobStore {
 export function createKV(): KV {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('tn:probe', '1');
-      localStorage.removeItem('tn:probe');
+      localStorage.setItem('tarsio:probe', '1');
+      localStorage.removeItem('tarsio:probe');
       return localStorage;
     }
   } catch {

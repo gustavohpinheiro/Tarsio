@@ -107,7 +107,7 @@ try {
     const now = Math.floor(Date.now() / 1000);
     const mk = (n, ratio, dur, ago) => { const i = items.find((x) => x.name.startsWith(n)); return [i.id, { id: i.id, kind: 'vod', name: i.name, img: i.cover || null, pos: Math.round(dur * ratio), dur, at: now - ago }]; };
     const entries = Object.fromEntries([mk('Sintel', 0.38, 888, 600), mk('Tears of Steel', 0.64, 734, 7200), mk('Spring', 0.22, 464, 86400), mk('Elephants', 0.81, 654, 172800)]);
-    localStorage.setItem('tn:resume', JSON.stringify({ v: 1, data: { entries } }));
+    localStorage.setItem('tarsio:resume', JSON.stringify({ v: 1, data: { entries } }));
   })()`);
   await load();
   await shot('home');

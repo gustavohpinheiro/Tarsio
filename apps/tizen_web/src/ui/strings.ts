@@ -285,6 +285,7 @@ const S: Record<string, Row> = {
   'set.light_hint': ['Menos imagens simultâneas, sem prévia de vídeo e sem animações', 'Fewer simultaneous images, no video preview or animations', 'Menos imágenes simultáneas, sin vista previa ni animaciones'],
   'set.backup': ['Exportar / importar', 'Export / import', 'Exportar / importar'],
   'set.about': ['Sobre', 'About', 'Acerca de'],
+  'set.copyright': ['Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later'],
   'set.add_m3u_url': ['Adicionar lista M3U (URL)', 'Add M3U playlist (URL)', 'Añadir lista M3U (URL)'],
   'set.add_m3u_file': ['Arquivo M3U local (dev)', 'Local M3U file (dev)', 'Archivo M3U local (dev)'],
   'set.add_xtream': ['Adicionar Xtream', 'Add Xtream', 'Añadir Xtream'],

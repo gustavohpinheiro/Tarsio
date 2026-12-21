@@ -3,7 +3,7 @@
  *
  * Documentação pública Samsung:
  *  - Requer `<tizen:metadata key="http://samsung.com/tv/metadata/use.preview" value="bg_service"/>`
- *    e `<tizen:service id="Tarsio.bg_service" ...>` no `config.xml`.
+ *    e `<tizen:service id="TarsioIPTV.bg_service" ...>` no `config.xml`.
  *  - Exige certificado de PARCEIRO Samsung para empacotar/instalar `<tizen:service>`.
  *  - Política obrigatória da Samsung: chamar `tizen.application.getCurrentApplication().exit()`
  *    após `webapis.preview.setPreviewData(...)` (o sistema mata o serviço após 5 min se ficar aberto).

@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Núcleo puro do player IPTV (sem I/O de rede ou de disco).
 //!
 //! Todos os módulos recebem dados já lidos (bytes, `&str`, `BufRead`) e devolvem

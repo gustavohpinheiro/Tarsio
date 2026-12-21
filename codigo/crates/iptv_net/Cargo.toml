@@ -3,6 +3,7 @@ name = "iptv_net"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [dependencies]
 iptv_core = { path = "../iptv_core" }

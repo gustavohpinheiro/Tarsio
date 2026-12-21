@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Ponte UniFFI (Kotlin) do Tarsio: o objeto [`Engine`] implementa o contrato 13.2 do plano
 //! sobre `iptv_runtime` (SQLite + rede + reduzidor). O catálogo fica no SQLite: nada aqui
 //! serializa listas inteiras, apenas páginas e resultados limitados.

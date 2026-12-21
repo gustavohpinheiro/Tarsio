@@ -4,6 +4,7 @@ description = "Notas do IMDb para o catálogo: limpeza de títulos, casamento pu
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [dependencies]
 # backend `miniz_oxide` (Rust puro): compila para wasm32 sem C.

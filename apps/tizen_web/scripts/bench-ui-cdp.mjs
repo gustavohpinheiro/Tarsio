@@ -30,9 +30,9 @@ if (realPath) {
 }
 await evaljs(`(async () => {
   const src = { id:'bench', name:'Synthetic', kind:${realPath && process.env.BENCH_REFRESH === '1' ? "'m3u_url'" : "'m3u_file'"}, url:${realPath && process.env.BENCH_REFRESH === '1' ? `'http://127.0.0.1:${playlistServer.address().port}/playlist.m3u'` : "'synthetic.m3u'"}, username:null, secret_ref:null, user_agent:null, refresh_hours:12 };
-  localStorage.setItem('tn:sources', JSON.stringify({v:1,data:[src]}));
-  localStorage.setItem('tn:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
-  localStorage.setItem('tn:source_attempts', JSON.stringify({v:1,data:{}}));
+  localStorage.setItem('tarsio:sources', JSON.stringify({v:1,data:[src]}));
+  localStorage.setItem('tarsio:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
+  localStorage.setItem('tarsio:source_attempts', JSON.stringify({v:1,data:{}}));
   const rows=['#EXTM3U'];
   for(let i=0;i<3032;i++) rows.push('#EXTINF:-1 group-title="LIVE",Channel '+i+'\\nhttp://example.invalid/live/u/p/'+i+'.ts');
   for(let i=0;i<31449;i++) rows.push('#EXTINF:-1 group-title="FILMES | CAT '+(i%20)+'",Movie '+i+' (2020)\\nhttp://example.invalid/movie/u/p/'+i+'.mp4');

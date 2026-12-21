@@ -1,4 +1,7 @@
-import { tmdb, cleanup } from './tmdb.js';
+// Copyright (C) 2026 gustavohpinheiro
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { tmdb } from './tmdb.js';
 import page from '../public/index.html';
 import phone from '../public/phone.js';
 import protocol from '../public/protocol.js';
@@ -15,7 +18,6 @@ const TV_ORIGINS = ['null', 'https://appassets.androidplatform.net'];
 const response = (body, status) => new Response(body, { status, headers: security });
 
 export default {
-  async scheduled(_event, env, ctx) { ctx.waitUntil(cleanup(env)); },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/tmdb/')) return tmdb(request, env);

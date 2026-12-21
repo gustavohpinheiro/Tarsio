@@ -4,6 +4,7 @@ description = "Estado reativo do player IPTV (Elm/MVI): AppState, Action, reduce
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [dependencies]
 iptv_core = { path = "../iptv_core" }

@@ -367,7 +367,7 @@ describe('ImdbManager', () => {
   it('falha ao gravar a meta final não é tratada como sucesso', async () => {
     class FailingKV extends MemoryKV {
       override setItem(key: string, value: string): void {
-        if (key === 'tn:imdb') throw new DOMException('cota cheia', 'QuotaExceededError');
+        if (key === 'tarsio:imdb') throw new DOMException('cota cheia', 'QuotaExceededError');
         super.setItem(key, value);
       }
     }

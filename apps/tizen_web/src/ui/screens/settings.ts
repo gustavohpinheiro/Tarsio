@@ -13,6 +13,7 @@ import type { Ctx } from '../ctx';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
 import { clear, h } from '../dom';
+import tmdbLogoUrl from '../../assets/brand/tmdb-logo.svg';
 import { avatarImage, type Avatar } from '../avatar';
 import { loadingIndicator, withLoading } from '../loading';
 import { MainScreen } from '../shell';
@@ -35,6 +36,7 @@ export function gainLabel(db: number): string {
 interface Row {
   label: string;
   avatar?: Avatar;
+  logo?: string;
   value?: string;
   hint?: string;
   run?: () => void;
@@ -975,11 +977,22 @@ export class SettingsScreen extends MainScreen {
         rows.push({
           label: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }),
         });
+        rows.push({ label: tr('set.copyright'), note: true });
         rows.push({ label: tr('set.clear_cache'), run: () => this.clearCache() });
         rows.push({ label: tr('imdb.attribution'), note: true });
         rows.push({ label: tr('imdb.noncommercial'), note: true });
-        rows.push({ label: tr('tmdb.attribution'), note: true });
-        rows.push({ label: tr('tmdb.link'), value: tr('tmdb.link_hint'), note: true });
+        rows.push({
+          label: tr('tmdb.attribution'),
+          value: tr('tmdb.link_hint'),
+          logo: tmdbLogoUrl,
+          run: () => {
+            try {
+              window.open(TMDB_SITE, '_blank', 'noopener');
+            } catch {
+              /* sem navegador (TV): o endereço fica visível ao lado */
+            }
+          },
+        });
         rows.push({ label: tr('voice.about'), note: true });
         break;
       }
@@ -1034,13 +1047,25 @@ export class SettingsScreen extends MainScreen {
     if (r.loading) return h('div', { class: 'setting-loading' }, loadingIndicator(r.label, true));
     if (r.note) return h('div', { class: 'note', text: r.label });
     const focused = this.zone === 'content' && this.area === 'rows' && i === this.rowIdx;
-    const line = h(
-      'div',
-      { class: 'setting focusable' + (focused ? ' focus' : '') },
-      r.avatar ? avatarImage(r.avatar) : null,
-      h('span', { class: 'ell', text: r.label }),
-      h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
-    );
+    const line = r.logo
+      ? h(
+          'div',
+          { class: 'setting setting-tmdb focusable' + (focused ? ' focus' : '') },
+          h('img', { class: 'tmdb-logo', attrs: { src: r.logo, alt: 'TMDB' } }),
+          h(
+            'div',
+            { class: 'tmdb-credit-body' },
+            h('div', { class: 'tmdb-credit-text', text: r.label }),
+            r.value ? h('div', { class: 'val tmdb-credit-url', text: r.value }) : null,
+          ),
+        )
+      : h(
+          'div',
+          { class: 'setting focusable' + (focused ? ' focus' : '') },
+          r.avatar ? avatarImage(r.avatar) : null,
+          h('span', { class: 'ell', text: r.label }),
+          h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
+        );
     if (r.run) {
       line.addEventListener('mouseenter', () => {
         this.enterContent();

@@ -69,7 +69,7 @@ describe('Tizen Smart Hub Preview (atrás de opção desligada)', () => {
     const partnerOut = applySmartHubPreviewConfig(configXml, true);
     expect(partnerOut).toContain('http://samsung.com/tv/metadata/use.preview');
     expect(partnerOut).toContain('value="bg_service"');
-    expect(partnerOut).toContain('<tizen:service id="Tarsio.bg_service"');
+    expect(partnerOut).toContain('<tizen:service id="TarsioIPTV.bg_service"');
     expect(partnerOut).toContain('reload="disable"');
   });
 

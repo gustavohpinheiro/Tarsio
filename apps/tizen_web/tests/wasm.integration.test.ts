@@ -97,7 +97,7 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     const meta = { id: 'f', kind: 'vod' as const, name: 'Filme' };
     resume.save(meta, 40, 100);
     engine.set_progress('f', 40, 100, 1);
-    const beforeResume = kv.getItem('tn:resume');
+    const beforeResume = kv.getItem('tarsio:resume');
     const beforeUser = engine.user_json();
     let writes = 0;
     const deps = { adapter: { on: () => {}, setAspect: () => {} }, core: { raw: engine }, resume, nowSec: () => 10, onProgressSaved: () => { writes++; } } as unknown as PlaybackDeps;
@@ -107,8 +107,8 @@ describe.skipIf(!available)('ponte wasm (Node)', () => {
     engine.set_anonymous(true);
     player.saveProgress(true, 80000, 100000);
     resume.setLastLive('privado', 'Canal');
-    expect(kv.getItem('tn:resume')).toBe(beforeResume);
-    expect(kv.getItem('tn:lastlive')).toBeNull();
+    expect(kv.getItem('tarsio:resume')).toBe(beforeResume);
+    expect(kv.getItem('tarsio:lastlive')).toBeNull();
     expect(engine.user_json()).toBe(beforeUser);
     expect(writes).toBe(0);
   });

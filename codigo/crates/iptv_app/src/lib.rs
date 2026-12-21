@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Estado reativo do player IPTV no padrão Elm/MVI: `Action` → `reduce` (puro) → novo
 //! `AppState` + `Vec<Effect>` (I/O descrito como dados). Sem I/O, sem relógio do sistema,
 //! sem aleatoriedade: a plataforma fornece tempo (`Action::Tick`) e entropia (token).

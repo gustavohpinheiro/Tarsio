@@ -443,13 +443,13 @@ export class ResumeStore {
   private cache: Data | null = null;
   private revision = 0;
   recommendationRevision(): number { return this.revision; }
-  /** Marcados à mão como assistidos (Set em memória; gravado em `tn:watched`). */
+  /** Marcados à mão como assistidos (Set em memória; gravado em `tarsio:watched`). */
   private manual: Set<string> | null = null;
-  /** Data/hora (Unix s) da última conclusão/marcação por id (`tn:watchedat`). */
+  /** Data/hora (Unix s) da última conclusão/marcação por id (`tarsio:watchedat`). */
   private watchedAt: Record<string, number> | null = null;
   /** Totais de episódios por série (gravados quando a série é aberta). */
   private totals: Record<string, number> | null = null;
-  /** Coordenadas `[seriesId, season, number]` dos episódios marcados à mão (`tn:epcoords`). */
+  /** Coordenadas `[seriesId, season, number]` dos episódios marcados à mão (`tarsio:epcoords`). */
   private epCoords: Record<string, [string, number, number]> | null = null;
   private epCoordsMem = new Map<string, [string, number, number]>();
 

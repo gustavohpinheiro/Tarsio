@@ -110,7 +110,7 @@ import io.github.gustavohpinheiro.tarsio.ui.theme.LocalWatched
 import io.github.gustavohpinheiro.tarsio.ui.theme.TN
 import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioBackground
 import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
-import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioTheme
+import io.github.gustavohpinheiro.tarsio.ui.theme.TarsioAppTheme
 import io.github.gustavohpinheiro.tarsio.ui.theme.ThemePref
 import io.github.gustavohpinheiro.tarsio.vm.ContinueViewModel
 import io.github.gustavohpinheiro.tarsio.vm.FavoritesViewModel
@@ -306,7 +306,7 @@ private fun Root(app: TarsioApp, homeLink: android.net.Uri?, clearHomeLink: () -
         LocalConfiguration provides localized.resources.configuration,
         LocalParseQuality provides core::parseQuality,
     ) {
-        TarsioTheme(
+        TarsioAppTheme(
             animations = !snap.lightMode,
             showImages = snap.showLogos,
             themePref = activeTheme,

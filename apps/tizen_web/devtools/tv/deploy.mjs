@@ -15,8 +15,8 @@ import {
   parseDebugPort,
 } from './common.mjs';
 
-export const APP_PKG_ID = 'Tarsio';
-export const APP_ID = 'Tarsio.App';
+export const APP_PKG_ID = 'TarsioIPTV';
+export const APP_ID = 'TarsioIPTV.Tarsio';
 export const WGT_NAME = 'Tarsio.wgt';
 export const LEGACY_WASM_REL = path.join('src', 'wasm-legacy', 'iptv_wasm_bg.wasm');
 

@@ -75,14 +75,19 @@ video. Adding a platform means writing a new shell, not new logic.
 | `codigo/` | Rust workspace: `iptv_core`, `iptv_app`, `iptv_store`, `iptv_net`, `iptv_runtime`, `iptv_ratings`, `iptv_wasm`, `iptv_ffi`, `iptv_cli` |
 | `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
 | `apps/android_tv/` | Android TV / phone / tablet app: thin Kotlin shell running the same web UI in a WebView, native Rust core behind a bridge (the original Compose UI is frozen) |
-| `apps/relay/` | Optional pairing relay (Cloudflare Worker + Durable Objects) |
-| `site/` | Static support site (terms, privacy) |
+| `apps/relay/` | Optional pairing relay (Cloudflare Worker) |
 | `docs/images/` | Screenshots used in this README |
 
 ## Getting started
 
 Requirements: stable Rust, Node 20+ (Node 24+ for the `tv:*` helper scripts), and for the Android app JDK 17 and the
 Android SDK. Full setup is in [CONTRIBUTING.md](CONTRIBUTING.md#setting-up-your-environment).
+
+> **Note on release builds and the relay URL:** Official release builds published by the author point to the author's
+> pairing and TMDb relay, injected at build time via `VITE_RELAY_URL` (Tizen/Web) or `TARSIO_RELAY_URL` (Android).
+> The real relay URL is **not** stored in this repository. If you compile from source without setting it, the player
+> works normally offline/locally, but phone pairing and relay-proxied automatic TMDb are disabled (you can still use
+> your own TMDb API key in Settings, or host your own relay following [`apps/relay`](apps/relay/README.en.md)).
 
 ### Web / Samsung Tizen app
 
@@ -172,6 +177,8 @@ Pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first:
 required checks (including the Chromium 69 compatibility guard) and the project rules.
 
 ## License
+
+Copyright (C) 2026 gustavohpinheiro.
 
 Tarsio is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE)
 (`GPL-3.0-or-later`). It is a non-commercial project.

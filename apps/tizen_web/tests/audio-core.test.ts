@@ -110,13 +110,13 @@ describe('migração única do localStorage para o núcleo', () => {
     const { store } = seeded({ volume: 10 });
     expect(migrateAudioToCore(store, raw, () => true)).toEqual({ moved: 0, cleaned: true });
     const future = new MemoryKV();
-    future.setItem('tn:prefs', JSON.stringify({ v: 99, data: { audioByProfile: legacyMap } }));
+    future.setItem('tarsio:prefs', JSON.stringify({ v: 99, data: { audioByProfile: legacyMap } }));
     expect(migrateAudioToCore(new Store(future), raw, () => true)).toEqual({ moved: 0, cleaned: true });
-    expect(JSON.parse(future.getItem('tn:prefs')!).v).toBe(99);
+    expect(JSON.parse(future.getItem('tarsio:prefs')!).v).toBe(99);
     const broken = new MemoryKV();
-    broken.setItem('tn:prefs', '{lixo');
+    broken.setItem('tarsio:prefs', '{lixo');
     expect(migrateAudioToCore(new Store(broken), raw, () => true)).toEqual({ moved: 0, cleaned: true });
-    expect(broken.getItem('tn:prefs')).toBe('{lixo');
+    expect(broken.getItem('tarsio:prefs')).toBe('{lixo');
     expect(raw.migrate_audio_prefs).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! `iptv`: CLI de referência. Opera somente sobre arquivos locais (sem rede).
 
 mod tmdb_cmd;

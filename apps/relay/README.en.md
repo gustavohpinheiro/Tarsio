@@ -78,7 +78,7 @@ Monitor usage and billing in the dashboard. Requests, messages, alarms and stora
 
 ## Next services
 
-The TMDb proxy uses a D1 cache and keeps the key as a Worker secret; see below.
+The TMDb proxy forwards queries without caching responses and keeps the key as a Worker secret; see below.
 
 ## Phone page integrity
 
@@ -86,8 +86,8 @@ The TMDb proxy uses a D1 cache and keeps the key as a Worker secret; see below.
 
 ## TMDb
 
-The proxy stores text responses in D1; images remain on TMDb. Create the database with `npx wrangler d1 create tarsio-tmdb`, copy `wrangler.toml` to `wrangler.local.toml` (ignored by Git), set its `database_id` to the returned identifier, and apply the schema with `npx wrangler d1 migrations apply tarsio-tmdb --remote --config wrangler.local.toml`. Also pass `--config wrangler.local.toml` to deployment and secret commands. Configure the key only as a secret with `npx wrangler secret put TMDB_API_KEY`. Do not commit the identifier or key.
+The proxy forwards text queries directly to TMDb without caching responses in D1; images also stay on TMDb. Create the database with `npx wrangler d1 create tarsio-tmdb`, copy `wrangler.toml` to `wrangler.local.toml` (ignored by Git), set its `database_id` to the returned identifier, and apply the schema with `npx wrangler d1 migrations apply tarsio-tmdb --remote --config wrangler.local.toml` (used only for the global per-minute rate counter `tmdb_rate`; migration `0003_drop_tmdb_cache.sql` drops the old cache tables). Also pass `--config wrangler.local.toml` to deployment and secret commands. Configure the key only as a secret with `npx wrangler secret put TMDB_API_KEY`. Do not commit the identifier or key.
 
-Per minute, interactive requests are limited to 30 per IP per location and 600 uncached globally; scans have separate limits of 24 per IP per location and 200 uncached globally. D1 cache hits have their own limit of 600 per IP; requests without an IP share limits of 5 queries and 30 cache hits per minute per location. IPv6 addresses are grouped by /64; responses are limited to 1 MiB. D1 retains searches for 7 days, details for 30 days and 404 responses for 1 day. Check current [D1 quotas and pricing](https://developers.cloudflare.com/d1/platform/pricing/) and Workers plan limits before enabling it. To disable the service, run `npx wrangler secret delete TMDB_API_KEY`; it will return 503.
+Per minute, interactive requests are limited to 30 per IP per location and 600 globally; scans have separate limits of 24 per IP per location and 200 globally; requests without an IP share a limit of 5 queries per minute per location. IPv6 addresses are grouped by /64; responses are limited to 1 MiB and returned with `Cache-Control: no-store`. Check current [D1 quotas and pricing](https://developers.cloudflare.com/d1/platform/pricing/) and Workers plan limits before enabling it. To disable the service, run `npx wrangler secret delete TMDB_API_KEY`; it will return 503.
 
-The cache is capped at 100,000 entries and 100 MiB, and an hourly task deletes expired entries. Prefer a v4 Bearer token: a v3 key is sent to TMDb in the `api_key` URL parameter, which observability or tracing tools may record. This product uses the TMDB API but is not endorsed or certified by TMDB; check TMDb non-commercial use terms.
+Prefer a v4 Bearer token: a v3 key is sent to TMDb in the `api_key` URL parameter, which observability or tracing tools may record. This product uses the TMDB API but is not endorsed or certified by TMDB; check TMDb non-commercial use terms.

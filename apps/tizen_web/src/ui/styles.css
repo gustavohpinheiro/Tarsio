@@ -730,6 +730,32 @@ body.native-video .preview {
   background: var(--panel);
   margin-bottom: 8px;
 }
+.setting.setting-tmdb {
+  height: auto;
+  min-height: 72px;
+  padding: 14px 20px;
+  justify-content: flex-start;
+}
+.tmdb-logo {
+  height: 24px;
+  width: auto;
+  flex: none;
+  margin-right: 18px;
+  display: block;
+}
+.tmdb-credit-body {
+  flex: 1;
+  min-width: 0;
+}
+.tmdb-credit-text {
+  font-size: 21px;
+  line-height: 1.35;
+  white-space: normal;
+}
+.tmdb-credit-url {
+  font-size: 19px;
+  margin-top: 4px;
+}
 .setting .val {
   color: var(--accent);
 }

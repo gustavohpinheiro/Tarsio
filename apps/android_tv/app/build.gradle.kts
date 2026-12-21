@@ -1,3 +1,6 @@
+// Copyright (C) 2026 gustavohpinheiro
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Properties

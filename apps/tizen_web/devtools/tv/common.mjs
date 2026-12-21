@@ -103,7 +103,7 @@ export function maskText(text, secrets = []) {
   return out;
 }
 
-/** Extrai a porta do comando `sdb shell 0 debug Tarsio.App` (ex.: `... port: 12345`). */
+/** Extrai a porta do comando `sdb shell 0 debug TarsioIPTV.Tarsio` (ex.: `... port: 12345`). */
 export function parseDebugPort(output) {
   const m = /(?:^|\s)port:\s*(\d{2,5})\b/i.exec(String(output ?? ''));
   if (!m) return null;

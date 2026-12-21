@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Notas do IMDb para o catálogo do Tarsio (Rust puro; nativo e wasm32).
 //!
 //! Fonte única: as bases públicas não comerciais em <https://datasets.imdbws.com/>

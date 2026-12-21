@@ -26,7 +26,7 @@ try {
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true}); if(r.error || r.result.exceptionDetails) throw Error('Falha no cenário de navegação'); return r.result.result.value;};
   await send('Page.enable');
   await send('Emulation.setCPUThrottlingRate',{rate:6});
-  await send('Page.addScriptToEvaluateOnNewDocument',{source:`WebAssembly.validate=()=>false; localStorage.setItem('tn:sources',JSON.stringify({v:1,data:[{id:'benchmark',name:'Teste',kind:'m3u_url',url:'http://127.0.0.1:8765/playlist.m3u',username:null,secret_ref:null,user_agent:null,refresh_hours:8760}]})); localStorage.setItem('tn:fetched',JSON.stringify({v:1,data:{benchmark:Math.floor(Date.now()/1000)}}));`});
+  await send('Page.addScriptToEvaluateOnNewDocument',{source:`WebAssembly.validate=()=>false; localStorage.setItem('tarsio:sources',JSON.stringify({v:1,data:[{id:'benchmark',name:'Teste',kind:'m3u_url',url:'http://127.0.0.1:8765/playlist.m3u',username:null,secret_ref:null,user_agent:null,refresh_hours:8760}]})); localStorage.setItem('tarsio:fetched',JSON.stringify({v:1,data:{benchmark:Math.floor(Date.now()/1000)}}));`});
   await send('Page.navigate',{url:'http://127.0.0.1:5197/'});
   const deadline=Date.now()+240000;
   while(Date.now()<deadline) { if(await evaluate(`!!window.__tarsio && !window.__tarsio.isBootLoading()`)) break; await wait(500); }

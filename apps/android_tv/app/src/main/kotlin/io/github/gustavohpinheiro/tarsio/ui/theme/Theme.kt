@@ -232,7 +232,7 @@ object TarsioTheme {
 }
 
 @Composable
-fun TarsioTheme(
+fun TarsioAppTheme(
     animations: Boolean = true,
     showImages: Boolean = true,
     themePref: ThemePref = ThemePref.DARK,

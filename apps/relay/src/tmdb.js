@@ -1,8 +1,7 @@
-// Only the TMDb queries used by the clients are exposed here.
+// Only the TMDb queries used by the clients are exposed here (no server-side response cache).
 const MAX_BODY = 1024 * 1024;
 const pendingRequests = new Map();
 const GLOBAL_PER_MINUTE = { detail: 600, scan: 200 };
-const MAX_ROWS = 100000, MAX_BYTES = 100 * 1024 * 1024;
 const languages = new Set(['pt-BR', 'pt-PT', 'en-US', 'en-GB', 'es-ES', 'es-MX', 'fr-FR', 'de-DE', 'it-IT']);
 const paths = /^\/(?:configuration|search\/(?:movie|tv|multi)|(?:movie|tv)\/[1-9]\d{0,9}(?:\/(?:credits|external_ids))?|tv\/[1-9]\d{0,9}\/season\/(?:0|[1-9]\d{0,3})(?:\/episode\/[1-9]\d{0,3})?|person\/[1-9]\d{0,9}(?:\/combined_credits)?)$/;
 
@@ -34,8 +33,8 @@ export function canonical(url) {
   return path + (entries.length ? '?' + params.toString() : '');
 }
 
-function reply(body, status, origin, age = 0) {
-  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': age ? `public, max-age=${age}` : 'no-store', 'Vary': 'Origin' };
+function reply(body, status, origin) {
+  const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Vary': 'Origin' };
   if (origin === 'null') headers['Access-Control-Allow-Origin'] = 'null';
   return new Response(body, { status, headers });
 }
@@ -64,10 +63,6 @@ export function ipKey(ip) {
   return words.slice(0, 4).map(n => n.toString(16)).join(':') + '::/64';
 }
 
-export async function cleanup(env) {
-  await env.TMDB_DB.prepare('DELETE FROM tmdb_cache WHERE expires < ?').bind(Math.floor(Date.now() / 1000)).run();
-}
-
 export async function tmdb(request, env) {
   const url = new URL(request.url), origin = request.headers.get('Origin');
   if (origin && origin !== 'null' && origin !== url.origin) return reply('{"error":"forbidden"}', 403, origin);
@@ -84,43 +79,32 @@ export async function tmdb(request, env) {
   if (!key) return reply('{"error":"TMDb unavailable"}', 503, origin);
   try {
     const now = Math.floor(Date.now() / 1000);
-    const cached = probe ? null : await env.TMDB_DB.prepare('SELECT body, status, expires FROM tmdb_cache WHERE cache_key = ? AND expires > ?').bind(query, now).first();
     const rawIp = request.headers.get('CF-Connecting-IP');
     const ip = ipKey(rawIp || 'unknown');
-    if (cached) {
-      const cacheLimiter = rawIp ? env.TMDB_CACHE_LIMIT : env.TMDB_UNKNOWN_CACHE_LIMIT;
-      if (!(await cacheLimiter.limit({ key: ip })).success) return reply('{"error":"rate limit"}', 429, origin);
-      return reply(cached.body, cached.status, origin, Math.max(0, cached.expires - now));
-    }
     const limiter = rawIp ? (kind === 'scan' ? env.TMDB_SCAN_LIMIT : env.TMDB_LIMIT) : env.TMDB_UNKNOWN_LIMIT;
     if (!(await limiter.limit({ key: ip })).success) return reply('{"error":"rate limit"}', 429, origin);
     const pendingKey = kind + ':' + query + (probe ? ':probe' : '');
     const execute = async () => {
         const minute = Math.floor(now / 60);
         const rate = await env.TMDB_DB.prepare('INSERT INTO tmdb_rate (id, minute, count) VALUES (?, ?, 1) ON CONFLICT(id) DO UPDATE SET count = CASE WHEN minute = excluded.minute THEN count + 1 ELSE 1 END, minute = excluded.minute RETURNING count').bind(kind === 'scan' ? 2 : 1, minute).first();
-        if (!rate || rate.count > GLOBAL_PER_MINUTE[kind]) return { body: '{"error":"rate limit"}', status: 429, ttl: 0 };
+        if (!rate || rate.count > GLOBAL_PER_MINUTE[kind]) return { body: '{"error":"rate limit"}', status: 429 };
         const target = new URL('https://api.themoviedb.org/3' + query);
         const headers = { Accept: 'application/json' };
         if (key.startsWith('eyJ')) headers.Authorization = 'Bearer ' + key;
         else target.searchParams.set('api_key', key);
         const upstream = await fetch(target.toString(), { headers, redirect: 'manual', signal: AbortSignal.timeout(12000) });
-        if (upstream.status >= 300 && upstream.status < 400) return { body: '{"error":"TMDb unavailable"}', status: 502, ttl: 0 };
-        if (Number(upstream.headers.get('Content-Length')) > MAX_BODY) return { body: '{"error":"response too large"}', status: 502, ttl: 0 };
-        if (upstream.status !== 200 && upstream.status !== 404) return { body: '{"error":"TMDb unavailable"}', status: upstream.status === 429 ? 429 : 502, ttl: 0 };
+        if (upstream.status >= 300 && upstream.status < 400) return { body: '{"error":"TMDb unavailable"}', status: 502 };
+        if (Number(upstream.headers.get('Content-Length')) > MAX_BODY) return { body: '{"error":"response too large"}', status: 502 };
+        if (upstream.status !== 200 && upstream.status !== 404) return { body: '{"error":"TMDb unavailable"}', status: upstream.status === 429 ? 429 : 502 };
         const reader = upstream.body?.getReader();
         let size = 0, parts = [];
-        if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > MAX_BODY) { await reader.cancel(); return { body: '{"error":"response too large"}', status: 502, ttl: 0 }; } parts.push(value); }
+        if (reader) for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > MAX_BODY) { await reader.cancel(); return { body: '{"error":"response too large"}', status: 502 }; } parts.push(value); }
         const bytes = new Uint8Array(size); let offset = 0;
         for (const part of parts) { bytes.set(part, offset); offset += part.length; }
         const body = new TextDecoder().decode(bytes);
-        if (body.includes(key)) return { body: '{"error":"invalid response"}', status: 502, ttl: 0 };
-        try { JSON.parse(body); } catch { return { body: '{"error":"invalid response"}', status: 502, ttl: 0 }; }
-        const ttl = upstream.status === 404 ? 86400 : query.startsWith('/search/') ? 604800 : 2592000;
-        try {
-          if (!probe) await env.TMDB_DB.prepare('DELETE FROM tmdb_cache WHERE cache_key = ? AND expires <= ?').bind(query, now).run();
-          if (!probe) await env.TMDB_DB.prepare('INSERT OR IGNORE INTO tmdb_cache (cache_key, body, status, expires) SELECT ?, ?, ?, ? WHERE (SELECT rows FROM tmdb_cache_usage WHERE id = 1) < ? AND (SELECT bytes FROM tmdb_cache_usage WHERE id = 1) + ? <= ?').bind(query, body, upstream.status, now + ttl, MAX_ROWS, size + new TextEncoder().encode(query).byteLength, MAX_BYTES).run();
-        } catch { console.error('TMDB_CACHE_WRITE'); }
-        return { body, status: upstream.status, ttl: probe ? 0 : ttl };
+        if (body.includes(key)) return { body: '{"error":"invalid response"}', status: 502 };
+        try { JSON.parse(body); } catch { return { body: '{"error":"invalid response"}', status: 502 }; }
+        return { body, status: upstream.status };
       };
     let pending = pendingRequests.get(pendingKey);
     const follower = !!pending;
@@ -137,6 +121,6 @@ export async function tmdb(request, env) {
       } catch { result = await execute(); }
       finally { clearTimeout(timer); }
     } else result = await pending;
-    return reply(result.body, result.status, origin, result.ttl);
+    return reply(result.body, result.status, origin);
   } catch { console.error('TMDB_REQUEST_FAILED'); return reply('{"error":"TMDb unavailable"}', 503, origin); }
 }

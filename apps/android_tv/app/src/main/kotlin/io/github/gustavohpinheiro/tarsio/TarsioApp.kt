@@ -1,3 +1,6 @@
+// Copyright (C) 2026 gustavohpinheiro
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package io.github.gustavohpinheiro.tarsio
 
 import android.app.ActivityManager

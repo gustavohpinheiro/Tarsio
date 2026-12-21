@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Armazenamento local (SQLite) do player IPTV.
 //!
 //! * WAL + migrações por `PRAGMA user_version` ([`migrations`]).

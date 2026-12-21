@@ -51,10 +51,10 @@ carga, página de 100 itens, busca no índice, varredura e filtro por categoria;
    ```bash
    tizen package -t wgt -s <perfil> -- build/wgt
    tizen install -n Tarsio.wgt -t <alvo>      # alvo: veja `sdb devices`
-   tizen run -p Tarsio -t <alvo>
+   tizen run -p TarsioIPTV.Tarsio -t <alvo>
    ```
 
-`id`/`package` do widget são fictícios (`Tarsio`); troque-os se for publicar.
+`package` do widget é `TarsioIPTV` (`TarsioIPTV.Tarsio`) e `id` é `https://github.com/gustavohpinheiro/Tarsio`.
 
 ## Testar na TV
 
@@ -88,7 +88,7 @@ Se usar playlist local no build de teste, mantenha `TN_SKIP_BUILD=1 npm run test
 
 ### Fluxo e limitações conhecidas
 
-1. `tv:deploy` exige `src/wasm-legacy/iptv_wasm_bg.wasm` (gerado por `npm run build:legacy`), roda `vite build --mode teste`, `node scripts/package-tizen.mjs`, `tizen.bat package` em `build/`, renomeia o `.wgt` gerado (que sai com acento) para `Tarsio.wgt`, conecta com `sdb connect`, instala, encerra o app anterior (`kill Tarsio`), abre em depuração (`debug Tarsio.App`, repetindo uma vez se responder `closed`) e faz `sdb forward tcp:9222 tcp:<porta>`.
+1. `tv:deploy` exige `src/wasm-legacy/iptv_wasm_bg.wasm` (gerado por `npm run build:legacy`), roda `vite build --mode teste`, `node scripts/package-tizen.mjs`, `tizen.bat package` em `build/`, renomeia o `.wgt` gerado para `Tarsio.wgt`, conecta com `sdb connect`, instala, encerra o app anterior (`kill TarsioIPTV`), abre em depuração (`debug TarsioIPTV.Tarsio`, repetindo uma vez se responder `closed`) e faz `sdb forward tcp:9222 tcp:<porta>`.
 2. **Teclas via CDP**: `Input.dispatchKeyEvent` do CDP não chega ao listener da aplicação na Tizen 6.5. Por isso `tv:key` despacha `new KeyboardEvent('keydown')` em `window` com `keyCode` e `which` redefinidos via `Object.defineProperty`.
 3. **Captura de tela (`tv:shot`)**: `Page.captureScreenshot` do CDP **não funciona** nesta TV (trava o depurador). Em builds `dev` e `--mode teste`, `window.__tnSnapshot()` desenha a árvore DOM visível de `#stage` (1920×1080) num `<canvas>` próprio (compatível com Chromium 85) e devolve o PNG; essa função é removida do build de produção (`npm run build`).
 4. **Vídeo, `background-image` e capas sem CORS**: o vídeo do AVPlay fica num plano de hardware abaixo da página, então não aparece no snapshot. Imagens `<img>` e `background-image: url(...)` simples já em cache de outra origem sem cabeçalho CORS (`Access-Control-Allow-Origin`) sujariam o canvas e impediriam `toDataURL()`; o snapshot testa cada imagem num canvas de prova 1×1 e, quando bloqueada, desenha um retângulo "capa" com o texto `alt` ou a URL encurtada. Gradientes CSS (`linear-gradient`) não são desenhados.
@@ -175,7 +175,7 @@ Em **Configurações > TMDb (opcional)** o usuário pode informar uma chave da A
   recentes" aparece no Início.
 - **Continuar assistindo** é uma entrada do menu e a primeira faixa do Início: itens em andamento (≥ 30 s e < 95 %),
   mais recentes primeiro, pôster + barra de progresso + "S1E3" nos episódios; OK retoma, Vermelho (ou o ✕ no cartão)
-  remove da lista. Persistido em `tn:resume` (até 200 itens).
+  remove da lista. Persistido em `tarsio:resume` (até 200 itens).
 
 ## Modo leve e desempenho em TVs antigas
 
@@ -207,7 +207,7 @@ Medido com uma lista real de ~296 mil entradas (82 MB de texto; ~3 mil canais, 3
 - **Download em fluxo**: os pedaços vindos da rede vão direto ao `Packer`; os 80 MB de texto nunca existem inteiros no JavaScript. Só depois do download completo o núcleo descomprime e analisa tudo numa chamada (`load_m3u_packed`), então a troca do catálogo continua atômica para a UI. Falha no meio do download não mexe no catálogo nem no cache.
 - **Carga do catálogo em fluxo** (`load_m3u_begin/push/end`, `load_m3u_packed`): o texto é analisado em blocos de 512 KB (corte antes de `#EXTINF`), então o pico transitório do parser é pequeno e a lista nunca é copiada inteira para a memória do wasm.
 - **Episódios compactos** (`crates/iptv_wasm/src/eps.rs`): cada episódio de uma fonte M3U é um registro de 28 bytes (título e sufixo da URL num arenal de texto; o prefixo `http://host/series/usuário/senha/` fica uma única vez numa tabela). O `Episode` completo (id, URL, extensão) é remontado só para a série aberta. Episódios do Xtream (carregados por série sob demanda) seguem em forma completa.
-- **`localStorage`**: continua síncrono e pequeno. O progresso passou de `{"pos":..,"dur":..,"at":..}` para `[pos,dur,at]` (o formato antigo ainda é lido) e `tn:user` deixou de ser um JSON escapado dentro de outro JSON.
+- **`localStorage`**: continua síncrono e pequeno. O progresso passou de `{"pos":..,"dur":..,"at":..}` para `[pos,dur,at]` (o formato antigo ainda é lido) e `tarsio:user` deixou de ser um JSON escapado dentro de outro JSON.
 - Medir de novo: `npm run wasm:node && node devtools/measure-memory.cjs tests/wasm-node lista.m3u packed` (modos `plain`, `stream`, `packed`). Na TV real não foi medido (sem aparelho): o ganho esperado de leitura vem de trocar 82 MB por 6,6 MB lidos da memória flash; a descompressão custa ~0,15 s no PC.
 
 ## Notas do IMDb
@@ -215,7 +215,7 @@ Medido com uma lista real de ~296 mil entradas (82 MB de texto; ~3 mil canais, 3
 Mesma regra do app Android (`crates/iptv_ratings`, compilada nos dois wasm): selo "★ 7.8" nos cartões (também no Modo leve), "★ 7.8 · 151 mil votos · IMDb" nos detalhes, botão **Ordem: padrão / melhor nota / nota 7+** em Filmes e Séries, e **Configurações > Notas do IMDb** (buscar/atualizar com progresso e cancelar, "Refazer casamento", atualização semanal automática). Só as bases públicas não comerciais de <https://datasets.imdbws.com/>. *Informações cortesia do IMDb (https://www.imdb.com). Usado com permissão.* — uso pessoal e não comercial.
 
 - **Primeira busca (a pedido)**: ~770 MB em fluxo (`fetch` + `ReadableStream` -> `ImdbJob.push(chunk)` no wasm, que descompacta o gzip e só retém os candidatos; nada fica guardado). Sem fluxo (Tizen antigo) a casca baixa por pedidos `Range` de 8 MB (`XMLHttpRequest`). Memória do wasm medida: 2 MB de base + tabelas de ~45 mil títulos (<10 MB) com a lista real de 27 mil itens.
-- **Depois**: o job semanal baixa **só `title.ratings`** (~9 MB; `If-None-Match`/`If-Modified-Since`, "não modificado" = 0 MB de corpo) e atualiza nota/votos dos ids já casados. Itens novos entram na fila ("sem nota ainda") e só disparam a passagem completa a pedido, ou sozinha no máx. a cada 30 dias com 25+ itens na fila. Não há índice local na Samsung (padrão). Cache positivo/negativo em IndexedDB (`imdb-state`, ~3 MB para 21 mil notas) e metadados em `localStorage` (`tn:imdb`).
+- **Depois**: o job semanal baixa **só `title.ratings`** (~9 MB; `If-None-Match`/`If-Modified-Since`, "não modificado" = 0 MB de corpo) e atualiza nota/votos dos ids já casados. Itens novos entram na fila ("sem nota ainda") e só disparam a passagem completa a pedido, ou sozinha no máx. a cada 30 dias com 25+ itens na fila. Não há índice local na Samsung (padrão). Cache positivo/negativo em IndexedDB (`imdb-state`, ~3 MB para 21 mil notas) e metadados em `localStorage` (`tarsio:imdb`).
 - **DEV**: os downloads passam por `/__proxy` (respeita o DNS escolhido; o proxy repassa `Range`, `If-None-Match` e `If-Modified-Since`). Em Configurações > Notas do IMDb aparece **Pasta local das bases IMDb (dev)**: com os `.gz` já baixados num diretório do PC (`/__dev/file` serve `.gz`), o job lê de lá em vez da rede.
 - **Samsung**: o `fetch` entre origens a `datasets.imdbws.com` depende de `<access origin="https://datasets.imdbws.com" subdomains="true"/>` em `tizen/config.xml` (já incluído; o `*` existente já cobre, mas a entrada explícita documenta a dependência). **Não verificado em TV real** (CORS do S3 do IMDb, fluxo de resposta e tempo de execução do wasm legado na TV não foram testados); no wasm legado o fallback por `Range` é a rota esperada.
 

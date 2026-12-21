@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Executor nativo de efeitos (Android/desktop): liga `iptv_app::reduce` ao armazenamento
 //! SQLite (`iptv_store`) e à rede (`iptv_net`).
 //!

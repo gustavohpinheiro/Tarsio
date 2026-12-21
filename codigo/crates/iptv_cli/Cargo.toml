@@ -4,6 +4,7 @@ description = "Binário de referência `iptv`: opera sobre arquivos locais usand
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [[bin]]
 name = "iptv"

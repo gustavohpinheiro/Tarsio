@@ -64,7 +64,15 @@ describe('regras puras', () => {
     expect(ks.length).toBeGreaterThan(20);
     for (const k of ks) expect(rowOf(k)!.every((s) => s.length > 0), k).toBe(true);
     expect(rowOf('tmdb.attribution')![0]).toBe('Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB.');
+    expect(rowOf('tmdb.attribution')![1]).toBe('This product uses the TMDB API but is not endorsed or certified by TMDB.');
+    expect(rowOf('tmdb.attribution')![2]).toBe('Este producto usa la API de TMDB, pero no está respaldado ni certificado por TMDB.');
+    expect(rowOf('set.copyright')![0]).toContain('gustavohpinheiro');
     expect(rowOf('tmdb.title')![0]).toBe('TMDb (opcional)');
+    const svg = fs.readFileSync(path.resolve(import.meta.dirname, '../src/assets/brand/tmdb-logo.svg'), 'utf8');
+    expect(svg).toContain('<svg');
+    const settingsSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../src/ui/screens/settings.ts'), 'utf8');
+    expect(settingsSrc).toContain('tmdb-logo.svg');
+    expect(settingsSrc).toContain("tr('tmdb.attribution')");
   });
 });
 
@@ -425,8 +433,8 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     // a chave viajou como api_key e não ficou em nenhum outro lugar do armazenamento
     const urls = s.n.tmdbCalls().map((c) => c.url);
     expect(urls.every((u) => u.includes('api_key=' + KEY))).toBe(true);
-    expect(JSON.parse(s.kv.getItem('tn:secrets')!).data[SECRET_REF]).toBe(KEY);
-    for (const k of ['tn:tmdb', 'tn:imdb', 'tn:prefs']) expect(s.kv.getItem(k) ?? '').not.toContain(KEY);
+    expect(JSON.parse(s.kv.getItem('tarsio:secrets')!).data[SECRET_REF]).toBe(KEY);
+    for (const k of ['tarsio:tmdb', 'tarsio:imdb', 'tarsio:prefs']) expect(s.kv.getItem(k) ?? '').not.toContain(KEY);
     // o estado persistido (IndexedDB) leva as conferências, sem a chave
     const blob = await s.blobs.get('imdb-state');
     expect(blob).not.toBeNull();
@@ -789,6 +797,6 @@ describe.runIf(has)('TmdbManager com o wasm real e rede falsa', () => {
     s.tm.setKey(KEY);
     s.tm.clearKey();
     expect(s.tm.hasKey()).toBe(false);
-    expect(s.kv.getItem('tn:secrets')).not.toContain(KEY);
+    expect(s.kv.getItem('tarsio:secrets')).not.toContain(KEY);
   });
 });

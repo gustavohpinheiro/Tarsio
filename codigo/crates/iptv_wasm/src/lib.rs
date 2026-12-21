@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Ponte `wasm-bindgen` do núcleo Tarsio para a casca web (Samsung Tizen).
 //!
 //! Todo o catálogo vive em memória do Rust; a casca recebe apenas páginas pequenas em JSON.

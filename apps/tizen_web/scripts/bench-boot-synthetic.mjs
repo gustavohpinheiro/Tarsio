@@ -31,10 +31,10 @@ if (realPath) {
 }
 const seedStats = await evaljs(`(async () => {
   const src = { id:'bench', name:'Synthetic', kind:${realPath && process.env.BENCH_REFRESH === '1' ? "'m3u_url'" : "'m3u_file'"}, url:${realPath && process.env.BENCH_REFRESH === '1' ? `'http://127.0.0.1:${playlistServer.address().port}/playlist.m3u'` : "'synthetic.m3u'"}, username:null, secret_ref:null, user_agent:null, refresh_hours:12 };
-  for (const key of ['tn:user','tn:resume','tn:recentlive','tn:watched','tn:watchedat','bench:hot_id']) localStorage.removeItem(key);
-  localStorage.setItem('tn:sources', JSON.stringify({v:1,data:[src]}));
-  localStorage.setItem('tn:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
-  localStorage.setItem('tn:source_attempts', JSON.stringify({v:1,data:{}}));
+  for (const key of ['tarsio:user','tarsio:resume','tarsio:recentlive','tarsio:watched','tarsio:watchedat','bench:hot_id']) localStorage.removeItem(key);
+  localStorage.setItem('tarsio:sources', JSON.stringify({v:1,data:[src]}));
+  localStorage.setItem('tarsio:fetched', JSON.stringify({v:1,data:{bench:Math.floor(Date.now()/1000)}}));
+  localStorage.setItem('tarsio:source_attempts', JSON.stringify({v:1,data:{}}));
   const rows=['#EXTM3U'];
   const totals = { name:0, url:0, cover:0, group:0, extinf:0 };
   function noise(seed, length) {

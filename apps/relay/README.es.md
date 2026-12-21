@@ -78,7 +78,7 @@ Controla el uso y la facturación en el panel. Las solicitudes, los mensajes, la
 
 ## Próximos servicios
 
-Cerca del lanzamiento está previsto un proxy de TMDb con caché D1 y conciliación diferencial de puntuaciones en el mismo Worker. Todavía no están implementados. La futura clave debe guardarse como secreto con `npx wrangler secret put <NOMBRE_DEL_SECRETO>` cuando se definan el servicio y el nombre; no la incluyas en el repositorio.
+El proxy de TMDb reenvía consultas sin almacenar caché de respuestas en D1 y guarda la clave como secreto del Worker.
 
 ## Integridad de la página del teléfono
 

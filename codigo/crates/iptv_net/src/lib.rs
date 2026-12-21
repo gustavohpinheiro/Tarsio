@@ -1,3 +1,6 @@
+//! Copyright (C) 2026 gustavohpinheiro
+//! SPDX-License-Identifier: GPL-3.0-or-later
+//!
 //! Camada de rede (bloqueante) do player IPTV.
 //!
 //! Toda requisição passa antes por [`iptv_core::netpolicy`] (HTTP simples só para hosts das

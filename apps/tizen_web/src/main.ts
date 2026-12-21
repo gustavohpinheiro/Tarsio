@@ -1,3 +1,6 @@
+// Copyright (C) 2026 gustavohpinheiro
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import './ui/styles.css';
 import { bootMeasure, bootTime } from './core/boot-metrics';
 import { bootTimeout, BootTimeoutError } from './core/boot-watchdog';

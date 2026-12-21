@@ -9,7 +9,7 @@ const PREVIEW_SNIPPET = `  <!-- Smart Hub Preview (exige certificado de parceiro
   <tizen:privilege name="http://tizen.org/privilege/filesystem.read"/>
   <tizen:privilege name="http://tizen.org/privilege/filesystem.write"/>
   <tizen:metadata key="http://samsung.com/tv/metadata/use.preview" value="bg_service"/>
-  <tizen:service id="Tarsio.bg_service" auto-restart="false">
+  <tizen:service id="TarsioIPTV.bg_service" auto-restart="false">
     <tizen:content src="service/bg_service.js"/>
     <tizen:name>TarsioPreview</tizen:name>
     <tizen:category name="http://tizen.org/category/service"/>

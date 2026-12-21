@@ -51,7 +51,7 @@ describe('kit de TV: configuração e montagem dos comandos de deploy', () => {
     expect(tools.tizenBin).toBe(path.join('C:\\tizen-studio', 'tools', 'ide', 'bin', 'tizen.bat'));
     expect(tools.sdbBin).toBe(path.join('C:\\tizen-studio', 'tools', 'sdb.exe'));
 
-    expect(findGeneratedWgt(['Tarsio.wgt', 'outro.txt'])).toBe('Tarsio.wgt');
+    expect(findGeneratedWgt(['Tarsio_0.1.0.wgt', 'outro.txt'])).toBe('Tarsio_0.1.0.wgt');
     expect(findGeneratedWgt(['Tarsio.wgt'])).toBe('Tarsio.wgt');
     expect(findGeneratedWgt(['wgt'])).toBeNull();
 

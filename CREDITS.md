@@ -1,7 +1,10 @@
 # Credits
 
-Tarsio is free software (GPL-3.0-or-later) made by its maintainer and contributors. This file lists what is
-included from others. The full, generated list of libraries is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Copyright (C) 2026 gustavohpinheiro.
+
+Tarsio is free software (GPL-3.0-or-later) made by its maintainer (`gustavohpinheiro`) and contributors. This file
+lists what is included from others. The full, generated list of libraries is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Content and data
 
@@ -12,7 +15,8 @@ included from others. The full, generated list of libraries is in [THIRD_PARTY_N
   project. Details and licenses: [apps/tizen_web/demo/CREDITS.md](apps/tizen_web/demo/CREDITS.md).
 - **TMDB**: this product uses the TMDB API but is not endorsed or certified by TMDB. Metadata and images are
   provided by [TMDB](https://www.themoviedb.org/) only when the user enables the option, with their own API key or
-  through a relay they host.
+  through a relay. The official TMDB logo in `apps/tizen_web/src/assets/brand/tmdb-logo.svg` was downloaded from
+  <https://www.themoviedb.org/about/logos-attribution> and remains a trademark of TMDB.
 - **IMDb**: information courtesy of IMDb (<https://www.imdb.com>). Used with permission. Ratings come from the
   [non-commercial datasets](https://developer.imdb.com/non-commercial-datasets/), downloaded by each user for
   personal, non-commercial use; this project does not redistribute them.

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { tmdb, canonical, ipKey, cleanup } from '../src/tmdb.js';
+import { tmdb, canonical, ipKey } from '../src/tmdb.js';
 
 function setup() {
-  const cache = new Map(); let count = 0;
-  const env = { TMDB_API_KEY: 'fake-secret', TMDB_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_SCAN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_CACHE_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_CACHE_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_DB: { prepare(sql) { return { bind(...args) { return { async first() { if (sql.startsWith('SELECT')) return cache.get(args[0]); return { count: ++count }; }, async run() { if (sql.startsWith('INSERT OR IGNORE')) cache.set(args[0], { body: args[1], status: args[2], expires: args[3] }); } }; } }; } } };
-  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"id":42}', { status: 200 }));
-  return { env, fetch, cache };
+  let count = 0;
+  const env = { TMDB_API_KEY: 'fake-secret', TMDB_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_SCAN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_UNKNOWN_LIMIT: { limit: vi.fn(async () => ({ success: true })) }, TMDB_DB: { prepare(sql) { return { bind() { return { async first() { return { count: ++count }; }, async run() {} }; } }; } } };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"id":42}', { status: 200 }));
+  return { env, fetch };
 }
 const request = path => new Request('https://relay.invalid/tmdb' + path, { headers: { Origin: 'null', 'CF-Connecting-IP': '127.0.0.1' } });
 afterEach(() => vi.restoreAllMocks());
@@ -22,17 +22,22 @@ describe('TMDb proxy', () => {
     expect(ipKey('2001:db8::1')).toBe(ipKey('2001:db8::ffff'));
     expect(ipKey('2001:db8:0:1::1')).not.toBe(ipKey('2001:db8::1'));
   });
-  it('does not consume per-IP quota for a cache hit', async () => {
-    const { env } = setup();
-    expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
+  it('does not cache TMDb responses in D1 and enforces per-IP limits on every request', async () => {
+    const { env, fetch } = setup();
+    const prepare = vi.spyOn(env.TMDB_DB, 'prepare');
+    const first = await tmdb(request('/movie/1'), env);
+    const second = await tmdb(request('/movie/1'), env);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('no-store');
+    expect(second.headers.get('Cache-Control')).toBe('no-store');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(env.TMDB_LIMIT.limit).toHaveBeenCalledTimes(2);
+    expect(prepare.mock.calls.some(([sql]) => /tmdb_cache/i.test(sql))).toBe(false);
     env.TMDB_LIMIT.limit.mockResolvedValue({ success: false });
-    expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
-    expect(env.TMDB_LIMIT.limit).toHaveBeenCalledTimes(1);
-    expect(env.TMDB_CACHE_LIMIT.limit).toHaveBeenCalledTimes(1);
-    env.TMDB_CACHE_LIMIT.limit.mockResolvedValue({ success: false });
     expect((await tmdb(request('/movie/1'), env)).status).toBe(429);
   });
-  it('probes upstream even when configuration is cached', async () => {
+  it('probes upstream for configuration', async () => {
     const { env, fetch } = setup();
     expect((await tmdb(request('/configuration'), env)).status).toBe(200);
     fetch.mockResolvedValueOnce(new Response('{}', { status: 503 }));
@@ -94,20 +99,6 @@ describe('TMDb proxy', () => {
     expect((await tmdb(request('/movie/1'), env)).status).toBe(200);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
-  it('returns upstream data when cache insertion fails or reaches its quota', async () => {
-    const { env } = setup(); const old = env.TMDB_DB.prepare;
-    env.TMDB_DB.prepare = sql => sql.startsWith('INSERT OR IGNORE INTO tmdb_cache')
-      ? { bind: () => ({ run: async () => { throw new Error('quota'); } }) } : old(sql);
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const response = await tmdb(request('/movie/1'), env);
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe('{"id":42}');
-    expect(log).toHaveBeenCalledWith('TMDB_CACHE_WRITE');
-  });
-  it('schedules expiration cleanup', async () => {
-    const { env } = setup(); const prepare = vi.spyOn(env.TMDB_DB, 'prepare');
-    await cleanup(env); expect(prepare.mock.calls[0][0]).toContain('expires < ?');
-  });
   it('permits only known paths and parameters', async () => {
     const { env, fetch } = setup();
     for (const path of ['/account/1', '/movie/abc', '/movie/1?api_key=x', '/search/movie?query=', '/movie/1?language=xx', '/movie/1?language=pt-BR&language=en-US']) expect((await tmdb(request(path), env)).status).toBe(400);
@@ -143,21 +134,20 @@ describe('TMDb proxy', () => {
     expect(target.host).toBe('api.themoviedb.org');
     expect(target.searchParams.get('api_key')).toBe('fake-secret');
   });
-  it('caches canonical queries and does not expose the key', async () => {
+  it('normalizes canonical queries without caching and does not expose the key', async () => {
     const { env, fetch } = setup();
     const a = await tmdb(request('/search/movie?query=Teste&language=pt-BR'), env);
     const b = await tmdb(request('/search/movie?language=pt-BR&query=Teste'), env);
-    expect(a.status).toBe(200); expect(b.status).toBe(200); expect(await b.text()).not.toContain('fake-secret'); expect(fetch).toHaveBeenCalledTimes(1);
+    expect(a.status).toBe(200); expect(b.status).toBe(200); expect(await b.text()).not.toContain('fake-secret'); expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][0]).toBe(fetch.mock.calls[1][0]);
     expect(a.headers.get('Access-Control-Allow-Origin')).toBe('null');
   });
-  it('caches 404 but not upstream errors', async () => {
+  it('forwards 404 and upstream error statuses without caching', async () => {
     const { env, fetch } = setup();
     fetch.mockResolvedValueOnce(new Response('{}', { status: 404 })).mockResolvedValue(new Response('{}', { status: 429 }));
     expect((await tmdb(request('/movie/1'), env)).status).toBe(404);
-    expect((await tmdb(request('/movie/1'), env)).status).toBe(404);
     expect((await tmdb(request('/movie/2'), env)).status).toBe(429);
-    expect((await tmdb(request('/movie/2'), env)).status).toBe(429);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
   it('does not expose the secret in upstream failures, bodies, or logs', async () => {
     const { env, fetch } = setup();

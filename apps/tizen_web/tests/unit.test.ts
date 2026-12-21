@@ -181,9 +181,9 @@ describe('armazenamento versionado', () => {
     expect(s.load('x', 7)).toBe(7);
     s.save('x', { a: 1 });
     expect(s.load('x', null)).toEqual({ a: 1 });
-    kv.setItem('tn:fut', JSON.stringify({ v: 99, data: 'novo' }));
+    kv.setItem('tarsio:fut', JSON.stringify({ v: 99, data: 'novo' }));
     expect(s.load('fut', 'padrão')).toBe('padrão');
-    kv.setItem('tn:lixo', '{não é json');
+    kv.setItem('tarsio:lixo', '{não é json');
     expect(s.load('lixo', 'ok')).toBe('ok');
   });
 });
@@ -397,8 +397,8 @@ describe('configurações: foco da lista de linhas', () => {
 
 it('migra aspecto legado para preferências sem sobrescrever envelope futuro', () => {
   const kv = new MemoryKV(); const store = new Store(kv);
-  kv.setItem('tn:aspect','4:3'); expect(loadPrefs(store).aspect).toBe('4:3');
-  expect(kv.getItem('tn:aspect')).toBeNull(); expect(store.load<{aspect:string}>('prefs',{aspect:''}).aspect).toBe('4:3');
-  kv.setItem('tn:prefs', JSON.stringify({v:999,data:{aspect:'auto'}})); kv.setItem('tn:aspect','21:9');
-  loadPrefs(store); expect(JSON.parse(kv.getItem('tn:prefs')!).v).toBe(999); expect(kv.getItem('tn:aspect')).toBe('21:9');
+  kv.setItem('tarsio:aspect','4:3'); expect(loadPrefs(store).aspect).toBe('4:3');
+  expect(kv.getItem('tarsio:aspect')).toBeNull(); expect(store.load<{aspect:string}>('prefs',{aspect:''}).aspect).toBe('4:3');
+  kv.setItem('tarsio:prefs', JSON.stringify({v:999,data:{aspect:'auto'}})); kv.setItem('tarsio:aspect','21:9');
+  loadPrefs(store); expect(JSON.parse(kv.getItem('tarsio:prefs')!).v).toBe(999); expect(kv.getItem('tarsio:aspect')).toBe('21:9');
 });

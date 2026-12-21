@@ -1,3 +1,4 @@
+# Copyright (C) 2026 gustavohpinheiro (GPL-3.0-or-later)
 * text=auto eol=lf
 *.bat text eol=crlf
 *.ps1 text eol=crlf
