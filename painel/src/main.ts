@@ -25,9 +25,12 @@ import {
 } from './api';
 import { detectLang, getLang, setLang, t, type Lang } from './i18n';
 
-setLang(detectLang());
+if (typeof document !== 'undefined') setLang(detectLang());
 
 let wasmPromise: Promise<WasmCore> | null = null;
+export function setWasmForTest(w: WasmCore | null): void {
+  wasmPromise = w ? Promise.resolve(w) : null;
+}
 async function getWasm(): Promise<WasmCore> {
   if (!wasmPromise) {
     wasmPromise = (async () => {
@@ -42,7 +45,7 @@ async function getWasm(): Promise<WasmCore> {
 type AuthTab = 'signin' | 'create' | 'recover';
 type PanelTab = 'tvs' | 'edit' | 'history' | 'transfer' | 'broadcast' | 'security' | 'lgpd';
 
-const state: {
+export const state: {
   authTab: AuthTab;
   tab: PanelTab;
   session: PanelSession | null;
@@ -86,7 +89,7 @@ function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function setBanner(kind: 'ok' | 'err', err: unknown): void {
+export function setBanner(kind: 'ok' | 'err', err: unknown): void {
   const raw = err instanceof Error ? err.message : String(err);
   const text = raw.includes('.') ? t(raw) : raw;
   state.banner = { kind, text };
@@ -137,7 +140,9 @@ function renderHeader(): HTMLElement {
     const b = h('button', { class: getLang() === l.id ? 'active' : '', text: l.label });
     b.addEventListener('click', () => {
       setLang(l.id);
-      void render();
+      if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
     });
     return b;
   });
@@ -148,7 +153,9 @@ function renderHeader(): HTMLElement {
       state.session = null;
       state.pendingRecovery = null;
       state.banner = null;
-      void render();
+      if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
     });
     rightBtns.push(out);
   }
@@ -173,7 +180,9 @@ async function renderPendingRecoveryView(root: HTMLElement): Promise<void> {
     state.session = session;
     state.pendingRecovery = null;
     if (state.tab !== 'security') state.tab = 'tvs';
-    void render();
+    if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
   });
   root.appendChild(
     h(
@@ -209,7 +218,9 @@ async function renderAuthView(root: HTMLElement, relayUrl: string, wasm: WasmCor
         state.authTab = tb.id;
         state.showLgpdWhileOut = false;
         state.banner = null;
-        void render();
+        if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
       });
       return b;
     }),
@@ -217,7 +228,9 @@ async function renderAuthView(root: HTMLElement, relayUrl: string, wasm: WasmCor
       const b = h('button', { class: state.showLgpdWhileOut ? 'active' : '', text: t('nav.lgpd') });
       b.addEventListener('click', () => {
         state.showLgpdWhileOut = !state.showLgpdWhileOut;
-        void render();
+        if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
       });
       return b;
     })()
@@ -298,7 +311,9 @@ function renderTvsSection(root: HTMLElement, session: PanelSession, wasm: WasmCo
     editBtn.addEventListener('click', () => {
       state.selectedTvId = dev.id;
       state.tab = 'edit';
-      void render();
+      if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
     });
     const histBtn = h('button', { text: t('tv.history') });
     histBtn.addEventListener('click', () => {
@@ -362,7 +377,9 @@ function renderEditSection(root: HTMLElement, session: PanelSession, wasm: WasmC
   ) as HTMLSelectElement;
   select.addEventListener('change', () => {
     state.selectedTvId = select.value;
-    void render();
+    if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
   });
   root.appendChild(select);
 
@@ -667,7 +684,9 @@ function renderSecuritySection(root: HTMLElement, session: PanelSession, wasm: W
   changeBtn.addEventListener('click', () => {
     if (!pw1.value || pw1.value !== pw2.value) {
       setBanner('err', 'auth.mismatch');
-      void render();
+      if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
       return;
     }
     void (async () => {
@@ -756,7 +775,7 @@ function renderSecuritySection(root: HTMLElement, session: PanelSession, wasm: W
   root.appendChild(h('div', { class: 'card row' }, exportBtn, deleteBtn));
 }
 
-async function render(): Promise<void> {
+export async function render(): Promise<void> {
   const root = document.getElementById('app');
   if (!root) return;
   root.innerHTML = '';
@@ -808,17 +827,23 @@ async function render(): Promise<void> {
               void fetchDrawerHistory(session, dev.id).then(
                 (items) => {
                   state.historyItems = items;
-                  void render();
+                  if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
                 },
                 (e) => {
                   setBanner('err', e);
-                  void render();
+                  if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
                 }
               );
               return;
             }
           }
-          void render();
+          if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}
         });
         return b;
       })
@@ -836,4 +861,6 @@ async function render(): Promise<void> {
   root.appendChild(shell);
 }
 
-void render();
+if (typeof document !== 'undefined' && document.getElementById('app')) {
+  void render();
+}

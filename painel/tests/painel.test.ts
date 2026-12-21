@@ -260,6 +260,23 @@ describe('Painel estático (wasm + fluxos)', () => {
     expect(JSON.parse(wasm.account_password_strength('qwertyuiopasdf', 'ana')).accepted).toBe(false);
     await expect(createAccountFromPanel(wasm, 'https://relay.invalid', 'ana', 'abcabcabcabc')).rejects.toThrow();
 
+    // Mensagem dedicada para 507 (servidor cheio) nas 3 línguas
+    setLang('pt');
+    expect(t('account.storage_full')).toContain('507');
+    setLang('en');
+    expect(t('account.storage_full')).toContain('507');
+    setLang('es');
+    expect(t('account.storage_full')).toContain('507');
+    setLang('pt');
+
+    // Simular localStorage para testar persistência da proteção contra rollback entre sessões
+    const storageMap = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      setItem: (k: string, v: string) => { storageMap.set(k, v); },
+      removeItem: (k: string) => { storageMap.delete(k); },
+    });
+
     const { recoveryCode, session } = await createAccountFromPanel(wasm, 'https://relay.invalid', 'Bruno.Dias', 'monte rio azul vento');
 
     // Senha errada e código de recuperação errado
@@ -272,8 +289,11 @@ describe('Painel estático (wasm + fluxos)', () => {
     await expect(recoverPanelAccount(wasm, 'https://relay.invalid', recoveryCode, 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('auth.invalid_cred');
     const recOk = await recoverPanelAccount(wasm, 'https://relay.invalid', rot.recoveryCode, 'bruno.dias', 'nova frase forte quatro');
 
-    // Proteção contra rollback de logical_clock no painel
-    recOk.index.devices.push({ id: '23456789ABCDEFGH', name: 'Sala', created_at: 100, last_sync_at: 100 });
+    // Prepara 2 TVs para testar rollback persistido, 409 real e 507 na gravação
+    recOk.index.devices.push(
+      { id: '23456789ABCDEFGH', name: 'Sala', created_at: 100, last_sync_at: 100 },
+      { id: '3456789ABCDEFGHJ', name: 'Quarto', created_at: 100, last_sync_at: 100 }
+    );
     const nextEnv = wasm.account_seal_index(JSON.stringify(recOk.envelope), recOk.dekB64, JSON.stringify(recOk.index));
     await fetch('https://relay.invalid/backup/' + recOk.accountId, {
       method: 'PUT',
@@ -287,31 +307,198 @@ describe('Painel estático (wasm + fluxos)', () => {
       device_name: 'Sala',
       logical_clock: 10,
       updated_at: 200,
+      config: { version: 1, sources: [{ id: 's1', name: 'Lista 1', kind: 'm3u_url', url: 'https://tv.invalid/1.m3u', secret_required: false }], preferences: {} },
+      profiles: [],
+    });
+
+    // Proteção contra rollback persistida em localStorage detecta regressão mesmo em novo login
+    const curDrawer = srv.drawers.get(`${recOk.accountId}:23456789ABCDEFGH`)!;
+    const savedVer = curDrawer.version;
+    const savedClock = curDrawer.logical_clock;
+    curDrawer.logical_clock = 1;
+    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.rollback');
+    curDrawer.logical_clock = savedClock;
+
+    // 409 real em saveDrawerPayload e transferBetweenTvs quando X-Base-Version está defasado
+    const signedStale = await signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro');
+    await saveDrawerPayload(wasm, recOk, '23456789ABCDEFGH', recOk.drawers['23456789ABCDEFGH'].payload!);
+    const baseFetch = srv.fetchMock;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (urlStr: string, init?: RequestInit): Promise<Response> => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        const m = /^https:\/\/relay\.invalid\/backup\/([^/]+)\/([^/]+)$/.exec(urlStr);
+        if (m && (init?.method || 'GET').toUpperCase() === 'PUT') {
+          const cur = srv.drawers.get(`${m[1]}:${m[2]}`);
+          const baseVer = Number(hdrs['X-Base-Version'] || 0);
+          if (cur && baseVer !== cur.version) {
+            return new Response(JSON.stringify({ error: 'conflict', server_version: cur.version, server_clock: cur.logical_clock }), { status: 409 });
+          }
+        }
+        return baseFetch(urlStr, init);
+      })
+    );
+    await expect(saveDrawerPayload(wasm, signedStale, '23456789ABCDEFGH', signedStale.drawers['23456789ABCDEFGH'].payload!)).rejects.toThrow('account.conflict');
+    expect(savedVer).toBeGreaterThan(0);
+
+    // 409 também na transferência quando destino foi atualizado por fora
+    await saveDrawerPayload(wasm, recOk, '3456789ABCDEFGHJ', {
+      v: 1,
+      device_id: '3456789ABCDEFGHJ',
+      device_name: 'Quarto',
+      logical_clock: 2,
+      updated_at: 200,
       config: { version: 1, sources: [], preferences: {} },
       profiles: [],
     });
-    const curDrawer = srv.drawers.get(`${recOk.accountId}:23456789ABCDEFGH`)!;
-    curDrawer.logical_clock = 1;
-    await expect(refreshAllDrawers(wasm, recOk)).rejects.toThrow('account.rollback');
+    await expect(transferBetweenTvs(wasm, signedStale, '3456789ABCDEFGHJ', '23456789ABCDEFGH', { mode: 'full' })).rejects.toThrow('account.conflict');
 
-    // Erros HTTP específicos: 409, 429, 507 e timeout
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'conflict' }), { status: 409 })));
-    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.conflict');
+    // 507 na gravação de gaveta retorna erro próprio account.storage_full (não too_large)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'storage full' }), { status: 507 })));
+    await expect(saveDrawerPayload(wasm, recOk, '23456789ABCDEFGH', recOk.drawers['23456789ABCDEFGH'].payload!)).rejects.toThrow('account.storage_full');
 
+    // 429
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'rate' }), { status: 429 })));
     await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('auth.rate_limit');
 
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'full' }), { status: 507 })));
-    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.too_large');
+    // Timer real de 15 s com vi.useFakeTimers aborta fetch travado e devolve account.timeout
+    try {
+      vi.useFakeTimers();
+      let aborted = false;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((_u: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }))
+      );
+      const pending = signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro');
+      const handled = pending.then(
+        () => null,
+        (e: unknown) => e
+      );
+      await vi.advanceTimersByTimeAsync(15000);
+      const err = await handled;
+      expect(aborted).toBe(true);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe('account.timeout');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        throw err;
-      })
-    );
-    await expect(signInPanel(wasm, 'https://relay.invalid', 'bruno.dias', 'nova frase forte quatro')).rejects.toThrow('account.timeout');
+  it('renders error banner and enforces confirm prompt before account deletion in main.ts DOM', async () => {
+    class MockEl {
+      tagName: string;
+      className = '';
+      textContent = '';
+      private _inner = '';
+      style: Record<string, string> = {};
+      attrs: Record<string, string> = {};
+      children: (MockEl | { textContent: string })[] = [];
+      listeners: Record<string, Array<() => void>> = {};
+      checked = false;
+      disabled = false;
+      value = '';
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      get innerHTML() {
+        return this._inner;
+      }
+      set innerHTML(v: string) {
+        this._inner = v;
+        if (v === '') this.children = [];
+      }
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+        if (k === 'disabled') this.disabled = true;
+      }
+      appendChild(c: MockEl | { textContent: string }) {
+        this.children.push(c);
+        return c;
+      }
+      addEventListener(ev: string, fn: () => void) {
+        if (!this.listeners[ev]) this.listeners[ev] = [];
+        this.listeners[ev].push(fn);
+      }
+      click() {
+        for (const fn of this.listeners.click || []) fn();
+      }
+      findAll(pred: (e: MockEl) => boolean): MockEl[] {
+        const out: MockEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) {
+          if (c instanceof MockEl) out.push(...c.findAll(pred));
+        }
+        return out;
+      }
+    }
+
+    const appRoot = new MockEl('div');
+    let appMounted = false;
+    vi.stubGlobal('document', {
+      documentElement: { lang: 'pt' },
+      getElementById: (id: string) => (appMounted && id === 'app' ? appRoot : null),
+      createElement: (tag: string) => new MockEl(tag),
+      createTextNode: (tStr: string) => ({ textContent: tStr }),
+    });
+    const confirmMock = vi.fn(() => false);
+    vi.stubGlobal('window', {
+      confirm: confirmMock,
+      setTimeout: globalThis.setTimeout,
+    });
+    vi.stubGlobal('navigator', { language: 'pt-BR' });
+    const fetchSpy = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const wasm = makeWasm();
+    const { render, setBanner, setWasmForTest, state } = await import('../src/main');
+    setLang('pt');
+    setWasmForTest(wasm);
+    appMounted = true;
+    state.session = {
+      relayUrl: 'https://relay.invalid',
+      accountId: 'ACCID1234567890ABCDEFGHJKLMNPQR',
+      writeToken: 'tbk.token',
+      dekB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+      username: 'bruno',
+      envelope: { v: 1, wrapped_pw: '', wrapped_rec: '', index: '' },
+      accountVersion: 1,
+      index: { v: 1, devices: [] },
+      drawers: {},
+      maxSeenClocks: {},
+    };
+    state.tab = 'security';
+    state.pendingRecovery = null;
+
+    // Exibição de banner de erro 507
+    setBanner('err', 'account.storage_full');
+    await render();
+    const errBanners = appRoot.findAll((e) => e.className === 'banner err');
+    expect(errBanners.some((e) => e.textContent.includes('507'))).toBe(true);
+
+    // Botão de exclusão exige confirmação: cancelar não dispara DELETE
+    const delButtons = appRoot.findAll((e) => e.tagName === 'BUTTON' && e.className === 'danger');
+    expect(delButtons).toHaveLength(1);
+    delButtons[0].click();
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Confirmar dispara DELETE e limpa sessão
+    confirmMock.mockReturnValue(true);
+    delButtons[0].click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({ method: 'DELETE' });
+    expect(state.session).toBeNull();
+    const okBanners = appRoot.findAll((e) => e.className === 'banner ok');
+    expect(okBanners).toHaveLength(1);
+    expect(okBanners[0].textContent).toBe(t('sec.deleted'));
+    setWasmForTest(null);
   });
 });

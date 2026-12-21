@@ -2077,4 +2077,15 @@ fn sincronizacao_wasm_e_monotonica_para_perfil_infantil_e_rotaciona_recuperacao(
     tv_adulto_para_infantil.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
     let profs2 = tv_adulto_para_infantil.profiles();
     assert_eq!(profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+
+    // Casamento por id na prévia e na aplicação: perfil local renomeado mantendo o mesmo id casa com dp.id
+    let mut tv_por_id = Engine::new();
+    tv_por_id.add_profile("kids", "KidsLocal").unwrap();
+    tv_por_id.configure_child("kids", true, "").unwrap();
+    let prev_id: Value = serde_json::from_str(&tv_por_id.account_tv_preview_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap()).unwrap();
+    assert!(prev_id["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "KidsLocal"));
+    tv_por_id.account_tv_apply_drawer(&dek_b64, &device_id, &blob_unlock, "").unwrap();
+    let profs_id = tv_por_id.profiles();
+    assert_eq!(profs_id["profiles"].as_array().unwrap().iter().filter(|p| p["id"] == "kids").count(), 1);
+    assert_eq!(profs_id["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "kids").unwrap()["child"], true);
 }

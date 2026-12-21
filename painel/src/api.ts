@@ -144,12 +144,49 @@ export function b64ToBytes(b64: string): Uint8Array {
 }
 
 const PANEL_FETCH_TIMEOUT_MS = 15000;
+const PANEL_CLOCKS_STORAGE_PREFIX = 'tarsio:painel:max_clocks:';
+
+function readPersistedClocks(accountId: string): Record<string, number> {
+  try {
+    if (typeof localStorage === 'undefined' || !accountId) return {};
+    const raw = localStorage.getItem(PANEL_CLOCKS_STORAGE_PREFIX + accountId);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function savePersistedClocks(accountId: string, clocks: Record<string, number>): void {
+  try {
+    if (typeof localStorage === 'undefined' || !accountId) return;
+    localStorage.setItem(PANEL_CLOCKS_STORAGE_PREFIX + accountId, JSON.stringify(clocks));
+  } catch {
+    /* ignore storage quota/privacy mode */
+  }
+}
+
+function clearPersistedClocks(accountId: string): void {
+  try {
+    if (typeof localStorage === 'undefined' || !accountId) return;
+    localStorage.removeItem(PANEL_CLOCKS_STORAGE_PREFIX + accountId);
+  } catch {
+    /* ignore */
+  }
+}
 
 function mapStatusErr(status: number): Error {
   if (status === 404 || status === 401 || status === 403) return new Error('auth.invalid_cred');
   if (status === 429) return new Error('auth.rate_limit');
   if (status === 409) return new Error('account.conflict');
-  if (status === 413 || status === 507) return new Error('account.too_large');
+  if (status === 413) return new Error('account.too_large');
+  if (status === 507) return new Error('account.storage_full');
   return new Error(`HTTP ${status}`);
 }
 
@@ -243,7 +280,7 @@ export async function createAccountFromPanel(
       accountVersion: 1,
       index: bundle.index,
       drawers: {},
-      maxSeenClocks: {},
+      maxSeenClocks: readPersistedClocks(bundle.account_id),
     },
   };
 }
@@ -271,7 +308,7 @@ export async function signInPanel(
     accountVersion: remote.version,
     index: unlocked.index,
     drawers: {},
-    maxSeenClocks: {},
+    maxSeenClocks: readPersistedClocks(auth.account_id),
   };
   await refreshAllDrawers(wasm, session, remote.drawers);
   return session;
@@ -319,7 +356,7 @@ export async function recoverPanelAccount(
     accountVersion: nextRemote.version,
     index: unlocked.index,
     drawers: {},
-    maxSeenClocks: {},
+    maxSeenClocks: readPersistedClocks(rewrapped.new_account_id),
   };
   await refreshAllDrawers(wasm, session, nextRemote.drawers);
   return session;
@@ -330,6 +367,10 @@ export async function refreshAllDrawers(
   session: PanelSession,
   remoteMeta?: { drawer_id: string; version: number; logical_clock: number; updated_at: number }[]
 ): Promise<void> {
+  const persisted = readPersistedClocks(session.accountId);
+  for (const [k, v] of Object.entries(persisted)) {
+    session.maxSeenClocks[k] = Math.max(session.maxSeenClocks[k] || 0, v);
+  }
   let drawersMeta = remoteMeta;
   if (!drawersMeta) {
     const acct = await fetchAccount(session.relayUrl, session.accountId, session.writeToken);
@@ -370,6 +411,7 @@ export async function refreshAllDrawers(
     };
   }
   session.drawers = next;
+  savePersistedClocks(session.accountId, session.maxSeenClocks);
 }
 
 export async function saveDrawerPayload(
@@ -427,6 +469,7 @@ export async function saveDrawerPayload(
   };
   session.drawers[drawerId] = updated;
   session.maxSeenClocks[drawerId] = Math.max(session.maxSeenClocks[drawerId] || 0, ok.logical_clock);
+  savePersistedClocks(session.accountId, session.maxSeenClocks);
   return updated;
 }
 
@@ -551,6 +594,7 @@ export async function removeTvDevice(
   session.index = nextIndex;
   delete session.drawers[deviceId];
   delete session.maxSeenClocks[deviceId];
+  savePersistedClocks(session.accountId, session.maxSeenClocks);
 }
 
 export async function changePanelPassword(
@@ -575,10 +619,13 @@ export async function changePanelPassword(
     }),
   });
   if (!rotRes.ok) throw mapStatusErr(rotRes.status);
+  const oldId = session.accountId;
   session.accountId = rewrapped.new_account_id;
   session.writeToken = rewrapped.new_write_token;
   session.envelope = rewrapped.envelope;
   session.accountVersion += 1;
+  clearPersistedClocks(oldId);
+  savePersistedClocks(session.accountId, session.maxSeenClocks);
 }
 
 export async function rotateRecoveryCodePanel(
@@ -637,4 +684,5 @@ export async function deleteAccountFromPanel(session: PanelSession): Promise<voi
     headers: { Authorization: `Bearer ${session.writeToken}` },
   });
   if (!res.ok) throw mapStatusErr(res.status);
+  clearPersistedClocks(session.accountId);
 }

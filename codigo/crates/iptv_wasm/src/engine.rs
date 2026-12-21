@@ -7121,6 +7121,18 @@ impl Engine {
         out
     }
 
+    fn find_drawer_profile_index(&self, dp: &account::DrawerProfile) -> Option<usize> {
+        let name = dp.name.trim();
+        let dp_id = dp.id.trim();
+        if name.is_empty() && dp_id.is_empty() {
+            return None;
+        }
+        self.user
+            .profiles
+            .iter()
+            .position(|p| (!name.is_empty() && p.name.eq_ignore_ascii_case(name)) || (!dp_id.is_empty() && p.id == dp_id))
+    }
+
     fn apply_drawer_profiles(&mut self, incoming: &[account::DrawerProfile]) {
         if incoming.is_empty() {
             return;
@@ -7141,11 +7153,8 @@ impl Engine {
                 continue;
             }
             let target_id = self
-                .user
-                .profiles
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(name) || p.id == dp.id)
-                .map(|p| p.id.clone());
+                .find_drawer_profile_index(dp)
+                .map(|i| self.user.profiles[i].id.clone());
 
             let pid = if let Some(id) = target_id {
                 if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) {
@@ -7560,7 +7569,7 @@ impl Engine {
             if name.is_empty() {
                 continue;
             }
-            if let Some(existing) = self.user.profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+            if let Some(existing) = self.find_drawer_profile_index(dp).map(|i| &self.user.profiles[i]) {
                 if dp.child && !existing.child {
                     child_restrictions_added.push(existing.name.clone());
                 } else if !dp.child && existing.child {

@@ -661,8 +661,11 @@ async function handleAccountRoutes(request, env, url, origin, ip, now) {
     }
 
     if (request.method === 'DELETE') {
-      await db.prepare('DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ?').bind(accountId, drawerId).run();
-      const delRes = await db.prepare('DELETE FROM account_drawers WHERE account_id = ? AND drawer_id = ?').bind(accountId, drawerId).run();
+      const results = await db.batch([
+        db.prepare('DELETE FROM account_drawer_history WHERE account_id = ? AND drawer_id = ?').bind(accountId, drawerId),
+        db.prepare('DELETE FROM account_drawers WHERE account_id = ? AND drawer_id = ?').bind(accountId, drawerId),
+      ]);
+      const delRes = results?.[1];
       if (delRes?.meta?.changes === 0) return jsonReply({ error: 'not found' }, 404, origin, url, env);
       return jsonReply({ ok: true }, 200, origin, url, env);
     }
