@@ -13,15 +13,23 @@ import android.graphics.BitmapFactory
 import android.media.tv.TvContract
 import android.net.Uri
 import android.os.Build
-import io.github.gustavohpinheiro.tarsio.MainActivity
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.TarsioApp
+import io.github.gustavohpinheiro.tarsio.webshell.ThinWebShellActivity
+import uniffi.iptv_ffi.AccessListener
 import uniffi.iptv_ffi.EngineInterface
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
-import uniffi.iptv_ffi.AccessListener
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal sealed interface HomeResolveResult {
+    data class Found(val item: MediaItem, val action: String) : HomeResolveResult
+    data object PinRequired : HomeResolveResult
+    data class PinWrong(val waitSeconds: Long) : HomeResolveResult
+    data object Unavailable : HomeResolveResult
+}
 
 /** As linhas do launcher são dados externos ao núcleo: apague-as antes de trocar de perfil. */
 object HomePublisher {
@@ -34,8 +42,12 @@ object HomePublisher {
     }
     private var context: Context? = null
     private var engine: EngineInterface? = null
+    private var initialized = false
     @Volatile private var onAccessChanged: ((Boolean) -> Unit)? = null
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val refreshExecutor = Executors.newSingleThreadExecutor()
+    private val refreshPending = AtomicBoolean(false)
+    @Volatile private var refreshExplicit = false
 
     fun setPlaybackAccessHandler(handler: ((Boolean) -> Unit)?) { onAccessChanged = handler }
 
@@ -43,7 +55,14 @@ object HomePublisher {
         context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
 
     fun initialize(context: Context, engine: EngineInterface, onPlayerAccessChanged: (Boolean) -> Unit = {}) {
-        locked { this.context = context.applicationContext; this.engine = engine }
+        val already = locked {
+            val prev = this.initialized
+            this.context = context.applicationContext
+            this.engine = engine
+            this.initialized = true
+            prev
+        }
+        if (already) return
         engine.setAccessListener(object : AccessListener {
             override fun beforeAccessChange(): Boolean {
                 lock.acquireUninterruptibly()
@@ -77,6 +96,22 @@ object HomePublisher {
         schedule(context)
     }
 
+    /** Atualiza a tela inicial em segundo plano (sem bloquear a UI ou a ponte JS), coalescendo chamadas seguidas. */
+    fun refreshAsync(context: Context, explicit: Boolean = false) {
+        if (!supported(context)) return
+        val appCtx = context.applicationContext
+        if (explicit) refreshExplicit = true
+        if (refreshPending.compareAndSet(false, true)) {
+            refreshExecutor.execute {
+                val exp = refreshExplicit
+                refreshExplicit = false
+                refreshPending.set(false)
+                runCatching { refresh(appCtx, explicit = exp) }
+                    .onFailure { android.util.Log.w("TarsioHome", "Atualização da tela inicial falhou", it) }
+            }
+        }
+    }
+
     private fun schedule(context: Context) {
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (scheduler.getPendingJob(JOB_ID) != null) return
@@ -90,7 +125,8 @@ object HomePublisher {
         val anonymous = e.anonymous()
         if (anonymous && !explicit) return@locked
         val profile = e.snapshot().profileId
-        if (!canPublishProfile(e.profiles().firstOrNull { it.id == profile }?.hasPin)) { clear(context); return@locked }
+        val hasPin = e.profiles().firstOrNull { it.id == profile }?.hasPin
+        if (!canPublishProfile(hasPin, e.pendingProfileId())) { clear(context); return@locked }
         val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)
         val recommended = e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }.take(LIMIT)
         val resolver = context.contentResolver
@@ -108,7 +144,7 @@ object HomePublisher {
         val current = existing.entries.associate { it.value to it.key }
         for ((key, item) in desired) {
             if (key in dismissed) continue
-            val values = values(context, item)
+            val values = values(context, item, HomeLinkMode.PLAY)
             values.put(TvContract.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, key)
             values.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE, TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE)
             val updated = e.progressUpdatedAt(item.kind, item.sourceId, item.id) ?: continue
@@ -124,22 +160,33 @@ object HomePublisher {
         if (anonymous) return@locked
         ownedRows(context, TvContract.PreviewPrograms.CONTENT_URI).keys.forEach { resolver.delete(TvContract.buildPreviewProgramUri(it), null, null) }
         var channelId = prefs.getLong("channel_id", -1L)
+        val appLinkIntentUri = Intent(context, ThinWebShellActivity::class.java).toUri(Intent.URI_INTENT_SCHEME)
         if (channelId < 0 && recommended.isNotEmpty()) {
             val channel = ContentValues().apply {
                 put(TvContract.Channels.COLUMN_TYPE, TvContract.Channels.TYPE_PREVIEW)
                 put(TvContract.Channels.COLUMN_DISPLAY_NAME, context.getString(R.string.home_recommendations))
-                put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, Intent(context, MainActivity::class.java).toUri(Intent.URI_INTENT_SCHEME))
+                put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, appLinkIntentUri)
             }
             val uri = resolver.insert(TvContract.Channels.CONTENT_URI, channel) ?: return@locked
             channelId = ContentUris.parseId(uri)
-            prefs.edit().putLong("channel_id", channelId).commit()
+            prefs.edit().putLong("channel_id", channelId).putString("channel_target", "thin").commit()
             BitmapFactory.decodeResource(context.resources, R.drawable.tarsio_banner)?.let { bitmap ->
                 resolver.openOutputStream(TvContract.buildChannelLogoUri(channelId))?.use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             }
             TvContract.requestChannelBrowsable(context, channelId)
+        } else if (channelId >= 0 && prefs.getString("channel_target", null) != "thin") {
+            runCatching {
+                resolver.update(
+                    TvContract.buildChannelUri(channelId),
+                    ContentValues().apply { put(TvContract.Channels.COLUMN_APP_LINK_INTENT_URI, appLinkIntentUri) },
+                    null,
+                    null,
+                )
+            }
+            prefs.edit().putString("channel_target", "thin").commit()
         }
         if (channelId >= 0) for ((index, item) in recommended.withIndex()) {
-            val v = values(context, item)
+            val v = values(context, item, HomeLinkMode.DETAIL)
             v.put(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID, channelId)
             v.put(TvContract.PreviewPrograms.COLUMN_WEIGHT, LIMIT - index)
             resolver.insert(TvContract.PreviewPrograms.CONTENT_URI, v)
@@ -149,29 +196,49 @@ object HomePublisher {
     private fun itemKey(item: MediaItem): String = Uri.Builder().appendPath(item.kind.name).appendPath(item.sourceId).appendPath(item.id).build().toString()
 
     /** Revalida o link com os dados filtrados do perfil atual; não confia no URI externo. */
-    fun resolve(uri: Uri, pin: String? = null): MediaItem? = locked {
-        if (uri.scheme != "tarsio" || uri.authority != "home" || uri.pathSegments.size != 3) return@locked null
-        val e = engine ?: return@locked null
+    fun resolve(uri: Uri, pin: String? = null): MediaItem? =
+        (resolveOutcome(uri, pin) as? HomeResolveResult.Found)?.item
+
+    internal fun resolveOutcome(uri: Uri, pin: String? = null): HomeResolveResult = locked {
+        val link = parseHomeUrl(uri.toString()) ?: return@locked HomeResolveResult.Unavailable
+        val e = engine ?: return@locked HomeResolveResult.Unavailable
+        if (e.pendingProfileId() != null) return@locked HomeResolveResult.Unavailable
         val profile = e.snapshot().profileId
         val protected = e.profiles().firstOrNull { it.id == profile }?.hasPin != false
-        if (protected && (pin == null || !e.verifyCurrentProfileAccess(profile, pin))) return@locked null
+        if (protected) {
+            if (pin.isNullOrEmpty()) return@locked HomeResolveResult.PinRequired
+            if (!e.verifyCurrentProfileAccess(profile, pin)) {
+                val wait = runCatching { e.profilePinWaitSeconds(profile).toLong() }.getOrDefault(0L)
+                return@locked HomeResolveResult.PinWrong(wait)
+            }
+        }
         val candidates = e.continueWatching(LIMIT.toUInt()) + e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }
-        candidates.firstOrNull { it.kind.name == uri.pathSegments[0] && it.sourceId == uri.pathSegments[1] && it.id == uri.pathSegments[2] }
+        val item = candidates.firstOrNull { it.kind == link.kind && it.sourceId == link.sourceId && it.id == link.itemId }
+            ?: return@locked HomeResolveResult.Unavailable
+        HomeResolveResult.Found(item, homeActionFor(item.kind, link.mode))
     }
+
     private fun millis(seconds: Long): Int = (seconds.coerceAtLeast(0).coerceAtMost(Int.MAX_VALUE.toLong() / 1000) * 1000).toInt()
 
-    private fun values(context: Context, item: MediaItem): ContentValues = ContentValues().apply {
+    internal fun buildLaunchIntent(context: Context, item: MediaItem, mode: HomeLinkMode): Intent {
+        val data = Uri.parse(buildHomeUrlString(item.kind, item.sourceId, item.id, mode))
+        return Intent(context, ThinWebShellActivity::class.java)
+            .setAction(Intent.ACTION_VIEW)
+            .setData(data)
+    }
+
+    private fun values(context: Context, item: MediaItem, mode: HomeLinkMode): ContentValues = ContentValues().apply {
         put(TvContract.PreviewPrograms.COLUMN_TITLE, item.title)
+        if (item.kind == MediaKind.EPISODE && !item.subtitle.isNullOrBlank()) {
+            put(TvContract.PreviewPrograms.COLUMN_SHORT_DESCRIPTION, item.subtitle)
+        }
         put(TvContract.PreviewPrograms.COLUMN_TYPE, when (item.kind) {
             MediaKind.EPISODE -> TvContract.PreviewPrograms.TYPE_TV_EPISODE
             MediaKind.SERIES -> TvContract.PreviewPrograms.TYPE_TV_SERIES
             else -> TvContract.PreviewPrograms.TYPE_MOVIE
         })
-        item.image?.let { put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI, it) }
-        val data = Uri.Builder().scheme("tarsio").authority("home").appendPath(item.kind.name)
-            .appendPath(item.sourceId).appendPath(item.id).build()
-        put(TvContract.PreviewPrograms.COLUMN_INTENT_URI, Intent(context, MainActivity::class.java)
-            .setAction(Intent.ACTION_VIEW).setData(data).toUri(Intent.URI_INTENT_SCHEME))
+        item.image?.takeIf(::isKnownHomeImageUrl)?.let { put(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI, it) }
+        put(TvContract.PreviewPrograms.COLUMN_INTENT_URI, buildLaunchIntent(context, item, mode).toUri(Intent.URI_INTENT_SCHEME))
     }
 
     private fun ownedRows(context: Context, uri: Uri): Map<Long, String> {
@@ -203,6 +270,14 @@ object HomePublisher {
         ownedRows(context, TvContract.PreviewPrograms.CONTENT_URI).keys.forEach { resolver.delete(TvContract.buildPreviewProgramUri(it), null, null) }
     }
 
+    internal fun resetForTests() = locked {
+        context = null
+        engine = null
+        initialized = false
+        onAccessChanged = null
+        refreshPending.set(false)
+        refreshExplicit = false
+    }
 }
 
 class HomeUpdateJob : JobService() {
@@ -210,7 +285,7 @@ class HomeUpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         executor.execute {
             val app = application as TarsioApp
-            runCatching { app.core; HomePublisher.refresh(app) }
+            runCatching { app.ensureHomePublisher(); HomePublisher.refresh(app) }
                 .onFailure { android.util.Log.w("TarsioHome", "Atualização da tela inicial indisponível", it) }
             jobFinished(params, false)
             if (Build.VERSION.SDK_INT >= 26) {

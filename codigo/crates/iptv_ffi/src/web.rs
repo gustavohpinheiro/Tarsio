@@ -21,7 +21,7 @@ use super::*;
 
 pub(crate) mod versions;
 use iptv_core::model::SourceKind;
-use versions::{decode_source_id, raw_cat_for_source, web_cat_id};
+use versions::{decode_source_id, encode_source_id, raw_cat_for_source, web_cat_id};
 
 fn cursor_tag(qkey: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -1270,7 +1270,15 @@ impl Engine {
                     .collect();
                 s(json!({"profiles": list, "active": active, "auth_pending": self.rt.pending_profile_id().is_some()}).to_string())
             }
-            "anonymous" | "stamp_undated_votes" => b(false),
+            "anonymous" => b(self.anonymous()),
+            "set_anonymous" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Err("perfil pendente".into());
+                }
+                self.set_anonymous(arg_bool(a, 0));
+                undef()
+            }
+            "stamp_undated_votes" => b(false),
             "has_pin" => b(self.rt.read(|st| st.has_pin()).map_err(|e| e.to_string())?),
             "source_enabled" => b(self.source_enabled(arg_str(a, 0)).map_err(|e| e.to_string())?),
             "set_source_enabled" => {
@@ -1556,6 +1564,139 @@ impl Engine {
                 let list = self.web_continue(arg_u32(a, 0), self.web_session_unlocked())?;
                 let kinds = self.web_source_kinds();
                 s(Value::Array(list.iter().map(|(wid, m)| item_json_for(m, &kinds, Some(wid))).collect()).to_string())
+            }
+            "set_progress" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Ok(undef());
+                }
+                let id = arg_str(a, 0);
+                let pos = arg_f64(a, 1).max(0.0) as i64;
+                let dur = arg_f64(a, 2).max(0.0) as i64;
+                if let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) {
+                    self.save_progress(m.kind, m.source_id, m.id, pos, (dur > 0).then_some(dur))
+                        .map_err(|e| e.to_string())?;
+                }
+                undef()
+            }
+            "set_recommendation_watched" => {
+                if self.rt.pending_profile_id().is_some() {
+                    return Ok(undef());
+                }
+                let id = arg_str(a, 0);
+                let on = arg_bool(a, 1);
+                if let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) {
+                    if !self.anonymous() {
+                        match m.kind {
+                            MediaKind::Movie | MediaKind::Episode => {
+                                self.set_watched(m.kind, m.source_id, m.id, on, m.duration_secs)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                            MediaKind::Series => {
+                                let pid = self.profile_id();
+                                let eps = self.rt.read(|st| st.episodes(&m.source_id, &m.id)).map_err(|e| e.to_string())?;
+                                self.rt
+                                    .write(|st| -> Result<(), iptv_store::StoreError> {
+                                        for ep in eps {
+                                            st.set_watched(pid, &m.source_id, CategoryKind::Series, &ep.id, on, ep.duration_secs)?;
+                                        }
+                                        Ok(())
+                                    })
+                                    .map_err(|e| e.to_string())?;
+                                self.progress_revision.fetch_add(1, Ordering::SeqCst);
+                            }
+                            MediaKind::Live => {}
+                        }
+                    }
+                }
+                undef()
+            }
+            "clear_history" => {
+                let pid = self.profile_id();
+                if pid > 0 && self.rt.pending_profile_id().is_none() {
+                    self.clear_history(pid).map_err(|e| e.to_string())?;
+                }
+                undef()
+            }
+            "vote" => {
+                let id = arg_str(a, 0);
+                let v = self
+                    .web_lookup(&id)
+                    .filter(|m| self.web_item_visible(m))
+                    .and_then(|m| self.preference(m.kind, m.source_id, m.id).ok())
+                    .unwrap_or(0);
+                n(f64::from(v))
+            }
+            "toggle_vote" => {
+                let id = arg_str(a, 0);
+                let want = (arg_f64(a, 1) as i8).clamp(-1, 1);
+                if self.rt.pending_profile_id().is_some() {
+                    return Ok(n(0.0));
+                }
+                let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) else {
+                    return Ok(n(0.0));
+                };
+                if matches!(m.kind, MediaKind::Live | MediaKind::Episode) {
+                    return Ok(n(0.0));
+                }
+                let cur = self.preference(m.kind, m.source_id.clone(), m.id.clone()).unwrap_or(0);
+                if self.anonymous() {
+                    return Ok(n(f64::from(cur)));
+                }
+                let next = if cur == want { 0 } else { want };
+                self.set_preference(m.kind, m.source_id, m.id, next).map_err(|e| e.to_string())?;
+                n(f64::from(next))
+            }
+            "clear_recommendation_history" => {
+                if self.rt.pending_profile_id().is_none() && !self.anonymous() {
+                    self.clear_preferences().map_err(|e| e.to_string())?;
+                }
+                undef()
+            }
+            "toggle_favorite" => {
+                let id = arg_str(a, 0);
+                let Some(m) = self.web_lookup(&id).filter(|m| self.web_item_visible(m)) else {
+                    return Ok(b(false));
+                };
+                let pid = self.profile_id();
+                let cur = self
+                    .rt
+                    .read(|st| st.is_favorite(pid, &m.source_id, m.kind.store_kind(), &m.id))
+                    .unwrap_or(false);
+                let next = !cur;
+                self.set_favorite(m.kind, m.source_id, m.id, next).map_err(|e| e.to_string())?;
+                b(next)
+            }
+            "set_favorites_batch" => {
+                let ids: Vec<String> = serde_json::from_str(&arg_str(a, 0)).map_err(|e| format!("ids inválidos: {e}"))?;
+                let on = arg_bool(a, 1);
+                let refs: Vec<FavoriteRef> = ids
+                    .into_iter()
+                    .filter_map(|id| self.web_lookup(&id).filter(|m| self.web_item_visible(m)))
+                    .map(|m| FavoriteRef { source_id: m.source_id, kind: m.kind, item_id: m.id })
+                    .collect();
+                if !refs.is_empty() {
+                    self.set_favorites_batch(refs, on).map_err(|e| e.to_string())?;
+                }
+                undef()
+            }
+            "home_item" => {
+                let mk = match arg_str(a, 0).as_str() {
+                    "LIVE" | "live" => MediaKind::Live,
+                    "MOVIE" | "vod" => MediaKind::Movie,
+                    "SERIES" | "series" => MediaKind::Series,
+                    "EPISODE" | "episode" => MediaKind::Episode,
+                    _ => return Ok(s("null")),
+                };
+                let src = arg_str(a, 1);
+                let raw_id = arg_str(a, 2);
+                let wid = encode_source_id(&src, &raw_id);
+                let kinds = self.web_source_kinds();
+                let found = self.web_lookup(&wid).filter(|m| m.kind == mk && self.web_item_visible(m));
+                nullable(found.map(|mut m| {
+                    let web_id = self.rt.read(|st| self.web_disambiguated_id(st, &m));
+                    m.progress_secs = self.web_object_progress(&m);
+                    item_json_for(&m, &kinds, Some(&web_id))
+                }))
             }
             "remove_progress" => {
                 let id = arg_str(a, 0);

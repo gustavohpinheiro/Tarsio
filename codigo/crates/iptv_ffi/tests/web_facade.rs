@@ -2199,3 +2199,54 @@ fn series_unificam_episodios_e_categorias_respeitam_ordem_ocultacao_e_pin_por_fo
     let _ = st_check.categories(&sa, CategoryKind::Vod, false).unwrap();
     assert!(json(&e, "organize_categories", &format!(r#"["{sa}","vod",false]"#)).is_array());
 }
+
+#[test]
+fn casco_fino_alimenta_progresso_votos_anonimo_e_home_item() {
+    use iptv_ffi::MediaKind;
+    let (_d, e, src_id) = engine_with_list();
+    let vod_id = json(&e, "items_page", r#"["vod","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+
+    // Progresso gravado pela ponte alimenta Engine::continue_watching (usado pelo HomePublisher)
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod_id}",180,1800,1000]"#)), "u");
+    let cw = e.continue_watching(10).unwrap();
+    assert_eq!(cw.len(), 1);
+    assert_eq!(cw[0].id, vod_id);
+    assert_eq!(cw[0].progress_secs, 180);
+
+    // home_item devolve o JSON no formato da UI para o deep link
+    let hi = json(&e, "home_item", &format!(r#"["MOVIE","{src_id}","{vod_id}"]"#));
+    assert_eq!(hi["id"], vod_id.as_str());
+    assert_eq!(hi["pos"], 180);
+
+    // Voto e favorito pela ponte
+    assert_eq!(call(&e, "toggle_vote", &format!(r#"["{vod_id}",1,1001]"#)), "n1");
+    assert_eq!(call(&e, "vote", &format!(r#"["{vod_id}"]"#)), "n1");
+    assert_eq!(call(&e, "toggle_favorite", &format!(r#"["{vod_id}"]"#)), "b1");
+    assert_eq!(json(&e, "favorites", r#"[10]"#).as_array().unwrap().len(), 1);
+
+    // Modo anônimo não grava novo progresso nem voto
+    assert_eq!(call(&e, "set_anonymous", r#"[true]"#), "u");
+    assert_eq!(call(&e, "anonymous", "[]"), "b1");
+    let vod2_id = json(&e, "items_page", r#"["vod","",0,10]"#)["items"][1]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod2_id}",200,1800,1002]"#)), "u");
+    assert_eq!(call(&e, "toggle_vote", &format!(r#"["{vod2_id}",1,1003]"#)), "n0");
+    assert_eq!(e.continue_watching(10).unwrap().len(), 1);
+    assert_eq!(call(&e, "set_anonymous", r#"[false]"#), "u");
+
+    // Marcar como assistido tira de continuar assistindo
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{vod_id}",true,1004]"#)), "u");
+    assert!(e.continue_watching(10).unwrap().is_empty());
+
+    // Limpar histórico zera progresso do perfil
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod2_id}",250,1800,1005]"#)), "u");
+    assert_eq!(e.continue_watching(10).unwrap().len(), 1);
+    assert_eq!(call(&e, "clear_history", "[]"), "u");
+    assert!(e.continue_watching(10).unwrap().is_empty());
+
+    // home_item respeita categoria bloqueada por PIN / perfil infantil
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let cat = json(&e, "categories", r#"["vod"]"#)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_category_locked", &format!(r#"["{cat}",true]"#)), "u");
+    assert_eq!(call(&e, "home_item", &format!(r#"["MOVIE","{src_id}","{vod_id}"]"#)), "snull");
+    let _ = MediaKind::Movie;
+}

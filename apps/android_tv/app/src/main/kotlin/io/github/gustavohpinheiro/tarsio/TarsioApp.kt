@@ -24,8 +24,8 @@ class TarsioApp : Application(), ImageLoaderFactory {
 
     /**
      * Núcleo nativo cru, um só por processo (SQLite em disco). O casco web fino (`webshell/ThinCoreBridge`) usa
-     * só ele: não monta o `EngineCore` (estado Kotlin do app Compose), a publicação da Home do launcher nem o
-     * cliente de reprodução, que só existem se o app Compose for aberto.
+     * só ele: não monta o `EngineCore` (estado Kotlin do app Compose) nem o cliente de reprodução, que só existem
+     * se o app Compose for aberto. A publicação da tela inicial (`HomePublisher`) liga-se direto aqui.
      */
     private val nativeEngine: Engine by lazy {
         Engine(
@@ -42,11 +42,11 @@ class TarsioApp : Application(), ImageLoaderFactory {
      * núcleo não converte o estado em objetos Kotlin a cada mudança).
      */
     val engineListeners: ListenerMux by lazy { ListenerMux { active -> nativeEngine.setListener(if (active) engineListeners else null) } }
-    /** Multiplexador de mudanças de acesso: app Compose (`HomePublisher`) e Cast do casco fino coexistem. */
+    /** Multiplexador de mudanças de acesso: `HomePublisher` e Cast do casco fino coexistem. */
     val accessListeners: AccessListenerMux by lazy { AccessListenerMux { active -> nativeEngine.setAccessListener(if (active) accessListeners else null) } }
 
-    val core: TvCore by lazy {
-        val secrets = secretStore
+    /** Liga o `HomePublisher` (Watch Next e recomendações do launcher) direto ao núcleo nativo, sem montar `EngineCore`. */
+    fun ensureHomePublisher() {
         val engine = nativeEngine
         val accessMuxed = object : uniffi.iptv_ffi.EngineInterface by engine {
             override fun setAccessListener(listener: uniffi.iptv_ffi.AccessListener?) = accessListeners.set("home", listener)
@@ -56,6 +56,12 @@ class TarsioApp : Application(), ImageLoaderFactory {
                 if (failed) playback.stop() else playback.revalidateAccess()
             }
         }
+    }
+
+    val core: TvCore by lazy {
+        val secrets = secretStore
+        val engine = nativeEngine
+        ensureHomePublisher()
         // o `EngineCore` registra o ouvinte dele pelo multiplexador (não toma o lugar do casco web)
         val muxed = object : uniffi.iptv_ffi.EngineInterface by engine {
             override fun setListener(listener: uniffi.iptv_ffi.StateListener?) = engineListeners.set("core", listener)
