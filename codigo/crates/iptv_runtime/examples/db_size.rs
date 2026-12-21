@@ -89,6 +89,7 @@ fn main() {
                 .warnings
                 .iter()
                 .any(|w| matches!(w, iptv_core::m3u::Warning::OrphanExtinf(_))),
+            xtream_connections: None,
         }
     } else {
         sync::from_m3u_bytes(&source, &bytes)

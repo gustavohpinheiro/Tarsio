@@ -198,12 +198,9 @@ export class PlaybackController implements PlayerPort {
     const key = diagnosticKey(this.d.core.raw, this.lastError, { has_played: this.hasPlayed });
     const cause = key ?? (kind === 'timeout' ? 'timeout' : kind === 'dns' ? 'dns' : kind === 'unsupported' ? 'unsupported' : kind === 'network' ? 'network' : 'unknown');
     const conn = this.currentId ? this.d.connectionInfoFor?.(this.currentId) : undefined;
-    if (conn && conn.max > 0 && conn.active >= conn.max) {
-      const explains = this.d.core.raw?.connection_limit_explains
-        ? this.d.core.raw.connection_limit_explains(cause, conn.max, conn.active, conn.checkedAt, this.d.nowSec())
-        : (this.d.core.raw?.fresh_connection_info?.(conn.checkedAt, this.d.nowSec()) !== false
-          && ['auth', 'forbidden', 'network', 'timeout', 'unknown'].includes(cause));
-      if (explains) return tr('diagnosis.connections_refused', conn.max);
+    if (conn && conn.max > 0 && conn.active >= conn.max
+        && this.d.core.raw?.connection_limit_explains?.(cause ?? 'unknown', conn.max, conn.active, conn.checkedAt, this.d.nowSec(), this.hasPlayed)) {
+      return tr('diagnosis.connections_refused', conn.max);
     }
     return key && key !== 'unknown' ? tr('diagnosis.' + key) : tr(errorTextKey(kind, !!this.d.tizen));
   }
@@ -283,7 +280,8 @@ export class PlaybackController implements PlayerPort {
       return;
     }
     const cause = diagnosticKey(this.d.core.raw, message, { has_played: this.hasPlayed });
-    if (cause && ['offline', 'auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause)) {
+    if ((cause && ['offline', 'auth', 'forbidden', 'removed', 'account_expired', 'account_disabled'].includes(cause))
+        || /invalid_operation/i.test(message)) {
       this.reconnecting = 0; this.state = 'error'; this.notify(); return;
     }
     const alternative = this.d.core.raw.alternate_live_format(this.live, this.currentFormat ?? '', this.formatFallbackTried, !!this.lastOpen, this.hasPlayed, this.lastErrorKind ?? '', !(typeof navigator !== 'undefined' && navigator.onLine === false));

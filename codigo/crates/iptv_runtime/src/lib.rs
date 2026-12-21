@@ -1634,6 +1634,21 @@ impl Inner {
             ));
         }
         let stats = w.refresh_source(&source.id, &fetched.catalog)?;
+        if source.kind == SourceKind::Xtream {
+            let conn_key = format!("xtream_conn:{}", source.id);
+            if let Some((active, max)) = fetched.xtream_connections.filter(|&(_, max)| max > 0) {
+                let playing = iptv_app::selectors::active_session(&lock(&self.core).snapshot())
+                    .is_some_and(|se| se.channel.source_id == source.id);
+                let others = iptv_core::retry::other_connections(active as f64, playing) as i64;
+                let _ = w.set_setting(
+                    &conn_key,
+                    &serde_json::json!({ "max": max, "active": others, "checkedAt": unix_now() })
+                        .to_string(),
+                );
+            } else {
+                let _ = w.set_setting(&conn_key, "");
+            }
+        }
         // importação grande: esvazia o WAL e devolve as páginas da geração antiga ao sistema
         // (melhor-esforço; nunca falha a atualização)
         if stats.channels + stats.vod + stats.series + stats.episodes >= BIG_IMPORT {

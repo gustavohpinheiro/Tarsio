@@ -1272,7 +1272,24 @@ impl Engine {
                 arg_u32(a, 2),
                 arg_f64(a, 3) as i64,
                 arg_f64(a, 4) as i64,
+                arg_bool(a, 5),
             )),
+            "xtream_account_info" => {
+                let snap = self.rt.snapshot();
+                let mut out = Map::new();
+                self.rt.read(|st| {
+                    for src in snap.sources.iter().filter(|x| x.kind == SourceKind::Xtream) {
+                        if let Ok(Some(raw_json)) = st.get_setting(&format!("xtream_conn:{}", src.id)) {
+                            if let Ok(val) = serde_json::from_str::<Value>(&raw_json) {
+                                if !val.is_null() {
+                                    out.insert(src.id.clone(), val);
+                                }
+                            }
+                        }
+                    }
+                });
+                s(Value::Object(out).to_string())
+            }
             "subtitle_delay" => n(self.subtitle_delay(arg_f64(a, 0), arg_bool(a, 1))),
             "alternate_live_format" => s(self.alternate_live_format(arg_bool(a, 0), arg_str(a, 1), arg_bool(a, 2), arg_bool(a, 3), arg_bool(a, 4), arg_str(a, 5), arg_bool(a, 6))),
             "remember_live_format" => s(self.remember_live_format(arg_str(a, 0), arg_str(a, 1), arg_str(a, 2), arg_str(a, 3)).map_err(|e| e.to_string())?),

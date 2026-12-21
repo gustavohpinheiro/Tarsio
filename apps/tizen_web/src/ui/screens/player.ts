@@ -24,6 +24,7 @@ import { fmtClock, fmtDuration, tr, trackLanguage } from '../strings';
 const OSD_MS = 5000;
 const SEEK_STEPS = [10, 30, 60, 300, 600];
 const SKIP_INTRO_STEPS = [0, 30, 45, 60, 75, 85, 90, 120];
+const MANUAL_SKIP_WINDOW_MS = 10 * 60_000;
 const MINI_GUIDE_ROWS = 8;
 
 export class PlayerScreen implements Screen {
@@ -107,11 +108,13 @@ export class PlayerScreen implements Screen {
   private miniGuideRows: { el: HTMLElement; num: HTMLElement; name: HTMLElement; epg: HTMLElement; bar: HTMLElement }[] = [];
   private miniGuideOpen = false;
   private miniGuideCat = '';
+  private miniGuideCatLabel = '';
   private miniGuideSavedCat = '';
   private miniGuideIndex = 0;
   private miniGuideTotal = 0;
   private miniGuideWindowOffset = -1;
   private miniGuideItems: Item[] = [];
+  private miniGuideEpgCache: { minute: number; cat: string; offset: number; map: Record<string, import('../../types').NowNext> } | null = null;
   private pauseOverlay: HTMLElement;
   private pauseBg: HTMLElement;
   private pauseThumb: HTMLElement;
@@ -264,7 +267,20 @@ export class PlayerScreen implements Screen {
     if (!this.tick) this.tick = setInterval(() => { if (this.active) this.draw(); else this.updateConveniences(); }, 1000);
     this.unsub.push(this.ctx.playback.onChange(() => this.draw()));
     if (this.ctx.cast) this.unsub.push(this.ctx.cast.onChange(() => { if (this.active) this.draw(); }));
-    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => { if (!this.subtitleEnabled) return; const id = this.ctx.playback.currentId; const pos = this.ctx.playback.adapter.position(); if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; } this.subtitleLastPos = pos; this.subtitleQueue.add(cue); }));
+    if (this.ctx.playback.onSubtitle) this.unsub.push(this.ctx.playback.onSubtitle(cue => {
+      if (!this.subtitleEnabled) return;
+      const id = this.ctx.playback.currentId;
+      const pos = this.ctx.playback.adapter.position();
+      // Só limpa em troca de item ou salto para trás (evita apagar falas na fila com atraso grande).
+      if (id !== this.subtitleLastId || pos + 1500 < this.subtitleLastPos) {
+        this.subtitleQueue.clear();
+        this.subtitleLastId = id;
+        this.subtitleLastPos = pos;
+      } else if (pos > this.subtitleLastPos) {
+        this.subtitleLastPos = pos;
+      }
+      this.subtitleQueue.add(cue);
+    }));
     this.subtitleTick = setInterval(() => this.drawSubtitle(), 100);
 
     this.checkPrompt();
@@ -277,6 +293,8 @@ export class PlayerScreen implements Screen {
     if (this.tick && !this.sleepDeadline && !this.sleepAtEnd) { clearInterval(this.tick); this.tick = undefined; }
     if (this.subtitleTick) clearInterval(this.subtitleTick);
     this.subtitleQueue.clear();
+    this.subtitleLastId = null;
+    this.subtitleLastPos = 0;
     if (this.cornerTimer) clearTimeout(this.cornerTimer);
     if (this.stepTimer) clearTimeout(this.stepTimer);
     this.stepTimer = undefined; this.stepTarget = null;
@@ -374,7 +392,7 @@ export class PlayerScreen implements Screen {
     const hasMarkedIntro = !!(seriesId && this.ctx.prefs?.().introBySeries?.[seriesId]);
     const canSkipMarked = hasMarkedIntro && this.introTarget() !== null;
     const manualSec = this.manualSkipSeconds();
-    const canSkipManual = !live && !hasMarkedIntro && manualSec > 0;
+    const canSkipManual = this.canManualSkip(seriesId, live);
     const canSkip = canSkipMarked || canSkipManual;
     this.btnSkip.style.display = canSkip ? '' : 'none';
     const skipLabel = canSkipMarked ? tr('series.skip_intro') : tr('series.skip_intro_manual', manualSec);
@@ -575,6 +593,14 @@ export class PlayerScreen implements Screen {
     return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 85;
   }
 
+  private canManualSkip(seriesId: string | null, live: boolean): boolean {
+    if (live || !seriesId) return false;
+    if (this.manualSkipSeconds() <= 0) return false;
+    if (this.ctx.prefs?.().introBySeries?.[seriesId]) return false;
+    const pos = this.ctx.playback.adapter.position();
+    return pos >= 0 && pos <= MANUAL_SKIP_WINDOW_MS;
+  }
+
   private introTarget(): number | null {
     const sid = this.seriesId(); if (!sid) return null;
     const mark = this.ctx.prefs().introBySeries?.[sid]; if (!mark) return null;
@@ -591,7 +617,7 @@ export class PlayerScreen implements Screen {
       return;
     }
     const sec = this.manualSkipSeconds();
-    if (!this.ctx.playback.live && sec > 0) {
+    if (this.canManualSkip(sid, this.ctx.playback.live)) {
       this.subtitleQueue.clear();
       this.ctx.playback.seekBy(sec * 1000);
       this.noteCorner(tr('series.skipped_manual', sec));
@@ -767,10 +793,12 @@ export class PlayerScreen implements Screen {
         return true;
       case 'green':
         if (!live) {
-          if (this.introTarget() !== null || (!this.ctx.prefs?.().introBySeries?.[this.seriesId() ?? ''] && this.manualSkipSeconds() > 0)) {
+          const sid = this.seriesId();
+          if (this.introTarget() !== null || this.canManualSkip(sid, live)) {
             this.skipIntro();
             return true;
           }
+          return false;
         }
         this.catchupMenu();
         return true;
@@ -910,7 +938,7 @@ export class PlayerScreen implements Screen {
     const pb = this.ctx.playback;
     const id = pb.currentId;
     const pos = pb.adapter.position();
-    if (id !== this.subtitleLastId || Math.abs(pos - this.subtitleLastPos) > 2000) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
+    if (id !== this.subtitleLastId || pos + 1500 < this.subtitleLastPos) { this.subtitleQueue.clear(); this.subtitleLastId = id; }
     this.subtitleLastPos = pos;
     const prefs = this.ctx.prefs();
     const style = { ...DEFAULT_SUBTITLE_STYLE, ...prefs.subtitleStyle };
@@ -1028,11 +1056,19 @@ export class PlayerScreen implements Screen {
     }
   }
 
+  private resolveMiniGuideCatLabel(): void {
+    this.miniGuideCatLabel = this.miniGuideCat
+      ? (this.ctx.core.categories?.('live').find(c => c.id === this.miniGuideCat)?.name ?? tr('common.all'))
+      : tr('common.all');
+  }
+
   private openMiniGuide(): void {
     if (!this.ctx.playback.live) return;
     const saved = this.ctx.resume?.lastLiveCategory?.() ?? '';
     this.miniGuideSavedCat = saved && saved !== '__fav' ? saved : '';
     this.miniGuideCat = this.miniGuideSavedCat;
+    this.resolveMiniGuideCatLabel();
+    this.miniGuideEpgCache = null;
     this.miniGuideIndex = 0;
     this.miniGuideWindowOffset = -1;
     const currentId = this.ctx.snap().session?.channel.id;
@@ -1053,20 +1089,27 @@ export class PlayerScreen implements Screen {
   private closeMiniGuide(): void {
     if (!this.miniGuideOpen) return;
     this.miniGuideOpen = false;
+    this.miniGuideEpgCache = null;
     this.miniGuide.style.display = 'none';
   }
 
   private renderMiniGuide(): void {
     if (!this.miniGuideOpen) return;
     this.loadMiniGuideWindow();
-    const catLabel = this.miniGuideCat
-      ? (this.ctx.core.categories?.('live').find(c => c.id === this.miniGuideCat)?.name ?? tr('common.all'))
-      : tr('common.all');
-    this.miniGuideTitle.textContent = `${tr('player.mini_guide')} · ${catLabel}`;
+    const title = `${tr('player.mini_guide')} · ${this.miniGuideCatLabel || tr('common.all')}`;
+    if (this.miniGuideTitle.textContent !== title) this.miniGuideTitle.textContent = title;
     const start = this.miniGuideStart();
-    const ids = this.miniGuideItems.map(it => it.id);
     const nowSec = this.ctx.nowSec();
-    const epgMap = ids.length ? (this.ctx.core.nowNext?.(ids, nowSec) ?? {}) : {};
+    const minute = Math.floor(nowSec / 60);
+    if (!this.miniGuideEpgCache
+        || this.miniGuideEpgCache.minute !== minute
+        || this.miniGuideEpgCache.cat !== this.miniGuideCat
+        || this.miniGuideEpgCache.offset !== start) {
+      const ids = this.miniGuideItems.map(it => it.id);
+      const map = ids.length ? (this.ctx.core.nowNext?.(ids, nowSec) ?? {}) : {};
+      this.miniGuideEpgCache = { minute, cat: this.miniGuideCat, offset: start, map };
+    }
+    const epgMap = this.miniGuideEpgCache.map;
     const currentId = this.ctx.snap().session?.channel.id;
     for (let i = 0; i < MINI_GUIDE_ROWS; i++) {
       const row = this.miniGuideRows[i];
@@ -1125,6 +1168,8 @@ export class PlayerScreen implements Screen {
       case 'right':
         if (this.miniGuideSavedCat) {
           this.miniGuideCat = this.miniGuideCat ? '' : this.miniGuideSavedCat;
+          this.resolveMiniGuideCatLabel();
+          this.miniGuideEpgCache = null;
           this.miniGuideIndex = 0;
           this.miniGuideWindowOffset = -1;
           this.loadMiniGuideWindow(true);

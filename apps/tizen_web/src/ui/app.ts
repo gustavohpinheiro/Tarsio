@@ -168,6 +168,25 @@ export class App implements Ctx {
   private playingNow: () => boolean = () => false;
   private prefetchWasPlaying = false;
   private sourcesKey = '';
+  private xtreamAccountsCache: { rev: string; map: Record<string, { max: number; active: number; checkedAt: number }> } | null = null;
+
+  private xtreamAccounts(): Record<string, { max: number; active: number; checkedAt: number }> {
+    const rev = isThinShell()
+      ? (this.core.raw.catalog_epoch?.() ?? String(this.core.snapshot().sources.length))
+      : String(this.store.revision('xtream_account_info'));
+    if (this.xtreamAccountsCache?.rev === rev) return this.xtreamAccountsCache.map;
+    let map: Record<string, { max: number; active: number; checkedAt: number }> = {};
+    if (isThinShell()) {
+      const raw = this.core.raw.xtream_account_info?.();
+      if (raw) {
+        try { map = JSON.parse(raw) as typeof map; } catch { map = {}; }
+      }
+    } else {
+      map = this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {});
+    }
+    this.xtreamAccountsCache = { rev, map };
+    return map;
+  }
 
   /** Quando a reprodução começa, nenhum pedido de pré-busca (provedor ou imagem) pode continuar competindo com o vídeo. */
   private syncPlaying(): void {
@@ -424,13 +443,12 @@ export class App implements Ctx {
       },
       connectionInfoFor: (id) => {
         const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
-        if (!source) return undefined;
-        return this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {})[source.id];
+        return source ? this.xtreamAccounts()[source.id] : undefined;
       },
       onBeforeOpen: (id) => {
         const source = sourceIdOfItem(this.core.snapshot().sources.filter(s => s.kind === 'xtream'), id);
         if (!source) return;
-        const info = this.store.load<Record<string, { max: number; active: number; checkedAt: number }>>('xtream_account_info', {})[source.id];
+        const info = this.xtreamAccounts()[source.id];
         if (info && this.connectionWarnings.shouldWarn(source.id, info, this.nowSec())) this.toast(tr('player.connection_limit', info.max));
       },
       // AVPlay desenha em coordenadas reais da tela; o <video> do HTML5 já fica no palco escalado por CSS

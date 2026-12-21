@@ -98,7 +98,7 @@ impl Engine {
         Ok(iptv_core::diagnostics::diagnostic_key(&evidence).to_owned())
     }
 
-    /// Indica se o limite de conexões conhecido explica uma falha ambígua ou de recusa.
+    /// Indica se o limite de conexões conhecido explica uma falha antes da reprodução iniciar.
     pub fn connection_limit_explains(
         &self,
         diagnosis: &str,
@@ -106,6 +106,7 @@ impl Engine {
         active: u32,
         checked_at: f64,
         now: f64,
+        has_played: bool,
     ) -> bool {
         iptv_core::diagnostics::connection_limit_explains(
             diagnosis,
@@ -113,6 +114,7 @@ impl Engine {
             active,
             checked_at as i64,
             now as i64,
+            has_played,
         )
     }
 

@@ -2558,10 +2558,20 @@ body.anonymous .anonymous-badge { display: inline; font-size: 13px; color: var(-
   padding: 10px 14px;
   border-radius: 10px;
   background: var(--panel);
+  border: 3px solid transparent;
+  box-sizing: border-box;
   margin-bottom: 8px;
 }
-.mini-guide-row.current {
+.mini-guide-row.current .mg-name {
+  color: var(--accent);
+}
+.mini-guide-row.focus {
+  transform: none;
   background: var(--raised);
+  border-color: var(--accent);
+}
+body.theme-light .mini-guide-row.focus {
+  border-color: var(--focus-ring);
 }
 .mini-guide-row .mg-num {
   width: 64px;

@@ -203,21 +203,20 @@ fn parse_http_status(message: &str) -> Option<u16> {
     None
 }
 
-/// Indica se o limite de conexões conhecido explica uma falha ambígua ou de recusa.
+/// Indica se o limite de conexões conhecido explica uma falha antes do início da reprodução.
 pub fn connection_limit_explains(
     diagnosis: &str,
     max: u32,
     active: u32,
     checked_at: i64,
     now: i64,
+    has_played: bool,
 ) -> bool {
-    max > 0
+    !has_played
+        && max > 0
         && active >= max
         && crate::retry::fresh_connection_info(checked_at as f64, now as f64)
-        && matches!(
-            diagnosis,
-            "auth" | "forbidden" | "network" | "timeout" | "unknown"
-        )
+        && matches!(diagnosis, "auth" | "forbidden" | "network" | "timeout")
 }
 
 /// Chave estável para localização na interface; não expõe endereço nem credenciais.
@@ -303,7 +302,6 @@ pub fn diagnostic_key(e: &DiagnosticEvidence) -> &'static str {
             || message.contains("err_connection")
             || message.contains("behind_live_window")
             || message.contains("bad_http_status")
-            || message.contains("invalid_operation")
             || message.contains("erro de rede") =>
         {
             "network"
@@ -456,14 +454,23 @@ mod human_diagnostic_tests {
                 },
                 "dns",
             ),
+            (
+                DiagnosticEvidence {
+                    message: "PLAYER_ERROR_INVALID_OPERATION".into(),
+                    ..Default::default()
+                },
+                "unknown",
+            ),
         ] {
             assert_eq!(diagnostic_key(&input), expected);
         }
-        assert!(connection_limit_explains("auth", 1, 1, 100, 200));
-        assert!(connection_limit_explains("network", 2, 2, 100, 200));
-        assert!(!connection_limit_explains("dns", 1, 1, 100, 200));
-        assert!(!connection_limit_explains("unsupported", 1, 1, 100, 200));
-        assert!(!connection_limit_explains("auth", 1, 1, 100, 500));
-        assert!(!connection_limit_explains("auth", 2, 1, 100, 200));
+        assert!(connection_limit_explains("auth", 1, 1, 100, 200, false));
+        assert!(connection_limit_explains("network", 2, 2, 100, 200, false));
+        assert!(!connection_limit_explains("auth", 1, 1, 100, 200, true));
+        assert!(!connection_limit_explains("unknown", 1, 1, 100, 200, false));
+        assert!(!connection_limit_explains("dns", 1, 1, 100, 200, false));
+        assert!(!connection_limit_explains("unsupported", 1, 1, 100, 200, false));
+        assert!(!connection_limit_explains("auth", 1, 1, 100, 500, false));
+        assert!(!connection_limit_explains("auth", 2, 1, 100, 200, false));
     }
 }

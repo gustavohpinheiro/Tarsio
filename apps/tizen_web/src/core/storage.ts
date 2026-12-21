@@ -35,10 +35,16 @@ interface Envelope<T> {
 export type Migration = (data: unknown) => unknown;
 
 export class Store {
+  private revisions = new Map<string, number>();
+
   constructor(
     private readonly kv: KV,
     private readonly migrations: Record<number, Migration> = {},
   ) {}
+
+  revision(key: string): number {
+    return this.revisions.get(key) ?? 0;
+  }
 
   /** Não sobrescreve nem perde o envelope original quando a leitura falha. */
   restoreUser(load: (json: string) => void, now: number): boolean {
@@ -92,6 +98,7 @@ export class Store {
     try {
       const env: Envelope<T> = { v: SCHEMA_VERSION, data };
       this.kv.setItem(PREFIX + key, JSON.stringify(env));
+      this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
       return true;
     } catch {
       return false;
@@ -118,6 +125,7 @@ export class Store {
   remove(key: string): void {
     try {
       this.kv.removeItem(PREFIX + key);
+      this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
     } catch {
       /* ignora */
     }
@@ -267,7 +275,7 @@ function sanitizeFormatMap(raw: unknown, maxEntries: number): Record<string, 'ts
   let count = 0;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (count >= maxEntries) break;
-    if (k && (v === 'ts' || v === 'hls')) { out[k] = v; count++; }
+    if (k && k.length <= 200 && (v === 'ts' || v === 'hls')) { out[k] = v; count++; }
   }
   return out;
 }

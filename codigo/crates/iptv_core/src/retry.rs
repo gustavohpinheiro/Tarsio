@@ -166,6 +166,8 @@ mod live_format_tests {
         assert_eq!(player_error_kind("http 404", false), "http_client");
         assert_eq!(player_error_kind("http 403", false), "http_client");
         assert_eq!(player_error_kind("http 503", false), "network");
+        assert_eq!(player_error_kind("PLAYER_ERROR_INVALID_OPERATION", false), "unknown");
+        assert_eq!(player_error_kind("PLAYER_ERROR_INVALID_OPERATION", true), "unknown");
         assert!(!retryable_player_error("http_client"));
         assert!(retryable_player_error("unknown"));
         assert!(retryable_player_error("timeout"));

@@ -364,9 +364,10 @@ export interface EngineApi {
   next_seconds(deadline: number, now: number): number;
   xtream_preferred_format?(account?: string | null, channel?: string | null): string;
   xtream_live_format?(url: string, format: string): string | undefined;
+  xtream_account_info?(): string;
   set_alt_server?(sourceId: string, value: string): void;
   diagnostic_key?(evidence_json: string): string;
-  connection_limit_explains?(diagnosis: string, max: number, active: number, checkedAt: number, now: number): boolean;
+  connection_limit_explains?(diagnosis: string, max: number, active: number, checkedAt: number, now: number, hasPlayed: boolean): boolean;
   playback_retry_delay(attempt: number): number | undefined;
   playback_retry_count(): number;
   alternate_live_format(live: boolean, current: string, tried: boolean, hasOpen: boolean, played: boolean, error: string, online: boolean): string;

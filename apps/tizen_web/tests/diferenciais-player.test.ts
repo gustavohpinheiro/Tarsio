@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DEFAULT_PREFS, MemoryKV, Store, exportPlayerPrefs, importPlayerPrefs, loadPrefs, type Prefs } from '../src/core/storage';
 import { sourceIdOfItem } from '../src/core/format-memory';
@@ -85,6 +86,7 @@ describe('1. diagnóstico em linguagem humana (pt/en/es, sem expor credenciais)'
       ['ERROR_CODE_IO_FILE_NOT_FOUND', 'removed'],
       ['net::ERR_NAME_NOT_RESOLVED', 'dns'],
       ['source_empty', 'playlist_invalid'],
+      ['PLAYER_ERROR_INVALID_OPERATION', 'unknown'],
     ] as const) {
       expect(raw.diagnostic_key(JSON.stringify({ message: msg }))).toBe(expected);
     }
@@ -187,6 +189,45 @@ describe('3. legendas: estilo, atraso e encaminhamento do casco Android', () => 
     expect(effectiveSubtitleDelay(wasmCore, -2000, 'android')).toBe(0);
     expect(effectiveSubtitleDelay(wasmCore, 1500, 'android')).toBe(1500);
   });
+
+  it('mantém falas com atraso grande na fila mesmo quando chegam com intervalo maior que 2 s', () => {
+    let pos = 1000;
+    let emitSub: ((c: { text: string; startMs: number; endMs: number }) => void) | undefined;
+    const playback = {
+      live: false,
+      state: 'playing',
+      reconnecting: 0,
+      currentId: 'ep:ser:1',
+      adapter: { name: 'android', position: () => pos, duration: () => 1_200_000 },
+      tracks: () => [{ id: 's0', index: 0, kind: 'subtitle', label: 'PT', selected: true }],
+      nextEpisodeCached: () => null,
+      providerBusy: () => true,
+      onSubtitle: (cb: (c: { text: string; startMs: number; endMs: number }) => void) => { emitSub = cb; return () => {}; },
+      onChange: () => () => {},
+      saveProgress: vi.fn(),
+    };
+    const prefs: Prefs = { ...DEFAULT_PREFS, subtitleDelayMs: 4000 };
+    const root = new FakeElement();
+    const screen = new PlayerScreen({
+      playback,
+      modal: new ModalHost(root as unknown as HTMLElement),
+      dispatch: vi.fn(),
+      prefs: () => prefs,
+      core: { raw: wasmCore, item: () => null, nowNext: () => ({}) },
+      snap: () => ({ session: { channel: { id: 'ep:ser:1', name: 'Ep 1', live: false, catchup_days: 0 } }, settings: { logos: true } }),
+      nowSec: () => 100,
+      resume: { get: () => undefined },
+      toast: vi.fn(),
+    } as unknown as Ctx);
+    screen.onShow();
+    emitSub?.({ text: 'Fala atrasada', startMs: 1000, endMs: 3000 });
+    pos = 5000;
+    // Segunda fala chega > 2 s depois; a primeira ainda precisa aparecer em pos - 4000 = 1000
+    emitSub?.({ text: 'Fala seguinte', startMs: 5000, endMs: 7000 });
+    vi.advanceTimersByTime(100);
+    expect((screen.el as unknown as FakeElement).querySelector('.subtitle-layer')?.innerHTML).toContain('Fala atrasada');
+    screen.onHide();
+  });
 });
 
 describe('4. pular abertura manual configurável e exportação/backup de preferências', () => {
@@ -236,6 +277,50 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
     screen.onHide();
   });
 
+  it('oculta pular abertura manual fora de episódios de série ou após 10 min', () => {
+    const seekBy = vi.fn();
+    let pos = 700_000;
+    let currentId = 'ep:ser:1';
+    const playback = {
+      live: false,
+      state: 'playing',
+      reconnecting: 0,
+      get currentId() { return currentId; },
+      adapter: { name: 'html5', position: () => pos, duration: () => 1_800_000 },
+      tracks: () => [],
+      nextEpisodeCached: () => null,
+      providerBusy: () => true,
+      onChange: () => () => {},
+      seekBy,
+      saveProgress: vi.fn(),
+    };
+    const prefs: Prefs = { ...DEFAULT_PREFS, manualSkipSeconds: 85 };
+    const root = new FakeElement();
+    const screen = new PlayerScreen({
+      playback,
+      modal: new ModalHost(root as unknown as HTMLElement),
+      dispatch: vi.fn(),
+      prefs: () => prefs,
+      core: { raw: wasmCore, item: (id: string) => id === 'ser' ? {} : null, nowNext: () => ({}) },
+      snap: () => ({ session: { channel: { id: currentId, name: 'Conteúdo', live: false, catchup_days: 0 } }, settings: { logos: true } }),
+      nowSec: () => 100,
+      resume: { get: () => undefined },
+      toast: vi.fn(),
+    } as unknown as Ctx);
+    screen.onShow();
+    // Episódio depois de 10 min: botão oculto e tecla verde sem efeito
+    expect(screen.onKey('green')).toBe(false);
+    expect(seekBy).not.toHaveBeenCalled();
+
+    // Filme (VOD sem seriesId), mesmo aos 10 s: botão oculto e tecla verde sem efeito
+    currentId = 's1:vod99';
+    pos = 10_000;
+    screen.refresh();
+    expect(screen.onKey('green')).toBe(false);
+    expect(seekBy).not.toHaveBeenCalled();
+    screen.onHide();
+  });
+
   it('exporta e importa preferências do player e novas preferências sem segredos', () => {
     const store = new Store(new MemoryKV());
     const prefs: Prefs = {
@@ -252,7 +337,13 @@ describe('4. pular abertura manual configurável e exportação/backup de prefer
     const exported = exportPlayerPrefs(prefs);
     expect(exported).not.toHaveProperty('altServers');
     expect(exported).not.toHaveProperty('imdbDir');
-    const restored = importPlayerPrefs({ ...exported, manualSkipSeconds: 75, unknownField: 'x' });
+    const longKey = 'k'.repeat(201);
+    const restored = importPlayerPrefs({
+      ...exported,
+      manualSkipSeconds: 75,
+      xtreamChannelFormats: { 's1:10': 'ts', [longKey]: 'hls' },
+      unknownField: 'x',
+    });
     expect(restored.manualSkipSeconds).toBe(75);
     expect(restored.playerClock).toBe('live');
     expect(restored.subtitleStyle).toEqual({ size: 'l', color: 'yellow', background: 'box', high: true });
@@ -346,7 +437,30 @@ describe('5. aviso de limite de conexões e estatísticas da reprodução', () =
     emitErr('HTTP 401');
     expect(pb.errorMessage()).toBe(tr('diagnosis.connections_refused', 1));
     setLang('en');
-    expect(pb.errorMessage()).toContain('connection limit reached (1 screens in use)');
+    expect(pb.errorMessage()).toContain('all account connections were in use (1 screens allowed)');
+
+    // Queda depois de iniciar reprodução não culpa limite de conexões, e invalid_operation não reconecta
+    setLang('pt-BR');
+    const events: Record<string, (...a: unknown[]) => void> = {};
+    const ad2 = {
+      name: 'avplay',
+      on: (k: string, cb: (...a: unknown[]) => void) => { events[k] = cb; },
+      setAspect: vi.fn(),
+      setRect: vi.fn(),
+      position: () => 0,
+      duration: () => 0,
+      stop: vi.fn(),
+      open: vi.fn(async () => { events.state?.('playing'); }),
+    };
+    const pb2 = new PlaybackController({ ...deps, adapter: ad2 as unknown as PlaybackDeps['adapter'] });
+    pb2.play(2, 'http://example.invalid/live.ts', {}, 's1:c1', 1);
+    await Promise.resolve();
+    events.error?.('PLAYER_ERROR_INVALID_OPERATION');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ad2.open).toHaveBeenCalledTimes(1);
+    expect(pb2.reconnectTotal).toBe(0);
+    expect(pb2.errorMessage()).not.toBe(tr('diagnosis.connections_refused', 1));
+    pb2.stopAll();
     pb.stopAll();
   });
 
@@ -433,6 +547,9 @@ describe('6. ergonomia do ao vivo: mini guia sobre o vídeo', () => {
       onChange: () => () => {},
       saveProgress: vi.fn(),
     };
+    const categoriesSpy = vi.fn(() => [{ id: 'cat1', name: 'Esportes', count: 2, locked: false }]);
+    const nowNextSpy = vi.fn((ids: string[]) => Object.fromEntries(ids.map(id => [id, { now: { t: 'Jogo ' + id, s: 100, e: 200, p: 0.5 } }])));
+    let nowSec = 125;
     const ctx = {
       playback,
       modal,
@@ -442,15 +559,15 @@ describe('6. ergonomia do ao vivo: mini guia sobre o vídeo', () => {
       core: {
         raw: wasmCore,
         item: () => null,
-        categories: () => [{ id: 'cat1', name: 'Esportes', count: 2, locked: false }],
+        categories: categoriesSpy,
         page: (_k: string, cat: string, offset: number, limit: number) => {
           const list = cat === 'cat1' ? allChannels.slice(0, 2) : allChannels;
           return { total: list.length, items: list.slice(offset, offset + limit), locked: false };
         },
-        nowNext: (ids: string[]) => Object.fromEntries(ids.map(id => [id, { now: { t: 'Jogo ' + id, s: 100, e: 200, p: 0.5 } }])),
+        nowNext: nowNextSpy,
       },
       snap: () => ({ session: { channel: { id: 'c1', name: 'Canal 1', live: true, number: 1, catchup_days: 0 } }, settings: { logos: true } }),
-      nowSec: () => 150,
+      nowSec: () => nowSec,
       resume: { get: () => undefined, lastLiveCategory: () => 'cat1' },
       toast: vi.fn(),
     } as unknown as Ctx;
@@ -459,10 +576,31 @@ describe('6. ergonomia do ao vivo: mini guia sobre o vídeo', () => {
     const mg = (screen.el as unknown as FakeElement).querySelector('.mini-guide')!;
     expect(mg.style.display).toBe('none');
 
+    const miniGuideEpgCalls = () => nowNextSpy.mock.calls.filter(c => c[0].includes('c2')).length;
     expect(screen.onKey('guide')).toBe(true);
     expect(mg.style.display).toBe('flex');
     expect(mg.find(x => x.textContent?.includes('Esportes'))).not.toBeNull();
     expect(mg.find(x => x.textContent === '★ Canal 2')).not.toBeNull();
+    expect(categoriesSpy).toHaveBeenCalledTimes(1);
+    expect(miniGuideEpgCalls()).toBe(1);
+
+    // Ticks dentro do mesmo minuto não repetem categories() nem nowNext() do mini guia
+    nowSec = 150;
+    vi.advanceTimersByTime(5000);
+    expect(categoriesSpy).toHaveBeenCalledTimes(1);
+    expect(miniGuideEpgCalls()).toBe(1);
+
+    // Virada do minuto atualiza EPG sem reler categories()
+    nowSec = 185;
+    vi.advanceTimersByTime(1000);
+    expect(categoriesSpy).toHaveBeenCalledTimes(1);
+    expect(miniGuideEpgCalls()).toBe(2);
+
+    // CSS do mini guia usa borda de 3 px e remove scale no foco
+    const css = readFileSync(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.mini-guide-row\s*\{[^}]*border:\s*3px solid transparent/);
+    expect(css).toMatch(/\.mini-guide-row\.focus\s*\{[^}]*transform:\s*none[^}]*border-color:\s*var\(--accent\)/);
+    expect(css).toMatch(/body\.theme-light\s+\.mini-guide-row\.focus\s*\{[^}]*border-color:\s*var\(--focus-ring\)/);
 
     // muda para "Todos" e volta, depois sintoniza Canal 2
     expect(screen.onKey('right')).toBe(true);
