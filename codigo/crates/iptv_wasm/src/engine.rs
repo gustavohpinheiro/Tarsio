@@ -7618,6 +7618,8 @@ impl Engine {
                     allowed: Vec::new(),
                     avatar: Some(avatar),
                     audio: dp.audio.filter(|a| !a.is_neutral()),
+                    // Perfil vindo de gaveta nasce sem aceite do aviso de gravação.
+                    recording: None,
                 });
                 new_id
             };
