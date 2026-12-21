@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { tmdb } from './tmdb.js';
+import { backup, cleanupBackup } from './backup.js';
 import page from '../public/index.html';
 import phone from '../public/phone.js';
 import protocol from '../public/protocol.js';
@@ -18,9 +19,11 @@ const TV_ORIGINS = ['null', 'https://appassets.androidplatform.net'];
 const response = (body, status) => new Response(body, { status, headers: security });
 
 export default {
+  async scheduled(_event, env, ctx) { ctx.waitUntil(cleanupBackup(env)); },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/tmdb/')) return tmdb(request, env);
+    if (url.pathname.startsWith('/backup/')) return backup(request, env);
     const assets = { '/': [page, 'text/html; charset=utf-8'], '/phone.js': [phone, 'text/javascript; charset=utf-8'], '/protocol.js': [protocol, 'text/javascript; charset=utf-8'] };
     if (request.method === 'GET' && assets[url.pathname]) {
       const [body, type] = assets[url.pathname];

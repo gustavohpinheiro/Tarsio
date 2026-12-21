@@ -15,6 +15,7 @@ use iptv_app::settings::Settings;
 use iptv_app::state::{Notice, Screen};
 use iptv_app::Core;
 use iptv_core::catchup::build_catchup_url;
+use iptv_core::cloud_backup;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
 use iptv_core::epg::{epg_err, EpgSourceConfig, EpgSourceOrigin, ManualEpgBinding};
 use iptv_core::epg_topics::{self, SportModality, Topic};
@@ -24,7 +25,7 @@ use iptv_core::metadata::{
     parse_xtream_series_info, parse_xtream_vod_info, pick_tmdb_search_hit, tmdb_details_path,
     tmdb_search_path, tmdb_season_path, MediaMetadata, MetadataCache, MetadataKind, SeasonMeta,
 };
-use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, StreamOptions, Vod};
+use iptv_core::model::{Category, Channel, Episode, Programme, Series, Source, SourceKind, StreamOptions, Vod};
 use iptv_core::playback::PlaybackRequest;
 use iptv_core::xtream::{XtCategory, XtLiveStream, XtSeries, XtSeriesInfo, XtVod, XtreamAccount};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,12 @@ use crate::store::{Account, Kind, Store};
 /// ~30x o bloco; 32 KB reduz a duração indivisível da análise em TVs.
 pub(crate) const M3U_CHUNK: usize = 32 * 1024;
 const PIN_NAMESPACE: &str = "tarsio-pin";
+
+struct ImportedConfigResult {
+    effects: Vec<Value>,
+    secrets: HashMap<String, String>,
+    player_prefs: Option<Value>,
+}
 /// Pseudo-categoria de favoritos.
 pub const FAVORITES: &str = "__fav";
 
@@ -6449,6 +6456,24 @@ impl Engine {
         self.verify_profile_pin(id, pin) || (self.has_pin() && self.verify_parental_for_profile(id, pin))
     }
 
+    /// Verifica o PIN do perfil principal (ou recuperação parental), se o perfil principal tiver PIN.
+    pub fn verify_main_profile_pin(&mut self, pin: &str) -> bool {
+        self.ensure_profiles();
+        if self.user.profile_auth_pending { return false; }
+        let main_id = self
+            .user
+            .profiles
+            .iter()
+            .find(|p| p.id == "default")
+            .or_else(|| self.user.profiles.first())
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| "default".to_string());
+        if !self.user.profile_pins.contains_key(&main_id) {
+            return true;
+        }
+        self.verify_profile_pin(&main_id, pin) || (self.has_pin() && self.verify_parental_for_profile(&main_id, pin))
+    }
+
     /// Libera o conteúdo bloqueado até `lock_now`.
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.recommendation_revision += 1;
@@ -6527,6 +6552,123 @@ impl Engine {
             &snap.sources,
             snap.settings.to_preferences(),
         ).with_audio(audio))
+    }
+
+    pub fn cloud_backup_generate(&self) -> String {
+        cloud_backup::generate_backup_code()
+    }
+
+    pub fn cloud_backup_parse(&self, code: &str) -> Result<String, String> {
+        cloud_backup::parse_backup_code_json(code).map_err(|e| e.to_string())
+    }
+
+    pub fn cloud_backup_token(&self, code: &str) -> Result<String, String> {
+        cloud_backup::backup_token_json(code).map_err(|e| e.to_string())
+    }
+
+    pub fn cloud_backup_seal(&self, code: &str, player_prefs_json: &str, secrets_json: &str) -> Result<String, String> {
+        if !self.sensitive_allowed() {
+            return Err("PIN necessário".into());
+        }
+        let secrets: HashMap<String, String> = if secrets_json.trim().is_empty() {
+            HashMap::new()
+        } else {
+            serde_json::from_str(secrets_json).map_err(|e| format!("segredos inválidos: {e}"))?
+        };
+        let player_prefs: Option<Value> = if player_prefs_json.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(player_prefs_json).map_err(|e| format!("preferências inválidas: {e}"))?)
+        };
+        let snap = self.core.snapshot();
+        let audio = self
+            .user
+            .profiles
+            .iter()
+            .filter_map(|p| p.audio.filter(|a| !a.is_neutral()).map(|a| (p.name.clone(), a)));
+        let cfg = ConfigExport::new_with_secrets(&snap.sources, snap.settings.to_preferences(), |s| {
+            s.secret_ref
+                .as_deref()
+                .and_then(|k| secrets.get(k).cloned())
+                .or_else(|| secrets.get(&format!("src:{}", s.id)).cloned())
+        })
+        .with_audio(audio)
+        .with_player_prefs(player_prefs);
+        let json = export_json(&cfg);
+        cloud_backup::seal_backup_json(code, json.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn cloud_backup_open(&mut self, code: &str, blob_b64: &str) -> Result<String, String> {
+        if !self.sensitive_allowed() {
+            return Err("PIN necessário".into());
+        }
+        let bytes = cloud_backup::open_backup_base64(code, blob_b64).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "backup inválido (UTF-8)".to_string())?;
+        let cfg = import_json(text).map_err(|e| e.to_string())?;
+        let applied = self.apply_imported_config(cfg, true)?;
+        Ok(json!({
+            "effects": applied.effects,
+            "secrets": applied.secrets,
+            "player_prefs": applied.player_prefs,
+        })
+        .to_string())
+    }
+
+    fn apply_imported_config(
+        &mut self,
+        cfg: ConfigExport,
+        cloud: bool,
+    ) -> Result<ImportedConfigResult, String> {
+        if !self.sensitive_allowed() {
+            return Err("PIN necessário".into());
+        }
+        // áudio por perfil, casado pelo nome do perfil (os ids mudam entre aparelhos)
+        self.ensure_profiles();
+        let audio = cfg.audio_for_profiles(self.user.profiles.iter().map(|p| (p.name.as_str(), p.id.clone())));
+        for (id, prefs) in audio {
+            if !self.audio_write_allowed(&id) { continue; }
+            if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) {
+                p.audio = (!prefs.is_neutral()).then_some(prefs);
+            }
+        }
+        let snap = self.core.snapshot();
+        let mut sources = snap.sources.clone();
+        let mut ids = Vec::new();
+        let mut secrets = HashMap::new();
+        for mut ex in cfg.sources {
+            let secret = ex.secret.take().filter(|s| !s.is_empty());
+            let mut secret_required = ex.secret_required;
+            let mut src = ex.into_source();
+            if cloud && src.kind == SourceKind::M3uFile {
+                continue; // arquivos locais não são portáveis entre aparelhos
+            }
+            if cloud && src.kind == SourceKind::Xtream {
+                if let Some(pass) = secret {
+                    let key = format!("src:{}", src.id);
+                    src.secret_ref = Some(key.clone());
+                    secrets.insert(key, pass);
+                    secret_required = false;
+                }
+            }
+            ids.push(json!({"id": src.id, "secret_required": secret_required}));
+            match sources.iter_mut().find(|s| s.id == src.id) {
+                Some(slot) => *slot = src,
+                None => sources.push(src),
+            }
+        }
+        let mut settings = snap.settings.clone();
+        settings.apply_preferences(&cfg.preferences);
+        let mut out = Vec::new();
+        out.extend(self.run(Action::SettingsLoaded(Box::new(settings.clone()))));
+        out.push(json!({"type": "persist_settings", "settings": settings}));
+        out.extend(self.run(Action::SourcesLoaded(sources.clone())));
+        out.push(json!({"type": "persist_sources", "sources": sources}));
+        out.push(json!({"type": "config_imported", "sources": ids}));
+        Ok(ImportedConfigResult {
+            effects: out,
+            secrets,
+            player_prefs: cfg.player_prefs,
+        })
     }
 
     pub fn snapshot(&self) -> Value {
@@ -6873,32 +7015,8 @@ impl Engine {
             "import_config" => {
                 if !self.sensitive_allowed() { return Err("PIN necessário".into()); }
                 let cfg = import_json(&need("json")?).map_err(|e| e.to_string())?;
-                // áudio por perfil, casado pelo nome do perfil (os ids mudam entre aparelhos)
-                self.ensure_profiles();
-                let audio = cfg.audio_for_profiles(self.user.profiles.iter().map(|p| (p.name.as_str(), p.id.clone())));
-                for (id, prefs) in audio {
-                    if !self.audio_write_allowed(&id) { continue; }
-                    if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) { p.audio = (!prefs.is_neutral()).then_some(prefs); }
-                }
-                let snap = self.core.snapshot();
-                let mut sources = snap.sources.clone();
-                let mut ids = Vec::new();
-                for ex in cfg.sources {
-                    let secret_required = ex.secret_required;
-                    let src = ex.into_source();
-                    ids.push(json!({"id": src.id, "secret_required": secret_required}));
-                    match sources.iter_mut().find(|s| s.id == src.id) {
-                        Some(slot) => *slot = src,
-                        None => sources.push(src),
-                    }
-                }
-                let mut settings = snap.settings.clone();
-                settings.apply_preferences(&cfg.preferences);
-                extra.extend(self.run(Action::SettingsLoaded(Box::new(settings.clone()))));
-                extra.push(json!({"type": "persist_settings", "settings": settings}));
-                extra.extend(self.run(Action::SourcesLoaded(sources.clone())));
-                extra.push(json!({"type": "persist_sources", "sources": sources}));
-                extra.push(json!({"type": "config_imported", "sources": ids}));
+                let applied = self.apply_imported_config(cfg, false)?;
+                extra.extend(applied.effects);
                 None
             }
             other => return Err(format!("ação desconhecida: {other}")),

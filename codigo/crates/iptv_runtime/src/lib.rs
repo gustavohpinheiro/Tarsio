@@ -545,6 +545,29 @@ impl Runtime {
         Ok(st.has_pin()? && st.verify_parental_for_profile(id, pin)?)
     }
 
+    /// Verifica o PIN do perfil principal (ou recuperação parental), se o perfil principal tiver PIN.
+    pub fn verify_main_profile_pin(&self, pin: &str) -> Result<bool> {
+        let _gate = lock(&self.inner.profile_gate);
+        if self.pending_profile_id().is_some() {
+            return Ok(false);
+        }
+        let st = lock(&self.inner.reader);
+        let profiles = st.profiles()?;
+        let main_id = profiles
+            .iter()
+            .find(|p| p.id == iptv_store::DEFAULT_PROFILE_ID)
+            .or_else(|| profiles.first())
+            .map(|p| p.id)
+            .unwrap_or(iptv_store::DEFAULT_PROFILE_ID);
+        if !st.has_profile_pin(main_id)? {
+            return Ok(true);
+        }
+        if st.verify_profile_pin(main_id, pin)? {
+            return Ok(true);
+        }
+        Ok(st.has_pin()? && st.verify_parental_for_profile(main_id, pin)?)
+    }
+
     pub fn set_parental_pin(&self, pin: &str, proofs: Option<&[(i64, String)]>) -> Result<()> {
         let _gate = lock(&self.inner.profile_gate);
         let _change = self.inner.begin_access_change();

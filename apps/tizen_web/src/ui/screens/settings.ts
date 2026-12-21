@@ -2,7 +2,22 @@ import { detectKeyProfile, defaultBindings, keyName, isBackCode, remapKey } from
 /** Configurações: fontes, EPG, player, controle parental, idioma/aparência, backup e sobre. */
 
 import type { LogicalKey } from '../../input/keys';
-import type { EpgSourceConfig, SourceRecord } from '../../types';
+import type { Effect, EpgSourceConfig, SourceRecord } from '../../types';
+import {
+  base64ToBytes,
+  bytesToBase64,
+  CloudBackupClientError,
+  cloudBackupRelayUrl,
+  deleteCloudBackupRemote,
+  downloadCloudBackup,
+  mainProfileOf,
+  uploadCloudBackup,
+  type CloudBackupMeta,
+  type CloudBackupOpenResult,
+  type CloudBackupParseResult,
+  type CloudBackupSealResult,
+  type CloudBackupTokenResult,
+} from '../../core/cloud-backup';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
 import { applyEdit, editFields } from '../../core/source-edit';
@@ -45,6 +60,7 @@ interface Row {
   /** Texto corrido (instruções): quebra linha e não recebe foco. */
   note?: boolean;
   loading?: boolean;
+  disabled?: boolean;
 }
 
 type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
@@ -949,6 +965,7 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'backup': {
+        this.cloudBackupRows(rows);
         if (this.ctx.core.raw.clear_recommendation_history) rows.push({ label: tr('recommend.clear'), run: () => this.ctx.modal.confirm(tr('recommend.clear_confirm'), () => { this.ctx.core.raw.clear_recommendation_history?.(Math.floor(Date.now() / 1000)); this.ctx.persistUser(); this.ctx.toast(tr('recommend.cleared')); this.ctx.refresh(); }) });
         rows.push({ label: tr('set.export'), run: () => this.exportConfig() });
         rows.push({
@@ -1050,7 +1067,7 @@ export class SettingsScreen extends MainScreen {
     const line = r.logo
       ? h(
           'div',
-          { class: 'setting setting-tmdb focusable' + (focused ? ' focus' : '') },
+          { class: 'setting setting-tmdb focusable' + (focused ? ' focus' : '') + (r.disabled ? ' disabled' : '') },
           h('img', { class: 'tmdb-logo', attrs: { src: r.logo, alt: 'TMDB' } }),
           h(
             'div',
@@ -1061,11 +1078,12 @@ export class SettingsScreen extends MainScreen {
         )
       : h(
           'div',
-          { class: 'setting focusable' + (focused ? ' focus' : '') },
+          { class: 'setting focusable' + (focused ? ' focus' : '') + (r.disabled ? ' disabled' : '') },
           r.avatar ? avatarImage(r.avatar) : null,
           h('span', { class: 'ell', text: r.label }),
           h('span', { class: 'val ell', style: { maxWidth: '560px' }, text: r.value ?? '' }),
         );
+    if (r.disabled) line.setAttribute('aria-disabled', 'true');
     if (r.run) {
       line.addEventListener('mouseenter', () => {
         this.enterContent();
@@ -1489,21 +1507,24 @@ export class SettingsScreen extends MainScreen {
     void withLoading(tr('loading.import'), () => this.importConfigNow(text));
   }
 
+  private applyImportedPlayerPrefs(raw: unknown): void {
+    if (raw === undefined || raw === null) return;
+    const imported = importPlayerPrefs(raw);
+    if (Object.keys(imported).length > 0) {
+      this.ctx.savePrefs(imported);
+      if (imported.aspect) this.ctx.playback.setAspect(imported.aspect);
+      if (imported.videoPosition) this.ctx.playback.setVideoPosition(imported.videoPosition);
+      if (imported.theme) applyTheme(imported.theme);
+    }
+  }
+
   private importConfigNow(text: string): void {
     if (!this.ctx.core.raw.sensitive_allowed()) { this.ctx.toast(tr('profile.child_pin_required')); return; }
     try {
       this.ctx.dispatch({ type: 'import_config', json: text });
       try {
         const obj = JSON.parse(text) as { player_prefs?: unknown };
-        if (obj && typeof obj === 'object' && obj.player_prefs !== undefined) {
-          const imported = importPlayerPrefs(obj.player_prefs);
-          if (Object.keys(imported).length > 0) {
-            this.ctx.savePrefs(imported);
-            if (imported.aspect) this.ctx.playback.setAspect(imported.aspect);
-            if (imported.videoPosition) this.ctx.playback.setVideoPosition(imported.videoPosition);
-            if (imported.theme) applyTheme(imported.theme);
-          }
-        }
+        if (obj && typeof obj === 'object') this.applyImportedPlayerPrefs(obj.player_prefs);
       } catch { /* mantém apenas o importado pelo núcleo */ }
       // o arquivo pode trazer o áudio dos perfis: grava o estado do núcleo e reaplica no player
       this.ctx.persistUser();
@@ -1511,6 +1532,233 @@ export class SettingsScreen extends MainScreen {
       this.ctx.toast(tr('set.imported'));
     } catch (e) {
       this.ctx.toast(String(e instanceof Error ? e.message : e));
+    }
+  }
+
+  // ----------------------------------------------------------- backup nuvem
+
+  private cloudBackupRows(rows: Row[]): void {
+    const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
+    if (!relayUrl) {
+      rows.push({
+        label: tr('cloud_backup.title'),
+        value: tr('cloud_backup.disabled_badge'),
+        hint: tr('cloud_backup.no_server'),
+        disabled: true,
+        run: () => this.ctx.toast(tr('cloud_backup.no_server')),
+      });
+      rows.push({ label: tr('cloud_backup.no_server'), note: true });
+      return;
+    }
+    const meta = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
+    rows.push({ label: tr('cloud_backup.title'), note: true });
+    rows.push({
+      label: tr(meta ? 'cloud_backup.update' : 'cloud_backup.now'),
+      value: meta ? new Date(meta.updatedAt * 1000).toLocaleDateString() : undefined,
+      hint: tr('cloud_backup.warning'),
+      run: () => this.cloudBackupNow(),
+    });
+    if (meta) {
+      rows.push({
+        label: tr('cloud_backup.view_code'),
+        hint: tr('cloud_backup.warning'),
+        run: () => this.viewCloudBackupCode(),
+      });
+    }
+    rows.push({
+      label: tr('cloud_backup.restore'),
+      hint: tr('cloud_backup.restore_hint'),
+      run: () => this.restoreCloudBackup(),
+    });
+    rows.push({
+      label: tr('cloud_backup.delete'),
+      hint: tr('cloud_backup.delete_hint'),
+      run: () => this.deleteCloudBackup(),
+    });
+    rows.push({ label: tr('cloud_backup.warning'), note: true });
+  }
+
+  private cloudBackupErrorText(err: unknown): string {
+    if (err instanceof CloudBackupClientError && err.key) return tr(err.key);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/código de backup inválido/i.test(msg)) return tr('cloud_backup.invalid_code');
+    if (/código incorreto|adulterado/i.test(msg)) return tr('cloud_backup.bad_blob');
+    if (/grande demais/i.test(msg)) return tr('cloud_backup.too_large');
+    return msg;
+  }
+
+  private withMainProfilePin(then: () => void): void {
+    if (!this.ctx.core.raw.sensitive_allowed()) {
+      this.ctx.toast(tr('profile.child_pin_required'));
+      return;
+    }
+    const main = mainProfileOf(this.ctx.core.raw);
+    if (!main || !main.hasPin) {
+      then();
+      return;
+    }
+    this.ctx.modal.pin(tr('set.pin_unlock'), (pin) => {
+      const verifyMain = this.ctx.core.raw.verify_main_profile_pin;
+      const verifyCur = this.ctx.core.raw.verify_current_profile_access;
+      const ok = verifyMain
+        ? verifyMain.call(this.ctx.core.raw, pin)
+        : (verifyCur ? verifyCur.call(this.ctx.core.raw, main.id, pin) : false);
+      this.ctx.persistUser();
+      if (ok) {
+        window.setTimeout(() => then(), 0);
+        return;
+      }
+      return tr(this.ctx.core.raw.profile_pin_wait_seconds(main.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+    });
+  }
+
+  cloudBackupNow(): void {
+    const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin(() => {
+      const existing = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
+      void this.runCloudBackupSave(relayUrl, existing?.code ?? null);
+    });
+  }
+
+  private async runCloudBackupSave(relayUrl: string, existingCode: string | null): Promise<void> {
+    try {
+      const code = existingCode || this.ctx.core.raw.cloud_backup_generate?.();
+      if (!code || !this.ctx.core.raw.cloud_backup_seal) throw new Error(tr('profile.error'));
+      const savedCode = await withLoading(tr('cloud_backup.loading_save'), async () => {
+        const playerPrefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
+        const secretsJson = JSON.stringify(this.ctx.store.load<Secrets>('secrets', {}));
+        const sealed = JSON.parse(this.ctx.core.raw.cloud_backup_seal!(code, playerPrefsJson, secretsJson)) as CloudBackupSealResult;
+        await uploadCloudBackup(relayUrl, sealed.id, sealed.token, base64ToBytes(sealed.blob));
+        this.ctx.store.save('cloud_backup', { code: sealed.code, updatedAt: Math.floor(Date.now() / 1000) } as CloudBackupMeta);
+        return sealed.code;
+      });
+      this.ctx.toast(tr('cloud_backup.code_saved'));
+      this.refresh();
+      void this.showCloudBackupCodeModal(savedCode);
+    } catch (e) {
+      this.ctx.toast(this.cloudBackupErrorText(e));
+    }
+  }
+
+  viewCloudBackupCode(): void {
+    const meta = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
+    if (!meta) { this.ctx.toast(tr('common.none')); return; }
+    this.withMainProfilePin(() => { void this.showCloudBackupCodeModal(meta.code); });
+  }
+
+  private async showCloudBackupCodeModal(code: string): Promise<void> {
+    const qrSrc = await QRCode.toDataURL(code, { width: 280, margin: 3 }).catch(() => '');
+    const okBtn = h('span', { class: 'btn primary focusable focus', text: tr('common.ok') });
+    okBtn.addEventListener('click', () => this.ctx.modal.closeTop());
+    const el = h(
+      'div',
+      { class: 'modal' },
+      h('h2', { text: tr('cloud_backup.code_title') }),
+      h('div', { class: 'backup-code', text: code }),
+      qrSrc ? h('img', { class: 'backup-qr', attrs: { src: qrSrc, alt: tr('cloud_backup.code_title') } }) : null,
+      h('div', { class: 'warn', text: tr('cloud_backup.warning') }),
+      h('div', { class: 'btns', style: { marginTop: '18px' } }, okBtn),
+    );
+    this.ctx.modal.show({
+      el,
+      onKey: (k) => {
+        if (k === 'ok' || k === 'back') this.ctx.modal.closeTop();
+        return true;
+      },
+    });
+  }
+
+  restoreCloudBackup(): void {
+    const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin(() => {
+      this.ctx.modal.form(
+        tr('cloud_backup.restore'),
+        [{ key: 'code', label: tr('cloud_backup.code_label'), required: true }],
+        tr('common.ok'),
+        (v) => {
+          let parsed: CloudBackupParseResult;
+          try {
+            if (!this.ctx.core.raw.cloud_backup_parse) return tr('profile.error');
+            parsed = JSON.parse(this.ctx.core.raw.cloud_backup_parse(v.code)) as CloudBackupParseResult;
+          } catch {
+            return tr('cloud_backup.invalid_code');
+          }
+          void this.runCloudBackupRestore(relayUrl, parsed.id, parsed.code);
+        },
+        tr('cloud_backup.restore_hint') + ' ' + tr('cloud_backup.warning'),
+      );
+    });
+  }
+
+  private async runCloudBackupRestore(relayUrl: string, id: string, code: string): Promise<void> {
+    try {
+      await withLoading(tr('cloud_backup.loading_restore'), async () => {
+        if (!this.ctx.core.raw.cloud_backup_open) throw new Error(tr('profile.error'));
+        const bytes = await downloadCloudBackup(relayUrl, id);
+        const res = JSON.parse(this.ctx.core.raw.cloud_backup_open(code, bytesToBase64(bytes))) as CloudBackupOpenResult;
+        if (res.secrets && Object.keys(res.secrets).length > 0) {
+          const cur = this.ctx.store.load<Secrets>('secrets', {});
+          this.ctx.store.save('secrets', { ...cur, ...res.secrets });
+        }
+        this.applyImportedPlayerPrefs(res.player_prefs);
+        this.ctx.store.save('cloud_backup', { code, updatedAt: Math.floor(Date.now() / 1000) } as CloudBackupMeta);
+        if (Array.isArray(res.effects) && res.effects.length > 0) {
+          this.ctx.applyEffects?.(res.effects as Effect[]);
+        }
+        this.ctx.persistUser();
+        this.ctx.playback.applyAudio();
+      });
+      this.ctx.toast(tr('cloud_backup.restored'));
+      this.refresh();
+    } catch (e) {
+      this.ctx.toast(this.cloudBackupErrorText(e));
+    }
+  }
+
+  deleteCloudBackup(): void {
+    const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin(() => {
+      const meta = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
+      if (meta) {
+        this.ctx.modal.confirm(tr('cloud_backup.delete_confirm'), () => {
+          void this.runCloudBackupDelete(relayUrl, meta.code);
+        });
+        return;
+      }
+      this.ctx.modal.form(
+        tr('cloud_backup.delete'),
+        [{ key: 'code', label: tr('cloud_backup.code_label'), required: true }],
+        tr('common.remove'),
+        (v) => {
+          try {
+            if (!this.ctx.core.raw.cloud_backup_parse) return tr('profile.error');
+            const parsed = JSON.parse(this.ctx.core.raw.cloud_backup_parse(v.code)) as CloudBackupParseResult;
+            void this.runCloudBackupDelete(relayUrl, parsed.code);
+          } catch {
+            return tr('cloud_backup.invalid_code');
+          }
+        },
+        tr('cloud_backup.delete_hint'),
+      );
+    });
+  }
+
+  private async runCloudBackupDelete(relayUrl: string, code: string): Promise<void> {
+    try {
+      await withLoading(tr('cloud_backup.loading_delete'), async () => {
+        if (!this.ctx.core.raw.cloud_backup_token) throw new Error(tr('profile.error'));
+        const tok = JSON.parse(this.ctx.core.raw.cloud_backup_token(code)) as CloudBackupTokenResult;
+        await deleteCloudBackupRemote(relayUrl, tok.id, tok.token);
+        const cur = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
+        if (cur && cur.code === tok.code) this.ctx.store.remove('cloud_backup');
+      });
+      this.ctx.toast(tr('cloud_backup.deleted'));
+      this.refresh();
+    } catch (e) {
+      this.ctx.toast(this.cloudBackupErrorText(e));
     }
   }
 

@@ -9,7 +9,7 @@ import type { ImdbManager } from '../core/imdb';
 import type { EpgManager } from '../core/epg';
 import type { TmdbManager } from '../core/tmdb';
 import type { LogicalKey } from '../input/keys';
-import type { Item, Snapshot } from '../types';
+import type { Effect, Item, Snapshot } from '../types';
 import type { PlaybackController } from './playback';
 import type { ModalHost } from './modal';
 import type { TvRelay } from '../core/relay';
@@ -18,6 +18,7 @@ export type Route = 'home' | 'live' | 'movies' | 'series' | 'continue' | 'watche
 
 export interface Ctx {
   relay?: TvRelay;
+  relayUrl?: string;
   core: Core;
   store: Store;
   net: Net;
@@ -30,6 +31,7 @@ export interface Ctx {
   epg: EpgManager;
   snap(): Snapshot;
   dispatch(action: Record<string, unknown>): void;
+  applyEffects?(effects: Effect[]): void;
   go(route: Route): void;
   toast(text: string, ms?: number): void;
   offerUndo?(undo: () => void): void;

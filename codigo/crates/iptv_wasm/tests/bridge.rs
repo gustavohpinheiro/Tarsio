@@ -1851,3 +1851,83 @@ fn coord_done_por_episodio_suprime_progresso_anterior_e_aceita_marcacao_manual()
     e.set_progress(&ep_b2, 120, 1200, 1800);
     assert_eq!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"], 120);
 }
+
+#[test]
+fn cloud_backup_wasm_ida_e_volta_com_credenciais_pin_e_adulteracao() {
+    let mut e = Engine::new();
+    e.dispatch(
+        &json!({
+            "type": "add_source",
+            "source": {
+                "id": "m1", "name": "M3U", "kind": "m3u_url",
+                "url": "https://cdn.invalid/lista.m3u?password=segredo-url",
+                "username": null, "secret_ref": null, "user_agent": null, "refresh_hours": 1
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    e.dispatch(
+        &json!({
+            "type": "add_source",
+            "source": {
+                "id": "x1", "name": "Painel", "kind": "xtream",
+                "url": "http://painel.invalid:8080",
+                "username": "usuario", "secret_ref": "src:x1", "user_agent": null, "refresh_hours": 24
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    e.set_audio_prefs("default", &json!({"normalization": "night", "equalizer": "voice", "gainDb": 3}).to_string())
+        .unwrap();
+
+    let code = e.cloud_backup_generate();
+    let sealed_raw = e
+        .cloud_backup_seal(
+            &code,
+            r#"{"theme":"light","manualSkipSeconds":90}"#,
+            r#"{"src:x1":"senha-xtream"}"#,
+        )
+        .unwrap();
+    let sealed: Value = serde_json::from_str(&sealed_raw).unwrap();
+    let blob_b64 = sealed["blob"].as_str().unwrap().to_string();
+    assert!(!blob_b64.contains("senha-xtream"));
+    assert!(!blob_b64.contains("segredo-url"));
+
+    // Código errado e blob adulterado falham
+    let other_code = e.cloud_backup_generate();
+    let mut dst = Engine::new();
+    assert!(dst.cloud_backup_open(&other_code, &blob_b64).is_err());
+    let mut bad_bytes = blob_b64.as_bytes().to_vec();
+    let mid = bad_bytes.len() / 2;
+    bad_bytes[mid] = if bad_bytes[mid] == b'A' { b'B' } else { b'A' };
+    assert!(dst.cloud_backup_open(&code, std::str::from_utf8(&bad_bytes).unwrap()).is_err());
+
+    // Restauração em outro aparelho devolve segredos, player_prefs e áudio
+    let opened_raw = dst.cloud_backup_open(&code, &blob_b64).unwrap();
+    let opened: Value = serde_json::from_str(&opened_raw).unwrap();
+    assert_eq!(opened["secrets"]["src:x1"], "senha-xtream");
+    assert_eq!(opened["player_prefs"]["theme"], "light");
+    assert_eq!(opened["player_prefs"]["manualSkipSeconds"], 90);
+    assert_eq!(dst.audio_prefs("default").unwrap()["normalization"], "night");
+    let imported = opened["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|fx| fx["type"] == "config_imported")
+        .unwrap();
+    assert!(imported["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["secret_required"] == false));
+
+    // PIN do perfil principal funciona mesmo estando em outro perfil
+    dst.set_pin("1234", "").unwrap();
+    dst.set_profile_pin("default", "1234", "4321", true).unwrap();
+    dst.add_profile("ana", "Ana").unwrap();
+    dst.select_profile_with_pin("ana", "").unwrap();
+    assert!(!dst.verify_main_profile_pin("0000"));
+    assert!(dst.verify_main_profile_pin("4321"));
+}

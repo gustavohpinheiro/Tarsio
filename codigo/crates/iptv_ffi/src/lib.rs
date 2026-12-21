@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use iptv_app::i18n::{self, Lang};
 use iptv_app::{Action, Screen};
 use iptv_core::catchup::build_catchup_url;
+use iptv_core::cloud_backup;
 use iptv_core::config_export::{export_json, import_json, ConfigExport};
 use iptv_core::model::{CategoryKind, Programme, Source, SourceKind, StreamOptions};
 use iptv_core::secrets::secret_key_for_source;
@@ -3077,6 +3078,10 @@ impl Engine {
 
     pub fn verify_current_profile_access(&self, id: i64, pin: String) -> Res<bool> { Ok(self.rt.verify_current_profile_access(id, &pin)?) }
 
+    pub(crate) fn verify_main_profile_pin_inner(&self, pin: &str) -> Res<bool> {
+        Ok(self.rt.verify_main_profile_pin(pin)?)
+    }
+
     pub fn profile_pin_wait_seconds(&self, id: i64) -> Res<u64> { Ok(self.rt.read(|st| st.profile_pin_wait_seconds(id))?) }
 
     pub fn set_profile_pin(&self, id: i64, auth: String, new_pin: String, ask_on_open: bool) -> Res<()> {
@@ -3435,14 +3440,70 @@ impl Engine {
 
     /// Importação compartilhada com a fachada web: devolve também a lista de fontes para o efeito `config_imported`.
     pub(crate) fn import_config_with_sources(&self, json: String) -> Res<(ImportReport, Vec<serde_json::Value>)> {
-        let access_gate = lock(&self.access_gate);
-        self.require_sensitive()?;
-        let mut access_change = self.begin_access_change(false, access_gate)?;
         let cfg = import_json(&json).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;
+        let (report, imported, _) = self.import_config_doc(cfg, false)?;
+        Ok((report, imported))
+    }
+
+    pub(crate) fn cloud_backup_seal_json(&self, code: &str, player_prefs_json: &str) -> Res<String> {
+        self.require_sensitive()?;
+        let s = self.rt.snapshot();
+        let audio = self.rt.read(|st| st.audio_prefs_by_profile())?;
+        let player_prefs: Option<serde_json::Value> = if player_prefs_json.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(player_prefs_json).map_err(|e| FfiError::Invalid {
+                detail: format!("preferências inválidas: {e}"),
+            })?)
+        };
+        let cfg = ConfigExport::new_with_secrets(&s.sources, s.settings.to_preferences(), |src| {
+            let key = src
+                .secret_ref
+                .clone()
+                .unwrap_or_else(|| secret_key_for_source(&src.id));
+            self.rt.secrets().get(&key).ok().flatten()
+        })
+        .with_audio(audio)
+        .with_player_prefs(player_prefs);
+        let json = export_json(&cfg);
+        cloud_backup::seal_backup_json(code, json.as_bytes()).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })
+    }
+
+    pub(crate) fn cloud_backup_open_json(&self, code: &str, blob_b64: &str) -> Res<String> {
+        self.require_sensitive()?;
+        let bytes = cloud_backup::open_backup_base64(code, blob_b64).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FfiError::Invalid {
+            detail: "backup inválido (UTF-8)".into(),
+        })?;
+        let cfg = import_json(text).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })?;
+        let (_report, imported, player_prefs) = self.import_config_doc(cfg, true)?;
+        self.forget_web_caches();
+        Ok(serde_json::json!({
+            "effects": [{"type": "config_imported", "sources": imported}],
+            "player_prefs": player_prefs,
+        })
+        .to_string())
+    }
+
+    fn import_config_doc(
+        &self,
+        cfg: ConfigExport,
+        restore_secrets: bool,
+    ) -> Res<(ImportReport, Vec<serde_json::Value>, Option<serde_json::Value>)> {
+        let access_gate = lock(&self.access_gate);
+        self.require_sensitive()?;
+        let mut access_change = self.begin_access_change(false, access_gate)?;
         let mut needing = Vec::new();
         let mut imported = Vec::new();
+        let player_prefs = cfg.player_prefs.clone();
         let n = cfg.sources.len() as u32;
         self.rt
             .update_settings(|s| s.apply_preferences(&cfg.preferences));
@@ -3454,15 +3515,33 @@ impl Engine {
                 Err(e) => return Err(e),
             }
         }
-        for exported in cfg.sources {
-            let needs = exported.secret_required;
+        for mut exported in cfg.sources {
+            let secret = exported.secret.take().filter(|s| !s.is_empty());
+            let mut needs = exported.secret_required;
             let mut src = exported.into_source();
-            if needs && src.kind == SourceKind::Xtream {
-                src.secret_ref = Some(secret_key_for_source(&src.id));
-                needing.push(src.id.clone());
-            }
             if src.kind == SourceKind::M3uFile {
                 continue; // arquivos locais não são portáveis entre aparelhos
+            }
+            if src.kind == SourceKind::Xtream {
+                let key = secret_key_for_source(&src.id);
+                if restore_secrets {
+                    if let Some(pass) = secret {
+                        self.rt
+                            .secrets()
+                            .set(&key, &pass)
+                            .map_err(|e| FfiError::Store {
+                                detail: e.to_string(),
+                            })?;
+                        src.secret_ref = Some(key);
+                        needs = false;
+                    } else if needs {
+                        src.secret_ref = Some(key);
+                        needing.push(src.id.clone());
+                    }
+                } else if needs {
+                    src.secret_ref = Some(key);
+                    needing.push(src.id.clone());
+                }
             }
             imported.push(serde_json::json!({"id": src.id, "secret_required": needs}));
             self.rt.dispatch(Action::AddSource(src));
@@ -3474,6 +3553,7 @@ impl Engine {
                 sources_needing_password: needing,
             },
             imported,
+            player_prefs,
         ))
     }
 

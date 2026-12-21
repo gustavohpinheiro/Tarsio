@@ -91,3 +91,9 @@ O proxy encaminha consultas textuais diretamente ao TMDb sem cache de respostas 
 Os limites por minuto são 30 consultas interativas por IP por localidade e 600 globalmente; varreduras usam limites separados de 24 por IP por localidade e 200 globalmente; pedidos sem IP compartilham o limite de 5 consultas por minuto por localidade. Endereços IPv6 são agrupados por /64; respostas têm no máximo 1 MiB e retornam com `Cache-Control: no-store`. Confira as [cotas e preços atuais do D1](https://developers.cloudflare.com/d1/platform/pricing/) e do plano Workers antes de ativar. Para desligar o serviço, remova o segredo com `npx wrangler secret delete TMDB_API_KEY`; ele responderá 503.
 
 Prefira token v4 (Bearer): com chave v3 o parâmetro `api_key` integra a URL enviada ao TMDb, e ferramentas de observabilidade ou rastreamento podem registrar essa URL. Este produto usa a API do TMDB, mas não é endossado nem certificado pelo TMDB; verifique os termos de uso não comercial do TMDb.
+
+## Backup das configurações na nuvem
+
+Os endpoints `GET/PUT/DELETE /backup/:id` guardam blobs cifrados no aparelho em um banco D1 separado (`BACKUP_DB`). Crie o banco com `npx wrangler d1 create tarsio-backup`, preencha o `database_id` no `wrangler.local.toml` e aplique o esquema com `npx wrangler d1 migrations apply tarsio-backup --remote --config wrangler.local.toml` (usa `migrations_backup/`).
+
+O servidor nunca recebe dados legíveis nem o código completo: recebe apenas o identificador público de 11 caracteres, o hash SHA-256 do token de escrita (`Authorization: Bearer tbk....` em `PUT` e `DELETE`) e o blob opaco de até 1 MiB. Registros ficam protegidos contra substituição ou remoção sem o token correspondente e expiram após 180 dias sem acesso (prazo renovado ao regravar ou ler). Limites por IP: 30 leituras, 10 gravações/remoções e 5 pedidos sem IP por minuto por localidade.

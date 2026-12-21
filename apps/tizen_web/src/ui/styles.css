@@ -2629,3 +2629,28 @@ body.theme-light .mini-guide-row.focus {
   font-size: 19px;
   color: var(--muted);
 }
+.setting.disabled {
+  opacity: 0.55;
+}
+.backup-code {
+  font-family: monospace;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-align: center;
+  padding: 14px 18px;
+  margin: 14px 0;
+  background: var(--raised);
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  user-select: all;
+}
+.backup-qr {
+  display: block;
+  margin: 14px auto;
+  width: 260px;
+  height: 260px;
+  background: #ffffff;
+  border-radius: 8px;
+  padding: 8px;
+}

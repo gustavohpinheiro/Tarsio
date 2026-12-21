@@ -1530,6 +1530,10 @@ impl Engine {
         self.inner.verify_current_profile_access(id, pin)
     }
 
+    pub fn verify_main_profile_pin(&mut self, pin: &str) -> bool {
+        self.inner.verify_main_profile_pin(pin)
+    }
+
     pub fn unlock(&mut self, pin: &str) -> bool {
         self.inner.unlock(pin)
     }
@@ -1563,6 +1567,26 @@ impl Engine {
 
     pub fn export_config(&self) -> String {
         self.inner.export_config()
+    }
+
+    pub fn cloud_backup_generate(&self) -> String {
+        self.inner.cloud_backup_generate()
+    }
+
+    pub fn cloud_backup_parse(&self, code: &str) -> Result<String, JsError> {
+        self.inner.cloud_backup_parse(code).map_err(js)
+    }
+
+    pub fn cloud_backup_token(&self, code: &str) -> Result<String, JsError> {
+        self.inner.cloud_backup_token(code).map_err(js)
+    }
+
+    pub fn cloud_backup_seal(&self, code: &str, player_prefs_json: &str, secrets_json: &str) -> Result<String, JsError> {
+        self.inner.cloud_backup_seal(code, player_prefs_json, secrets_json).map_err(js)
+    }
+
+    pub fn cloud_backup_open(&mut self, code: &str, blob_b64: &str) -> Result<String, JsError> {
+        self.inner.cloud_backup_open(code, blob_b64).map_err(js)
     }
 
     /// Texto i18n do núcleo no idioma atual.

@@ -76,6 +76,12 @@ const GUARDED_METHODS: &[&str] = &[
     "set_profile_avatar",
     "set_anonymous",
     "verify_current_profile_access",
+    "verify_main_profile_pin",
+    "cloud_backup_generate",
+    "cloud_backup_parse",
+    "cloud_backup_token",
+    "cloud_backup_seal",
+    "cloud_backup_open",
     "audio_prefs",
     "set_audio_prefs",
     "migrate_audio_prefs",
@@ -1324,6 +1330,9 @@ impl Engine {
                 }
                 b(self.verify_current_profile_access(arg_pid(a, 0)?, arg_str(a, 1)).unwrap_or(false))
             }
+            "verify_main_profile_pin" => {
+                b(self.verify_main_profile_pin_inner(&arg_str(a, 0)).unwrap_or(false))
+            }
             "sensitive_allowed" => b(self.web_sensitive_allowed()),
             "unlock" => {
                 let ok = self.verify_pin(arg_str(a, 0)).unwrap_or(false);
@@ -1392,6 +1401,11 @@ impl Engine {
                 n(f64::from(self.rt.write(|st| st.migrate_audio_prefs(&legacy)).map_err(|e| e.to_string())?))
             }
             "export_config" => s(self.export_config().map_err(|e| e.to_string())?),
+            "cloud_backup_generate" => s(iptv_core::cloud_backup::generate_backup_code()),
+            "cloud_backup_parse" => s(iptv_core::cloud_backup::parse_backup_code_json(&arg_str(a, 0)).map_err(|e| e.to_string())?),
+            "cloud_backup_token" => s(iptv_core::cloud_backup::backup_token_json(&arg_str(a, 0)).map_err(|e| e.to_string())?),
+            "cloud_backup_seal" => s(self.cloud_backup_seal_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
+            "cloud_backup_open" => s(self.cloud_backup_open_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()

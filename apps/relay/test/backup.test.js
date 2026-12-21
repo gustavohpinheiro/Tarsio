@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+vi.mock('../public/index.html', () => ({ default: '<html></html>' }));
+vi.mock('../public/phone.js', () => ({ default: '' }));
+vi.mock('../public/protocol.js', () => ({ default: '' }));
+import worker from '../src/index.js';
+import { backup, cleanupBackup } from '../src/backup.js';
+import { BACKUP_TOUCH_WINDOW, BACKUP_TTL, MAX_BACKUP_BYTES, MIN_BACKUP_BYTES } from '../src/limits.js';
+
+function createDb(initialUsage = { rows: 0, bytes: 0 }) {
+  const rows = new Map();
+  const usage = { ...initialUsage };
+  return {
+    rows,
+    usage,
+    prepare(sql) {
+      const exec = (...args) => ({
+            async first() {
+              if (sql.startsWith('SELECT blob, expires_at FROM backups')) {
+                const row = rows.get(args[0]);
+                return row && row.expires_at > args[1] ? { blob: row.blob, expires_at: row.expires_at } : null;
+              }
+              if (sql.startsWith('SELECT token_hash, bytes FROM backups')) {
+                const row = rows.get(args[0]);
+                return row && row.expires_at > args[1] ? { token_hash: row.token_hash, bytes: row.bytes } : null;
+              }
+              if (sql.startsWith('SELECT token_hash, expires_at FROM backups')) {
+                const row = rows.get(args[0]);
+                return row ? { token_hash: row.token_hash, expires_at: row.expires_at } : null;
+              }
+              if (sql.startsWith('SELECT rows, bytes FROM backup_usage')) {
+                return { ...usage };
+              }
+              return null;
+            },
+            async run() {
+              if (sql.startsWith('DELETE FROM backups WHERE id = ? AND expires_at <= ?')) {
+                const row = rows.get(args[0]);
+                if (row && row.expires_at <= args[1]) {
+                  rows.delete(args[0]);
+                  usage.rows--;
+                  usage.bytes -= row.bytes;
+                }
+                return { meta: { changes: row ? 1 : 0 } };
+              }
+              if (sql.startsWith('DELETE FROM backups WHERE expires_at <= ?')) {
+                let changes = 0;
+                for (const [k, v] of rows.entries()) {
+                  if (v.expires_at <= args[0]) {
+                    rows.delete(k);
+                    usage.rows--;
+                    usage.bytes -= v.bytes;
+                    changes++;
+                  }
+                }
+                return { meta: { changes } };
+              }
+              if (sql.startsWith('DELETE FROM backups WHERE id = ? AND token_hash = ?')) {
+                const row = rows.get(args[0]);
+                if (row && row.token_hash === args[1]) {
+                  rows.delete(args[0]);
+                  usage.rows--;
+                  usage.bytes -= row.bytes;
+                  return { meta: { changes: 1 } };
+                }
+                return { meta: { changes: 0 } };
+              }
+              if (sql.startsWith('UPDATE backups SET expires_at = ?')) {
+                const row = rows.get(args[1]);
+                if (row && row.expires_at > args[2]) {
+                  row.expires_at = args[0];
+                  return { meta: { changes: 1 } };
+                }
+                return { meta: { changes: 0 } };
+              }
+              if (sql.startsWith('INSERT INTO backups')) {
+                const [id, token_hash, blob, bytes, updated_at, expires_at] = args;
+                const existing = rows.get(id);
+                if (!existing) {
+                  rows.set(id, { token_hash, blob: new Uint8Array(blob), bytes, updated_at, expires_at });
+                  usage.rows++;
+                  usage.bytes += bytes;
+                  return { meta: { changes: 1 } };
+                }
+                if (existing.token_hash === token_hash || existing.expires_at <= updated_at) {
+                  usage.bytes = usage.bytes - existing.bytes + bytes;
+                  rows.set(id, { token_hash, blob: new Uint8Array(blob), bytes, updated_at, expires_at });
+                  return { meta: { changes: 1 } };
+                }
+                return { meta: { changes: 0 } };
+              }
+              return { meta: { changes: 0 } };
+            },
+      });
+      return {
+        bind: (...args) => exec(...args),
+        first: () => exec().first(),
+        run: () => exec().run(),
+      };
+    },
+  };
+}
+
+function setup(initialUsage) {
+  const db = createDb(initialUsage);
+  const env = {
+    BACKUP_DB: db,
+    BACKUP_READ_LIMIT: { limit: vi.fn(async () => ({ success: true })) },
+    BACKUP_WRITE_LIMIT: { limit: vi.fn(async () => ({ success: true })) },
+    BACKUP_UNKNOWN_LIMIT: { limit: vi.fn(async () => ({ success: true })) },
+  };
+  return { env, db };
+}
+
+const VALID_ID = '23456789ABC';
+const VALID_TOKEN = 'tbk.' + 'A'.repeat(43);
+const OTHER_TOKEN = 'tbk.' + 'B'.repeat(43);
+const BLOB = new Uint8Array(80).fill(7);
+
+function req(method, id = VALID_ID, { origin = 'null', token = VALID_TOKEN, body = undefined, ip = '192.0.2.10', headers = {} } = {}) {
+  const h = { ...headers };
+  if (origin !== undefined) h.Origin = origin;
+  if (token) h.Authorization = `Bearer ${token}`;
+  if (ip) h['CF-Connecting-IP'] = ip;
+  return new Request(`https://relay.invalid/backup/${id}`, { method, headers: h, body });
+}
+
+beforeEach(() => {
+  if (!globalThis.crypto?.subtle) globalThis.crypto = webcrypto;
+});
+afterEach(() => vi.restoreAllMocks());
+
+describe('Cloud backup Worker', () => {
+  it('routes /backup/ through the main worker fetch handler and handles CORS preflight', async () => {
+    const { env } = setup();
+    const optTizen = await worker.fetch(req('OPTIONS', VALID_ID, { origin: 'null', token: null }), env);
+    expect(optTizen.status).toBe(204);
+    expect(optTizen.headers.get('Access-Control-Allow-Origin')).toBe('null');
+    expect(optTizen.headers.get('Access-Control-Allow-Methods')).toContain('PUT');
+
+    const optAndroid = await worker.fetch(req('OPTIONS', VALID_ID, { origin: 'https://appassets.androidplatform.net', token: null }), env);
+    expect(optAndroid.status).toBe(204);
+    expect(optAndroid.headers.get('Access-Control-Allow-Origin')).toBe('https://appassets.androidplatform.net');
+
+    const badOrigin = await worker.fetch(req('OPTIONS', VALID_ID, { origin: 'https://evil.invalid', token: null }), env);
+    expect(badOrigin.status).toBe(403);
+  });
+
+  it('stores, reads, updates with write token, and deletes encrypted blobs without logging content', async () => {
+    const { env, db } = setup();
+    const log = vi.spyOn(console, 'log');
+    const error = vi.spyOn(console, 'error');
+    const payload = new TextEncoder().encode('TSBK\x01' + 'secret-ciphertext-data'.repeat(5));
+
+    const putRes = await backup(req('PUT', VALID_ID, { body: payload }), env);
+    expect(putRes.status).toBe(200);
+    expect(db.rows.get(VALID_ID).token_hash).not.toContain(VALID_TOKEN);
+    expect(db.rows.get(VALID_ID).token_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const getRes = await backup(req('GET', VALID_ID, { token: null }), env);
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers.get('Content-Type')).toBe('application/octet-stream');
+    expect(new Uint8Array(await getRes.arrayBuffer())).toEqual(payload);
+
+    // Update with same token renews expiration and replaces blob
+    const payload2 = new Uint8Array(100).fill(9);
+    db.rows.get(VALID_ID).expires_at = Math.floor(Date.now() / 1000) + 100;
+    const updateRes = await backup(req('PUT', VALID_ID, { body: payload2 }), env);
+    expect(updateRes.status).toBe(200);
+    expect(db.rows.get(VALID_ID).expires_at).toBeGreaterThan(Math.floor(Date.now() / 1000) + BACKUP_TTL - 10);
+
+    const getRes2 = await backup(req('GET', VALID_ID, { token: null }), env);
+    expect(new Uint8Array(await getRes2.arrayBuffer())).toEqual(payload2);
+
+    // Delete with valid token
+    const delRes = await backup(req('DELETE', VALID_ID), env);
+    expect(delRes.status).toBe(200);
+    expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(404);
+    expect(log).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('rejects overwrite and delete with wrong or missing write token', async () => {
+    const { env } = setup();
+    expect((await backup(req('PUT', VALID_ID, { token: null, body: BLOB }), env)).status).toBe(401);
+    expect((await backup(req('PUT', VALID_ID, { body: BLOB }), env)).status).toBe(200);
+    expect((await backup(req('PUT', VALID_ID, { token: OTHER_TOKEN, body: BLOB }), env)).status).toBe(403);
+    expect((await backup(req('DELETE', VALID_ID, { token: OTHER_TOKEN }), env)).status).toBe(403);
+    expect((await backup(req('DELETE', VALID_ID, { token: 'bad' }), env)).status).toBe(401);
+    expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(200);
+  });
+
+  it('enforces size limits, valid backup IDs, and methods', async () => {
+    const { env } = setup();
+    expect((await backup(req('GET', 'bad-id!', { token: null }), env)).status).toBe(400);
+    expect((await backup(req('POST', VALID_ID, { body: BLOB }), env)).status).toBe(405);
+    expect((await backup(req('PUT', VALID_ID, { body: new Uint8Array(MIN_BACKUP_BYTES - 1) }), env)).status).toBe(400);
+    expect((await backup(req('PUT', VALID_ID, { body: new Uint8Array(MAX_BACKUP_BYTES + 1) }), env)).status).toBe(413);
+    expect((await backup(req('PUT', VALID_ID, { headers: { 'Content-Length': String(MAX_BACKUP_BYTES + 1) }, body: BLOB }), env)).status).toBe(413);
+  });
+
+  it('enforces per-IP read/write/unknown rate limits', async () => {
+    const { env } = setup();
+    env.BACKUP_WRITE_LIMIT.limit.mockResolvedValueOnce({ success: false });
+    expect((await backup(req('PUT', VALID_ID, { body: BLOB }), env)).status).toBe(429);
+
+    env.BACKUP_READ_LIMIT.limit.mockResolvedValueOnce({ success: false });
+    expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(429);
+
+    env.BACKUP_UNKNOWN_LIMIT.limit.mockResolvedValueOnce({ success: false });
+    expect((await backup(req('GET', VALID_ID, { token: null, ip: null }), env)).status).toBe(429);
+  });
+
+  it('handles 180-day inactivity expiration, sliding renewal on GET, and scheduled cleanup', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const { env, db } = setup();
+      expect((await backup(req('PUT', VALID_ID, { body: BLOB }), env)).status).toBe(200);
+      const initialExpiry = db.rows.get(VALID_ID).expires_at;
+
+      // Reading after the touch window extends expiration
+      vi.advanceTimersByTime((BACKUP_TOUCH_WINDOW + 10) * 1000);
+      expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(200);
+      expect(db.rows.get(VALID_ID).expires_at).toBeGreaterThan(initialExpiry);
+
+      // Reading past full TTL returns 404 and cleanup purges it
+      vi.advanceTimersByTime((BACKUP_TTL + 10) * 1000);
+      expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(404);
+      expect(db.rows.has(VALID_ID)).toBe(true);
+      await cleanupBackup(env);
+      expect(db.rows.has(VALID_ID)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces global storage bounds', async () => {
+    const { env } = setup({ rows: 200000, bytes: 1024 });
+    expect((await backup(req('PUT', VALID_ID, { body: BLOB }), env)).status).toBe(507);
+  });
+});

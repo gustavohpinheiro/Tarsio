@@ -58,6 +58,33 @@ namespace_id = "1005"
   limit = 5
   period = 60
 
-# Mantem crons = [] para limpar o cron ja publicado em conta existente, pois o Worker nao tem mais scheduled().
+[[d1_databases]]
+binding = "BACKUP_DB"
+database_name = "tarsio-backup"
+database_id = "REPLACE_WITH_BACKUP_D1_DATABASE_ID"
+migrations_dir = "migrations_backup"
+
+[[ratelimits]]
+name = "BACKUP_READ_LIMIT"
+namespace_id = "1008"
+  [ratelimits.simple]
+  limit = 30
+  period = 60
+
+[[ratelimits]]
+name = "BACKUP_WRITE_LIMIT"
+namespace_id = "1009"
+  [ratelimits.simple]
+  limit = 10
+  period = 60
+
+[[ratelimits]]
+name = "BACKUP_UNKNOWN_LIMIT"
+namespace_id = "1010"
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
+# Mantem crons = [] para limpar o cron ja publicado em conta existente, pois o Worker nao tem mais cron de TMDb.
 [triggers]
 crons = []

@@ -2536,3 +2536,75 @@ fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
     assert_eq!(call(&e2, "select_profile_with_pin", &format!(r#"["{active}","4321"]"#)), "u");
     assert_eq!(call(&e2, "verify_current_profile_access", &format!(r#"["{active}","4321"]"#)), "b1");
 }
+
+#[test]
+fn cloud_backup_fachada_web_preserva_cofre_nativo_e_respeita_pin_principal() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::default());
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), vault.clone(), "teste".into()).unwrap();
+    let srv = serve_http(|url| {
+        if url.contains("action=") {
+            "[]".into()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+    let xt = e
+        .add_source_xtream("Painel".into(), srv.clone(), "joao".into(), "segredo-cofre".into(), None, None)
+        .unwrap();
+    assert!(e.wait_idle(20_000));
+
+    let gen = call(&e, "cloud_backup_generate", "[]");
+    assert!(gen.starts_with('s'));
+    let code = gen[1..].to_string();
+
+    let seal_args = serde_json::to_string(&serde_json::json!([code, r#"{"theme":"light"}"#])).unwrap();
+    let sealed_reply = call(&e, "cloud_backup_seal", &seal_args);
+    assert!(sealed_reply.starts_with('s'), "{sealed_reply}");
+    let sealed: Value = serde_json::from_str(&sealed_reply[1..]).unwrap();
+    let blob_b64 = sealed["blob"].as_str().unwrap().to_string();
+
+    // Outro aparelho com cofre limpo
+    let dir2 = tempfile::tempdir().unwrap();
+    let vault2 = Arc::new(Vault::default());
+    let e2 = Engine::new(dir2.path().to_string_lossy().into_owned(), vault2.clone(), "teste".into()).unwrap();
+
+    // Código errado falha
+    let other_code = call(&e2, "cloud_backup_generate", "[]")[1..].to_string();
+    let bad_args = serde_json::to_string(&serde_json::json!([other_code, blob_b64])).unwrap();
+    assert!(call(&e2, "cloud_backup_open", &bad_args).starts_with('x'));
+
+    // Restauração salva a senha direto no cofre nativo e não a expõe para a página
+    let open_args = serde_json::to_string(&serde_json::json!([code, blob_b64])).unwrap();
+    let open_reply = call(&e2, "cloud_backup_open", &open_args);
+    assert!(open_reply.starts_with('s'), "{open_reply}");
+    assert!(!open_reply.contains("segredo-cofre"));
+    let opened: Value = serde_json::from_str(&open_reply[1..]).unwrap();
+    assert_eq!(opened["player_prefs"]["theme"], "light");
+    assert_eq!(opened["effects"][0]["type"], "config_imported");
+    assert_eq!(opened["effects"][0]["sources"][0]["id"], xt);
+    assert_eq!(opened["effects"][0]["sources"][0]["secret_required"], false);
+    assert_eq!(
+        iptv_ffi::SecretStore::get(&*vault2, iptv_core::secrets::secret_key_for_source(&xt))
+            .as_deref(),
+        Some("segredo-cofre")
+    );
+
+    // PIN do perfil principal funciona mesmo estando em outro perfil
+    let main_id = json(&e2, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e2, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e2, "set_profile_pin", &format!(r#"["{main_id}","1234","4321",true]"#)), "u");
+    assert_eq!(call(&e2, "add_profile", r#"["x","Ana"]"#), "u");
+    let ana_id = json(&e2, "profiles", "[]")["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Ana")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(call(&e2, "select_profile", &format!(r#"["{ana_id}"]"#)), "u");
+    assert_eq!(call(&e2, "verify_main_profile_pin", r#"["0000"]"#), "b0");
+    assert_eq!(call(&e2, "verify_main_profile_pin", r#"["4321"]"#), "b1");
+}

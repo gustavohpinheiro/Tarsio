@@ -641,6 +641,7 @@ export interface EngineApi {
   can_access_resume(id: string, seriesId: string): boolean;
   select_profile_with_pin(id: string, pin: string): void;
   verify_current_profile_access?(id: string, pin: string): boolean;
+  verify_main_profile_pin?(pin: string): boolean;
   profile_pin_wait_seconds(id: string): number;
   set_profile_pin(id: string, auth: string, pin: string, askOnOpen: boolean): void;
   configure_child(id: string, child: boolean, pin: string): void;
@@ -677,6 +678,11 @@ export interface EngineApi {
   settings_json(): string;
   sources_json(): string;
   export_config(): string;
+  cloud_backup_generate?(): string;
+  cloud_backup_parse?(code: string): string;
+  cloud_backup_token?(code: string): string;
+  cloud_backup_seal?(code: string, playerPrefsJson: string, secretsJson?: string): string;
+  cloud_backup_open?(code: string, blobBase64: string): string;
   t(key: string): string;
 }
 

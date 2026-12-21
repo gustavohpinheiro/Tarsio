@@ -41,7 +41,7 @@ import { dictate, voiceSupported } from '../input/dictation';
 import { CastClient, castItemEligible, type CastNotice } from '../core/cast';
 import { altUrlForItem } from '../core/altserver';
 import { withCastNotice, withVoiceNotice } from './voice-notice';
-import type { Item, PlayRequest, Snapshot, SourceRecord } from '../types';
+import type { Effect, Item, PlayRequest, Snapshot, SourceRecord } from '../types';
 import { AltOfferGate, enabledOnly, isListEnabled, nextVersion } from '../core/source-gate';
 import type { Ctx, Route, Screen } from './ctx';
 import { clear, h } from './dom';
@@ -1087,6 +1087,11 @@ export class App implements Ctx {
       return;
     }
     this.exec.execute(fx);
+    this.refresh();
+  }
+
+  applyEffects(effects: Effect[]): void {
+    this.exec.execute(effects);
     this.refresh();
   }
 

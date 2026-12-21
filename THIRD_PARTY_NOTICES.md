@@ -130,6 +130,7 @@ packages) is used only to develop and deploy it and is not distributed with the 
 | Package | Version | License |
 | --- | --- | --- |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
+| aead | 0.6.1 | MIT OR Apache-2.0 |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 |
 | askama | 0.16.1 | MIT OR Apache-2.0 |
 | askama_derive | 0.16.1 | MIT OR Apache-2.0 |
@@ -149,6 +150,8 @@ packages) is used only to develop and deploy it and is not distributed with the 
 | cc | 1.14.0 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
+| chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT |
+| cipher | 0.5.2 | MIT OR Apache-2.0 |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
 | codespan-reporting | 0.13.1 | Apache-2.0 |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT |
@@ -189,6 +192,7 @@ packages) is used only to develop and deploy it and is not distributed with the 
 | idna | 1.1.0 | MIT OR Apache-2.0 |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT |
+| inout | 0.2.6 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 |
 | libc | 0.2.191 | MIT OR Apache-2.0 |
@@ -205,6 +209,7 @@ packages) is used only to develop and deploy it and is not distributed with the 
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
 | plain | 0.2.3 | MIT/Apache-2.0 |
+| poly1305 | 0.9.1 | Apache-2.0 OR MIT |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
 | quick-xml | 0.42.0 | MIT |
@@ -267,6 +272,7 @@ packages) is used only to develop and deploy it and is not distributed with the 
 | uniffi_parse_rs | 0.33.0 | MPL-2.0 |
 | uniffi_pipeline | 0.33.0 | MPL-2.0 |
 | uniffi_udl | 0.33.0 | MPL-2.0 |
+| universal-hash | 0.6.1 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
 | ureq | 3.6.0 | MIT OR Apache-2.0 |
 | ureq-proto | 0.7.2 | MIT OR Apache-2.0 |

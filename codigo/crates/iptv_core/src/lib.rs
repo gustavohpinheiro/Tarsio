@@ -12,6 +12,7 @@ pub mod audio;
 pub mod avatar;
 pub mod catchup;
 pub mod categories;
+pub mod cloud_backup;
 pub mod source_selection;
 pub mod source_status;
 pub mod versions;

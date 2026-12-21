@@ -42,6 +42,9 @@ pub struct ExportedSource {
     pub refresh_hours: Option<u32>,
     /// A senha não foi exportada: o usuário precisa informá-la após importar.
     pub secret_required: bool,
+    /// Senha Xtream (preenchida apenas no backup cifrado na nuvem; nunca na exportação em texto claro).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
 }
 
 impl ExportedSource {
@@ -101,6 +104,9 @@ pub struct ConfigExport {
     /// (campo novo opcional: leitores antigos o ignoram).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_profiles: Vec<ExportedProfileAudio>,
+    /// Preferências da casca web (player/tema/idioma), preservadas no mesmo JSON de exportação.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_prefs: Option<serde_json::Value>,
 }
 
 const SENSITIVE_PARAMS: [&str; 6] = ["password", "pass", "pwd", "token", "secret", "apikey"];
@@ -163,6 +169,7 @@ impl ConfigExport {
                     secret_required: redacted
                         || s.kind == SourceKind::Xtream
                         || s.secret_ref.is_some(),
+                    secret: None,
                 }
             })
             .collect();
@@ -171,7 +178,50 @@ impl ConfigExport {
             sources,
             preferences,
             audio_profiles: Vec::new(),
+            player_prefs: None,
         }
+    }
+
+    /// Monta o documento para backup cifrado na nuvem, preservando credenciais de URL e senhas Xtream.
+    pub fn new_with_secrets(
+        sources: &[Source],
+        preferences: Preferences,
+        mut secret_of: impl FnMut(&Source) -> Option<String>,
+    ) -> Self {
+        let sources = sources
+            .iter()
+            .map(|s| {
+                let secret = if s.kind == SourceKind::Xtream {
+                    secret_of(s).filter(|v| !v.is_empty())
+                } else {
+                    None
+                };
+                ExportedSource {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    kind: s.kind,
+                    url: s.url.clone(),
+                    username: s.username.clone(),
+                    user_agent: s.user_agent.clone(),
+                    refresh_hours: s.refresh_hours,
+                    secret_required: s.kind == SourceKind::Xtream && secret.is_none(),
+                    secret,
+                }
+            })
+            .collect();
+        Self {
+            version: CONFIG_VERSION,
+            sources,
+            preferences,
+            audio_profiles: Vec::new(),
+            player_prefs: None,
+        }
+    }
+
+    /// Anexa preferências da casca web (somente objeto JSON válido).
+    pub fn with_player_prefs(mut self, player_prefs: Option<serde_json::Value>) -> Self {
+        self.player_prefs = player_prefs.filter(|v| v.is_object());
+        self
     }
 
     /// Acrescenta apenas perfis com áudio não neutro (perfis no padrão, inclusive infantis sem
