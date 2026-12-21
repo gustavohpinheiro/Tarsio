@@ -459,6 +459,29 @@ CREATE TABLE recommendation_watched_series (
 ) WITHOUT ROWID;
 ";
 
+/// Migração 18: gravações e agendamentos por perfil.
+const V18_GRAVACOES: &str = "
+CREATE TABLE recordings (
+    id               TEXT PRIMARY KEY,
+    profile_id       INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    source_id        TEXT NOT NULL,
+    channel_id       TEXT NOT NULL,
+    channel_name     TEXT NOT NULL,
+    program_title    TEXT,
+    started_at       INTEGER NOT NULL,
+    scheduled_end_at INTEGER,
+    duration_secs    INTEGER NOT NULL DEFAULT 0,
+    file_path        TEXT NOT NULL DEFAULT '',
+    size_bytes       INTEGER NOT NULL DEFAULT 0,
+    status           TEXT NOT NULL,
+    format           TEXT NOT NULL DEFAULT 'ts',
+    error            TEXT,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
+CREATE INDEX idx_recordings_profile ON recordings (profile_id, started_at DESC, created_at DESC);
+";
+
 /// Lista ordenada de migrações; a versão do esquema é o tamanho do prefixo aplicado.
 pub const MIGRATIONS: &[&str] = &[
     V1_CATALOGO,
@@ -478,6 +501,7 @@ pub const MIGRATIONS: &[&str] = &[
     V15_WEB_DUPS,
     V16_WEB_DUPS_NOTAS,
     V17_SERIES_ASSISTIDAS,
+    V18_GRAVACOES,
 ];
 
 /// Passos em Rust que rodam logo depois do SQL da migração de mesmo índice, na mesma transação.

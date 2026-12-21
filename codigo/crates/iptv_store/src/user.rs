@@ -273,6 +273,7 @@ impl Store {
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::child_policy_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::favorite_folders_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::audio_key(id)])?;
+        tx.execute("DELETE FROM settings WHERE key = ?1", [Self::recording_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [Self::profile_pin_throttle_key(id)])?;
         tx.execute("DELETE FROM settings WHERE key = ?1", [format!("profile.parent_throttle.{id}")])?;

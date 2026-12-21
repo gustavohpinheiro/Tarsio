@@ -35,6 +35,7 @@ pub mod netpolicy;
 pub mod playback;
 pub mod quality;
 pub mod recommendations;
+pub mod recording;
 pub mod resume;
 pub mod retry;
 pub mod search;
