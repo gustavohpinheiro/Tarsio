@@ -2767,3 +2767,160 @@ fn gravacao_na_fachada_web_espelha_wasm_guarded_pin_infantil_e_conexoes() {
     assert_eq!(call(&e2, "select_profile_with_pin", &format!(r#"["{active}","4321"]"#)), "u");
     assert_eq!(call(&e2, "recording_delete", r#"["rec_web_1"]"#), "b1");
 }
+
+#[test]
+fn fachada_web_conta_tarsio_guarda_chaves_no_cofre_e_exige_pin() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let vault1 = Arc::new(Vault::default());
+    let vault2 = Arc::new(Vault::default());
+    let src_engine = Engine::new(dir1.path().to_string_lossy().into_owned(), vault1.clone(), "teste".into()).unwrap();
+    let dst_engine = Engine::new(dir2.path().to_string_lossy().into_owned(), vault2.clone(), "teste".into()).unwrap();
+    let srv = serve_http(|url| {
+        if url.contains("action=") {
+            "[]".into()
+        } else {
+            r#"{"user_info":{"auth":1}}"#.into()
+        }
+    });
+    let xt = src_engine
+        .add_source_xtream("Painel".into(), srv, "u1".into(), "segredo-conta".into(), None, None)
+        .unwrap();
+    assert!(src_engine.wait_idle(20_000));
+    let created_reply = call(&src_engine, "account_tv_create", r#"["Joao.Ferreira","aurora vento montanha livro","Sala",1780000000,""]"#);
+    assert!(created_reply.starts_with('s'), "{created_reply}");
+    let created: Value = serde_json::from_str(&created_reply[1..]).unwrap();
+    // DEK nunca volta para o WebView em claro
+    assert!(created.get("dek_b64").is_none());
+    let rec_code = created["recovery_code"].as_str().unwrap().to_string();
+    let device_id = created["device_id"].as_str().unwrap().to_string();
+    let env_json = created["envelope"].to_string();
+    assert_eq!(call(&src_engine, "account_has_session", "[]"), "b1");
+    assert!(iptv_ffi::SecretStore::get(&*vault1, "account:session".to_string()).is_some());
+
+    let info: Value = serde_json::from_str(&call(&src_engine, "account_session_info", "[]")[1..]).unwrap();
+    assert_eq!(info["connected"], true);
+    assert!(info.get("dek_b64").is_none());
+    assert!(info.get("write_token").is_none());
+
+    let sealed_reply = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 2, 1780000050, r#"{"theme":"light"}"#, "{}", ""]).to_string());
+    assert!(sealed_reply.starts_with('s'), "{sealed_reply}");
+    let sealed: Value = serde_json::from_str(&sealed_reply[1..]).unwrap();
+    let blob_b64 = sealed["blob_b64"].as_str().unwrap().to_string();
+
+    // Segundo aparelho (Keystore próprio) entra pela senha, vincula aparelho, previsualiza e aplica
+    let unlock_reply = call(&dst_engine, "account_tv_unlock", &serde_json::json!(["joao.ferreira", "aurora vento montanha livro", env_json, ""]).to_string());
+    assert!(unlock_reply.starts_with('s'), "{unlock_reply}");
+    let unlocked: Value = serde_json::from_str(&unlock_reply[1..]).unwrap();
+    assert!(unlocked.get("dek_b64").is_none());
+
+    let bind_reply = call(&dst_engine, "account_tv_bind_device", &serde_json::json!([env_json, "", "", "Quarto", 1780000100, ""]).to_string());
+    assert!(bind_reply.starts_with('s'), "{bind_reply}");
+    let bound: Value = serde_json::from_str(&bind_reply[1..]).unwrap();
+    let env2_json = bound["envelope"].to_string();
+    assert_eq!(bound["index"]["devices"].as_array().unwrap().len(), 2);
+
+    let prev_reply = call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_b64, ""]).to_string());
+    assert!(prev_reply.starts_with('s'), "{prev_reply}");
+    let prev: Value = serde_json::from_str(&prev_reply[1..]).unwrap();
+    assert_eq!(prev["summary"]["sources_count"], 1);
+
+    let apply_reply = call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_b64, ""]).to_string());
+    assert!(apply_reply.starts_with('s'), "{apply_reply}");
+    let applied: Value = serde_json::from_str(&apply_reply[1..]).unwrap();
+    assert_eq!(applied["player_prefs"]["theme"], "light");
+    assert_eq!(
+        iptv_ffi::SecretStore::get(&*vault2, iptv_core::secrets::secret_key_for_source(&xt)).as_deref(),
+        Some("segredo-conta")
+    );
+
+    // Troca de senha e recuperação funcionam usando a DEK do Keystore
+    let rewrap_reply = call(&dst_engine, "account_tv_rewrap_password", &serde_json::json!([env2_json, "", "joao.ferreira", "outra senha quatro palavras", ""]).to_string());
+    assert!(rewrap_reply.starts_with('s'), "{rewrap_reply}");
+    let rewrap_env = serde_json::from_str::<Value>(&rewrap_reply[1..]).unwrap()["envelope"].to_string();
+    let rec_reply = call(&dst_engine, "account_tv_unlock_recovery", &serde_json::json!([rec_code, rewrap_env, ""]).to_string());
+    assert!(rec_reply.starts_with('s'), "{rec_reply}");
+
+    // PIN do perfil principal é exigido mesmo com perfil secundário ativo
+    let main_id = json(&dst_engine, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&dst_engine, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&dst_engine, "set_profile_pin", &format!(r#"["{main_id}","1234","4321",true]"#)), "u");
+    assert_eq!(call(&dst_engine, "add_profile", r#"["x","Ana"]"#), "u");
+    let ana_id = json(&dst_engine, "profiles", "[]")["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Ana")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(call(&dst_engine, "select_profile", &format!(r#"["{ana_id}"]"#)), "u");
+    assert!(call(&dst_engine, "account_session_auth", r#"["0000"]"#).starts_with('x'));
+    assert!(call(&dst_engine, "account_session_auth", r#"["4321"]"#).starts_with('s'));
+    assert!(call(&dst_engine, "account_session_clear", r#"["0000"]"#).starts_with('x'));
+    assert_eq!(call(&dst_engine, "account_session_clear", r#"["4321"]"#), "b1");
+    assert_eq!(call(&dst_engine, "account_has_session", "[]"), "b0");
+}
+
+#[test]
+fn fachada_web_conta_tarsio_e_monotonica_para_infantil_e_rotaciona_recuperacao() {
+    let dir1 = tempfile::tempdir().unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let vault1 = Arc::new(Vault::default());
+    let vault2 = Arc::new(Vault::default());
+    let src_engine = Engine::new(dir1.path().to_string_lossy().into_owned(), vault1, "teste".into()).unwrap();
+    let dst_engine = Engine::new(dir2.path().to_string_lossy().into_owned(), vault2, "teste".into()).unwrap();
+
+    // Cria perfil infantil Kids e perfil novo infantil NovoKids no aparelho origem
+    assert_eq!(call(&src_engine, "add_profile", r#"["k","Kids"]"#), "u");
+    assert_eq!(call(&src_engine, "add_profile", r#"["nk","NovoKids"]"#), "u");
+    let src_profs = json(&src_engine, "profiles", "[]");
+    let kids_id = src_profs["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["id"].as_str().unwrap().to_string();
+    let nk_id = src_profs["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "NovoKids").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&src_engine, "configure_child", &format!(r#"["{kids_id}",true,""]"#)), "u");
+    assert_eq!(call(&src_engine, "configure_child", &format!(r#"["{nk_id}",true,""]"#)), "u");
+
+    let created_reply = call(&src_engine, "account_tv_create", r#"["Clara.Ffi","livro vento oceano pedra","Sala",1780000000,""]"#);
+    assert!(created_reply.starts_with('s'), "{created_reply}");
+    let created: Value = serde_json::from_str(&created_reply[1..]).unwrap();
+    let device_id = created["device_id"].as_str().unwrap().to_string();
+    let old_code = created["recovery_code"].as_str().unwrap().to_string();
+    let env_json = created["envelope"].to_string();
+
+    // Rotação de código de recuperação na TV
+    let rot_reply = call(&src_engine, "account_tv_rotate_recovery", &serde_json::json!([env_json, "", ""]).to_string());
+    assert!(rot_reply.starts_with('s'), "{rot_reply}");
+    let rotated: Value = serde_json::from_str(&rot_reply[1..]).unwrap();
+    let new_code = rotated["recovery_code"].as_str().unwrap().to_string();
+    let next_env = rotated["envelope"].to_string();
+    assert_ne!(old_code, new_code);
+    assert!(call(&src_engine, "account_tv_unlock_recovery", &serde_json::json!([old_code, next_env, ""]).to_string()).starts_with('x'));
+    assert!(call(&src_engine, "account_tv_unlock_recovery", &serde_json::json!([new_code, next_env, ""]).to_string()).starts_with('s'));
+
+    let sealed_reply = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 2, 1780000050, "{}", "{}", ""]).to_string());
+    let blob_kids = serde_json::from_str::<Value>(&sealed_reply[1..]).unwrap()["blob_b64"].as_str().unwrap().to_string();
+
+    // Destino tem Kids adulto; ao aplicar gaveta infantil, Kids vira infantil e NovoKids nasce infantil
+    assert!(call(&dst_engine, "account_tv_unlock", &serde_json::json!(["clara.ffi", "livro vento oceano pedra", next_env, ""]).to_string()).starts_with('s'));
+    assert_eq!(call(&dst_engine, "add_profile", r#"["k2","Kids"]"#), "u");
+    let prev1 = serde_json::from_str::<Value>(&call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_kids, ""]).to_string())[1..]).unwrap();
+    assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "Kids"));
+    assert!(prev1["summary"]["child_restrictions_added"].as_array().unwrap().iter().any(|x| x == "NovoKids"));
+    assert!(call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_kids, ""]).to_string()).starts_with('s'));
+
+    let dst_profs1 = json(&dst_engine, "profiles", "[]");
+    assert_eq!(dst_profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+    assert_eq!(dst_profs1["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "NovoKids").unwrap()["child"], true);
+
+    // Origem tenta liberar Kids (child=false); destino mantém Kids infantil e avisa na confirmação
+    assert_eq!(call(&src_engine, "configure_child", &format!(r#"["{kids_id}",false,""]"#)), "u");
+    let sealed_unlock = call(&src_engine, "account_tv_seal_drawer", &serde_json::json!(["", device_id, "Sala", 3, 1780000080, "{}", "{}", ""]).to_string());
+    let blob_unlock = serde_json::from_str::<Value>(&sealed_unlock[1..]).unwrap()["blob_b64"].as_str().unwrap().to_string();
+
+    let prev2 = serde_json::from_str::<Value>(&call(&dst_engine, "account_tv_preview_drawer", &serde_json::json!(["", device_id, blob_unlock, ""]).to_string())[1..]).unwrap();
+    assert!(prev2["summary"]["child_unlock_ignored"].as_array().unwrap().iter().any(|x| x == "Kids"));
+    assert!(call(&dst_engine, "account_tv_apply_drawer", &serde_json::json!(["", device_id, blob_unlock, ""]).to_string()).starts_with('s'));
+    let dst_profs2 = json(&dst_engine, "profiles", "[]");
+    assert_eq!(dst_profs2["profiles"].as_array().unwrap().iter().find(|p| p["name"] == "Kids").unwrap()["child"], true);
+}

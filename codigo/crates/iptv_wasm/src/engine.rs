@@ -14,6 +14,7 @@ use iptv_app::sessions::SessionId;
 use iptv_app::settings::Settings;
 use iptv_app::state::{Notice, Screen};
 use iptv_app::Core;
+use iptv_core::account;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::cloud_backup;
 use iptv_core::config_export::{export_json, import_json, redact_url, ConfigExport};
@@ -7460,4 +7461,659 @@ impl Engine {
         effects.extend(extra);
         serde_json::to_string(&effects).map_err(|e| e.to_string())
     }
+
+    // ------------------------------------------------------------ Conta Tarsio (conhecimento zero)
+
+    fn cat_kind_label(kind: iptv_core::model::CategoryKind) -> &'static str {
+        match kind {
+            iptv_core::model::CategoryKind::Live => "live",
+            iptv_core::model::CategoryKind::Vod => "vod",
+            iptv_core::model::CategoryKind::Series => "series",
+        }
+    }
+
+    fn export_profile_favorites(&self, favs: &[String], keys: &HashMap<String, iptv_core::favorites::FavoriteKey>) -> Vec<account::DrawerProfileFavorite> {
+        favs.iter()
+            .map(|id| {
+                if let Some(&(kind, pos)) = self.store.by_id.get(id) {
+                    let (source_id, name) = match kind {
+                        Kind::Live => self.store.live.get(pos as usize).map(|c| (c.source_id.clone(), Some(c.name.clone()))).unwrap_or_default(),
+                        Kind::Vod => self.store.vod.get(pos as usize).map(|v| (v.source_id.clone(), Some(v.title.clone()))).unwrap_or_default(),
+                        Kind::Series => self.store.series.get(pos as usize).map(|s| (s.source_id.clone(), Some(s.title.clone()))).unwrap_or_default(),
+                    };
+                    account::DrawerProfileFavorite {
+                        source_id,
+                        kind: kind.name().to_string(),
+                        id: id.clone(),
+                        name,
+                    }
+                } else if let Some(k) = keys.get(id) {
+                    let name = match &k.identity {
+                        iptv_core::favorites::FavoriteIdentity::NameGroup { name, .. } => Some(name.clone()),
+                        iptv_core::favorites::FavoriteIdentity::Provider(_) => None,
+                    };
+                    account::DrawerProfileFavorite {
+                        source_id: k.source_id.clone(),
+                        kind: Self::cat_kind_label(k.kind).to_string(),
+                        id: id.clone(),
+                        name,
+                    }
+                } else {
+                    account::DrawerProfileFavorite {
+                        source_id: String::new(),
+                        kind: String::new(),
+                        id: id.clone(),
+                        name: None,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn export_drawer_profiles(&self) -> Vec<account::DrawerProfile> {
+        let mut out = Vec::with_capacity(self.user.profiles.len());
+        for p in &self.user.profiles {
+            let is_active = p.id == self.user.active_profile;
+            let (favs, keys): (&[String], &HashMap<String, iptv_core::favorites::FavoriteKey>) = if is_active {
+                (&self.user.favorites, &self.user.favorite_keys)
+            } else if let Some(pd) = self.user.profile_data.get(&p.id) {
+                (&pd.favorites, &pd.favorite_keys)
+            } else {
+                continue_empty_favs_pair();
+                (&[], &self.user.favorite_keys)
+            };
+            let _ = is_active;
+            let ask_pin_on_open = self.user.profile_pins.get(&p.id).is_some_and(|pin| pin.ask_on_open);
+            let favorites = if p.id == self.user.active_profile {
+                self.export_profile_favorites(&self.user.favorites, &self.user.favorite_keys)
+            } else if let Some(pd) = self.user.profile_data.get(&p.id) {
+                self.export_profile_favorites(&pd.favorites, &pd.favorite_keys)
+            } else {
+                Vec::new()
+            };
+            let _ = (favs, keys);
+            out.push(account::DrawerProfile {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                child: p.child,
+                ask_pin_on_open,
+                avatar: p.avatar.clone(),
+                audio: p.audio,
+                favorites,
+            });
+        }
+        out
+    }
+
+    fn find_drawer_profile_index(&self, dp: &account::DrawerProfile) -> Option<usize> {
+        let name = dp.name.trim();
+        let dp_id = dp.id.trim();
+        if name.is_empty() && dp_id.is_empty() {
+            return None;
+        }
+        self.user
+            .profiles
+            .iter()
+            .position(|p| (!name.is_empty() && p.name.eq_ignore_ascii_case(name)) || (!dp_id.is_empty() && p.id == dp_id))
+    }
+
+    fn apply_drawer_profiles(&mut self, incoming: &[account::DrawerProfile]) {
+        if incoming.is_empty() {
+            return;
+        }
+        self.ensure_profiles();
+        let providers: HashSet<String> = self
+            .core
+            .snapshot()
+            .sources
+            .iter()
+            .filter(|s| s.kind == SourceKind::Xtream)
+            .map(|s| s.id.clone())
+            .collect();
+
+        for dp in incoming {
+            let name = dp.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let target_id = self
+                .find_drawer_profile_index(dp)
+                .map(|i| self.user.profiles[i].id.clone());
+
+            let pid = if let Some(id) = target_id {
+                if let Some(p) = self.user.profiles.iter_mut().find(|p| p.id == id) {
+                    // Sincronização é monotônica: só restringe (adulto -> infantil), nunca libera.
+                    if dp.child {
+                        p.child = true;
+                    }
+                    if let Some(av) = &dp.avatar {
+                        if av.valid() {
+                            p.avatar = Some(av.clone());
+                        }
+                    }
+                    if !self.user.profile_pins.contains_key(&id) || id == self.user.active_profile {
+                        p.audio = dp.audio.filter(|a| !a.is_neutral());
+                    }
+                }
+                id
+            } else {
+                let mut new_id = if dp.id.trim().is_empty() {
+                    format!("p_{}", self.user.profiles.len() + 1)
+                } else {
+                    dp.id.trim().to_string()
+                };
+                if self.user.profiles.iter().any(|p| p.id == new_id) {
+                    new_id = format!("p_{}_{}", new_id, self.user.profiles.len() + 1);
+                }
+                let avatar = dp
+                    .avatar
+                    .as_ref()
+                    .filter(|a| a.valid())
+                    .cloned()
+                    .unwrap_or_else(iptv_core::avatar::Avatar::default_profile);
+                self.user.profiles.push(Profile {
+                    id: new_id.clone(),
+                    name: name.to_string(),
+                    child: dp.child,
+                    allowed: Vec::new(),
+                    avatar: Some(avatar),
+                    audio: dp.audio.filter(|a| !a.is_neutral()),
+                });
+                new_id
+            };
+
+            let next_favs: Vec<String> = dp
+                .favorites
+                .iter()
+                .map(|f| f.id.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut next_keys = HashMap::new();
+            for fav_id in &next_favs {
+                if let Some(k) = Self::favorite_key_for(&self.store, fav_id, &providers) {
+                    next_keys.insert(fav_id.clone(), k);
+                }
+            }
+            if pid == self.user.active_profile {
+                self.user.favorites = next_favs;
+                self.user.favorite_keys = next_keys;
+            } else {
+                let pd = self.user.profile_data.entry(pid).or_default();
+                pd.favorites = next_favs;
+                pd.favorite_keys = next_keys;
+            }
+        }
+        self.recommendation_revision += 1;
+    }
+
+    pub fn account_password_strength(&self, password: &str, username: &str) -> String {
+        let u = (!username.trim().is_empty()).then_some(username);
+        serde_json::to_string(&account::evaluate_password(password, u)).unwrap_or_default()
+    }
+
+    pub fn account_normalize_username(&self, username: &str) -> Result<String, String> {
+        account::normalize_username(username).map_err(|e| e.to_string())
+    }
+
+    pub fn account_derive_auth(&self, username: &str, password: &str) -> Result<String, String> {
+        let auth = account::derive_account_keys(username, password).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "account_id": auth.account_id,
+            "write_token": &*auth.write_token,
+        })
+        .to_string())
+    }
+
+    pub fn account_derive_recovery(&self, code: &str) -> Result<String, String> {
+        let rec = account::derive_recovery_keys(code).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "recovery_id": rec.recovery_id,
+            "recovery_token": &*rec.write_token,
+            "formatted_code": rec.formatted_code,
+        })
+        .to_string())
+    }
+
+    pub fn account_generate_drawer_id(&self) -> String {
+        account::generate_drawer_id()
+    }
+
+    pub fn account_create_bundle(
+        &self,
+        username: &str,
+        password: &str,
+        device_id: &str,
+        device_name: &str,
+        now_secs: i64,
+    ) -> Result<String, String> {
+        account::require_strong_password(password, Some(username)).map_err(|e| e.to_string())?;
+        let auth = account::derive_account_keys(username, password).map_err(|e| e.to_string())?;
+        let recovery_code = account::generate_recovery_code();
+        let rec = account::derive_recovery_keys(&recovery_code).map_err(|e| e.to_string())?;
+        let dek = account::generate_dek();
+
+        let did = if device_id.trim().is_empty() {
+            String::new()
+        } else {
+            device_id.trim().to_string()
+        };
+        let dname = device_name.trim().to_string();
+        let devices = if !did.is_empty() && !dname.is_empty() {
+            vec![account::AccountDevice {
+                id: did.clone(),
+                name: dname.clone(),
+                created_at: now_secs,
+                last_sync_at: now_secs,
+            }]
+        } else {
+            Vec::new()
+        };
+        let index = account::AccountIndex { v: 1, devices };
+        let envelope = account::create_account_envelope(&auth, &rec, &dek, &index).map_err(|e| e.to_string())?;
+        let dek_b64 = account::encode_dek_b64(&dek);
+        Ok(json!({
+            "account_id": auth.account_id,
+            "write_token": &*auth.write_token,
+            "recovery_code": recovery_code,
+            "recovery_id": rec.recovery_id,
+            "recovery_token": &*rec.write_token,
+            "envelope": envelope,
+            "index": index,
+            "dek_b64": &*dek_b64,
+        })
+        .to_string())
+    }
+
+    pub fn account_unlock_password(
+        &self,
+        username: &str,
+        password: &str,
+        envelope_json: &str,
+    ) -> Result<String, String> {
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let auth = account::derive_account_keys(username, password).map_err(|e| e.to_string())?;
+        let (dek, index) = account::open_envelope_with_password(&auth, &env).map_err(|e| e.to_string())?;
+        let dek_b64 = account::encode_dek_b64(&dek);
+        Ok(json!({
+            "account_id": auth.account_id,
+            "write_token": &*auth.write_token,
+            "dek_b64": &*dek_b64,
+            "index": index,
+            "envelope": env,
+        })
+        .to_string())
+    }
+
+    pub fn account_unlock_recovery(&self, code: &str, envelope_json: &str) -> Result<String, String> {
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let rec = account::derive_recovery_keys(code).map_err(|e| e.to_string())?;
+        let (dek, index) = account::open_envelope_with_recovery(&rec, &env).map_err(|e| e.to_string())?;
+        let dek_b64 = account::encode_dek_b64(&dek);
+        Ok(json!({
+            "recovery_id": rec.recovery_id,
+            "recovery_token": &*rec.write_token,
+            "formatted_code": rec.formatted_code,
+            "dek_b64": &*dek_b64,
+            "index": index,
+            "envelope": env,
+        })
+        .to_string())
+    }
+
+    pub fn account_rewrap_password(
+        &self,
+        envelope_json: &str,
+        dek_b64: &str,
+        new_username: &str,
+        new_password: &str,
+    ) -> Result<String, String> {
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        account::require_strong_password(new_password, Some(new_username)).map_err(|e| e.to_string())?;
+        let new_auth = account::derive_account_keys(new_username, new_password).map_err(|e| e.to_string())?;
+        let next_env = account::rewrap_envelope_password(&env, &dek, &new_auth).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "new_account_id": new_auth.account_id,
+            "new_write_token": &*new_auth.write_token,
+            "envelope": next_env,
+        })
+        .to_string())
+    }
+
+    pub fn account_seal_index(&self, envelope_json: &str, dek_b64: &str, index_json: &str) -> Result<String, String> {
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let index: account::AccountIndex = serde_json::from_str(index_json).map_err(|e| format!("índice inválido: {e}"))?;
+        let next_env = account::update_envelope_index(&env, &dek, &index).map_err(|e| e.to_string())?;
+        serde_json::to_string(&next_env).map_err(|e| e.to_string())
+    }
+
+    pub fn account_rotate_recovery(&self, envelope_json: &str, dek_b64: &str) -> Result<String, String> {
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let recovery_code = account::generate_recovery_code();
+        let rec = account::derive_recovery_keys(&recovery_code).map_err(|e| e.to_string())?;
+        let next_env = account::rewrap_envelope_recovery(&env, &dek, &rec).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "recovery_code": recovery_code,
+            "new_recovery_id": rec.recovery_id,
+            "new_recovery_token": &*rec.write_token,
+            "envelope": next_env,
+        })
+        .to_string())
+    }
+
+    pub fn account_seal_drawer(&self, dek_b64: &str, drawer_id: &str, payload_json: &str) -> Result<String, String> {
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let payload: account::DrawerPayload = serde_json::from_str(payload_json).map_err(|e| format!("gaveta inválida: {e}"))?;
+        account::seal_drawer_base64(&dek, drawer_id, &payload).map_err(|e| e.to_string())
+    }
+
+    pub fn account_open_drawer(&self, dek_b64: &str, drawer_id: &str, blob_b64: &str) -> Result<String, String> {
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        serde_json::to_string(&payload).map_err(|e| e.to_string())
+    }
+
+    pub fn account_transfer_drawer(
+        &self,
+        target_json: &str,
+        source_json: &str,
+        scope_json: &str,
+        now_secs: i64,
+    ) -> Result<String, String> {
+        let target: account::DrawerPayload = serde_json::from_str(target_json).map_err(|e| format!("destino inválido: {e}"))?;
+        let source: account::DrawerPayload = serde_json::from_str(source_json).map_err(|e| format!("origem inválida: {e}"))?;
+        let scope: account::TransferScope = serde_json::from_str(scope_json).map_err(|e| format!("escopo inválido: {e}"))?;
+        let next = account::transfer_drawer(&target, &source, &scope, now_secs);
+        serde_json::to_string(&next).map_err(|e| e.to_string())
+    }
+
+    pub fn account_send_source_to_drawer(
+        &self,
+        target_json: &str,
+        source_export_json: &str,
+        now_secs: i64,
+    ) -> Result<String, String> {
+        let target: account::DrawerPayload = serde_json::from_str(target_json).map_err(|e| format!("destino inválido: {e}"))?;
+        let src: iptv_core::config_export::ExportedSource = serde_json::from_str(source_export_json).map_err(|e| format!("fonte inválida: {e}"))?;
+        let next = account::send_source_to_drawer(&target, src, now_secs);
+        serde_json::to_string(&next).map_err(|e| e.to_string())
+    }
+
+    pub fn account_resolve_conflict(
+        &self,
+        local_clock: u64,
+        local_dirty: bool,
+        remote_version: u64,
+        remote_clock: u64,
+        last_synced_version: u64,
+    ) -> String {
+        match account::resolve_drawer_conflict(local_clock, local_dirty, remote_version, remote_clock, last_synced_version) {
+            account::ConflictResolution::InSync => "in_sync",
+            account::ConflictResolution::PushLocal => "push_local",
+            account::ConflictResolution::RemoteChangedNeedsConfirmation => "remote_changed_needs_confirmation",
+            account::ConflictResolution::RemoteWinsLocalDiscarded => "remote_wins_local_discarded",
+            account::ConflictResolution::LocalWinsPush => "local_wins_push",
+        }
+        .to_string()
+    }
+
+    fn export_tv_drawer_payload(
+        &self,
+        device_id: &str,
+        device_name: &str,
+        logical_clock: u64,
+        updated_at: i64,
+        player_prefs_json: &str,
+        secrets_json: &str,
+    ) -> Result<account::DrawerPayload, String> {
+        let secrets: HashMap<String, String> = if secrets_json.trim().is_empty() {
+            HashMap::new()
+        } else {
+            serde_json::from_str(secrets_json).map_err(|e| format!("segredos inválidos: {e}"))?
+        };
+        let player_prefs: Option<Value> = if player_prefs_json.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(player_prefs_json).map_err(|e| format!("preferências inválidas: {e}"))?)
+        };
+        let snap = self.core.snapshot();
+        let audio = self
+            .user
+            .profiles
+            .iter()
+            .filter_map(|p| p.audio.filter(|a| !a.is_neutral()).map(|a| (p.name.clone(), a)));
+        let config = ConfigExport::new_with_secrets(&snap.sources, snap.settings.to_preferences(), |s| {
+            s.secret_ref
+                .as_deref()
+                .and_then(|k| secrets.get(k).cloned())
+                .or_else(|| secrets.get(&format!("src:{}", s.id)).cloned())
+        })
+        .with_audio(audio)
+        .with_player_prefs(player_prefs);
+        let profiles = self.export_drawer_profiles();
+        Ok(account::DrawerPayload {
+            v: 1,
+            device_id: device_id.to_string(),
+            device_name: device_name.to_string(),
+            logical_clock,
+            updated_at,
+            config,
+            profiles,
+        })
+    }
+
+    pub fn account_tv_create(
+        &mut self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+        now_secs: i64,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        let clean_name = device_name.trim();
+        if clean_name.is_empty() {
+            return Err("nome do aparelho obrigatório".into());
+        }
+        let device_id = account::generate_drawer_id();
+        self.account_create_bundle(username, password, &device_id, clean_name, now_secs)
+            .map(|raw| {
+                let mut v: Value = serde_json::from_str(&raw).unwrap_or_default();
+                v["device_id"] = Value::String(device_id);
+                v["device_name"] = Value::String(clean_name.to_string());
+                v.to_string()
+            })
+    }
+
+    pub fn account_tv_unlock(
+        &mut self,
+        username: &str,
+        password: &str,
+        envelope_json: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        self.account_unlock_password(username, password, envelope_json)
+    }
+
+    pub fn account_tv_unlock_recovery(
+        &mut self,
+        code: &str,
+        envelope_json: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        self.account_unlock_recovery(code, envelope_json)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn account_tv_seal_drawer(
+        &mut self,
+        dek_b64: &str,
+        drawer_id: &str,
+        device_name: &str,
+        logical_clock: u64,
+        updated_at: i64,
+        player_prefs_json: &str,
+        secrets_json: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let payload = self.export_tv_drawer_payload(drawer_id, device_name, logical_clock, updated_at, player_prefs_json, secrets_json)?;
+        let blob_b64 = account::seal_drawer_base64(&dek, drawer_id, &payload).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "blob_b64": blob_b64,
+            "payload": payload,
+        })
+        .to_string())
+    }
+
+    pub fn account_tv_preview_drawer(
+        &mut self,
+        dek_b64: &str,
+        drawer_id: &str,
+        blob_b64: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        let cur_sources: HashSet<String> = self.core.snapshot().sources.iter().map(|s| s.id.clone()).collect();
+        let added = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && !cur_sources.contains(&s.id)).count();
+        let updated = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && cur_sources.contains(&s.id)).count();
+        let fav_count: usize = payload.profiles.iter().map(|p| p.favorites.len()).sum();
+        let mut child_restrictions_added: Vec<String> = Vec::new();
+        let mut child_unlock_ignored: Vec<String> = Vec::new();
+        let mut pin_profiles_unchanged: Vec<String> = Vec::new();
+        for dp in &payload.profiles {
+            let name = dp.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(existing) = self.find_drawer_profile_index(dp).map(|i| &self.user.profiles[i]) {
+                if dp.child && !existing.child {
+                    child_restrictions_added.push(existing.name.clone());
+                } else if !dp.child && existing.child {
+                    child_unlock_ignored.push(existing.name.clone());
+                }
+                if self.user.profile_pins.contains_key(&existing.id) {
+                    pin_profiles_unchanged.push(existing.name.clone());
+                }
+            } else if dp.child {
+                child_restrictions_added.push(name.to_string());
+            }
+        }
+        Ok(json!({
+            "payload": payload,
+            "summary": {
+                "device_id": payload.device_id,
+                "device_name": payload.device_name,
+                "logical_clock": payload.logical_clock,
+                "updated_at": payload.updated_at,
+                "sources_count": payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile).count(),
+                "sources_added": added,
+                "sources_updated": updated,
+                "profiles_count": payload.profiles.len(),
+                "favorites_count": fav_count,
+                "child_restrictions_added": child_restrictions_added,
+                "child_unlock_ignored": child_unlock_ignored,
+                "pin_profiles_unchanged": pin_profiles_unchanged,
+            }
+        })
+        .to_string())
+    }
+
+    pub fn account_tv_apply_drawer(
+        &mut self,
+        dek_b64: &str,
+        drawer_id: &str,
+        blob_b64: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| e.to_string())?;
+        let applied = self.apply_imported_config(payload.config, true)?;
+        self.apply_drawer_profiles(&payload.profiles);
+        Ok(json!({
+            "effects": applied.effects,
+            "secrets": applied.secrets,
+            "player_prefs": applied.player_prefs,
+            "logical_clock": payload.logical_clock,
+            "updated_at": payload.updated_at,
+            "device_name": payload.device_name,
+        })
+        .to_string())
+    }
+
+    pub fn account_tv_rewrap_password(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        new_username: &str,
+        new_password: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        self.account_rewrap_password(envelope_json, dek_b64, new_username, new_password)
+    }
+
+    pub fn account_tv_rotate_recovery(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        self.account_rotate_recovery(envelope_json, dek_b64)
+    }
+
+    pub fn account_tv_bind_device(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        device_id: &str,
+        device_name: &str,
+        now_secs: i64,
+        pin: &str,
+    ) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| format!("envelope inválido: {e}"))?;
+        let dek = account::decode_dek_b64(dek_b64).map_err(|e| e.to_string())?;
+        let mut index = account::open_index(&dek, &env.index).map_err(|e| e.to_string())?;
+        let clean_name = device_name.trim();
+        if clean_name.is_empty() {
+            return Err("nome do aparelho obrigatório".into());
+        }
+        let effective_id = if device_id.trim().is_empty() {
+            account::generate_drawer_id()
+        } else {
+            device_id.trim().to_string()
+        };
+        if let Some(d) = index.devices.iter_mut().find(|d| d.id == effective_id) {
+            d.name = clean_name.to_string();
+            d.last_sync_at = now_secs;
+        } else {
+            index.devices.push(account::AccountDevice {
+                id: effective_id.clone(),
+                name: clean_name.to_string(),
+                created_at: now_secs,
+                last_sync_at: now_secs,
+            });
+        }
+        let next_env = account::update_envelope_index(&env, &dek, &index).map_err(|e| e.to_string())?;
+        Ok(json!({
+            "envelope": next_env,
+            "index": index,
+            "device_id": effective_id,
+            "device_name": clean_name,
+        })
+        .to_string())
+    }
 }
+
+#[inline]
+fn continue_empty_favs_pair() {}

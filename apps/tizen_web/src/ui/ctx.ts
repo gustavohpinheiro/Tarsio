@@ -47,6 +47,7 @@ export interface Ctx {
   setAudio(audio: import('../core/audio').AudioPrefs): void;
   nowSec(): number;
   persistUser(): void;
+  withSuppressedAccountDirty?(fn: () => void): void;
   /** Uma fonte foi removida: esquece estados por fonte da casca (ex.: aviso de servidor alternativo). */
   sourceRemoved?(id: string): void;
   unlockPin(pin: string): boolean;

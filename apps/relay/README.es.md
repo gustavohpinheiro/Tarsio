@@ -83,3 +83,15 @@ El proxy de TMDb reenvía consultas sin almacenar caché de respuestas en D1 y g
 ## Integridad de la página del teléfono
 
 `public/index.html` fija el hash SRI (sha384) de `protocol.js` y `phone.js`. Al cambiar cualquiera de esos archivos, vuelve a calcular el hash (por ejemplo, `openssl dgst -sha384 -binary public/protocol.js | openssl base64 -A`) y actualiza el atributo `integrity`; `npm test` (`test/integrity.test.js`) falla si no coinciden. Nunca publiques si esa prueba falla: el navegador rechazará el módulo y la página del teléfono dejará de funcionar.
+
+## Cuentas sin contraseña guardada y varias TVs
+
+Sobre la misma base D1 `BACKUP_DB` (`migrations_backup/0003_account_drawers.sql`), las rutas `/backup/:accountId`, `/backup/:id/rotate`, `/backup/:accountId/:drawerId` y `/backup/:accountId/:drawerId/history` almacenan sobres cifrados (hasta 128 KiB), cajones por TV (hasta 600 KiB cada uno, límite de 8 MiB y 20 cajones por cuenta) e historial de 30 días (hasta 10 versiones), usando `db.batch([...])` transaccional en borrados, rotaciones y grabaciones. Nota de despliegue: la migración `0003_account_drawers.sql` se editó en la revisión (`fail_count`) porque nunca se aplicó todavía — **aplicar solo en D1 nuevo** (sin `0003` previa). Protección contra fuerza bruta: respuesta idéntica (`404`), piso temporal mínimo (`25 ms`), límites diarios por IP (`120` lecturas y `25` fallos por IP/día) y desaceleración global aplicada solo en errores (máximo `2000 ms`, nunca en respuestas exitosas). Los orígenes CORS del panel se configuran vía `PAINEL_ORIGINS`.
+
+### Por qué el servidor no guarda contraseñas ni datos legibles
+
+- **Modelo frente a ataques offline:** el cliente deriva localmente (`Argon2id` `32 MiB`, `t = 3`, `p = 1` sobre contraseña en **NFC** + `HKDF-SHA256`) la dirección de la cuenta, la KEK y el token de escritura. Quien tenga el banco D1 completo puede probar `(usuario, contraseña)` offline; la protección se basa en contraseñas fuertes obligatorias y Argon2id.
+- **Datos cifrados y metadatos técnicos:** el servidor guarda blobs cifrados (`XChaCha20-Poly1305`) más metadatos técnicos sin cifrar en D1: fechas (`updated_at`, `expires_at`, `replaced_at` en historial), tamaños (`bytes`), versiones/reloj lógico (`version`, `logical_clock`) y los cajones registrados por cuenta.
+- **IP en claro, logs de plataforma y HMAC diario:** el Worker recibe la IP en claro en el borde; el limitador por minuto la usa transitoriamente en memoria; D1 conserva solo un **HMAC-SHA256** diario (IPv4 o `/48` IPv6), eliminado **al día siguiente (UTC)**; Cloudflare puede mantener logs propios según su política.
+- **Borrado activo y Time Travel:** las cuentas caducan tras **180 días** sin uso (**30 días** en historial), y el borrado por el titular es inmediato en la base activa, aunque Cloudflare puede retener copias de recuperación (**Time Travel de D1**) durante algunos días.
+- **Pérdida irreversible y contacto:** perder la contraseña y el código de 128 bits supone perder los datos. Contacto del responsable: GitHub Issues o Security Advisory privado en el repositorio del proyecto.

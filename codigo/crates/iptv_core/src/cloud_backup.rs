@@ -197,6 +197,120 @@ fn build_aad(header: &[u8], backup_id: &str) -> Vec<u8> {
     aad
 }
 
+fn encrypt_tsbk(enc_master: &[u8; 32], aad_id: &str, payload: &[u8]) -> Result<Vec<u8>, CloudBackupError> {
+    let mut blob_salt = [0u8; SALT_LEN];
+    let mut nonce = [0u8; NONCE_LEN];
+    rand::rng().fill_bytes(&mut blob_salt);
+    rand::rng().fill_bytes(&mut nonce);
+
+    let aead_key = derive_aead_key(enc_master, &blob_salt);
+    let mut header = [0u8; HEADER_LEN];
+    header[..4].copy_from_slice(&BLOB_MAGIC);
+    header[4] = BLOB_VERSION;
+    header[5..5 + SALT_LEN].copy_from_slice(&blob_salt);
+    header[5 + SALT_LEN..].copy_from_slice(&nonce);
+
+    let aad = build_aad(&header, aad_id);
+    let cipher = XChaCha20Poly1305::new((&*aead_key).into());
+    let ciphertext = cipher
+        .encrypt(
+            (&nonce).into(),
+            Payload {
+                msg: payload,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CloudBackupError::InvalidBlob)?;
+
+    let mut blob = Vec::with_capacity(HEADER_LEN + ciphertext.len());
+    blob.extend_from_slice(&header);
+    blob.extend_from_slice(&ciphertext);
+    if blob.len() > MAX_BACKUP_BYTES {
+        return Err(CloudBackupError::BlobTooLarge {
+            size: blob.len(),
+            max: MAX_BACKUP_BYTES,
+        });
+    }
+    Ok(blob)
+}
+
+fn decrypt_tsbk(enc_master: &[u8; 32], aad_id: &str, blob: &[u8]) -> Result<Vec<u8>, CloudBackupError> {
+    if blob.len() > MAX_BACKUP_BYTES {
+        return Err(CloudBackupError::BlobTooLarge {
+            size: blob.len(),
+            max: MAX_BACKUP_BYTES,
+        });
+    }
+    if blob.len() < MIN_BLOB_BYTES || blob[..4] != BLOB_MAGIC || blob[4] != BLOB_VERSION {
+        return Err(CloudBackupError::InvalidBlob);
+    }
+    let mut blob_salt = [0u8; SALT_LEN];
+    let mut nonce = [0u8; NONCE_LEN];
+    blob_salt.copy_from_slice(&blob[5..5 + SALT_LEN]);
+    nonce.copy_from_slice(&blob[5 + SALT_LEN..HEADER_LEN]);
+
+    let aead_key = derive_aead_key(enc_master, &blob_salt);
+    let aad = build_aad(&blob[..HEADER_LEN], aad_id);
+    let cipher = XChaCha20Poly1305::new((&*aead_key).into());
+    cipher
+        .decrypt(
+            (&nonce).into(),
+            Payload {
+                msg: &blob[HEADER_LEN..],
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CloudBackupError::DecryptFailed)
+}
+
+/// Comprime (gzip) e cifra `plaintext` no formato `TSBK\x01` usando uma chave mestra de 32 bytes.
+pub fn seal_with_master_key(enc_master: &[u8; 32], aad_id: &str, plaintext: &[u8]) -> Result<Vec<u8>, CloudBackupError> {
+    if plaintext.len() > MAX_CONFIG_BYTES {
+        return Err(CloudBackupError::PlaintextTooLarge {
+            size: plaintext.len(),
+            max: MAX_CONFIG_BYTES,
+        });
+    }
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(plaintext)
+        .map_err(|_| CloudBackupError::InvalidBlob)?;
+    let compressed = gz.finish().map_err(|_| CloudBackupError::InvalidBlob)?;
+    encrypt_tsbk(enc_master, aad_id, &compressed)
+}
+
+/// Decifra e descomprime um blob `TSBK\x01` usando a chave mestra de 32 bytes.
+pub fn open_with_master_key(enc_master: &[u8; 32], aad_id: &str, blob: &[u8]) -> Result<Vec<u8>, CloudBackupError> {
+    let compressed = decrypt_tsbk(enc_master, aad_id, blob)?;
+    let mut reader = LimitReader::new(GzDecoder::new(&compressed[..]), MAX_CONFIG_BYTES as u64);
+    let mut out = Vec::new();
+    if let Err(err) = reader.read_to_end(&mut out) {
+        if let Some(too_large) = decoded_too_large(&err) {
+            return Err(CloudBackupError::PlaintextTooLarge {
+                size: too_large.limit as usize + 1,
+                max: MAX_CONFIG_BYTES,
+            });
+        }
+        return Err(CloudBackupError::InvalidBlob);
+    }
+    Ok(out)
+}
+
+/// Embrulha uma chave de 32 bytes (DEK) no mesmo envelope autenticado `TSBK\x01` sem compressão.
+pub fn wrap_key_tsbk(kek: &[u8; 32], context_id: &str, key: &[u8; 32]) -> Result<Vec<u8>, CloudBackupError> {
+    encrypt_tsbk(kek, context_id, key)
+}
+
+/// Desembrulha uma chave de 32 bytes (DEK) a partir de um envelope `TSBK\x01`.
+pub fn unwrap_key_tsbk(kek: &[u8; 32], context_id: &str, blob: &[u8]) -> Result<Zeroizing<[u8; 32]>, CloudBackupError> {
+    let raw = Zeroizing::new(decrypt_tsbk(kek, context_id, blob)?);
+    if raw.len() != 32 {
+        return Err(CloudBackupError::InvalidBlob);
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&raw);
+    Ok(out)
+}
+
 /// Deriva apenas `(id, write_token, formatted_code)` para autenticar remoção sem baixar o blob.
 pub fn derive_write_token(code: &str) -> Result<(String, Zeroizing<String>, String), CloudBackupError> {
     let parsed = parse_backup_code(code)?;
@@ -256,51 +370,8 @@ pub fn open_backup_base64(code: &str, blob_b64: &str) -> Result<Vec<u8>, CloudBa
 /// Comprime e cifra a configuração com o código informado.
 pub fn seal_backup(code: &str, plaintext: &[u8]) -> Result<SealedBackup, CloudBackupError> {
     let parsed = parse_backup_code(code)?;
-    if plaintext.len() > MAX_CONFIG_BYTES {
-        return Err(CloudBackupError::PlaintextTooLarge {
-            size: plaintext.len(),
-            max: MAX_CONFIG_BYTES,
-        });
-    }
-    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
-    gz.write_all(plaintext)
-        .map_err(|_| CloudBackupError::InvalidBlob)?;
-    let compressed = gz.finish().map_err(|_| CloudBackupError::InvalidBlob)?;
-
     let keys = derive_keys(&parsed);
-    let mut blob_salt = [0u8; SALT_LEN];
-    let mut nonce = [0u8; NONCE_LEN];
-    rand::rng().fill_bytes(&mut blob_salt);
-    rand::rng().fill_bytes(&mut nonce);
-
-    let aead_key = derive_aead_key(&keys.enc_master, &blob_salt);
-    let mut header = [0u8; HEADER_LEN];
-    header[..4].copy_from_slice(&BLOB_MAGIC);
-    header[4] = BLOB_VERSION;
-    header[5..5 + SALT_LEN].copy_from_slice(&blob_salt);
-    header[5 + SALT_LEN..].copy_from_slice(&nonce);
-
-    let aad = build_aad(&header, &parsed.id);
-    let cipher = XChaCha20Poly1305::new((&*aead_key).into());
-    let ciphertext = cipher
-        .encrypt(
-            (&nonce).into(),
-            Payload {
-                msg: &compressed,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CloudBackupError::InvalidBlob)?;
-
-    let mut blob = Vec::with_capacity(HEADER_LEN + ciphertext.len());
-    blob.extend_from_slice(&header);
-    blob.extend_from_slice(&ciphertext);
-    if blob.len() > MAX_BACKUP_BYTES {
-        return Err(CloudBackupError::BlobTooLarge {
-            size: blob.len(),
-            max: MAX_BACKUP_BYTES,
-        });
-    }
+    let blob = seal_with_master_key(&keys.enc_master, &parsed.id, plaintext)?;
     Ok(SealedBackup {
         id: parsed.id.clone(),
         formatted_code: parsed.formatted.clone(),
@@ -312,46 +383,8 @@ pub fn seal_backup(code: &str, plaintext: &[u8]) -> Result<SealedBackup, CloudBa
 /// Decifra e descomprime o blob com o código informado (protegido contra bomba de descompressão).
 pub fn open_backup(code: &str, blob: &[u8]) -> Result<Vec<u8>, CloudBackupError> {
     let parsed = parse_backup_code(code)?;
-    if blob.len() > MAX_BACKUP_BYTES {
-        return Err(CloudBackupError::BlobTooLarge {
-            size: blob.len(),
-            max: MAX_BACKUP_BYTES,
-        });
-    }
-    if blob.len() < MIN_BLOB_BYTES || blob[..4] != BLOB_MAGIC || blob[4] != BLOB_VERSION {
-        return Err(CloudBackupError::InvalidBlob);
-    }
-    let mut blob_salt = [0u8; SALT_LEN];
-    let mut nonce = [0u8; NONCE_LEN];
-    blob_salt.copy_from_slice(&blob[5..5 + SALT_LEN]);
-    nonce.copy_from_slice(&blob[5 + SALT_LEN..HEADER_LEN]);
-
     let keys = derive_keys(&parsed);
-    let aead_key = derive_aead_key(&keys.enc_master, &blob_salt);
-    let aad = build_aad(&blob[..HEADER_LEN], &parsed.id);
-    let cipher = XChaCha20Poly1305::new((&*aead_key).into());
-    let compressed = cipher
-        .decrypt(
-            (&nonce).into(),
-            Payload {
-                msg: &blob[HEADER_LEN..],
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CloudBackupError::DecryptFailed)?;
-
-    let mut reader = LimitReader::new(GzDecoder::new(&compressed[..]), MAX_CONFIG_BYTES as u64);
-    let mut out = Vec::new();
-    if let Err(err) = reader.read_to_end(&mut out) {
-        if let Some(too_large) = decoded_too_large(&err) {
-            return Err(CloudBackupError::PlaintextTooLarge {
-                size: too_large.limit as usize + 1,
-                max: MAX_CONFIG_BYTES,
-            });
-        }
-        return Err(CloudBackupError::InvalidBlob);
-    }
-    Ok(out)
+    open_with_master_key(&keys.enc_master, &parsed.id, blob)
 }
 
 #[cfg(test)]

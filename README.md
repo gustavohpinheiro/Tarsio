@@ -1,5 +1,7 @@
 # Tarsio
 
+[Português](README.pt.md) | English | [Español](README.es.md)
+
 **A free, open-source, local-first IPTV player for Samsung TVs, Android TV, phones and tablets.**
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
@@ -152,6 +154,18 @@ npm run demo     # serves http://127.0.0.1:8765/lista-demo.m3u
 Add that URL as a source in the app. Most video addresses are placeholders on the reserved `.invalid` domain, so
 the demo shows the interface rather than playing video. Credits and licenses:
 [`CREDITS.md`](apps/tizen_web/demo/CREDITS.md).
+
+## Why the server never stores passwords or readable data
+
+Optional multi-TV sync (`Settings -> Tarsio Account`) and the static GitHub Pages dashboard (`painel/`) reuse the same zero-knowledge encrypted format (`XChaCha20-Poly1305`, gzip) via the Rust/WebAssembly core:
+
+- **Your username and password never leave the device.** The app normalizes the password to **NFC** and the username to lowercase (`NFKC`), derives a master secret locally with **Argon2id** (`m = 32 MiB`, `t = 3`, `p = 1`), and expands three separate keys via **HKDF-SHA256**: the 32-character non-identifying account address, the key-wrapping key (KEK), and the bearer write token.
+- **Offline brute-force threat model:** because both the account address and the write token derive deterministically from `(username, password)` via Argon2id on the client, anyone with a copy of the D1 database could test `(username, password)` guesses offline. Your protection in a full DB leak comes from the mandatory **strong password policy** (12+ characters or 4+ words, rejecting common, repeated, or predictable patterns) plus Argon2id's memory/time cost.
+- **Encrypted payloads and unencrypted technical metadata:** the Worker stores only device-encrypted blobs (`XChaCha20-Poly1305`) so not even the operator can read playlists, profiles, or favorites. However, D1 stores **technical metadata**: timestamps (`updated_at`, `expires_at`, `replaced_at` in history), byte sizes (`bytes`), version/logical-clock numbers (`version`, `logical_clock`), and registered drawers per account.
+- **IP handling, platform logs, and retention:** the Cloudflare Worker receives your clear IP at the edge; the per-minute limiter uses it transiently in memory; daily D1 counters store only a daily **HMAC-SHA256** (`/48` for IPv6), which is deleted automatically **on the next UTC day**; Cloudflare itself may retain network/Worker platform logs under its own policies. Encrypted accounts expire after **180 days** of inactivity (**30 days** for undo history).
+- **Immediate active deletion vs. D1 Time Travel:** deleting your account or a TV removes rows **immediately from the active database** (`db.batch` transaction), but Cloudflare may keep automatic recovery snapshots (**D1 Time Travel**) for a few days before permanent purge.
+- **Keys & local TV storage:** losing both your password and your 128-bit recovery code is permanent. On Android, session secrets stay in Android Keystore; on Tizen (which lacks a hardware keystore), remembered sessions are stored in app `localStorage`, with an option to keep the session in RAM only.
+- **Legal basis & controller contact (LGPD/GDPR).** Processing rests on performing a user-requested sync service and legitimate interest in preventing abuse. For privacy questions or security reports, open an issue in **GitHub Issues** or a private **GitHub Security Advisory** on this repository.
 
 ## Roadmap and good first issues
 

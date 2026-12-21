@@ -67,7 +67,8 @@ import type { ProgramInfo, RecordingEntry } from '../types';
 import { browserDeviceLang, getLang, mapLocaleToLang, readTizenLocale, resolveInitialLangState, setLang, sourceErrorText, sourceFailureText, tr, type Lang } from './strings';
 import { setLight } from './perfstate';
 import { applyTheme, watchSystemTheme } from './theme';
-import { TvRelay, allowRelayMessage, relayKey, relayText } from '../core/relay';
+import { TvRelay, allowRelayMessage, relayAccount, relayKey, relayText } from '../core/relay';
+import { markAccountDirty } from '../core/account';
 import { base64url, randomBytes } from '../../../relay/public/protocol.js';
 import type { Secrets } from '../core/storage';
 
@@ -1659,9 +1660,21 @@ export class App implements Ctx {
     }
   }
 
+  private suppressAccountDirty = false;
+
+  withSuppressedAccountDirty(fn: () => void): void {
+    this.suppressAccountDirty = true;
+    try {
+      fn();
+    } finally {
+      this.suppressAccountDirty = false;
+    }
+  }
+
   persistUser(): void {
     this.playback?.checkAccess();
     if (!this.userWritable) return;
+    if (!this.suppressAccountDirty) markAccountDirty(this.core.raw, this.store, true);
     this.userRev++;
     if (isThinShell()) {
       this.core.raw.home_refresh?.();
@@ -2227,7 +2240,7 @@ export class App implements Ctx {
     // confirmação cifrada para a página do celular (só texto e fonte; teclas não têm resposta)
     const ack = (of: string, ok: boolean, reason?: string): void => { this.relay?.reply({ type: 'ack', of, ok, ...(!ok && reason ? { reason } : {}) }); };
     if (!allowRelayMessage(child, this.core.snapshot().screen, this.modal.open, m.type)) {
-      if (m.type === 'text' || m.type === 'source') ack(m.type, false, 'blocked');
+      if (m.type === 'text' || m.type === 'source' || m.type === 'account') ack(m.type, false, 'blocked');
       return;
     }
     const key = relayKey(m);
@@ -2236,6 +2249,13 @@ export class App implements Ctx {
       const text = relayText(m);
       if (text === null) ack('text', false, 'invalid');
       else ack('text', this.typeRemote(text), 'nofield');
+      return;
+    }
+    if (m.type === 'account') {
+      const acc = relayAccount(m);
+      if (!acc) { ack('account', false, 'invalid'); return; }
+      const helper = this.screen instanceof SettingsScreen ? this.screen : new SettingsScreen(this);
+      await helper.receivePhoneAccount(acc, (ok, reason) => ack('account', ok, reason));
       return;
     }
     if (m.type !== 'source') return;

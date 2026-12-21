@@ -1,0 +1,24 @@
+{
+  "name": "tarsio-painel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "wasm-pack build ../codigo/crates/iptv_wasm --target web --release --out-dir ../../../painel/src/wasm --out-name iptv_wasm",
+    "wasm:node": "wasm-pack build ../codigo/crates/iptv_wasm --target nodejs --release --out-dir ../../../painel/tests/wasm-node --out-name iptv_wasm",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}

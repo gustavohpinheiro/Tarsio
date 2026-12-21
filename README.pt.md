@@ -1,0 +1,40 @@
+# Tarsio
+
+Português | [English](README.md) | [Español](README.es.md)
+
+**Um player IPTV livre, open-source e local-first para Samsung TVs (Tizen), Android TV, celulares e tablets.**
+
+[![Licença: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3--0--or--later-blue.svg)](LICENSE)
+![Núcleo](https://img.shields.io/badge/core-Rust-orange.svg)
+![Plataformas](https://img.shields.io/badge/platforms-Tizen%20%7C%20Android%20TV%20%7C%20Android-lightgrey.svg)
+![Uso](https://img.shields.io/badge/use-non--commercial-green.svg)
+
+O Tarsio reproduz as listas M3U / Xtream e os guias XMLTV **que você já possui**. Por padrão tudo fica apenas no seu aparelho, rápido mesmo em listas grandes e TVs antigas de 1 GB, com toda a lógica compartilhada em um único núcleo Rust (WebAssembly na web/Tizen/painel e UniFFI no Android).
+
+> O Tarsio é apenas um player. Ele não fornece canais, listas nem conteúdo. Veja o [aviso de isenção](#isenção).
+
+## Recursos principais
+
+- **TV ao vivo, filmes e séries** em M3U e Xtream, com categorias, busca, favoritos, continuar assistindo e próximo episódio.
+- **EPG automático** em XMLTV (incluindo `.gz`), perfis com modo infantil, controle parental com PIN e preferências de áudio por perfil.
+- **Backup cifrado e Conta Tarsio multi-TV** com sincronização entre TVs e painel estático em `painel/` (publicável no GitHub Pages), tudo usando o mesmo núcleo Rust em WebAssembly.
+
+## Por que o servidor não guarda senhas nem dados legíveis
+
+A sincronização opcional entre várias TVs (`Ajustes -> Conta Tarsio`) e o painel estático (`painel/`) usam criptografia ponta a ponta no próprio aparelho:
+
+- **O usuário e a senha nunca saem do aparelho.** A TV ou o navegador normaliza a senha em **NFC** e o usuário em minúsculas (`NFKC`), deriva um segredo mestre localmente via **Argon2id** (`m = 32 MiB`, `t = 3`, `p = 1`) e gera três valores distintos via **HKDF-SHA256**: o endereço opaco da conta (de 32 caracteres, que depende de usuário e senha), a chave de embrulho (KEK) e o token de escrita.
+- **Limitação honesta sobre ataque offline:** como o endereço da conta e o token são derivados do usuário e da senha pelo Argon2id no cliente, alguém com uma cópia do banco D1 e da tabela de hashes de token em mãos pode testar palpites de `(usuário, senha)` offline contra esses endereços/hashes. O que protege nesse cenário é a **política obrigatória de senha forte** (mínimo de 12 caracteres ou frase de 4 palavras, sem padrões comuns, repetidos ou previsíveis) aliada ao custo de memória/tempo do Argon2id.
+- **Conteúdo cifrado e metadados técnicos:** o servidor guarda apenas blobs cifrados no aparelho (`XChaCha20-Poly1305` + gzip com chave aleatória DEK), de forma que nem o mantenedor lê listas, perfis ou favoritos. No entanto, o banco D1 guarda **metadados técnicos não cifrados**: datas (`updated_at`, `expires_at`, `replaced_at` no histórico), tamanhos em bytes (`bytes`), contadores de versão/relógio lógico (`version`, `logical_clock`) e as gavetas ligadas à conta.
+- **Tratamento de IP, logs e retenção (LGPD):** o Worker da Cloudflare recebe o IP em claro na borda; o limitador por minuto o utiliza transitoriamente em memória; nos contadores diários do D1 vai apenas um **HMAC-SHA256** (agrupando IPv6 em `/48`), apagado automaticamente **no dia seguinte (UTC)** durante gravações/leituras ou pelo cron diário às `04:17 UTC`. A plataforma Cloudflare pode manter logs próprios de rede/Worker conforme a sua política. Os blobs cifrados expiram após **180 dias** sem uso (**30 dias** no histórico de versões).
+- **Exclusão ativa vs. cópias de recuperação:** ao apagar a conta ou uma TV pelo painel, a exclusão é **imediata no banco ativo** (`db.batch` transacional), mas a Cloudflare pode manter cópias automáticas de recuperação (**Time Travel do D1**) por alguns dias antes do expurgo definitivo.
+- **Chave e armazenamento local:** perder a senha e também o código de recuperação de 128 bits significa perder os dados para sempre. No Android, os segredos da sessão ficam no Keystore do sistema; no Tizen não há cofre de hardware, portanto sessões lembradas ficam no armazenamento local do app (`localStorage`), havendo a opção de manter a sessão apenas na RAM.
+- **Base legal e contato do controlador:** execução de serviço solicitado pelo titular e legítimo interesse contra abusos. Dúvidas, solicitações de titular ou relatos de segurança podem ser enviados via **Issues** ou **Security Advisory privado** no repositório GitHub do projeto.
+
+## Como começar e contribuir
+
+Consulte [`README.en.md`](README.md) e [`CONTRIBUTING.md`](CONTRIBUTING.md) para preparação do ambiente (Rust, Node 20+, JDK 17 / Android SDK) e verificações obrigatórias.
+
+## Licença e isenção {#isenção}
+
+Copyright (C) 2026 gustavohpinheiro — software livre sob [GNU General Public License v3.0 or later](LICENSE). O Tarsio não fornece, hospeda nem recomenda canais ou listas; use apenas serviços e listas legítimos aos quais você tenha direito de acesso.

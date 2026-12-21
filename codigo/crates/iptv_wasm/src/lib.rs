@@ -1624,6 +1624,213 @@ impl Engine {
         self.inner.cloud_backup_open(code, blob_b64, pin.as_deref().unwrap_or("")).map_err(js)
     }
 
+    pub fn account_password_strength(&self, password: &str, username: Option<String>) -> String {
+        self.inner.account_password_strength(password, username.as_deref().unwrap_or(""))
+    }
+
+    pub fn account_normalize_username(&self, username: &str) -> Result<String, JsError> {
+        self.inner.account_normalize_username(username).map_err(js)
+    }
+
+    pub fn account_derive_auth(&self, username: &str, password: &str) -> Result<String, JsError> {
+        self.inner.account_derive_auth(username, password).map_err(js)
+    }
+
+    pub fn account_derive_recovery(&self, code: &str) -> Result<String, JsError> {
+        self.inner.account_derive_recovery(code).map_err(js)
+    }
+
+    pub fn account_generate_drawer_id(&self) -> String {
+        self.inner.account_generate_drawer_id()
+    }
+
+    pub fn account_create_bundle(
+        &self,
+        username: &str,
+        password: &str,
+        device_id: &str,
+        device_name: &str,
+        now_secs: f64,
+    ) -> Result<String, JsError> {
+        self.inner.account_create_bundle(username, password, device_id, device_name, now_secs as i64).map_err(js)
+    }
+
+    pub fn account_unlock_password(&self, username: &str, password: &str, envelope_json: &str) -> Result<String, JsError> {
+        self.inner.account_unlock_password(username, password, envelope_json).map_err(js)
+    }
+
+    pub fn account_unlock_recovery(&self, code: &str, envelope_json: &str) -> Result<String, JsError> {
+        self.inner.account_unlock_recovery(code, envelope_json).map_err(js)
+    }
+
+    pub fn account_rewrap_password(
+        &self,
+        envelope_json: &str,
+        dek_b64: &str,
+        new_username: &str,
+        new_password: &str,
+    ) -> Result<String, JsError> {
+        self.inner.account_rewrap_password(envelope_json, dek_b64, new_username, new_password).map_err(js)
+    }
+
+    pub fn account_rotate_recovery(&self, envelope_json: &str, dek_b64: &str) -> Result<String, JsError> {
+        self.inner.account_rotate_recovery(envelope_json, dek_b64).map_err(js)
+    }
+
+    pub fn account_seal_index(&self, envelope_json: &str, dek_b64: &str, index_json: &str) -> Result<String, JsError> {
+        self.inner.account_seal_index(envelope_json, dek_b64, index_json).map_err(js)
+    }
+
+    pub fn account_seal_drawer(&self, dek_b64: &str, drawer_id: &str, payload_json: &str) -> Result<String, JsError> {
+        self.inner.account_seal_drawer(dek_b64, drawer_id, payload_json).map_err(js)
+    }
+
+    pub fn account_open_drawer(&self, dek_b64: &str, drawer_id: &str, blob_b64: &str) -> Result<String, JsError> {
+        self.inner.account_open_drawer(dek_b64, drawer_id, blob_b64).map_err(js)
+    }
+
+    pub fn account_transfer_drawer(
+        &self,
+        target_json: &str,
+        source_json: &str,
+        scope_json: &str,
+        now_secs: f64,
+    ) -> Result<String, JsError> {
+        self.inner.account_transfer_drawer(target_json, source_json, scope_json, now_secs as i64).map_err(js)
+    }
+
+    pub fn account_send_source_to_drawer(
+        &self,
+        target_json: &str,
+        source_export_json: &str,
+        now_secs: f64,
+    ) -> Result<String, JsError> {
+        self.inner.account_send_source_to_drawer(target_json, source_export_json, now_secs as i64).map_err(js)
+    }
+
+    pub fn account_resolve_conflict(
+        &self,
+        local_clock: f64,
+        local_dirty: bool,
+        remote_version: f64,
+        remote_clock: f64,
+        last_synced_version: f64,
+    ) -> String {
+        self.inner.account_resolve_conflict(
+            local_clock as u64,
+            local_dirty,
+            remote_version as u64,
+            remote_clock as u64,
+            last_synced_version as u64,
+        )
+    }
+
+    pub fn account_tv_create(
+        &mut self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+        now_secs: f64,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_create(username, password, device_name, now_secs as i64, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_unlock(
+        &mut self,
+        username: &str,
+        password: &str,
+        envelope_json: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_unlock(username, password, envelope_json, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_unlock_recovery(
+        &mut self,
+        code: &str,
+        envelope_json: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_unlock_recovery(code, envelope_json, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn account_tv_seal_drawer(
+        &mut self,
+        dek_b64: &str,
+        drawer_id: &str,
+        device_name: &str,
+        logical_clock: f64,
+        updated_at: f64,
+        player_prefs_json: &str,
+        secrets_json: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_seal_drawer(
+            dek_b64,
+            drawer_id,
+            device_name,
+            logical_clock as u64,
+            updated_at as i64,
+            player_prefs_json,
+            secrets_json,
+            pin.as_deref().unwrap_or(""),
+        ).map_err(js)
+    }
+
+    pub fn account_tv_preview_drawer(
+        &mut self,
+        dek_b64: &str,
+        drawer_id: &str,
+        blob_b64: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_preview_drawer(dek_b64, drawer_id, blob_b64, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_apply_drawer(
+        &mut self,
+        dek_b64: &str,
+        drawer_id: &str,
+        blob_b64: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_apply_drawer(dek_b64, drawer_id, blob_b64, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_rewrap_password(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        new_username: &str,
+        new_password: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_rewrap_password(envelope_json, dek_b64, new_username, new_password, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_rotate_recovery(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_rotate_recovery(envelope_json, dek_b64, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
+    pub fn account_tv_bind_device(
+        &mut self,
+        envelope_json: &str,
+        dek_b64: &str,
+        device_id: &str,
+        device_name: &str,
+        now_secs: f64,
+        pin: Option<String>,
+    ) -> Result<String, JsError> {
+        self.inner.account_tv_bind_device(envelope_json, dek_b64, device_id, device_name, now_secs as i64, pin.as_deref().unwrap_or("")).map_err(js)
+    }
+
     /// Texto i18n do núcleo no idioma atual.
     pub fn t(&self, key: &str) -> String {
         self.inner.translate(key)

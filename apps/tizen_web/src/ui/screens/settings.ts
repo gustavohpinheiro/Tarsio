@@ -19,6 +19,25 @@ import {
   type CloudBackupSealResult,
   type CloudBackupTokenResult,
 } from '../../core/cloud-backup';
+import {
+  ACCOUNT_SESSION_SECRET_KEY,
+  accountRelayBase,
+  applyConfirmedDrawer,
+  changeTvAccountPassword,
+  createTvAccount,
+  evaluateAccountPassword,
+  finishTvSignInDevice,
+  isNativeAccountVault,
+  readAccountInfo,
+  recoverTvAccountByCode,
+  renameTvAccountDevice,
+  rotateTvRecoveryCode,
+  signOutTvAccount,
+  syncTvAccountNow,
+  unlockTvAccountPassword,
+  type AccountDeviceEntry,
+  type AccountEnvelopeDoc,
+} from '../../core/account';
 import { customDnsKind, DNS_MODES, type DnsMode } from '../../core/dns';
 import { normalizeAltServer } from '../../core/altserver';
 import { applyEdit, editFields } from '../../core/source-edit';
@@ -66,7 +85,7 @@ interface Row {
   disabled?: boolean;
 }
 
-type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'account' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'profiles', key: 'profile.title' },
@@ -80,6 +99,7 @@ const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'network', key: 'set.network' },
   { id: 'parental', key: 'set.parental' },
   { id: 'look', key: 'set.appearance' },
+  { id: 'account', key: 'account.title' },
   { id: 'backup', key: 'set.backup' },
   { id: 'about', key: 'set.about' },
 ];
@@ -1112,6 +1132,10 @@ export class SettingsScreen extends MainScreen {
         }
         break;
       }
+      case 'account': {
+        this.accountRows(rows);
+        break;
+      }
       case 'backup': {
         this.cloudBackupRows(rows);
         if (this.ctx.core.raw.clear_recommendation_history) rows.push({ label: tr('recommend.clear'), run: () => this.ctx.modal.confirm(tr('recommend.clear_confirm'), () => { this.ctx.core.raw.clear_recommendation_history?.(Math.floor(Date.now() / 1000)); this.ctx.persistUser(); this.ctx.toast(tr('recommend.cleared')); this.ctx.refresh(); }) });
@@ -2052,6 +2076,676 @@ export class SettingsScreen extends MainScreen {
         () => this.ctx.refresh(),
         (e) => this.ctx.toast(epgErrorText(e instanceof Error ? e.message : String(e), this.ctx.core.raw)),
       );
+    });
+  }
+
+  // ------------------------------------------------------------ Conta Tarsio (conhecimento zero)
+
+  private accountErrorText(err: unknown): string {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.indexOf('account.') === 0 || msg.indexOf('form.') === 0 || msg.indexOf('profile.') === 0) {
+      return tr(msg);
+    }
+    if (/senha muito fraca/i.test(msg)) return tr('account.rule_hint');
+    if (/usuário inválido/i.test(msg)) return tr('form.required');
+    if (/código de recuperação inválido/i.test(msg)) return tr('cloud_backup.invalid_code');
+    if (/decifrar/i.test(msg)) return tr('account.invalid_cred');
+    return msg;
+  }
+
+  private accountRows(rows: Row[]): void {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    const info = readAccountInfo(this.ctx.core.raw, this.ctx.store);
+    if (info.connected) {
+      const synced = info.last_sync_at > 0
+        ? tr('account.status_synced', new Date(info.last_sync_at * 1000).toLocaleString())
+        : tr('account.status_dirty');
+      rows.push({
+        label: tr('account.status_on', info.username_display || 'Tarsio', info.device_name || info.device_id),
+        hint: info.dirty ? tr('account.status_dirty') : synced,
+        disabled: true,
+        run: () => {},
+      });
+      rows.push({
+        label: tr('account.sync_now'),
+        hint: relayUrl ? undefined : tr('cloud_backup.no_server'),
+        disabled: !relayUrl,
+        run: () => { void this.runAccountSync(); },
+      });
+      rows.push({
+        label: tr('account.device_name'),
+        value: info.device_name,
+        disabled: !relayUrl,
+        run: () => this.openRenameAccountDevice(info.device_name),
+      });
+      rows.push({
+        label: tr('account.change_pw'),
+        disabled: !relayUrl,
+        run: () => this.openChangeAccountPassword(info.username_display),
+      });
+      rows.push({
+        label: tr('account.rotate_recovery'),
+        disabled: !relayUrl,
+        run: () => { void this.runRotateRecoveryCode(); },
+      });
+      if (!isNativeAccountVault(this.ctx.core.raw)) {
+        rows.push({
+          label: tr('account.tizen_storage_warn'),
+          hint: info.remembered === false ? tr('account.tizen_session_ram') : tr('account.tizen_storage_hint'),
+          disabled: true,
+          run: () => {},
+        });
+      }
+      rows.push({
+        label: tr('account.signout'),
+        run: () => this.confirmAccountSignOut(),
+      });
+    } else {
+      rows.push({
+        label: tr('account.status_off'),
+        hint: !isNativeAccountVault(this.ctx.core.raw) ? tr('account.tizen_storage_warn') : undefined,
+        disabled: true,
+        run: () => {},
+      });
+      rows.push({
+        label: tr('account.create'),
+        hint: relayUrl ? tr('account.rule_hint') : tr('cloud_backup.no_server'),
+        disabled: !relayUrl,
+        run: () => this.openCreateAccountModal(),
+      });
+      rows.push({
+        label: tr('account.signin'),
+        disabled: !relayUrl,
+        run: () => this.openSignInAccountModal(),
+      });
+      rows.push({
+        label: tr('account.recover'),
+        disabled: !relayUrl,
+        run: () => this.openRecoverAccountModal(),
+      });
+      if (this.ctx.relay?.enabled) {
+        rows.push({
+          label: tr('account.via_phone'),
+          hint: tr('account.via_phone_sub'),
+          run: () => this.pairPhone(),
+        });
+      }
+    }
+    rows.push({
+      label: tr('account.lgpd_btn'),
+      run: () => this.showAccountLgpdModal(),
+    });
+  }
+
+  private openPasswordFormModal(
+    title: string,
+    opts: {
+      initialUser?: string;
+      userEditable: boolean;
+      askCode?: boolean;
+      askDevice?: boolean;
+      initialDevice?: string;
+      confirmPw?: boolean;
+      askRemember?: boolean;
+      submitLabel: string;
+      requireStrong: boolean;
+    },
+    onSubmit: (v: { code: string; username: string; password: string; deviceName: string; remember: boolean }) => Promise<void>
+  ): void {
+    const codeInput = opts.askCode ? h('input', { attrs: { type: 'text', placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX', autocomplete: 'off' } }) as HTMLInputElement : null;
+    const userInput = h('input', { attrs: { type: 'text', autocomplete: 'username', value: opts.initialUser || '', ...(opts.userEditable ? {} : { readonly: 'readonly' }) } }) as HTMLInputElement;
+    const pwInput = h('input', { attrs: { type: 'password', autocomplete: 'new-password' } }) as HTMLInputElement;
+    const pw2Input = opts.confirmPw ? h('input', { attrs: { type: 'password', autocomplete: 'new-password' } }) as HTMLInputElement : null;
+    const devInput = opts.askDevice ? h('input', { attrs: { type: 'text', placeholder: tr('account.device_placeholder'), value: opts.initialDevice || 'TV' } }) as HTMLInputElement : null;
+    let rememberSession = true;
+    const rememberBtn = opts.askRemember && !isNativeAccountVault(this.ctx.core.raw)
+      ? h('span', { class: 'btn focusable', text: tr('account.tizen_remember', tr('common.yes')) })
+      : null;
+    if (rememberBtn) {
+      rememberBtn.addEventListener('click', () => {
+        rememberSession = !rememberSession;
+        rememberBtn.textContent = tr('account.tizen_remember', rememberSession ? tr('common.yes') : tr('common.no'));
+      });
+    }
+
+    const meterFill = h('div', { class: 'account-meter-fill' });
+    const meterText = h('div', { class: 'hint', text: tr('account.rule_hint') });
+    const errEl = h('div', { class: 'warn', text: '' });
+    errEl.style.display = 'none';
+
+    const updateStrength = (): void => {
+      if (!opts.requireStrong) return;
+      const st = evaluateAccountPassword(this.ctx.core.raw, pwInput.value, userInput.value);
+      const pct = Math.min(100, Math.max(10, Math.round((st.score / Math.max(1, st.max_score)) * 100)));
+      meterFill.style.width = pwInput.value ? pct + '%' : '0%';
+      meterFill.className = 'account-meter-fill score-' + st.score;
+      const lvl = tr('account.level_' + st.level);
+      meterText.textContent = pwInput.value
+        ? tr('account.strength_label', lvl, st.score) + (st.accepted ? '' : ' — ' + tr('account.rule_hint'))
+        : tr('account.rule_hint');
+    };
+    pwInput.addEventListener('input', updateStrength);
+    userInput.addEventListener('input', updateStrength);
+
+    const submitBtn = h('span', { class: 'btn primary focusable focus', text: opts.submitLabel });
+    const cancelBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
+    cancelBtn.addEventListener('click', () => this.ctx.modal.closeTop());
+
+    const submit = (): void => {
+      const username = userInput.value.trim();
+      const password = pwInput.value;
+      const code = codeInput ? codeInput.value.trim() : '';
+      const deviceName = devInput ? devInput.value.trim() : '';
+      if ((opts.askCode && !code) || !username || !password || (opts.askDevice && !deviceName)) {
+        errEl.textContent = tr('form.required');
+        errEl.style.display = 'block';
+        return;
+      }
+      if (opts.requireStrong) {
+        const st = evaluateAccountPassword(this.ctx.core.raw, password, username);
+        if (!st.accepted) {
+          errEl.textContent = tr('account.rule_hint');
+          errEl.style.display = 'block';
+          return;
+        }
+        if (pw2Input && pw2Input.value !== password) {
+          errEl.textContent = tr('account.password_mismatch');
+          errEl.style.display = 'block';
+          return;
+        }
+      }
+      this.ctx.modal.closeTop();
+      void onSubmit({ code, username, password, deviceName, remember: rememberSession });
+    };
+    submitBtn.addEventListener('click', submit);
+
+    const focusables: HTMLElement[] = [];
+    const wrapField = (label: string, input: HTMLInputElement): HTMLElement => {
+      input.classList.add('focusable');
+      focusables.push(input);
+      return h('label', { class: 'field' }, h('span', { text: label }), input);
+    };
+    const bodyChildren: (HTMLElement | null)[] = [h('h2', { text: title })];
+    if (codeInput) bodyChildren.push(wrapField(tr('account.recovery_code'), codeInput));
+    bodyChildren.push(wrapField(tr('account.username'), userInput));
+    bodyChildren.push(wrapField(opts.requireStrong && !opts.userEditable ? tr('account.password_new') : tr('account.password'), pwInput));
+    if (opts.requireStrong) {
+      bodyChildren.push(h('div', { class: 'account-meter' }, meterFill));
+      bodyChildren.push(meterText);
+    }
+    if (pw2Input) bodyChildren.push(wrapField(tr('account.password_confirm'), pw2Input));
+    if (devInput) bodyChildren.push(wrapField(tr('account.device_name'), devInput));
+    if (rememberBtn) {
+      focusables.push(rememberBtn);
+      bodyChildren.push(h('div', { class: 'btns', style: { marginTop: '10px' } }, rememberBtn));
+      bodyChildren.push(h('div', { class: 'hint', text: tr('account.tizen_storage_hint') }));
+    }
+    bodyChildren.push(errEl);
+    const btnRow = h('div', { class: 'btns', style: { marginTop: '14px' } }, submitBtn, cancelBtn);
+    focusables.push(submitBtn, cancelBtn);
+    bodyChildren.push(btnRow);
+
+    const el = h('div', { class: 'modal' }, ...bodyChildren);
+    let idx = 0;
+    const setFocus = (next: number): void => {
+      if (focusables[idx]) focusables[idx].classList.remove('focus');
+      idx = Math.max(0, Math.min(focusables.length - 1, next));
+      const cur = focusables[idx];
+      if (cur) {
+        cur.classList.add('focus');
+        if (cur instanceof HTMLInputElement) cur.focus();
+      }
+    };
+    setFocus(0);
+
+    this.ctx.modal.show({
+      el,
+      onKey: (k) => {
+        if (k === 'back') { this.ctx.modal.closeTop(); return true; }
+        if (k === 'down' || k === 'right') { setFocus(idx + 1); return true; }
+        if (k === 'up' || k === 'left') { setFocus(idx - 1); return true; }
+        if (k === 'ok') {
+          const cur = focusables[idx];
+          if (cur === cancelBtn) this.ctx.modal.closeTop();
+          else if (cur === rememberBtn) {
+            rememberSession = !rememberSession;
+            rememberBtn.textContent = tr('account.tizen_remember', rememberSession ? tr('common.yes') : tr('common.no'));
+          } else if (cur === submitBtn) submit();
+          else if (cur instanceof HTMLInputElement) cur.focus();
+          return true;
+        }
+        return false;
+      },
+    });
+  }
+
+  private openCreateAccountModal(): void {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      this.openPasswordFormModal(
+        tr('account.create'),
+        { userEditable: true, askDevice: true, confirmPw: true, askRemember: true, submitLabel: tr('account.create'), requireStrong: true },
+        async ({ username, password, deviceName, remember }) => {
+          try {
+            const created = await withLoading(tr('account.loading_create'), async () => {
+              const prefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
+              return await createTvAccount(this.ctx.core.raw, this.ctx.store, relayUrl, username, password, deviceName, prefsJson, pin, remember);
+            });
+            this.refresh();
+            await this.showRecoveryCodeMandatoryModal(created.recovery_code);
+            this.ctx.toast(tr('account.created_ok'));
+          } catch (e) {
+            this.ctx.toast(this.accountErrorText(e));
+          }
+        }
+      );
+    });
+  }
+
+  async showRecoveryCodeMandatoryModal(recoveryCode: string): Promise<void> {
+    const qrSrc = await QRCode.toDataURL(recoveryCode, { width: 260, margin: 3 }).catch(() => '');
+    const ackBtn = h('span', { class: 'btn primary focusable focus', text: tr('account.recovery_confirm') });
+    let resolved = false;
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        if (resolved) return;
+        resolved = true;
+        this.ctx.modal.closeTop();
+        resolve();
+      };
+      ackBtn.addEventListener('click', done);
+      const el = h(
+        'div',
+        { class: 'modal' },
+        h('h2', { text: tr('account.recovery_title') }),
+        h('div', { class: 'backup-code', text: recoveryCode }),
+        qrSrc ? h('img', { class: 'backup-qr', attrs: { src: qrSrc, alt: tr('account.recovery_title') } }) : null,
+        h('div', { class: 'warn', text: tr('account.recovery_warn') }),
+        h('div', { class: 'btns', style: { marginTop: '18px' } }, ackBtn),
+      );
+      this.ctx.modal.show({
+        el,
+        onKey: (k) => {
+          // Exige confirmação explícita de que o código de recuperação foi anotado.
+          if (k === 'ok') done();
+          return true;
+        },
+      });
+    });
+  }
+
+  private openSignInAccountModal(): void {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      this.openPasswordFormModal(
+        tr('account.signin'),
+        { userEditable: true, askRemember: true, submitLabel: tr('account.signin'), requireStrong: false },
+        async ({ username, password, remember }) => {
+          try {
+            const unlocked = await withLoading(tr('account.loading_auth'), async () =>
+              await unlockTvAccountPassword(this.ctx.core.raw, relayUrl, username, password, pin)
+            );
+            this.promptBindDeviceAndSync(relayUrl, unlocked, pin, remember);
+          } catch (e) {
+            this.ctx.toast(this.accountErrorText(e));
+          }
+        }
+      );
+    });
+  }
+
+  promptBindDeviceAndSync(
+    relayUrl: string,
+    unlocked: {
+      account_id: string;
+      write_token: string;
+      username_display: string;
+      dek_b64: string;
+      envelope: AccountEnvelopeDoc;
+      remoteVersion: number;
+      devices: AccountDeviceEntry[];
+    },
+    pin: string,
+    remember = true
+  ): void {
+    const complete = (deviceId: string, deviceName: string): void => {
+      void withLoading(tr('account.loading_sync'), async () => {
+        const bound = await finishTvSignInDevice(this.ctx.core.raw, this.ctx.store, relayUrl, unlocked, deviceId, deviceName, pin, remember);
+        this.ctx.toast(tr('account.signed_in_ok', unlocked.username_display, bound.device_name));
+        this.refresh();
+        await this.performAccountSync(relayUrl, pin);
+      }).catch((e) => this.ctx.toast(this.accountErrorText(e)));
+    };
+    const opts: { label: string; value: () => void }[] = (unlocked.devices || []).map((d) => ({
+      label: d.name + ' (' + d.id.slice(0, 6) + ')',
+      value: () => complete(d.id, d.name),
+    }));
+    opts.push({
+      label: '+ ' + tr('account.new_device'),
+      value: () => {
+        this.ctx.modal.form(
+          tr('account.device_name'),
+          [{ key: 'name', label: tr('account.device_name'), value: 'TV' }],
+          tr('common.ok'),
+          (v) => {
+            const name = v.name.trim();
+            if (!name) return tr('form.required');
+            complete('', name);
+          }
+        );
+      },
+    });
+    this.ctx.modal.choose(tr('account.choose_device'), opts, (run) => run());
+  }
+
+  private openRecoverAccountModal(): void {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      this.openPasswordFormModal(
+        tr('account.recover'),
+        {
+          userEditable: true,
+          askCode: true,
+          askDevice: true,
+          askRemember: true,
+          confirmPw: true,
+          submitLabel: tr('account.recover'),
+          requireStrong: true,
+        },
+        async ({ code, username, password, deviceName, remember }) => {
+          try {
+            await withLoading(tr('account.loading_auth'), async () =>
+              await recoverTvAccountByCode(this.ctx.core.raw, this.ctx.store, relayUrl, code, username, password, deviceName, pin, remember)
+            );
+            this.ctx.toast(tr('account.recovered_ok'));
+            this.refresh();
+            await this.performAccountSync(relayUrl, pin);
+          } catch (e) {
+            this.ctx.toast(this.accountErrorText(e));
+          }
+        }
+      );
+    });
+  }
+
+  private async runRotateRecoveryCode(): Promise<void> {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      void (async () => {
+        try {
+          const rotated = await withLoading(tr('account.loading_rec'), async () =>
+            await rotateTvRecoveryCode(this.ctx.core.raw, this.ctx.store, relayUrl, pin)
+          );
+          await this.showRecoveryCodeMandatoryModal(rotated.recovery_code);
+          this.ctx.toast(tr('account.recovery_rotated'));
+          this.refresh();
+        } catch (e) {
+          this.ctx.toast(this.accountErrorText(e));
+        }
+      })();
+    });
+  }
+
+  private openChangeAccountPassword(currentUser: string): void {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      this.openPasswordFormModal(
+        tr('account.change_pw'),
+        {
+          initialUser: currentUser,
+          userEditable: false,
+          confirmPw: true,
+          submitLabel: tr('common.save'),
+          requireStrong: true,
+        },
+        async ({ username, password }) => {
+          try {
+            await withLoading(tr('account.loading_pw'), async () =>
+              await changeTvAccountPassword(this.ctx.core.raw, this.ctx.store, relayUrl, username, password, pin)
+            );
+            this.ctx.toast(tr('account.pw_changed'));
+            this.refresh();
+          } catch (e) {
+            this.ctx.toast(this.accountErrorText(e));
+          }
+        }
+      );
+    });
+  }
+
+  private openRenameAccountDevice(currentName: string): void {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      this.ctx.modal.form(
+        tr('account.device_name'),
+        [{ key: 'name', label: tr('account.device_name'), value: currentName }],
+        tr('common.save'),
+        (v) => {
+          const name = v.name.trim();
+          if (!name) return tr('form.required');
+          void withLoading(tr('account.loading_sync'), async () => {
+            const saved = await renameTvAccountDevice(this.ctx.core.raw, this.ctx.store, relayUrl, name, pin);
+            this.ctx.toast(tr('account.renamed_ok', saved));
+            this.refresh();
+          }).catch((e) => this.ctx.toast(this.accountErrorText(e)));
+        }
+      );
+    });
+  }
+
+  private async runAccountSync(): Promise<void> {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
+    this.withMainProfilePin((pin) => {
+      void this.performAccountSync(relayUrl, pin);
+    });
+  }
+
+  private async performAccountSync(relayUrl: string, pin: string): Promise<void> {
+    try {
+      const outcome = await withLoading(tr('account.loading_sync'), async () => {
+        const prefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
+        return await syncTvAccountNow(this.ctx.core.raw, this.ctx.store, relayUrl, prefsJson, pin);
+      });
+      if (outcome.kind === 'device_removed') {
+        this.ctx.toast(tr('account.device_removed'));
+        this.refresh();
+        return;
+      }
+      if (outcome.kind === 'in_sync') {
+        this.ctx.toast(tr('account.in_sync'));
+        this.refresh();
+        return;
+      }
+      if (outcome.kind === 'pushed') {
+        this.ctx.toast(tr('account.pushed', outcome.version));
+        this.refresh();
+        return;
+      }
+      // Mudança remota precisa SEMPRE de confirmação explícita na TV (e aviso se conflito descartou locais).
+      const summary = tr(
+        'account.apply_summary',
+        outcome.summary.device_name || outcome.summary.device_id,
+        outcome.summary.sources_count,
+        outcome.summary.sources_added,
+        outcome.summary.sources_updated,
+        outcome.summary.profiles_count,
+        outcome.summary.favorites_count
+      );
+      const yesBtn = h('span', { class: 'btn primary focusable focus', text: tr('common.ok') });
+      const noBtn = h('span', { class: 'btn focusable', text: tr('common.cancel') });
+      const apply = (): void => {
+        this.ctx.modal.closeTop();
+        try {
+          const applied = applyConfirmedDrawer(
+            this.ctx.core.raw,
+            this.ctx.store,
+            outcome.blobB64,
+            outcome.remoteVersion,
+            outcome.remoteClock,
+            pin
+          );
+          if (applied.secrets && Object.keys(applied.secrets).length > 0) {
+            const cur = this.ctx.store.load<Secrets>('secrets', {});
+            const cleanSecrets = { ...applied.secrets };
+            delete cleanSecrets[CLOUD_BACKUP_SECRET_KEY];
+            delete cleanSecrets[ACCOUNT_SESSION_SECRET_KEY];
+            this.ctx.store.save('secrets', { ...cur, ...cleanSecrets });
+          }
+          this.ctx.withSuppressedAccountDirty?.(() => {
+            this.applyImportedPlayerPrefs(applied.player_prefs);
+            if (Array.isArray(applied.effects) && applied.effects.length > 0) {
+              this.ctx.applyEffects?.(applied.effects as Effect[]);
+            }
+            this.ctx.persistUser();
+            this.ctx.playback.applyAudio();
+          });
+          this.ctx.toast(tr('account.applied'));
+          this.refresh();
+        } catch (e) {
+          this.ctx.toast(this.accountErrorText(e));
+        }
+      };
+      yesBtn.addEventListener('click', apply);
+      noBtn.addEventListener('click', () => this.ctx.modal.closeTop());
+      const protectionWarnings: string[] = [];
+      if (outcome.summary.child_restrictions_added && outcome.summary.child_restrictions_added.length > 0) {
+        protectionWarnings.push(tr('account.child_added', outcome.summary.child_restrictions_added.join(', ')));
+      }
+      if (outcome.summary.child_unlock_ignored && outcome.summary.child_unlock_ignored.length > 0) {
+        protectionWarnings.push(tr('account.child_kept', outcome.summary.child_unlock_ignored.join(', ')));
+      }
+      if (outcome.summary.pin_profiles_unchanged && outcome.summary.pin_profiles_unchanged.length > 0) {
+        protectionWarnings.push(tr('account.pin_kept', outcome.summary.pin_profiles_unchanged.join(', ')));
+      }
+      const modalEl = h(
+        'div',
+        { class: 'modal' },
+        h('h2', { text: tr('account.apply_title') }),
+        outcome.discardedLocal ? h('div', { class: 'warn', text: tr('account.conflict_discarded') }) : null,
+        h('div', { class: 'account-diff', text: summary }),
+        protectionWarnings.length > 0 ? h('div', { class: 'warn', text: protectionWarnings.join('\n') }) : null,
+        h('div', { class: 'btns', style: { marginTop: '16px' } }, yesBtn, noBtn),
+      );
+      let focusYes = true;
+      this.ctx.modal.show({
+        el: modalEl,
+        onKey: (k) => {
+          if (k === 'back') { this.ctx.modal.closeTop(); return true; }
+          if (k === 'left' || k === 'right') {
+            focusYes = !focusYes;
+            yesBtn.classList.toggle('focus', focusYes);
+            noBtn.classList.toggle('focus', !focusYes);
+            return true;
+          }
+          if (k === 'ok') {
+            if (focusYes) apply();
+            else this.ctx.modal.closeTop();
+            return true;
+          }
+          return true;
+        },
+      });
+    } catch (e) {
+      this.ctx.toast(this.accountErrorText(e));
+    }
+  }
+
+  private confirmAccountSignOut(): void {
+    this.withMainProfilePin((pin) => {
+      this.ctx.modal.confirm(tr('account.signout_confirm'), () => {
+        try {
+          signOutTvAccount(this.ctx.core.raw, this.ctx.store, pin);
+          this.refresh();
+        } catch (e) {
+          this.ctx.toast(this.accountErrorText(e));
+        }
+      });
+    });
+  }
+
+  private showAccountLgpdModal(): void {
+    const okBtn = h('span', { class: 'btn primary focusable focus', text: tr('common.ok') });
+    okBtn.addEventListener('click', () => this.ctx.modal.closeTop());
+    const el = h(
+      'div',
+      { class: 'modal' },
+      h('h2', { text: tr('account.lgpd_title') }),
+      h('div', { class: 'account-lgpd', text: tr('account.lgpd_body') }),
+      h('div', { class: 'btns', style: { marginTop: '14px' } }, okBtn),
+    );
+    this.ctx.modal.show({
+      el,
+      onKey: (k) => {
+        if (k === 'ok' || k === 'back') this.ctx.modal.closeTop();
+        return true;
+      },
+    });
+  }
+
+  async receivePhoneAccount(
+    req: { op: 'create' | 'login'; username: string; password: string; deviceName?: string },
+    ack: (ok: boolean, reason?: string) => void
+  ): Promise<void> {
+    const relayUrl = accountRelayBase(this.ctx.relayUrl);
+    if (!relayUrl || !this.ctx.core.raw.sensitive_allowed()) {
+      ack(false, 'blocked');
+      return;
+    }
+    this.ctx.toast(tr('account.phone_received'));
+    this.withMainProfilePin((pin) => {
+      void (async () => {
+        if (req.op === 'create') {
+          const st = evaluateAccountPassword(this.ctx.core.raw, req.password, req.username);
+          if (!st.accepted) {
+            ack(false, 'weak');
+            this.ctx.toast(tr('account.rule_hint'));
+            return;
+          }
+          try {
+            const devName = req.deviceName || 'TV';
+            const created = await withLoading(tr('account.loading_create'), async () => {
+              const prefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
+              return await createTvAccount(
+                this.ctx.core.raw,
+                this.ctx.store,
+                relayUrl,
+                req.username,
+                req.password,
+                devName,
+                prefsJson,
+                pin
+              );
+            });
+            ack(true);
+            this.ctx.refresh();
+            await this.showRecoveryCodeMandatoryModal(created.recovery_code);
+            this.ctx.toast(tr('account.created_ok'));
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            ack(false, msg === 'account.invalid_cred' ? 'invalid_cred' : 'rejected');
+            this.ctx.toast(this.accountErrorText(e));
+          }
+        } else {
+          try {
+            const unlocked = await withLoading(tr('account.loading_auth'), async () =>
+              await unlockTvAccountPassword(this.ctx.core.raw, relayUrl, req.username, req.password, pin)
+            );
+            ack(true);
+            this.promptBindDeviceAndSync(relayUrl, unlocked, pin);
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            ack(false, msg === 'account.invalid_cred' ? 'invalid_cred' : 'rejected');
+            this.ctx.toast(this.accountErrorText(e));
+          }
+        }
+      })();
     });
   }
 }

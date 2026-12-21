@@ -762,6 +762,37 @@ export interface EngineApi {
   cloud_backup_has_code?(): boolean;
   cloud_backup_saved_code?(pin?: string): string;
   cloud_backup_forget_code?(id: string, pin?: string): boolean;
+  account_password_strength?(password: string, username?: string): string;
+  account_normalize_username?(username: string): string;
+  account_derive_auth?(username: string, password: string): string;
+  account_derive_recovery?(code: string): string;
+  account_generate_drawer_id?(): string;
+  account_create_bundle?(username: string, password: string, deviceId: string, deviceName: string, nowSecs: number): string;
+  account_unlock_password?(username: string, password: string, envelopeJson: string): string;
+  account_unlock_recovery?(code: string, envelopeJson: string): string;
+  account_rewrap_password?(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string): string;
+  account_rotate_recovery?(envelopeJson: string, dekB64: string): string;
+  account_seal_index?(envelopeJson: string, dekB64: string, indexJson: string): string;
+  account_seal_drawer?(dekB64: string, drawerId: string, payloadJson: string): string;
+  account_open_drawer?(dekB64: string, drawerId: string, blobB64: string): string;
+  account_transfer_drawer?(targetJson: string, sourceJson: string, scopeJson: string, nowSecs: number): string;
+  account_send_source_to_drawer?(targetJson: string, sourceExportJson: string, nowSecs: number): string;
+  account_resolve_conflict?(localClock: number, localDirty: boolean, remoteVersion: number, remoteClock: number, lastSyncedVersion: number): string;
+  account_has_session?(): boolean;
+  account_session_info?(): string;
+  account_session_auth?(pin?: string): string;
+  account_session_update?(metaJson: string, pin?: string): void;
+  account_session_mark_dirty?(dirty: boolean): void;
+  account_session_clear?(pin?: string): boolean;
+  account_tv_create?(username: string, password: string, deviceName: string, nowSecs: number, pin?: string): string;
+  account_tv_unlock?(username: string, password: string, envelopeJson: string, pin?: string): string;
+  account_tv_unlock_recovery?(code: string, envelopeJson: string, pin?: string): string;
+  account_tv_bind_device?(envelopeJson: string, dekB64: string, deviceId: string, deviceName: string, nowSecs: number, pin?: string): string;
+  account_tv_seal_drawer?(dekB64: string, drawerId: string, deviceName: string, logicalClock: number, updatedAt: number, playerPrefsJson: string, secretsJson: string, pin?: string): string;
+  account_tv_preview_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
+  account_tv_apply_drawer?(dekB64: string, drawerId: string, blobB64: string, pin?: string): string;
+  account_tv_rewrap_password?(envelopeJson: string, dekB64: string, newUsername: string, newPassword: string, pin?: string): string;
+  account_tv_rotate_recovery?(envelopeJson: string, dekB64: string, pin?: string): string;
   t(key: string): string;
 }
 

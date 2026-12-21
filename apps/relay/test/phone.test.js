@@ -172,3 +172,27 @@ it('ignores a replayed television frame', async () => {
   ctx.sockets[0].onmessage({ data: frame }); await new Promise(resolve => setTimeout(resolve, 20));
   expect(ctx.element('status').textContent).toBe('');
 });
+
+it('sends encrypted account create/login credentials and renders TV ack', async () => {
+  const ctx = await load('pt');
+  await open(ctx);
+  ctx.element('accOp').value = 'create';
+  ctx.element('accUser').value = 'maria';
+  ctx.element('accPass').value = 'sol chuva ponte rio';
+  ctx.element('accDevice').value = 'Sala';
+  ctx.element('sendAccount').onclick();
+  await vi.waitFor(() => expect(ctx.sockets[0].sent.length).toBe(1));
+  const tv = await ctx.tv();
+  const payload = await tv.decrypt(ctx.sockets[0].sent[0]);
+  expect(payload).toEqual({
+    type: 'account',
+    op: 'create',
+    username: 'maria',
+    password: 'sol chuva ponte rio',
+    deviceName: 'Sala',
+  });
+  for (const frame of await tv.encrypt({ type: 'ack', of: 'account', ok: true })) {
+    ctx.sockets[0].onmessage({ data: frame });
+  }
+  await vi.waitFor(() => expect(ctx.element('status').textContent).toContain('Credenciais enviadas'));
+});
