@@ -35,7 +35,26 @@ export interface NativeBridge {
   playerSelectTrack(kind: string, index: number): void;
   /** Plano de áudio (JSON de `audioPlanJson`; `{}` = sem processamento); vale na hora e nas próximas aberturas. Cascos antigos não têm. */
   playerAudio?(planJson: string): void;
+  /** Ponte de gravação nativa (`TeeDataSource` no player ativo ou 1 conexão OkHttp em segundo plano). */
+  recStorages?(): string;
+  recStartActive?(id: string, storageId: string, titleHint: string, maxWriteBytes: number, reserveBytes: number): string;
+  recStartBackground?(id: string, url: string, optsJson: string, storageId: string, titleHint: string, maxWriteBytes: number, reserveBytes: number): string;
+  recStop?(status: string, reason: string): string;
+  recStatus?(): string;
+  recDeleteFile?(path: string): boolean;
   exitApp?(): void;
+}
+
+export interface NativeRecEvent {
+  t: 'rec';
+  g?: number;
+  id: string;
+  status: string;
+  sizeBytes: number;
+  durationSecs: number;
+  path: string;
+  format?: string;
+  reason?: string;
 }
 
 /** Mensagens que o casco envia (`g` = geração da abertura; eventos antigos são descartados). */
@@ -47,10 +66,12 @@ export type NativePlayerEvent =
   | { t: 'cues'; g: number; p: number; list: string[] }
   | { t: 'quality'; g: number; w: number; h: number; sar: number; bitrate: number; codec: string; dropped?: number }
   | { t: 'frame_captured'; g: number; fg?: number; url: string }
+  | NativeRecEvent
   | { t: 'error'; g: number; msg: string };
 
 interface NativeHost {
   onPlayer?: (e: NativePlayerEvent) => void;
+  onRec?: (e: NativeRecEvent) => void;
 }
 
 export function androidBridge(): NativeBridge | null {
@@ -103,6 +124,11 @@ export class AndroidPlayerAdapter implements PlayerAdapter {
   private onNative(e: NativePlayerEvent): void {
     if (e.t === 'frame_captured') {
       if (e.url) this.ev.emit('frame', e.url);
+      return;
+    }
+    if (e.t === 'rec') {
+      const host = (window as unknown as { __tnNative?: NativeHost }).__tnNative;
+      host?.onRec?.(e);
       return;
     }
     if (e.g !== this.generation) return;

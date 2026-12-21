@@ -6,8 +6,6 @@ import { incompatibleBundle, incompatibleCss } from './compat-chrome69.mjs';
 import { findBlobMethods } from './compat-blob-source.mjs';
 
 const PREVIEW_SNIPPET = `  <!-- Smart Hub Preview (exige certificado de parceiro Samsung; TARSIO_TIZEN_PREVIEW=1) -->
-  <tizen:privilege name="http://tizen.org/privilege/filesystem.read"/>
-  <tizen:privilege name="http://tizen.org/privilege/filesystem.write"/>
   <tizen:metadata key="http://samsung.com/tv/metadata/use.preview" value="bg_service"/>
   <tizen:service id="TarsioIPTV.bg_service" auto-restart="false">
     <tizen:content src="service/bg_service.js"/>
@@ -22,7 +20,14 @@ const PREVIEW_SNIPPET = `  <!-- Smart Hub Preview (exige certificado de parceiro
 
 export function applySmartHubPreviewConfig(configXml, enabled) {
   if (!enabled || configXml.includes('use.preview')) return configXml;
-  return configXml.replace('</widget>', `${PREVIEW_SNIPPET}\n</widget>`);
+  let snippet = PREVIEW_SNIPPET;
+  if (!configXml.includes('privilege/filesystem.read')) {
+    snippet = `  <tizen:privilege name="http://tizen.org/privilege/filesystem.read"/>\n${snippet}`;
+  }
+  if (!configXml.includes('privilege/filesystem.write')) {
+    snippet = `  <tizen:privilege name="http://tizen.org/privilege/filesystem.write"/>\n${snippet}`;
+  }
+  return configXml.replace('</widget>', `${snippet}\n</widget>`);
 }
 
 function main() {

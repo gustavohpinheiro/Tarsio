@@ -9,6 +9,7 @@ import { applyEdit, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
+import { fmtBytes, RECORDING_LIMIT_OPTIONS_MB } from '../../core/recorder';
 import type { Ctx } from '../ctx';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
 import type { ModalBase } from '../modal';
@@ -47,7 +48,7 @@ interface Row {
   loading?: boolean;
 }
 
-type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'network' | 'parental' | 'look' | 'backup' | 'about';
+type SectionId = 'profiles' | 'sources' | 'relay' | 'epg' | 'imdb' | 'tmdb' | 'player' | 'recording' | 'network' | 'parental' | 'look' | 'backup' | 'about';
 
 const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'profiles', key: 'profile.title' },
@@ -57,6 +58,7 @@ const SECTIONS: { id: SectionId; key: string }[] = [
   { id: 'imdb', key: 'imdb.title' },
   { id: 'tmdb', key: 'tmdb.title' },
   { id: 'player', key: 'set.player' },
+  { id: 'recording', key: 'rec.title' },
   { id: 'network', key: 'set.network' },
   { id: 'parental', key: 'set.parental' },
   { id: 'look', key: 'set.appearance' },
@@ -170,6 +172,8 @@ export class SettingsScreen extends MainScreen {
   private rows: Row[] = [];
   /** Resultado da última "Testar chave" (texto pronto; nunca contém a chave). */
   private tmdbTest: string | null = null;
+  private recStorages: import('../../types').RecordingStorageRoot[] = [];
+  private recSummaryText = '';
 
   constructor(ctx: Ctx, section?: SectionId) {
     super(ctx, 'settings');
@@ -828,6 +832,103 @@ export class SettingsScreen extends MainScreen {
         });
         break;
       }
+      case 'recording': {
+        const rec = this.ctx.recorder;
+        if (!rec || rec.isChildProfile()) break;
+        const rp = rec.prefs();
+        const activeStorage =
+          (rp.storage_id ? this.recStorages.find((s) => s.id === rp.storage_id) : undefined) ?? this.recStorages[0];
+        if (this.recStorages.length === 0 && !this.recSummaryText) {
+          this.recSummaryText = ' ';
+          void Promise.all([rec.storages(), rec.storageSummary()]).then(([roots, sum]) => {
+            this.recStorages = roots;
+            const limitTxt = sum.limit_mb > 0 ? fmtBytes(sum.limit_mb * 1024 * 1024) : tr('rec.limit_unlimited');
+            this.recSummaryText = tr('rec.summary', fmtBytes(sum.used_bytes), limitTxt, fmtBytes(sum.free_bytes));
+            if (SECTIONS[this.secIdx].id === 'recording') this.refresh();
+          });
+        }
+        rows.push({
+          label: tr('rec.enable'),
+          value: rp.enabled && rp.notice_accepted ? tr('common.on') : tr('common.off'),
+          hint: tr('rec.notice_body'),
+          run: () => {
+            if (rp.enabled && rp.notice_accepted) {
+              try { rec.savePrefs({ enabled: false }); this.refresh(); } catch { this.ctx.toast(tr('profile.child_pin_required')); }
+              return;
+            }
+            const enableNow = () => {
+              try { rec.savePrefs({ enabled: true }); this.refresh(); } catch { this.ctx.toast(tr('profile.child_pin_required')); }
+            };
+            if (rp.notice_accepted) { enableNow(); return; }
+            this.ctx.askRecordingNotice?.(() => enableNow());
+          },
+        });
+        rows.push({
+          label: tr('rec.notice_row'),
+          value: tr(rp.notice_accepted ? 'rec.notice_accepted' : 'rec.notice_not_accepted'),
+          run: () => {
+            if (rp.notice_accepted) {
+              this.ctx.modal.choose(tr('rec.notice_title'), [{ label: tr('rec.notice_body'), value: 'ok' }], () => {});
+            } else {
+              this.ctx.askRecordingNotice?.(() => this.refresh());
+            }
+          },
+        });
+        rows.push({
+          label: tr('rec.storage'),
+          value: activeStorage ? `${activeStorage.label} (${tr('rec.storage_free', fmtBytes(activeStorage.freeBytes))})` : tr('rec.storage_none'),
+          run: () => {
+            void rec.storages().then((roots) => {
+              this.recStorages = roots;
+              if (!roots.length) { this.ctx.toast(tr('rec.storage_none')); return; }
+              this.ctx.modal.choose(
+                tr('rec.storage'),
+                roots.map((r) => ({
+                  label: `${r.label} (${tr('rec.storage_free', fmtBytes(r.freeBytes))})`,
+                  value: r.id,
+                  selected: r.id === (rp.storage_id ?? roots[0].id),
+                })),
+                (storageId) => {
+                  try { rec.savePrefs({ storage_id: storageId }); this.refresh(); } catch { this.ctx.toast(tr('profile.child_pin_required')); }
+                },
+              );
+            });
+          },
+        });
+        const limitVal = rp.limit_mb > 0 ? fmtBytes(rp.limit_mb * 1024 * 1024) : tr('rec.limit_unlimited');
+        rows.push({
+          label: tr('rec.limit'),
+          value: limitVal,
+          run: () => {
+            this.ctx.modal.choose(
+              tr('rec.limit'),
+              RECORDING_LIMIT_OPTIONS_MB.map((mb) => ({
+                label: mb > 0 ? fmtBytes(mb * 1024 * 1024) : tr('rec.limit_unlimited'),
+                value: mb,
+                selected: mb === rp.limit_mb,
+              })),
+              (mb) => {
+                try { rec.savePrefs({ limit_mb: mb }); this.recSummaryText = ''; this.refresh(); } catch { this.ctx.toast(tr('profile.child_pin_required')); }
+              },
+            );
+          },
+        });
+        const listCount = rec.list().length;
+        rows.push({
+          label: tr('rec.open_list'),
+          value: String(listCount),
+          hint: this.recSummaryText.trim() || undefined,
+          run: () => this.ctx.go('recordings'),
+        });
+        const noteKey =
+          rec.backend.kind === 'android'
+            ? 'rec.platform_note_android'
+            : rec.backend.kind === 'tizen'
+              ? 'rec.platform_note_tizen'
+              : 'rec.platform_note_unavailable';
+        rows.push({ label: tr(noteKey), note: true });
+        break;
+      }
       case 'network': {
         const p = this.ctx.prefs();
         const names: Record<DnsMode, string> = { system: tr('set.dns_system'), google: tr('set.dns_google'), cloudflare: tr('set.dns_cloudflare'), custom: tr('set.dns_custom') };
@@ -1008,8 +1109,23 @@ export class SettingsScreen extends MainScreen {
     this.rows = rows;
   }
 
+  private sectionHidden(i: number): boolean {
+    return SECTIONS[i]?.id === 'recording' && (this.ctx.recorder?.isChildProfile() ?? false);
+  }
+
+  private stepSection(from: number, dir: -1 | 1): number {
+    let i = from + dir;
+    while (i >= 0 && i < SECTIONS.length && this.sectionHidden(i)) i += dir;
+    return i >= 0 && i < SECTIONS.length ? i : from;
+  }
+
   private paint(): void {
+    if (this.sectionHidden(this.secIdx)) {
+      this.secIdx = Math.max(0, SECTIONS.findIndex((_, i) => !this.sectionHidden(i)));
+      this.buildRows();
+    }
     this.secEls.forEach((el, i) => {
+      el.style.display = this.sectionHidden(i) ? 'none' : '';
       el.classList.toggle('focus', this.zone === 'content' && this.area === 'sections' && i === this.secIdx);
       el.style.color = i === this.secIdx ? 'var(--accent)' : '';
     });
@@ -1540,11 +1656,11 @@ export class SettingsScreen extends MainScreen {
     if (this.area === 'sections') {
       switch (k) {
         case 'up':
-          this.secIdx = Math.max(0, this.secIdx - 1);
+          this.secIdx = this.stepSection(this.secIdx, -1);
           this.buildRows();
           break;
         case 'down':
-          this.secIdx = Math.min(SECTIONS.length - 1, this.secIdx + 1);
+          this.secIdx = this.stepSection(this.secIdx, 1);
           this.buildRows();
           break;
         case 'right':

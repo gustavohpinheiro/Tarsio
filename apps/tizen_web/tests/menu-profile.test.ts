@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { MainScreen } from '../src/ui/shell';
+import { MainScreen, MENU } from '../src/ui/shell';
 import type { Ctx } from '../src/ui/ctx';
 
 class Element {
@@ -16,7 +16,7 @@ it('abre o seletor pelo menu e apresenta o novo avatar após a seleção', () =>
   const profiles = [{ id: 'a', name: 'Ana', has_pin: false, avatar: { gallery: 1 } }, { id: 'b', name: 'Bia', has_pin: true, avatar: { gallery: 2 } }];
   const ctx = { core: { raw: { profiles: () => JSON.stringify({ active, profiles }) } }, modal: { choose: (_title: string, _options: unknown, select: (id: string) => void) => select('b') }, selectProfile: (id: string) => { active = id; } } as unknown as Ctx;
   const first = new Screen(ctx, 'home', true);
-  for (let i = 0; i < 10; i++) first.onKey('down');
+  for (let i = 0; i < MENU.length; i++) first.onKey('down');
   first.onKey('ok');
   const second = new Screen(ctx, 'home');
   const menu = (second.el as unknown as Element).children[0];

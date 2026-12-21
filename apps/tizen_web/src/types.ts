@@ -329,6 +329,60 @@ export interface TmdbSessionApi {
 }
 
 /** Superfície do `Engine` wasm usada pela casca (permite simulá-lo nos testes). */
+export type RecordingStatus = 'scheduled' | 'recording' | 'completed' | 'stopped' | 'failed';
+
+export interface RecordingPrefs {
+  enabled: boolean;
+  notice_accepted: boolean;
+  limit_mb: number;
+  storage_id?: string | null;
+}
+
+export interface RecordingEntry {
+  id: string;
+  source_id: string;
+  channel_id: string;
+  channel_name: string;
+  program_title?: string | null;
+  started_at: number;
+  scheduled_end_at?: number | null;
+  duration_secs: number;
+  file_path: string;
+  size_bytes: number;
+  status: RecordingStatus;
+  format: string;
+  error?: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RecordingStorageRoot {
+  id: string;
+  label: string;
+  path: string;
+  freeBytes: number;
+  totalBytes: number;
+  removable: boolean;
+}
+
+export interface RecordingCanStart {
+  ok: boolean;
+  reason?: string;
+  detail?: string;
+  max_write_bytes?: number;
+  limit_mb?: number;
+  used_bytes?: number;
+}
+
+export interface RecordingStorageSummary {
+  used_bytes: number;
+  limit_mb: number;
+  free_bytes: number;
+  can_start: boolean;
+  max_write_bytes: number;
+  reason?: string | null;
+}
+
 export interface EngineApi {
   seek_step_ms(repetitions: number): number;
   resolve_logical_key(base: string, overrideKey: string): string;
@@ -656,6 +710,24 @@ export interface EngineApi {
   migrate_audio_prefs?(json: string): number;
   /** Indica se a migração única do áudio já foi concluída no núcleo. */
   audio_migrated?(): boolean;
+  /** Preferências e metadados de gravação por perfil. */
+  recording_prefs?(id: string): string;
+  set_recording_prefs?(id: string, json: string): void;
+  accept_recording_notice?(id: string): string;
+  recordings?(): string;
+  recording_can_start?(
+    sourceId: string,
+    reusingPlayerConn: boolean,
+    connJson: string,
+    playerBusyOther: boolean,
+    freeBytes: number,
+    nowSec: number,
+  ): string;
+  recording_create?(json: string): string;
+  recording_update?(id: string, patchJson: string): string;
+  recording_delete?(id: string): boolean;
+  recording_reconcile_interrupted?(nowSec: number): number;
+  recording_storage_summary?(freeBytes: number): string;
   avatar_search_results(body: string): string;
   rename_profile(id: string, name: string): void;
   select_profile(id: string): void;
