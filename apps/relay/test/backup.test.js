@@ -5,13 +5,23 @@ vi.mock('../public/phone.js', () => ({ default: '' }));
 vi.mock('../public/protocol.js', () => ({ default: '' }));
 import worker from '../src/index.js';
 import { backup, cleanupBackup } from '../src/backup.js';
-import { BACKUP_TOUCH_WINDOW, BACKUP_TTL, MAX_BACKUP_BYTES, MIN_BACKUP_BYTES } from '../src/limits.js';
+import {
+  BACKUP_TOUCH_WINDOW,
+  BACKUP_TTL,
+  MAX_BACKUP_BYTES,
+  MAX_BACKUP_IP_DAILY_BYTES,
+  MAX_BACKUP_IP_DAILY_IDS,
+  MAX_BACKUP_TOTAL_BYTES,
+  MIN_BACKUP_BYTES,
+} from '../src/limits.js';
 
-function createDb(initialUsage = { rows: 0, bytes: 0 }) {
+function createDb(initialUsage = { rows: 0, bytes: 0 }, opts = {}) {
   const rows = new Map();
+  const daily = new Map();
   const usage = { ...initialUsage };
   return {
     rows,
+    daily,
     usage,
     prepare(sql) {
       const exec = (...args) => ({
@@ -20,13 +30,17 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }) {
                 const row = rows.get(args[0]);
                 return row && row.expires_at > args[1] ? { blob: row.blob, expires_at: row.expires_at } : null;
               }
-              if (sql.startsWith('SELECT token_hash, bytes FROM backups')) {
+              if (sql.startsWith('SELECT token_hash, bytes, expires_at FROM backups')) {
                 const row = rows.get(args[0]);
-                return row && row.expires_at > args[1] ? { token_hash: row.token_hash, bytes: row.bytes } : null;
+                return row ? { token_hash: row.token_hash, bytes: row.bytes, expires_at: row.expires_at } : null;
               }
               if (sql.startsWith('SELECT token_hash, expires_at FROM backups')) {
                 const row = rows.get(args[0]);
                 return row ? { token_hash: row.token_hash, expires_at: row.expires_at } : null;
+              }
+              if (sql.startsWith('SELECT new_ids, new_bytes FROM backup_ip_daily')) {
+                const entry = daily.get(`${args[0]}:${args[1]}`);
+                return entry ? { new_ids: entry.new_ids, new_bytes: entry.new_bytes } : null;
               }
               if (sql.startsWith('SELECT rows, bytes FROM backup_usage')) {
                 return { ...usage };
@@ -55,6 +69,16 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }) {
                 }
                 return { meta: { changes } };
               }
+              if (sql.startsWith('DELETE FROM backup_ip_daily WHERE day < ?')) {
+                let changes = 0;
+                for (const [k, v] of daily.entries()) {
+                  if (v.day < args[0]) {
+                    daily.delete(k);
+                    changes++;
+                  }
+                }
+                return { meta: { changes } };
+              }
               if (sql.startsWith('DELETE FROM backups WHERE id = ? AND token_hash = ?')) {
                 const row = rows.get(args[0]);
                 if (row && row.token_hash === args[1]) {
@@ -74,6 +98,7 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }) {
                 return { meta: { changes: 0 } };
               }
               if (sql.startsWith('INSERT INTO backups')) {
+                if (opts.throwOnInsert) throw opts.throwOnInsert;
                 const [id, token_hash, blob, bytes, updated_at, expires_at] = args;
                 const existing = rows.get(id);
                 if (!existing) {
@@ -89,6 +114,15 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }) {
                 }
                 return { meta: { changes: 0 } };
               }
+              if (sql.startsWith('INSERT INTO backup_ip_daily')) {
+                const [day, ip_hash, deltaIds, deltaBytes] = args;
+                const key = `${day}:${ip_hash}`;
+                const cur = daily.get(key) || { day, ip_hash, new_ids: 0, new_bytes: 0 };
+                cur.new_ids += deltaIds;
+                cur.new_bytes += deltaBytes;
+                daily.set(key, cur);
+                return { meta: { changes: 1 } };
+              }
               return { meta: { changes: 0 } };
             },
       });
@@ -101,8 +135,8 @@ function createDb(initialUsage = { rows: 0, bytes: 0 }) {
   };
 }
 
-function setup(initialUsage) {
-  const db = createDb(initialUsage);
+function setup(initialUsage, opts) {
+  const db = createDb(initialUsage, opts);
   const env = {
     BACKUP_DB: db,
     BACKUP_READ_LIMIT: { limit: vi.fn(async () => ({ success: true })) },
@@ -112,7 +146,7 @@ function setup(initialUsage) {
   return { env, db };
 }
 
-const VALID_ID = '23456789ABC';
+const VALID_ID = '23456789AB';
 const VALID_TOKEN = 'tbk.' + 'A'.repeat(43);
 const OTHER_TOKEN = 'tbk.' + 'B'.repeat(43);
 const BLOB = new Uint8Array(80).fill(7);
@@ -211,32 +245,82 @@ describe('Cloud backup Worker', () => {
     expect((await backup(req('GET', VALID_ID, { token: null, ip: null }), env)).status).toBe(429);
   });
 
-  it('handles 180-day inactivity expiration, sliding renewal on GET, and scheduled cleanup', async () => {
+  it('handles 180-day inactivity expiration, expired-row token takeover, and scheduled cleanup of blobs and IP daily rows', async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
       const { env, db } = setup();
       expect((await backup(req('PUT', VALID_ID, { body: BLOB }), env)).status).toBe(200);
       const initialExpiry = db.rows.get(VALID_ID).expires_at;
+      expect(db.daily.size).toBe(1);
+      const [dailyRow] = [...db.daily.values()];
+      expect(dailyRow.ip_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(dailyRow.ip_hash).not.toContain('192.0.2.10');
 
       // Reading after the touch window extends expiration
       vi.advanceTimersByTime((BACKUP_TOUCH_WINDOW + 10) * 1000);
       expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(200);
       expect(db.rows.get(VALID_ID).expires_at).toBeGreaterThan(initialExpiry);
 
-      // Reading past full TTL returns 404 and cleanup purges it
+      // Reading past full TTL returns 404; overwriting in-place with a DIFFERENT token replaces token_hash
       vi.advanceTimersByTime((BACKUP_TTL + 10) * 1000);
       expect((await backup(req('GET', VALID_ID, { token: null }), env)).status).toBe(404);
       expect(db.rows.has(VALID_ID)).toBe(true);
-      await cleanupBackup(env);
+      expect((await backup(req('PUT', VALID_ID, { token: OTHER_TOKEN, body: BLOB }), env)).status).toBe(200);
+      expect((await backup(req('PUT', VALID_ID, { token: VALID_TOKEN, body: BLOB }), env)).status).toBe(403);
+
+      // Scheduled worker cleanup purges both expired backups and past-day IP counters
+      vi.advanceTimersByTime((BACKUP_TTL + 86400 + 10) * 1000);
+      expect(db.daily.size).toBeGreaterThan(0);
+      const pending = [];
+      await worker.scheduled({}, env, { waitUntil: (p) => pending.push(p) });
+      await Promise.all(pending);
       expect(db.rows.has(VALID_ID)).toBe(false);
+      expect(db.daily.size).toBe(0);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('enforces global storage bounds', async () => {
-    const { env } = setup({ rows: 200000, bytes: 1024 });
-    expect((await backup(req('PUT', VALID_ID, { body: BLOB }), env)).status).toBe(507);
+  it('enforces per-IP daily quota for new IDs and new bytes, storing only IP hash', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-02-01T12:00:00Z'));
+      const { env } = setup();
+      // Daily new ID cap (5 per IP/day)
+      for (let i = 0; i < MAX_BACKUP_IP_DAILY_IDS; i++) {
+        const id = `23456789A${BACKUP_IDS[i]}`;
+        expect((await backup(req('PUT', id, { body: BLOB }), env)).status).toBe(200);
+      }
+      expect((await backup(req('PUT', '23456789AZ', { body: BLOB }), env)).status).toBe(429);
+
+      // Daily new bytes cap (2 MiB per IP/day) from another IP
+      const bigChunk = new Uint8Array(MAX_BACKUP_BYTES).fill(5); // 600 KiB
+      for (let i = 0; i < 3; i++) {
+        const id = `33456789A${BACKUP_IDS[i]}`;
+        expect((await backup(req('PUT', id, { ip: '198.51.100.7', body: bigChunk }), env)).status).toBe(200);
+      }
+      // 3 * 600 KiB = 1800 KiB; 4th * 600 KiB = 2400 KiB > MAX_BACKUP_IP_DAILY_BYTES (2048 KiB)
+      expect(3 * MAX_BACKUP_BYTES).toBeLessThanOrEqual(MAX_BACKUP_IP_DAILY_BYTES);
+      expect(4 * MAX_BACKUP_BYTES).toBeGreaterThan(MAX_BACKUP_IP_DAILY_BYTES);
+      expect((await backup(req('PUT', '33456789AZ', { ip: '198.51.100.7', body: bigChunk }), env)).status).toBe(429);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces global storage bounds (400 MiB) and returns 507 on D1 storage full error', async () => {
+    const { env: envRows } = setup({ rows: 200000, bytes: 1024 });
+    expect((await backup(req('PUT', VALID_ID, { body: BLOB }), envRows)).status).toBe(507);
+
+    const { env: envBytes } = setup({ rows: 100, bytes: MAX_BACKUP_TOTAL_BYTES });
+    expect((await backup(req('PUT', VALID_ID, { body: BLOB }), envBytes)).status).toBe(507);
+
+    const { env: envD1Full } = setup(undefined, { throwOnInsert: new Error('D1_ERROR: database or disk is full') });
+    const fullRes = await backup(req('PUT', VALID_ID, { body: BLOB }), envD1Full);
+    expect(fullRes.status).toBe(507);
+    expect(await fullRes.json()).toEqual({ error: 'storage full' });
   });
 });
+
+const BACKUP_IDS = '23456789ABCDEFGH';

@@ -85,6 +85,6 @@ namespace_id = "1010"
   limit = 5
   period = 60
 
-# Mantem crons = [] para limpar o cron ja publicado em conta existente, pois o Worker nao tem mais cron de TMDb.
+# Tarefa diaria (04:17 UTC) remove backups vencidos (180 dias) e contadores por IP de dias anteriores.
 [triggers]
-crons = []
+crons = ["17 4 * * *"]

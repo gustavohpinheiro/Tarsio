@@ -1,9 +1,11 @@
 export const MAX_FRAME = 64 * 1024;
 export const MAX_PER_MINUTE = 120;
 export const ROOM_TTL = 90 * 24 * 60 * 60 * 1000;
-export const MAX_BACKUP_BYTES = 1024 * 1024;
+export const MAX_BACKUP_BYTES = 600 * 1024;
 export const MIN_BACKUP_BYTES = 61;
 export const BACKUP_TTL = 180 * 24 * 60 * 60;
 export const BACKUP_TOUCH_WINDOW = 24 * 60 * 60;
 export const MAX_BACKUP_ROWS = 200000;
-export const MAX_BACKUP_TOTAL_BYTES = 512 * 1024 * 1024;
+export const MAX_BACKUP_TOTAL_BYTES = 400 * 1024 * 1024;
+export const MAX_BACKUP_IP_DAILY_IDS = 5;
+export const MAX_BACKUP_IP_DAILY_BYTES = 2 * 1024 * 1024;

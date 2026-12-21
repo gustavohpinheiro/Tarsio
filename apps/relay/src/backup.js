@@ -3,14 +3,17 @@ import {
   BACKUP_TOUCH_WINDOW,
   BACKUP_TTL,
   MAX_BACKUP_BYTES,
+  MAX_BACKUP_IP_DAILY_BYTES,
+  MAX_BACKUP_IP_DAILY_IDS,
   MAX_BACKUP_ROWS,
   MAX_BACKUP_TOTAL_BYTES,
   MIN_BACKUP_BYTES,
 } from './limits.js';
 
 const TV_ORIGINS = ['null', 'https://appassets.androidplatform.net'];
-const BACKUP_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{11})$/;
+const BACKUP_ID = /^\/backup\/([23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10})$/;
 const WRITE_TOKEN = /^Bearer (tbk\.[A-Za-z0-9_-]{43})$/;
+const STORAGE_FULL_ERR = /full|quota|space|storage|exceeded|too large/i;
 
 function allowedOrigin(origin, url) {
   return !origin || origin === url.origin || TV_ORIGINS.includes(origin);
@@ -96,10 +99,14 @@ function fitsBackupBudget(usage, existing, size) {
   return nextRows <= MAX_BACKUP_ROWS && nextBytes <= MAX_BACKUP_TOTAL_BYTES;
 }
 
-export async function cleanupBackup(env) {
+export async function cleanupBackup(env, now = Math.floor(Date.now() / 1000)) {
   if (!env?.BACKUP_DB) return;
+  const today = Math.floor(now / 86400);
   await env.BACKUP_DB.prepare('DELETE FROM backups WHERE expires_at <= ?')
-    .bind(Math.floor(Date.now() / 1000))
+    .bind(now)
+    .run();
+  await env.BACKUP_DB.prepare('DELETE FROM backup_ip_daily WHERE day < ?')
+    .bind(today)
     .run();
 }
 
@@ -195,33 +202,60 @@ export async function backup(request, env) {
   const size = body.bytes.byteLength;
   const expiresAt = now + BACKUP_TTL;
 
+  const day = Math.floor(now / 86400);
+  const ipHash = await sha256Hex(`backup-ip|${day}|${ip}`);
+
   try {
-    await env.BACKUP_DB.prepare('DELETE FROM backups WHERE id = ? AND expires_at <= ?').bind(id, now).run();
-    const existing = await env.BACKUP_DB.prepare('SELECT token_hash, bytes FROM backups WHERE id = ? AND expires_at > ?')
-      .bind(id, now)
+    const existing = await env.BACKUP_DB.prepare('SELECT token_hash, bytes, expires_at FROM backups WHERE id = ?')
+      .bind(id)
       .first();
-    if (existing && !equalHex(existing.token_hash, tokenHash)) {
+    const activeExisting = existing && existing.expires_at > now ? existing : null;
+    if (activeExisting && !equalHex(activeExisting.token_hash, tokenHash)) {
       return jsonReply({ error: 'forbidden' }, 403, origin, url);
     }
+
+    const deltaIds = activeExisting ? 0 : 1;
+    const deltaBytes = activeExisting ? Math.max(0, size - Number(activeExisting.bytes || 0)) : size;
+    if (deltaIds > 0 || deltaBytes > 0) {
+      const daily = await env.BACKUP_DB.prepare('SELECT new_ids, new_bytes FROM backup_ip_daily WHERE day = ? AND ip_hash = ?')
+        .bind(day, ipHash)
+        .first();
+      const nextDailyIds = Number(daily?.new_ids || 0) + deltaIds;
+      const nextDailyBytes = Number(daily?.new_bytes || 0) + deltaBytes;
+      if (nextDailyIds > MAX_BACKUP_IP_DAILY_IDS || nextDailyBytes > MAX_BACKUP_IP_DAILY_BYTES) {
+        return jsonReply({ error: 'daily quota exceeded' }, 429, origin, url);
+      }
+    }
+
     let usage = await env.BACKUP_DB.prepare('SELECT rows, bytes FROM backup_usage WHERE id = 1').first();
-    if (!fitsBackupBudget(usage, existing, size)) {
-      await cleanupBackup(env);
+    if (!fitsBackupBudget(usage, activeExisting, size)) {
+      await cleanupBackup(env, now);
       usage = await env.BACKUP_DB.prepare('SELECT rows, bytes FROM backup_usage WHERE id = 1').first();
-      if (!fitsBackupBudget(usage, existing, size)) {
+      if (!fitsBackupBudget(usage, activeExisting, size)) {
         return jsonReply({ error: 'storage full' }, 507, origin, url);
       }
     }
     const result = await env.BACKUP_DB.prepare(
-      'INSERT INTO backups (id, token_hash, blob, bytes, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET blob = excluded.blob, bytes = excluded.bytes, updated_at = excluded.updated_at, expires_at = excluded.expires_at WHERE backups.token_hash = excluded.token_hash OR backups.expires_at <= excluded.updated_at'
+      'INSERT INTO backups (id, token_hash, blob, bytes, updated_at, expires_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET token_hash = excluded.token_hash, blob = excluded.blob, bytes = excluded.bytes, updated_at = excluded.updated_at, expires_at = excluded.expires_at WHERE backups.token_hash = excluded.token_hash OR backups.expires_at <= excluded.updated_at'
     )
       .bind(id, tokenHash, body.bytes, size, now, expiresAt)
       .run();
     if (result?.meta?.changes === 0) {
       return jsonReply({ error: 'forbidden' }, 403, origin, url);
     }
+    if (deltaIds > 0 || deltaBytes > 0) {
+      await env.BACKUP_DB.prepare(
+        'INSERT INTO backup_ip_daily (day, ip_hash, new_ids, new_bytes) VALUES (?, ?, ?, ?) ON CONFLICT(day, ip_hash) DO UPDATE SET new_ids = backup_ip_daily.new_ids + excluded.new_ids, new_bytes = backup_ip_daily.new_bytes + excluded.new_bytes'
+      )
+        .bind(day, ipHash, deltaIds, deltaBytes)
+        .run();
+    }
     return jsonReply({ ok: true, bytes: size, expires_at: expiresAt }, 200, origin, url);
-  } catch {
+  } catch (err) {
     console.error('BACKUP_WRITE_FAILED');
+    if (STORAGE_FULL_ERR.test(String(err?.message || err || ''))) {
+      return jsonReply({ error: 'storage full' }, 507, origin, url);
+    }
     return jsonReply({ error: 'backup unavailable' }, 503, origin, url);
   }
 }
