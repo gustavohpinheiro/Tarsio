@@ -287,6 +287,11 @@ const S: Record<string, Row> = {
   'set.backup': ['Exportar / importar', 'Export / import', 'Exportar / importar'],
   'set.about': ['Sobre', 'About', 'Acerca de'],
   'set.copyright': ['Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later', 'Copyright (C) 2026 gustavohpinheiro · GPL-3.0-or-later'],
+  'ffmpeg.about': [
+    'FFmpeg 6.0.1 (LGPL-2.1-or-later) e Media3 decoder_ffmpeg (Apache-2.0): decodificação de áudio por software em biblioteca dinâmica (libffmpegJNI.so). Código-fonte, script e instruções: https://github.com/gustavohpinheiro/Tarsio (repositório e releases). Texto da LGPL-2.1: COPYING.LGPLv2.1 nos pacotes de release ou https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
+    'FFmpeg 6.0.1 (LGPL-2.1-or-later) and Media3 decoder_ffmpeg (Apache-2.0): software audio decoding via dynamically linked library (libffmpegJNI.so). Source code, build script, and instructions: https://github.com/gustavohpinheiro/Tarsio (repository and releases). LGPL-2.1 text: COPYING.LGPLv2.1 in release packages or https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
+    'FFmpeg 6.0.1 (LGPL-2.1-or-later) y Media3 decoder_ffmpeg (Apache-2.0): decodificación de audio por software en biblioteca dinámica (libffmpegJNI.so). Código fuente, script e instrucciones: https://github.com/gustavohpinheiro/Tarsio (repositorio y releases). Texto de LGPL-2.1: COPYING.LGPLv2.1 en los paquetes de release o https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html.',
+  ],
   'set.add_m3u_url': ['Adicionar lista M3U (URL)', 'Add M3U playlist (URL)', 'Añadir lista M3U (URL)'],
   'set.add_m3u_file': ['Arquivo M3U local (dev)', 'Local M3U file (dev)', 'Archivo M3U local (dev)'],
   'set.add_xtream': ['Adicionar Xtream', 'Add Xtream', 'Añadir Xtream'],

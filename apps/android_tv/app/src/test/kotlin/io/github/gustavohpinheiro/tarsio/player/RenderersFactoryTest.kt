@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.SurfaceView
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaLibraryInfo
 import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
@@ -17,6 +18,7 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.ffmpeg.ExperimentalFfmpegVideoRenderer
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
@@ -135,6 +137,66 @@ class RenderersFactoryTest {
         // sem libffmpegJNI.so compilada para host Windows/Linux na JVM, FfmpegLibrary fica indisponivel e recusa sem lancar
         val ac3 = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AC3).setChannelCount(6).setSampleRate(48_000).build()
         assertEquals(C.FORMAT_UNSUPPORTED_TYPE, RendererCapabilities.getFormatSupport(ffmpeg[0].supportsFormat(ac3)))
+    }
+
+    @Test
+    fun `modulo decoder_ffmpeg e bibliotecas nativas LGPL das 4 ABIs estao presentes e alinhados no build de debug`() {
+        // Confirma o registro do módulo Media3 `:decoder_ffmpeg` compilado no app e a versão única do Media3.
+        assertFalse(FfmpegLibrary.supportsFormat(MimeTypes.VIDEO_H264))
+        assertTrue(MediaLibraryInfo.registeredModules().contains("media3.decoder.ffmpeg"))
+        val androidRoot = java.io.File(System.getProperty("user.dir") ?: ".").resolve("..").canonicalFile
+        val props = java.util.Properties().apply {
+            androidRoot.resolve("gradle.properties").inputStream().use { load(it) }
+        }
+        val media3Prop = props.getProperty("tarsio.media3Version")
+        assertEquals(media3Prop, MediaLibraryInfo.VERSION)
+        val media3Manifest = org.json.JSONObject(androidRoot.resolve("decoder_ffmpeg/MEDIA3_SOURCE.json").readText())
+        assertEquals(media3Prop, media3Manifest.getString("version"))
+
+        val genRoot = androidRoot.resolve("decoder_ffmpeg/build/generated").canonicalFile
+        val abis = listOf("armeabi-v7a" to false, "arm64-v8a" to true, "x86" to false, "x86_64" to true)
+        for ((abi, is64) in abis) {
+            val so = genRoot.resolve("ffmpegJniLibs/$abi/libffmpegJNI.so")
+            assertTrue("biblioteca ausente para $abi em $so", so.isFile && so.length() > 64)
+            val bytes = so.readBytes()
+            assertEquals(0x7f.toByte(), bytes[0])
+            assertEquals('E'.code.toByte(), bytes[1])
+            assertEquals('L'.code.toByte(), bytes[2])
+            assertEquals('F'.code.toByte(), bytes[3])
+            assertEquals(if (is64) 2 else 1, bytes[4].toInt())
+            val bb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val phoff = if (is64) bb.getLong(0x20) else bb.getInt(0x1C).toLong() and 0xffffffffL
+            val phentsize = bb.getShort(if (is64) 0x36 else 0x2A).toInt() and 0xffff
+            val phnum = bb.getShort(if (is64) 0x38 else 0x2C).toInt() and 0xffff
+            var minAlign = Long.MAX_VALUE
+            for (i in 0 until phnum) {
+                val p = (phoff + i.toLong() * phentsize).toInt()
+                if (bb.getInt(p) == 1) {
+                    val align = if (is64) bb.getLong(p + 48) else bb.getInt(p + 28).toLong() and 0xffffffffL
+                    minAlign = minOf(minAlign, align)
+                }
+            }
+            if (is64) assertTrue("$abi alinhamento LOAD $minAlign < 16384", minAlign in 16384 until Long.MAX_VALUE)
+            val textoBin = String(bytes, Charsets.ISO_8859_1)
+            assertTrue("$abi deve exportar JNI_OnLoad", textoBin.contains("JNI_OnLoad"))
+            assertTrue("$abi deve exportar FfmpegLibrary_ffmpegHasDecoder", textoBin.contains("Java_androidx_media3_decoder_ffmpeg_FfmpegLibrary_ffmpegHasDecoder"))
+            assertTrue("$abi deve conter identificacao Lavc60.3.100", textoBin.contains("Lavc60.3.100"))
+
+            val cfgFile = genRoot.resolve("ffmpeg-config/config-$abi.h")
+            assertTrue("config-$abi.h ausente em $cfgFile", cfgFile.isFile)
+            val cfg = cfgFile.readText()
+            for (zero in listOf("CONFIG_GPL", "CONFIG_NONFREE", "CONFIG_GPLV3", "CONFIG_LGPLV3", "CONFIG_NETWORK", "CONFIG_FFMPEG")) {
+                assertTrue("$abi: esperado $zero 0", Regex("^#define\\s+$zero\\s+0\\s*$", RegexOption.MULTILINE).containsMatchIn(cfg))
+            }
+            val cfgLine = Regex("^#define\\s+FFMPEG_CONFIGURATION\\s+\"([^\"]*)\"", RegexOption.MULTILINE).find(cfg)?.groupValues?.get(1) ?: ""
+            assertTrue("$abi: --disable-everything ausente", cfgLine.contains("--disable-everything"))
+            assertTrue("$abi: --disable-programs ausente", cfgLine.contains("--disable-programs"))
+            assertTrue("$abi: --disable-network ausente", cfgLine.contains("--disable-network"))
+            for (dec in listOf("ac3", "eac3", "dca", "truehd", "mlp", "aac", "mp3", "flac", "alac", "opus", "vorbis")) {
+                assertTrue("$abi: decoder $dec ausente em FFMPEG_CONFIGURATION", cfgLine.contains("--enable-decoder=$dec"))
+            }
+            assertFalse("$abi: flag GPL/nonfree indevida em FFMPEG_CONFIGURATION", cfgLine.contains(Regex("--enable-(gpl|nonfree|version3)\\b")))
+        }
     }
 
     @Test

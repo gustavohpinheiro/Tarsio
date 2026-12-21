@@ -5,21 +5,26 @@ Uso: python tools/gerar_third_party_notices.py [--verificar]
 
 - Rust: `cargo metadata` (só dependências normais e de build, alcançáveis dos crates do projeto).
 - npm: `package-lock.json` do app web (dependências de produção) e do relay (resumo).
-- Android/Gradle, fontes e dados: seção fixa abaixo (mantida à mão), exceto a extensão FFmpeg do Media3: a versão
-  vem de `apps/android_tv/app/build.gradle.kts` e a licença composta (Apache-2.0 AND LGPL-2.1-or-later) passa pela
-  mesma verificação de compatibilidade.
-- Falha (código 2) se encontrar uma licença fora da lista de compatíveis com GPL-3.0-or-later.
-- Com --verificar não escreve; falha se o arquivo estiver desatualizado.
+- Android/Gradle, fontes e dados: seção fixa abaixo (mantida à mão), exceto as versões do Media3
+  (`apps/android_tv/app/build.gradle.kts`) e do FFmpeg LGPL (`tools/compilar_ffmpeg_android.py`).
+- Falha (código 2) se encontrar qualquer dependência GPL/incompatível junto ao flavor `gms`,
+  ou flags GPL/nonfree no script de build do FFmpeg.
+- Com --verificar não escreve; falha se o arquivo estiver desatualizado ou se alguma verificação falhar.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
+import hashlib
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compilar_ffmpeg_android as cfa  # noqa: E402
 
 
 def achar_raiz() -> Path:
@@ -33,12 +38,13 @@ def achar_raiz() -> Path:
 
 RAIZ = achar_raiz()
 
-# Licenças SPDX aceitas (todas compatíveis com GPL-3.0-or-later quando usadas como estão).
-# GPL-3.0 / GPL-3.0-only NÃO entram aqui: só são aceitas como exceção explícita no item do FFmpeg abaixo.
+# Licenças SPDX aceitas em dependências de terceiros compatíveis com o APK completo (incluindo o
+# flavor `gms`, que carrega o SDK proprietário do Google Cast). Nenhuma dependência GPL de terceiros
+# é aceita aqui; bibliotecas dinâmicas LGPL-2.1-or-later / LGPL-3.0-or-later e permissivas/MPL-2.0 passam.
 OK = {
     "MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unlicense", "0BSD", "CC0-1.0",
     "Unicode-3.0", "Unicode-DFS-2016", "MPL-2.0", "CDLA-Permissive-2.0", "LGPL-2.1-or-later", "LGPL-3.0-or-later",
-    "GPL-3.0-or-later", "LLVM-exception", "BSL-1.0",
+    "LLVM-exception", "BSL-1.0",
 }
 
 
@@ -93,31 +99,124 @@ def licenca_ok(expr: str) -> bool:
     resultado = ou()
     return resultado and pos == len(toks)
 
-# Extensão FFmpeg do Media3: AAR pré-compilado do projeto Jellyfin no Maven Central. O POM declara GPL-3.0;
-# os componentes internos são o código da extensão Media3 (Apache-2.0) e as bibliotecas FFmpeg 6.0 (Lavc60.3.100)
-# compiladas SEM `--enable-gpl`/`--enable-version3`, só com decodificadores de áudio (LGPL-2.1-or-later).
-# Apenas este item pode declarar GPL-3.0-only/GPL-3.0 no POM (validado junto aos componentes por `item_licenca_ok`).
-FFMPEG_DECODER = "org.jellyfin.media3:media3-ffmpeg-decoder"
-FFMPEG_LICENCA_DECLARADA = "GPL-3.0-only"
-FFMPEG_LICENCA_COMPONENTES = "Apache-2.0 AND LGPL-2.1-or-later"
-FFMPEG_JELLYFIN_TAG = "v1.5.0+1"
-FFMPEG_COMMIT = "831958d0b1f000cfd297847561071c5e43903331"
+
+FFMPEG_DECODER_MODULO = ":decoder_ffmpeg"
+FFMPEG_DECODER_LICENCA = "Apache-2.0"
+FFMPEG_LICENCA = cfa.FFMPEG_LICENSE
 
 
 def item_licenca_ok(nome: str, expr: str) -> bool:
-    """Aceita GPL-3.0/-only somente para o item declarado da extensão FFmpeg; demais deps seguem `licenca_ok`."""
-    if nome == FFMPEG_DECODER and expr in ("GPL-3.0-only", "GPL-3.0"):
-        return True
+    """Valida a licença SPDX de um componente de terceiro (sem exceções GPL)."""
     return licenca_ok(expr)
 
 
-def ffmpeg_decoder_versao() -> str:
-    """Versão declarada em `build.gradle.kts` (fonte única; o Gradle e este arquivo não podem divergir)."""
-    gradle = RAIZ / "apps" / "android_tv" / "app" / "build.gradle.kts"
-    m = re.search(re.escape(FFMPEG_DECODER) + r":([0-9][0-9A-Za-z.+_-]*)\"", gradle.read_text(encoding="utf-8"))
+def media3_versao(raiz: Path = RAIZ) -> str:
+    """Versão única do Media3 declarada em `apps/android_tv/gradle.properties`."""
+    props = raiz / "apps" / "android_tv" / "gradle.properties"
+    if not props.is_file():
+        raise SystemExit(f"gradle.properties ausente: {props}")
+    m = re.search(r"^\s*tarsio\.media3Version\s*=\s*([0-9][0-9A-Za-z.+_-]*)\s*$", props.read_text(encoding="utf-8"), re.MULTILINE)
     if not m:
-        raise SystemExit(f"{FFMPEG_DECODER} não declarado em {gradle}")
+        raise SystemExit(f"tarsio.media3Version não encontrado em {props}")
     return m.group(1)
+
+
+def verificar_fontes_media3(raiz: Path = RAIZ) -> list[str]:
+    """Confere que app, decoder_ffmpeg e fontes copiados usam a mesma `tarsio.media3Version`."""
+    erros: list[str] = []
+    esperada = media3_versao(raiz)
+    for rel in ("apps/android_tv/app/build.gradle.kts", "apps/android_tv/decoder_ffmpeg/build.gradle.kts"):
+        arq = raiz / rel
+        if not arq.is_file():
+            erros.append(f"arquivo Gradle ausente: {arq}")
+            continue
+        txt = arq.read_text(encoding="utf-8")
+        if 'gradleProperty("tarsio.media3Version")' not in txt:
+            erros.append(f"{arq}: deve ler tarsio.media3Version de gradle.properties")
+    manifesto = raiz / "apps" / "android_tv" / "decoder_ffmpeg" / "MEDIA3_SOURCE.json"
+    if not manifesto.is_file():
+        erros.append(f"manifesto de fontes Media3 ausente: {manifesto}")
+        return erros
+    try:
+        dados = json.loads(manifesto.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        erros.append(f"{manifesto}: JSON inválido: {e}")
+        return erros
+    if dados.get("version") != esperada:
+        erros.append(
+            f"{manifesto}: versão dos fontes copiados ({dados.get('version')}) != tarsio.media3Version ({esperada})"
+        )
+    dec_dir = manifesto.parent
+    arquivos = dados.get("files") or {}
+    if not arquivos:
+        erros.append(f"{manifesto}: lista files vazia")
+    for rel, sha_esp in arquivos.items():
+        p = dec_dir / rel
+        if not p.is_file():
+            erros.append(f"{manifesto}: arquivo ausente: {rel}")
+            continue
+        norm = p.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+        obt = hashlib.sha256(norm).hexdigest()
+        if obt != sha_esp:
+            erros.append(f"{manifesto}: SHA-256 divergente em {rel} ({obt} != {sha_esp})")
+    return erros
+
+
+def verificar_conformidade_gms_sem_gpl(raiz: Path = RAIZ) -> list[str]:
+    """Falha se houver flavor `gms` junto com dependência GPL ou `--enable-gpl` no build do FFmpeg."""
+    erros: list[str] = []
+    app_gradle = raiz / "apps" / "android_tv" / "app" / "build.gradle.kts"
+    dec_gradle = raiz / "apps" / "android_tv" / "decoder_ffmpeg" / "build.gradle.kts"
+    script_ffmpeg = raiz / "tools" / "compilar_ffmpeg_android.py"
+
+    app_txt = app_gradle.read_text(encoding="utf-8") if app_gradle.is_file() else ""
+    tem_gms = '"gms"' in app_txt or "gmsImplementation" in app_txt
+    if not tem_gms:
+        return erros
+
+    for arq, txt in ((app_gradle, app_txt), (dec_gradle, dec_gradle.read_text(encoding="utf-8") if dec_gradle.is_file() else "")):
+        sem_coment = "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("//"))
+        if "org.jellyfin.media3:media3-ffmpeg-decoder" in sem_coment:
+            erros.append(f"{arq}: dependência GPL de terceiros (org.jellyfin.media3:media3-ffmpeg-decoder) incompatível com o flavor gms")
+        if re.search(r"\bGPL[-_ ]?[23]\b", sem_coment, re.IGNORECASE):
+            erros.append(f"{arq}: menção a dependência GPL incompatível com o flavor gms")
+
+    if not script_ffmpeg.is_file():
+        erros.append(f"script de build do FFmpeg ausente: {script_ffmpeg}")
+        return erros
+
+    src_script = script_ffmpeg.read_text(encoding="utf-8")
+    # Verifica strings literais no AST do script (detecta `--enable-gpl`, `--enable-nonfree`, `--enable-version3` em qualquer lugar do script).
+    try:
+        tree = ast.parse(src_script)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                for flag in ("--enable-gpl", "--enable-nonfree", "--enable-version3"):
+                    if flag in node.value:
+                        erros.append(f"{script_ffmpeg}: flag proibida junto ao flavor gms encontrada: {flag}")
+    except SyntaxError as e:
+        erros.append(f"{script_ffmpeg}: erro de sintaxe: {e}")
+
+    for linha in src_script.splitlines():
+        cod = linha.split("#", 1)[0]
+        for flag in ("--enable-gpl", "--enable-nonfree", "--enable-version3"):
+            if flag in cod:
+                msg = f"{script_ffmpeg}: flag proibida em linha ativa: {flag}"
+                if msg not in erros:
+                    erros.append(msg)
+
+    if raiz == RAIZ:
+        for opt in cfa.opcoes_comuns():
+            if opt in ("--enable-gpl", "--enable-nonfree", "--enable-version3"):
+                erros.append(f"opcoes_comuns() contém flag proibida junto ao flavor gms: {opt}")
+        cfg_dir = raiz / "apps" / "android_tv" / "decoder_ffmpeg" / "build" / "generated" / "ffmpeg-config"
+        if cfg_dir.is_dir():
+            for cfg in sorted(cfg_dir.glob("config-*.h")):
+                try:
+                    cfa.verificar_config_h_lgpl(cfg)
+                except RuntimeError as e:
+                    erros.append(str(e))
+    return erros
 
 
 def rust() -> list[tuple[str, str, str]]:
@@ -171,10 +270,10 @@ CABECALHO = """# Third-party notices
 Copyright (C) 2026 gustavohpinheiro.
 
 Tarsio is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). It includes or builds against the
-third-party components below, each under its own license. Every license listed here is compatible with the
-GPL-3.0-or-later (permissive licenses, MPL-2.0 and the LGPL; dual-licensed packages are used under the
-alternative marked in bold). This file is generated by `tools/gerar_third_party_notices.py` from `Cargo.lock` and
-`package-lock.json`; do not edit the tables by hand.
+third-party components below, each under its own license. Every third-party license listed here is permissive,
+MPL-2.0 or LGPL (dual-licensed packages are used under the alternative marked in bold), with no third-party GPL
+dependencies alongside the `gms` flavor. This file is generated by `tools/gerar_third_party_notices.py` from
+`Cargo.lock` and `package-lock.json`; do not edit the tables by hand.
 
 ## Not covered by these tables
 
@@ -196,8 +295,9 @@ alternative marked in bold). This file is generated by `tools/gerar_third_party_
 
 ## Android app (Gradle)
 
-The Android build defines two product flavors: **`foss`** (100% open-source, GPL-3.0-compatible dependencies only;
+The Android build defines two product flavors: **`foss`** (100% open-source, no proprietary Google Play Services;
 Chromecast disabled via `UnavailableCastGateway`) and **`gms`** (adds Chromecast support via Google Play Services).
+Neither flavor includes any third-party GPL dependencies.
 
 Direct dependencies in both flavors (`foss` and `gms`; transitive ones follow the same licenses; the Gradle build
 resolves them from Google Maven and Maven Central):
@@ -206,7 +306,8 @@ resolves them from Google Maven and Maven Central):
 | --- | --- |
 | AndroidX (core, activity, lifecycle, profileinstaller, Compose, TV Material) | Apache-2.0 |
 | AndroidX Media3 (ExoPlayer, HLS, DASH, RTSP, UI, OkHttp data source) | Apache-2.0 |
-| AndroidX Media3 FFmpeg extension (`org.jellyfin.media3:media3-ffmpeg-decoder` {ffmpeg_versao}, prebuilt by the Jellyfin project, Maven Central): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, PCM A-law/µ-law) | Declared **GPL-3.0** (POM); components: extension code **Apache-2.0** + bundled FFmpeg 6.0 (`Lavc60.3.100`, `libavcodec`, `libavutil`, `libswresample`) **LGPL-2.1-or-later** |
+| AndroidX Media3 FFmpeg extension (`:decoder_ffmpeg` {media3_versao}, built from official Media3 source): software audio decoding (AC-3, E-AC-3, DTS, MLP/TrueHD, AAC, MP3, FLAC, ALAC, Opus, Vorbis) | Apache-2.0 |
+| FFmpeg {ffmpeg_versao} (official tarball `{ffmpeg_tarball}`, SHA-256 `{ffmpeg_sha256}`, built with `tools/compilar_ffmpeg_android.py` into `libffmpegJNI.so`; audio decoders only, no GPL/nonfree options) | **LGPL-2.1-or-later** |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 |
 | OkHttp (including DNS over HTTPS) | Apache-2.0 |
 | Coil | Apache-2.0 |
@@ -214,14 +315,15 @@ resolves them from Google Maven and Maven Central):
 | JNA 5.14.0 (needed by the UniFFI bindings) | **Apache-2.0** (dual-licensed LGPL-2.1-or-later OR Apache-2.0) |
 | JUnit 4, Robolectric, org.json, MockWebServer, kotlinx-coroutines-test (tests only, not shipped) | EPL-1.0 / MIT / JSON / Apache-2.0 |
 
-FFmpeg notice: the FFmpeg libraries inside `media3-ffmpeg-decoder` are built from FFmpeg 6.0 (`Lavc60.3.100`,
-pinned `release/6.0` submodule commit `831958d0b1f000cfd297847561071c5e43903331` of <https://git.ffmpeg.org/ffmpeg.git>
-in Jellyfin tag `v1.5.0+1` at <https://github.com/jellyfin/jellyfin-androidx-media/releases/tag/v1.5.0+1>) with only the
-audio decoders listed above and **without** `--enable-gpl` or `--enable-version3` (LGPL-2.1-or-later). They are shipped
-as a separate shared library (`libffmpegJNI.so`) loaded at run time. Because the POM metadata of `media3-ffmpeg-decoder`
-declares **GPL-3.0**, every release distributing the APK must archive the corresponding source tarball (Jellyfin tag
-`v1.5.0+1` + FFmpeg commit `831958d0b1f000cfd297847561071c5e43903331`) alongside the release artifacts to satisfy the
-GPL-3.0 corresponding source offer. FFmpeg is used only as fallback when the device has no decoder (or when
+FFmpeg notice: the FFmpeg native libraries (`libavcodec`, `libavutil`, `libswresample`) are compiled from the official
+FFmpeg **{ffmpeg_versao}** source tarball (`https://ffmpeg.org/releases/{ffmpeg_tarball}`, SHA-256
+`{ffmpeg_sha256}`) by `tools/compilar_ffmpeg_android.py` with `--disable-everything`, `--disable-programs`,
+`--disable-network`, only the audio decoders listed above (`ac3`, `eac3`, `dca`, `truehd`, `mlp`, `aac`, `mp3`, `flac`,
+`alac`, `opus`, `vorbis`), and **without** GPL, nonfree, or version3 options (**LGPL-2.1-or-later**). They are linked
+into the dynamic shared library `libffmpegJNI.so` loaded at run time by the Media3 `:decoder_ffmpeg` extension
+(Apache-2.0). To satisfy the LGPL-2.1-or-later requirements (source offer and ability to replace/relink the library),
+release packages created with `tools/empacotar_release_android.py` archive the official FFmpeg tarball alongside the
+build script and relinking instructions. FFmpeg is used only as fallback when the device has no decoder (or when
 `sw_audio_decoder` is enabled); no video decoder of the extension is enabled.
 
 Additional dependencies included **only** in the **`gms`** flavor:
@@ -259,19 +361,34 @@ def gerar() -> str:
     prod = npm(web, True)
     dev = [x for x in npm(web, False) if x not in prod]
     relay = npm(rel, False)
-    ffmpeg_v = ffmpeg_decoder_versao()
+    m3_v = media3_versao()
     ffmpeg_itens = [
-        (FFMPEG_DECODER, ffmpeg_v, FFMPEG_LICENCA_DECLARADA),
-        (FFMPEG_DECODER, ffmpeg_v, FFMPEG_LICENCA_COMPONENTES),
+        (FFMPEG_DECODER_MODULO, m3_v, FFMPEG_DECODER_LICENCA),
+        ("ffmpeg", cfa.FFMPEG_VERSION, FFMPEG_LICENCA),
     ]
     ruins = [(n, v, l) for n, v, l in r + prod + dev + relay + ffmpeg_itens if not item_licenca_ok(n, l)]
     if ruins:
-        print("LICENÇAS NÃO RECONHECIDAS COMO COMPATÍVEIS:", file=sys.stderr)
+        print("LICENÇAS NÃO RECONHECIDAS OU INCOMPATÍVEIS (GPL de terceiros proibida no flavor gms):", file=sys.stderr)
         for n, v, l in ruins:
             print(f"  {n} {v}: {l}", file=sys.stderr)
         raise SystemExit(2)
+    erros_gms = verificar_conformidade_gms_sem_gpl(RAIZ)
+    if erros_gms:
+        print("CONFORMIDADE LGPL/GMS FALHOU:", file=sys.stderr)
+        for err in erros_gms:
+            print(f"  {err}", file=sys.stderr)
+        raise SystemExit(2)
+    erros_m3 = verificar_fontes_media3(RAIZ)
+    if erros_m3:
+        print("CONFORMIDADE DE VERSÃO MEDIA3 FALHOU:", file=sys.stderr)
+        for err in erros_m3:
+            print(f"  {err}", file=sys.stderr)
+        raise SystemExit(2)
     return (CABECALHO
-            .replace("{ffmpeg_versao}", ffmpeg_v)
+            .replace("{media3_versao}", m3_v)
+            .replace("{ffmpeg_versao}", cfa.FFMPEG_VERSION)
+            .replace("{ffmpeg_tarball}", cfa.FFMPEG_TARBALL)
+            .replace("{ffmpeg_sha256}", cfa.FFMPEG_SHA256)
             .replace("{npm_prod}", tabela(prod))
             .replace("{npm_dev}", resumo(dev))
             .replace("{npm_relay}", resumo(relay))

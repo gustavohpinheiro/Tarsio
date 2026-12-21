@@ -259,7 +259,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.tv:tv-material:1.0.0")
 
-    val media3 = "1.5.1"
+    val media3 = providers.gradleProperty("tarsio.media3Version").get()
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
@@ -267,11 +267,11 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     // Reprodução pela pilha OkHttp: permite DNS próprio (DoH/UDP) e redirecionamentos entre hosts.
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
-    // AC-3/E-AC-3/DTS por software. O Media3 não publica o `decoder-ffmpeg`; usamos o AAR pré-compilado
-    // do projeto Jellyfin no Maven Central (FFmpeg 6.0 LGPL, só decodificadores de áudio; 1.5.0+1 é a build do Media3 1.5.x,
-    // o Gradle resolve o Media3 para 1.5.1 acima). Os dois flavors levam a extensão; `TarsioRenderersFactory` a liga.
+    // AC-3/E-AC-3/DTS por software. Extensão `decoder_ffmpeg` do AndroidX Media3 1.5.1
+    // (Apache-2.0) ligada à biblioteca dinâmica `libffmpegJNI.so` compilada do FFmpeg 6.0.1 em LGPL-2.1-or-later
+    // por `tools/compilar_ffmpeg_android.py`. Os dois flavors levam a extensão; `TarsioRenderersFactory` a liga.
     // Versão e licenças entram em THIRD_PARTY_NOTICES.md pelo `tools/gerar_third_party_notices.py`.
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    implementation(project(":decoder_ffmpeg"))
     // Chromecast: CastPlayer do Media3 + Play Services Cast Framework (proprietário) só no flavor `gms`.
     // O flavor `foss` não inclui dependências proprietárias e usa `UnavailableCastGateway`.
     "gmsImplementation"("androidx.media3:media3-cast:$media3")
@@ -385,17 +385,16 @@ afterEvaluate {
         finalizedBy(verificarAlinhamentoNativo)
     }
 
-    // Empacota APKs/AABs de release junto dos tarballs da fonte correspondente do FFmpeg/extensão (GPL-3.0).
+    // Empacota APKs/AABs de release junto do tarball do FFmpeg, script de build e instruções (LGPL-2.1-or-later).
     val pythonCmd = if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
     val empacotarScript = rootDir.resolve("../../tools/empacotar_release_android.py").canonicalFile
     tasks.register<Exec>("empacotarRelease") {
         group = "distribution"
-        description = "Gera assembleRelease + bundleRelease e arquiva os APKs/AABs com o tarball da fonte do FFmpeg."
+        description = "Gera assembleRelease + bundleRelease e arquiva os APKs/AABs com o tarball e script do FFmpeg LGPL."
         dependsOn("assembleRelease", "bundleRelease")
         workingDir = rootDir.resolve("../..").canonicalFile
         val args = mutableListOf(pythonCmd, empacotarScript.absolutePath, "--pular-build")
         if (gradle.startParameter.isOffline) args += "--sem-rede"
-        providers.gradleProperty("fonteJellyfin").orNull?.let { args += listOf("--fonte-jellyfin", it) }
         providers.gradleProperty("fonteFfmpeg").orNull?.let { args += listOf("--fonte-ffmpeg", it) }
         providers.gradleProperty("cacheFontes").orNull?.let { args += listOf("--cache-fontes", it) }
         commandLine(args)

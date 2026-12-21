@@ -12,17 +12,20 @@ App Android TV (também instala em telefone/tablet) sobre o núcleo Rust do proj
 
 - JDK 17 (`JAVA_HOME`)
 - Android SDK (`ANDROID_HOME`, ou `sdk.dir` em `local.properties`) com platform 35, build-tools 34/35 e NDK 26.1.10909125
+- No Windows: **MSYS2** (`C:\msys64` ou `MSYS2_DIR`) com o pacote **`make`** (`pacman -S make`) para compilar o FFmpeg LGPL (`tools/compilar_ffmpeg_android.py`); o Git Bash não inclui `make` e não é suficiente
 - Rust estável com os alvos `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` e `cargo install cargo-ndk --locked`
 
 ## Build
 
 ```
 cd apps/android_tv
-./gradlew assembleDebug          # compila o Rust (4 ABIs), gera os bindings Kotlin e os APKs `gms` e `foss`
+./gradlew assembleDebug          # compila o Rust (4 ABIs), o FFmpeg LGPL (4 ABIs), os bindings Kotlin e os APKs `gms` e `foss`
 ./gradlew testDebugUnitTest      # testes JVM/Robolectric nos dois flavors
 ```
 
-Para rodar `./gradlew testDebugUnitTest --offline` numa máquina nova, execute `./gradlew testDebugUnitTest` uma vez com rede (sem `--offline`) para popular o cache do Gradle (`media3-ffmpeg-decoder` e dependências) e o jar do Robolectric em `~/.m2/repository/org/robolectric/android-all-instrumented/`. Quando `--offline` é passado ao Gradle e esse jar já está em `~/.m2/repository`, o `build.gradle.kts` ativa `robolectric.offline=true` com `robolectric.dependency.dir` apontando para a pasta do jar local.
+No **primeiro build** (sem cache do FFmpeg), a compilação cruzada do FFmpeg 6.0.1 para as 4 ABIs no Windows/MSYS2 leva cerca de **70–75 minutos** (a maior parte no `./configure` sob MSYS2). Depois de concluída, as bibliotecas ficam em `~/.cache/tarsio/ffmpeg-android/` e os builds seguintes (inclusive com `--offline`) reaproveitam o cache em cerca de **1 segundo**.
+
+Para rodar `./gradlew testDebugUnitTest assembleDebug --offline` numa máquina nova, execute `./gradlew testDebugUnitTest assembleDebug` (ou `python ../../tools/compilar_ffmpeg_android.py`) uma vez com rede (sem `--offline`) para popular o cache do Gradle (dependências do Media3/Google e `lint-gradle`), o cache do FFmpeg (`~/.cache/tarsio/ffmpeg-android/` com `ffmpeg-6.0.1.tar.xz` e as bibliotecas compiladas `libffmpegJNI.so` das 4 ABIs) e o jar do Robolectric em `~/.m2/repository/org/robolectric/android-all-instrumented/`. Quando `--offline` é passado ao Gradle e esses caches existem, a tarefa `:decoder_ffmpeg:compilarFfmpegLgpl` roda com `--sem-rede` reaproveitando o cache local e o `build.gradle.kts` ativa `robolectric.offline=true` com `robolectric.dependency.dir` apontando para a pasta do jar local.
 
 Os APKs saem por flavor (`gms` com Chromecast via Play Services proprietário; `foss` 100% livre, sem Play Services):
 - `apps/android_tv/app/build/outputs/apk/gms/debug/app-gms-debug.apk` (60.067.629 bytes; 4 ABIs)
@@ -45,7 +48,7 @@ Testes do lado Rust: `cargo test -p iptv_store -p iptv_net -p iptv_runtime -p ip
 
 ```
 ./gradlew assembleRelease bundleRelease   # APKs e AABs de release (`gms` e `foss`, só armeabi-v7a e arm64-v8a)
-./gradlew empacotarRelease                # empacota os APKs/AABs junto dos tarballs da fonte FFmpeg/Jellyfin (GPL-3.0)
+./gradlew empacotarRelease                # empacota os APKs/AABs junto do tarball oficial, script e instruções do FFmpeg LGPL
 ```
 
 Saídas: `app/build/outputs/apk/{gms,foss}/release/`, `app/build/outputs/bundle/{gms,foss}Release/app-{gms,foss}-release.aab` e o pacote completo em `build/release/` (via `python tools/empacotar_release_android.py`, com `source/`, `SOURCE_OFFER.txt` e `SHA256SUMS.txt`). Depois de gerar, a tarefa `verificarAlinhamentoNativo` roda sozinha (veja abaixo).
@@ -181,7 +184,7 @@ Medido com `cargo run --release -p iptv_runtime --example db_size -- lista.m3u b
 
 ## Limitações conhecidas
 
-- **Áudio AC-3/E-AC-3/DTS por software**: o Media3 não publica `decoder-ffmpeg` no Maven; os dois flavors (`gms` e `foss`) usam `org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1` (declarada `GPL-3.0` no POM; componentes `Apache-2.0` + FFmpeg 6.0 `Lavc60.3.100` `LGPL-2.1-or-later`, tag Jellyfin `v1.5.0+1`, commit do submódulo FFmpeg `831958d0b1f000cfd297847561071c5e43903331`, só decodificadores de áudio), ligada em `TarsioRenderersFactory`. Por padrão (`passthrough = false`, conforme o rótulo `"Áudio passthrough: Desligado"`), o áudio é decodificado no aparelho ou pelo FFmpeg para PCM (passando pelo `TarsioAudioProcessor`); com `passthrough = true`, o bitstream vai direto quando o HDMI/aparelho anuncia o formato. A preferência `sw_audio_decoder` do núcleo (`EXTENSION_RENDERER_MODE_PREFER`, FFmpeg antes do aparelho) já está ligada na fábrica, ainda sem botão na interface. Toda release distribuindo o APK deve arquivar junto o tarball da fonte correspondente (`v1.5.0+1` + FFmpeg `831958d0b1f000cfd297847561071c5e43903331`) para atender à oferta de fonte GPL-3.0. Validação em aparelho real sem decodificador nativo fica no `TODO.md`.
+- **Áudio AC-3/E-AC-3/DTS por software**: os dois flavors (`gms` e `foss`) compilam a extensão `:decoder_ffmpeg` do AndroidX Media3 1.5.1 (**Apache-2.0**) ligada à biblioteca dinâmica `libffmpegJNI.so` compilada a partir do tarball oficial do FFmpeg `6.0.1` (`LGPL-2.1-or-later`, SHA-256 `9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623`) por `tools/compilar_ffmpeg_android.py` (configuração mínima com `--disable-everything`, `--disable-programs`, `--disable-network`, só decodificadores de áudio `ac3`, `eac3`, `dca`, `truehd`, `mlp`, `aac`, `mp3`, `flac`, `alac`, `opus`, `vorbis`, sem GPL nem nonfree), ligada em `TarsioRenderersFactory`. Por padrão (`passthrough = false`, conforme o rótulo `"Áudio passthrough: Desligado"`), o áudio é decodificado no aparelho ou pelo FFmpeg para PCM (passando pelo `TarsioAudioProcessor`); com `passthrough = true`, o bitstream vai direto quando o HDMI/aparelho anuncia o formato. A preferência `sw_audio_decoder` do núcleo (`EXTENSION_RENDERER_MODE_PREFER`, FFmpeg antes do aparelho) já está ligada na fábrica, ainda sem botão na interface. Toda release distribuindo o APK arquiva junto o tarball `ffmpeg-6.0.1.tar.xz`, o script `compilar_ffmpeg_android.py` e as instruções de recompilação/troca da `.so` (`empacotar_release_android.py`) para cumprir a LGPL-2.1. Validação em aparelho real sem decodificador nativo fica no `TODO.md`.
 - **Pareamento pelo celular** (servidor HTTP local para enviar a configuração) não foi implementado; use exportar/importar JSON (arquivo em `Android/data/io.github.gustavohpinheiro.tarsio/files/`, acessível por `adb pull/push`).
 - Importar configuração lê um caminho de arquivo local (sem seletor de arquivos do sistema, que muitas TVs não têm).
 - O desbloqueio de categoria por PIN é permanente até bloquear de novo em Configurações.

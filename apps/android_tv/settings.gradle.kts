@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "tarsio-tv"
-include(":app")
+include(":app", ":decoder_ffmpeg")
