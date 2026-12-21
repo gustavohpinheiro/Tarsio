@@ -167,7 +167,9 @@ android {
             if (gradle.startParameter.isOffline) {
                 val base = File(System.getProperty("user.home"), ".m2/repository/org/robolectric/android-all-instrumented")
                 val jarDir = if (base.isDirectory) {
-                    base.walkTopDown().firstOrNull { f -> f.isFile && f.name.startsWith("android-all-instrumented-") && f.name.endsWith(".jar") }?.parentFile
+                    base.walkTopDown().firstOrNull { f ->
+                        f.isFile && f.name.startsWith("android-all-instrumented-15-") && f.name.endsWith(".jar")
+                    }?.parentFile
                 } else null
                 if (jarDir != null) {
                     it.systemProperty("robolectric.offline", "true")
@@ -378,5 +380,21 @@ afterEvaluate {
         it.name in setOf("assembleRelease", "assembleGmsRelease", "assembleFossRelease", "bundleRelease", "bundleGmsRelease", "bundleFossRelease")
     }.configureEach {
         finalizedBy(verificarAlinhamentoNativo)
+    }
+
+    // Empacota APKs/AABs de release junto dos tarballs da fonte correspondente do FFmpeg/extensão (GPL-3.0).
+    val pythonCmd = if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
+    val empacotarScript = rootDir.resolve("../../tools/empacotar_release_android.py").canonicalFile
+    tasks.register<Exec>("empacotarRelease") {
+        group = "distribution"
+        description = "Gera assembleRelease + bundleRelease e arquiva os APKs/AABs com o tarball da fonte do FFmpeg."
+        dependsOn("assembleRelease", "bundleRelease")
+        workingDir = rootDir.resolve("../..").canonicalFile
+        val args = mutableListOf(pythonCmd, empacotarScript.absolutePath, "--pular-build")
+        if (gradle.startParameter.isOffline) args += "--sem-rede"
+        providers.gradleProperty("fonteJellyfin").orNull?.let { args += listOf("--fonte-jellyfin", it) }
+        providers.gradleProperty("fonteFfmpeg").orNull?.let { args += listOf("--fonte-ffmpeg", it) }
+        providers.gradleProperty("cacheFontes").orNull?.let { args += listOf("--cache-fontes", it) }
+        commandLine(args)
     }
 }

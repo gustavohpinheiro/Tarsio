@@ -104,6 +104,25 @@ class RenderersFactoryTest {
     }
 
     @Test
+    fun `com sw_audio_decoder e passthrough ligados juntos usa modo ON e passthrough vence`() {
+        advertiseHdmiSurround()
+        val both = audio(renderers(TarsioRenderersFactory(context, passthrough = true, preferSoftwareAudio = true)))
+        val ffmpegIdx = both.indexOfFirst { it is FfmpegAudioRenderer }
+        val deviceIdx = both.indexOfFirst { it.name == "MediaCodecAudioRenderer" }
+        assertTrue("renderizador FFmpeg ausente: ${both.map { it.name }}", ffmpegIdx >= 0)
+        assertTrue("MediaCodecAudioRenderer ausente: ${both.map { it.name }}", deviceIdx >= 0)
+        // Passthrough ligado força EXTENSION_RENDERER_MODE_ON: MediaCodecAudioRenderer vem antes do FFmpeg
+        assertTrue("com passthrough ligado o aparelho deve vir antes do FFmpeg: ${both.map { it.name }}", deviceIdx < ffmpegIdx)
+
+        val sink = TarsioRenderersFactory(context, listOf(TarsioAudioProcessor()), passthrough = true, preferSoftwareAudio = true)
+            .buildAudioSink(context, enableFloatOutput = false, enableAudioTrackPlaybackParams = false)
+        for (mime in listOf(MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_DTS)) {
+            val encoded = Format.Builder().setSampleMimeType(mime).setChannelCount(6).setSampleRate(48_000).build()
+            assertEquals("$mime deve sair em passthrough direto", AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY, sink.getFormatSupport(encoded))
+        }
+    }
+
+    @Test
     fun `o FFmpeg nao decodifica video e e carregado para audio`() {
         val all = renderers(TarsioRenderersFactory(context))
         val h264 = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).setWidth(1920).setHeight(1080).build()

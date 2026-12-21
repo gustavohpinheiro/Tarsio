@@ -11,11 +11,11 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 /**
  * Fábrica de renderizadores do ExoPlayer do app.
  *
- * - **Decodificação por software**: quando [preferSoftwareAudio] é `false` (padrão), usa
- *   `EXTENSION_RENDERER_MODE_ON` (`FfmpegAudioRenderer` entra DEPOIS do `MediaCodecAudioRenderer`, só
- *   quando o aparelho não tem decodificador ou falha); quando [preferSoftwareAudio] é `true`
- *   (preferência `sw_audio_decoder` do núcleo), usa `EXTENSION_RENDERER_MODE_PREFER` (FFmpeg antes do
- *   decodificador do aparelho).
+ * - **Decodificação por software**: quando [passthrough] é `true`, usa sempre
+ *   `EXTENSION_RENDERER_MODE_ON` (passthrough vence sobre [preferSoftwareAudio]); quando
+ *   [passthrough] é `false`, usa `EXTENSION_RENDERER_MODE_PREFER` se [preferSoftwareAudio] estiver
+ *   ligado (`sw_audio_decoder`) ou `EXTENSION_RENDERER_MODE_ON` por padrão (`FfmpegAudioRenderer`
+ *   entra DEPOIS do `MediaCodecAudioRenderer`, só quando o aparelho não tem decodificador ou falha).
  * - **Mesmo `AudioSink`**: o renderizador FFmpeg recebe o sink criado aqui, então o áudio decodificado
  *   passa pelos mesmos [audioProcessors] (normalização, equalizador, amplificador).
  * - **Passthrough**: [passthrough] `false` (padrão da interface: "Áudio passthrough: Desligado")
@@ -34,7 +34,7 @@ open class TarsioRenderersFactory(
 
     init {
         setExtensionRendererMode(
-            if (preferSoftwareAudio) EXTENSION_RENDERER_MODE_PREFER else EXTENSION_RENDERER_MODE_ON,
+            if (preferSoftwareAudio && !passthrough) EXTENSION_RENDERER_MODE_PREFER else EXTENSION_RENDERER_MODE_ON,
         )
     }
 

@@ -45,9 +45,10 @@ Testes do lado Rust: `cargo test -p iptv_store -p iptv_net -p iptv_runtime -p ip
 
 ```
 ./gradlew assembleRelease bundleRelease   # APKs e AABs de release (`gms` e `foss`, só armeabi-v7a e arm64-v8a)
+./gradlew empacotarRelease                # empacota os APKs/AABs junto dos tarballs da fonte FFmpeg/Jellyfin (GPL-3.0)
 ```
 
-Saídas: `app/build/outputs/apk/{gms,foss}/release/` e `app/build/outputs/bundle/{gms,foss}Release/app-{gms,foss}-release.aab` (o AAB é o que a Google Play recebe; use `assembleGmsRelease`/`bundleGmsRelease` ou `assembleFossRelease`/`bundleFossRelease` para gerar um flavor só). Depois de gerar, a tarefa `verificarAlinhamentoNativo` roda sozinha (veja abaixo).
+Saídas: `app/build/outputs/apk/{gms,foss}/release/`, `app/build/outputs/bundle/{gms,foss}Release/app-{gms,foss}-release.aab` e o pacote completo em `build/release/` (via `python tools/empacotar_release_android.py`, com `source/`, `SOURCE_OFFER.txt` e `SHA256SUMS.txt`). Depois de gerar, a tarefa `verificarAlinhamentoNativo` roda sozinha (veja abaixo).
 
 ### Assinatura
 

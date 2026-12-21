@@ -34,10 +34,11 @@ def achar_raiz() -> Path:
 RAIZ = achar_raiz()
 
 # Licenças SPDX aceitas (todas compatíveis com GPL-3.0-or-later quando usadas como estão).
+# GPL-3.0 / GPL-3.0-only NÃO entram aqui: só são aceitas como exceção explícita no item do FFmpeg abaixo.
 OK = {
     "MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unlicense", "0BSD", "CC0-1.0",
     "Unicode-3.0", "Unicode-DFS-2016", "MPL-2.0", "CDLA-Permissive-2.0", "LGPL-2.1-or-later", "LGPL-3.0-or-later",
-    "GPL-3.0-only", "GPL-3.0-or-later", "GPL-3.0", "LLVM-exception", "BSL-1.0",
+    "GPL-3.0-or-later", "LLVM-exception", "BSL-1.0",
 }
 
 
@@ -95,12 +96,19 @@ def licenca_ok(expr: str) -> bool:
 # Extensão FFmpeg do Media3: AAR pré-compilado do projeto Jellyfin no Maven Central. O POM declara GPL-3.0;
 # os componentes internos são o código da extensão Media3 (Apache-2.0) e as bibliotecas FFmpeg 6.0 (Lavc60.3.100)
 # compiladas SEM `--enable-gpl`/`--enable-version3`, só com decodificadores de áudio (LGPL-2.1-or-later).
-# Ambas as licenças passam por `licenca_ok`.
+# Apenas este item pode declarar GPL-3.0-only/GPL-3.0 no POM (validado junto aos componentes por `item_licenca_ok`).
 FFMPEG_DECODER = "org.jellyfin.media3:media3-ffmpeg-decoder"
 FFMPEG_LICENCA_DECLARADA = "GPL-3.0-only"
 FFMPEG_LICENCA_COMPONENTES = "Apache-2.0 AND LGPL-2.1-or-later"
 FFMPEG_JELLYFIN_TAG = "v1.5.0+1"
 FFMPEG_COMMIT = "831958d0b1f000cfd297847561071c5e43903331"
+
+
+def item_licenca_ok(nome: str, expr: str) -> bool:
+    """Aceita GPL-3.0/-only somente para o item declarado da extensão FFmpeg; demais deps seguem `licenca_ok`."""
+    if nome == FFMPEG_DECODER and expr in ("GPL-3.0-only", "GPL-3.0"):
+        return True
+    return licenca_ok(expr)
 
 
 def ffmpeg_decoder_versao() -> str:
@@ -252,7 +260,7 @@ def gerar() -> str:
         (FFMPEG_DECODER, ffmpeg_v, FFMPEG_LICENCA_DECLARADA),
         (FFMPEG_DECODER, ffmpeg_v, FFMPEG_LICENCA_COMPONENTES),
     ]
-    ruins = [(n, v, l) for n, v, l in r + prod + dev + relay + ffmpeg_itens if not licenca_ok(l)]
+    ruins = [(n, v, l) for n, v, l in r + prod + dev + relay + ffmpeg_itens if not item_licenca_ok(n, l)]
     if ruins:
         print("LICENÇAS NÃO RECONHECIDAS COMO COMPATÍVEIS:", file=sys.stderr)
         for n, v, l in ruins:
