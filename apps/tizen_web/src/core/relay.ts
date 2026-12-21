@@ -7,7 +7,26 @@ const TTL = 90 * 86400000;
 type Pair = { room: string; secret: string; revoke: string; created: number; received?: Record<string, number> };
 
 export function allowRelayMessage(child: boolean, screen: string, modalOpen: boolean, type: unknown): boolean {
-  return !child || (type !== 'source' && type !== 'text' && screen !== 'settings' && !modalOpen);
+  return !child || (type !== 'source' && type !== 'text' && type !== 'account' && screen !== 'settings' && !modalOpen);
+}
+
+export interface RelayAccountMessage {
+  op: 'create' | 'login';
+  username: string;
+  password: string;
+  deviceName?: string;
+}
+
+export function relayAccount(message: unknown): RelayAccountMessage | null {
+  if (!message || typeof message !== 'object') return null;
+  const m = message as Record<string, unknown>;
+  if (m.type !== 'account') return null;
+  const op = m.op === 'create' || m.op === 'login' ? m.op : null;
+  if (!op || typeof m.username !== 'string' || typeof m.password !== 'string') return null;
+  const username = m.username.trim();
+  if (!username || !m.password) return null;
+  const deviceName = typeof m.deviceName === 'string' && m.deviceName.trim() ? m.deviceName.trim() : undefined;
+  return { op, username, password: m.password, deviceName };
 }
 /** Teclas do controle remoto da página do celular (as mesmas teclas lógicas do controle da TV). Volume não entra: é do sistema. */
 export const RELAY_KEYS: readonly LogicalKey[] = ['up', 'down', 'left', 'right', 'ok', 'back', 'play_pause', 'ff', 'rw', 'ch_up', 'ch_down'];

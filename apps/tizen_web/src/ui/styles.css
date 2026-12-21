@@ -2654,3 +2654,37 @@ body.theme-light .mini-guide-row.focus {
   border-radius: 8px;
   padding: 8px;
 }
+.account-meter {
+  height: 10px;
+  border-radius: 6px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  margin: 8px 0 4px 0;
+  overflow: hidden;
+}
+.account-meter-fill {
+  height: 100%;
+  width: 0%;
+  background: #d9534f;
+  transition: width 150ms ease;
+}
+.account-meter-fill.score-2 { background: #e0a800; }
+.account-meter-fill.score-3 { background: #4cb050; }
+.account-meter-fill.score-4 { background: #2ec4b6; }
+.account-lgpd {
+  white-space: pre-line;
+  line-height: 1.45;
+  font-size: 20px;
+  color: var(--ink);
+  max-height: 460px;
+  overflow-y: auto;
+  margin: 12px 0;
+}
+.account-diff {
+  padding: 12px 14px;
+  margin: 10px 0;
+  border-radius: 8px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 22px;
+}

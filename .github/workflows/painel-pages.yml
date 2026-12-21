@@ -1,0 +1,67 @@
+name: Publicar Painel no GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'painel/**'
+      - 'painel/**'
+      - 'codigo/crates/iptv_core/**'
+      - 'codigo/crates/iptv_core/**'
+      - 'codigo/crates/iptv_wasm/**'
+      - 'codigo/crates/iptv_wasm/**'
+      - '.github/workflows/painel-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: 'v0.13.1'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Instalar e compilar painel (wasm + Vite)
+        env:
+          VITE_RELAY_URL: ${{ vars.VITE_RELAY_URL }}
+        run: |
+          if [ -d painel ]; then
+            PAINEL_DIR=painel
+          else
+            PAINEL_DIR=painel
+          fi
+          cd "$PAINEL_DIR"
+          npm ci || npm install
+          npm run wasm
+          npm run wasm:node
+          npx vitest run
+          npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ hashFiles('painel/package.json') != '' && 'painel/dist' || 'painel/dist' }}
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

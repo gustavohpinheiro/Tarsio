@@ -1,0 +1,831 @@
+import { cloudBackupRelayUrl, base64ToBytes, bytesToBase64 } from './cloud-backup';
+import type { EngineApi } from '../types';
+import type { Secrets, Store } from './storage';
+
+export type StoreLike = Pick<Store, 'load' | 'save'>;
+
+export const ACCOUNT_SESSION_SECRET_KEY = 'account:session';
+export const MAX_DRAWER_BYTES = 600 * 1024;
+
+export interface PasswordStrengthResult {
+  accepted: boolean;
+  score: number;
+  max_score: number;
+  level: string;
+  reasons: string[];
+  char_count: number;
+  word_count: number;
+}
+
+export interface AccountDeviceEntry {
+  id: string;
+  name: string;
+  created_at: number;
+  last_sync_at: number;
+}
+
+export interface AccountIndexDoc {
+  v: number;
+  devices: AccountDeviceEntry[];
+}
+
+export interface AccountEnvelopeDoc {
+  v: number;
+  wrapped_pw: string;
+  wrapped_rec: string;
+  index: string;
+}
+
+export interface AccountPublicInfo {
+  connected: boolean;
+  account_id: string;
+  device_id: string;
+  device_name: string;
+  username_display: string;
+  logical_clock: number;
+  last_synced_version: number;
+  dirty: boolean;
+  last_sync_at: number;
+}
+
+interface StoredAccountSession {
+  account_id: string;
+  write_token: string;
+  dek_b64: string;
+  device_id: string;
+  device_name: string;
+  username_display: string;
+  logical_clock: number;
+  last_synced_version: number;
+  dirty: boolean;
+  last_sync_at: number;
+}
+
+export interface AccountRemoteDrawerMeta {
+  drawer_id: string;
+  bytes: number;
+  version: number;
+  logical_clock: number;
+  updated_at: number;
+}
+
+export interface AccountRemoteGetResult {
+  envelope: AccountEnvelopeDoc;
+  version: number;
+  updated_at: number;
+  expires_at: number;
+  drawers: AccountRemoteDrawerMeta[];
+}
+
+export interface DrawerPreviewSummary {
+  device_id: string;
+  device_name: string;
+  logical_clock: number;
+  updated_at: number;
+  sources_count: number;
+  sources_added: number;
+  sources_updated: number;
+  profiles_count: number;
+  favorites_count: number;
+}
+
+export type SyncOutcome =
+  | { kind: 'in_sync'; devices: AccountDeviceEntry[] }
+  | { kind: 'pushed'; version: number; logicalClock: number; devices: AccountDeviceEntry[] }
+  | {
+      kind: 'confirm_apply';
+      discardedLocal: boolean;
+      remoteVersion: number;
+      remoteClock: number;
+      updatedAt: number;
+      blobB64: string;
+      summary: DrawerPreviewSummary;
+      devices: AccountDeviceEntry[];
+    }
+  | { kind: 'device_removed' };
+
+export function accountRelayBase(base?: string): string {
+  return cloudBackupRelayUrl(base);
+}
+
+function relayJoin(base: string, path: string): string {
+  return base.replace(/\/+$/, '') + '/backup/' + path.replace(/^\/+/, '');
+}
+
+function nativeVault(raw: EngineApi): boolean {
+  return typeof raw.account_has_session === 'function';
+}
+
+function loadLocalSession(store: StoreLike): StoredAccountSession | null {
+  const all = store.load<Secrets>('secrets', {});
+  const text = all[ACCOUNT_SESSION_SECRET_KEY];
+  if (!text || !text.trim()) return null;
+  try {
+    const parsed = JSON.parse(text) as StoredAccountSession;
+    return parsed && typeof parsed.account_id === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalSession(store: StoreLike, s: StoredAccountSession): void {
+  const all = store.load<Secrets>('secrets', {});
+  all[ACCOUNT_SESSION_SECRET_KEY] = JSON.stringify(s);
+  store.save('secrets', all);
+}
+
+function clearLocalSession(store: StoreLike): void {
+  const all = store.load<Secrets>('secrets', {});
+  if (ACCOUNT_SESSION_SECRET_KEY in all) {
+    delete all[ACCOUNT_SESSION_SECRET_KEY];
+    store.save('secrets', all);
+  }
+}
+
+export function cleanSecretsForDrawer(store: StoreLike): Secrets {
+  const all = store.load<Secrets>('secrets', {});
+  const out: Secrets = {};
+  for (const k of Object.keys(all)) {
+    if (k === ACCOUNT_SESSION_SECRET_KEY || k === 'cloud_backup:code') continue;
+    out[k] = all[k];
+  }
+  return out;
+}
+
+export function hasAccountSession(raw: EngineApi, store: StoreLike): boolean {
+  if (nativeVault(raw)) {
+    return Boolean(raw.account_has_session?.());
+  }
+  const s = loadLocalSession(store);
+  return Boolean(s && s.account_id && s.write_token && s.dek_b64 && s.device_id);
+}
+
+export function readAccountInfo(raw: EngineApi, store: StoreLike): AccountPublicInfo {
+  if (nativeVault(raw) && raw.account_session_info) {
+    try {
+      return JSON.parse(raw.account_session_info()) as AccountPublicInfo;
+    } catch {
+      /* cai no fallback desconectado */
+    }
+  }
+  const s = loadLocalSession(store);
+  if (!s || !s.account_id || !s.write_token || !s.dek_b64 || !s.device_id) {
+    return {
+      connected: false,
+      account_id: '',
+      device_id: '',
+      device_name: '',
+      username_display: '',
+      logical_clock: 0,
+      last_synced_version: 0,
+      dirty: false,
+      last_sync_at: 0,
+    };
+  }
+  return {
+    connected: true,
+    account_id: s.account_id,
+    device_id: s.device_id,
+    device_name: s.device_name,
+    username_display: s.username_display,
+    logical_clock: s.logical_clock,
+    last_synced_version: s.last_synced_version,
+    dirty: s.dirty,
+    last_sync_at: s.last_sync_at,
+  };
+}
+
+export function markAccountDirty(raw: EngineApi, store: StoreLike, dirty = true): void {
+  if (nativeVault(raw)) {
+    try {
+      raw.account_session_mark_dirty?.(dirty);
+    } catch {
+      /* best-effort quando perfil ainda bloqueado */
+    }
+    return;
+  }
+  const s = loadLocalSession(store);
+  if (!s || !s.account_id || !s.device_id) return;
+  s.dirty = dirty;
+  if (dirty) s.logical_clock = Math.max(1, (s.logical_clock || 0) + 1);
+  saveLocalSession(store, s);
+}
+
+function readAuthForSync(raw: EngineApi, store: StoreLike, pin: string): StoredAccountSession {
+  if (nativeVault(raw) && raw.account_session_auth) {
+    const auth = JSON.parse(raw.account_session_auth(pin)) as Omit<StoredAccountSession, 'dek_b64'>;
+    return { ...auth, dek_b64: '' };
+  }
+  const s = loadLocalSession(store);
+  if (!s || !s.account_id || !s.write_token || !s.dek_b64 || !s.device_id) {
+    throw new Error('account.not_connected');
+  }
+  return s;
+}
+
+function updateStoredMeta(raw: EngineApi, store: StoreLike, patch: Partial<StoredAccountSession>, pin: string): void {
+  if (nativeVault(raw) && raw.account_session_update) {
+    raw.account_session_update(JSON.stringify(patch), pin);
+    return;
+  }
+  const cur = loadLocalSession(store);
+  if (!cur) return;
+  saveLocalSession(store, { ...cur, ...patch });
+}
+
+export function evaluateAccountPassword(raw: EngineApi, password: string, username: string): PasswordStrengthResult {
+  if (raw.account_password_strength) {
+    try {
+      return JSON.parse(raw.account_password_strength(password, username)) as PasswordStrengthResult;
+    } catch {
+      /* fallback seguro */
+    }
+  }
+  return {
+    accepted: false,
+    score: 0,
+    max_score: 4,
+    level: 'weak',
+    reasons: ['too_short'],
+    char_count: password.length,
+    word_count: password.trim() ? password.trim().split(/\s+/).length : 0,
+  };
+}
+
+function httpErrCode(status: number, fallback: string): string {
+  if (status === 404 || status === 403 || status === 401) return 'account.invalid_cred';
+  if (status === 409) return 'account.conflict';
+  if (status === 413 || status === 507) return 'account.too_large';
+  if (status === 429) return 'account.rate_limit';
+  return fallback;
+}
+
+export async function fetchAccountRemote(relayUrl: string, id: string, token: string): Promise<AccountRemoteGetResult> {
+  const res = await fetch(relayJoin(relayUrl, id), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
+  const data = (await res.json()) as {
+    envelope: string;
+    version: number;
+    updated_at: number;
+    expires_at: number;
+    drawers?: AccountRemoteDrawerMeta[];
+  };
+  const envelope = typeof data.envelope === 'string'
+    ? (JSON.parse(data.envelope) as AccountEnvelopeDoc)
+    : (data.envelope as unknown as AccountEnvelopeDoc);
+  return {
+    envelope,
+    version: Number(data.version || 1),
+    updated_at: Number(data.updated_at || 0),
+    expires_at: Number(data.expires_at || 0),
+    drawers: Array.isArray(data.drawers) ? data.drawers : [],
+  };
+}
+
+export async function putAccountRemote(
+  relayUrl: string,
+  accountId: string,
+  token: string,
+  envelope: AccountEnvelopeDoc,
+  extra?: { recovery_id?: string; recovery_token?: string; expected_version?: number }
+): Promise<{ version: number; updated_at: number }> {
+  const payload: Record<string, unknown> = {
+    envelope: JSON.stringify(envelope),
+  };
+  if (extra?.recovery_id && extra?.recovery_token) {
+    payload.recovery_id = extra.recovery_id;
+    payload.recovery_token = extra.recovery_token;
+  }
+  if (typeof extra?.expected_version === 'number') {
+    payload.expected_version = extra.expected_version;
+  }
+  const res = await fetch(relayJoin(relayUrl, accountId), {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
+  return (await res.json()) as { version: number; updated_at: number };
+}
+
+export async function rotateAccountRemote(
+  relayUrl: string,
+  currentId: string,
+  currentToken: string,
+  newId: string,
+  newToken: string,
+  envelope: AccountEnvelopeDoc
+): Promise<void> {
+  const res = await fetch(relayJoin(relayUrl, `${currentId}/rotate`), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${currentToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      new_id: newId,
+      new_token: newToken,
+      envelope: JSON.stringify(envelope),
+    }),
+  });
+  if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
+}
+
+export async function fetchDrawerRemote(
+  relayUrl: string,
+  accountId: string,
+  drawerId: string,
+  token: string
+): Promise<{ blobB64: string; version: number; logicalClock: number; updatedAt: number } | null> {
+  const res = await fetch(relayJoin(relayUrl, `${accountId}/${drawerId}`), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
+  const buf = new Uint8Array(await res.arrayBuffer());
+  return {
+    blobB64: bytesToBase64(buf),
+    version: Number(res.headers.get('X-Drawer-Version') || 1),
+    logicalClock: Number(res.headers.get('X-Drawer-Clock') || 1),
+    updatedAt: Number(res.headers.get('X-Drawer-Updated') || 0),
+  };
+}
+
+export async function putDrawerRemote(
+  relayUrl: string,
+  accountId: string,
+  drawerId: string,
+  token: string,
+  blobB64: string,
+  baseVersion: number,
+  logicalClock: number
+): Promise<{ conflict?: true; version?: number; logical_clock?: number; updated_at?: number; server_version?: number; server_clock?: number }> {
+  const bytes = base64ToBytes(blobB64);
+  if (bytes.byteLength > MAX_DRAWER_BYTES) {
+    throw new Error('account.too_large');
+  }
+  const res = await fetch(relayJoin(relayUrl, `${accountId}/${drawerId}`), {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/octet-stream',
+      'X-Base-Version': String(baseVersion),
+      'X-Logical-Clock': String(logicalClock),
+    },
+    body: bytes as unknown as BodyInit,
+  });
+  if (res.status === 409) {
+    const c = (await res.json()) as { server_version: number; server_clock: number };
+    return { conflict: true, server_version: Number(c.server_version), server_clock: Number(c.server_clock) };
+  }
+  if (!res.ok) throw new Error(httpErrCode(res.status, 'account.network'));
+  const ok = (await res.json()) as { version: number; logical_clock: number; updated_at: number };
+  return { version: ok.version, logical_clock: ok.logical_clock, updated_at: ok.updated_at };
+}
+
+export async function createTvAccount(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  username: string,
+  password: string,
+  deviceName: string,
+  playerPrefsJson: string,
+  pin: string
+): Promise<{ account_id: string; device_id: string; device_name: string; recovery_code: string }> {
+  if (!raw.account_tv_create || !raw.account_tv_seal_drawer) {
+    throw new Error('profile.error');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const created = JSON.parse(raw.account_tv_create(username, password, deviceName, now, pin)) as {
+    account_id: string;
+    write_token: string;
+    recovery_code: string;
+    recovery_id: string;
+    recovery_token: string;
+    device_id: string;
+    device_name: string;
+    envelope: AccountEnvelopeDoc;
+    dek_b64?: string;
+  };
+  await putAccountRemote(relayUrl, created.account_id, created.write_token, created.envelope, {
+    recovery_id: created.recovery_id,
+    recovery_token: created.recovery_token,
+  });
+  const normUser = raw.account_normalize_username ? raw.account_normalize_username(username) : username.trim().toLowerCase();
+  const dekB64 = created.dek_b64 || '';
+  const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
+  const sealed = JSON.parse(
+    raw.account_tv_seal_drawer(dekB64, created.device_id, created.device_name, 1, now, playerPrefsJson, secretsJson, pin)
+  ) as { blob_b64: string };
+  const putRes = await putDrawerRemote(relayUrl, created.account_id, created.device_id, created.write_token, sealed.blob_b64, 0, 1);
+  if (nativeVault(raw) && raw.account_session_update) {
+    raw.account_session_update(
+      JSON.stringify({
+        last_synced_version: putRes.version || 1,
+        logical_clock: putRes.logical_clock || 1,
+        dirty: false,
+        last_sync_at: now,
+      }),
+      pin
+    );
+  } else {
+    saveLocalSession(store, {
+      account_id: created.account_id,
+      write_token: created.write_token,
+      dek_b64: dekB64,
+      device_id: created.device_id,
+      device_name: created.device_name,
+      username_display: normUser,
+      logical_clock: putRes.logical_clock || 1,
+      last_synced_version: putRes.version || 1,
+      dirty: false,
+      last_sync_at: now,
+    });
+  }
+  return {
+    account_id: created.account_id,
+    device_id: created.device_id,
+    device_name: created.device_name,
+    recovery_code: created.recovery_code,
+  };
+}
+
+export async function unlockTvAccountPassword(
+  raw: EngineApi,
+  relayUrl: string,
+  username: string,
+  password: string,
+  pin: string
+): Promise<{
+  account_id: string;
+  write_token: string;
+  username_display: string;
+  dek_b64: string;
+  envelope: AccountEnvelopeDoc;
+  remoteVersion: number;
+  devices: AccountDeviceEntry[];
+}> {
+  if (!raw.account_derive_auth || !raw.account_tv_unlock) throw new Error('profile.error');
+  const auth = JSON.parse(raw.account_derive_auth(username, password)) as { account_id: string; write_token: string };
+  const remote = await fetchAccountRemote(relayUrl, auth.account_id, auth.write_token);
+  const unlocked = JSON.parse(raw.account_tv_unlock(username, password, JSON.stringify(remote.envelope), pin)) as {
+    dek_b64?: string;
+    index: AccountIndexDoc;
+    envelope: AccountEnvelopeDoc;
+  };
+  const normUser = raw.account_normalize_username ? raw.account_normalize_username(username) : username.trim().toLowerCase();
+  return {
+    account_id: auth.account_id,
+    write_token: auth.write_token,
+    username_display: normUser,
+    dek_b64: unlocked.dek_b64 || '',
+    envelope: remote.envelope,
+    remoteVersion: remote.version,
+    devices: unlocked.index.devices || [],
+  };
+}
+
+export async function finishTvSignInDevice(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  unlocked: {
+    account_id: string;
+    write_token: string;
+    username_display: string;
+    dek_b64: string;
+    envelope: AccountEnvelopeDoc;
+    remoteVersion: number;
+  },
+  deviceId: string,
+  deviceName: string,
+  pin: string
+): Promise<{ device_id: string; device_name: string }> {
+  if (!raw.account_tv_bind_device) throw new Error('profile.error');
+  const now = Math.floor(Date.now() / 1000);
+  const bound = JSON.parse(
+    raw.account_tv_bind_device(JSON.stringify(unlocked.envelope), unlocked.dek_b64, deviceId, deviceName, now, pin)
+  ) as { envelope: AccountEnvelopeDoc; device_id: string; device_name: string };
+  await putAccountRemote(relayUrl, unlocked.account_id, unlocked.write_token, bound.envelope, {
+    expected_version: unlocked.remoteVersion,
+  });
+  if (!nativeVault(raw)) {
+    saveLocalSession(store, {
+      account_id: unlocked.account_id,
+      write_token: unlocked.write_token,
+      dek_b64: unlocked.dek_b64,
+      device_id: bound.device_id,
+      device_name: bound.device_name,
+      username_display: unlocked.username_display,
+      logical_clock: 1,
+      last_synced_version: 0,
+      dirty: true,
+      last_sync_at: 0,
+    });
+  } else {
+    updateStoredMeta(raw, store, { username_display: unlocked.username_display, dirty: true, last_synced_version: 0 }, pin);
+  }
+  return { device_id: bound.device_id, device_name: bound.device_name };
+}
+
+export async function syncTvAccountNow(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  playerPrefsJson: string,
+  pin: string
+): Promise<SyncOutcome> {
+  if (!raw.account_tv_seal_drawer || !raw.account_tv_preview_drawer || !raw.account_resolve_conflict) {
+    throw new Error('profile.error');
+  }
+  const s = readAuthForSync(raw, store, pin);
+  const now = Math.floor(Date.now() / 1000);
+  const acct = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+
+  // Se o aparelho foi removido pelo painel, encerrar sincronização localmente
+  const stillListed = acct.drawers.some((d) => d.drawer_id === s.device_id);
+  const remoteDrawer = await fetchDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token);
+  if (!remoteDrawer && !stillListed && s.last_synced_version > 0) {
+    signOutTvAccount(raw, store, pin);
+    return { kind: 'device_removed' };
+  }
+
+  let devices: AccountDeviceEntry[] = [];
+  if (raw.account_open_drawer) {
+    // Em WASM, podemos ler o índice via envelope se desejado; na TV o painel cuida da lista completa.
+    devices = [];
+  }
+
+  if (!remoteDrawer) {
+    const nextClock = Math.max(1, s.logical_clock || 1);
+    const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
+    const sealed = JSON.parse(
+      raw.account_tv_seal_drawer(s.dek_b64, s.device_id, s.device_name, nextClock, now, playerPrefsJson, secretsJson, pin)
+    ) as { blob_b64: string };
+    const putRes = await putDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token, sealed.blob_b64, 0, nextClock);
+    updateStoredMeta(
+      raw,
+      store,
+      {
+        logical_clock: putRes.logical_clock || nextClock,
+        last_synced_version: putRes.version || 1,
+        dirty: false,
+        last_sync_at: now,
+      },
+      pin
+    );
+    return { kind: 'pushed', version: putRes.version || 1, logicalClock: putRes.logical_clock || nextClock, devices };
+  }
+
+  const res = raw.account_resolve_conflict(
+    s.logical_clock || 1,
+    Boolean(s.dirty),
+    remoteDrawer.version,
+    remoteDrawer.logicalClock,
+    s.last_synced_version || 0
+  );
+
+  if (res === 'in_sync') {
+    updateStoredMeta(raw, store, { last_sync_at: now }, pin);
+    return { kind: 'in_sync', devices };
+  }
+
+  if (res === 'push_local' || res === 'local_wins_push') {
+    const nextClock = Math.max((s.logical_clock || 0) + 1, remoteDrawer.logicalClock + 1);
+    const secretsJson = nativeVault(raw) ? '{}' : JSON.stringify(cleanSecretsForDrawer(store));
+    const sealed = JSON.parse(
+      raw.account_tv_seal_drawer(s.dek_b64, s.device_id, s.device_name, nextClock, now, playerPrefsJson, secretsJson, pin)
+    ) as { blob_b64: string };
+    const putRes = await putDrawerRemote(
+      relayUrl,
+      s.account_id,
+      s.device_id,
+      s.write_token,
+      sealed.blob_b64,
+      remoteDrawer.version,
+      nextClock
+    );
+    if (!putRes.conflict) {
+      updateStoredMeta(
+        raw,
+        store,
+        {
+          logical_clock: putRes.logical_clock || nextClock,
+          last_synced_version: putRes.version || remoteDrawer.version + 1,
+          dirty: false,
+          last_sync_at: now,
+        },
+        pin
+      );
+      return {
+        kind: 'pushed',
+        version: putRes.version || remoteDrawer.version + 1,
+        logicalClock: putRes.logical_clock || nextClock,
+        devices,
+      };
+    }
+    // Outro escritor venceu entre o GET e o PUT: busca a versão nova e pede confirmação
+    const refreshed = await fetchDrawerRemote(relayUrl, s.account_id, s.device_id, s.write_token);
+    if (!refreshed) throw new Error('account.conflict');
+    const prev = JSON.parse(raw.account_tv_preview_drawer(s.dek_b64, s.device_id, refreshed.blobB64, pin)) as {
+      summary: DrawerPreviewSummary;
+    };
+    return {
+      kind: 'confirm_apply',
+      discardedLocal: true,
+      remoteVersion: refreshed.version,
+      remoteClock: refreshed.logicalClock,
+      updatedAt: refreshed.updatedAt,
+      blobB64: refreshed.blobB64,
+      summary: prev.summary,
+      devices,
+    };
+  }
+
+  const preview = JSON.parse(raw.account_tv_preview_drawer(s.dek_b64, s.device_id, remoteDrawer.blobB64, pin)) as {
+    summary: DrawerPreviewSummary;
+  };
+  return {
+    kind: 'confirm_apply',
+    discardedLocal: res === 'remote_wins_local_discarded',
+    remoteVersion: remoteDrawer.version,
+    remoteClock: remoteDrawer.logicalClock,
+    updatedAt: remoteDrawer.updatedAt,
+    blobB64: remoteDrawer.blobB64,
+    summary: preview.summary,
+    devices,
+  };
+}
+
+export function applyConfirmedDrawer(
+  raw: EngineApi,
+  store: StoreLike,
+  blobB64: string,
+  remoteVersion: number,
+  remoteClock: number,
+  pin: string
+): {
+  effects: unknown[];
+  secrets?: Record<string, string>;
+  player_prefs?: Record<string, unknown>;
+} {
+  if (!raw.account_tv_apply_drawer) throw new Error('profile.error');
+  const s = readAuthForSync(raw, store, pin);
+  const res = JSON.parse(raw.account_tv_apply_drawer(s.dek_b64, s.device_id, blobB64, pin)) as {
+    effects: unknown[];
+    secrets?: Record<string, string>;
+    player_prefs?: Record<string, unknown>;
+    logical_clock?: number;
+  };
+  const now = Math.floor(Date.now() / 1000);
+  updateStoredMeta(
+    raw,
+    store,
+    {
+      logical_clock: Math.max(remoteClock, res.logical_clock || 0),
+      last_synced_version: remoteVersion,
+      dirty: false,
+      last_sync_at: now,
+    },
+    pin
+  );
+  return {
+    effects: Array.isArray(res.effects) ? res.effects : [],
+    secrets: res.secrets,
+    player_prefs: res.player_prefs,
+  };
+}
+
+export async function changeTvAccountPassword(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  newUsername: string,
+  newPassword: string,
+  pin: string
+): Promise<void> {
+  if (!raw.account_tv_rewrap_password) throw new Error('profile.error');
+  const s = readAuthForSync(raw, store, pin);
+  const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+  const rewrapped = JSON.parse(
+    raw.account_tv_rewrap_password(JSON.stringify(remote.envelope), s.dek_b64, newUsername, newPassword, pin)
+  ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelopeDoc };
+  await rotateAccountRemote(relayUrl, s.account_id, s.write_token, rewrapped.new_account_id, rewrapped.new_write_token, rewrapped.envelope);
+  const normUser = raw.account_normalize_username ? raw.account_normalize_username(newUsername) : newUsername.trim().toLowerCase();
+  updateStoredMeta(
+    raw,
+    store,
+    {
+      account_id: rewrapped.new_account_id,
+      write_token: rewrapped.new_write_token,
+      username_display: normUser,
+    },
+    pin
+  );
+}
+
+export async function recoverTvAccountByCode(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  recoveryCode: string,
+  newUsername: string,
+  newPassword: string,
+  deviceName: string,
+  pin: string
+): Promise<{ account_id: string; device_id: string; device_name: string; devices: AccountDeviceEntry[] }> {
+  if (
+    !raw.account_derive_recovery ||
+    !raw.account_tv_unlock_recovery ||
+    !raw.account_tv_rewrap_password ||
+    !raw.account_tv_bind_device
+  ) {
+    throw new Error('profile.error');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const recKeys = JSON.parse(raw.account_derive_recovery(recoveryCode)) as {
+    recovery_id: string;
+    recovery_token: string;
+  };
+  const remote = await fetchAccountRemote(relayUrl, recKeys.recovery_id, recKeys.recovery_token);
+  const unlocked = JSON.parse(raw.account_tv_unlock_recovery(recoveryCode, JSON.stringify(remote.envelope), pin)) as {
+    dek_b64?: string;
+    index: AccountIndexDoc;
+    envelope: AccountEnvelopeDoc;
+  };
+  const dekB64 = unlocked.dek_b64 || '';
+  const bound = JSON.parse(
+    raw.account_tv_bind_device(JSON.stringify(remote.envelope), dekB64, '', deviceName, now, pin)
+  ) as { envelope: AccountEnvelopeDoc; index: AccountIndexDoc; device_id: string; device_name: string };
+  const rewrapped = JSON.parse(
+    raw.account_tv_rewrap_password(JSON.stringify(bound.envelope), dekB64, newUsername, newPassword, pin)
+  ) as { new_account_id: string; new_write_token: string; envelope: AccountEnvelopeDoc };
+  await rotateAccountRemote(
+    relayUrl,
+    recKeys.recovery_id,
+    recKeys.recovery_token,
+    rewrapped.new_account_id,
+    rewrapped.new_write_token,
+    rewrapped.envelope
+  );
+  const normUser = raw.account_normalize_username ? raw.account_normalize_username(newUsername) : newUsername.trim().toLowerCase();
+  if (!nativeVault(raw)) {
+    saveLocalSession(store, {
+      account_id: rewrapped.new_account_id,
+      write_token: rewrapped.new_write_token,
+      dek_b64: dekB64,
+      device_id: bound.device_id,
+      device_name: bound.device_name,
+      username_display: normUser,
+      logical_clock: 1,
+      last_synced_version: 0,
+      dirty: true,
+      last_sync_at: 0,
+    });
+  } else {
+    updateStoredMeta(raw, store, { username_display: normUser, dirty: true, last_synced_version: 0 }, pin);
+  }
+  return {
+    account_id: rewrapped.new_account_id,
+    device_id: bound.device_id,
+    device_name: bound.device_name,
+    devices: bound.index.devices || [],
+  };
+}
+
+export async function renameTvAccountDevice(
+  raw: EngineApi,
+  store: StoreLike,
+  relayUrl: string,
+  newName: string,
+  pin: string
+): Promise<string> {
+  if (!raw.account_tv_bind_device) throw new Error('profile.error');
+  const trimmed = newName.trim();
+  if (!trimmed) throw new Error('form.required');
+  const s = readAuthForSync(raw, store, pin);
+  const now = Math.floor(Date.now() / 1000);
+  const remote = await fetchAccountRemote(relayUrl, s.account_id, s.write_token);
+  const bound = JSON.parse(
+    raw.account_tv_bind_device(JSON.stringify(remote.envelope), s.dek_b64, s.device_id, trimmed, now, pin)
+  ) as { envelope: AccountEnvelopeDoc; device_name: string };
+  await putAccountRemote(relayUrl, s.account_id, s.write_token, bound.envelope, { expected_version: remote.version });
+  updateStoredMeta(raw, store, { device_name: bound.device_name, dirty: true }, pin);
+  return bound.device_name;
+}
+
+export function signOutTvAccount(raw: EngineApi, store: StoreLike, pin: string): void {
+  if (nativeVault(raw)) {
+    raw.account_session_clear?.(pin);
+    return;
+  }
+  clearLocalSession(store);
+}
