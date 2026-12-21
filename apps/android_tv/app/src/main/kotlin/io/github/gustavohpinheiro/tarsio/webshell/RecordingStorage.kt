@@ -110,6 +110,12 @@ object RecordingStorage {
         // Não permite apagar a raiz inteira de gravações por acidente.
         val roots = listRoots(context).mapNotNull { runCatching { it.dir.canonicalFile }.getOrNull() }
         if (roots.any { it.path == target.path }) return false
+        if (target.isFile && target.name.equals("index.m3u8", ignoreCase = true)) {
+            val parent = runCatching { target.parentFile?.canonicalFile }.getOrNull()
+            if (parent != null && parent.name.endsWith("_hls") && roots.none { it.path == parent.path }) {
+                return parent.deleteRecursively()
+            }
+        }
         return if (target.isDirectory) target.deleteRecursively() else target.delete()
     }
 }

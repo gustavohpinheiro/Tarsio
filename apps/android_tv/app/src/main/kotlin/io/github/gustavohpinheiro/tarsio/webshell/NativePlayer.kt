@@ -18,6 +18,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.gustavohpinheiro.tarsio.player.AudioPlan
 import io.github.gustavohpinheiro.tarsio.player.TarsioAudioProcessor
@@ -153,11 +154,22 @@ class NativePlayer(
                 }
                 for (i in 0 until g.length) {
                     val f = g.getTrackFormat(i)
+                    if (f.drmInitData != null) {
+                        recorder.markPlaybackDrm(currentStreamUrl)
+                    }
                     list.put(
                         JSONObject().put("index", idx).put("kind", kind).put("lang", f.language ?: "")
                             .put("label", f.label ?: f.language ?: "").put("selected", g.isTrackSelected(i)),
                     )
                     idx++
+                }
+            }
+            for (g in tracks.groups) {
+                if (g.type == C.TRACK_TYPE_AUDIO || g.type == C.TRACK_TYPE_TEXT) continue
+                for (i in 0 until g.length) {
+                    if (g.getTrackFormat(i).drmInitData != null) {
+                        recorder.markPlaybackDrm(currentStreamUrl)
+                    }
                 }
             }
             emitEvent("tracks", "\"list\":$list")
@@ -195,12 +207,14 @@ class NativePlayer(
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun openLocal(gen: Int, url: String, optsJson: String) {
             if (recorder.isActive() && !recorder.isTapActive()) {
                 emitEvent("error", "\"msg\":\"recording_active\"")
                 return
             }
             release(keepFrame = false)
+            recorder.resetPlaybackDrm()
             generation = gen
             currentStreamUrl = url
             lastState = ""
@@ -226,6 +240,11 @@ class NativePlayer(
             val renderers = renderersFactory(context, listOf(processor), passthrough, swAudio)
             val p = ExoPlayer.Builder(context, renderers).setMediaSourceFactory(factory).setLoadControl(load).build()
             p.addListener(listener)
+            p.addAnalyticsListener(object : AnalyticsListener {
+                override fun onDrmSessionAcquired(eventTime: AnalyticsListener.EventTime, state: Int) {
+                    recorder.markPlaybackDrm(currentStreamUrl)
+                }
+            })
             p.setVideoSurfaceView(surface)
             p.setMediaItem(MediaItem.fromUri(url))
             val start = o.optLong("startMs", 0)
@@ -353,6 +372,7 @@ class NativePlayer(
         if (recorder.isTapActive()) {
             recorder.stop("completed", null)
         }
+        recorder.resetPlaybackDrm()
         generation++
         if (!keepFrame) {
             currentStreamUrl = ""

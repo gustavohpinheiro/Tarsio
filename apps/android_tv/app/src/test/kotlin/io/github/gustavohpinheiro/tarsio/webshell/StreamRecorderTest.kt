@@ -19,6 +19,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 class StreamRecorderTest {
@@ -136,7 +138,10 @@ class StreamRecorderTest {
         val playlistText = playlistFile.readText()
         assertTrue(playlistText.contains("#EXT-X-ENDLIST"))
         assertTrue(playlistText.contains("seg_00000.ts"))
-        assertTrue(RecordingStorage.deletePath(context, playlistFile.parentFile!!.absolutePath))
+        val hlsFolder = playlistFile.parentFile!!
+        // Apagar `index.m3u8` remove toda a pasta `_hls` (inclusive segmentos `seg_*`).
+        assertTrue(RecordingStorage.deletePath(context, playlistFile.absolutePath))
+        assertFalse(hlsFolder.exists())
     }
 
     @Test
@@ -165,6 +170,139 @@ class StreamRecorderTest {
         assertEquals(1, server.requestCount)
         val path = res.getString("path")
         assertTrue(RecordingStorage.deletePath(context, path))
+        server.shutdown()
+    }
+
+    @Test
+    fun `stop cancela Call HTTP e aguarda thread de fundo antes de liberar isActive`() {
+        val server = MockWebServer()
+        val body = okio.Buffer().write(ByteArray(4096) { idx -> if (idx % 188 == 0) 0x47 else 0x22 })
+        // Envia resposta lenta/parcial mantendo conexão aberta até cancelamento.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(body).throttleBody(64, 500, TimeUnit.MILLISECONDS))
+        server.start()
+
+        val events = ArrayList<Pair<String, String>>()
+        val recorder = StreamRecorder(context, OkHttpClient()) { type, msg -> events += type to msg }
+        val res = recorder.startBackground(
+            id = "stopwait",
+            url = server.url("/live/u/p/2.ts").toString(),
+            userAgent = "TarsioTest/1",
+            storageId = "internal",
+            titleHint = "StopWait",
+            maxWriteBytes = 10L * 1024 * 1024L,
+            reserveBytes = 1024L * 1024L,
+        )
+        assertTrue(res.getBoolean("ok"))
+        Thread.sleep(150)
+        val stopRes = recorder.stop("stopped", "user_stop")
+        assertNotNull(stopRes)
+        // Ao retornar de `stop()`, a thread de fundo já fechou o Call e `isActive()` é falso.
+        assertFalse(recorder.isActive())
+        RecordingStorage.deletePath(context, res.getString("path"))
+        server.shutdown()
+    }
+
+    @Test
+    fun `segmento HLS tardio apos finalizacao nao remove EXT-X-ENDLIST`() {
+        val recorder = StreamRecorder(context, OkHttpClient()) { _, _ -> }
+        val manifest = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nhttp://prov.invalid/seg0.ts\n#EXTINF:4.0,\nhttp://prov.invalid/seg1.ts\n"
+        val segBytes = ByteArray(188) { idx -> if (idx == 0) 0x47 else 0x33 }
+        val upstreamFactory = DataSource.Factory {
+            object : DataSource {
+                private var input: ByteArrayInputStream? = null
+                private var currentUri: Uri? = null
+                override fun addTransferListener(transferListener: TransferListener) {}
+                override fun open(dataSpec: DataSpec): Long {
+                    currentUri = dataSpec.uri
+                    val bytes = if (dataSpec.uri.toString().endsWith(".m3u8")) manifest.toByteArray() else segBytes
+                    input = ByteArrayInputStream(bytes)
+                    return bytes.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    input?.read(buffer, offset, length) ?: -1
+                override fun getUri(): Uri? = currentUri
+                override fun close() { input?.close() }
+            }
+        }
+        val wrapped = recorder.wrapDataSourceFactory(upstreamFactory)
+        val buf = ByteArray(512)
+        val mDs = wrapped.createDataSource()
+        mDs.open(DataSpec(Uri.parse("http://prov.invalid/late.m3u8")))
+        while (mDs.read(buf, 0, buf.size) >= 0) {}
+        mDs.close()
+
+        assertTrue(recorder.startActiveTap("reclate", "internal", "LateHls", 10L * 1024 * 1024, 1024L * 1024).getBoolean("ok"))
+        // Conclui o seg0 para criar index.m3u8 antes do stop().
+        val s0 = wrapped.createDataSource()
+        s0.open(DataSpec(Uri.parse("http://prov.invalid/seg0.ts")))
+        while (s0.read(buf, 0, buf.size) >= 0) {}
+        s0.close()
+
+        // Abre seg1 ainda durante a gravação, mas só fecha depois de stop().
+        val s1 = wrapped.createDataSource()
+        s1.open(DataSpec(Uri.parse("http://prov.invalid/seg1.ts")))
+        s1.read(buf, 0, 100)
+
+        val stopRes = recorder.stop("stopped", null)!!
+        while (s1.read(buf, 0, buf.size) >= 0) {}
+        s1.close()
+
+        val playlist = File(stopRes.getString("path"))
+        assertTrue(playlist.exists())
+        val playlistText = playlist.readText()
+        assertTrue(playlistText.contains("#EXT-X-ENDLIST"))
+        assertFalse(playlistText.contains("seg_00001.ts"))
+        assertTrue(RecordingStorage.deletePath(context, playlist.absolutePath))
+    }
+
+    @Test
+    fun `recusa playlist cifrada e DRM tanto antes quanto em segundo plano`() {
+        assertTrue(StreamRecorder.detectProtectedManifest("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://k\"\n"))
+        assertTrue(StreamRecorder.detectProtectedManifest("#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES\n"))
+        assertTrue(StreamRecorder.detectProtectedManifest("<MPD><Period><AdaptationSet><ContentProtection/></AdaptationSet></Period></MPD>"))
+        assertFalse(StreamRecorder.detectProtectedManifest("#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,\nseg.ts\n"))
+
+        // Tap ativo recusa se manifest do player tiver EXT-X-KEY.
+        val encManifest = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://k.invalid/key\"\n#EXTINF:4.0,\nhttp://prov.invalid/s.ts\n"
+        val events = ArrayList<Pair<String, String>>()
+        val recorder = StreamRecorder(context, OkHttpClient()) { type, msg -> events += type to msg }
+        val upstreamFactory = DataSource.Factory {
+            object : DataSource {
+                private val input = ByteArrayInputStream(encManifest.toByteArray())
+                private var currentUri: Uri? = null
+                override fun addTransferListener(transferListener: TransferListener) {}
+                override fun open(dataSpec: DataSpec): Long {
+                    currentUri = dataSpec.uri
+                    return encManifest.length.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    input.read(buffer, offset, length)
+                override fun getUri(): Uri? = currentUri
+                override fun close() { input.close() }
+            }
+        }
+        val mDs = recorder.wrapDataSourceFactory(upstreamFactory).createDataSource()
+        mDs.open(DataSpec(Uri.parse("http://prov.invalid/drm.m3u8")))
+        val buf = ByteArray(1024)
+        while (mDs.read(buf, 0, buf.size) >= 0) {}
+        mDs.close()
+
+        val refused = recorder.startActiveTap("recdrm", "internal", "Canal DRM", 10L * 1024 * 1024, 1024L * 1024)
+        assertFalse(refused.getBoolean("ok"))
+        assertEquals("drm_protected", refused.getString("error"))
+
+        // Em segundo plano também recusa playlist cifrada.
+        recorder.resetPlaybackDrm()
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).addHeader("Content-Type", "application/vnd.apple.mpegurl").setBody(encManifest))
+        server.start()
+        val doneLatch = CountDownLatch(1)
+        val recBg = StreamRecorder(context, OkHttpClient()) { _, body ->
+            if (body.contains("\"drm_protected\"")) doneLatch.countDown()
+        }
+        val bgRes = recBg.startBackground("bgdrm", server.url("/drm.m3u8").toString(), "UA", "internal", "DRM", 10L * 1024 * 1024, 1024L * 1024)
+        assertTrue(bgRes.getBoolean("ok"))
+        assertTrue(doneLatch.await(5, TimeUnit.SECONDS))
         server.shutdown()
     }
 
