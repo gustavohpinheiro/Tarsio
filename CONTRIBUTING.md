@@ -12,7 +12,7 @@ please open an issue first so we can agree on the approach.
 | `codigo/` | Rust workspace (core, storage, network, WASM and UniFFI bindings) |
 | `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
 | `apps/android_tv/` | Android TV / phone / tablet app: a thin Kotlin shell that runs the same web UI in a WebView, with the native Rust core behind a bridge (the original Compose UI is frozen) |
-| `apps/relay/` | Optional pairing relay (Cloudflare Worker) |
+| `apps/relay/` | Optional Cloudflare Worker: E2E-encrypted pairing relay (Durable Objects `ROOMS` and `ADMISSION`) and uncached TMDb proxy |
 
 Business rules live in the Rust core; the shells (Tizen, Android) only draw and execute effects. If a rule must
 behave the same on every platform, it belongs in `codigo/`.

@@ -2,7 +2,7 @@
 
 [English](README.en.md) | [Español](README.es.md)
 
-Este Worker serve a página do celular e retransmite quadros cifrados ponta a ponta entre celular e TV por WebSocket. Ele não baixa fontes nem guarda playlists; com os clientes oficiais, não vê seu conteúdo. O QR leva uma semente secreta no fragmento da URL, que não é enviado nas requisições; os clientes derivam as chaves e cifram os dados. O servidor não consegue exigir que clientes não oficiais cifrem seus quadros.
+Este Worker serve a página do celular, retransmite quadros cifrados ponta a ponta entre celular e TV por WebSocket usando Durable Objects (`ROOMS` e `ADMISSION`) e também atua como proxy sem cache para consultas da API do TMDb. Ele não baixa fontes nem guarda playlists; com os clientes oficiais, não vê seu conteúdo. O QR leva uma semente secreta no fragmento da URL, que não é enviado nas requisições; os clientes derivam as chaves e cifram os dados. O servidor não consegue exigir que clientes não oficiais cifrem seus quadros.
 
 ## Segurança
 

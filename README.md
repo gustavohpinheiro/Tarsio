@@ -62,7 +62,7 @@ flowchart LR
   end
   Core -- "iptv_wasm (WASM)" --> T["apps/tizen_web<br/>TypeScript UI + AVPlay"]
   Core -- "iptv_ffi (UniFFI)" --> D["apps/android_tv<br/>Kotlin shell, WebView + Media3"]
-  P["Phone page"] <-. "E2E-encrypted frames" .-> W["apps/relay<br/>Cloudflare Worker (optional)"]
+  P["Phone page"] <-. "E2E-encrypted frames" .-> W["apps/relay<br/>Cloudflare Worker (optional)<br/>Durable Objects + TMDb proxy"]
   W <-.-> T
 ```
 
@@ -75,7 +75,7 @@ video. Adding a platform means writing a new shell, not new logic.
 | `codigo/` | Rust workspace: `iptv_core`, `iptv_app`, `iptv_store`, `iptv_net`, `iptv_runtime`, `iptv_ratings`, `iptv_wasm`, `iptv_ffi`, `iptv_cli` |
 | `apps/tizen_web/` | Samsung Tizen web app (TypeScript, no framework) |
 | `apps/android_tv/` | Android TV / phone / tablet app: thin Kotlin shell running the same web UI in a WebView, native Rust core behind a bridge (the original Compose UI is frozen) |
-| `apps/relay/` | Optional pairing relay (Cloudflare Worker) |
+| `apps/relay/` | Optional Cloudflare Worker: E2E-encrypted pairing relay (Durable Objects `ROOMS` and `ADMISSION`) and uncached TMDb proxy |
 | `docs/images/` | Screenshots used in this README |
 
 ## Getting started

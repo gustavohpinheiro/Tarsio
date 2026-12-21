@@ -57,3 +57,7 @@ namespace_id = "1005"
   [ratelimits.simple]
   limit = 5
   period = 60
+
+# Mantem crons = [] para limpar o cron ja publicado em conta existente, pois o Worker nao tem mais scheduled().
+[triggers]
+crons = []

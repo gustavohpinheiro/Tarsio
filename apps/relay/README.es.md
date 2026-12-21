@@ -2,7 +2,7 @@
 
 [Versão em português](README.md) | [English](README.en.md) | [Español](README.es.md)
 
-Este Worker sirve la página del teléfono y retransmite tramas cifradas de extremo a extremo entre el teléfono y el televisor mediante WebSocket. No descarga fuentes ni almacena listas; con los clientes oficiales, no puede ver su contenido. El código QR contiene una semilla secreta en el fragmento de la URL, que no se envía en las solicitudes; los clientes derivan las claves y cifran los datos. El servidor no puede obligar a los clientes no oficiales a cifrar sus tramas.
+Este Worker sirve la página del teléfono, retransmite tramas cifradas de extremo a extremo entre el teléfono y el televisor mediante WebSocket usando Durable Objects (`ROOMS` y `ADMISSION`) y también actúa como proxy sin caché para consultas a la API de TMDb. No descarga fuentes ni almacena listas; con los clientes oficiales, no puede ver su contenido. El código QR contiene una semilla secreta en el fragmento de la URL, que no se envía en las solicitudes; los clientes derivan las claves y cifran los datos. El servidor no puede obligar a los clientes no oficiales a cifrar sus tramas.
 
 ## Seguridad
 
