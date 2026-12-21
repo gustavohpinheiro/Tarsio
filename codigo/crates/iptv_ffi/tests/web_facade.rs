@@ -2250,3 +2250,79 @@ fn casco_fino_alimenta_progresso_votos_anonimo_e_home_item() {
     assert_eq!(call(&e, "home_item", &format!(r#"["MOVIE","{src_id}","{vod_id}"]"#)), "snull");
     let _ = MediaKind::Movie;
 }
+
+#[test]
+fn home_candidates_bloqueia_m3u_entre_listas_e_paridade_wasm() {
+    use iptv_ffi::MediaKind;
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    let list_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Livres\",Filme Aberto A (2020)\nhttps://a.invalid/m/open1.mp4\n\
+#EXTINF:-1 group-title=\"Adultos\",Filme Restrito A (2020)\nhttps://a.invalid/m/priv1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Minha Serie (2021) S01E01\nhttps://a.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Minha Serie (2021) S01E02\nhttps://a.invalid/s/e2.mp4\n";
+    let list_b = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Livres\",Filme Aberto B (2021)\nhttps://b.invalid/m/open2.mp4\n\
+#EXTINF:-1 group-title=\"Adultos\",Filme Restrito B (2021)\nhttps://b.invalid/m/priv2.mp4\n";
+    let sa = e.add_source_m3u_bytes("A".into(), list_a.as_bytes().to_vec()).unwrap();
+    e.set_active_source(sa.clone());
+    assert!(e.wait_idle(20_000));
+
+    // Paridade wasm: set_progress com pos <= 0 não grava; toggle_vote com 0 não apaga voto; set_recommendation_watched em série não marca episódios
+    let vod_open = json(&e, "items_page", r#"["vod","Livres",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod_open}",0,1800,1000]"#)), "u");
+    assert!(e.continue_watching(10).unwrap().is_empty());
+    assert_eq!(call(&e, "toggle_vote", &format!(r#"["{vod_open}",1,1001]"#)), "n1");
+    assert_eq!(call(&e, "toggle_vote", &format!(r#"["{vod_open}",0,1002]"#)), "n0");
+    assert_eq!(call(&e, "vote", &format!(r#"["{vod_open}"]"#)), "n1");
+
+    let ser_id = json(&e, "items_page", r#"["series","",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_recommendation_watched", &format!(r#"["{ser_id}",true,1003]"#)), "u");
+    assert!(e.watched_ids(MediaKind::Episode).unwrap().is_empty(), "não deve marcar episódios ao marcar série nas recomendações");
+    assert!(e.series_watch_counts().unwrap().is_empty());
+
+    // Progresso em item restrito e em aberto; bloqueia "Adultos" na lista A e adiciona lista B com mesmo grupo
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    let vod_priv_a = json(&e, "items_page", r#"["vod","Adultos",0,10]"#)["items"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod_open}",120,1800,1010]"#)), "u");
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{vod_priv_a}",150,1800,1011]"#)), "u");
+    assert_eq!(call(&e, "set_category_locked", r#"["Adultos",true]"#), "u");
+
+    let sb = e.add_source_m3u_bytes("B".into(), list_b.as_bytes().to_vec()).unwrap();
+    assert!(e.wait_idle(20_000));
+    assert_eq!(call(&e, "unlock", r#"["1234"]"#), "b1");
+    let priv_b_id = json(&e, "items_page", r#"["vod","Adultos",0,10]"#)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["name"].as_str().unwrap().contains("Restrito B"))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(call(&e, "set_progress", &format!(r#"["{priv_b_id}",220,1800,1012]"#)), "u");
+    // Mesmo com sessão web desbloqueada, home_candidates e home_item mantêm sessão travada e barram itens bloqueados entre listas M3U
+    let hc = json(&e, "home_candidates", r#"[2000,20]"#);
+    let cw = hc["continue"].as_array().unwrap();
+    let recs = hc["recommendations"].as_array().unwrap();
+    assert_eq!(cw.len(), 1, "só o item livre deve sair para o launcher: {cw:?}");
+    assert_eq!(cw[0]["id"], vod_open.as_str());
+    assert!(!cw.iter().any(|x| x["title"].as_str().unwrap().contains("Restrito")));
+    assert!(!recs.iter().any(|x| x["title"].as_str().unwrap().contains("Restrito")));
+    assert_eq!(call(&e, "home_item", &format!(r#"["MOVIE","{sb}","{priv_b_id}"]"#)), "snull");
+
+    // Com auth_pending (reabertura com ask_pin_on_open), set_anonymous/set_favorites_batch lançam `x...` e vote/toggle_favorite/home_candidates recusam
+    assert_eq!(call(&e, "lock_now", "[]"), "u");
+    let active = json(&e, "profiles", "[]")["active"].as_str().unwrap().parse::<i64>().unwrap();
+    assert_eq!(call(&e, "set_profile_pin", &format!(r#"["{active}","1234","4321",true]"#)), "u");
+    drop(e);
+    let e2 = Engine::new(dir.path().to_string_lossy().into_owned(), Arc::new(Vault::default()), "teste".into()).unwrap();
+    assert_eq!(json(&e2, "profiles", "[]")["auth_pending"], true);
+    assert!(call(&e2, "set_anonymous", "[true]").starts_with('x'));
+    assert!(call(&e2, "set_favorites_batch", &format!(r#"["[\"{vod_open}\"]",true]"#)).starts_with('x'));
+    assert_eq!(call(&e2, "vote", &format!(r#"["{vod_open}"]"#)), "n0");
+    assert_eq!(call(&e2, "toggle_favorite", &format!(r#"["{vod_open}"]"#)), "b0");
+    let hc_pending = json(&e2, "home_candidates", r#"[2000,20]"#);
+    assert!(hc_pending["continue"].as_array().unwrap().is_empty());
+    assert!(hc_pending["recommendations"].as_array().unwrap().is_empty());
+}

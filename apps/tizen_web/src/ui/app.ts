@@ -1345,7 +1345,8 @@ export class App implements Ctx {
       this.persistUser();
       this.screenKey = '';
       this.refresh();
-      window.setTimeout(() => onDone?.(), 0);
+      if (onDone) window.setTimeout(() => onDone(), 0);
+      else if (isThinShell() && this.bootCatalogReady) window.setTimeout(() => void this.handleHomeLink(), 0);
     };
     const needsPin = state.profiles.some(p => p.id === id && p.has_pin) || (id !== state.active && this.core.raw.has_pin() && state.profiles.some(p => p.id === state.active && p.child));
     if (needsPin) {
@@ -1374,6 +1375,10 @@ export class App implements Ctx {
 
   private async handleHomeLink(): Promise<void> {
     if (this.homeLinkRunning || !isThinShell()) return;
+    try {
+      const state = JSON.parse(this.core.raw.profiles()) as { auth_pending?: boolean };
+      if (state.auth_pending) return;
+    } catch { return; }
     const take = this.core.raw.take_home_link;
     const resolve = this.core.raw.resolve_home_link;
     if (!take || !resolve) return;
@@ -1443,10 +1448,16 @@ export class App implements Ctx {
       const state = JSON.parse(this.core.raw.profiles()) as {
         active: string;
         auth_pending?: boolean;
-        profiles: { id: string; has_pin: boolean }[];
+        profiles: { id: string; has_pin: boolean; child?: boolean }[];
       };
       const active = state.profiles.find((p) => p.id === state.active);
       const snap = this.core.snapshot();
+      const lockedVod = this.lockedCategoriesFor('vod');
+      const lockedSeries = this.lockedCategoriesFor('series');
+      const lockedKey = [
+        Array.from(lockedVod).sort().join(','),
+        Array.from(lockedSeries).sort().join(','),
+      ].join(';');
       this.smartHubPreview.sync({
         policy: {
           enabled,
@@ -1454,13 +1465,16 @@ export class App implements Ctx {
           activeProfileHasPin: active ? active.has_pin : true,
           anonymous: !!this.core.raw.anonymous?.(),
           showImages: !!snap.settings.logos && !this.isLight(),
+          profileId: state.active,
+          child: active?.child ?? false,
+          accessKey: `${this.core.raw.access_revision?.() ?? 0}:${lockedKey}`,
         },
         sectionTitle: tr('home.continue'),
         entries: this.resume.continueList(20),
         resolveItem: (id) => this.core.item(id),
         canAccessResume: (id, sid) => this.core.raw.can_access_resume(id, sid),
-        lockedVodCategories: this.lockedCategoriesFor('vod'),
-        lockedSeriesCategories: this.lockedCategoriesFor('series'),
+        lockedVodCategories: lockedVod,
+        lockedSeriesCategories: lockedSeries,
       });
     } catch { /* estado ainda indisponível */ }
   }
@@ -1496,13 +1510,16 @@ export class App implements Ctx {
       if (state.auth_pending) return;
       const active = state.profiles.find((p) => p.id === state.active);
       if (!active || active.has_pin) {
+        // Verifica PIN do perfil sem trocar perfil nem incrementar `access_revision`, preservando a sessão atual.
         this.modal.pin(tr('set.pin_unlock'), (pin) => {
-          try {
-            this.core.raw.select_profile_with_pin(state.active, pin);
+          const verify = this.core.raw.verify_current_profile_access;
+          const ok = verify ? verify.call(this.core.raw, state.active, pin) : false;
+          this.persistUser();
+          if (ok) {
             window.setTimeout(tryOpen, 0);
-          } catch {
-            return tr(this.core.raw.profile_pin_wait_seconds(state.active) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
+            return;
           }
+          return tr(this.core.raw.profile_pin_wait_seconds(state.active) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
         }, 4, 8);
         return;
       }

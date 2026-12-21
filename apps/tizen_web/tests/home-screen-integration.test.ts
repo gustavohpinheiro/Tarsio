@@ -146,31 +146,73 @@ describe('Tizen Smart Hub Preview (atrás de opção desligada)', () => {
     expect(badUrl).toEqual({ sections: [] });
   });
 
-  it('controlador respeita intervalo de 10 min mas limpa na hora ao bloquear ou desligar', () => {
+  it('controlador contem acrescimos e reordenacoes por 10 min mas publica na hora em remocao, troca de perfil ou mudanca de acesso', () => {
     const published: { json: string; clear: boolean }[] = [];
     let now = 1_000_000;
     const ctrl = new SmartHubPreviewController({ publish: (json, clear) => published.push({ json, clear }) }, () => now);
+    const e1: ResumeEntry = { id: 'm1', kind: 'vod', name: 'Filme Aberto', img: 'https://img.example/m1.jpg', pos: 120, dur: 1200, at: 100 };
+    const e2: ResumeEntry = { id: 'm2', kind: 'vod', name: 'Filme Extra', img: 'https://img.example/m2.jpg', pos: 60, dur: 1200, at: 200 };
+    const items: Record<string, Item> = {
+      m1: { id: 'm1', kind: 'vod', name: 'Filme Aberto', cat: 'acao', cover: 'https://img.example/m1.jpg' },
+      m2: { id: 'm2', kind: 'vod', name: 'Filme Extra', cat: 'acao', cover: 'https://img.example/m2.jpg' },
+    };
+    const basePolicy = {
+      enabled: true, authPending: false, activeProfileHasPin: false, anonymous: false, showImages: true,
+      profileId: 'p1', child: false, accessKey: '1:;',
+    };
 
-    expect(ctrl.sync(makeInput())).toBe(true);
+    expect(ctrl.sync(makeInput({ policy: basePolicy, entries: [e1], resolveItem: (id) => items[id] ?? null }))).toBe(true);
     expect(published).toHaveLength(1);
     expect(published[0].clear).toBe(false);
 
-    // Nova mudança dentro de 10 min é contida
+    // Acréscimo dentro de 10 min respeita o limite
     now += 60_000;
-    expect(ctrl.sync(makeInput({ sectionTitle: 'Continuar' }))).toBe(false);
+    expect(ctrl.sync(makeInput({ policy: basePolicy, entries: [e2, e1], resolveItem: (id) => items[id] ?? null }))).toBe(false);
     expect(published).toHaveLength(1);
 
-    // Bloqueio / PIN / desligar limpa imediatamente sem esperar 10 min
-    expect(ctrl.sync(makeInput({
-      policy: { enabled: true, authPending: false, activeProfileHasPin: true, anonymous: false, showImages: true },
-    }))).toBe(true);
-    expect(published).toHaveLength(2);
-    expect(published[1]).toEqual({ json: '{"sections":[]}', clear: true });
-
-    // Depois de 10 min volta a publicar
+    // Após 10 min publica acréscimo [e2, e1]
     now += 10 * 60_000;
-    expect(ctrl.sync(makeInput())).toBe(true);
+    expect(ctrl.sync(makeInput({ policy: basePolicy, entries: [e2, e1], resolveItem: (id) => items[id] ?? null }))).toBe(true);
+    expect(published).toHaveLength(2);
+
+    // Reordenação dentro de 10 min ([e2, e1] -> [e1, e2], sem saídas) respeita o limite
+    now += 30_000;
+    expect(ctrl.sync(makeInput({ policy: basePolicy, entries: [e1, e2], resolveItem: (id) => items[id] ?? null }))).toBe(false);
+    expect(published).toHaveLength(2);
+
+    // Remoção de tile sem mudança de accessKey ([e2, e1] -> [e1]) publica NA HORA sem esperar 10 min
+    now += 5_000;
+    expect(ctrl.sync(makeInput({ policy: basePolicy, entries: [e1], resolveItem: (id) => items[id] ?? null }))).toBe(true);
     expect(published).toHaveLength(3);
+    expect(JSON.parse(published[2].json).sections[0].tiles).toHaveLength(1);
+
+    // Remoção / ocultação por accessKey ([e1] + categoria fechada) publica NA HORA sem esperar 10 min
+    now += 5_000;
+    expect(ctrl.sync(makeInput({
+      policy: { ...basePolicy, accessKey: '2:acao;' },
+      entries: [e2, e1],
+      resolveItem: (id) => items[id] ?? null,
+    }))).toBe(true);
+    expect(published).toHaveLength(4);
+
+    // Troca de perfil adulto -> infantil sem PIN (mesmo sem esvaziar) publica NA HORA
+    now += 5_000;
+    expect(ctrl.sync(makeInput({
+      policy: { ...basePolicy, profileId: 'kids', child: true, accessKey: '3:acao;' },
+      entries: [e2],
+      resolveItem: (id) => items[id] ?? null,
+    }))).toBe(true);
+    expect(published).toHaveLength(5);
+
+    // Bloqueio / PIN limpa imediatamente {"sections":[]} sem esperar 10 min
+    now += 5_000;
+    expect(ctrl.sync(makeInput({
+      policy: { ...basePolicy, profileId: 'kids', child: true, activeProfileHasPin: true, accessKey: '4:acao;' },
+      entries: [e2],
+      resolveItem: (id) => items[id] ?? null,
+    }))).toBe(true);
+    expect(published).toHaveLength(6);
+    expect(published[5]).toEqual({ json: '{"sections":[]}', clear: true });
   });
 
   it('valida action_data de appcontrol sem aceitar payloads malformados', () => {

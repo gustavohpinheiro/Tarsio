@@ -46,9 +46,9 @@ class WatchNextStateTest {
         assertNull(parseHomeUrl("tarsio://home/MOVIE/s1"))
     }
 
-    @Test fun onlyKnownHttpOrHttpsImageUrlsAreAccepted() {
+    @Test fun onlyKnownHttpsImageUrlsAreAccepted() {
         assertTrue(isKnownHomeImageUrl("https://cdn.example/poster.jpg"))
-        assertTrue(isKnownHomeImageUrl("http://img.example/cover.png"))
+        assertFalse(isKnownHomeImageUrl("http://img.example/cover.png"))
         assertFalse(isKnownHomeImageUrl(null))
         assertFalse(isKnownHomeImageUrl(""))
         assertFalse(isKnownHomeImageUrl("file:///sdcard/x.png"))

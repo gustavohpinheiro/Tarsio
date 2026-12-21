@@ -14,6 +14,8 @@ import android.database.MatrixCursor
 import android.media.tv.TvContract
 import android.net.Uri
 import io.github.gustavohpinheiro.tarsio.webshell.ThinWebShellActivity
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -37,12 +39,13 @@ import uniffi.iptv_ffi.ProfileInfo
 import uniffi.iptv_ffi.RecommendationInfo
 import uniffi.iptv_ffi.ScreenId
 import java.lang.reflect.Proxy
+import java.util.concurrent.CopyOnWriteArrayList
 
 private class FakeTvProvider(private val pkg: String) : ContentProvider() {
     data class Row(val id: Long, val table: String, val values: ContentValues)
 
     private var seq = 1L
-    val rows = mutableListOf<Row>()
+    val rows = CopyOnWriteArrayList<Row>()
 
     override fun onCreate(): Boolean = true
 
@@ -103,10 +106,24 @@ private class FakeHomeEngineState {
     var profiles = listOf(ProfileInfo(1L, "Adulto", false, false, false, null, null))
     var continueItems = emptyList<MediaItem>()
     var recommendations = emptyList<RecommendationInfo>()
+    var lockedCategoryIds = emptySet<String>()
+    var webCallCount = 0
     var progressUpdatedAt = 1_700_000_000L
     var validPin = "1234"
     var pinWait = 0uL
     var accessListener: AccessListener? = null
+
+    private fun candidateJson(m: MediaItem, updated: Long?): JSONObject = JSONObject().apply {
+        put("kind", m.kind.name)
+        put("source_id", m.sourceId)
+        put("id", m.id)
+        put("title", m.title)
+        put("subtitle", m.subtitle ?: JSONObject.NULL)
+        put("image", m.image ?: JSONObject.NULL)
+        put("progress_secs", m.progressSecs)
+        put("duration_secs", m.durationSecs ?: JSONObject.NULL)
+        put("updated_at", updated ?: JSONObject.NULL)
+    }
 
     fun proxy(): EngineInterface = Proxy.newProxyInstance(
         EngineInterface::class.java.classLoader,
@@ -130,6 +147,20 @@ private class FakeHomeEngineState {
             "progressUpdatedAt" -> progressUpdatedAt
             "verifyCurrentProfileAccess" -> (args?.get(1) as? String) == validPin
             "profilePinWaitSeconds" -> if (method.returnType == java.lang.Long.TYPE) pinWait.toLong() else pinWait
+            "webCall" -> {
+                webCallCount++
+                val m = args?.get(0) as? String
+                if (m == "home_candidates") {
+                    if (pendingProfile != null) "s{\"continue\":[],\"recommendations\":[]}"
+                    else {
+                        val cw = JSONArray()
+                        for (it in continueItems) if (it.categoryId !in lockedCategoryIds) cw.put(candidateJson(it, progressUpdatedAt))
+                        val recs = JSONArray()
+                        for (r in recommendations) if (r.item.categoryId !in lockedCategoryIds) recs.put(candidateJson(r.item, null))
+                        "s" + JSONObject().put("continue", cw).put("recommendations", recs).toString()
+                    }
+                } else "u"
+            }
             else -> throw UnsupportedOperationException("Unexpected call: ${method.name}")
         }
     } as EngineInterface
@@ -263,5 +294,41 @@ class HomePublisherTest {
         HomePublisher.refresh(context, explicit = true)
         assertEquals(0, provider.rows.count { it.table == "watch_next" })
         assertEquals(HomeResolveResult.Unavailable, HomePublisher.resolveOutcome(Uri.parse("tarsio://home/MOVIE/s1/m1"), null))
+    }
+
+    @Test
+    fun `capas http nao vao para o launcher bloqueio cruzado exclui item e refreshAsync agrupa chamadas`() {
+        val openHttps = media("m1", MediaKind.MOVIE, "Aberto HTTPS", image = "https://img.example/m1.jpg")
+        val openHttp = media("m2", MediaKind.MOVIE, "Aberto HTTP", image = "http://img.example/m2.jpg")
+        val lockedOtherList = MediaItem(
+            id = "m3", sourceId = "s2", kind = MediaKind.MOVIE, title = "Bloqueado Lista B",
+            subtitle = null, image = "https://img.example/m3.jpg", number = null,
+            categoryId = "Adultos", group = null, tvgId = null, plot = null, year = 2024,
+            rating = null, durationSecs = 3600L, catchupDays = 0u, favorite = false,
+            progressSecs = 400L, parentId = null, season = null, episode = null,
+            imdbRating = null, imdbVotes = null, imdbId = null, imdbPending = false,
+        )
+        state.lockedCategoryIds = setOf("Adultos")
+        state.continueItems = listOf(openHttps, openHttp, lockedOtherList)
+
+        HomePublisher.refreshDebounceMs = 100L
+        HomePublisher.refreshAsync(context, explicit = true)
+        HomePublisher.refreshAsync(context, explicit = true)
+        HomePublisher.refreshAsync(context, explicit = true)
+        assertEquals(0, state.webCallCount)
+        var waited = 0L
+        while (provider.rows.count { it.table == "watch_next" } < 2 && waited < 5000L) {
+            Thread.sleep(30L)
+            waited += 30L
+        }
+        Thread.sleep(50L)
+
+        assertEquals(1, state.webCallCount)
+        val wn = provider.rows.filter { it.table == "watch_next" }
+        assertEquals(2, wn.size)
+        val byKey = wn.associateBy { it.values.getAsString(TvContract.WatchNextPrograms.COLUMN_TITLE) }
+        assertEquals("https://img.example/m1.jpg", byKey["Aberto HTTPS"]?.values?.getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI))
+        assertNull(byKey["Aberto HTTP"]?.values?.getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI))
+        assertEquals(HomeResolveResult.Unavailable, HomePublisher.resolveOutcome(Uri.parse("tarsio://home/MOVIE/s2/m3"), null))
     }
 }

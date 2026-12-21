@@ -45,6 +45,9 @@ export interface SmartHubPolicyInput {
   activeProfileHasPin: boolean;
   anonymous: boolean;
   showImages: boolean;
+  profileId?: string;
+  child?: boolean;
+  accessKey?: string;
 }
 
 export interface SmartHubBuildInput {
@@ -248,33 +251,76 @@ export class TizenSmartHubTransport implements SmartHubTransport {
   }
 }
 
-/** Controlador incremental: respeita intervalo de 10 min da Samsung, exceto ao limpar (PIN/perfil/desligar). */
+/**
+ * Controlador incremental: respeita intervalo de 10 min da Samsung apenas para acréscimos e reordenações;
+ * troca de perfil, mudança de acesso ou remoção de qualquer tile publica na hora.
+ */
 export class SmartHubPreviewController {
   private lastJson = '';
   private lastSentAt = 0;
+  private lastTileIds: Set<string> | null = null;
+  private lastProfileId: string | undefined = undefined;
+  private lastAccessKey: string | undefined = undefined;
 
   constructor(
     private readonly transport: SmartHubTransport,
     private readonly nowMs: () => number = () => Date.now(),
   ) {}
 
-  sync(input: SmartHubBuildInput): boolean {
+  sync(input: SmartHubBuildInput, opts?: { immediate?: boolean }): boolean {
     const payload = buildSmartHubPreviewPayload(input);
     const json = JSON.stringify(payload);
     const empty = payload.sections.length === 0;
-    if (json === this.lastJson) return false;
+    const p = input.policy;
+    const nextTileIds = new Set<string>();
+    for (let si = 0; si < payload.sections.length; si++) {
+      const tiles = payload.sections[si].tiles;
+      for (let ti = 0; ti < tiles.length; ti++) nextTileIds.add(tiles[ti].action_data);
+    }
+    const accessKey = [
+      p.enabled,
+      p.authPending,
+      p.activeProfileHasPin,
+      p.anonymous,
+      p.showImages,
+      p.child ?? '',
+      p.accessKey ?? '',
+    ].join('|');
+
+    if (json === this.lastJson) {
+      this.lastProfileId = p.profileId;
+      this.lastAccessKey = accessKey;
+      return false;
+    }
+
+    let removedTile = false;
+    if (this.lastTileIds !== null) {
+      this.lastTileIds.forEach((id) => {
+        if (!nextTileIds.has(id)) removedTile = true;
+      });
+    }
+    const profileChanged = this.lastProfileId !== undefined && p.profileId !== this.lastProfileId;
+    const accessChanged = this.lastAccessKey !== undefined && accessKey !== this.lastAccessKey;
+    const immediate = empty || removedTile || profileChanged || accessChanged || opts?.immediate === true;
+
     const now = this.nowMs();
-    if (!empty && this.lastSentAt > 0 && now - this.lastSentAt < SMART_HUB_MIN_INTERVAL_MS) {
+    if (!immediate && this.lastSentAt > 0 && now - this.lastSentAt < SMART_HUB_MIN_INTERVAL_MS) {
       return false;
     }
     this.lastJson = json;
     this.lastSentAt = now;
-    this.transport.publish(json, empty);
+    this.lastTileIds = nextTileIds;
+    this.lastProfileId = p.profileId;
+    this.lastAccessKey = accessKey;
+    this.transport.publish(json, empty || removedTile || profileChanged || accessChanged);
     return true;
   }
 
   reset(): void {
     this.lastJson = '';
     this.lastSentAt = 0;
+    this.lastTileIds = null;
+    this.lastProfileId = undefined;
+    this.lastAccessKey = undefined;
   }
 }

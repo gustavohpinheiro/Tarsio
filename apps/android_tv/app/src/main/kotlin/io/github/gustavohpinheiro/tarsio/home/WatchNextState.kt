@@ -62,5 +62,6 @@ internal fun homeActionFor(kind: MediaKind, mode: HomeLinkMode?): String = when 
     else -> "play"
 }
 
+/** Apenas HTTPS já conhecido do catálogo; capas em HTTP ou caminhos locais ficam sem imagem no launcher. */
 internal fun isKnownHomeImageUrl(url: String?): Boolean =
-    !url.isNullOrBlank() && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))
+    !url.isNullOrBlank() && url.startsWith("https://", ignoreCase = true)

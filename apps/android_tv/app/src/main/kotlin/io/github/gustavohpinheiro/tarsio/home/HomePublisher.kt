@@ -16,13 +16,16 @@ import android.os.Build
 import io.github.gustavohpinheiro.tarsio.R
 import io.github.gustavohpinheiro.tarsio.TarsioApp
 import io.github.gustavohpinheiro.tarsio.webshell.ThinWebShellActivity
+import org.json.JSONArray
+import org.json.JSONObject
 import uniffi.iptv_ffi.AccessListener
 import uniffi.iptv_ffi.EngineInterface
 import uniffi.iptv_ffi.MediaItem
 import uniffi.iptv_ffi.MediaKind
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.Semaphore
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 
 internal sealed interface HomeResolveResult {
     data class Found(val item: MediaItem, val action: String) : HomeResolveResult
@@ -35,6 +38,7 @@ internal sealed interface HomeResolveResult {
 object HomePublisher {
     private const val LIMIT = 20
     private const val JOB_ID = 7315
+    private const val DEFAULT_REFRESH_DEBOUNCE_MS = 1500L
     private val lock = Semaphore(1)
     private inline fun <T> locked(block: () -> T): T {
         lock.acquireUninterruptibly()
@@ -45,9 +49,11 @@ object HomePublisher {
     private var initialized = false
     @Volatile private var onAccessChanged: ((Boolean) -> Unit)? = null
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    private val refreshExecutor = Executors.newSingleThreadExecutor()
-    private val refreshPending = AtomicBoolean(false)
-    @Volatile private var refreshExplicit = false
+    private val refreshExecutor = Executors.newSingleThreadScheduledExecutor()
+    private val refreshScheduleLock = Any()
+    private var scheduledRefresh: ScheduledFuture<*>? = null
+    private var refreshExplicit = false
+    @Volatile internal var refreshDebounceMs: Long = DEFAULT_REFRESH_DEBOUNCE_MS
 
     fun setPlaybackAccessHandler(handler: ((Boolean) -> Unit)?) { onAccessChanged = handler }
 
@@ -65,6 +71,7 @@ object HomePublisher {
         if (already) return
         engine.setAccessListener(object : AccessListener {
             override fun beforeAccessChange(): Boolean {
+                cancelPendingRefresh()
                 lock.acquireUninterruptibly()
                 return try {
                     this@HomePublisher.context?.let { if (supported(it)) clear(it) }
@@ -96,19 +103,31 @@ object HomePublisher {
         schedule(context)
     }
 
-    /** Atualiza a tela inicial em segundo plano (sem bloquear a UI ou a ponte JS), coalescendo chamadas seguidas. */
+    private fun cancelPendingRefresh() {
+        synchronized(refreshScheduleLock) {
+            scheduledRefresh?.cancel(false)
+            scheduledRefresh = null
+            refreshExplicit = false
+        }
+    }
+
+    /** Atualiza a tela inicial em segundo plano com atraso de ~1,5 s, agrupando chamadas seguidas. */
     fun refreshAsync(context: Context, explicit: Boolean = false) {
         if (!supported(context)) return
         val appCtx = context.applicationContext
-        if (explicit) refreshExplicit = true
-        if (refreshPending.compareAndSet(false, true)) {
-            refreshExecutor.execute {
-                val exp = refreshExplicit
-                refreshExplicit = false
-                refreshPending.set(false)
+        synchronized(refreshScheduleLock) {
+            if (explicit) refreshExplicit = true
+            scheduledRefresh?.cancel(false)
+            scheduledRefresh = refreshExecutor.schedule({
+                val exp = synchronized(refreshScheduleLock) {
+                    val e = refreshExplicit
+                    refreshExplicit = false
+                    scheduledRefresh = null
+                    e
+                }
                 runCatching { refresh(appCtx, explicit = exp) }
                     .onFailure { android.util.Log.w("TarsioHome", "Atualização da tela inicial falhou", it) }
-            }
+            }, refreshDebounceMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
         }
     }
 
@@ -127,8 +146,8 @@ object HomePublisher {
         val profile = e.snapshot().profileId
         val hasPin = e.profiles().firstOrNull { it.id == profile }?.hasPin
         if (!canPublishProfile(hasPin, e.pendingProfileId())) { clear(context); return@locked }
-        val history = e.continueWatching(LIMIT.toUInt()).take(LIMIT)
-        val recommended = e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }.take(LIMIT)
+        val (historyCandidates, recommendedCandidates) = loadHomeCandidates(e, System.currentTimeMillis() / 1000)
+        val recommended = recommendedCandidates.map { it.item }.take(LIMIT)
         val resolver = context.contentResolver
         val prefs = context.getSharedPreferences("home_preview", Context.MODE_PRIVATE)
         val prefix = "p:${profile}:"
@@ -139,15 +158,16 @@ object HomePublisher {
         val presentIds = existing.keys.map { it.toString() }.toSet()
         val savedDismissed = prefs.getStringSet(dismissedKey, emptySet())!!
         val dismissed = if (anonymous) savedDismissed.toSet() else dismissedEntries(previous, presentIds, savedDismissed)
-        val desired = history.associateBy(::itemKey)
+        val desired = historyCandidates.associateBy { itemKey(it.item) }
         val tracked = mutableSetOf<String>()
         val current = existing.entries.associate { it.value to it.key }
-        for ((key, item) in desired) {
+        for ((key, candidate) in desired) {
             if (key in dismissed) continue
+            val item = candidate.item
             val values = values(context, item, HomeLinkMode.PLAY)
             values.put(TvContract.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, key)
             values.put(TvContract.WatchNextPrograms.COLUMN_WATCH_NEXT_TYPE, TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE)
-            val updated = e.progressUpdatedAt(item.kind, item.sourceId, item.id) ?: continue
+            val updated = candidate.updatedAt ?: e.progressUpdatedAt(item.kind, item.sourceId, item.id) ?: continue
             values.put(TvContract.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, updated * 1000L)
             values.put(TvContract.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS, millis(item.progressSecs))
             item.durationSecs?.let { values.put(TvContract.WatchNextPrograms.COLUMN_DURATION_MILLIS, millis(it)) }
@@ -212,10 +232,77 @@ object HomePublisher {
                 return@locked HomeResolveResult.PinWrong(wait)
             }
         }
-        val candidates = e.continueWatching(LIMIT.toUInt()) + e.recommendations(System.currentTimeMillis() / 1000, LIMIT.toUInt()).map { it.item }
+        val (cw, recs) = loadHomeCandidates(e, System.currentTimeMillis() / 1000)
+        val candidates = cw.map { it.item } + recs.map { it.item }
         val item = candidates.firstOrNull { it.kind == link.kind && it.sourceId == link.sourceId && it.id == link.itemId }
             ?: return@locked HomeResolveResult.Unavailable
         HomeResolveResult.Found(item, homeActionFor(item.kind, link.mode))
+    }
+
+    private data class HomeCandidate(val item: MediaItem, val updatedAt: Long?)
+
+    /**
+     * Lê candidatos já filtrados com a regra da web (`web_item_visible_for(..., false)` em `home_candidates`,
+     * incluindo bloqueio cruzado de categorias M3U entre listas e sem vazamento de sessão desbloqueada).
+     */
+    private fun loadHomeCandidates(e: EngineInterface, nowSecs: Long): Pair<List<HomeCandidate>, List<HomeCandidate>> {
+        val raw = runCatching { e.webCall("home_candidates", "[$nowSecs,$LIMIT]") }.getOrDefault("u")
+        if (raw.startsWith("s")) {
+            val obj = runCatching { JSONObject(raw.drop(1)) }.getOrNull()
+            if (obj != null) {
+                return parseCandidateArray(obj.optJSONArray("continue")) to parseCandidateArray(obj.optJSONArray("recommendations"))
+            }
+        }
+        if (raw != "u") return emptyList<HomeCandidate>() to emptyList()
+        val cw = e.continueWatching(LIMIT.toUInt()).take(LIMIT).map { HomeCandidate(it, null) }
+        val recs = e.recommendations(nowSecs, LIMIT.toUInt()).map { HomeCandidate(it.item, null) }.take(LIMIT)
+        return cw to recs
+    }
+
+    private fun parseCandidateArray(arr: JSONArray?): List<HomeCandidate> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<HomeCandidate>(arr.length().coerceAtMost(LIMIT))
+        for (i in 0 until arr.length()) {
+            if (out.size >= LIMIT) break
+            val o = arr.optJSONObject(i) ?: continue
+            val kind = runCatching { MediaKind.valueOf(o.optString("kind", "")) }.getOrNull() ?: continue
+            val sourceId = o.optString("source_id", "")
+            val id = o.optString("id", "")
+            val title = o.optString("title", "")
+            if (sourceId.isEmpty() || id.isEmpty() || title.isEmpty()) continue
+            val subtitle = if (o.isNull("subtitle")) null else o.optString("subtitle").ifEmpty { null }
+            val image = if (o.isNull("image")) null else o.optString("image").ifEmpty { null }
+            val dur = if (o.isNull("duration_secs")) null else o.optLong("duration_secs")
+            val updated = if (o.isNull("updated_at")) null else o.optLong("updated_at")
+            val item = MediaItem(
+                id = id,
+                sourceId = sourceId,
+                kind = kind,
+                title = title,
+                subtitle = subtitle,
+                image = image,
+                number = null,
+                categoryId = null,
+                group = null,
+                tvgId = null,
+                plot = null,
+                year = null,
+                rating = null,
+                durationSecs = dur,
+                catchupDays = 0u,
+                favorite = false,
+                progressSecs = o.optLong("progress_secs", 0L),
+                parentId = null,
+                season = null,
+                episode = null,
+                imdbRating = null,
+                imdbVotes = null,
+                imdbId = null,
+                imdbPending = false,
+            )
+            out.add(HomeCandidate(item, updated))
+        }
+        return out
     }
 
     private fun millis(seconds: Long): Int = (seconds.coerceAtLeast(0).coerceAtMost(Int.MAX_VALUE.toLong() / 1000) * 1000).toInt()
@@ -270,13 +357,15 @@ object HomePublisher {
         ownedRows(context, TvContract.PreviewPrograms.CONTENT_URI).keys.forEach { resolver.delete(TvContract.buildPreviewProgramUri(it), null, null) }
     }
 
-    internal fun resetForTests() = locked {
-        context = null
-        engine = null
-        initialized = false
-        onAccessChanged = null
-        refreshPending.set(false)
-        refreshExplicit = false
+    internal fun resetForTests() {
+        cancelPendingRefresh()
+        refreshDebounceMs = DEFAULT_REFRESH_DEBOUNCE_MS
+        locked {
+            context = null
+            engine = null
+            initialized = false
+            onAccessChanged = null
+        }
     }
 }
 

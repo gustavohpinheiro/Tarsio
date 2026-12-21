@@ -34,7 +34,7 @@ class ThinWebShellActivity : WebShellActivity() {
     @Volatile private var pendingHomeUri: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        captureHomeUri(intent)
+        if (savedInstanceState == null) captureHomeUri(intent)
         super.onCreate(savedInstanceState)
     }
 
@@ -123,6 +123,8 @@ class ThinWebShellActivity : WebShellActivity() {
 
     private fun handleHomeBridge(engine: Engine, method: String, argsJson: String): String {
         if (method == "take_home_link") {
+            // Na partida a frio ou troca pendente de PIN, guarda o link até a autenticação concluir.
+            if (engine.pendingProfileId() != null) return "s"
             val raw = pendingHomeUri.orEmpty()
             pendingHomeUri = null
             return "s$raw"
