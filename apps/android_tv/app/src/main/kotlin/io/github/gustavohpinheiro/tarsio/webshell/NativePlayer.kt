@@ -50,6 +50,7 @@ class NativePlayer(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val capturer = FrameCapturer(main)
+    private val recorder = StreamRecorder(context, http) { type, body -> emitEvent(type, body) }
     private var player: ExoPlayer? = null
     private var generation = 0
     private var captureGeneration = 0
@@ -195,6 +196,10 @@ class NativePlayer(
     }
 
     private fun openLocal(gen: Int, url: String, optsJson: String) {
+            if (recorder.isActive() && !recorder.isTapActive()) {
+                emitEvent("error", "\"msg\":\"recording_active\"")
+                return
+            }
             release(keepFrame = false)
             generation = gen
             currentStreamUrl = url
@@ -206,7 +211,8 @@ class NativePlayer(
             val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
             val live = o.optBoolean("live", false)
             val bufMs = o.optInt("bufferMs", 0).coerceIn(0, 60_000)
-            val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(http).setUserAgent(ua))
+            val okHttpFactory = OkHttpDataSource.Factory(http).setUserAgent(ua)
+            val factory = DefaultMediaSourceFactory(recorder.wrapDataSourceFactory(okHttpFactory))
             val minBuf = if (live && bufMs > 0) bufMs.coerceAtLeast(1500) else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
             val load = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(minBuf, maxOf(minBuf, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS), 1000, 2000)
@@ -306,9 +312,47 @@ class NativePlayer(
         }
     }
 
+    @JavascriptInterface fun recStorages(): String = if (!trusted()) "[]" else RecordingStorage.toJson(RecordingStorage.listRoots(context))
+
+    @JavascriptInterface
+    fun recStartActive(id: String, storageId: String, titleHint: String, maxWriteBytes: Double, reserveBytes: Double): String {
+        if (!trusted()) return "{\"ok\":false,\"error\":\"untrusted\"}"
+        if (player == null) return "{\"ok\":false,\"error\":\"no_active_player\"}"
+        return recorder.startActiveTap(id, storageId.ifBlank { null }, titleHint, maxWriteBytes.toLong().coerceAtLeast(0L), reserveBytes.toLong().coerceAtLeast(0L)).toString()
+    }
+
+    @JavascriptInterface
+    fun recStartBackground(id: String, url: String, optsJson: String, storageId: String, titleHint: String, maxWriteBytes: Double, reserveBytes: Double): String {
+        if (!trusted()) return "{\"ok\":false,\"error\":\"untrusted\"}"
+        if (player != null) return "{\"ok\":false,\"error\":\"parallel_connection_forbidden\"}"
+        val o = try { JSONObject(optsJson) } catch (_: Exception) { JSONObject() }
+        val ua = o.optString("userAgent", "").ifEmpty { "Tarsio/0.1" }
+        return recorder.startBackground(id, url, ua, storageId.ifBlank { null }, titleHint, maxWriteBytes.toLong().coerceAtLeast(0L), reserveBytes.toLong().coerceAtLeast(0L)).toString()
+    }
+
+    @JavascriptInterface
+    fun recStop(status: String, reason: String): String {
+        if (!trusted()) return "null"
+        val st = status.ifBlank { "stopped" }
+        val rs = reason.ifBlank { null }
+        return recorder.stop(st, rs)?.toString() ?: "null"
+    }
+
+    @JavascriptInterface fun recStatus(): String = if (!trusted()) "null" else (recorder.status()?.toString() ?: "null")
+
+    @JavascriptInterface fun recDeleteFile(path: String): Boolean = trusted() && RecordingStorage.deletePath(context, path)
+
     @JavascriptInterface fun exitApp() { if (!trusted()) return; main.post { exit() } }
 
+    fun releaseAll() {
+        recorder.stop("stopped", "app_closed")
+        release(keepFrame = false)
+    }
+
     fun release(keepFrame: Boolean = false) {
+        if (recorder.isTapActive()) {
+            recorder.stop("completed", null)
+        }
         generation++
         if (!keepFrame) {
             currentStreamUrl = ""
