@@ -124,6 +124,8 @@ fn gravacao_por_perfil_aviso_infantil_conexoes_e_pin_no_wasm() {
         pending.recording_can_start("s1", true, "", false, 10_000_000_000, 1000, None)["reason"],
         "pending_profile"
     );
+    // Com auth_pending, reconcile_interrupted deve devolver 0 sem alterar dados antes do PIN.
+    assert_eq!(pending.recording_reconcile_interrupted(1500), 0);
     pending.select_profile_with_pin("default", "4321").unwrap();
     assert!(pending.recording_delete("r1").unwrap());
 
@@ -164,7 +166,7 @@ fn gravacao_por_perfil_aviso_infantil_conexoes_e_pin_no_wasm() {
     assert_eq!(e2.recording_can_start("s1", true, "", false, 10_000_000_000, 2050, None)["ok"], true);
     assert_eq!(e2.recording_paths_for_profile("default").unwrap(), json!(["/rec/r_switch.ts"]));
 
-    // Mais de 500 entradas não apagam metadados nem somem da conta de limite (limit_mb).
+    // Mais de 500 entradas com arquivo aparecem todas em recordings() e entram na conta de limit_mb.
     let mut e3 = Engine::new();
     e3.profiles();
     e3.accept_recording_notice("default").unwrap();
@@ -188,6 +190,7 @@ fn gravacao_por_perfil_aviso_infantil_conexoes_e_pin_no_wasm() {
         )
         .unwrap();
     }
+    assert_eq!(e3.recordings().unwrap().as_array().unwrap().len(), 505);
     let summary = e3.recording_storage_summary(10_000_000_000).unwrap();
     assert_eq!(summary["used_bytes"], 505u64 * 1024 * 1024);
     assert!(e3.recording_has_drm("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128\n"));

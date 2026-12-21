@@ -6285,7 +6285,6 @@ impl Engine {
                 .cmp(&a.started_at)
                 .then_with(|| b.created_at.cmp(&a.created_at))
         });
-        list.truncate(iptv_core::recording::MAX_RECORDING_ENTRIES);
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
 
@@ -6400,6 +6399,19 @@ impl Engine {
         }
         let val = serde_json::to_value(&entry).map_err(|e| e.to_string())?;
         self.user.recordings.insert(0, entry);
+        // Remove apenas entradas antigas já encerradas e sem arquivo em disco ao passar de 500, preservando todas com arquivo.
+        while self.user.recordings.len() > iptv_core::recording::MAX_RECORDING_ENTRIES {
+            let drop_idx = self.user.recordings.iter().rposition(|r| {
+                r.file_path.trim().is_empty()
+                    && r.status != iptv_core::recording::RecordingStatus::Recording
+                    && r.status != iptv_core::recording::RecordingStatus::Scheduled
+            });
+            if let Some(idx) = drop_idx {
+                self.user.recordings.remove(idx);
+            } else {
+                break;
+            }
+        }
         Ok(val)
     }
 
@@ -6522,6 +6534,9 @@ impl Engine {
     }
 
     pub fn recording_reconcile_interrupted(&mut self, now_sec: i64) -> u32 {
+        if self.user.profile_auth_pending {
+            return 0;
+        }
         let mut count = 0u32;
         let fix = |list: &mut Vec<iptv_core::recording::RecordingEntry>, count: &mut u32| {
             for r in list {

@@ -2,7 +2,7 @@
 
 use iptv_core::recording::{
     validate_profile_access, validate_recording_ready, RecordingEntry, RecordingPrefs,
-    RecordingStatus, RecordingUpdate, MAX_RECORDING_ENTRIES,
+    RecordingStatus, RecordingUpdate,
 };
 use rusqlite::{params, OptionalExtension, Row};
 
@@ -98,9 +98,9 @@ impl Store {
         }
         let mut st = self.conn.prepare(&format!(
             "SELECT {REC_COLS} FROM recordings WHERE profile_id = ?1
-             ORDER BY started_at DESC, created_at DESC LIMIT ?2"
+             ORDER BY started_at DESC, created_at DESC"
         ))?;
-        let rows = st.query_map(params![profile_id, MAX_RECORDING_ENTRIES as i64], recording_from_row)?;
+        let rows = st.query_map(params![profile_id], recording_from_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
