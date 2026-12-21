@@ -6289,6 +6289,7 @@ impl Engine {
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn recording_can_start(
         &self,
         _source_id: &str,

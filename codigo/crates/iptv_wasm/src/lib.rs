@@ -1510,6 +1510,7 @@ impl Engine {
     pub fn set_recording_prefs(&mut self, id: &str, json: &str) -> Result<(), JsError> { self.inner.set_recording_prefs(id, json).map_err(js) }
     pub fn accept_recording_notice(&mut self, id: &str) -> Result<String, JsError> { self.inner.accept_recording_notice(id).map(|v| v.to_string()).map_err(js) }
     pub fn recordings(&self) -> Result<String, JsError> { self.inner.recordings().map(|v| v.to_string()).map_err(js) }
+    #[allow(clippy::too_many_arguments)]
     pub fn recording_can_start(
         &self,
         source_id: &str,
