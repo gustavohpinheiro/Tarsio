@@ -165,8 +165,11 @@ def destino_padrao(raiz: Path) -> Path:
 
 
 def pode_limpar_destino(destino: Path, raiz: Path) -> bool:
-    """Só limpa o destino padrão ou um diretório marcado por um release anterior."""
-    if (destino / "SHA256SUMS.txt").is_file() or (destino / "SOURCE_OFFER.txt").is_file():
+    """Só limpa o destino padrão ou um diretório marcado por um release anterior.
+
+    Exige as duas marcas juntas: um SHA256SUMS.txt sozinho é comum em pastas de downloads.
+    """
+    if (destino / "SHA256SUMS.txt").is_file() and (destino / "SOURCE_OFFER.txt").is_file():
         return True
     return (
         Path(os.path.abspath(destino)) == Path(os.path.abspath(destino_padrao(raiz)))
