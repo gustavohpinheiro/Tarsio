@@ -85,6 +85,27 @@ const GUARDED_METHODS: &[&str] = &[
     "cloud_backup_has_code",
     "cloud_backup_saved_code",
     "cloud_backup_forget_code",
+    "account_password_strength",
+    "account_normalize_username",
+    "account_derive_auth",
+    "account_derive_recovery",
+    "account_generate_drawer_id",
+    "account_resolve_conflict",
+    "account_has_session",
+    "account_session_info",
+    "account_session_auth",
+    "account_session_update",
+    "account_session_mark_dirty",
+    "account_session_clear",
+    "account_tv_create",
+    "account_tv_unlock",
+    "account_tv_unlock_recovery",
+    "account_tv_bind_device",
+    "account_seal_index",
+    "account_tv_seal_drawer",
+    "account_tv_preview_drawer",
+    "account_tv_apply_drawer",
+    "account_tv_rewrap_password",
     "audio_prefs",
     "set_audio_prefs",
     "migrate_audio_prefs",
@@ -113,7 +134,7 @@ fn is_guarded(method: &str) -> bool {
 
 /// Só para método que o casco não conhece: nome de perfil, PIN ou parental lança em vez de virar `undefined`.
 fn looks_guarded(method: &str) -> bool {
-    ["pin", "profile", "child", "parental", "lock", "grant"].iter().any(|k| method.contains(k))
+    ["pin", "profile", "child", "parental", "lock", "grant", "account"].iter().any(|k| method.contains(k))
 }
 
 fn web_err(e: FfiError) -> String {
@@ -1412,6 +1433,65 @@ impl Engine {
             "cloud_backup_has_code" => b(self.web_sensitive_allowed() && self.cloud_backup_has_code()),
             "cloud_backup_saved_code" => s(self.cloud_backup_saved_code(&arg_str(a, 0)).map_err(web_err)?),
             "cloud_backup_forget_code" => b(self.cloud_backup_forget_code(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
+            "account_password_strength" => {
+                let u = arg_str(a, 1);
+                let res = iptv_core::account::evaluate_password(&arg_str(a, 0), (!u.trim().is_empty()).then_some(u.as_str()));
+                s(serde_json::to_string(&res).map_err(|e| e.to_string())?)
+            }
+            "account_normalize_username" => s(iptv_core::account::normalize_username(&arg_str(a, 0)).map_err(|e| e.to_string())?),
+            "account_derive_auth" => {
+                let k = iptv_core::account::derive_account_keys(&arg_str(a, 0), &arg_str(a, 1)).map_err(|e| e.to_string())?;
+                s(serde_json::json!({ "account_id": k.account_id, "write_token": &*k.write_token }).to_string())
+            }
+            "account_derive_recovery" => {
+                let r = iptv_core::account::derive_recovery_keys(&arg_str(a, 0)).map_err(|e| e.to_string())?;
+                s(serde_json::json!({ "recovery_id": r.recovery_id, "recovery_token": &*r.write_token, "formatted_code": r.formatted_code }).to_string())
+            }
+            "account_generate_drawer_id" => s(iptv_core::account::generate_drawer_id()),
+            "account_resolve_conflict" => {
+                let res = iptv_core::account::resolve_drawer_conflict(
+                    arg_f64(a, 0) as u64,
+                    arg_bool(a, 1),
+                    arg_f64(a, 2) as u64,
+                    arg_f64(a, 3) as u64,
+                    arg_f64(a, 4) as u64,
+                );
+                let label = match res {
+                    iptv_core::account::ConflictResolution::InSync => "in_sync",
+                    iptv_core::account::ConflictResolution::PushLocal => "push_local",
+                    iptv_core::account::ConflictResolution::RemoteChangedNeedsConfirmation => "remote_changed_needs_confirmation",
+                    iptv_core::account::ConflictResolution::RemoteWinsLocalDiscarded => "remote_wins_local_discarded",
+                    iptv_core::account::ConflictResolution::LocalWinsPush => "local_wins_push",
+                };
+                s(label)
+            }
+            "account_has_session" => b(self.web_sensitive_allowed() && self.account_has_session()),
+            "account_session_info" => {
+                if !self.web_sensitive_allowed() {
+                    s(serde_json::json!({"connected": false}).to_string())
+                } else {
+                    s(self.account_session_info_json().map_err(web_err)?)
+                }
+            }
+            "account_session_auth" => s(self.account_session_auth_json(&arg_str(a, 0)).map_err(web_err)?),
+            "account_session_update" => {
+                self.account_session_update_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?;
+                undef()
+            }
+            "account_session_mark_dirty" => {
+                self.account_session_mark_dirty(arg_bool(a, 0)).map_err(web_err)?;
+                undef()
+            }
+            "account_session_clear" => b(self.account_session_clear(&arg_str(a, 0)).map_err(web_err)?),
+            "account_tv_create" => s(self.account_tv_create_json(&arg_str(a, 0), &arg_str(a, 1), &arg_str(a, 2), arg_f64(a, 3) as i64, &arg_str(a, 4)).map_err(web_err)?),
+            "account_tv_unlock" => s(self.account_tv_unlock_json(&arg_str(a, 0), &arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
+            "account_tv_unlock_recovery" => s(self.account_tv_unlock_recovery_json(&arg_str(a, 0), &arg_str(a, 1), &arg_str(a, 2)).map_err(web_err)?),
+            "account_tv_bind_device" => s(self.account_tv_bind_device_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3), arg_f64(a, 4) as i64, &arg_str(a, 5)).map_err(web_err)?),
+            "account_seal_index" => s(self.account_seal_index_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
+            "account_tv_seal_drawer" => s(self.account_tv_seal_drawer_json(&arg_str(a, 5), arg_f64(a, 3) as u64, arg_f64(a, 4) as i64, &arg_str(a, 7)).map_err(web_err)?),
+            "account_tv_preview_drawer" => s(self.account_tv_preview_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
+            "account_tv_apply_drawer" => s(self.account_tv_apply_drawer_json(&arg_str(a, 1), &arg_str(a, 2), &arg_str(a, 3)).map_err(web_err)?),
+            "account_tv_rewrap_password" => s(self.account_tv_rewrap_password_json(&arg_str(a, 0), &arg_str(a, 2), &arg_str(a, 3), &arg_str(a, 4)).map_err(web_err)?),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()

@@ -1941,3 +1941,85 @@ fn cloud_backup_wasm_ida_e_volta_com_credenciais_pin_e_adulteracao() {
     assert!(dst.cloud_backup_open(&code, &blob_b64, "0000").is_err());
     assert!(dst.cloud_backup_open(&code, &blob_b64, "4321").is_ok());
 }
+
+#[test]
+fn conta_tarsio_e_gavetas_respeitam_pin_e_reembrulham_dek_em_wasm() {
+    let mut tv1 = Engine::new();
+    tv1.add_profile("filmes", "Filmes").unwrap();
+    tv1.dispatch(
+        &json!({
+            "type": "add_source",
+            "source": {
+                "id": "s1", "name": "Xtream Sala", "kind": "xtream",
+                "url": "http://xt.example.invalid:8080",
+                "username": "u1", "secret_ref": "src:s1", "user_agent": null, "refresh_hours": 24
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let created_raw = tv1.account_tv_create("Maria.Silva", "cafe nuvem estrela rio", "Sala", 1_780_000_000, "").unwrap();
+    let created: Value = serde_json::from_str(&created_raw).unwrap();
+    let dek_b64 = created["dek_b64"].as_str().unwrap().to_string();
+    let device_id = created["device_id"].as_str().unwrap().to_string();
+    let rec_code = created["recovery_code"].as_str().unwrap().to_string();
+    let env_json = created["envelope"].to_string();
+
+    // Senha fraca é recusada no núcleo
+    assert!(tv1.account_tv_create("Maria.Silva", "12345678", "Sala", 1_780_000_000, "").is_err());
+
+    let sealed_raw = tv1
+        .account_tv_seal_drawer(
+            &dek_b64,
+            &device_id,
+            "Sala",
+            3,
+            1_780_000_050,
+            r#"{"theme":"dark"}"#,
+            r#"{"src:s1":"segredo-xt"}"#,
+            "",
+        )
+        .unwrap();
+    let sealed: Value = serde_json::from_str(&sealed_raw).unwrap();
+    let blob_b64 = sealed["blob_b64"].as_str().unwrap().to_string();
+
+    // Nova TV entra com senha, vincula novo aparelho, visualiza e aplica a gaveta da Sala
+    let mut tv2 = Engine::new();
+    let unlocked_raw = tv2.account_tv_unlock("maria.silva", "cafe nuvem estrela rio", &env_json, "").unwrap();
+    let unlocked: Value = serde_json::from_str(&unlocked_raw).unwrap();
+    assert_eq!(unlocked["dek_b64"].as_str().unwrap(), dek_b64);
+
+    let bound_raw = tv2.account_tv_bind_device(&env_json, &dek_b64, "", "Quarto", 1_780_000_100, "").unwrap();
+    let bound: Value = serde_json::from_str(&bound_raw).unwrap();
+    assert_eq!(bound["index"]["devices"].as_array().unwrap().len(), 2);
+
+    let preview: Value = serde_json::from_str(&tv2.account_tv_preview_drawer(&dek_b64, &device_id, &blob_b64, "").unwrap()).unwrap();
+    assert_eq!(preview["summary"]["sources_count"], 1);
+    assert_eq!(preview["summary"]["sources_added"], 1);
+
+    let applied: Value = serde_json::from_str(&tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").unwrap()).unwrap();
+    assert_eq!(applied["player_prefs"]["theme"], "dark");
+    assert_eq!(applied["secrets"]["src:s1"], "segredo-xt");
+
+    // Troca de senha só reembrulha a DEK sem alterar o blob da gaveta
+    let rewrapped_raw = tv1.account_tv_rewrap_password(&env_json, &dek_b64, "maria.silva", "nova frase quatro palavras fortes", "").unwrap();
+    let rewrapped: Value = serde_json::from_str(&rewrapped_raw).unwrap();
+    let next_env = rewrapped["envelope"].to_string();
+    let unlocked_new: Value = serde_json::from_str(&tv2.account_tv_unlock("maria.silva", "nova frase quatro palavras fortes", &next_env, "").unwrap()).unwrap();
+    assert_eq!(unlocked_new["dek_b64"].as_str().unwrap(), dek_b64);
+    assert!(tv2.account_tv_unlock("maria.silva", "cafe nuvem estrela rio", &next_env, "").is_err());
+
+    // Recuperação pelo código também recupera a mesma DEK
+    let rec_opened: Value = serde_json::from_str(&tv2.account_tv_unlock_recovery(&rec_code, &next_env, "").unwrap()).unwrap();
+    assert_eq!(rec_opened["dek_b64"].as_str().unwrap(), dek_b64);
+
+    // PIN do perfil principal bloqueia operações da conta quando configurado
+    tv2.set_pin("1234", "").unwrap();
+    tv2.set_profile_pin("default", "1234", "4321", true).unwrap();
+    tv2.add_profile("ana", "Ana").unwrap();
+    tv2.select_profile_with_pin("ana", "").unwrap();
+    assert!(tv2.account_tv_seal_drawer(&dek_b64, &device_id, "Quarto", 4, 1_780_000_200, "{}", "{}", "0000").is_err());
+    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "").is_err());
+    assert!(tv2.account_tv_apply_drawer(&dek_b64, &device_id, &blob_b64, "4321").is_ok());
+}

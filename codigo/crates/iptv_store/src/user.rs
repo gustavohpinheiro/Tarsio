@@ -475,6 +475,61 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Lista todos os favoritos de um perfil `(source_id, kind_str, item_key)`.
+    pub fn list_profile_favorites(&self, profile_id: i64) -> Result<Vec<(String, String, String)>> {
+        let mut st = self.conn.prepare(
+            "SELECT source_id, kind, item_key FROM favorites
+             WHERE profile_id = ?1
+             ORDER BY added_at DESC, item_key",
+        )?;
+        let rows = st.query_map(params![profile_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Substitui os favoritos de um perfil pela lista sincronizada (conta zero-conhecimento).
+    pub fn replace_profile_favorites(
+        &mut self,
+        profile_id: i64,
+        items: &[(String, CategoryKind, String)],
+    ) -> Result<()> {
+        let mut folders = self.favorite_folders(profile_id)?;
+        let keep: std::collections::HashSet<String> = items
+            .iter()
+            .filter_map(|(s, k, id)| Self::favorite_folder_item_key(s, *k, id).ok())
+            .collect();
+        let folder_list = folders.list().to_vec();
+        for f in folder_list {
+            let rm: Vec<String> = f.items.into_iter().filter(|k| !keep.contains(k)).collect();
+            if !rm.is_empty() {
+                let _ = folders.remove(&f.id, &rm);
+            }
+        }
+        let serialized_folders = serde_json::to_string(&folders)?;
+        let mut stables = Vec::with_capacity(items.len());
+        for (source, kind, id) in items {
+            stables.push(
+                self.favorite_stable_key(source, *kind, id)?
+                    .map(|k| serde_json::to_string(&k).map(|s| format!("stable:{s}")))
+                    .transpose()?,
+            );
+        }
+        let now = now_unix();
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM favorites WHERE profile_id = ?1", params![profile_id])?;
+        for (idx, (source, kind, id)) in items.iter().enumerate() {
+            tx.execute(
+                "INSERT OR IGNORE INTO favorites (profile_id, source_id, kind, item_key, alt_key, added_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![profile_id, source, cat_kind_str(*kind), id, &stables[idx], now],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![Self::favorite_folders_key(profile_id), serialized_folders],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Canais favoritos do perfil que existem na geração atual (itens sumidos ficam de fora,
     /// mas o favorito é mantido caso voltem).
     pub fn favorite_channels(&self, profile_id: i64, source_id: &str) -> Result<Vec<Channel>> {

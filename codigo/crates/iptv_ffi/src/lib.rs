@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use iptv_app::i18n::{self, Lang};
 use iptv_app::{Action, Screen};
+use iptv_core::account;
 use iptv_core::catchup::build_catchup_url;
 use iptv_core::cloud_backup;
 use iptv_core::config_export::{export_json, import_json, ConfigExport};
@@ -58,6 +59,55 @@ const VERSION_PAGE: usize = 500;
 
 const SETTING_ACTIVE_SOURCE: &str = "active_source";
 const SETTING_EPG_URL: &str = "epg_url";
+
+#[derive(Debug, Clone, Default)]
+struct AccountSessionVault {
+    account_id: String,
+    write_token: String,
+    dek_b64: String,
+    device_id: String,
+    device_name: String,
+    username_display: String,
+    logical_clock: u64,
+    last_synced_version: u64,
+    dirty: bool,
+    last_sync_at: i64,
+}
+
+impl AccountSessionVault {
+    fn from_json_str(text: &str) -> Result<Self, String> {
+        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let gs = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        Ok(Self {
+            account_id: gs("account_id"),
+            write_token: gs("write_token"),
+            dek_b64: gs("dek_b64"),
+            device_id: gs("device_id"),
+            device_name: gs("device_name"),
+            username_display: gs("username_display"),
+            logical_clock: v.get("logical_clock").and_then(|x| x.as_u64()).unwrap_or(0),
+            last_synced_version: v.get("last_synced_version").and_then(|x| x.as_u64()).unwrap_or(0),
+            dirty: v.get("dirty").and_then(|x| x.as_bool()).unwrap_or(false),
+            last_sync_at: v.get("last_sync_at").and_then(|x| x.as_i64()).unwrap_or(0),
+        })
+    }
+
+    fn to_json_string(&self) -> String {
+        serde_json::json!({
+            "account_id": self.account_id,
+            "write_token": self.write_token,
+            "dek_b64": self.dek_b64,
+            "device_id": self.device_id,
+            "device_name": self.device_name,
+            "username_display": self.username_display,
+            "logical_clock": self.logical_clock,
+            "last_synced_version": self.last_synced_version,
+            "dirty": self.dirty,
+            "last_sync_at": self.last_sync_at,
+        })
+        .to_string()
+    }
+}
 const SETTING_EPG_LAST: &str = "epg_last_import";
 const SETTING_DNS_MODE: &str = "dns_mode";
 const SETTING_DNS_CUSTOM: &str = "dns_custom";
@@ -3597,6 +3647,502 @@ impl Engine {
         Ok(serde_json::json!({
             "effects": [{"type": "config_imported", "sources": imported}],
             "player_prefs": player_prefs,
+        })
+        .to_string())
+    }
+
+    const ACCOUNT_SESSION_KEY: &'static str = "account:session";
+
+    fn load_account_vault(&self) -> Res<Option<AccountSessionVault>> {
+        let raw = self
+            .rt
+            .secrets()
+            .get(Self::ACCOUNT_SESSION_KEY)
+            .map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        let Some(text) = raw.filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        AccountSessionVault::from_json_str(&text)
+            .map(Some)
+            .map_err(|e| FfiError::Store { detail: format!("sessão de conta inválida: {e}") })
+    }
+
+    fn save_account_vault(&self, v: &AccountSessionVault) -> Res<()> {
+        let text = v.to_json_string();
+        self.rt
+            .secrets()
+            .set(Self::ACCOUNT_SESSION_KEY, &text)
+            .map_err(|e| FfiError::Store { detail: e.to_string() })
+    }
+
+    pub(crate) fn account_has_session(&self) -> bool {
+        self.load_account_vault()
+            .ok()
+            .flatten()
+            .is_some_and(|v| !v.account_id.is_empty() && !v.write_token.is_empty() && !v.dek_b64.is_empty() && !v.device_id.is_empty())
+    }
+
+    pub(crate) fn account_session_info_json(&self) -> Res<String> {
+        let Some(v) = self.load_account_vault()? else {
+            return Ok(serde_json::json!({"connected": false}).to_string());
+        };
+        let connected = !v.account_id.is_empty() && !v.write_token.is_empty() && !v.dek_b64.is_empty() && !v.device_id.is_empty();
+        Ok(serde_json::json!({
+            "connected": connected,
+            "account_id": if connected { v.account_id.as_str() } else { "" },
+            "device_id": v.device_id,
+            "device_name": v.device_name,
+            "username_display": v.username_display,
+            "logical_clock": v.logical_clock,
+            "last_synced_version": v.last_synced_version,
+            "dirty": v.dirty,
+            "last_sync_at": v.last_sync_at,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_session_auth_json(&self, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let Some(v) = self.load_account_vault()? else {
+            return Err(FfiError::Invalid { detail: "conta não conectada".into() });
+        };
+        if v.account_id.is_empty() || v.write_token.is_empty() || v.dek_b64.is_empty() {
+            return Err(FfiError::Invalid { detail: "conta não conectada".into() });
+        }
+        Ok(serde_json::json!({
+            "account_id": v.account_id,
+            "write_token": v.write_token,
+            "device_id": v.device_id,
+            "device_name": v.device_name,
+            "username_display": v.username_display,
+            "logical_clock": v.logical_clock,
+            "last_synced_version": v.last_synced_version,
+            "dirty": v.dirty,
+            "last_sync_at": v.last_sync_at,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_session_update_json(&self, patch_json: &str, pin: &str) -> Res<()> {
+        self.authorize_main_profile_pin(pin)?;
+        let mut v = self.load_account_vault()?.unwrap_or_default();
+        let patch: serde_json::Value = serde_json::from_str(patch_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        if let Some(s) = patch.get("device_name").and_then(|x| x.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                v.device_name = trimmed.to_string();
+            }
+        }
+        if let Some(s) = patch.get("device_id").and_then(|x| x.as_str()) {
+            v.device_id = s.trim().to_string();
+        }
+        if let Some(s) = patch.get("username_display").and_then(|x| x.as_str()) {
+            v.username_display = s.trim().to_string();
+        }
+        if let Some(c) = patch.get("logical_clock").and_then(|x| x.as_u64()) {
+            v.logical_clock = c;
+        }
+        if let Some(ver) = patch.get("last_synced_version").and_then(|x| x.as_u64()) {
+            v.last_synced_version = ver;
+        }
+        if let Some(b) = patch.get("dirty").and_then(|x| x.as_bool()) {
+            v.dirty = b;
+        }
+        if let Some(ts) = patch.get("last_sync_at").and_then(|x| x.as_i64()) {
+            v.last_sync_at = ts;
+        }
+        self.save_account_vault(&v)
+    }
+
+    pub(crate) fn account_session_mark_dirty(&self, dirty: bool) -> Res<()> {
+        let Some(mut v) = self.load_account_vault()? else {
+            return Ok(());
+        };
+        if v.account_id.is_empty() || v.device_id.is_empty() {
+            return Ok(());
+        }
+        v.dirty = dirty;
+        if dirty {
+            v.logical_clock = v.logical_clock.saturating_add(1).max(1);
+        }
+        self.save_account_vault(&v)
+    }
+
+    pub(crate) fn account_session_clear(&self, pin: &str) -> Res<bool> {
+        self.authorize_main_profile_pin(pin)?;
+        self.rt
+            .secrets()
+            .delete(Self::ACCOUNT_SESSION_KEY)
+            .map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        Ok(true)
+    }
+
+    pub(crate) fn account_tv_create_json(
+        &self,
+        username: &str,
+        password: &str,
+        device_name: &str,
+        now_secs: i64,
+        pin: &str,
+    ) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let clean_name = device_name.trim();
+        if clean_name.is_empty() {
+            return Err(FfiError::Invalid { detail: "nome do aparelho obrigatório".into() });
+        }
+        let norm_user = account::normalize_username(username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        account::require_strong_password(password, Some(username)).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let auth = account::derive_account_keys(username, password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let recovery_code = account::generate_recovery_code();
+        let rec = account::derive_recovery_keys(&recovery_code).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let dek = account::generate_dek();
+        let device_id = account::generate_drawer_id();
+        let index = account::AccountIndex {
+            v: 1,
+            devices: vec![account::AccountDevice {
+                id: device_id.clone(),
+                name: clean_name.to_string(),
+                created_at: now_secs,
+                last_sync_at: now_secs,
+            }],
+        };
+        let envelope = account::create_account_envelope(&auth, &rec, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let dek_b64 = account::encode_dek_b64(&dek);
+        self.save_account_vault(&AccountSessionVault {
+            account_id: auth.account_id.clone(),
+            write_token: (*auth.write_token).to_string(),
+            dek_b64: (*dek_b64).to_string(),
+            device_id: device_id.clone(),
+            device_name: clean_name.to_string(),
+            username_display: norm_user,
+            logical_clock: 1,
+            last_synced_version: 0,
+            dirty: false,
+            last_sync_at: now_secs,
+        })?;
+        Ok(serde_json::json!({
+            "account_id": auth.account_id,
+            "write_token": &*auth.write_token,
+            "recovery_code": recovery_code,
+            "recovery_id": rec.recovery_id,
+            "recovery_token": &*rec.write_token,
+            "device_id": device_id,
+            "device_name": clean_name,
+            "envelope": envelope,
+            "index": index,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_unlock_json(
+        &self,
+        username: &str,
+        password: &str,
+        envelope_json: &str,
+        pin: &str,
+    ) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let norm_user = account::normalize_username(username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let auth = account::derive_account_keys(username, password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let (dek, index) = account::open_envelope_with_password(&auth, &env).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let dek_b64 = account::encode_dek_b64(&dek);
+        self.save_account_vault(&AccountSessionVault {
+            account_id: auth.account_id.clone(),
+            write_token: (*auth.write_token).to_string(),
+            dek_b64: (*dek_b64).to_string(),
+            device_id: String::new(),
+            device_name: String::new(),
+            username_display: norm_user,
+            logical_clock: 1,
+            last_synced_version: 0,
+            dirty: false,
+            last_sync_at: 0,
+        })?;
+        Ok(serde_json::json!({
+            "account_id": auth.account_id,
+            "write_token": &*auth.write_token,
+            "index": index,
+            "envelope": env,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_unlock_recovery_json(
+        &self,
+        code: &str,
+        envelope_json: &str,
+        pin: &str,
+    ) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let rec = account::derive_recovery_keys(code).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let (dek, index) = account::open_envelope_with_recovery(&rec, &env).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let dek_b64 = account::encode_dek_b64(&dek);
+        let mut vault = self.load_account_vault()?.unwrap_or_default();
+        vault.dek_b64 = (*dek_b64).to_string();
+        self.save_account_vault(&vault)?;
+        Ok(serde_json::json!({
+            "recovery_id": rec.recovery_id,
+            "recovery_token": &*rec.write_token,
+            "formatted_code": rec.formatted_code,
+            "index": index,
+            "envelope": env,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_bind_device_json(
+        &self,
+        envelope_json: &str,
+        device_id: &str,
+        device_name: &str,
+        now_secs: i64,
+        pin: &str,
+    ) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let mut index = account::open_index(&dek, &env.index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let clean_name = device_name.trim();
+        if clean_name.is_empty() {
+            return Err(FfiError::Invalid { detail: "nome do aparelho obrigatório".into() });
+        }
+        let effective_id = if device_id.trim().is_empty() {
+            account::generate_drawer_id()
+        } else {
+            device_id.trim().to_string()
+        };
+        if let Some(d) = index.devices.iter_mut().find(|d| d.id == effective_id) {
+            d.name = clean_name.to_string();
+            d.last_sync_at = now_secs;
+        } else {
+            index.devices.push(account::AccountDevice {
+                id: effective_id.clone(),
+                name: clean_name.to_string(),
+                created_at: now_secs,
+                last_sync_at: now_secs,
+            });
+        }
+        let next_env = account::update_envelope_index(&env, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        v.device_id = effective_id.clone();
+        v.device_name = clean_name.to_string();
+        if v.logical_clock == 0 {
+            v.logical_clock = 1;
+        }
+        self.save_account_vault(&v)?;
+        Ok(serde_json::json!({
+            "envelope": next_env,
+            "index": index,
+            "device_id": effective_id,
+            "device_name": clean_name,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_seal_index_json(&self, envelope_json: &str, index_json: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let index: account::AccountIndex = serde_json::from_str(index_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let next_env = account::update_envelope_index(&env, &dek, &index).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        serde_json::to_string(&next_env).map_err(|e| FfiError::Invalid { detail: e.to_string() })
+    }
+
+    fn export_ffi_drawer_profiles(&self) -> Res<Vec<account::DrawerProfile>> {
+        self.rt.read(|st| -> Res<Vec<account::DrawerProfile>> {
+            let profiles = st.profiles()?;
+            let audio_map: HashMap<String, iptv_core::audio::AudioPrefs> = st.audio_prefs_by_profile()?.into_iter().collect();
+            let mut out = Vec::with_capacity(profiles.len());
+            for p in profiles {
+                let policy = st.child_policy(p.id)?;
+                let ask_pin_on_open = st.profile_pin_on_open(p.id).unwrap_or(true);
+                let raw_favs = st.list_profile_favorites(p.id)?;
+                let favorites = raw_favs
+                    .into_iter()
+                    .map(|(source_id, kind, id)| account::DrawerProfileFavorite {
+                        source_id,
+                        kind,
+                        id,
+                        name: None,
+                    })
+                    .collect();
+                out.push(account::DrawerProfile {
+                    id: p.id.to_string(),
+                    name: p.name.clone(),
+                    child: policy.child,
+                    ask_pin_on_open,
+                    avatar: p.avatar,
+                    audio: audio_map.get(&p.name).copied(),
+                    favorites,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    fn apply_ffi_drawer_profiles(&self, incoming: &[account::DrawerProfile]) -> Res<()> {
+        if incoming.is_empty() {
+            return Ok(());
+        }
+        let existing = self.rt.read(|st| st.profiles())?;
+        for dp in incoming {
+            let name = dp.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let pid = if let Some(found) = existing.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+                found.id
+            } else {
+                self.rt.write(|st| st.add_profile(name))?
+            };
+            if let Some(av) = &dp.avatar {
+                if av.valid() {
+                    let _ = self.rt.write(|st| st.set_profile_avatar(pid, av));
+                }
+            }
+            if let Some(audio) = dp.audio {
+                match self.store_audio_prefs(pid, audio) {
+                    Ok(()) | Err(FfiError::WrongPin) | Err(FfiError::Locked) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let items: Vec<(String, CategoryKind, String)> = dp
+                .favorites
+                .iter()
+                .filter_map(|f| {
+                    let kind = match f.kind.as_str() {
+                        "live" => Some(CategoryKind::Live),
+                        "vod" | "movie" | "movies" => Some(CategoryKind::Vod),
+                        "series" => Some(CategoryKind::Series),
+                        _ => None,
+                    }?;
+                    if f.source_id.is_empty() || f.id.is_empty() {
+                        None
+                    } else {
+                        Some((f.source_id.clone(), kind, f.id.clone()))
+                    }
+                })
+                .collect();
+            self.rt.write(|st| st.replace_profile_favorites(pid, &items))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn account_tv_seal_drawer_json(
+        &self,
+        player_prefs_json: &str,
+        logical_clock: u64,
+        updated_at: i64,
+        pin: &str,
+    ) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        if v.device_id.is_empty() {
+            return Err(FfiError::Invalid { detail: "aparelho sem identificador".into() });
+        }
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let s = self.rt.snapshot();
+        let audio = self.rt.read(|st| st.audio_prefs_by_profile())?;
+        let player_prefs: Option<serde_json::Value> = if player_prefs_json.trim().is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(player_prefs_json).map_err(|e| FfiError::Invalid { detail: format!("preferências inválidas: {e}") })?)
+        };
+        let config = ConfigExport::new_with_secrets(&s.sources, s.settings.to_preferences(), |src| {
+            let key = src.secret_ref.clone().unwrap_or_else(|| secret_key_for_source(&src.id));
+            self.rt.secrets().get(&key).ok().flatten()
+        })
+        .with_audio(audio)
+        .with_player_prefs(player_prefs);
+        let profiles = self.export_ffi_drawer_profiles()?;
+        let eff_clock = if logical_clock > 0 { logical_clock } else { v.logical_clock.max(1) };
+        let payload = account::DrawerPayload {
+            v: 1,
+            device_id: v.device_id.clone(),
+            device_name: v.device_name.clone(),
+            logical_clock: eff_clock,
+            updated_at,
+            config,
+            profiles,
+        };
+        let blob_b64 = account::seal_drawer_base64(&dek, &v.device_id, &payload).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        Ok(serde_json::json!({
+            "blob_b64": blob_b64,
+            "payload": payload,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_preview_drawer_json(&self, drawer_id: &str, blob_b64: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let cur_sources: HashSet<String> = self.rt.snapshot().sources.iter().map(|s| s.id.clone()).collect();
+        let added = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && !cur_sources.contains(&s.id)).count();
+        let updated = payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile && cur_sources.contains(&s.id)).count();
+        let fav_count: usize = payload.profiles.iter().map(|p| p.favorites.len()).sum();
+        Ok(serde_json::json!({
+            "payload": payload,
+            "summary": {
+                "device_id": payload.device_id,
+                "device_name": payload.device_name,
+                "logical_clock": payload.logical_clock,
+                "updated_at": payload.updated_at,
+                "sources_count": payload.config.sources.iter().filter(|s| s.kind != SourceKind::M3uFile).count(),
+                "sources_added": added,
+                "sources_updated": updated,
+                "profiles_count": payload.profiles.len(),
+                "favorites_count": fav_count,
+            }
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_apply_drawer_json(&self, drawer_id: &str, blob_b64: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let payload = account::open_drawer_base64(&dek, drawer_id, blob_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let (_report, imported, player_prefs) = self.import_config_doc(payload.config, true)?;
+        self.apply_ffi_drawer_profiles(&payload.profiles)?;
+        self.forget_web_caches();
+        Ok(serde_json::json!({
+            "effects": [{"type": "config_imported", "sources": imported}],
+            "player_prefs": player_prefs,
+            "logical_clock": payload.logical_clock,
+            "updated_at": payload.updated_at,
+            "device_name": payload.device_name,
+        })
+        .to_string())
+    }
+
+    pub(crate) fn account_tv_rewrap_password_json(
+        &self,
+        envelope_json: &str,
+        new_username: &str,
+        new_password: &str,
+        pin: &str,
+    ) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let mut v = self.load_account_vault()?.ok_or_else(|| FfiError::Invalid { detail: "conta não conectada".into() })?;
+        let dek = account::decode_dek_b64(&v.dek_b64).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let env: account::AccountEnvelope = serde_json::from_str(envelope_json).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let norm_user = account::normalize_username(new_username).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        account::require_strong_password(new_password, Some(new_username)).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let new_auth = account::derive_account_keys(new_username, new_password).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        let next_env = account::rewrap_envelope_password(&env, &dek, &new_auth).map_err(|e| FfiError::Invalid { detail: e.to_string() })?;
+        v.account_id = new_auth.account_id.clone();
+        v.write_token = (*new_auth.write_token).to_string();
+        v.username_display = norm_user;
+        self.save_account_vault(&v)?;
+        Ok(serde_json::json!({
+            "new_account_id": new_auth.account_id,
+            "new_write_token": &*new_auth.write_token,
+            "envelope": next_env,
         })
         .to_string())
     }
