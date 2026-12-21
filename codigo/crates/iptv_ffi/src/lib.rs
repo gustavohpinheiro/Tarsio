@@ -3447,8 +3447,101 @@ impl Engine {
         Ok((report, imported))
     }
 
-    pub(crate) fn cloud_backup_seal_json(&self, code: &str, player_prefs_json: &str) -> Res<String> {
+    const CLOUD_BACKUP_CODE_KEY: &'static str = "cloud_backup:code";
+
+    pub(crate) fn authorize_main_profile_pin(&self, pin: &str) -> Res<()> {
         self.require_sensitive()?;
+        if !self.verify_main_profile_pin_inner(pin)? {
+            return Err(FfiError::WrongPin);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cloud_backup_has_code(&self) -> bool {
+        self.rt
+            .secrets()
+            .get(Self::CLOUD_BACKUP_CODE_KEY)
+            .ok()
+            .flatten()
+            .is_some_and(|c| !c.trim().is_empty())
+    }
+
+    pub(crate) fn cloud_backup_saved_code(&self, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        Ok(self
+            .rt
+            .secrets()
+            .get(Self::CLOUD_BACKUP_CODE_KEY)
+            .map_err(|e| FfiError::Store { detail: e.to_string() })?
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn cloud_backup_forget_code(&self, id: &str, pin: &str) -> Res<bool> {
+        self.authorize_main_profile_pin(pin)?;
+        let Some(cur) = self
+            .rt
+            .secrets()
+            .get(Self::CLOUD_BACKUP_CODE_KEY)
+            .map_err(|e| FfiError::Store { detail: e.to_string() })?
+        else {
+            return Ok(false);
+        };
+        if !id.is_empty() {
+            let Ok(parsed) = cloud_backup::parse_backup_code(&cur) else {
+                return Ok(false);
+            };
+            if parsed.id != id {
+                return Ok(false);
+            }
+        }
+        self.rt
+            .secrets()
+            .delete(Self::CLOUD_BACKUP_CODE_KEY)
+            .map_err(|e| FfiError::Store { detail: e.to_string() })?;
+        Ok(true)
+    }
+
+    pub(crate) fn cloud_backup_token_json(&self, code: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let from_vault = code.trim().is_empty();
+        let effective = if from_vault {
+            self.rt
+                .secrets()
+                .get(Self::CLOUD_BACKUP_CODE_KEY)
+                .map_err(|e| FfiError::Store { detail: e.to_string() })?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| FfiError::Invalid {
+                    detail: "nenhum código de backup salvo".into(),
+                })?
+        } else {
+            code.to_string()
+        };
+        let (id, token, formatted) = cloud_backup::derive_write_token(&effective).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })?;
+        Ok(serde_json::json!({
+            "id": id,
+            "token": &*token,
+            "code": if from_vault { "" } else { formatted.as_str() },
+        })
+        .to_string())
+    }
+
+    pub(crate) fn cloud_backup_seal_json(&self, code: &str, player_prefs_json: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
+        let from_vault = code.trim().is_empty();
+        let effective = if from_vault {
+            self.rt
+                .secrets()
+                .get(Self::CLOUD_BACKUP_CODE_KEY)
+                .map_err(|e| FfiError::Store { detail: e.to_string() })?
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| FfiError::Invalid {
+                    detail: "nenhum código de backup salvo".into(),
+                })?
+        } else {
+            code.to_string()
+        };
         let s = self.rt.snapshot();
         let audio = self.rt.read(|st| st.audio_prefs_by_profile())?;
         let player_prefs: Option<serde_json::Value> = if player_prefs_json.trim().is_empty() {
@@ -3468,13 +3561,28 @@ impl Engine {
         .with_audio(audio)
         .with_player_prefs(player_prefs);
         let json = export_json(&cfg);
-        cloud_backup::seal_backup_json(code, json.as_bytes()).map_err(|e| FfiError::Invalid {
+        let raw = cloud_backup::seal_backup_json(&effective, json.as_bytes()).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
-        })
+        })?;
+        let mut parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| FfiError::Invalid {
+            detail: e.to_string(),
+        })?;
+        if !from_vault {
+            if let Some(saved) = parsed.get("code").and_then(serde_json::Value::as_str) {
+                self.rt
+                    .secrets()
+                    .set(Self::CLOUD_BACKUP_CODE_KEY, saved)
+                    .map_err(|e| FfiError::Store { detail: e.to_string() })?;
+            }
+        } else if let Some(obj) = parsed.as_object_mut() {
+            // Na atualização em segundo plano do Android, o código fica só no Keystore.
+            obj.insert("code".into(), serde_json::Value::String(String::new()));
+        }
+        Ok(parsed.to_string())
     }
 
-    pub(crate) fn cloud_backup_open_json(&self, code: &str, blob_b64: &str) -> Res<String> {
-        self.require_sensitive()?;
+    pub(crate) fn cloud_backup_open_json(&self, code: &str, blob_b64: &str, pin: &str) -> Res<String> {
+        self.authorize_main_profile_pin(pin)?;
         let bytes = cloud_backup::open_backup_base64(code, blob_b64).map_err(|e| FfiError::Invalid {
             detail: e.to_string(),
         })?;

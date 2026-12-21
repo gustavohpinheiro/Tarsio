@@ -6554,6 +6554,13 @@ impl Engine {
         ).with_audio(audio))
     }
 
+    fn authorize_main_profile_pin(&mut self, pin: &str) -> Result<(), String> {
+        if !self.sensitive_allowed() || !self.verify_main_profile_pin(pin) {
+            return Err("PIN necessário".into());
+        }
+        Ok(())
+    }
+
     pub fn cloud_backup_generate(&self) -> String {
         cloud_backup::generate_backup_code()
     }
@@ -6562,14 +6569,13 @@ impl Engine {
         cloud_backup::parse_backup_code_json(code).map_err(|e| e.to_string())
     }
 
-    pub fn cloud_backup_token(&self, code: &str) -> Result<String, String> {
+    pub fn cloud_backup_token(&mut self, code: &str, pin: &str) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
         cloud_backup::backup_token_json(code).map_err(|e| e.to_string())
     }
 
-    pub fn cloud_backup_seal(&self, code: &str, player_prefs_json: &str, secrets_json: &str) -> Result<String, String> {
-        if !self.sensitive_allowed() {
-            return Err("PIN necessário".into());
-        }
+    pub fn cloud_backup_seal(&mut self, code: &str, player_prefs_json: &str, secrets_json: &str, pin: &str) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
         let secrets: HashMap<String, String> = if secrets_json.trim().is_empty() {
             HashMap::new()
         } else {
@@ -6598,10 +6604,8 @@ impl Engine {
         cloud_backup::seal_backup_json(code, json.as_bytes()).map_err(|e| e.to_string())
     }
 
-    pub fn cloud_backup_open(&mut self, code: &str, blob_b64: &str) -> Result<String, String> {
-        if !self.sensitive_allowed() {
-            return Err("PIN necessário".into());
-        }
+    pub fn cloud_backup_open(&mut self, code: &str, blob_b64: &str, pin: &str) -> Result<String, String> {
+        self.authorize_main_profile_pin(pin)?;
         let bytes = cloud_backup::open_backup_base64(code, blob_b64).map_err(|e| e.to_string())?;
         let text = std::str::from_utf8(&bytes).map_err(|_| "backup inválido (UTF-8)".to_string())?;
         let cfg = import_json(text).map_err(|e| e.to_string())?;

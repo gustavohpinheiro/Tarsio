@@ -82,6 +82,9 @@ const GUARDED_METHODS: &[&str] = &[
     "cloud_backup_token",
     "cloud_backup_seal",
     "cloud_backup_open",
+    "cloud_backup_has_code",
+    "cloud_backup_saved_code",
+    "cloud_backup_forget_code",
     "audio_prefs",
     "set_audio_prefs",
     "migrate_audio_prefs",
@@ -1403,9 +1406,12 @@ impl Engine {
             "export_config" => s(self.export_config().map_err(|e| e.to_string())?),
             "cloud_backup_generate" => s(iptv_core::cloud_backup::generate_backup_code()),
             "cloud_backup_parse" => s(iptv_core::cloud_backup::parse_backup_code_json(&arg_str(a, 0)).map_err(|e| e.to_string())?),
-            "cloud_backup_token" => s(iptv_core::cloud_backup::backup_token_json(&arg_str(a, 0)).map_err(|e| e.to_string())?),
-            "cloud_backup_seal" => s(self.cloud_backup_seal_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
-            "cloud_backup_open" => s(self.cloud_backup_open_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
+            "cloud_backup_token" => s(self.cloud_backup_token_json(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
+            "cloud_backup_seal" => s(self.cloud_backup_seal_json(&arg_str(a, 0), &arg_str(a, 1), &arg_str(a, 3)).map_err(web_err)?),
+            "cloud_backup_open" => s(self.cloud_backup_open_json(&arg_str(a, 0), &arg_str(a, 1), &arg_str(a, 2)).map_err(web_err)?),
+            "cloud_backup_has_code" => b(self.web_sensitive_allowed() && self.cloud_backup_has_code()),
+            "cloud_backup_saved_code" => s(self.cloud_backup_saved_code(&arg_str(a, 0)).map_err(web_err)?),
+            "cloud_backup_forget_code" => b(self.cloud_backup_forget_code(&arg_str(a, 0), &arg_str(a, 1)).map_err(web_err)?),
             "set_profile_pin" => {
                 self.set_profile_pin(arg_pid(a, 0)?, arg_str(a, 1), arg_str(a, 2), arg_bool(a, 3)).map_err(|e| e.to_string())?;
                 undef()

@@ -2,14 +2,15 @@
 //!
 //! Código aleatório de 24 caracteres (`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`) em alfabeto sem
 //! ambiguidade (`23456789ABCDEFGHJKLMNPQRSTUVWXYZ`):
-//! - 11 caracteres (55 bits): identificador público do backup (`id`) no servidor;
-//! - 12 caracteres (60 bits): segredo de entrada do KDF;
+//! - 10 caracteres (50 bits): identificador público do backup (`id`) no servidor;
+//! - 13 caracteres (65 bits): segredo de entrada do KDF;
 //! - 1 caractere (5 bits): dígito verificador SHA-256 para pegar erro de digitação antes da rede.
 //!
-//! KDF: PBKDF2-HMAC-SHA256 (200 000 iterações) gera 64 bytes: 32 bytes para o token de escrita
-//! (`tbk.<base64url>`) e 32 bytes para a chave mestra de cifra, isolados entre si. A carga
-//! (JSON do `ConfigExport`) é comprimida com gzip e cifrada com XChaCha20-Poly1305 usando sal e
-//! nonce aleatórios por gravação, vinculando cabeçalho e `id` como AAD.
+//! KDF: uma passada única de PBKDF2-HMAC-SHA256 (200 000 iterações, saída de 32 bytes) alimenta
+//! expansão por HMAC-SHA256 com rótulos distintos para o token de escrita (`tbk.<base64url>`) e a
+//! chave mestra de cifra, isolados entre si. A carga (JSON do `ConfigExport`) é comprimida com gzip
+//! e cifrada com XChaCha20-Poly1305 usando sal e nonce aleatórios por gravação, vinculando cabeçalho
+//! e `id` como AAD.
 
 use std::io::{Read, Write};
 
@@ -31,12 +32,12 @@ use crate::limits::{decoded_too_large, LimitReader};
 
 /// Alfabeto de 32 caracteres sem `0`/`O` nem `1`/`I` (5 bits exatos por caractere).
 pub const BACKUP_CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-pub const BACKUP_ID_LEN: usize = 11;
-pub const BACKUP_SECRET_LEN: usize = 12;
+pub const BACKUP_ID_LEN: usize = 10;
+pub const BACKUP_SECRET_LEN: usize = 13;
 pub const BACKUP_CODE_LEN: usize = BACKUP_ID_LEN + BACKUP_SECRET_LEN + 1;
 pub const KDF_ITERATIONS: u32 = 200_000;
-/// Teto do blob cifrado (1 MiB): acompanha `MAX_CONFIG_BYTES` (512 KiB JSON) com folga para D1.
-pub const MAX_BACKUP_BYTES: usize = 1024 * 1024;
+/// Teto do blob cifrado (600 KiB): acompanha `MAX_CONFIG_BYTES` (512 KiB JSON) com folga para cabeçalho e gzip.
+pub const MAX_BACKUP_BYTES: usize = 600 * 1024;
 
 const BLOB_MAGIC: [u8; 4] = *b"TSBK";
 const BLOB_VERSION: u8 = 1;
@@ -153,18 +154,27 @@ pub fn parse_backup_code(input: &str) -> Result<ParsedBackupCode, CloudBackupErr
     })
 }
 
+fn expand_label(prk: &[u8; 32], label: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut mac = <Hmac<Sha256> as HmacKeyInit>::new_from_slice(prk).expect("HMAC aceita 32 bytes");
+    mac.update(label);
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&mac.finalize().into_bytes());
+    out
+}
+
 fn derive_keys(parsed: &ParsedBackupCode) -> DerivedKeys {
-    let salt = format!("tarsio/backup/kdf/v1|{}", parsed.id);
-    let mut master = Zeroizing::new([0u8; 64]);
+    // 32 bytes = 1 bloco SHA-256 no PBKDF2 (metade do custo de 64 bytes), separado depois por HMAC.
+    let salt = format!("tarsio/backup/kdf/v2|{}", parsed.id);
+    let mut prk = Zeroizing::new([0u8; 32]);
     pbkdf2::pbkdf2_hmac::<Sha256>(
         parsed.secret.as_bytes(),
         salt.as_bytes(),
         KDF_ITERATIONS,
-        &mut *master,
+        &mut *prk,
     );
-    let write_token = Zeroizing::new(format!("tbk.{}", URL_SAFE_NO_PAD.encode(&master[..32])));
-    let mut enc_master = Zeroizing::new([0u8; 32]);
-    enc_master.copy_from_slice(&master[32..64]);
+    let token_raw = expand_label(&prk, b"tarsio/backup/write-token/v2");
+    let write_token = Zeroizing::new(format!("tbk.{}", URL_SAFE_NO_PAD.encode(*token_raw)));
+    let enc_master = expand_label(&prk, b"tarsio/backup/enc-key/v2");
     DerivedKeys {
         write_token,
         enc_master,
@@ -361,6 +371,8 @@ mod tests {
         }
         let p1 = parse_backup_code(&code).unwrap();
         let p2 = parse_backup_code(&code.to_lowercase().replace('-', "  ")).unwrap();
+        assert_eq!(p1.id.len(), 10);
+        assert_eq!(p1.secret.len(), 13);
         assert_eq!(p1.id, p2.id);
         assert_eq!(p1.formatted, code);
         assert_eq!(*p1.secret, *p2.secret);

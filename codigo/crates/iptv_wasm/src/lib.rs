@@ -1577,16 +1577,16 @@ impl Engine {
         self.inner.cloud_backup_parse(code).map_err(js)
     }
 
-    pub fn cloud_backup_token(&self, code: &str) -> Result<String, JsError> {
-        self.inner.cloud_backup_token(code).map_err(js)
+    pub fn cloud_backup_token(&mut self, code: &str, pin: Option<String>) -> Result<String, JsError> {
+        self.inner.cloud_backup_token(code, pin.as_deref().unwrap_or("")).map_err(js)
     }
 
-    pub fn cloud_backup_seal(&self, code: &str, player_prefs_json: &str, secrets_json: &str) -> Result<String, JsError> {
-        self.inner.cloud_backup_seal(code, player_prefs_json, secrets_json).map_err(js)
+    pub fn cloud_backup_seal(&mut self, code: &str, player_prefs_json: &str, secrets_json: &str, pin: Option<String>) -> Result<String, JsError> {
+        self.inner.cloud_backup_seal(code, player_prefs_json, secrets_json, pin.as_deref().unwrap_or("")).map_err(js)
     }
 
-    pub fn cloud_backup_open(&mut self, code: &str, blob_b64: &str) -> Result<String, JsError> {
-        self.inner.cloud_backup_open(code, blob_b64).map_err(js)
+    pub fn cloud_backup_open(&mut self, code: &str, blob_b64: &str, pin: Option<String>) -> Result<String, JsError> {
+        self.inner.cloud_backup_open(code, blob_b64, pin.as_deref().unwrap_or("")).map_err(js)
     }
 
     /// Texto i18n do núcleo no idioma atual.

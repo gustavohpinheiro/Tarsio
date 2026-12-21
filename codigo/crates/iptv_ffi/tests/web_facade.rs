@@ -2558,11 +2558,23 @@ fn cloud_backup_fachada_web_preserva_cofre_nativo_e_respeita_pin_principal() {
     assert!(gen.starts_with('s'));
     let code = gen[1..].to_string();
 
-    let seal_args = serde_json::to_string(&serde_json::json!([code, r#"{"theme":"light"}"#])).unwrap();
+    let seal_args = serde_json::to_string(&serde_json::json!([code, r#"{"theme":"light"}"#, "{}", ""])).unwrap();
     let sealed_reply = call(&e, "cloud_backup_seal", &seal_args);
     assert!(sealed_reply.starts_with('s'), "{sealed_reply}");
     let sealed: Value = serde_json::from_str(&sealed_reply[1..]).unwrap();
+    let backup_id = sealed["id"].as_str().unwrap().to_string();
     let blob_b64 = sealed["blob"].as_str().unwrap().to_string();
+    // No Android, o código fica salvo no Keystore (SecretStore)
+    assert_eq!(call(&e, "cloud_backup_has_code", "[]"), "b1");
+    assert_eq!(
+        iptv_ffi::SecretStore::get(&*vault, "cloud_backup:code".to_string()).as_deref(),
+        Some(code.as_str())
+    );
+    // Atualizar usando código vazio ("") lê direto do cofre sem devolver o código à página
+    let update_args = serde_json::to_string(&serde_json::json!(["", r#"{"theme":"dark"}"#, "{}", ""])).unwrap();
+    let updated: Value = serde_json::from_str(&call(&e, "cloud_backup_seal", &update_args)[1..]).unwrap();
+    assert_eq!(updated["id"], backup_id);
+    assert_eq!(updated["code"], "");
 
     // Outro aparelho com cofre limpo
     let dir2 = tempfile::tempdir().unwrap();
@@ -2571,14 +2583,16 @@ fn cloud_backup_fachada_web_preserva_cofre_nativo_e_respeita_pin_principal() {
 
     // Código errado falha
     let other_code = call(&e2, "cloud_backup_generate", "[]")[1..].to_string();
-    let bad_args = serde_json::to_string(&serde_json::json!([other_code, blob_b64])).unwrap();
+    let bad_args = serde_json::to_string(&serde_json::json!([other_code, blob_b64, ""])).unwrap();
     assert!(call(&e2, "cloud_backup_open", &bad_args).starts_with('x'));
 
-    // Restauração salva a senha direto no cofre nativo e não a expõe para a página
-    let open_args = serde_json::to_string(&serde_json::json!([code, blob_b64])).unwrap();
+    // Restauração salva a senha direto no cofre nativo, não expõe à página e NÃO adota o código do aparelho A
+    let open_args = serde_json::to_string(&serde_json::json!([code, blob_b64, ""])).unwrap();
     let open_reply = call(&e2, "cloud_backup_open", &open_args);
     assert!(open_reply.starts_with('s'), "{open_reply}");
     assert!(!open_reply.contains("segredo-cofre"));
+    assert_eq!(call(&e2, "cloud_backup_has_code", "[]"), "b0");
+    assert_eq!(iptv_ffi::SecretStore::get(&*vault2, "cloud_backup:code".to_string()), None);
     let opened: Value = serde_json::from_str(&open_reply[1..]).unwrap();
     assert_eq!(opened["player_prefs"]["theme"], "light");
     assert_eq!(opened["effects"][0]["type"], "config_imported");
@@ -2590,12 +2604,12 @@ fn cloud_backup_fachada_web_preserva_cofre_nativo_e_respeita_pin_principal() {
         Some("segredo-cofre")
     );
 
-    // PIN do perfil principal funciona mesmo estando em outro perfil
-    let main_id = json(&e2, "profiles", "[]")["active"].as_str().unwrap().to_string();
-    assert_eq!(call(&e2, "set_pin", r#"["1234",""]"#), "u");
-    assert_eq!(call(&e2, "set_profile_pin", &format!(r#"["{main_id}","1234","4321",true]"#)), "u");
-    assert_eq!(call(&e2, "add_profile", r#"["x","Ana"]"#), "u");
-    let ana_id = json(&e2, "profiles", "[]")["profiles"]
+    // PIN do perfil principal é cobrado pelo próprio núcleo em seal/open/token/saved_code/forget_code
+    let main_id = json(&e, "profiles", "[]")["active"].as_str().unwrap().to_string();
+    assert_eq!(call(&e, "set_pin", r#"["1234",""]"#), "u");
+    assert_eq!(call(&e, "set_profile_pin", &format!(r#"["{main_id}","1234","4321",true]"#)), "u");
+    assert_eq!(call(&e, "add_profile", r#"["x","Ana"]"#), "u");
+    let ana_id = json(&e, "profiles", "[]")["profiles"]
         .as_array()
         .unwrap()
         .iter()
@@ -2604,7 +2618,17 @@ fn cloud_backup_fachada_web_preserva_cofre_nativo_e_respeita_pin_principal() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(call(&e2, "select_profile", &format!(r#"["{ana_id}"]"#)), "u");
-    assert_eq!(call(&e2, "verify_main_profile_pin", r#"["0000"]"#), "b0");
-    assert_eq!(call(&e2, "verify_main_profile_pin", r#"["4321"]"#), "b1");
+    assert_eq!(call(&e, "select_profile", &format!(r#"["{ana_id}"]"#)), "u");
+    assert_eq!(call(&e, "verify_main_profile_pin", r#"["0000"]"#), "b0");
+    assert_eq!(call(&e, "verify_main_profile_pin", r#"["4321"]"#), "b1");
+    assert!(call(&e, "cloud_backup_token", &serde_json::json!([code, "0000"]).to_string()).starts_with('x'));
+    assert!(call(&e, "cloud_backup_seal", &serde_json::json!(["", "{}", "{}", "0000"]).to_string()).starts_with('x'));
+    assert!(call(&e, "cloud_backup_open", &serde_json::json!([code, blob_b64, "0000"]).to_string()).starts_with('x'));
+    assert!(call(&e, "cloud_backup_saved_code", r#"["0000"]"#).starts_with('x'));
+    assert_eq!(call(&e, "cloud_backup_saved_code", r#"["4321"]"#), format!("s{code}"));
+    let tok_from_vault: Value = serde_json::from_str(&call(&e, "cloud_backup_token", r#"["","4321"]"#)[1..]).unwrap();
+    assert_eq!(tok_from_vault["id"], backup_id);
+    assert_eq!(tok_from_vault["code"], "");
+    assert_eq!(call(&e, "cloud_backup_forget_code", &serde_json::json!([backup_id, "4321"]).to_string()), "b1");
+    assert_eq!(call(&e, "cloud_backup_has_code", "[]"), "b0");
 }

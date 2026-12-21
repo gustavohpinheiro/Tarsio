@@ -1888,6 +1888,7 @@ fn cloud_backup_wasm_ida_e_volta_com_credenciais_pin_e_adulteracao() {
             &code,
             r#"{"theme":"light","manualSkipSeconds":90}"#,
             r#"{"src:x1":"senha-xtream"}"#,
+            "",
         )
         .unwrap();
     let sealed: Value = serde_json::from_str(&sealed_raw).unwrap();
@@ -1898,14 +1899,14 @@ fn cloud_backup_wasm_ida_e_volta_com_credenciais_pin_e_adulteracao() {
     // Código errado e blob adulterado falham
     let other_code = e.cloud_backup_generate();
     let mut dst = Engine::new();
-    assert!(dst.cloud_backup_open(&other_code, &blob_b64).is_err());
+    assert!(dst.cloud_backup_open(&other_code, &blob_b64, "").is_err());
     let mut bad_bytes = blob_b64.as_bytes().to_vec();
     let mid = bad_bytes.len() / 2;
     bad_bytes[mid] = if bad_bytes[mid] == b'A' { b'B' } else { b'A' };
-    assert!(dst.cloud_backup_open(&code, std::str::from_utf8(&bad_bytes).unwrap()).is_err());
+    assert!(dst.cloud_backup_open(&code, std::str::from_utf8(&bad_bytes).unwrap(), "").is_err());
 
     // Restauração em outro aparelho devolve segredos, player_prefs e áudio
-    let opened_raw = dst.cloud_backup_open(&code, &blob_b64).unwrap();
+    let opened_raw = dst.cloud_backup_open(&code, &blob_b64, "").unwrap();
     let opened: Value = serde_json::from_str(&opened_raw).unwrap();
     assert_eq!(opened["secrets"]["src:x1"], "senha-xtream");
     assert_eq!(opened["player_prefs"]["theme"], "light");
@@ -1923,11 +1924,20 @@ fn cloud_backup_wasm_ida_e_volta_com_credenciais_pin_e_adulteracao() {
         .iter()
         .all(|s| s["secret_required"] == false));
 
-    // PIN do perfil principal funciona mesmo estando em outro perfil
+    // PIN do perfil principal é cobrado pelo próprio núcleo em seal/open/token, mesmo estando em outro perfil
     dst.set_pin("1234", "").unwrap();
     dst.set_profile_pin("default", "1234", "4321", true).unwrap();
     dst.add_profile("ana", "Ana").unwrap();
     dst.select_profile_with_pin("ana", "").unwrap();
     assert!(!dst.verify_main_profile_pin("0000"));
     assert!(dst.verify_main_profile_pin("4321"));
+    assert!(dst.cloud_backup_token(&code, "").is_err());
+    assert!(dst.cloud_backup_token(&code, "0000").is_err());
+    assert!(dst.cloud_backup_token(&code, "4321").is_ok());
+    assert!(dst.cloud_backup_seal(&code, "{}", "{}", "").is_err());
+    assert!(dst.cloud_backup_seal(&code, "{}", "{}", "0000").is_err());
+    assert!(dst.cloud_backup_seal(&code, "{}", "{}", "4321").is_ok());
+    assert!(dst.cloud_backup_open(&code, &blob_b64, "").is_err());
+    assert!(dst.cloud_backup_open(&code, &blob_b64, "0000").is_err());
+    assert!(dst.cloud_backup_open(&code, &blob_b64, "4321").is_ok());
 }
