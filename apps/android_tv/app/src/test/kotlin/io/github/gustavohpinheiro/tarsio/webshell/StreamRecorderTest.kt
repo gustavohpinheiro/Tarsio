@@ -1,10 +1,15 @@
 package io.github.gustavohpinheiro.tarsio.webshell
 
 import android.content.Context
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import android.net.Uri
+import android.view.SurfaceView
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -18,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowLooper
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -475,6 +481,55 @@ class StreamRecorderTest {
             assertTrue(text.contains("seg_00000.ts"))
             assertFalse(text.contains("seg_00001.ts"))
             RecordingStorage.deletePath(context, playlistFile.absolutePath)
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun `NativePlayer fixa variante de video atual durante gravacao via tap e libera ABR ao parar`() {
+        val np = NativePlayer(
+            context = context,
+            surface = SurfaceView(context),
+            http = OkHttpClient(),
+            emit = {},
+            moveSurface = { _, _, _, _ -> },
+            viewWidth = { 1920 },
+            exit = {},
+        )
+        try {
+            np.playerOpen(1, "http://127.0.0.1/master.m3u8", "{}")
+            ShadowLooper.idleMainLooper()
+
+            val f720 = Format.Builder().setId("720").setSampleMimeType("video/avc").setWidth(1280).setHeight(720).setAverageBitrate(1_500_000).build()
+            val f1080 = Format.Builder().setId("1080").setSampleMimeType("video/avc").setWidth(1920).setHeight(1080).setAverageBitrate(4_000_000).build()
+            val group = TrackGroup("vid", f720, f1080)
+            val tracks = Tracks(
+                listOf(
+                    Tracks.Group(
+                        group,
+                        true,
+                        intArrayOf(C.FORMAT_HANDLED, C.FORMAT_HANDLED),
+                        booleanArrayOf(false, true),
+                    ),
+                ),
+            )
+
+            assertTrue(np.currentVideoOverridesForTest().isEmpty())
+            val started = org.json.JSONObject(np.recStartActive("tapabr", "internal", "AbrLive", 10_000_000.0, 1_000_000.0))
+            assertTrue(started.getBoolean("ok"))
+            ShadowLooper.idleMainLooper()
+            assertTrue(np.lockVideoVariantFromTracks(tracks))
+
+            val locked = np.currentVideoOverridesForTest()
+            assertEquals(1, locked.size)
+            assertEquals(group, locked[0].mediaTrackGroup)
+            assertEquals(listOf(1), locked[0].trackIndices)
+
+            np.recStop("stopped", "user")
+            ShadowLooper.idleMainLooper()
+            assertTrue(np.currentVideoOverridesForTest().isEmpty())
+        } finally {
+            np.release()
         }
     }
 
