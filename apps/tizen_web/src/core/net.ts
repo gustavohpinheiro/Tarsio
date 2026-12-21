@@ -1,7 +1,10 @@
 /** Rede: `fetch` com tempo-limite, progresso e (somente em DEV no navegador) proxy anti-CORS. */
 
 export type FetchLike = (input: string, init?: { signal?: AbortSignal; headers?: Record<string, string>; redirect?: 'error' }) => Promise<ResponseLike>;
-const MAX_BODY_BYTES = 512 * 1024 * 1024;
+export const MAX_DECODED_XMLTV = 1024 * 1024 * 1024;
+export const MAX_DECODED_M3U = 512 * 1024 * 1024;
+export const MAX_DECODED_JSON = 256 * 1024 * 1024;
+const MAX_BODY_BYTES = MAX_DECODED_M3U;
 
 export interface ResponseLike {
   ok: boolean;
@@ -34,6 +37,8 @@ export interface FetchOpts {
   beforeRead?: () => Promise<void>;
   requireStream?: () => boolean;
   onProgress?: (received: number, total: number) => void;
+  /** Teto máximo do fluxo recebido (bytes já decodificados pelo navegador para `Content-Encoding`). */
+  maxBytes?: number;
   /** Tempo aguardando resposta e leitura da rede, sem incluir o processamento do consumidor. */
   onNetworkWait?: (ms: number) => void;
 }
@@ -43,6 +48,7 @@ export class NetError extends Error {
     message: string,
     readonly kind: 'timeout' | 'http' | 'network',
     readonly status?: number,
+    readonly tooLarge?: boolean,
   ) {
     super(message);
     this.name = 'NetError';
@@ -153,12 +159,13 @@ export class Net {
       o.onResponse?.(res);
       if (res.status === 304 && o.allowNotModified) return new Uint8Array();
       if (!res.ok) throw new NetError(`HTTP ${res.status}`, 'http', res.status);
+      const maxBytes = o.maxBytes ?? MAX_BODY_BYTES;
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
-      if (total > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
+      if (total > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
       const reader = res.body?.getReader ? res.body.getReader() : null;
       if (!reader) {
         const buf = await wait(() => res.arrayBuffer());
-        if (buf.byteLength > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
+        if (buf.byteLength > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
         o.onProgress?.(buf.byteLength, total || buf.byteLength);
         return new Uint8Array(buf);
       }
@@ -169,7 +176,7 @@ export class Net {
         const { done, value } = await wait(() => reader.read());
         if (done) break;
         if (value) {
-          if (received + value.length > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
+          if (received + value.length > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
           if (out && received + value.length <= out.length) out.set(value, received);
           else {
             if (out) {
@@ -231,15 +238,16 @@ export class Net {
         ctl?.abort();
         return 0;
       }
+      const maxBytes = o.maxBytes ?? MAX_BODY_BYTES;
       const total = Number(res.headers.get('content-length') ?? 0) || 0;
-      if (total > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
+      if (total > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
       const reader = res.body?.getReader ? res.body.getReader() : null;
       let received = 0;
       if (!reader) {
         if (o.requireStream?.()) throw new NetError('fluxo necessário para limitar a rede', 'network');
         await o.beforeRead?.();
         const buf = await network(() => wait(() => res.arrayBuffer()));
-        if (buf.byteLength > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
+        if (buf.byteLength > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
         const all = new Uint8Array(buf);
         for (let off = 0; off < all.length; off += 1 << 20) await onChunk(all.subarray(off, off + (1 << 20)));
         o.onProgress?.(all.length, total || all.length);
@@ -251,7 +259,7 @@ export class Net {
         if (done) break;
         if (value) {
           // O consumidor pode aguardar o player; esse tempo não é timeout de rede.
-          if (received + value.length > MAX_BODY_BYTES) throw new NetError('resposta maior que o limite permitido', 'network');
+          if (received + value.length > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
           await onChunk(value);
           received += value.length;
           o.onProgress?.(received, total);
@@ -291,7 +299,11 @@ export class Net {
         if (!match) throw new NetError('faixa inválida', 'network');
         const start = Number(match[1]); const end = Number(match[2]); const declaredTotal = Number(match[3]);
         const length = Number(response.headers.get('content-length'));
-        if (start !== offset || end < start || end - start + 1 > step || length !== end - start + 1 || declaredTotal > MAX_BODY_BYTES || (offset > 0 && declaredTotal !== total)) throw new NetError('faixa inválida', 'network');
+        const maxBytes = o.maxBytes ?? MAX_BODY_BYTES;
+        if (start !== offset || end < start || end - start + 1 > step || length !== end - start + 1 || declaredTotal > maxBytes || (offset > 0 && declaredTotal !== total)) {
+          if (declaredTotal > maxBytes) throw new NetError('resposta maior que o limite permitido', 'network', undefined, true);
+          throw new NetError('faixa inválida', 'network');
+        }
         total = declaredTotal;
         const currentValidator = response.headers.get('etag') || response.headers.get('last-modified') || '';
         if (offset > 0 && validator && currentValidator && validator !== currentValidator) throw new NetError('guia alterado durante download', 'network');

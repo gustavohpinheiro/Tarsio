@@ -26,6 +26,8 @@ pub mod epg_err {
     pub const CATALOG_CHANGED: &str = "epg_catalog_changed";
     pub const INVALID_XML: &str = "epg_invalid_xml";
     pub const IO_ERROR: &str = "epg_io_error";
+    /// O guia descomprimido passou do teto (bomba de descompressão).
+    pub const TOO_LARGE: &str = "epg_too_large";
 }
 
 const QUALITY_TOKENS: [&str; 28] = [

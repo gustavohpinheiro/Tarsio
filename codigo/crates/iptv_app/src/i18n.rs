@@ -100,6 +100,7 @@ pub const KEYS: &[&str] = &[
     "epg.err.epg_catalog_changed",
     "epg.err.epg_invalid_xml",
     "epg.err.epg_io_error",
+    "epg.err.epg_too_large",
 ];
 
 pub const PT_BR: &[(&str, &str)] = &[
@@ -181,6 +182,7 @@ pub const PT_BR: &[(&str, &str)] = &[
     ("epg.err.epg_catalog_changed", "Catálogo alterado durante a importação do EPG."),
     ("epg.err.epg_invalid_xml", "Arquivo XMLTV inválido ou corrompido."),
     ("epg.err.epg_io_error", "Falha ao ler os dados do EPG."),
+    ("epg.err.epg_too_large", "O guia descomprimido passa do limite permitido (possível arquivo malicioso ou corrompido)."),
 ];
 
 pub const EN: &[(&str, &str)] = &[
@@ -262,6 +264,7 @@ pub const EN: &[(&str, &str)] = &[
     ("epg.err.epg_catalog_changed", "Catalog changed during EPG import."),
     ("epg.err.epg_invalid_xml", "Invalid or corrupted XMLTV file."),
     ("epg.err.epg_io_error", "Failed to read EPG data."),
+    ("epg.err.epg_too_large", "The decompressed guide exceeds the allowed limit (possibly malicious or corrupted file)."),
 ];
 
 pub const ES: &[(&str, &str)] = &[
@@ -343,6 +346,7 @@ pub const ES: &[(&str, &str)] = &[
     ("epg.err.epg_catalog_changed", "El catálogo cambió durante la importación de la EPG."),
     ("epg.err.epg_invalid_xml", "Archivo XMLTV no válido o dañado."),
     ("epg.err.epg_io_error", "Error al leer los datos de la EPG."),
+    ("epg.err.epg_too_large", "La guía descomprimida supera el límite permitido (posible archivo malicioso o dañado)."),
 ];
 
 fn table(lang: Lang) -> &'static [(&'static str, &'static str)] {

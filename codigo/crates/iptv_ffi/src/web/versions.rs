@@ -69,18 +69,31 @@ struct NormalWriter {
 }
 
 impl NormalWriter {
-    fn spawn() -> Arc<Self> {
+    fn spawn_worker() -> std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>> {
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new().name("web-versions-wr".into()).spawn(move || {
             while let Ok(job) = rx.recv() {
-                job();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                    eprintln!("[web_versions] aviso: pânico em tarefa de escrita");
+                }
             }
         });
-        Arc::new(Self { tx: Mutex::new(tx) })
+        tx
+    }
+
+    fn spawn() -> Arc<Self> {
+        Arc::new(Self { tx: Mutex::new(Self::spawn_worker()) })
     }
 
     fn post(&self, job: impl FnOnce() + Send + 'static) -> bool {
-        lock(&self.tx).send(Box::new(job)).is_ok()
+        let mut guard = lock(&self.tx);
+        match guard.send(Box::new(job)) {
+            Ok(()) => true,
+            Err(std::sync::mpsc::SendError(job)) => {
+                *guard = Self::spawn_worker();
+                guard.send(job).is_ok()
+            }
+        }
     }
 
     fn run<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> Option<R> {
@@ -186,6 +199,7 @@ pub(super) struct ReadyVersions {
     pub dup_counts: [HashMap<String, usize>; 3],
     pub dup_counts_cat: [HashMap<(String, String), usize>; 3],
     pub dup_rated_counts: [HashMap<String, usize>; 3],
+    pub dup_rated_hist: [HashMap<String, [usize; 101]>; 3],
 }
 
 impl ReadyVersions {
@@ -210,6 +224,7 @@ impl ReadyVersions {
             extra_locked_categories: extra_locked,
             rated_count_hint: None,
             rated_max_r10: None,
+            rated_only: false,
         }
     }
 
@@ -227,8 +242,22 @@ impl ReadyVersions {
 
 type ProgressMap = HashMap<ExactKey, (i64, Option<i64>, i64)>;
 type SourceTkeyKey = (String, usize);
-/// `(generation, last_refresh, tkey_rev, unique_tkeys, internal_dup_tkeys)`.
-type SourceTkeyVal = (i64, Option<i64>, i64, Vec<i64>, Vec<i64>);
+/// `(generation, last_refresh, tkey_rev, tkey_local_rev, unique_tkeys, internal_dup_tkeys)`.
+type SourceTkeyVal = (i64, Option<i64>, i64, i64, Vec<i64>, Vec<i64>);
+
+fn record_build_failure(web_versions: &Arc<Mutex<VersionCache>>, build_key: &str) {
+    let mut cache = lock(web_versions);
+    let failures = match &cache.failed_build {
+        Some((bk, count, _)) if bk == build_key => count.saturating_add(1),
+        _ => 1,
+    };
+    let delay_secs = (1u64 << failures.min(6)).min(60);
+    cache.failed_build = Some((
+        build_key.to_string(),
+        failures,
+        std::time::Instant::now() + std::time::Duration::from_secs(delay_secs),
+    ));
+}
 
 /// Estado guardado entre chamadas (campo `web_versions` do motor).
 pub(crate) struct VersionCache {
@@ -238,13 +267,15 @@ pub(crate) struct VersionCache {
     boot_scopes_queued: bool,
     /// Por `(source_id, kix(kind))`: chaves `tkey` ordenadas e repetidas internas daquela geração.
     source_tkeys: HashMap<SourceTkeyKey, SourceTkeyVal>,
-    /// Candidatas compactas agrupadas por `(signature, ratings_rev)`, compartilhadas via `Arc` sem clonar em rebuilds.
-    candidates_key: (String, u64),
+    /// Candidatas compactas agrupadas por `(signature, ratings_rev, local_revs)`, compartilhadas via `Arc` sem clonar em rebuilds.
+    candidates_key: (String, u64, Vec<i64>),
     candidates: Option<Arc<CandidatePool>>,
     /// Estado de repetidos pronto (só é preenchido após gravar `web_dups` e aquecer o total bruto).
     ready: Option<ReadyVersions>,
     /// `(build_key, dup_scope)` da montagem atualmente em segundo plano.
     building: Option<(String, String)>,
+    /// Última falha de leitura/escrita por `build_key` com espera progressiva (evita uma tentativa por tecla).
+    failed_build: Option<(String, u32, std::time::Instant)>,
     /// Escopos de `web_dups` em gravação no momento (nunca podem ser removidos pela limpeza).
     building_scopes: HashSet<String>,
     /// Fila explícita de escopos obsoletos a apagar em lotes (evita `NOT IN` com corrida).
@@ -269,6 +300,8 @@ pub(crate) struct VersionCache {
     pub(super) rating_hists: HashMap<String, [usize; 101]>,
     /// Quantas verificações por fonte/geração rodaram (`distinct_tkeys`; para teste e medição).
     pub scans: u64,
+    /// Quantas montagens em segundo plano foram disparadas (para teste de espera progressiva).
+    pub bg_attempts: u64,
     /// Medições da última execução em segundo plano.
     pub stats: VersionBgStats,
 }
@@ -283,6 +316,7 @@ impl Default for VersionCache {
             candidates: None,
             ready: None,
             building: None,
+            failed_build: None,
             building_scopes: HashSet::new(),
             stale_scopes: Vec::new(),
             normal_writer: None,
@@ -296,6 +330,7 @@ impl Default for VersionCache {
             totals: HashMap::new(),
             rating_hists: HashMap::new(),
             scans: 0,
+            bg_attempts: 0,
             stats: VersionBgStats::default(),
         }
     }
@@ -432,6 +467,7 @@ impl Engine {
         cache.totals.clear();
         cache.rating_hists.clear();
         cache.building = None;
+        cache.failed_build = None;
         Self::retire_ready_scope(&mut cache);
         cache.cursors.clear();
         cache.siblings.clear();
@@ -498,6 +534,7 @@ impl Engine {
         cache.candidates_key = Default::default();
         cache.candidates = None;
         cache.building = None;
+        cache.failed_build = None;
         Self::retire_ready_scope(&mut cache);
         cache.cursors.clear();
         cache.siblings.clear();
@@ -703,6 +740,7 @@ impl Engine {
                 dup_counts: Default::default(),
                 dup_counts_cat: Default::default(),
                 dup_rated_counts: Default::default(),
+                dup_rated_hist: Default::default(),
             });
             return;
         }
@@ -720,9 +758,11 @@ impl Engine {
                         && (!r.dups_depend_on_access || r.unlocked == unlocked)
                 })
                 || cache.building.as_ref().is_some_and(|(bk, _)| bk == &build_key)
+                || cache.failed_build.as_ref().is_some_and(|(bk, _, until)| bk == &build_key && std::time::Instant::now() < *until)
             {
                 return;
             }
+            cache.bg_attempts += 1;
             let ds = format!("{}{}", cache.scope_prefix, DUP_SCOPE_SEQ.fetch_add(1, Ordering::Relaxed));
             cache.building = Some((build_key.clone(), ds.clone()));
             cache.building_scopes.insert(ds.clone());
@@ -815,12 +855,20 @@ impl Engine {
                         let r = rt_w.write(|st| st.backfill_tkey_step(200));
                         (ms(t.elapsed()), r)
                     }) else {
+                        record_build_failure(&web_versions, &build_key);
                         settled.store(true, Ordering::Relaxed);
                         return;
                     };
                     max_write_lock_ms = max_write_lock_ms.max(lock_ms);
-                    if !matches!(step, Ok(false)) {
-                        break;
+                    match step {
+                        Ok(false) => {}
+                        Ok(true) => break,
+                        Err(e) => {
+                            eprintln!("[web_versions] aviso: backfill_tkey_step: {e}");
+                            record_build_failure(&web_versions, &build_key);
+                            settled.store(true, Ordering::Relaxed);
+                            return;
+                        }
                     }
                 }
             }
@@ -830,7 +878,7 @@ impl Engine {
                 return;
             }
 
-            let mut gens: Vec<(String, SourceKind, i64, Option<i64>, i64)> = Vec::with_capacity(sources_kind.len());
+            let mut gens: Vec<(String, SourceKind, i64, Option<i64>, i64, i64)> = Vec::with_capacity(sources_kind.len());
             let mut read_err: Option<String> = None;
             let mut cur_ratings_rev = ratings_rev;
             with_store(&mut |st| {
@@ -851,20 +899,23 @@ impl Engine {
                         }
                     };
                     let trev = st.tkey_revision(src);
-                    gens.push((src.clone(), *sk, gen, lr, trev));
+                    let lrev = st.tkey_local_revision(src);
+                    gens.push((src.clone(), *sk, gen, lr, trev, lrev));
                 }
             });
             if let Some(e) = read_err {
                 eprintln!("[web_versions] aviso: {e}");
+                record_build_failure(&web_versions, &build_key);
                 settled.store(true, Ordering::Relaxed);
                 return;
             }
 
+            let local_revs: Vec<i64> = gens.iter().map(|g| g.5).collect();
             let mut new_scans = 0u64;
             let mut fresh_tkeys: Vec<(SourceTkeyKey, SourceTkeyVal)> = Vec::new();
             let (cached_tkeys, cached_pool) = {
                 let c = web_versions.lock().unwrap_or_else(|e| e.into_inner());
-                let pool = (c.candidates_key == (signature.clone(), cur_ratings_rev))
+                let pool = (c.candidates_key == (signature.clone(), cur_ratings_rev, local_revs.clone()))
                     .then(|| c.candidates.clone())
                     .flatten();
                 (c.source_tkeys.clone(), pool)
@@ -909,7 +960,7 @@ impl Engine {
                     let ki = kix(ck);
                     let t_dist = std::time::Instant::now();
                     let mut per_source_refs: Vec<(Vec<i64>, Vec<i64>)> = Vec::with_capacity(gens.len());
-                    for (src, _, gen, lr, trev) in &gens {
+                    for (src, _, gen, lr, trev, lrev) in &gens {
                         if !still_current() {
                             settled.store(true, Ordering::Relaxed);
                             return;
@@ -918,11 +969,11 @@ impl Engine {
                             per_source_refs.push((Vec::new(), Vec::new()));
                             continue;
                         }
-                        if let Some((cg, clr, ctrev, u, i)) = cached_tkeys
+                        if let Some((cg, clr, ctrev, clrev, u, i)) = cached_tkeys
                             .get(&(src.clone(), ki))
-                            .filter(|(cg, clr, ctrev, _, _)| *cg == *gen && *clr == *lr && *ctrev == *trev)
+                            .filter(|(cg, clr, ctrev, clrev, _, _)| *cg == *gen && *clr == *lr && *ctrev == *trev && *clrev == *lrev)
                         {
-                            let _ = (cg, clr, ctrev);
+                            let _ = (cg, clr, ctrev, clrev);
                             per_source_refs.push((u.clone(), i.clone()));
                         } else {
                             let mut res = Ok((Vec::new(), Vec::new()));
@@ -932,11 +983,12 @@ impl Engine {
                             match res {
                                 Ok((u, i)) => {
                                     new_scans += 1;
-                                    fresh_tkeys.push(((src.clone(), ki), (*gen, *lr, *trev, u.clone(), i.clone())));
+                                    fresh_tkeys.push(((src.clone(), ki), (*gen, *lr, *trev, *lrev, u.clone(), i.clone())));
                                     per_source_refs.push((u, i));
                                 }
                                 Err(e) => {
                                     eprintln!("[web_versions] aviso: distinct_tkeys({src}, {ck:?}): {e}");
+                                    record_build_failure(&web_versions, &build_key);
                                     settled.store(true, Ordering::Relaxed);
                                     return;
                                 }
@@ -957,7 +1009,7 @@ impl Engine {
                     let mut norm_buf = String::new();
                     let mut items: Vec<DupCandidate> = Vec::new();
 
-                    for (si_usize, (src, sk, gen, _, _)) in gens.iter().enumerate() {
+                    for (si_usize, (src, sk, gen, _, _, _)) in gens.iter().enumerate() {
                         if !still_current() {
                             settled.store(true, Ordering::Relaxed);
                             return;
@@ -1034,6 +1086,7 @@ impl Engine {
                         }
                         if let Some(e) = cand_err {
                             eprintln!("[web_versions] aviso: {e}");
+                            record_build_failure(&web_versions, &build_key);
                             settled.store(true, Ordering::Relaxed);
                             return;
                         }
@@ -1147,6 +1200,7 @@ impl Engine {
             });
             if let Some(e) = meta_err {
                 eprintln!("[web_versions] aviso: {e}");
+                record_build_failure(&web_versions, &build_key);
                 settled.store(true, Ordering::Relaxed);
                 return;
             }
@@ -1180,6 +1234,7 @@ impl Engine {
                 dup_counts: Default::default(),
                 dup_counts_cat: Default::default(),
                 dup_rated_counts: Default::default(),
+                dup_rated_hist: Default::default(),
             };
 
             let mut cat_max: Vec<(u32, i16)> = Vec::new();
@@ -1261,6 +1316,9 @@ impl Engine {
                             *ready.dup_counts[ki].entry(src_name.clone()).or_default() += 1;
                             if m.rating10 >= 0 {
                                 *ready.dup_rated_counts[ki].entry(src_name.clone()).or_default() += 1;
+                                let r_idx = (m.rating10 as usize).clamp(0, 100);
+                                let h = ready.dup_rated_hist[ki].entry(src_name.clone()).or_insert([0usize; 101]);
+                                h[r_idx] += 1;
                             }
                             if same_cat && m.web_cat != NO_CAT {
                                 *ready.dup_counts_cat[ki]
@@ -1282,6 +1340,11 @@ impl Engine {
                     }
                     if group_has_locked {
                         ready.dups_depend_on_access = true;
+                    }
+                }
+                for h in ready.dup_rated_hist[ki].values_mut() {
+                    for i in (0..100).rev() {
+                        h[i] += h[i + 1];
                     }
                 }
             }
@@ -1339,6 +1402,7 @@ impl Engine {
                     max_write_lock_ms = max_write_lock_ms.max(lock_ms);
                     if let Err(e) = res {
                         eprintln!("[web_versions] aviso: insert_web_dups_batch: {e}");
+                        record_build_failure(&web_versions, &build_key);
                         aborted = true;
                         break;
                     }
@@ -1374,7 +1438,7 @@ impl Engine {
                         for (k, v) in fresh_tkeys {
                             cache.source_tkeys.insert(k, v);
                         }
-                        cache.candidates_key = (signature.clone(), cur_ratings_rev);
+                        cache.candidates_key = (signature.clone(), cur_ratings_rev, local_revs);
                         cache.candidates = Some(pool);
                         for (tk, tv) in prewarmed_totals {
                             if cache.totals.len() >= 256 {
@@ -1394,6 +1458,7 @@ impl Engine {
                         Self::retire_ready_scope(&mut cache);
                         cache.ready = Some(ready.clone());
                         cache.building = None;
+                        cache.failed_build = None;
                         settled.store(true, Ordering::Relaxed);
                         true
                     } else {
@@ -1936,5 +2001,53 @@ mod tests {
             .unwrap();
         assert_eq!(wr_name, "web-versions-wr");
         assert!(wr_normal, "escritas precisam rodar em thread com prioridade normal");
+    }
+
+    #[test]
+    fn normal_writer_sobrevive_a_panico_e_mantem_thread_ativa() {
+        let writer = NormalWriter::spawn();
+        let _ = writer.post(|| panic!("falha simulada na escrita"));
+        let res = writer.run(|| 42u32);
+        assert_eq!(res, Some(42), "thread de escrita deve sobreviver a pânico em tarefa anterior");
+    }
+
+    #[test]
+    fn erro_persistente_na_montagem_aplica_espera_progressiva_por_assinatura() {
+        let cache = Arc::new(Mutex::new(VersionCache::default()));
+        let key = "sig|0|rev|false|0";
+        record_build_failure(&cache, key);
+        {
+            let c = lock(&cache);
+            let (bk, count, until) = c.failed_build.as_ref().unwrap();
+            assert_eq!(bk, key);
+            assert_eq!(*count, 1);
+            assert!(*until > std::time::Instant::now());
+        }
+        record_build_failure(&cache, key);
+        {
+            let c = lock(&cache);
+            let (_, count, until) = c.failed_build.as_ref().unwrap();
+            assert_eq!(*count, 2);
+            let wait = until.saturating_duration_since(std::time::Instant::now());
+            assert!(wait.as_secs() >= 2 && wait.as_secs() <= 4);
+        }
+        for _ in 0..10 {
+            record_build_failure(&cache, key);
+        }
+        {
+            let c = lock(&cache);
+            let (_, count, until) = c.failed_build.as_ref().unwrap();
+            assert_eq!(*count, 12);
+            let capped = until.saturating_duration_since(std::time::Instant::now());
+            assert!(capped.as_secs() <= 60 && capped.as_secs() >= 58);
+        }
+        // Outra assinatura reinicia contagem
+        record_build_failure(&cache, "sig2|0|rev|false|0");
+        {
+            let c = lock(&cache);
+            let (bk, count, _) = c.failed_build.as_ref().unwrap();
+            assert_eq!(bk, "sig2|0|rev|false|0");
+            assert_eq!(*count, 1);
+        }
     }
 }

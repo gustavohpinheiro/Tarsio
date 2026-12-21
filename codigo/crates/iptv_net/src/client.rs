@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iptv_core::m3u::{self, Playlist};
+use iptv_core::limits::{DecodedLimits, LimitReader, ResourceKind};
 use iptv_core::model::{Source, SourceKind};
 use iptv_core::netpolicy::NetPolicy;
 use url::Url;
@@ -15,7 +16,8 @@ use crate::dns::{tls_config, ConfigurableResolver, DnsHandle};
 use crate::diag::{self, CountingReader, TransferProbe};
 use crate::error::{map_io, map_ureq, NetError};
 
-/// Limite do corpo de uma lista/EPG: 512 MiB.
+/// Teto de apoio do corpo de listas/JSON lido pelo `ureq` (que já descomprime o `Content-Encoding: gzip`): 512 MiB.
+/// Os tetos por tipo de recurso sobre o fluxo DESCOMPRIMIDO (guia, lista, JSON) ficam em [`NetConfig::max_decoded`].
 const MAX_BODY: u64 = 512 * 1024 * 1024;
 const MAX_REDIRECTS: u32 = 5;
 
@@ -31,6 +33,9 @@ pub struct NetConfig {
     /// Espera máxima por dados novos num download grande (cada leitura): um corpo parado solta a
     /// conexão em segundos, sem esperar `body_timeout`.
     pub idle_timeout: Duration,
+    /// Tetos do fluxo DESCOMPRIMIDO por tipo de recurso (gzip/deflate do `Content-Encoding` e `.gz`): bomba de
+    /// descompressão vira `NetError::DecodedTooLarge`, nunca truncamento em silêncio.
+    pub max_decoded: DecodedLimits,
     /// User-agent padrão (cada fonte pode sobrescrever).
     pub user_agent: String,
     /// DNS usado em todas as conexões (compartilhado: trocar o modo vale para todos os clientes).
@@ -44,6 +49,7 @@ impl Default for NetConfig {
             connect_timeout: Duration::from_secs(10),
             body_timeout: Duration::from_secs(15 * 60),
             idle_timeout: Duration::from_secs(30),
+            max_decoded: DecodedLimits::default(),
             user_agent: "iptv-player/0.1".to_string(),
             dns: DnsHandle::default(),
         }
@@ -230,7 +236,7 @@ impl HttpClient {
     /// GET com política, redirecionamentos validados e mapeamento de erros.
     /// Devolve um leitor do corpo (já decodificado se `Content-Encoding: gzip`).
     pub fn get(&self, url: &str, opts: &RequestOpts) -> Result<Box<dyn Read + Send>, NetError> {
-        match self.send(url, opts, false, None, MAX_BODY, false)? {
+        match self.send(url, opts, false, None, MAX_BODY, false, Some(ResourceKind::Json))? {
             Fetched::Body { reader, .. } => Ok(reader),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -239,7 +245,12 @@ impl HttpClient {
     /// Como [`get`](Self::get), para downloads grandes (prazo longo para o corpo, com limite de
     /// espera por dados parados).
     pub fn get_bulk(&self, url: &str, opts: &RequestOpts) -> Result<Box<dyn Read + Send>, NetError> {
-        match self.send(url, opts, false, None, MAX_BODY, true)? {
+        self.get_bulk_kind(url, opts, ResourceKind::Json)
+    }
+
+    /// Como [`get_bulk`](Self::get_bulk), com o teto descomprimido do tipo de recurso (`max_decoded`).
+    pub fn get_bulk_kind(&self, url: &str, opts: &RequestOpts, kind: ResourceKind) -> Result<Box<dyn Read + Send>, NetError> {
+        match self.send(url, opts, false, None, MAX_BODY, true, Some(kind))? {
             Fetched::Body { reader, .. } => Ok(reader),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -247,7 +258,7 @@ impl HttpClient {
 
     /// Só os cabeçalhos (`HEAD`): tamanho, `ETag` e `Last-Modified`.
     pub fn head_meta(&self, url: &str, opts: &RequestOpts) -> Result<RemoteMeta, NetError> {
-        match self.send(url, opts, true, None, MAX_BODY, false)? {
+        match self.send(url, opts, true, None, MAX_BODY, false, None)? {
             Fetched::Body { meta, .. } => Ok(meta),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -257,7 +268,7 @@ impl HttpClient {
     pub fn probe_range(&self, url: &str, opts: &RequestOpts) -> Result<RemoteMeta, NetError> {
         let mut opts = opts.clone();
         opts.range = Some("bytes=0-1023".into());
-        match self.send(url, &opts, false, None, 1024, false)? {
+        match self.send(url, &opts, false, None, 1024, false, None)? {
             Fetched::Body { meta, .. } => Ok(meta),
             Fetched::NotModified => Err(NetError::Http(304)),
         }
@@ -271,7 +282,8 @@ impl HttpClient {
         opts: &RequestOpts,
         prior: Option<&RemoteMeta>,
     ) -> Result<Fetched, NetError> {
-        self.send(url, opts, false, prior, u64::MAX / 2, true)
+        // Arquivos de dados públicos grandes (IMDb): sem teto descomprimido aqui (o chamador lê em fluxo).
+        self.send(url, opts, false, prior, u64::MAX / 2, true, None)
     }
 
     /// Prazos da requisição. Curto: limite total de `timeout`. `bulk` (listas, EPG, catálogos):
@@ -290,6 +302,7 @@ impl HttpClient {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send(
         &self,
         url: &str,
@@ -298,8 +311,9 @@ impl HttpClient {
         prior: Option<&RemoteMeta>,
         max_body: u64,
         bulk: bool,
+        kind: Option<ResourceKind>,
     ) -> Result<Fetched, NetError> {
-        let sent = self.send_detailed(url, opts, head, prior, max_body, bulk)?;
+        let sent = self.send_detailed(url, opts, head, prior, max_body, bulk, kind)?;
         if sent.status == 304 {
             return Ok(Fetched::NotModified);
         }
@@ -307,6 +321,7 @@ impl HttpClient {
     }
 
     /// Como `send`, mas devolve também o status e o `Content-Range` (a retomada precisa saber se veio 206).
+    #[allow(clippy::too_many_arguments)]
     fn send_detailed(
         &self,
         url: &str,
@@ -315,6 +330,7 @@ impl HttpClient {
         prior: Option<&RemoteMeta>,
         max_body: u64,
         bulk: bool,
+        kind: Option<ResourceKind>,
     ) -> Result<Sent, NetError> {
         let mut current = self.check_url(url)?;
         for _ in 0..=MAX_REDIRECTS {
@@ -384,10 +400,23 @@ impl HttpClient {
                 .map(|value| value.trim().to_ascii_lowercase())
                 .filter(|value| !value.is_empty() && value != "identity");
             let encoded = content_encoding.is_some() || h("content-length").is_none();
+            let raw_uncompressed = content_encoding.is_none() && meta.length.is_some();
             let reader: Box<dyn Read + Send> = if head {
                 Box::new(std::io::empty())
             } else {
-                Box::new(resp.into_body().into_with_config().limit(max_body).reader())
+                let body = resp
+                .into_body()
+                .into_with_config()
+                .limit(match kind {
+                    Some(k) if !raw_uncompressed => self.cfg.max_decoded.for_kind(k).saturating_add(64),
+                    _ => max_body,
+                })
+                .reader();
+                // Teto por tipo sobre o que sai do descompressor do `Content-Encoding` (erro claro, sem truncar).
+                match kind {
+                    Some(kind) => Box::new(LimitReader::new(body, self.cfg.max_decoded.for_kind(kind))),
+                    None => Box::new(body),
+                }
             };
             return Ok(Sent { status, content_range, encoded, content_encoding, reader, meta });
         }
@@ -411,10 +440,13 @@ impl HttpClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse().ok());
         let mut body = Vec::new();
-        resp.into_body()
+        let api_limit = self.cfg.max_decoded.json.min(8 * 1024 * 1024);
+        let reader = resp
+            .into_body()
             .into_with_config()
-            .limit(8 * 1024 * 1024)
-            .reader()
+            .limit(api_limit.saturating_add(64))
+            .reader();
+        LimitReader::new(reader, api_limit)
             .read_to_end(&mut body)
             .map_err(|e| map_io(&e))?;
         Ok(ApiReply {
@@ -435,7 +467,7 @@ impl HttpClient {
     /// Como [`get_bytes`](Self::get_bytes), para catálogos grandes. Com `cancel`, cancelar solta a
     /// conexão na próxima leitura.
     pub fn get_bytes_bulk(&self, url: &str, opts: &RequestOpts, cancel: Option<&Arc<AtomicBool>>) -> Result<Vec<u8>, NetError> {
-        let r = self.get_bulk(url, opts)?;
+        let r = self.get_bulk_kind(url, opts, ResourceKind::Json)?;
         let mut r: Box<dyn Read + Send> = match cancel {
             Some(flag) => Box::new(CancelReader::new(r, Arc::clone(flag))),
             None => r,
@@ -481,20 +513,20 @@ impl HttpClient {
     /// Obtém lista com validadores e calcula o resumo durante a leitura.
     pub fn fetch_m3u_conditional(&self, source: &Source, prior: Option<&RemoteMeta>, cancel: &Arc<AtomicBool>) -> Result<ConditionalM3u, NetError> {
         if source.kind != SourceKind::M3uUrl { return Err(NetError::Unsupported("fonte não é M3U por URL".into())); }
-        let (body, meta) = match self.send(&source.url, &RequestOpts::for_source(source), false, prior, MAX_BODY, true)? {
+        let (body, meta) = match self.send(&source.url, &RequestOpts::for_source(source), false, prior, MAX_BODY, true, Some(ResourceKind::M3u))? {
             Fetched::NotModified => return Ok(ConditionalM3u::NotModified),
             Fetched::Body { reader, meta } => (reader, meta),
         };
         let probe = TransferProbe::new(meta.length);
         let body = CancelReader::new(CountingReader::new(body, probe.clone()), Arc::clone(cancel));
+        let m3u_limit = self.cfg.max_decoded.m3u;
         let read = || -> Result<(Vec<u8>, String), NetError> {
-            let mut reader = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
+            let mut reader = maybe_gzip_send(BufReader::new(body), m3u_limit).map_err(|e| map_io(&e))?;
             let mut bytes = Vec::new(); let mut chunk = [0u8; 16 * 1024];
             let mut first = 2166136261u32; let mut second = 0x9e3779b9u32;
             loop {
                 let n = reader.read(&mut chunk).map_err(|e| map_io(&e))?;
                 if n == 0 { break; }
-                if bytes.len().saturating_add(n) > MAX_BODY as usize { return Err(NetError::Unsupported("lista grande demais".into())); }
                 for &b in &chunk[..n] {
                     first = (first ^ u32::from(b)).wrapping_mul(16777619);
                     second = (second ^ (u32::from(b) + 1)).wrapping_mul(2246822519);
@@ -538,7 +570,7 @@ impl HttpClient {
                 "fetch_m3u exige uma fonte M3U por URL".into(),
             ));
         }
-        let body = self.get_bulk(&source.url, opts)?;
+        let body = self.get_bulk_kind(&source.url, opts, ResourceKind::M3u)?;
         let probe = TransferProbe::new(None);
         let body: Box<dyn Read + Send> = Box::new(CountingReader::new(body, probe.clone()));
         let body: Box<dyn Read + Send> = match cancel {
@@ -546,7 +578,7 @@ impl HttpClient {
             None => body,
         };
         let result = (|| -> Result<Vec<u8>, NetError> {
-            let mut r = maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))?;
+            let mut r = maybe_gzip_send(BufReader::new(body), self.cfg.max_decoded.m3u).map_err(|e| map_io(&e))?;
             let mut bytes = Vec::new();
             r.read_to_end(&mut bytes).map_err(|e| map_io(&e))?;
             Ok(bytes)
@@ -568,15 +600,15 @@ impl HttpClient {
         url: &str,
         opts: &RequestOpts,
     ) -> Result<Box<dyn BufRead + Send>, NetError> {
-        let body = self.get_bulk(url, opts)?;
-        maybe_gzip_send(BufReader::new(body)).map_err(|e| map_io(&e))
+        let body = self.get_bulk_kind(url, opts, ResourceKind::Xmltv)?;
+        maybe_gzip_send(BufReader::new(body), self.cfg.max_decoded.xmltv).map_err(|e| map_io(&e))
     }
 
     pub fn fetch_xmltv_conditional(&self, url: &str, opts: &RequestOpts, prior: Option<&RemoteMeta>) -> Result<Fetched, NetError> {
         match self.fetch_xmltv_raw(url, opts, prior, None)? {
             RawXmltv::NotModified => Ok(Fetched::NotModified),
             RawXmltv::Full { reader, meta, .. } | RawXmltv::Resumed { reader, meta, .. } => {
-                Ok(Fetched::Body { reader: decode_xmltv(reader)?, meta })
+                Ok(Fetched::Body { reader: decode_xmltv_with(reader, self.cfg.max_decoded.xmltv)?, meta })
             }
             // Só existe com `resume`, que aqui é sempre `None`.
             RawXmltv::RangeUnusable => Err(NetError::Parse("faixa inesperada".into())),
@@ -598,7 +630,7 @@ impl HttpClient {
             opts.range = Some(format!("bytes={}-", point.offset));
             opts.if_range = Some(point.validator.to_string());
         }
-        let sent = self.send_detailed(url, &opts, false, if resume.is_some() { None } else { prior }, u64::MAX / 2, true)?;
+        let sent = self.send_detailed(url, &opts, false, if resume.is_some() { None } else { prior }, u64::MAX / 2, true, Some(ResourceKind::Xmltv))?;
         if sent.status == 304 {
             return Ok(RawXmltv::NotModified);
         }
@@ -624,6 +656,8 @@ impl HttpClient {
         }
         // br/deflate: decodifica o que sabemos (deflate) ou recusa com mensagem clara; nunca entrega bytes comprimidos ao parser.
         let reader = decode_content_encoding(sent.reader, sent.content_encoding.as_deref())?;
+        // O `deflate` expande depois do teto aplicado em `send_detailed`: teto de novo sobre o texto descomprimido.
+        let reader: Box<dyn Read + Send> = Box::new(LimitReader::new(reader, self.cfg.max_decoded.xmltv));
         Ok(RawXmltv::Full { reader, meta, encoded: sent.encoded })
     }
 }
@@ -698,9 +732,15 @@ fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     (first <= last && last < total).then_some((first, last, total))
 }
 
-/// Detecta gzip pelos bytes mágicos e devolve o texto XML.
+/// Detecta gzip pelos bytes mágicos e devolve o texto XML (teto descomprimido padrão do guia).
 pub fn decode_xmltv(reader: Box<dyn Read + Send>) -> Result<Box<dyn BufRead + Send>, NetError> {
-    maybe_gzip_send(BufReader::new(reader)).map_err(|e| map_io(&e))
+    decode_xmltv_with(reader, DecodedLimits::default().xmltv)
+}
+
+/// Como [`decode_xmltv`], com teto próprio para o texto descomprimido (`NetConfig::max_decoded.xmltv`): passar dele
+/// é `NetError::DecodedTooLarge` na leitura, nunca truncamento.
+pub fn decode_xmltv_with(reader: Box<dyn Read + Send>, max_decoded: u64) -> Result<Box<dyn BufRead + Send>, NetError> {
+    maybe_gzip_send(BufReader::new(reader), max_decoded).map_err(|e| map_io(&e))
 }
 
 /// Leitor que falha assim que o sinalizador de cancelamento é acionado.
@@ -728,13 +768,14 @@ impl<R: Read> Read for CancelReader<R> {
 /// Versão `Send` de `iptv_core::xmltv::maybe_gzip` (a do núcleo não exige `Send`).
 fn maybe_gzip_send<R: BufRead + Send + 'static>(
     mut r: R,
+    max_decoded: u64,
 ) -> std::io::Result<Box<dyn BufRead + Send>> {
     let is_gz = {
         let head = r.fill_buf()?;
         head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b
     };
     if is_gz {
-        Ok(Box::new(BufReader::new(iptv_core::gzip_tolerante::TolerantGzReader::new(r))))
+        Ok(Box::new(BufReader::new(iptv_core::gzip_tolerante::TolerantGzReader::with_limit(r, max_decoded))))
     } else {
         Ok(Box::new(r))
     }

@@ -120,6 +120,15 @@ impl Unpacker {
 /// `sink` (que pode falhar com uma mensagem). Nunca mantém a saída inteira.
 pub fn unpack_stream(
     packed: &[u8],
+    sink: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    unpack_stream_limited(packed, u64::MAX, sink)
+}
+
+/// Como [`unpack_stream`], aplicando um teto máximo de bytes descomprimidos.
+pub fn unpack_stream_limited(
+    packed: &[u8],
+    max_decoded: u64,
     mut sink: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     const STEP: usize = 256 * 1024;
@@ -132,12 +141,17 @@ pub fn unpack_stream(
     };
     if codec == CODEC_STORED {
         // entrada legada: entrega em pedaços, sem cópia
+        let mut total = 0u64;
         for c in body.chunks(STEP * 4) {
+            total = total.saturating_add(c.len() as u64);
+            if total > max_decoded {
+                return Err(iptv_core::limits::DecodedTooLarge { limit: max_decoded }.to_string());
+            }
             sink(c)?;
         }
         return Ok(());
     }
-    let mut dec = MultiGzDecoder::new(body);
+    let mut dec = iptv_core::limits::LimitReader::new(MultiGzDecoder::new(body), max_decoded);
     let mut buf = vec![0u8; STEP];
     loop {
         let n = dec

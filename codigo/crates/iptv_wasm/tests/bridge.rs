@@ -1756,3 +1756,40 @@ fn grade_e_item_nao_montam_versoes_sincronamente_antes_do_prepare_access_step() 
     assert_eq!(e.item(&id_b).unwrap()["pos"], 120);
     assert_eq!(e.version_siblings_of(&id_a), vec![id_b]);
 }
+
+#[test]
+fn series_info_unifica_progresso_de_episodios_por_temporada_e_numero() {
+    let mut e = Engine::new();
+    let list_a = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E01\nhttp://a.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E02\nhttp://a.invalid/s/e2.mp4\n";
+    let list_b = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E01\nhttp://b.invalid/s/e1.mp4\n\
+#EXTINF:-1 group-title=\"Series\",Serie Boa (2020) S01E02\nhttp://b.invalid/s/e2.mp4\n";
+    e.load_m3u("a", list_a.as_bytes(), None).unwrap();
+    e.load_m3u("b", list_b.as_bytes(), None).unwrap();
+    while !e.prepare_access_step(256) {}
+
+    let ser_a = page(&e, "series", "", 0, 10)["items"][0]["id"].as_str().unwrap().to_string();
+    let versions = e.versions(&ser_a).unwrap();
+    let ser_b = versions.as_array().unwrap().iter().find(|v| v["id"] != ser_a).unwrap()["id"].as_str().unwrap().to_string();
+    let eps_a = e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"].as_array().unwrap().clone();
+    let ep_a1 = eps_a[0]["id"].as_str().unwrap().to_string();
+    let ep_a2 = eps_a[1]["id"].as_str().unwrap().to_string();
+
+    e.set_progress(&ep_a1, 210, 1200, 1000);
+    let info_b = e.series_info(&ser_b).unwrap();
+    let eps_b = info_b["seasons"][0]["episodes"].as_array().unwrap();
+    assert_eq!(eps_b[0]["pos"], 210);
+    assert!(eps_b[1]["pos"].is_null());
+
+    // Episódio concluído em SA limpa progresso em andamento de SB e progresso mais recente em SB vence
+    let ep_b2 = eps_b[1]["id"].as_str().unwrap().to_string();
+    e.set_progress(&ep_b2, 300, 1200, 1200);
+    assert_eq!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"], 300);
+    e.set_progress(&ep_a2, 1180, 1200, 1500);
+    let info_b2 = e.series_info(&ser_b).unwrap();
+    assert!(info_b2["seasons"][0]["episodes"][1]["pos"].is_null());
+    e.set_progress(&ep_b2, 90, 1200, 2000);
+    assert_eq!(e.series_info(&ser_a).unwrap()["seasons"][0]["episodes"][1]["pos"], 90);
+}

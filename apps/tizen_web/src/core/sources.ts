@@ -3,7 +3,7 @@
 import type { Core } from './engine';
 import { otherConnections } from './format-memory';
 import { xtreamJsonBatches } from './xtream-batches';
-import type { Net } from './net';
+import { MAX_DECODED_JSON, MAX_DECODED_M3U, type Net } from './net';
 import type { BlobStore, Prefs, Secrets, Store } from './storage';
 import { isPackedBlob, isPackedStore, packBytes, StreamPacker, tick, type PackedBlobStore } from './blobs';
 import { DEFAULT_PREFS, loadPrefs } from './storage';
@@ -1498,6 +1498,7 @@ export class SourceLoader {
           await this.waitUntilIdle();
           await timeAsync('update.download_and_parse', () => this.d.net.fetchStream(applyAltServer(source.url, this.alt(source)), {
             timeoutMs: 60_000, signal: this.d.cancelSignal?.(), userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
+            maxBytes: MAX_DECODED_M3U,
             beforeRead: this.d.beforeNetworkRead, requireStream: this.d.requireNetworkStream,
             onNetworkWait: timingsEnabled() ? ms => { networkWait += ms; } : undefined,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
@@ -1573,6 +1574,7 @@ export class SourceLoader {
         } else {
           bytes = await timeAsync('update.download', () => this.d.net.fetchBytes(applyAltServer(source.url, this.alt(source)), {
             timeoutMs: 60_000, signal: this.d.cancelSignal?.(), userAgent: ua, headers, onResponse: response, allowNotModified: !!valid,
+            maxBytes: MAX_DECODED_M3U,
             onProgress: (loaded, total) => this.status({ phase: 'download', sourceId: id, message: source.name, loaded, total }),
           }));
         }
@@ -1712,8 +1714,8 @@ export class SourceLoader {
       for (const part of XTREAM_PARTS) {
         checkCurrent();
         this.status({ phase: 'download', sourceId: s.id, message: `${s.name} (${part.kind})` });
-        const cats = await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000 });
-        const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000 });
+        const cats = await this.d.net.fetchText(url(part.cats), { userAgent: ua, timeoutMs: 60_000, maxBytes: MAX_DECODED_JSON });
+        const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000, maxBytes: MAX_DECODED_JSON });
         this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
         await nextFrame();
         await this.waitUntilIdle();

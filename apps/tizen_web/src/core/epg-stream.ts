@@ -1,6 +1,6 @@
 /** Download em fluxo de um XMLTV direto para o parser incremental do núcleo (nunca guarda o documento inteiro). */
 import type { EngineApi } from '../types';
-import { cancellation, Net, NetError, type ResponseLike } from './net';
+import { cancellation, MAX_DECODED_XMLTV, Net, NetError, type ResponseLike } from './net';
 import { recordTiming, TimingSamples } from './timings';
 import { tick } from './blobs';
 import { clearPartial, isNoRange, strongValidator, loadPartial, markNoRange, urlFingerprint, PARTIAL_MAX_BYTES, PARTIAL_SEGMENT_BYTES, readPartialSegment, savePartialSegment, type PartialMeta, type PartialStore } from './epg-partial';
@@ -40,6 +40,8 @@ export interface GuideStreamHooks {
   partial?: PartialStore;
   /** Prefixo dos nomes de medição (`epg.` no Worker, `background.epg.` na thread principal). */
   prefix: string;
+  /** Teto descomprimido do guia em bytes (padrão: `MAX_DECODED_XMLTV` = 1 GiB). */
+  maxDecodedBytes?: number;
 }
 export interface GuideStreamResult { unchanged: boolean; meta: GuideHttpMeta; received: number; stats?: { epg_channels: number; kept: number }; reconnects: number; /** Bytes reaproveitados do parcial em disco (retomada entre chamadas). */ resumedBytes?: number }
 
@@ -185,8 +187,9 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
       signal.addEventListener('abort', outer, { once: true });
       let pausedAbort = false;
       const pauseNow = (): never => { pausedAbort = true; connection.abort(); throw new DOMException(PAUSED, 'AbortError'); };
+      const maxBytes = hooks.maxDecodedBytes ?? MAX_DECODED_XMLTV;
       const common = { signal: connection.signal, timeoutMs: 120_000, userAgent: input.userAgent, headers,
-        allowNotModified: resumeAt === 0 && !!input.cached, requireStream: () => true,
+        allowNotModified: resumeAt === 0 && !!input.cached, requireStream: () => true, maxBytes,
         onProgress: hooks.onProgress };
       const onResponse = (res: ResponseLike) => {
         status = res.status;
@@ -226,6 +229,7 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
           if (signal.aborted) throw cancelled();
           if (hooks.isPaused()) { if (rangeMode && !yielding) await hooks.waitResume(); else pauseNow(); }
           const part = chunk.subarray(offset, offset + PUSH_BYTES);
+          if (received + part.length > maxBytes) { parserFailed = true; throw new Error(`epg_too_large: o conteúdo descomprimido passa do limite de ${Math.floor(maxBytes / (1024 * 1024))} MiB`); }
           try { samples.sample(() => raw.epg_stream_push!(part)); } catch (error) { parserFailed = true; throw error; }
           peakWasm = Math.max(peakWasm, raw.epg_memory_bytes?.() ?? 0);
           await keep(part);
@@ -245,10 +249,16 @@ export async function importGuideStream(raw: Raw, net: Net, input: GuideStreamIn
         try {
           await net.fetchStream(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) pauseNow(); }, onResponse, skipBody }, consume);
         } catch (error) {
+          if (error instanceof NetError && error.tooLarge) { parserFailed = true; throw new Error(`epg_too_large: ${error.message}`); }
           if (!(error instanceof NetError) || error.message !== 'fluxo necessário para limitar a rede' || signal.aborted) throw error;
           // Sem corpo em fluxo: faixas curtas, cada uma com sua própria conexão; a pausa só espera entre faixas.
           rangeMode = true;
-          await net.fetchRanges(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) { if (yielding) pauseNow(); await hooks.waitResume(); } }, onResponse, skipBody }, consume);
+          try {
+            await net.fetchRanges(input.url, { ...common, beforeRead: async () => { if (hooks.isPaused()) { if (yielding) pauseNow(); await hooks.waitResume(); } }, onResponse, skipBody }, consume);
+          } catch (rangeErr) {
+            if (rangeErr instanceof NetError && rangeErr.tooLarge) { parserFailed = true; throw new Error(`epg_too_large: ${rangeErr.message}`); }
+            throw rangeErr;
+          }
         }
         break;
       } catch (error) {

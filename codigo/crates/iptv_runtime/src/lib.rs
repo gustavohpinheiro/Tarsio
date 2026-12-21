@@ -852,7 +852,7 @@ impl Runtime {
                     }
                 }
             };
-            let body = iptv_net::decode_xmltv(raw_body).map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
+            let body = iptv_net::decode_xmltv_with(raw_body, http.config().max_decoded.xmltv).map_err(|e| RuntimeError::from_net_cancelable(e, cancel))?;
             let mut r = std::io::BufReader::new(CancelReader::new(body, Arc::clone(cancel)));
             let now = unix_now();
             let offset_secs = i64::from(src.offset_minutes) * 60;
@@ -901,6 +901,10 @@ impl Runtime {
             let stats = parsed.map_err(|e| match e {
                 xmltv::XmltvError::Xml(_) => {
                     RuntimeError::Invalid(iptv_core::epg::epg_err::INVALID_XML.into())
+                }
+                // Bomba de descompressão: erro próprio e claro (nunca guia truncado publicado).
+                xmltv::XmltvError::Io(e) if iptv_core::limits::decoded_too_large(&e).is_some() => {
+                    RuntimeError::Io(iptv_core::epg::epg_err::TOO_LARGE.into())
                 }
                 xmltv::XmltvError::Io(_) => {
                     RuntimeError::Io(iptv_core::epg::epg_err::IO_ERROR.into())

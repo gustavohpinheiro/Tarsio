@@ -527,3 +527,113 @@ fn listas_e_guia_aceitam_content_encoding_estranho_ou_deflate_sobre_texto_puro()
     let err = http_br.fetch_xmltv_conditional(&br_url, &RequestOpts::default(), None).err().unwrap();
     assert!(matches!(err, NetError::Unsupported(ref msg) if msg.contains("br") && msg.contains("gzip e deflate")), "{err:?}");
 }
+
+#[test]
+fn bomba_de_descompressao_por_tipo_de_recurso_falha_com_erro_claro() {
+    use flate2::{write::{DeflateEncoder, GzEncoder, ZlibEncoder}, Compression};
+    use iptv_core::limits::DecodedLimits;
+
+    let enc_gzip = |b: &[u8]| { let mut e = GzEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+    let enc_zlib = |b: &[u8]| { let mut e = ZlibEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+    let enc_raw = |b: &[u8]| { let mut e = DeflateEncoder::new(Vec::new(), Compression::fast()); e.write_all(b).unwrap(); e.finish().unwrap() };
+
+    // Bombas sintéticas geradas em memória (~3 MiB descomprimidos -> poucos KB comprimidos).
+    let xml_bomb = {
+        let mut v = b"<tv>".to_vec();
+        v.extend(std::iter::repeat_n(b' ', 3 * 1024 * 1024));
+        v.extend_from_slice(b"<channel id=\"a\"><display-name>A</display-name></channel></tv>");
+        v
+    };
+    let m3u_bomb = {
+        let mut v = b"#EXTM3U\n#EXTINF:-1,Canal\nhttp://127.0.0.1/live/1\n".to_vec();
+        v.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
+        v
+    };
+    let json_bomb = {
+        let mut v = br#"[{"num":1,"name":"C1","stream_id":1}]"#.to_vec();
+        v.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
+        v
+    };
+    let xml_gz = enc_gzip(&xml_bomb);
+    let xml_zlib = enc_zlib(&xml_bomb);
+    let xml_raw = enc_raw(&xml_bomb);
+    let m3u_gz = enc_gzip(&m3u_bomb);
+    let json_gz = enc_gzip(&json_bomb);
+    let small_xml_gz = enc_gzip(b"<tv><channel id=\"a\"><display-name>A</display-name></channel></tv>");
+    let small_m3u_gz = enc_gzip(b"#EXTM3U\n#EXTINF:-1,Canal\nhttp://127.0.0.1/live/1\n");
+    assert!(xml_gz.len() < 32 * 1024 && m3u_gz.len() < 32 * 1024 && json_gz.len() < 32 * 1024);
+
+    let s = TestServer::start(move |url, _, _| {
+        if url.starts_with("/epg.xml.gz") {
+            (200, xml_gz.clone(), vec![])
+        } else if url.starts_with("/epg-ce-gz") {
+            (200, xml_gz.clone(), vec![("Content-Encoding".into(), "gzip".into())])
+        } else if url.starts_with("/epg-ce-zlib") {
+            (200, xml_zlib.clone(), vec![("Content-Encoding".into(), "deflate".into())])
+        } else if url.starts_with("/epg-ce-raw") {
+            (200, xml_raw.clone(), vec![("Content-Encoding".into(), "deflate".into())])
+        } else if url.starts_with("/epg-ok") {
+            (200, small_xml_gz.clone(), vec![])
+        } else if url.starts_with("/m3u-ce-gz") {
+            (200, m3u_gz.clone(), vec![("Content-Encoding".into(), "gzip".into())])
+        } else if url.starts_with("/m3u.gz") {
+            (200, m3u_gz.clone(), vec![])
+        } else if url.starts_with("/m3u-ok") {
+            (200, small_m3u_gz.clone(), vec![])
+        } else {
+            (200, json_gz.clone(), vec![("Content-Encoding".into(), "gzip".into())])
+        }
+    });
+
+    let cfg = NetConfig {
+        timeout: Duration::from_secs(60),
+        idle_timeout: Duration::from_secs(60),
+        max_decoded: DecodedLimits {
+            xmltv: 2 * 1024 * 1024,
+            m3u: 1024 * 1024,
+            json: 1024 * 1024,
+        },
+        ..NetConfig::default()
+    };
+
+    // Guia XMLTV: `.xml.gz`, `Content-Encoding: gzip`, `deflate` zlib e `deflate` puro.
+    let xml_src = src(SourceKind::M3uUrl, s.url("/epg-ok"));
+    let http = HttpClient::new(std::slice::from_ref(&xml_src), cfg.clone());
+    for path in ["/epg.xml.gz", "/epg-ce-gz"] {
+        let mut r = http.fetch_xmltv(&s.url(path)).unwrap();
+        let err = r.read_to_string(&mut String::new()).unwrap_err();
+        let ne = iptv_core::limits::decoded_too_large(&err).expect("DecodedTooLarge");
+        assert_eq!(ne.limit, 2 * 1024 * 1024, "{path}");
+    }
+    for path in ["/epg-ce-zlib", "/epg-ce-raw"] {
+        let iptv_net::Fetched::Body { mut reader, .. } = http.fetch_xmltv_conditional(&s.url(path), &RequestOpts::default(), None).unwrap() else {
+            panic!("esperava corpo para {path}");
+        };
+        let err = reader.read_to_string(&mut String::new()).unwrap_err();
+        let ne = iptv_core::limits::decoded_too_large(&err).expect("DecodedTooLarge");
+        assert_eq!(ne.limit, 2 * 1024 * 1024, "{path}");
+    }
+    let mut ok_xml = String::new();
+    http.fetch_xmltv(&s.url("/epg-ok")).unwrap().read_to_string(&mut ok_xml).unwrap();
+    assert!(ok_xml.contains("<channel id=\"a\">"));
+
+    // Lista M3U: `Content-Encoding: gzip` e `.m3u.gz` (direto e condicional).
+    for path in ["/m3u-ce-gz", "/m3u.gz"] {
+        let m3u_src = src(SourceKind::M3uUrl, s.url(path));
+        let http_m = HttpClient::new(std::slice::from_ref(&m3u_src), cfg.clone());
+        let err = http_m.fetch_m3u(&m3u_src).err().unwrap();
+        assert_eq!(err, NetError::DecodedTooLarge { limit_mib: 1 }, "{path}");
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let err_cond = http_m.fetch_m3u_conditional(&m3u_src, None, &cancel).err().unwrap();
+        assert_eq!(err_cond, NetError::DecodedTooLarge { limit_mib: 1 }, "cond {path}");
+    }
+    let m3u_ok_src = src(SourceKind::M3uUrl, s.url("/m3u-ok"));
+    assert_eq!(HttpClient::new(std::slice::from_ref(&m3u_ok_src), cfg.clone()).fetch_m3u(&m3u_ok_src).unwrap().entries.len(), 1);
+
+    // JSON Xtream: `Content-Encoding: gzip`.
+    let xt_src = src(SourceKind::Xtream, s.url("/"));
+    let http_x = HttpClient::new(std::slice::from_ref(&xt_src), cfg);
+    let xt = XtreamClient::new(&http_x, &xt_src, "p").unwrap();
+    let err = xt.vod_streams(None).err().unwrap();
+    assert_eq!(err, NetError::DecodedTooLarge { limit_mib: 1 });
+}

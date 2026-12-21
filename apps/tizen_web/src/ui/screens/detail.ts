@@ -785,11 +785,12 @@ export class DetailScreen implements Screen {
   /** Atualiza só o que o assistir muda: contagem por temporada e marcas das linhas visíveis. */
   private refreshSeriesProgress(): void {
     const seasons = this.seasonList();
+    this.ctx.resume.rememberEpisodes?.(this.item.id, seasons);
     this.seasonIdx = Math.min(this.seasonIdx, seasons.length - 1);
     seasons.forEach((s, i) => {
       const sub = this.seasonRowEls[i]?.querySelector('.season-sub');
       if (!sub) return;
-      const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
+      const done = s.episodes.filter((e) => this.ctx.resume.isEpisodeWatched ? this.ctx.resume.isEpisodeWatched(this.item.id, e.season || s.season, e.number ?? 0, e.id) : this.ctx.resume.isWatched(e.id)).length;
       sub.textContent = done === 0 ? tr('detail.season_eps', s.episodes.length) : done >= s.episodes.length ? tr('detail.season_done') : tr('detail.season_seen', done, s.episodes.length);
     });
     const active = seasons[this.seasonIdx];
@@ -849,8 +850,11 @@ export class DetailScreen implements Screen {
         );
         el.appendChild(textCol);
 
-        const r = this.ctx.resume.get(e.id);
-        if (this.ctx.resume.isWatched(e.id)) el.appendChild(h('span', { class: 'ok-mark', text: '✓' }));
+        const epSeason = e.season || seasonNum;
+        const epNum = e.number ?? 0;
+        const r = this.ctx.resume.episodeEntry ? this.ctx.resume.episodeEntry(this.item.id, epSeason, epNum, e.id) : this.ctx.resume.get(e.id);
+        const epWatched = this.ctx.resume.isEpisodeWatched ? this.ctx.resume.isEpisodeWatched(this.item.id, epSeason, epNum, e.id) : this.ctx.resume.isWatched(e.id);
+        if (epWatched) el.appendChild(h('span', { class: 'ok-mark', text: '✓' }));
         else if (r && r.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((r.pos / r.dur) * 100)}%` }));
         else if (e.pos && e.dur) el.appendChild(h('span', { class: 'sub', text: `${Math.round((e.pos / e.dur) * 100)}%` }));
       },
@@ -912,11 +916,12 @@ export class DetailScreen implements Screen {
     const activeSeason = seasons[this.seasonIdx];
 
     const sl = h('div', { class: 'detail-seasons-col' }, h('div', { class: 'col-title', text: tr('detail.seasons') }));
+    this.ctx.resume.rememberEpisodes?.(this.item.id, seasons);
     const total = seasons.reduce((n, s) => n + s.episodes.length, 0);
     this.ctx.resume.setSeriesTotal(this.item.id, total);
     this.seasonRowEls = [];
     seasons.forEach((s, i) => {
-      const done = s.episodes.filter((e) => this.ctx.resume.isWatched(e.id)).length;
+      const done = s.episodes.filter((e) => this.ctx.resume.isEpisodeWatched ? this.ctx.resume.isEpisodeWatched(this.item.id, e.season || s.season, e.number ?? 0, e.id) : this.ctx.resume.isWatched(e.id)).length;
       const row = h(
         'div',
         { class: 'row focusable season-row', style: { height: '76px' } },
@@ -1064,7 +1069,11 @@ export class DetailScreen implements Screen {
     } else if (k === 'yellow') {
       const e = this.episodes[ev.focusIndex];
       if (e) {
-        this.ctx.resume.setWatched(e.id, !this.ctx.resume.isWatched(e.id));
+        const epSeason = e.season || seasons[this.seasonIdx].season;
+        const epNum = e.number ?? 0;
+        const watched = this.ctx.resume.isEpisodeWatched ? this.ctx.resume.isEpisodeWatched(this.item.id, epSeason, epNum, e.id) : this.ctx.resume.isWatched(e.id);
+        if (this.ctx.resume.setEpisodeWatched) this.ctx.resume.setEpisodeWatched(this.item.id, epSeason, epNum, e.id, !watched);
+        else this.ctx.resume.setWatched(e.id, !watched);
         this.switchSeason(this.seasonIdx, false);
         const curEl = this.epColEl;
         if (curEl) {

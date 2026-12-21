@@ -449,7 +449,14 @@ export class PlaybackController implements PlayerPort {
     const sid = e?.seriesId ?? seriesIdOfEpisode(id, (s) => this.d.core.item(s) !== null);
     if (!sid) return null;
     const info = this.d.core.seriesInfo(sid);
-    return info?.seasons ? nextEpisode(info.seasons, id, (x) => this.d.resume.isWatched(x)) : null;
+    if (!info?.seasons) return null;
+    this.d.resume.rememberEpisodes?.(sid, info.seasons);
+    const byId = new Map<string, [number, number]>();
+    for (const s of info.seasons) for (const ep of s.episodes) byId.set(ep.id, [ep.season || s.season, ep.number ?? 0]);
+    return nextEpisode(info.seasons, id, (x) => {
+      const c = byId.get(x);
+      return this.d.resume.isEpisodeWatched ? this.d.resume.isEpisodeWatched(sid, c?.[0] ?? 0, c?.[1] ?? 0, x) : this.d.resume.isWatched(x);
+    });
   }
 
   /**

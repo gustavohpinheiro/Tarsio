@@ -593,3 +593,31 @@ fn parcial_nao_ganha_vida_nova_a_cada_falha_sem_bytes() {
     assert_eq!(after["saved_at"].as_i64().unwrap(), created, "falha sem bytes novos não renova a validade");
     assert_eq!(after["bytes"], value["bytes"]);
 }
+
+#[test]
+fn bomba_de_descompressao_no_guia_nao_publica_nada_e_devolve_epg_too_large() {
+    use iptv_core::limits::DecodedLimits;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = NetConfig {
+        timeout: Duration::from_secs(10),
+        connect_timeout: Duration::from_secs(5),
+        body_timeout: Duration::from_secs(10),
+        idle_timeout: Duration::from_secs(10),
+        max_decoded: DecodedLimits { xmltv: 1024 * 1024, m3u: 1024 * 1024, json: 1024 * 1024 },
+        ..NetConfig::default()
+    };
+    let rt = Runtime::open(&Runtime::db_path_in(dir.path()), Arc::new(MemorySecretStore::new()), cfg).unwrap();
+    let mut big = b"<tv><channel id=\"c0\"><display-name>Canal 0</display-name></channel>".to_vec();
+    big.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
+    big.extend_from_slice(b"</tv>");
+    let gz_bomb = gzip(&big);
+    assert!(gz_bomb.len() < 32 * 1024);
+    let guide = start(gz_bomb, false);
+    let id = add(&rt, &guide.url);
+    guide.open_gate();
+    let err = rt.import_epg_source_blocking(&id, &Arc::new(AtomicBool::new(false))).unwrap_err();
+    assert!(matches!(err, RuntimeError::Io(ref code) if code == iptv_core::epg::epg_err::TOO_LARGE), "{err:?}");
+    let src = rt.read(|st| st.epg_source(&id).unwrap().unwrap());
+    assert_eq!(src.channel_count, 0);
+    assert_eq!(src.programme_count, 0);
+}
