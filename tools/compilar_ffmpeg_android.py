@@ -195,6 +195,11 @@ def achar_ndk(raiz: Path, ndk_arg: Path | None) -> Path:
             candidatos.extend(sorted(ndk_base.iterdir(), reverse=True))
     for cand in candidatos:
         if (cand / "toolchains" / "llvm" / "prebuilt").is_dir():
+            if cand.name != NDK_VERSION_PADRAO:
+                print(
+                    f"AVISO: usando Android NDK '{cand.name}' diferente do esperado '{NDK_VERSION_PADRAO}'.",
+                    file=sys.stderr,
+                )
             return cand
     raise RuntimeError(
         "Android NDK não encontrado; defina ANDROID_NDK_HOME, ANDROID_HOME ou passe --ndk-dir"
@@ -223,12 +228,11 @@ def caminho_posix(p: Path, bash_exe: Path) -> str:
     s = p.resolve().as_posix()
     if os.name != "nt":
         return s
-    # Converte C:/... para /c/... (aceito por MSYS2 e Git Bash).
+    # Converte C:/... para /c/... (formato POSIX do MSYS2).
     if len(s) >= 2 and s[1] == ":":
         drive = s[0].lower()
         rest = s[2:]
-        if "msys" in bash_exe.as_posix().lower() or "git" in bash_exe.as_posix().lower():
-            return f"/{drive}{rest}"
+        return f"/{drive}{rest}"
     return s
 
 
@@ -237,16 +241,24 @@ def achar_bash_e_path() -> tuple[Path, list[Path]]:
         bash = shutil.which("bash")
         if not bash:
             raise RuntimeError("bash não encontrado no PATH")
+        if not shutil.which("make"):
+            raise RuntimeError("make não encontrado no PATH")
         return Path(bash), []
-    candidatos = [
-        (Path(r"C:\msys64\usr\bin\bash.exe"), [Path(r"C:\msys64\usr\bin")]),
-        (Path(r"C:\Program Files\Git\bin\bash.exe"), [Path(r"C:\Program Files\Git\usr\bin"), Path(r"C:\Program Files\Git\bin")]),
-        (Path(r"C:\Program Files\Git\usr\bin\bash.exe"), [Path(r"C:\Program Files\Git\usr\bin"), Path(r"C:\Program Files\Git\bin")]),
-    ]
-    for bash, extras in candidatos:
-        if bash.is_file():
-            return bash, [d for d in extras if d.is_dir()]
-    raise RuntimeError("nenhum bash POSIX (MSYS2 ou Git Bash) encontrado no Windows")
+    candidatos: list[Path] = []
+    msys_env = os.environ.get("MSYS2_DIR", "").strip()
+    if msys_env:
+        candidatos.append(Path(msys_env) / "usr" / "bin")
+    candidatos.append(Path(r"C:\msys64\usr\bin"))
+    for usr_bin in candidatos:
+        bash = usr_bin / "bash.exe"
+        make = usr_bin / "make.exe"
+        if bash.is_file() and make.is_file():
+            return bash, [usr_bin]
+    raise RuntimeError(
+        "MSYS2 com 'make' não encontrado no Windows (esperado C:\\msys64\\usr\\bin\\bash.exe e make.exe; "
+        "defina MSYS2_DIR se instalado em outra pasta). O Git Bash não inclui 'make'. "
+        "Instale o MSYS2 e o pacote 'make' (pacman -S make)."
+    )
 
 
 def rodar_bash(bash: Path, extra_paths: list[Path], cwd: Path, script: str, tmp_dir: Path | None = None) -> None:

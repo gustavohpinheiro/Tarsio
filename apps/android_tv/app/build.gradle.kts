@@ -259,7 +259,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.tv:tv-material:1.0.0")
 
-    val media3 = "1.5.1"
+    val media3 = providers.gradleProperty("tarsio.media3Version").get()
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     implementation("androidx.media3:media3-exoplayer-dash:$media3")

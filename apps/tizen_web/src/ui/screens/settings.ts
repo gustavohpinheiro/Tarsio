@@ -8,6 +8,7 @@ import { normalizeAltServer } from '../../core/altserver';
 import { applyEdit, editFields } from '../../core/source-edit';
 import { diagnosticKey } from '../../core/errors';
 import { isTizen } from '../../core/platform';
+import { isAndroidShell } from '../../core/net';
 import { exportPlayerPrefs, importPlayerPrefs, randomSalt, readBlobArrayBuffer, REFRESH_ON_OPEN, type Secrets } from '../../core/storage';
 import type { Ctx } from '../ctx';
 import { EQ_PRESETS, GAIN_STEPS, NORMALIZATIONS, type AudioPrefs } from '../../core/audio';
@@ -111,6 +112,38 @@ export function scrollPositionForFocus(scrollTop: number, height: number, top: n
 export function scrollbarMetrics(height: number, total: number, scrollTop: number): { size: number; top: number } {
   const size = total > height ? Math.max(20, height * height / total) : height;
   return { size, top: total > height ? scrollTop / (total - height) * (height - size) : 0 };
+}
+
+/** Linhas da seção Sobre; o crédito do FFmpeg entra somente no casco Android. */
+export function aboutRows(
+  counts: { live: number; vod: number; series: number },
+  clearCache: () => void,
+): Row[] {
+  const rows: Row[] = [
+    { label: tr('set.version', APP_VERSION) },
+    { label: tr('home.counts', counts) },
+    { label: tr('set.copyright'), note: true },
+  ];
+  if (isAndroidShell()) rows.push({ label: tr('ffmpeg.about'), note: true });
+  rows.push(
+    { label: tr('set.clear_cache'), run: clearCache },
+    { label: tr('imdb.attribution'), note: true },
+    { label: tr('imdb.noncommercial'), note: true },
+    {
+      label: tr('tmdb.attribution'),
+      value: tr('tmdb.link_hint'),
+      logo: tmdbLogoUrl,
+      run: () => {
+        try {
+          window.open(TMDB_SITE, '_blank', 'noopener');
+        } catch {
+          /* sem navegador (TV): o endereço fica visível ao lado */
+        }
+      },
+    },
+    { label: tr('voice.about'), note: true },
+  );
+  return rows;
 }
 
 export class SettingsScreen extends MainScreen {
@@ -973,28 +1006,7 @@ export class SettingsScreen extends MainScreen {
         break;
       }
       case 'about': {
-        rows.push({ label: tr('set.version', APP_VERSION) });
-        rows.push({
-          label: tr('home.counts', { live: snap.counts.live, vod: snap.counts.vod, series: snap.counts.series }),
-        });
-        rows.push({ label: tr('set.copyright'), note: true });
-        rows.push({ label: tr('ffmpeg.about'), note: true });
-        rows.push({ label: tr('set.clear_cache'), run: () => this.clearCache() });
-        rows.push({ label: tr('imdb.attribution'), note: true });
-        rows.push({ label: tr('imdb.noncommercial'), note: true });
-        rows.push({
-          label: tr('tmdb.attribution'),
-          value: tr('tmdb.link_hint'),
-          logo: tmdbLogoUrl,
-          run: () => {
-            try {
-              window.open(TMDB_SITE, '_blank', 'noopener');
-            } catch {
-              /* sem navegador (TV): o endereço fica visível ao lado */
-            }
-          },
-        });
-        rows.push({ label: tr('voice.about'), note: true });
+        rows.push(...aboutRows(snap.counts, () => this.clearCache()));
         break;
       }
     }

@@ -12,15 +12,18 @@ App Android TV (também instala em telefone/tablet) sobre o núcleo Rust do proj
 
 - JDK 17 (`JAVA_HOME`)
 - Android SDK (`ANDROID_HOME`, ou `sdk.dir` em `local.properties`) com platform 35, build-tools 34/35 e NDK 26.1.10909125
+- No Windows: **MSYS2** (`C:\msys64` ou `MSYS2_DIR`) com o pacote **`make`** (`pacman -S make`) para compilar o FFmpeg LGPL (`tools/compilar_ffmpeg_android.py`); o Git Bash não inclui `make` e não é suficiente
 - Rust estável com os alvos `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` e `cargo install cargo-ndk --locked`
 
 ## Build
 
 ```
 cd apps/android_tv
-./gradlew assembleDebug          # compila o Rust (4 ABIs), gera os bindings Kotlin e os APKs `gms` e `foss`
+./gradlew assembleDebug          # compila o Rust (4 ABIs), o FFmpeg LGPL (4 ABIs), os bindings Kotlin e os APKs `gms` e `foss`
 ./gradlew testDebugUnitTest      # testes JVM/Robolectric nos dois flavors
 ```
+
+No **primeiro build** (sem cache do FFmpeg), a compilação cruzada do FFmpeg 6.0.1 para as 4 ABIs no Windows/MSYS2 leva cerca de **70–75 minutos** (a maior parte no `./configure` sob MSYS2). Depois de concluída, as bibliotecas ficam em `~/.cache/tarsio/ffmpeg-android/` e os builds seguintes (inclusive com `--offline`) reaproveitam o cache em cerca de **1 segundo**.
 
 Para rodar `./gradlew testDebugUnitTest assembleDebug --offline` numa máquina nova, execute `./gradlew testDebugUnitTest assembleDebug` (ou `python ../../tools/compilar_ffmpeg_android.py`) uma vez com rede (sem `--offline`) para popular o cache do Gradle (dependências do Media3/Google e `lint-gradle`), o cache do FFmpeg (`~/.cache/tarsio/ffmpeg-android/` com `ffmpeg-6.0.1.tar.xz` e as bibliotecas compiladas `libffmpegJNI.so` das 4 ABIs) e o jar do Robolectric em `~/.m2/repository/org/robolectric/android-all-instrumented/`. Quando `--offline` é passado ao Gradle e esses caches existem, a tarefa `:decoder_ffmpeg:compilarFfmpegLgpl` roda com `--sem-rede` reaproveitando o cache local e o `build.gradle.kts` ativa `robolectric.offline=true` com `robolectric.dependency.dir` apontando para a pasta do jar local.
 

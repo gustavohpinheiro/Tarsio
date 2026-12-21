@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import ast
 import collections
+import hashlib
 import json
 import re
 import subprocess
@@ -110,12 +111,55 @@ def item_licenca_ok(nome: str, expr: str) -> bool:
 
 
 def media3_versao(raiz: Path = RAIZ) -> str:
-    """Versão do Media3 declarada em `apps/android_tv/app/build.gradle.kts`."""
-    gradle = raiz / "apps" / "android_tv" / "app" / "build.gradle.kts"
-    m = re.search(r'val\s+media3\s*=\s*"([0-9][0-9A-Za-z.+_-]*)"', gradle.read_text(encoding="utf-8"))
+    """Versão única do Media3 declarada em `apps/android_tv/gradle.properties`."""
+    props = raiz / "apps" / "android_tv" / "gradle.properties"
+    if not props.is_file():
+        raise SystemExit(f"gradle.properties ausente: {props}")
+    m = re.search(r"^\s*tarsio\.media3Version\s*=\s*([0-9][0-9A-Za-z.+_-]*)\s*$", props.read_text(encoding="utf-8"), re.MULTILINE)
     if not m:
-        raise SystemExit(f"val media3 não encontrado em {gradle}")
+        raise SystemExit(f"tarsio.media3Version não encontrado em {props}")
     return m.group(1)
+
+
+def verificar_fontes_media3(raiz: Path = RAIZ) -> list[str]:
+    """Confere que app, decoder_ffmpeg e fontes copiados usam a mesma `tarsio.media3Version`."""
+    erros: list[str] = []
+    esperada = media3_versao(raiz)
+    for rel in ("apps/android_tv/app/build.gradle.kts", "apps/android_tv/decoder_ffmpeg/build.gradle.kts"):
+        arq = raiz / rel
+        if not arq.is_file():
+            erros.append(f"arquivo Gradle ausente: {arq}")
+            continue
+        txt = arq.read_text(encoding="utf-8")
+        if 'gradleProperty("tarsio.media3Version")' not in txt:
+            erros.append(f"{arq}: deve ler tarsio.media3Version de gradle.properties")
+    manifesto = raiz / "apps" / "android_tv" / "decoder_ffmpeg" / "MEDIA3_SOURCE.json"
+    if not manifesto.is_file():
+        erros.append(f"manifesto de fontes Media3 ausente: {manifesto}")
+        return erros
+    try:
+        dados = json.loads(manifesto.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        erros.append(f"{manifesto}: JSON inválido: {e}")
+        return erros
+    if dados.get("version") != esperada:
+        erros.append(
+            f"{manifesto}: versão dos fontes copiados ({dados.get('version')}) != tarsio.media3Version ({esperada})"
+        )
+    dec_dir = manifesto.parent
+    arquivos = dados.get("files") or {}
+    if not arquivos:
+        erros.append(f"{manifesto}: lista files vazia")
+    for rel, sha_esp in arquivos.items():
+        p = dec_dir / rel
+        if not p.is_file():
+            erros.append(f"{manifesto}: arquivo ausente: {rel}")
+            continue
+        norm = p.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+        obt = hashlib.sha256(norm).hexdigest()
+        if obt != sha_esp:
+            erros.append(f"{manifesto}: SHA-256 divergente em {rel} ({obt} != {sha_esp})")
+    return erros
 
 
 def verificar_conformidade_gms_sem_gpl(raiz: Path = RAIZ) -> list[str]:
@@ -332,6 +376,12 @@ def gerar() -> str:
     if erros_gms:
         print("CONFORMIDADE LGPL/GMS FALHOU:", file=sys.stderr)
         for err in erros_gms:
+            print(f"  {err}", file=sys.stderr)
+        raise SystemExit(2)
+    erros_m3 = verificar_fontes_media3(RAIZ)
+    if erros_m3:
+        print("CONFORMIDADE DE VERSÃO MEDIA3 FALHOU:", file=sys.stderr)
+        for err in erros_m3:
             print(f"  {err}", file=sys.stderr)
         raise SystemExit(2)
     return (CABECALHO

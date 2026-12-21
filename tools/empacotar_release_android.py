@@ -6,8 +6,10 @@ Uso:
         [--fonte-ffmpeg CAMINHO] [--cache-fontes PASTA] [--sem-rede]
 
 Para cumprir a LGPL-2.1-or-later do FFmpeg (oferta de fonte correspondente e possibilidade de
-recompilar/trocar a biblioteca dinâmica `libffmpegJNI.so`), arquiva junto dos APKs/AABs:
+recompilar/trocar a biblioteca dinâmica `libffmpegJNI.so`, LGPL-2.1 §6), arquiva junto dos APKs/AABs:
   - `source/ffmpeg-<versao>.tar.xz` (tarball oficial conferido pelo SHA-256 fixo)
+  - `source/COPYING.LGPLv2.1` (texto da licença LGPL-2.1 extraído do tarball oficial)
+  - `source/ffmpeg_jni.cc` (ponte JNI Media3 `decoder_ffmpeg` necessária para religar `libffmpegJNI.so`)
   - `source/compilar_ffmpeg_android.py` (script de compilação usado no projeto)
   - `source/BUILD_FFMPEG.txt` (instruções de recompilação e troca da `.so`)
   - `THIRD_PARTY_NOTICES.md`, `LICENSE`, `SOURCE_OFFER.txt` e `SHA256SUMS.txt`.
@@ -147,41 +149,64 @@ def pode_limpar_destino(destino: Path, raiz: Path) -> bool:
     )
 
 
+def extrair_lgpl_do_tarball(tarball: Path, destino: Path) -> Path:
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tarball, "r:*") as tf:
+        membro = next(
+            (m for m in tf.getmembers() if m.isfile() and m.name.rsplit("/", 1)[-1] == "COPYING.LGPLv2.1"),
+            None,
+        )
+        if membro is None:
+            raise RuntimeError(f"COPYING.LGPLv2.1 não encontrado dentro de {tarball.name}")
+        stream = tf.extractfile(membro)
+        if stream is None:
+            raise RuntimeError(f"falha ao extrair COPYING.LGPLv2.1 de {tarball.name}")
+        with stream, destino.open("wb") as out:
+            shutil.copyfileobj(stream, out)
+    return destino
+
+
 def instrucoes_ffmpeg_lgpl(media3_ver: str) -> str:
     return "\n".join([
         f"FFmpeg {cfa.FFMPEG_VERSION} (LGPL-2.1-or-later) — Build & Relink Instructions",
         "=" * 68,
         "",
         f"Component: FFmpeg {cfa.FFMPEG_VERSION} ({cfa.FFMPEG_LICENSE})",
+        f"License Text: source/COPYING.LGPLv2.1",
         f"Tarball: source/{cfa.FFMPEG_TARBALL}",
         f"Expected SHA-256: {cfa.FFMPEG_SHA256}",
         f"Media3 Extension: :decoder_ffmpeg ({media3_ver}, Apache-2.0)",
+        "Media3 JNI Source: source/ffmpeg_jni.cc",
         "Dynamic JNI Library: lib/<abi>/libffmpegJNI.so (armeabi-v7a, arm64-v8a, x86, x86_64)",
         "",
         "1. Prerequisites:",
         "   - Python 3.10+",
         f"   - Android NDK {cfa.NDK_VERSION_PADRAO} (or compatible LLVM NDK)",
-        "   - POSIX bash + make (on Windows: MSYS2 or Git Bash)",
+        "   - POSIX bash + make (on Windows: MSYS2 with 'make'; Git Bash does not include make)",
         "",
         "2. Verify tarball integrity:",
         f"   sha256sum source/{cfa.FFMPEG_TARBALL}",
         f"   # Must match: {cfa.FFMPEG_SHA256}",
         "",
-        "3. Rebuild libffmpegJNI.so with the included script:",
-        "   Copy or place the tarball into the cache directory and run:",
-        "   python source/compilar_ffmpeg_android.py --ndk-dir <PATH_TO_NDK> --jni-src <PATH_TO_ffmpeg_jni.cc> --destino ./out_jniLibs --sem-rede",
+        "3. Rebuild libffmpegJNI.so standalone from this release package (LGPL-2.1 §6):",
+        "   Using the archived tarball, JNI bridge (source/ffmpeg_jni.cc) and build script:",
+        f"   mkdir -p ~/.cache/tarsio/ffmpeg-android && cp source/{cfa.FFMPEG_TARBALL} ~/.cache/tarsio/ffmpeg-android/",
+        "   python source/compilar_ffmpeg_android.py --ndk-dir <PATH_TO_NDK> --jni-src source/ffmpeg_jni.cc --destino ./out_jniLibs --sem-rede",
         "   (Or inside the Tarsio source repository: python tools/compilar_ffmpeg_android.py)",
         "",
         "   The script configures FFmpeg with --disable-everything, --disable-programs, --disable-network,",
         f"   audio decoders ({', '.join(cfa.DECODERS)}), and without GPL/nonfree/version3 options.",
-        "   It links libavcodec.a, libswresample.a, libavutil.a and ffmpeg_jni.cc into a 16 KB-aligned",
+        "   It links libavcodec.a, libswresample.a, libavutil.a and source/ffmpeg_jni.cc into a 16 KB-aligned",
         "   shared library `libffmpegJNI.so` per ABI.",
         "",
         "4. Replace the shared library in an APK/AAB (LGPL-2.1 relinking):",
         "   - Inside the Tarsio source tree: rebuild `:app` after updating `decoder_ffmpeg` or placing",
         "     custom `libffmpegJNI.so` files under the Gradle jniLibs output.",
-        "   - Directly in an unsigned/re-signable APK: replace `lib/<abi>/libffmpegJNI.so` with your",
-        "     rebuilt library (using zipalign -p 4 and apksigner to re-sign).",
+        "   - Directly in an APK: replace `lib/<abi>/libffmpegJNI.so` with your rebuilt library",
+        "     (using zipalign -p 4 and apksigner to re-sign).",
+        "",
+        "5. License:",
+        "   See source/COPYING.LGPLv2.1 for the full GNU Lesser General Public License v2.1 text.",
         "",
     ])
 
@@ -195,6 +220,7 @@ def empacotar_release(
     fonte_ffmpeg: Path | None = None,
     cache_fontes: Path | None = None,
     sem_rede: bool = False,
+    jni_src: Path | None = None,
 ) -> Path:
     if not pular_build:
         rodar_gradle_release(raiz, offline=offline)
@@ -203,10 +229,13 @@ def empacotar_release(
     if not artefatos:
         raise RuntimeError(f"nenhum APK/AAB de release encontrado em {outputs_dir}")
 
-    media3_ver = gtp.media3_versao(raiz) if (raiz / "apps" / "android_tv" / "app" / "build.gradle.kts").is_file() else "1.5.1"
+    media3_ver = gtp.media3_versao(raiz) if (raiz / "apps" / "android_tv" / "gradle.properties").is_file() else "1.5.1"
     script_compilar = raiz / "tools" / "compilar_ffmpeg_android.py"
     if not script_compilar.is_file():
         script_compilar = Path(__file__).resolve().parent / "compilar_ffmpeg_android.py"
+    jni_origem = jni_src or cfa.jni_source_padrao(raiz)
+    if not jni_origem.is_file():
+        raise RuntimeError(f"arquivo JNI não encontrado para arquivar no release: {jni_origem}")
 
     if destino.exists():
         if not destino.is_dir():
@@ -239,24 +268,31 @@ def empacotar_release(
         cache_fontes,
         sem_rede,
     )
+    lgpl_dst = extrair_lgpl_do_tarball(ffmpeg_tar, fontes_dir / "COPYING.LGPLv2.1")
+    jni_dst = fontes_dir / "ffmpeg_jni.cc"
+    shutil.copy2(jni_origem, jni_dst)
     script_dst = fontes_dir / "compilar_ffmpeg_android.py"
     shutil.copy2(script_compilar, script_dst)
 
     build_txt = fontes_dir / "BUILD_FFMPEG.txt"
     build_txt.write_text(instrucoes_ffmpeg_lgpl(media3_ver), encoding="utf-8", newline="\n")
-    copiados.extend([ffmpeg_tar, script_dst, build_txt])
+    copiados.extend([ffmpeg_tar, lgpl_dst, jni_dst, script_dst, build_txt])
 
     oferta = destino / "SOURCE_OFFER.txt"
     oferta.write_text(
         "\n".join([
             f"Component: FFmpeg {cfa.FFMPEG_VERSION} (dynamically linked as libffmpegJNI.so)",
-            f"License: {cfa.FFMPEG_LICENSE}",
+            f"License: {cfa.FFMPEG_LICENSE} (text in source/{lgpl_dst.name})",
             f"Media3 Extension: :decoder_ffmpeg {media3_ver} (Apache-2.0)",
             f"Official Source URL: {cfa.FFMPEG_URLS[0]}",
             f"Tarball SHA-256: {cfa.FFMPEG_SHA256}",
-            f"Archived Source & Build Files: source/{ffmpeg_tar.name}, source/{script_dst.name}, source/{build_txt.name}",
+            "Archived Source & Build Files: "
+            + ", ".join(
+                f"source/{p.name}" for p in (ffmpeg_tar, lgpl_dst, jni_dst, script_dst, build_txt)
+            ),
             "Relinking Notice: FFmpeg is dynamically loaded as libffmpegJNI.so; users may rebuild and replace",
-            "libffmpegJNI.so using the archived source tarball, build script, and instructions in source/BUILD_FFMPEG.txt.",
+            "libffmpegJNI.so standalone using the archived source tarball, source/ffmpeg_jni.cc, build script,",
+            "and instructions in source/BUILD_FFMPEG.txt (LGPL-2.1 §6).",
             "",
         ]),
         encoding="utf-8",
@@ -275,7 +311,7 @@ def empacotar_release(
 def main(argv: list[str] | None = None) -> int:
     raiz = gtp.RAIZ
     ap = argparse.ArgumentParser(
-        description="Empacota APKs/AABs de release junto do tarball, script e instruções LGPL do FFmpeg."
+        description="Empacota APKs/AABs de release junto do tarball, script, JNI e instruções LGPL do FFmpeg."
     )
     ap.add_argument("--outputs-dir", type=Path, default=raiz / "apps" / "android_tv" / "app" / "build" / "outputs")
     ap.add_argument("--destino", type=Path, default=destino_padrao(raiz))
@@ -283,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--offline", action="store_true", help="passa --offline ao Gradle")
     ap.add_argument("--fonte-ffmpeg", type=Path, help="tarball oficial .tar.xz local do FFmpeg")
     ap.add_argument("--cache-fontes", type=Path, help="pasta de cache para o tarball oficial do FFmpeg")
+    ap.add_argument("--jni-src", type=Path, help="caminho alternativo para ffmpeg_jni.cc")
     ap.add_argument("--sem-rede", action="store_true", help="falha se o tarball não estiver disponível localmente")
     args = ap.parse_args(argv)
 
@@ -296,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
             fonte_ffmpeg=args.fonte_ffmpeg,
             cache_fontes=args.cache_fontes,
             sem_rede=args.sem_rede,
+            jni_src=args.jni_src,
         )
         print(f"Release empacotado com fonte/instruções LGPL-2.1 em {out}")
         return 0

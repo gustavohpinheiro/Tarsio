@@ -13,7 +13,7 @@ import { streamType } from '../src/player/adapter';
 import { computeMetrics, keepForKeyboard, rectMapperFor, toScreenRect, viewportSize } from '../src/ui/layout';
 import { detectWasmFlavor, FEATURE_PROBES, missingWasmFeatures } from '../src/core/wasmfeatures';
 import { SEARCH_DEBOUNCE_MS, searchKey } from '../src/ui/screens/search';
-import { realignRowFocus } from '../src/ui/screens/settings';
+import { aboutRows, realignRowFocus } from '../src/ui/screens/settings';
 import type { Effect } from '../src/types';
 
 describe('mapa de teclas', () => {
@@ -173,7 +173,7 @@ describe('textos', () => {
     }
   });
 
-  it('tela Sobre cita a LGPL-2.1 do FFmpeg e Apache-2.0 do decoder_ffmpeg nos três idiomas', () => {
+  it('tela Sobre cita LGPL-2.1, fonte no GitHub e Apache-2.0 nos três idiomas e aparece só no casco Android', () => {
     const r = rowOf('ffmpeg.about')!;
     expect(r.length).toBe(3);
     for (const t of r) {
@@ -181,6 +181,20 @@ describe('textos', () => {
       expect(t).toContain('LGPL-2.1-or-later');
       expect(t).toContain('Apache-2.0');
       expect(t).toContain('decoder_ffmpeg');
+      expect(t).toContain('https://github.com/gustavohpinheiro/Tarsio');
+      expect(t).toContain('COPYING.LGPLv2.1');
+    }
+    const counts = { live: 1, vod: 2, series: 3 };
+    vi.stubGlobal('location', { origin: 'file://' });
+    try {
+      const tizenLabels = aboutRows(counts, () => undefined).map((x) => x.label);
+      expect(tizenLabels.some((l) => l.includes('FFmpeg'))).toBe(false);
+
+      vi.stubGlobal('location', { origin: 'https://appassets.androidplatform.net' });
+      const androidLabels = aboutRows(counts, () => undefined).map((x) => x.label);
+      expect(androidLabels.some((l) => l.includes('FFmpeg') && l.includes('https://github.com/gustavohpinheiro/Tarsio'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

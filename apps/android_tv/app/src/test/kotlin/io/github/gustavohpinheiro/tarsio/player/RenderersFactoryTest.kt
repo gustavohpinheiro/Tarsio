@@ -141,11 +141,19 @@ class RenderersFactoryTest {
 
     @Test
     fun `modulo decoder_ffmpeg e bibliotecas nativas LGPL das 4 ABIs estao presentes e alinhados no build de debug`() {
-        // Confirma o registro do módulo Media3 `:decoder_ffmpeg` compilado no app.
+        // Confirma o registro do módulo Media3 `:decoder_ffmpeg` compilado no app e a versão única do Media3.
         assertFalse(FfmpegLibrary.supportsFormat(MimeTypes.VIDEO_H264))
         assertTrue(MediaLibraryInfo.registeredModules().contains("media3.decoder.ffmpeg"))
+        val androidRoot = java.io.File(System.getProperty("user.dir") ?: ".").resolve("..").canonicalFile
+        val props = java.util.Properties().apply {
+            androidRoot.resolve("gradle.properties").inputStream().use { load(it) }
+        }
+        val media3Prop = props.getProperty("tarsio.media3Version")
+        assertEquals(media3Prop, MediaLibraryInfo.VERSION)
+        val media3Manifest = org.json.JSONObject(androidRoot.resolve("decoder_ffmpeg/MEDIA3_SOURCE.json").readText())
+        assertEquals(media3Prop, media3Manifest.getString("version"))
 
-        val genRoot = java.io.File(System.getProperty("user.dir") ?: ".").resolve("../decoder_ffmpeg/build/generated").canonicalFile
+        val genRoot = androidRoot.resolve("decoder_ffmpeg/build/generated").canonicalFile
         val abis = listOf("armeabi-v7a" to false, "arm64-v8a" to true, "x86" to false, "x86_64" to true)
         for ((abi, is64) in abis) {
             val so = genRoot.resolve("ffmpegJniLibs/$abi/libffmpegJNI.so")
