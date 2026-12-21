@@ -680,9 +680,12 @@ export interface EngineApi {
   export_config(): string;
   cloud_backup_generate?(): string;
   cloud_backup_parse?(code: string): string;
-  cloud_backup_token?(code: string): string;
-  cloud_backup_seal?(code: string, playerPrefsJson: string, secretsJson?: string): string;
-  cloud_backup_open?(code: string, blobBase64: string): string;
+  cloud_backup_token?(code: string, pin?: string): string;
+  cloud_backup_seal?(code: string, playerPrefsJson: string, secretsJson?: string, pin?: string): string;
+  cloud_backup_open?(code: string, blobBase64: string, pin?: string): string;
+  cloud_backup_has_code?(): boolean;
+  cloud_backup_saved_code?(pin?: string): string;
+  cloud_backup_forget_code?(id: string, pin?: string): boolean;
   t(key: string): string;
 }
 

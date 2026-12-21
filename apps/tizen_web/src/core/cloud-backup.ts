@@ -1,11 +1,11 @@
 import type { EngineApi } from '../types';
 import { isRelayConfigured } from './relay';
 
-export const MAX_CLOUD_BACKUP_BYTES = 1024 * 1024;
+export const MAX_CLOUD_BACKUP_BYTES = 600 * 1024;
+export const CLOUD_BACKUP_SECRET_KEY = 'cloud_backup:code';
 const DEFAULT_TIMEOUT_MS = 25_000;
 
 export interface CloudBackupMeta {
-  code: string;
   updatedAt: number;
 }
 
@@ -48,6 +48,7 @@ export type CloudBackupErrorKey =
   | 'cloud_backup.forbidden'
   | 'cloud_backup.too_large'
   | 'cloud_backup.rate_limit'
+  | 'cloud_backup.storage_full'
   | 'cloud_backup.bad_blob';
 
 export class CloudBackupClientError extends Error {
@@ -126,6 +127,7 @@ function httpFailure(status: number, allowNotFound = false): CloudBackupClientEr
   if (status === 401 || status === 403) return new CloudBackupClientError('cloud_backup.forbidden', `HTTP ${status}`);
   if (status === 413) return new CloudBackupClientError('cloud_backup.too_large', 'HTTP 413');
   if (status === 429) return new CloudBackupClientError('cloud_backup.rate_limit', 'HTTP 429');
+  if (status === 507) return new CloudBackupClientError('cloud_backup.storage_full', 'HTTP 507');
   return new CloudBackupClientError(null, `HTTP ${status}`);
 }
 

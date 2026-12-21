@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import {
   base64ToBytes,
   bytesToBase64,
+  CLOUD_BACKUP_SECRET_KEY,
   cloudBackupRelayUrl,
   deleteCloudBackupRemote,
   downloadCloudBackup,
@@ -23,7 +24,16 @@ const { Engine: WasmEngine } = createRequire(import.meta.url)('./wasm-node/iptv_
 class FakeElement {
   children: FakeElement[] = [];
   parent: FakeElement | null = null;
-  style: Record<string, string> = {};
+  style: Record<string, string> & { setProperty?: (k: string, v: string) => void } = (() => {
+    const s: Record<string, string> = {};
+    Object.defineProperty(s, 'setProperty', {
+      value: (k: string, v: string) => { s[k] = v; },
+      enumerable: false,
+    });
+    return s;
+  })();
+  scrollWidth = 100;
+  clientWidth = 200;
   dataset: Record<string, string> = {};
   className = '';
   textContent = '';
@@ -38,6 +48,7 @@ class FakeElement {
   inputMode = '';
   isConnected = true;
   offsetParent: unknown = {};
+  offsetHeight = 100;
   listeners = new Map<string, ((...args: unknown[]) => void)[]>();
   classList = {
     add: (c: string) => { if (!this.className.split(' ').includes(c)) this.className = (this.className + ' ' + c).trim(); },
@@ -86,8 +97,10 @@ class FakeElement {
   }
 }
 
-function stubDom(): FakeElement {
+function stubDom(): { root: FakeElement; stage: FakeElement } {
   const root = new FakeElement();
+  const stage = new FakeElement();
+  stage.appendChild(root);
   vi.stubGlobal('window', {
     setTimeout,
     clearTimeout,
@@ -98,12 +111,12 @@ function stubDom(): FakeElement {
   vi.stubGlobal('document', {
     createElement: (tag: string) => { const el = new FakeElement(); el.dataset.tag = tag; return el; },
     createTextNode: (t: string) => { const el = new FakeElement(); el.textContent = t; return el; },
-    getElementById: () => null,
+    getElementById: (id: string) => (id === 'stage' ? stage : null),
     querySelectorAll: () => [],
     documentElement: { lang: 'pt-BR', setAttribute: vi.fn(), classList: { toggle: vi.fn() } },
     body: { classList: { toggle: vi.fn() } },
   });
-  return root;
+  return { root, stage };
 }
 
 function makeCtx(raw: EngineApi, store: Store, relayUrl: string, root: FakeElement) {
@@ -145,7 +158,7 @@ describe('backup na nuvem — transporte e UI', () => {
   });
 
   it('mostra opção desabilitada com explicação quando VITE_RELAY_URL está ausente', () => {
-    const root = stubDom();
+    const { root } = stubDom();
     const raw = new WasmEngine() as EngineApi;
     const store = new Store(new MemoryKV());
     const { ctx, toasts } = makeCtx(raw, store, '', root);
@@ -159,8 +172,8 @@ describe('backup na nuvem — transporte e UI', () => {
     expect(toasts).toContain(tr('cloud_backup.no_server'));
   });
 
-  it('faz backup cifrado, exibe código/QR com aviso, restaura em outro aparelho e apaga no servidor', async () => {
-    const root1 = stubDom();
+  it('faz backup cifrado, exibe indicador antes do KDF, não grava código em tarsio:cloud_backup, restaura em B sem adotar código e apaga', async () => {
+    const { root: root1, stage: stage1 } = stubDom();
     const serverStore = new Map<string, { token: string; blob: Uint8Array }>();
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: { method?: string; headers?: Record<string, string>; body?: ArrayBuffer }) => {
       const id = input.split('/backup/')[1];
@@ -188,6 +201,12 @@ describe('backup na nuvem — transporte e UI', () => {
     }));
 
     const raw1 = new WasmEngine() as EngineApi;
+    let overlayVisibleBeforeSeal = false;
+    const origSeal = raw1.cloud_backup_seal!.bind(raw1);
+    raw1.cloud_backup_seal = (...args) => {
+      overlayVisibleBeforeSeal = stage1.find((x) => x.classList.contains('loading-indicator')) !== null;
+      return origSeal(...args);
+    };
     const store1 = new Store(new MemoryKV());
     raw1.dispatch(JSON.stringify({
       type: 'add_source',
@@ -204,19 +223,24 @@ describe('backup na nuvem — transporte e UI', () => {
     screen1.cloudBackupNow();
     await vi.waitFor(() => expect(toasts1).toContain(tr('cloud_backup.code_saved')));
     await vi.waitFor(() => expect(modal1.open).toBe(true));
+    expect(overlayVisibleBeforeSeal).toBe(true);
 
-    const meta = store1.load<CloudBackupMeta | null>('cloud_backup', null);
-    expect(meta?.code).toMatch(/^[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){5}$/);
+    // Metadado público não armazena o código em texto claro; no Tizen, vai no Store de segredos
+    const meta1 = store1.load<CloudBackupMeta | null>('cloud_backup', null);
+    expect(meta1).not.toBeNull();
+    expect((meta1 as unknown as Record<string, unknown>).code).toBeUndefined();
+    const savedCode1 = store1.load<Secrets>('secrets', {})[CLOUD_BACKUP_SECRET_KEY];
+    expect(savedCode1).toMatch(/^[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){5}$/);
     const codeBox = root1.find((x) => x.classList.contains('backup-code'));
     const qrImg = root1.find((x) => x.classList.contains('backup-qr'));
-    expect(codeBox?.textContent).toBe(meta!.code);
+    expect(codeBox?.textContent).toBe(savedCode1);
     expect(qrImg?.attributes.src).toContain('data:image/png;base64,');
     expect(root1.find((x) => x.textContent === tr('cloud_backup.warning'))).not.toBeNull();
     expect(serverStore.size).toBe(1);
     modal1.closeTop();
 
-    // Outro aparelho restaura pelo código (digitado em minúsculas e sem hífens)
-    const root2 = stubDom();
+    // Outro aparelho B restaura pelo código de A, sem adotar o código de A
+    const { root: root2 } = stubDom();
     const raw2 = new WasmEngine() as EngineApi;
     const store2 = new Store(new MemoryKV());
     const { ctx: ctx2, prefs: prefs2, toasts: toasts2, modal: modal2, effects: effects2 } = makeCtx(raw2, store2, 'https://relay.example', root2);
@@ -224,37 +248,45 @@ describe('backup na nuvem — transporte e UI', () => {
     screen2.restoreCloudBackup();
     expect(modal2.open).toBe(true);
     const input = root2.find((x) => x.dataset.tag === 'input');
-    input!.value = meta!.code.toLowerCase().replace(/-/g, ' ');
+    input!.value = savedCode1.toLowerCase().replace(/-/g, ' ');
     const okBtn = root2.find((x) => x.textContent === tr('common.ok'));
     okBtn!.click();
 
     await vi.waitFor(() => expect(toasts2.length).toBeGreaterThan(0));
     expect(toasts2).toEqual([tr('cloud_backup.restored')]);
     expect(store2.load<Secrets>('secrets', {})['src:x1']).toBe('minha-senha');
+    expect(store2.load<Secrets>('secrets', {})[CLOUD_BACKUP_SECRET_KEY]).toBeUndefined();
+    expect(store2.load<CloudBackupMeta | null>('cloud_backup', null)).toBeNull();
     expect(prefs2.manualSkipSeconds).toBe(90);
     expect(effects2.some((e) => (e as { type?: string }).type === 'config_imported')).toBe(true);
+    expect((screen2.el as unknown as FakeElement).find((x) => x.textContent === tr('cloud_backup.now'))).not.toBeNull();
 
-    // Apagar backup na nuvem
+    // B só pode apagar o backup de A informando o código explicitamente
     screen2.deleteCloudBackup();
     expect(modal2.open).toBe(true);
-    // Confirmação padrão é cancelar; clica OK (primeiro botão)
-    const confirmOk = root2.find((x) => x.classList.contains('danger'));
-    confirmOk!.click();
+    const delInput = root2.find((x) => x.dataset.tag === 'input');
+    expect(delInput).not.toBeNull();
+    delInput!.value = savedCode1;
+    const delBtn = root2.find((x) => x.textContent === tr('common.remove'));
+    delBtn!.click();
     await vi.waitFor(() => expect(toasts2).toContain(tr('cloud_backup.deleted')));
     expect(serverStore.size).toBe(0);
-    expect(store2.load<CloudBackupMeta | null>('cloud_backup', null)).toBeNull();
   });
 
-  it('exige PIN do perfil principal para ver o código e para restaurar', async () => {
-    const root = stubDom();
+  it('exige PIN do perfil principal para ver o código e para restaurar (inclusive no núcleo)', async () => {
+    const { root } = stubDom();
     const raw = new WasmEngine() as EngineApi;
     raw.profiles();
     raw.set_pin('1234', 'salt');
     raw.set_profile_pin('default', '1234', '4321', true);
     const store = new Store(new MemoryKV());
-    store.save<CloudBackupMeta>('cloud_backup', { code: raw.cloud_backup_generate!(), updatedAt: 100 });
+    const code = raw.cloud_backup_generate!();
+    store.save<Secrets>('secrets', { [CLOUD_BACKUP_SECRET_KEY]: code });
+    store.save<CloudBackupMeta>('cloud_backup', { updatedAt: 100 });
     const { ctx, modal } = makeCtx(raw, store, 'https://relay.example', root);
     expect(mainProfileOf(raw)).toEqual({ id: 'default', hasPin: true });
+    expect(() => raw.cloud_backup_token!(code, '')).toThrow();
+    expect(() => raw.cloud_backup_seal!(code, '{}', '{}', '0000')).toThrow();
     const screen = new SettingsScreen(ctx, 'backup');
 
     // Ver código exige PIN do perfil principal
@@ -278,16 +310,18 @@ describe('backup na nuvem — transporte e UI', () => {
     await vi.waitFor(() => expect(root.find((x) => x.textContent === tr('cloud_backup.restore'))).not.toBeNull());
   });
 
-  it('mapeia erros HTTP 404, 403, 413 e 429 nas chamadas de rede', async () => {
+  it('mapeia erros HTTP 404, 403, 413, 429 e 507 nas chamadas de rede', async () => {
     const fetchMock = vi.fn(async () => ({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }));
-    await expect(downloadCloudBackup('https://relay.example', '23456789ABC', fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.not_found' });
+    await expect(downloadCloudBackup('https://relay.example', '23456789AB', fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.not_found' });
     fetchMock.mockResolvedValueOnce({ ok: false, status: 403, arrayBuffer: async () => new ArrayBuffer(0) });
-    await expect(uploadCloudBackup('https://relay.example', '23456789ABC', 'tok', new Uint8Array(70), fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.forbidden' });
+    await expect(uploadCloudBackup('https://relay.example', '23456789AB', 'tok', new Uint8Array(70), fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.forbidden' });
     fetchMock.mockResolvedValueOnce({ ok: false, status: 413, arrayBuffer: async () => new ArrayBuffer(0) });
-    await expect(uploadCloudBackup('https://relay.example', '23456789ABC', 'tok', new Uint8Array(70), fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.too_large' });
+    await expect(uploadCloudBackup('https://relay.example', '23456789AB', 'tok', new Uint8Array(70), fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.too_large' });
     fetchMock.mockResolvedValueOnce({ ok: false, status: 429, arrayBuffer: async () => new ArrayBuffer(0) });
-    await expect(deleteCloudBackupRemote('https://relay.example', '23456789ABC', 'tok', fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.rate_limit' });
+    await expect(deleteCloudBackupRemote('https://relay.example', '23456789AB', 'tok', fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.rate_limit' });
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 507, arrayBuffer: async () => new ArrayBuffer(0) });
+    await expect(uploadCloudBackup('https://relay.example', '23456789AB', 'tok', new Uint8Array(70), fetchMock)).rejects.toMatchObject({ key: 'cloud_backup.storage_full' });
     fetchMock.mockResolvedValueOnce({ ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) });
-    await expect(deleteCloudBackupRemote('https://relay.example', '23456789ABC', 'tok', fetchMock)).resolves.toBe('not_found');
+    await expect(deleteCloudBackupRemote('https://relay.example', '23456789AB', 'tok', fetchMock)).resolves.toBe('not_found');
   });
 });

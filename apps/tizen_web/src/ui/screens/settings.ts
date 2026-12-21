@@ -6,6 +6,7 @@ import type { Effect, EpgSourceConfig, SourceRecord } from '../../types';
 import {
   base64ToBytes,
   bytesToBase64,
+  CLOUD_BACKUP_SECRET_KEY,
   CloudBackupClientError,
   cloudBackupRelayUrl,
   deleteCloudBackupRemote,
@@ -1537,6 +1538,12 @@ export class SettingsScreen extends MainScreen {
 
   // ----------------------------------------------------------- backup nuvem
 
+  private hasCloudBackupCode(): boolean {
+    if (this.ctx.core.raw.cloud_backup_has_code) return this.ctx.core.raw.cloud_backup_has_code();
+    const s = this.ctx.store.load<Secrets>('secrets', {});
+    return typeof s[CLOUD_BACKUP_SECRET_KEY] === 'string' && s[CLOUD_BACKUP_SECRET_KEY].length > 0;
+  }
+
   private cloudBackupRows(rows: Row[]): void {
     const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
     if (!relayUrl) {
@@ -1550,15 +1557,16 @@ export class SettingsScreen extends MainScreen {
       rows.push({ label: tr('cloud_backup.no_server'), note: true });
       return;
     }
-    const meta = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
+    const hasCode = this.hasCloudBackupCode();
+    const meta = hasCode ? this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null) : null;
     rows.push({ label: tr('cloud_backup.title'), note: true });
     rows.push({
-      label: tr(meta ? 'cloud_backup.update' : 'cloud_backup.now'),
-      value: meta ? new Date(meta.updatedAt * 1000).toLocaleDateString() : undefined,
+      label: tr(hasCode ? 'cloud_backup.update' : 'cloud_backup.now'),
+      value: meta?.updatedAt ? new Date(meta.updatedAt * 1000).toLocaleDateString() : undefined,
       hint: tr('cloud_backup.warning'),
       run: () => this.cloudBackupNow(),
     });
-    if (meta) {
+    if (hasCode) {
       rows.push({
         label: tr('cloud_backup.view_code'),
         hint: tr('cloud_backup.warning'),
@@ -1587,14 +1595,14 @@ export class SettingsScreen extends MainScreen {
     return msg;
   }
 
-  private withMainProfilePin(then: () => void): void {
+  private withMainProfilePin(then: (pin: string) => void): void {
     if (!this.ctx.core.raw.sensitive_allowed()) {
       this.ctx.toast(tr('profile.child_pin_required'));
       return;
     }
     const main = mainProfileOf(this.ctx.core.raw);
     if (!main || !main.hasPin) {
-      then();
+      then('');
       return;
     }
     this.ctx.modal.pin(tr('set.pin_unlock'), (pin) => {
@@ -1605,7 +1613,7 @@ export class SettingsScreen extends MainScreen {
         : (verifyCur ? verifyCur.call(this.ctx.core.raw, main.id, pin) : false);
       this.ctx.persistUser();
       if (ok) {
-        window.setTimeout(() => then(), 0);
+        window.setTimeout(() => then(pin), 0);
         return;
       }
       return tr(this.ctx.core.raw.profile_pin_wait_seconds(main.id) > 0 ? 'profile.pin_wait' : 'set.pin_wrong');
@@ -1615,36 +1623,53 @@ export class SettingsScreen extends MainScreen {
   cloudBackupNow(): void {
     const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
     if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
-    this.withMainProfilePin(() => {
-      const existing = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
-      void this.runCloudBackupSave(relayUrl, existing?.code ?? null);
+    this.withMainProfilePin((pin) => {
+      void this.runCloudBackupSave(relayUrl, this.hasCloudBackupCode(), pin);
     });
   }
 
-  private async runCloudBackupSave(relayUrl: string, existingCode: string | null): Promise<void> {
+  private async runCloudBackupSave(relayUrl: string, isUpdate: boolean, pin: string): Promise<void> {
     try {
-      const code = existingCode || this.ctx.core.raw.cloud_backup_generate?.();
-      if (!code || !this.ctx.core.raw.cloud_backup_seal) throw new Error(tr('profile.error'));
-      const savedCode = await withLoading(tr('cloud_backup.loading_save'), async () => {
+      const nativeVault = !!this.ctx.core.raw.cloud_backup_saved_code;
+      const createdCode = await withLoading(tr('cloud_backup.loading_save'), async () => {
+        if (!this.ctx.core.raw.cloud_backup_seal) throw new Error(tr('profile.error'));
+        const allSecrets = this.ctx.store.load<Secrets>('secrets', {});
+        const code = isUpdate
+          ? (nativeVault ? '' : (allSecrets[CLOUD_BACKUP_SECRET_KEY] || ''))
+          : (this.ctx.core.raw.cloud_backup_generate?.() || '');
+        if (!isUpdate && !code) throw new Error(tr('profile.error'));
         const playerPrefsJson = JSON.stringify(exportPlayerPrefs(this.ctx.prefs()));
-        const secretsJson = JSON.stringify(this.ctx.store.load<Secrets>('secrets', {}));
-        const sealed = JSON.parse(this.ctx.core.raw.cloud_backup_seal!(code, playerPrefsJson, secretsJson)) as CloudBackupSealResult;
+        // Só segredos de fonte seguem na carga (Android lê do cofre nativo e ignora este JSON).
+        const secretsJson = nativeVault ? '{}' : JSON.stringify(allSecrets);
+        const sealed = JSON.parse(
+          this.ctx.core.raw.cloud_backup_seal(code, playerPrefsJson, secretsJson, pin),
+        ) as CloudBackupSealResult;
         await uploadCloudBackup(relayUrl, sealed.id, sealed.token, base64ToBytes(sealed.blob));
-        this.ctx.store.save('cloud_backup', { code: sealed.code, updatedAt: Math.floor(Date.now() / 1000) } as CloudBackupMeta);
-        return sealed.code;
+        if (!nativeVault && !isUpdate && sealed.code) {
+          const cur = this.ctx.store.load<Secrets>('secrets', {});
+          cur[CLOUD_BACKUP_SECRET_KEY] = sealed.code;
+          this.ctx.store.save('secrets', cur);
+        }
+        this.ctx.store.save('cloud_backup', { updatedAt: Math.floor(Date.now() / 1000) } as CloudBackupMeta);
+        return isUpdate ? '' : sealed.code;
       });
-      this.ctx.toast(tr('cloud_backup.code_saved'));
+      this.ctx.toast(tr(isUpdate ? 'cloud_backup.updated' : 'cloud_backup.code_saved'));
       this.refresh();
-      void this.showCloudBackupCodeModal(savedCode);
+      if (createdCode) void this.showCloudBackupCodeModal(createdCode);
     } catch (e) {
       this.ctx.toast(this.cloudBackupErrorText(e));
     }
   }
 
   viewCloudBackupCode(): void {
-    const meta = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
-    if (!meta) { this.ctx.toast(tr('common.none')); return; }
-    this.withMainProfilePin(() => { void this.showCloudBackupCodeModal(meta.code); });
+    if (!this.hasCloudBackupCode()) { this.ctx.toast(tr('common.none')); return; }
+    this.withMainProfilePin((pin) => {
+      const code = this.ctx.core.raw.cloud_backup_saved_code
+        ? this.ctx.core.raw.cloud_backup_saved_code(pin)
+        : (this.ctx.store.load<Secrets>('secrets', {})[CLOUD_BACKUP_SECRET_KEY] || '');
+      if (!code) { this.ctx.toast(tr('common.none')); return; }
+      void this.showCloudBackupCodeModal(code);
+    });
   }
 
   private async showCloudBackupCodeModal(code: string): Promise<void> {
@@ -1672,7 +1697,7 @@ export class SettingsScreen extends MainScreen {
   restoreCloudBackup(): void {
     const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
     if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
-    this.withMainProfilePin(() => {
+    this.withMainProfilePin((pin) => {
       this.ctx.modal.form(
         tr('cloud_backup.restore'),
         [{ key: 'code', label: tr('cloud_backup.code_label'), required: true }],
@@ -1685,25 +1710,27 @@ export class SettingsScreen extends MainScreen {
           } catch {
             return tr('cloud_backup.invalid_code');
           }
-          void this.runCloudBackupRestore(relayUrl, parsed.id, parsed.code);
+          void this.runCloudBackupRestore(relayUrl, parsed.id, parsed.code, pin);
         },
         tr('cloud_backup.restore_hint') + ' ' + tr('cloud_backup.warning'),
       );
     });
   }
 
-  private async runCloudBackupRestore(relayUrl: string, id: string, code: string): Promise<void> {
+  private async runCloudBackupRestore(relayUrl: string, id: string, code: string, pin: string): Promise<void> {
     try {
       await withLoading(tr('cloud_backup.loading_restore'), async () => {
         if (!this.ctx.core.raw.cloud_backup_open) throw new Error(tr('profile.error'));
         const bytes = await downloadCloudBackup(relayUrl, id);
-        const res = JSON.parse(this.ctx.core.raw.cloud_backup_open(code, bytesToBase64(bytes))) as CloudBackupOpenResult;
+        const res = JSON.parse(this.ctx.core.raw.cloud_backup_open(code, bytesToBase64(bytes), pin)) as CloudBackupOpenResult;
         if (res.secrets && Object.keys(res.secrets).length > 0) {
           const cur = this.ctx.store.load<Secrets>('secrets', {});
-          this.ctx.store.save('secrets', { ...cur, ...res.secrets });
+          const cleanSecrets = { ...res.secrets };
+          delete cleanSecrets[CLOUD_BACKUP_SECRET_KEY];
+          this.ctx.store.save('secrets', { ...cur, ...cleanSecrets });
         }
         this.applyImportedPlayerPrefs(res.player_prefs);
-        this.ctx.store.save('cloud_backup', { code, updatedAt: Math.floor(Date.now() / 1000) } as CloudBackupMeta);
+        // O aparelho que restaura não adota o código da origem para evitar sobrescrever outro backup depois.
         if (Array.isArray(res.effects) && res.effects.length > 0) {
           this.ctx.applyEffects?.(res.effects as Effect[]);
         }
@@ -1720,11 +1747,10 @@ export class SettingsScreen extends MainScreen {
   deleteCloudBackup(): void {
     const relayUrl = cloudBackupRelayUrl(this.ctx.relayUrl);
     if (!relayUrl) { this.ctx.toast(tr('cloud_backup.no_server')); return; }
-    this.withMainProfilePin(() => {
-      const meta = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
-      if (meta) {
+    this.withMainProfilePin((pin) => {
+      if (this.hasCloudBackupCode()) {
         this.ctx.modal.confirm(tr('cloud_backup.delete_confirm'), () => {
-          void this.runCloudBackupDelete(relayUrl, meta.code);
+          void this.runCloudBackupDelete(relayUrl, null, pin);
         });
         return;
       }
@@ -1736,7 +1762,7 @@ export class SettingsScreen extends MainScreen {
           try {
             if (!this.ctx.core.raw.cloud_backup_parse) return tr('profile.error');
             const parsed = JSON.parse(this.ctx.core.raw.cloud_backup_parse(v.code)) as CloudBackupParseResult;
-            void this.runCloudBackupDelete(relayUrl, parsed.code);
+            void this.runCloudBackupDelete(relayUrl, parsed.code, pin);
           } catch {
             return tr('cloud_backup.invalid_code');
           }
@@ -1746,14 +1772,31 @@ export class SettingsScreen extends MainScreen {
     });
   }
 
-  private async runCloudBackupDelete(relayUrl: string, code: string): Promise<void> {
+  private async runCloudBackupDelete(relayUrl: string, explicitCode: string | null, pin: string): Promise<void> {
     try {
       await withLoading(tr('cloud_backup.loading_delete'), async () => {
         if (!this.ctx.core.raw.cloud_backup_token) throw new Error(tr('profile.error'));
-        const tok = JSON.parse(this.ctx.core.raw.cloud_backup_token(code)) as CloudBackupTokenResult;
+        const nativeVault = !!this.ctx.core.raw.cloud_backup_forget_code;
+        const code = explicitCode ?? (nativeVault ? '' : (this.ctx.store.load<Secrets>('secrets', {})[CLOUD_BACKUP_SECRET_KEY] || ''));
+        const tok = JSON.parse(this.ctx.core.raw.cloud_backup_token(code, pin)) as CloudBackupTokenResult;
         await deleteCloudBackupRemote(relayUrl, tok.id, tok.token);
-        const cur = this.ctx.store.load<CloudBackupMeta | null>('cloud_backup', null);
-        if (cur && cur.code === tok.code) this.ctx.store.remove('cloud_backup');
+        if (nativeVault) {
+          this.ctx.core.raw.cloud_backup_forget_code!(tok.id, pin);
+          if (!this.hasCloudBackupCode()) this.ctx.store.remove('cloud_backup');
+        } else {
+          const cur = this.ctx.store.load<Secrets>('secrets', {});
+          const savedCode = cur[CLOUD_BACKUP_SECRET_KEY];
+          if (savedCode) {
+            try {
+              const savedParsed = JSON.parse(this.ctx.core.raw.cloud_backup_parse!(savedCode)) as CloudBackupParseResult;
+              if (savedParsed.id === tok.id) {
+                delete cur[CLOUD_BACKUP_SECRET_KEY];
+                this.ctx.store.save('secrets', cur);
+                this.ctx.store.remove('cloud_backup');
+              }
+            } catch { /* ignora código salvo inválido */ }
+          }
+        }
       });
       this.ctx.toast(tr('cloud_backup.deleted'));
       this.refresh();

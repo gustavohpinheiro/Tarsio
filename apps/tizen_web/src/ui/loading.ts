@@ -93,7 +93,9 @@ export function withLoading<T>(label: string, work: () => T | Promise<T>): Promi
   return new Promise<void>((resolve) => {
     let started = false;
     const begin = () => { if (!started) { started = true; resolve(); } };
-    requestAnimationFrame(() => window.setTimeout(begin, 0));
-    window.setTimeout(begin, 100);
+    // Garante que pelo menos um quadro com o indicador seja pintado antes de trabalho síncrono pesado (ex.: KDF).
+    void overlay.offsetHeight;
+    requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(begin, 0)));
+    window.setTimeout(begin, 120);
   }).then(work).then((result) => { finish(); return result; }, (error) => { finish(); throw error; });
 }

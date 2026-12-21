@@ -82,6 +82,7 @@ const RUST_SCREEN: Record<Route, string> = {
 };
 
 export class App implements Ctx {
+  readonly relayUrl = ((import.meta.env.VITE_RELAY_URL as string | undefined) || '').trim();
   relay?: TvRelay;
   readonly store = new Store(createKV());
   readonly blobs = new PackedBlobStore(createBlobStore());
@@ -636,7 +637,7 @@ export class App implements Ctx {
     this.stage.appendChild(this.statusEl);
     this.stage.appendChild(this.entryIndicator);
     registerTizenKeys();
-    this.relay = new TvRelay((import.meta.env.VITE_RELAY_URL as string | undefined) || '', message => { void this.receiveRelay(message).catch(() => {}); });
+    this.relay = new TvRelay(this.relayUrl, message => { void this.receiveRelay(message).catch(() => {}); });
     this.refresh();
     watchdog.stage(tr('boot.catalog_stage'));
 
