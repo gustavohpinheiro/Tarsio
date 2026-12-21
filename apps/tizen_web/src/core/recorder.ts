@@ -68,6 +68,7 @@ export interface RecordingBackend {
     onProgress: (ev: { status: RecordingStatus; sizeBytes: number; durationSecs: number; path: string; format?: string; reason?: string }) => void;
     hasDrm?: (text: string) => boolean;
     isPlayerBusy?: () => boolean;
+    shouldAbort?: () => string | null;
   }): Promise<{ ok: boolean; path?: string; format?: string; error?: string }>;
   stop(status: 'stopped' | 'completed', reason?: string): Promise<{ sizeBytes?: number; durationSecs?: number; path?: string; format?: string } | null>;
   deleteFile(path: string): Promise<boolean>;
@@ -246,7 +247,12 @@ export class TizenBackend implements RecordingBackend {
     onProgress: (ev: { status: RecordingStatus; sizeBytes: number; durationSecs: number; path: string; format?: string; reason?: string }) => void;
     hasDrm?: (text: string) => boolean;
     isPlayerBusy?: () => boolean;
+    shouldAbort?: () => string | null;
   }): Promise<{ ok: boolean; path?: string; format?: string; error?: string }> {
+    const initialAbort = args.shouldAbort?.() ?? (args.isPlayerBusy?.() ? 'parallel_connection_forbidden' : null);
+    if (initialAbort) {
+      return { ok: false, error: initialAbort };
+    }
     this.stopped = false;
     this.finalized = false;
     this.stopInitiated = false;
@@ -260,24 +266,22 @@ export class TizenBackend implements RecordingBackend {
     } catch {
       return { ok: false, error: 'storage_unavailable' };
     }
-    if (args.isPlayerBusy?.()) {
+    const afterWriterAbort = args.shouldAbort?.() ?? (args.isPlayerBusy?.() ? 'parallel_connection_forbidden' : null);
+    if (afterWriterAbort) {
       writer.close();
       void deleteTizenRecordingFile(writer.uri);
       this.abortCtl = null;
-      return { ok: false, error: 'parallel_connection_forbidden' };
+      return { ok: false, error: afterWriterAbort };
     }
     this.activeWriter = writer;
     this.activePath = writer.uri;
     const signal = this.abortCtl?.signal;
-    const hasDrm = args.hasDrm ?? this.defaultHasDrm ?? (() => false);
-    const fetchOpts = (): RequestInit | undefined => {
-      const ua = args.userAgent?.trim();
-      if (!signal && !ua) return undefined;
-      const opts: RequestInit = {};
-      if (signal) opts.signal = signal;
-      if (ua) opts.headers = { 'User-Agent': ua };
-      return opts;
-    };
+    // Falha fechado: sem verificador explícito de DRM, recusa a gravação em vez de liberar.
+    const hasDrm = args.hasDrm ?? this.defaultHasDrm ?? (() => true);
+    // Chromium 69 (Tizen 5.5) descarta o cabeçalho `User-Agent` em silêncio no fetch por ser cabeçalho proibido;
+    // no modo dev, `net.playbackUrl` já encaminha `ua` via proxy local sem abrir conexão extra.
+    void args.userAgent;
+    const fetchOpts = (): RequestInit | undefined => (signal ? { signal } : undefined);
     const cancelBody = (r: Response) => {
       try { void r.body?.cancel(); } catch { /* ignorado */ }
     };
@@ -294,7 +298,7 @@ export class TizenBackend implements RecordingBackend {
       this.abortCtl = null;
       writer.close();
       if (this.activeWriter === writer) this.activeWriter = null;
-      if ((reason === 'drm_protected' || reason === 'fmp4_unsupported' || reason === 'hls_separate_audio') && this.activeSize === 0) {
+      if ((reason === 'drm_protected' || reason === 'fmp4_unsupported' || reason === 'hls_separate_audio' || reason === 'access_changed') && this.activeSize === 0) {
         void deleteTizenRecordingFile(writer.uri);
       }
       if (!this.stopInitiated) {
@@ -387,8 +391,9 @@ export class TizenBackend implements RecordingBackend {
       };
 
       try {
-        if (args.isPlayerBusy?.()) {
-          finish('failed', 'parallel_connection_forbidden');
+        const preFetchAbort = args.shouldAbort?.() ?? (args.isPlayerBusy?.() ? 'parallel_connection_forbidden' : null);
+        if (preFetchAbort) {
+          finish('failed', preFetchAbort);
           return;
         }
         const res = await fetch(args.url, fetchOpts());
@@ -418,6 +423,8 @@ export class TizenBackend implements RecordingBackend {
             const firstVariant = pickHlsVariant(args.url, text);
             if (!firstVariant) { finish('failed', 'empty_playlist'); return; }
             mediaUrl = firstVariant;
+            const vrAbort = args.shouldAbort?.();
+            if (vrAbort) { finish('failed', vrAbort); return; }
             const vr = await fetch(mediaUrl, fetchOpts());
             if (!vr.ok) { cancelBody(vr); finish('failed', `HTTP ${vr.status}`); return; }
             text = await vr.text();
@@ -428,6 +435,8 @@ export class TizenBackend implements RecordingBackend {
           }
           const seen = new Set<string>();
           while (!this.stopped) {
+            const loopAbort = args.shouldAbort?.();
+            if (loopAbort) { finish(this.activeSize > 0 ? 'stopped' : 'failed', loopAbort); return; }
             if (hasDrm(text)) {
               finish('failed', 'drm_protected');
               return;
@@ -443,6 +452,8 @@ export class TizenBackend implements RecordingBackend {
             }
             for (const segUrl of parsed.segments) {
               if (this.stopped) break;
+              const segAbort = args.shouldAbort?.();
+              if (segAbort) { finish(this.activeSize > 0 ? 'stopped' : 'failed', segAbort); return; }
               if (seen.has(segUrl)) continue;
               seen.add(segUrl);
               const sr = await fetch(segUrl, fetchOpts());
@@ -467,6 +478,8 @@ export class TizenBackend implements RecordingBackend {
             if (parsed.ended || this.stopped) break;
             await waitMs(Math.min(4000, Math.max(1000, parsed.targetSec * 500)));
             if (this.stopped) break;
+            const mrAbort = args.shouldAbort?.();
+            if (mrAbort) { finish(this.activeSize > 0 ? 'stopped' : 'failed', mrAbort); return; }
             const mr = await fetch(mediaUrl, fetchOpts());
             if (!mr.ok) {
               cancelBody(mr);
@@ -588,6 +601,7 @@ export interface RecordingControllerDeps {
   persistUser: () => void;
   connectionInfoFor: (sourceId: string) => { max: number; active: number; checkedAt: number } | undefined;
   isPlayerBusy: () => boolean;
+  isAppHidden?: () => boolean;
   playingChannelId: () => string | null;
   stopPlayer: () => void | Promise<void>;
   backend?: RecordingBackend;
@@ -599,11 +613,15 @@ export class RecordingController {
   readonly backend: RecordingBackend;
   private active: ActiveRecordingState | null = null;
   private startingBlocking = false;
+  private accessEpoch = 0;
   private lastSyncAt = 0;
   private notifiedFinished = new Set<string>();
 
   constructor(private readonly d: RecordingControllerDeps) {
-    this.backend = d.backend ?? createDefaultRecordingBackend((t) => !!this.d.core.raw.recording_has_drm?.(t));
+    // Falha fechado: se `recording_has_drm` não existir no núcleo, sempre recusa por precaução.
+    this.backend = d.backend ?? createDefaultRecordingBackend((t) =>
+      typeof this.d.core.raw.recording_has_drm === 'function' ? this.d.core.raw.recording_has_drm(t) : true,
+    );
     if (typeof window !== 'undefined') {
       const host = ((window as unknown as { __tnNative?: { onRec?: (e: NativeRecEvent) => void } }).__tnNative ??= {});
       host.onRec = (e) => this.onNativeEvent(e);
@@ -772,12 +790,33 @@ export class RecordingController {
     if (!opts.reusingPlayerConn && !this.backend.supportsBackground) {
       return { ok: false, reason: 'storage_unavailable' };
     }
+    if (!opts.reusingPlayerConn && typeof this.d.core.raw.recording_has_drm !== 'function') {
+      return { ok: false, reason: 'drm_protected' };
+    }
+    const startEpoch = this.accessEpoch;
+    const startProfile = this.activeProfile();
+    const startRev = this.d.core.raw.access_revision?.();
+    const accessOrVisibilityChanged = (): boolean => {
+      if (this.accessEpoch !== startEpoch) return true;
+      const hidden = this.d.isAppHidden
+        ? this.d.isAppHidden()
+        : typeof document !== 'undefined' && !!document.hidden;
+      if (hidden) return true;
+      const cur = this.activeProfile();
+      if (!cur || !startProfile || cur.id !== startProfile.id || cur.child || cur.authPending) return true;
+      if (startRev !== undefined && this.d.core.raw.access_revision?.() !== startRev) return true;
+      return false;
+    };
+    if (accessOrVisibilityChanged()) {
+      return { ok: false, reason: 'access_changed' };
+    }
     if (!opts.reusingPlayerConn) {
       this.startingBlocking = true;
     }
     try {
       const root = await this.selectedStorage();
       if (!root) return { ok: false, reason: 'storage_unavailable' };
+      if (accessOrVisibilityChanged()) return { ok: false, reason: 'access_changed' };
 
       const sources = this.d.core.snapshot().sources;
       const srcId = sourceIdForRecording(sources, opts.item.id);
@@ -794,12 +833,13 @@ export class RecordingController {
         await this.d.stopPlayer();
         freedConn = prevSrc === srcId && !this.d.isPlayerBusy();
       }
+      if (accessOrVisibilityChanged()) return { ok: false, reason: 'access_changed' };
 
       const check = this.canStart(srcId, opts.reusingPlayerConn, root.freeBytes, freedConn, freeKnown);
       if (!check.ok) return { ok: false, reason: check.reason ?? 'blocked' };
 
-      if (!opts.existingId) {
-        await this.enforceEntryCap();
+      if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
+        return { ok: false, reason: 'parallel_connection_forbidden' };
       }
 
       const now = this.d.nowSec();
@@ -832,6 +872,16 @@ export class RecordingController {
       }
       this.d.persistUser();
 
+      if (accessOrVisibilityChanged()) {
+        this.d.core.raw.recording_update?.(
+          id,
+          JSON.stringify({ status: 'failed', error: 'access_changed', updated_at: this.d.nowSec() }),
+        );
+        this.d.persistUser();
+        this.d.onChange?.();
+        return { ok: false, reason: 'access_changed' };
+      }
+
       if (!opts.reusingPlayerConn && this.d.isPlayerBusy()) {
         this.d.core.raw.recording_update?.(
           id,
@@ -859,9 +909,24 @@ export class RecordingController {
             maxWriteBytes: maxWrite,
             reserveBytes: MIN_FREE_RESERVE_BYTES,
             onProgress: (ev) => this.handleProgress(id, ev),
-            hasDrm: (text) => !!this.d.core.raw.recording_has_drm?.(text),
+            hasDrm: (text) =>
+              typeof this.d.core.raw.recording_has_drm === 'function' ? this.d.core.raw.recording_has_drm(text) : true,
             isPlayerBusy: () => this.d.isPlayerBusy(),
+            shouldAbort: () => (accessOrVisibilityChanged() ? 'access_changed' : null),
           });
+
+      if (accessOrVisibilityChanged()) {
+        if (res.ok) {
+          await this.backend.stop('stopped', 'access_changed');
+        }
+        this.d.core.raw.recording_update?.(
+          id,
+          JSON.stringify({ status: 'failed', error: 'access_changed', updated_at: this.d.nowSec() }),
+        );
+        this.d.persistUser();
+        this.d.onChange?.();
+        return { ok: false, reason: 'access_changed' };
+      }
 
       if (!res.ok) {
         this.d.core.raw.recording_update?.(
@@ -895,20 +960,6 @@ export class RecordingController {
       return { ok: true };
     } finally {
       this.startingBlocking = false;
-    }
-  }
-
-  private async enforceEntryCap(): Promise<void> {
-    const entries = this.list();
-    if (entries.length < MAX_RECORDING_ENTRIES) return;
-    const candidates = entries
-      .filter((r) => r.status !== 'recording' && r.status !== 'scheduled')
-      .reverse();
-    let count = entries.length;
-    for (const old of candidates) {
-      if (count < MAX_RECORDING_ENTRIES) break;
-      const deleted = await this.deleteRecording(old.id);
-      if (deleted) count--;
     }
   }
 
@@ -949,10 +1000,12 @@ export class RecordingController {
   }
 
   async stopForAccessChange(): Promise<void> {
+    this.accessEpoch++;
     if (this.active) await this.stopRecording('stopped', 'access_changed');
   }
 
   async cleanupProfileFiles(profileId: string, onRemoveCore: () => void): Promise<boolean> {
+    this.accessEpoch++;
     if (this.active) {
       await this.stopRecording('stopped', 'profile_removed');
     }

@@ -509,6 +509,7 @@ export class App implements Ctx {
       persistUser: () => this.persistUser(),
       connectionInfoFor: (srcId) => this.xtreamAccounts()[srcId],
       isPlayerBusy: () => this.playback.providerBusy() || this.playback.isPreview(),
+      isAppHidden: () => typeof document !== 'undefined' && !!document.hidden,
       playingChannelId: () => this.playback.currentId,
       stopPlayer: () => {
         this.playback.stopAll(true);
@@ -1586,8 +1587,8 @@ export class App implements Ctx {
     const state = JSON.parse(this.core.raw.profiles()) as { active: string; auth_pending: boolean; profiles: { id: string; child: boolean; has_pin: boolean }[] };
     if (id === state.active && !state.auth_pending) { this.resume.setProfile(id); this.playback.applyAudio(); this.nextUp?.reset(); this.seedCacheHistory(id); this.persistUser(); this.screenKey = ''; this.refresh(); onDone?.(); return; }
     const apply = async (pin: string) => {
-      if (this.recorder?.isRecording()) {
-        await this.recorder.stopRecording('stopped', 'access_changed');
+      if (this.recorder?.isRecording() || this.recorder?.isBlockingPlayback()) {
+        await this.recorder.stopForAccessChange();
       }
       const session = this.core.snapshot().session;
       if (session) this.safeDispatch({ type: 'close_session', session: session.id });

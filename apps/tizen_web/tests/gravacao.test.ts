@@ -550,12 +550,11 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
       await new Promise((r) => setTimeout(r, 40));
       expect(drmEv?.reason).toBe('drm_protected');
 
-      // 5. Envia User-Agent do player, cancela body quando !sr.ok, recusa fMP4 (#EXT-X-MAP) e áudio separado.
-      const seenUas: string[] = [];
+      // 5. No Chromium 69, fetch() descarta User-Agent em silêncio; cancela body quando !sr.ok; recusa fMP4 (#EXT-X-MAP) e áudio separado.
+      let sawUaHeader = false;
       let cancelledErrBodies = 0;
       (globalThis as any).fetch = (url: string, init?: RequestInit) => {
-        const ua = new Headers(init?.headers).get('User-Agent') ?? '';
-        seenUas.push(ua);
+        if (init?.headers && new Headers(init.headers).has('User-Agent')) sawUaHeader = true;
         if (url.endsWith('bad.m3u8')) {
           return Promise.resolve({
             ok: true,
@@ -600,7 +599,7 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
         onProgress: () => {},
       });
       await new Promise((r) => setTimeout(r, 40));
-      expect(seenUas).toContain('CustomPlayerUA/9');
+      expect(sawUaHeader).toBe(false);
       expect(cancelledErrBodies).toBeGreaterThanOrEqual(1);
 
       let fmp4Ev: any = null;
@@ -684,5 +683,253 @@ describe('gravação (aviso, regras de rede, perfil infantil e EPG)', () => {
     expect(res.reason).toBe('parallel_connection_forbidden');
     expect(startBgCalls).toBe(0);
     expect(rec.isBlockingPlayback()).toBe(false);
+  });
+
+  it('nunca apaga gravações ou arquivos existentes quando a lista ultrapassa 500 entradas', async () => {
+    const core = loadCore();
+    core.raw.profiles();
+    const backend = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const rec = new RecordingController({
+      core,
+      nowSec: () => 2000,
+      persistUser: () => {},
+      connectionInfoFor: () => undefined,
+      isPlayerBusy: () => false,
+      playingChannelId: () => null,
+      stopPlayer: () => {},
+      backend,
+    });
+    rec.acceptNotice();
+    rec.savePrefs({ enabled: true, limit_mb: 0 });
+
+    for (let i = 0; i < 505; i++) {
+      const entry: RecordingEntry = {
+        id: `old_${i}`,
+        source_id: 's1',
+        channel_id: 's1:1',
+        channel_name: 'Canal 1',
+        program_title: null,
+        started_at: 1000 + i,
+        scheduled_end_at: null,
+        duration_secs: 60,
+        file_path: `/data/rec/old_${i}.ts`,
+        size_bytes: 1024,
+        status: 'completed',
+        format: 'ts',
+        error: null,
+        created_at: 1000 + i,
+        updated_at: 1060 + i,
+      };
+      core.raw.recording_create?.(JSON.stringify(entry));
+    }
+
+    const ch: Item = { id: 's1:1', kind: 'live', name: 'Canal 1' };
+    const started = await rec.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' });
+    expect(started.ok).toBe(true);
+    await rec.stopRecording('completed');
+
+    expect(backend.deleted).toEqual([]);
+    expect(rec.list().length).toBe(506);
+  });
+
+  it('falha fechado se recording_has_drm ou verificador de DRM não existir', async () => {
+    const origFetch = globalThis.fetch;
+    const origWindow = (globalThis as any).window;
+    let deletedTemp = false;
+    try {
+      const fakeDir: any = {
+        resolve() { return fakeDir; },
+        createDirectory() { return fakeDir; },
+        createFile(name: string) {
+          return {
+            fullPath: 'wgt-private/recordings/' + name,
+            toURI: () => 'file:///opt/usr/recordings/' + name,
+            openStream(_m: string, ok: (s: any) => void) { ok({ writeBytes() {}, close() {} }); },
+          };
+        },
+        deleteFile(_p: string, ok: () => void) { deletedTemp = true; ok(); },
+      };
+      (globalThis as any).window = {
+        tizen: {
+          filesystem: {
+            listStorages(ok: (l: any[]) => void) {
+              ok([{ label: 'wgt-private', type: 'INTERNAL', state: 'MOUNTED', availableCapacity: 2_000_000_000, capacity: 4_000_000_000 }]);
+            },
+            getStorage(_l: string, ok: (s: any) => void) {
+              ok({ label: 'wgt-private', availableCapacity: 2_000_000_000, capacity: 4_000_000_000 });
+            },
+            resolve(_loc: string, ok: (h: any) => void) { ok(fakeDir); },
+          },
+        },
+      };
+      (globalThis as any).fetch = () => Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+        text: async () => '#EXTM3U\n#EXTINF:4,\nseg.ts\n',
+      });
+
+      // TizenBackend sem hasDrm falha fechado ao abrir playlist.
+      const tbNoDrm = new TizenBackend();
+      let evReason: string | undefined;
+      await tbNoDrm.startBackground({
+        id: 'tz_nodrm',
+        url: 'http://x.invalid/clear.m3u8',
+        userAgent: 'UA',
+        storageId: 'wgt-private',
+        titleHint: 'Clear',
+        maxWriteBytes: 10_000_000,
+        reserveBytes: 100_000,
+        onProgress: (ev) => { if (ev.status === 'failed') evReason = ev.reason; },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(evReason).toBe('drm_protected');
+      expect(deletedTemp).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as any).window = origWindow;
+    }
+
+    // RecordingController sem core.raw.recording_has_drm também recusa iniciar.
+    const core = loadCore();
+    core.raw.profiles();
+    (core.raw as unknown as Record<string, unknown>).recording_has_drm = undefined;
+    let bgCalls = 0;
+    const base = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const rec = new RecordingController({
+      core,
+      nowSec: () => 1000,
+      persistUser: () => {},
+      connectionInfoFor: () => undefined,
+      isPlayerBusy: () => false,
+      playingChannelId: () => null,
+      stopPlayer: () => {},
+      backend: {
+        ...base,
+        async startBackground(args) { bgCalls++; return base.startBackground(args); },
+      },
+    });
+    rec.acceptNotice();
+    rec.savePrefs({ enabled: true });
+
+    const refused = await rec.startRecording({
+      item: { id: 's1:1', kind: 'live', name: 'Canal 1' },
+      reusingPlayerConn: false,
+      playUrl: 'http://x.invalid/1.ts',
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.reason).toBe('drm_protected');
+    expect(bgCalls).toBe(0);
+  });
+
+  it('aborta startRecording e não chama fetch se perfil mudar ou app ficar oculto durante startingBlocking', async () => {
+    const core = loadCore();
+    core.raw.profiles();
+    core.raw.add_profile('adult2', 'Outro');
+
+    // Caso 1: app fica oculto durante await de selectedStorage.
+    let hidden = false;
+    let releaseStorage!: () => void;
+    let bgCalls = 0;
+    const base = mockBackend({ kind: 'tizen', supportsLiveTap: false, supportsBackground: true });
+    const recHidden = new RecordingController({
+      core,
+      nowSec: () => 1000,
+      persistUser: () => {},
+      connectionInfoFor: () => undefined,
+      isPlayerBusy: () => false,
+      isAppHidden: () => hidden,
+      playingChannelId: () => null,
+      stopPlayer: () => {},
+      backend: {
+        ...base,
+        listStorages() {
+          return new Promise((resolve) => {
+            releaseStorage = async () => resolve(await base.listStorages());
+          });
+        },
+        async startBackground(args) { bgCalls++; return base.startBackground(args); },
+      },
+    });
+    recHidden.acceptNotice();
+    recHidden.savePrefs({ enabled: true });
+
+    const ch: Item = { id: 's1:1', kind: 'live', name: 'Canal 1' };
+    const hiddenPromise = recHidden.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' });
+    expect(recHidden.isBlockingPlayback()).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    hidden = true;
+    void recHidden.stopForAccessChange();
+    releaseStorage();
+    const resHidden = await hiddenPromise;
+    expect(resHidden.ok).toBe(false);
+    expect(resHidden.reason).toBe('access_changed');
+    expect(bgCalls).toBe(0);
+    expect(recHidden.isBlockingPlayback()).toBe(false);
+
+    // Caso 2: perfil troca durante abertura do writer no TizenBackend, abortando antes do fetch().
+    const origFetch = globalThis.fetch;
+    const origWindow = (globalThis as any).window;
+    let fetchCalls = 0;
+    let releaseResolve!: () => void;
+    try {
+      const fakeDir: any = {
+        resolve() { return fakeDir; },
+        createDirectory() { return fakeDir; },
+        createFile(name: string) {
+          return {
+            fullPath: 'wgt-private/recordings/' + name,
+            toURI: () => 'file:///opt/usr/recordings/' + name,
+            openStream(_m: string, ok: (s: any) => void) { ok({ writeBytes() {}, close() {} }); },
+          };
+        },
+        deleteFile(_p: string, ok: () => void) { ok(); },
+      };
+      (globalThis as any).window = {
+        tizen: {
+          filesystem: {
+            listStorages(ok: (l: any[]) => void) {
+              ok([{ label: 'wgt-private', type: 'INTERNAL', state: 'MOUNTED', availableCapacity: 2_000_000_000, capacity: 4_000_000_000 }]);
+            },
+            getStorage(_l: string, ok: (s: any) => void) {
+              ok({ label: 'wgt-private', availableCapacity: 2_000_000_000, capacity: 4_000_000_000 });
+            },
+            resolve(_loc: string, ok: (h: any) => void) {
+              releaseResolve = () => ok(fakeDir);
+            },
+          },
+        },
+      };
+      (globalThis as any).fetch = () => {
+        fetchCalls++;
+        return Promise.resolve({ ok: true, status: 200, headers: new Headers(), body: null });
+      };
+
+      const tb = new TizenBackend((t) => !!core.raw.recording_has_drm?.(t));
+      const recSwitch = new RecordingController({
+        core,
+        nowSec: () => 1000,
+        persistUser: () => {},
+        connectionInfoFor: () => undefined,
+        isPlayerBusy: () => false,
+        isAppHidden: () => false,
+        playingChannelId: () => null,
+        stopPlayer: () => {},
+        backend: tb,
+      });
+      const switchPromise = recSwitch.startRecording({ item: ch, reusingPlayerConn: false, playUrl: 'http://x.invalid/1.ts' });
+      expect(recSwitch.isBlockingPlayback()).toBe(true);
+      await new Promise((r) => setTimeout(r, 15));
+      core.raw.select_profile('adult2');
+      releaseResolve();
+      const resSwitch = await switchPromise;
+      expect(resSwitch.ok).toBe(false);
+      expect(resSwitch.reason).toBe('access_changed');
+      expect(fetchCalls).toBe(0);
+      expect(recSwitch.isBlockingPlayback()).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as any).window = origWindow;
+    }
   });
 });
