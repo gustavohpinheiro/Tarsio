@@ -546,6 +546,7 @@ pub struct UserData {
     pub favorites: Vec<String>,
     pub progress: HashMap<String, Progress>,
     pub recommendation_history: HashMap<String, Progress>,
+    pub episode_history: HashMap<String, Progress>,
     pub cache_uses: Vec<CacheUse>,
     pub cache_history_migrated: bool,
     pub cache_recommendations: Vec<String>,
@@ -626,6 +627,7 @@ pub struct PersonalData {
     favorites: Vec<String>,
     progress: HashMap<String, Progress>,
     recommendation_history: HashMap<String, Progress>,
+    episode_history: HashMap<String, Progress>,
     cache_uses: Vec<CacheUse>,
     cache_history_migrated: bool,
     cache_recommendations: Vec<String>,
@@ -1451,7 +1453,12 @@ impl Engine {
         if self.history_seeded.get(&self.user.active_profile) == Some(&self.store.epoch) { return; }
         self.history_seeded.insert(self.user.active_profile.clone(), self.store.epoch);
         let known: HashSet<_> = self.user.cache_uses.iter().map(|event| event.id.clone()).collect();
-        let mut events: Vec<CacheUse> = self.user.progress.iter().chain(self.user.recommendation_history.iter())
+        let mut events: Vec<CacheUse> = self
+            .user
+            .progress
+            .iter()
+            .chain(self.user.recommendation_history.iter())
+            .chain(self.user.episode_history.iter())
             .filter_map(|(id, progress)| {
                 if known.contains(id) { return None; }
                 let kind = self.store.by_id.get(id).map(|(kind, _)| *kind)
@@ -1509,12 +1516,14 @@ impl Engine {
         for id in self.user.favorites.iter().take(12) { add(id); }
         recent(&self.user.progress, 60, &mut add);
         recent(&self.user.recommendation_history, 20, &mut add);
+        recent(&self.user.episode_history, 20, &mut add);
         for id in self.user.cache_recommendations.iter().take(40) { add(id); }
         for usage in self.user.cache_uses.iter().rev().take(20) { add(&usage.id); }
         for data in self.user.profile_data.values() {
             for id in data.favorites.iter().take(12) { add(id); }
             recent(&data.progress, 60, &mut add);
             recent(&data.recommendation_history, 20, &mut add);
+            recent(&data.episode_history, 20, &mut add);
             for id in data.cache_recommendations.iter().take(40) { add(id); }
             for usage in data.cache_uses.iter().rev().take(20) { add(&usage.id); }
         }
@@ -4338,7 +4347,7 @@ impl Engine {
                         if se.season == 0 || se.number == 0 {
                             continue;
                         }
-                        if let Some(d) = self.user.recommendation_history.get(&se.id) {
+                        if let Some(d) = self.episode_done_entry(&se.id) {
                             coord_done
                                 .entry((se.season, se.number))
                                 .and_modify(|cur| *cur = (*cur).max(d.at))
@@ -5379,7 +5388,12 @@ impl Engine {
             a.touched += 1.0;
             a.at = a.at.max(at);
         };
-        for (id, p) in &self.user.recommendation_history {
+        for (id, p) in self
+            .user
+            .episode_history
+            .iter()
+            .chain(self.user.recommendation_history.iter())
+        {
             if p.at <= cleared || !counted.insert(id) { continue; }
             add(id, true, 1.0, p.at);
         }
@@ -5710,15 +5724,13 @@ impl Engine {
         self.recommendation_revision += 1;
         if on {
             let at = now.max(self.user.recommendation_cleared_at.saturating_add(1));
-            self.user.recommendation_history.insert(
-                id.to_string(),
-                Progress {
-                    pos: 100,
-                    dur: 100,
-                    at,
-                },
-            );
+            let entry = Progress {
+                pos: 100,
+                dur: 100,
+                at,
+            };
             if let Some((series_id, season, number)) = ep_coords {
+                self.user.episode_history.insert(id.to_string(), entry);
                 self.user.progress.remove(id);
                 if season > 0 && number > 0 {
                     for sib in self.version_siblings_of(&series_id) {
@@ -5734,23 +5746,28 @@ impl Engine {
                         }
                     }
                 }
+                self.trim_episode_history();
+            } else {
+                self.user.recommendation_history.insert(id.to_string(), entry);
+                self.trim_recommendation_history();
             }
-            self.trim_recommendation_history();
-        } else {
+        } else if let Some((series_id, season, number)) = ep_coords {
+            self.user.episode_history.remove(id);
             self.user.recommendation_history.remove(id);
-            if let Some((series_id, season, number)) = ep_coords {
-                if season > 0 && number > 0 {
-                    for sib in self.version_siblings_of(&series_id) {
-                        if let Some(seps) = self.store.episodes_of(&sib) {
-                            for se in seps {
-                                if se.season == season && se.number == number {
-                                    self.user.recommendation_history.remove(&se.id);
-                                }
+            if season > 0 && number > 0 {
+                for sib in self.version_siblings_of(&series_id) {
+                    if let Some(seps) = self.store.episodes_of(&sib) {
+                        for se in seps {
+                            if se.season == season && se.number == number {
+                                self.user.episode_history.remove(&se.id);
+                                self.user.recommendation_history.remove(&se.id);
                             }
                         }
                     }
                 }
             }
+        } else {
+            self.user.recommendation_history.remove(id);
         }
     }
 
@@ -5776,9 +5793,9 @@ impl Engine {
                     }
                 }
                 self.user
-                    .recommendation_history
+                    .episode_history
                     .insert(id.to_string(), Progress { pos, dur, at: now });
-                self.trim_recommendation_history();
+                self.trim_episode_history();
             } else if self
                 .store
                 .by_id
@@ -5819,6 +5836,7 @@ impl Engine {
         self.core.take_last_channel("", "");
         self.user.progress.clear();
         self.user.recommendation_history.clear();
+        self.user.episode_history.clear();
         self.user.cache_uses.clear();
         self.user.cache_recommendations.clear();
         self.user.cache_history_migrated = true;
@@ -5902,8 +5920,18 @@ impl Engine {
         Value::Array(out)
     }
 
+    /// Conclusão de episódio (novo mapa próprio e legado em `recommendation_history`).
+    fn episode_done_entry(&self, id: &str) -> Option<&Progress> {
+        match (self.user.episode_history.get(id), self.user.recommendation_history.get(id)) {
+            (Some(a), Some(b)) => Some(if a.at >= b.at { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
     fn episode_done_later(&self, ep_id: &str, at: i64) -> bool {
-        if self.user.recommendation_history.get(ep_id).is_some_and(|done| done.at > at) {
+        if self.episode_done_entry(ep_id).is_some_and(|done| done.at > at) {
             return true;
         }
         let Some(ep) = self.store.find_episode(ep_id) else {
@@ -5917,7 +5945,7 @@ impl Engine {
                 for se in seps {
                     if se.season == ep.season
                         && se.number == ep.number
-                        && self.user.recommendation_history.get(&se.id).is_some_and(|done| done.at > at)
+                        && self.episode_done_entry(&se.id).is_some_and(|done| done.at > at)
                     {
                         return true;
                     }
@@ -6014,19 +6042,22 @@ impl Engine {
         Ok(())
     }
 
-    fn trim_recommendation_history(&mut self) {
-        if self.user.recommendation_history.len() > 500 {
-            let mut entries: Vec<_> = self
-                .user
-                .recommendation_history
-                .iter()
-                .map(|(id, p)| (id.clone(), p.at))
-                .collect();
+    fn trim_history_map(map: &mut HashMap<String, Progress>, limit: usize) {
+        if map.len() > limit {
+            let mut entries: Vec<_> = map.iter().map(|(id, p)| (id.clone(), p.at)).collect();
             entries.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            for (id, _) in entries.into_iter().skip(500) {
-                self.user.recommendation_history.remove(&id);
+            for (id, _) in entries.into_iter().skip(limit) {
+                map.remove(&id);
             }
         }
+    }
+
+    fn trim_recommendation_history(&mut self) {
+        Self::trim_history_map(&mut self.user.recommendation_history, 500);
+    }
+
+    fn trim_episode_history(&mut self) {
+        Self::trim_history_map(&mut self.user.episode_history, 2000);
     }
 
     pub fn user_json(&self) -> String {
@@ -6048,6 +6079,7 @@ impl Engine {
         let name = self.user.profiles.iter().find(|p| p.id == active).unwrap().name.clone();
         self.core.dispatch(Action::SelectProfile { id: active, name });
         self.trim_recommendation_history();
+        self.trim_episode_history();
         self.recommendation_revision += 1;
         Ok(())
     }
@@ -6178,6 +6210,7 @@ impl Engine {
             favorites: std::mem::take(&mut self.user.favorites),
             progress: std::mem::take(&mut self.user.progress),
             recommendation_history: std::mem::take(&mut self.user.recommendation_history),
+            episode_history: std::mem::take(&mut self.user.episode_history),
             cache_uses: std::mem::take(&mut self.user.cache_uses),
             cache_history_migrated: self.user.cache_history_migrated,
             cache_recommendations: std::mem::take(&mut self.user.cache_recommendations),
@@ -6192,6 +6225,7 @@ impl Engine {
         self.user.favorites = next.favorites;
         self.user.progress = next.progress;
         self.user.recommendation_history = next.recommendation_history;
+        self.user.episode_history = next.episode_history;
         self.user.cache_uses = next.cache_uses;
         self.user.cache_history_migrated = next.cache_history_migrated;
         self.user.cache_recommendations = next.cache_recommendations;

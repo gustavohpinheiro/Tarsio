@@ -1528,4 +1528,61 @@ describe.skipIf(!available)('blobs comprimidos', () => {
     expect(await inner.get('k')).toEqual(enc('abc'));
     expect(await blobs.get('k')).toEqual(enc('abc'));
   });
+
+  it('falha no meio do stream Xtream remove todas as páginas staged sem deixar órfãos', async () => {
+    const { codec, engine, inner, blobs } = stack();
+    const core = new Core(engine, (base, _user, _pass, action) => `${base}?action=${action ?? 'auth'}`, codec);
+    const store = new Store(new MemoryKV());
+    store.save('secrets', { secret: 'senha-local' });
+    const bigRows = Array.from({ length: 3000 }, (_, i) => ({
+      stream_id: i + 1,
+      name: `Canal ${i + 1}`,
+      category_id: '1',
+      stream_icon: 'http://img.invalid/i.png',
+      description: 'x'.repeat(220),
+    }));
+    const fullLive = enc(JSON.stringify(bigRows));
+    let vodStarted = false;
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url.includes('action=get_live_streams')) {
+        let off = 0;
+        const step = 32 * 1024;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(ctrl) {
+            if (off >= fullLive.length) { ctrl.close(); return; }
+            ctrl.enqueue(fullLive.subarray(off, off + step));
+            off += step;
+          },
+        });
+        return { ok: true, status: 200, headers: { get: () => null }, body: stream, arrayBuffer: async () => fullLive.buffer as ArrayBuffer } as unknown as Awaited<ReturnType<FetchLike>>;
+      }
+      if (url.includes('action=get_vod_categories')) {
+        vodStarted = true;
+        return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => enc('[]').buffer as ArrayBuffer };
+      }
+      if (url.includes('action=get_vod_streams')) {
+        const half = enc('[{"stream_id":1,"name":"Filme Quebrado"');
+        let sent = false;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(ctrl) {
+            if (!sent) { sent = true; ctrl.enqueue(half); return; }
+            ctrl.error(new Error('queda no meio do vod'));
+          },
+        });
+        return { ok: true, status: 200, headers: { get: () => null }, body: stream, arrayBuffer: async () => half.buffer as ArrayBuffer } as unknown as Awaited<ReturnType<FetchLike>>;
+      }
+      void init;
+      if (url.includes('action=get_live_categories')) {
+        return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => enc('[{"category_id":"1","category_name":"Geral"}]').buffer as ArrayBuffer };
+      }
+      return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => enc('{"user_info":{"auth":1,"status":"Active"}}').buffer as ArrayBuffer };
+    };
+    const putSpy = vi.spyOn(blobs, 'put');
+    const loader = new SourceLoader({ core, net: new Net({ fetchImpl }), blobs, store, nowSec: () => 1, onStatus: () => undefined });
+    const xtream: SourceRecord = { id: 'xt1', name: 'Xtream', kind: 'xtream', url: 'http://xt.invalid', username: 'u', secret_ref: 'secret', user_agent: null, refresh_hours: null };
+    await expect(loader.refresh(xtream)).rejects.toThrow();
+    expect(vodStarted).toBe(true);
+    expect(putSpy.mock.calls.some(([k]) => k.includes(':p:'))).toBe(true);
+    expect(await inner.listKeys('xtream:xt1:stage:')).toEqual([]);
+  });
 });

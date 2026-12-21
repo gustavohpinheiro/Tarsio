@@ -183,6 +183,9 @@ fn parse_m3u(args: &[String]) -> CliResult {
             }
             Warning::MissingHeader => "  - cabeçalho #EXTM3U ausente\n".to_string(),
             Warning::OrphanExtinf(l) => format!("  - #EXTINF sem URL na linha {l}\n"),
+            Warning::LineTooLong(l) => {
+                format!("  - linha {l} acima do limite de 256 KiB foi descartada\n")
+            }
         };
     }
     for u in playlist.epg_urls() {

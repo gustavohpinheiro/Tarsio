@@ -163,7 +163,12 @@ pub enum Warning {
     MissingHeader,
     /// `#EXTINF` sem URL (número da linha, base 1).
     OrphanExtinf(usize),
+    /// Linha acima do limite suportado foi descartada (número da linha, base 1).
+    LineTooLong(usize),
 }
+
+/// Limite máximo de bytes em uma única linha M3U antes do descarte incremental.
+pub const MAX_LINE_BYTES: usize = 256 * 1024;
 
 /// Entrada (item) da playlist.
 #[derive(Debug, Clone, PartialEq)]
@@ -620,30 +625,58 @@ fn decode_cp1252_into(bytes: &[u8], out: &mut String) {
 
 struct M3uStreamState<'a> {
     base: Option<&'a Url>,
+    invalid_prefix: bool,
     line_no: usize,
     seen_first: bool,
     saw_encoding_warning: bool,
     pending: Option<Pending>,
     pending_cr: bool,
     stripped_bom: bool,
+    dropping_line: bool,
+    abort_invalid_prefix: bool,
     line_buf: Vec<u8>,
     scratch: String,
     trailing_orphan: bool,
+    #[cfg(test)]
+    peak_line_cap: usize,
 }
 
 impl<'a> M3uStreamState<'a> {
-    fn new(base: Option<&'a Url>) -> Self {
+    fn new(base: Option<&'a Url>, invalid_prefix: bool) -> Self {
         Self {
             base,
+            invalid_prefix,
             line_no: 0,
             seen_first: false,
             saw_encoding_warning: false,
             pending: None,
             pending_cr: false,
             stripped_bom: false,
+            dropping_line: false,
+            abort_invalid_prefix: false,
             line_buf: Vec::new(),
             scratch: String::new(),
             trailing_orphan: false,
+            #[cfg(test)]
+            peak_line_cap: 0,
+        }
+    }
+
+    #[inline]
+    fn record_buf_cap(&mut self) {
+        #[cfg(test)]
+        {
+            self.peak_line_cap = self.peak_line_cap.max(self.line_buf.capacity());
+        }
+    }
+
+    fn reject_oversized_line(&mut self, still_in_line: bool, on_event: &mut impl FnMut(M3uEvent<'_>)) {
+        self.line_buf = Vec::new();
+        self.line_no += 1;
+        on_event(M3uEvent::Warning(Warning::LineTooLong(self.line_no)));
+        self.dropping_line = still_in_line;
+        if self.invalid_prefix {
+            self.abort_invalid_prefix = true;
         }
     }
 
@@ -754,6 +787,9 @@ impl<'a> M3uStreamState<'a> {
     }
 
     fn feed(&mut self, mut chunk: &[u8], on_event: &mut impl FnMut(M3uEvent<'_>)) {
+        if self.abort_invalid_prefix {
+            return;
+        }
         if !self.stripped_bom {
             self.stripped_bom = true;
             if let Some(rest) = chunk.strip_prefix(&[0xEF, 0xBB, 0xBF][..]) {
@@ -771,10 +807,19 @@ impl<'a> M3uStreamState<'a> {
             let rest = &chunk[pos..];
             if let Some(rel) = rest.iter().position(|&b| b == b'\n' || b == b'\r') {
                 let end = pos + rel;
-                if self.line_buf.is_empty() {
+                if self.dropping_line {
+                    self.dropping_line = false;
+                    self.line_buf.clear();
+                } else if self.line_buf.len() + rel > MAX_LINE_BYTES {
+                    self.reject_oversized_line(false, on_event);
+                    if self.abort_invalid_prefix {
+                        return;
+                    }
+                } else if self.line_buf.is_empty() {
                     self.process_line_bytes(&chunk[pos..end], on_event);
                 } else {
                     self.line_buf.extend_from_slice(&chunk[pos..end]);
+                    self.record_buf_cap();
                     let owned = std::mem::take(&mut self.line_buf);
                     self.process_line_bytes(&owned, on_event);
                     self.line_buf = owned;
@@ -795,14 +840,24 @@ impl<'a> M3uStreamState<'a> {
                     pos = end + 1;
                 }
             } else {
-                self.line_buf.extend_from_slice(rest);
+                if !self.dropping_line {
+                    if self.line_buf.len() + rest.len() > MAX_LINE_BYTES {
+                        self.reject_oversized_line(true, on_event);
+                    } else {
+                        self.line_buf.extend_from_slice(rest);
+                        self.record_buf_cap();
+                    }
+                }
                 break;
             }
         }
     }
 
     fn finish(&mut self, on_event: &mut impl FnMut(M3uEvent<'_>)) {
-        if !self.line_buf.is_empty() {
+        if self.dropping_line {
+            self.dropping_line = false;
+            self.line_buf.clear();
+        } else if !self.line_buf.is_empty() {
             let owned = std::mem::take(&mut self.line_buf);
             self.process_line_bytes(&owned, on_event);
         }
@@ -866,9 +921,15 @@ fn stream_reader<R: std::io::Read>(
         }
     }
 
-    let mut state = M3uStreamState::new(base);
+    let mut state = M3uStreamState::new(base, invalid_prefix);
     state.feed(&sniff, &mut on_event);
     drop(sniff);
+    if state.abort_invalid_prefix {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "lista inválida: conteúdo HTML ou JSON com linha acima do limite (256 KiB)",
+        ));
+    }
 
     if !eof {
         loop {
@@ -877,6 +938,12 @@ fn stream_reader<R: std::io::Read>(
                 break;
             }
             state.feed(&buf[..n], &mut on_event);
+            if state.abort_invalid_prefix {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "lista inválida: conteúdo HTML ou JSON com linha acima do limite (256 KiB)",
+                ));
+            }
         }
     }
     state.finish(&mut on_event);
@@ -1014,6 +1081,133 @@ mod hls_nao_confunde_tests {
                 }
                 assert_eq!(parse_catalog(txt.as_bytes(), Some(&base), "s").catalog.channels.len(), 300);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod linha_gigante_tests {
+    use super::*;
+
+    struct GeneratedRepeatReader {
+        prefix: Vec<u8>,
+        suffix: Vec<u8>,
+        repeat_byte: u8,
+        repeat_remaining: usize,
+        prefix_pos: usize,
+        suffix_pos: usize,
+        bytes_read: usize,
+    }
+
+    impl GeneratedRepeatReader {
+        fn new(prefix: &[u8], repeat_byte: u8, repeat_len: usize, suffix: &[u8]) -> Self {
+            Self {
+                prefix: prefix.to_vec(),
+                suffix: suffix.to_vec(),
+                repeat_byte,
+                repeat_remaining: repeat_len,
+                prefix_pos: 0,
+                suffix_pos: 0,
+                bytes_read: 0,
+            }
+        }
+    }
+
+    impl std::io::Read for GeneratedRepeatReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut written = 0usize;
+            if self.prefix_pos < self.prefix.len() {
+                let n = (buf.len() - written).min(self.prefix.len() - self.prefix_pos);
+                buf[written..written + n]
+                    .copy_from_slice(&self.prefix[self.prefix_pos..self.prefix_pos + n]);
+                self.prefix_pos += n;
+                written += n;
+            }
+            if written < buf.len() && self.repeat_remaining > 0 {
+                let n = (buf.len() - written).min(self.repeat_remaining);
+                buf[written..written + n].fill(self.repeat_byte);
+                self.repeat_remaining -= n;
+                written += n;
+            }
+            if written < buf.len() && self.repeat_remaining == 0 && self.suffix_pos < self.suffix.len() {
+                let n = (buf.len() - written).min(self.suffix.len() - self.suffix_pos);
+                buf[written..written + n]
+                    .copy_from_slice(&self.suffix[self.suffix_pos..self.suffix_pos + n]);
+                self.suffix_pos += n;
+                written += n;
+            }
+            self.bytes_read += written;
+            Ok(written)
+        }
+    }
+
+    #[test]
+    fn linha_de_10_mib_sem_quebra_limita_buffer_descarta_e_emite_aviso() {
+        let ten_mib = 10 * 1024 * 1024;
+        // 10 MiB seguidos por quebra e uma entrada válida: descarta linha 2, avisa e recupera linha 3.
+        let mut state = M3uStreamState::new(None, false);
+        let mut warnings = Vec::new();
+        let mut entries = Vec::new();
+        state.feed(b"#EXTM3U\n", &mut |ev| match ev {
+            M3uEvent::Warning(w) => warnings.push(w),
+            M3uEvent::Entry(e) => entries.push(e),
+            _ => {}
+        });
+        let block = vec![b'a'; 64 * 1024];
+        let mut sent = 0usize;
+        while sent < ten_mib {
+            let n = (ten_mib - sent).min(block.len());
+            state.feed(&block[..n], &mut |ev| match ev {
+                M3uEvent::Warning(w) => warnings.push(w),
+                M3uEvent::Entry(e) => entries.push(e),
+                _ => {}
+            });
+            sent += n;
+        }
+        state.feed(
+            b"\n#EXTINF:-1,Canal Ok\nhttp://exemplo.invalid/ok.ts\n",
+            &mut |ev| match ev {
+                M3uEvent::Warning(w) => warnings.push(w),
+                M3uEvent::Entry(e) => entries.push(e),
+                _ => {}
+            },
+        );
+        state.finish(&mut |ev| match ev {
+            M3uEvent::Warning(w) => warnings.push(w),
+            M3uEvent::Entry(e) => entries.push(e),
+            _ => {}
+        });
+
+        assert!(
+            state.peak_line_cap <= MAX_LINE_BYTES,
+            "pico do buffer de linha ({}) passou de {MAX_LINE_BYTES}",
+            state.peak_line_cap
+        );
+        assert_eq!(warnings, vec![Warning::LineTooLong(2)]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "Canal Ok");
+
+        // 10 MiB sem nenhuma quebra de linha em stream_reader não falha nem estoura memória.
+        let reader = GeneratedRepeatReader::new(b"", b'x', ten_mib, b"");
+        let parsed = parse_catalog_reader(reader, None, "s").expect("lixo sem HTML/JSON segue com aviso");
+        assert!(!parsed.invalid_prefix);
+        assert_eq!(parsed.warnings, 1);
+    }
+
+    #[test]
+    fn html_e_json_de_10_mib_sem_quebra_param_cedo_com_erro() {
+        let ten_mib = 10 * 1024 * 1024;
+        for prefix in [&b"<html><body>erro "[..], &b"  {\"error\":\"big "[..]] {
+            let mut reader = GeneratedRepeatReader::new(prefix, b'a', ten_mib, b"");
+            let err = stream_reader(&mut reader, None, true, |_| {})
+                .err()
+                .expect("HTML/JSON gigante sem quebra deve parar cedo com erro");
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert!(
+                reader.bytes_read <= MAX_LINE_BYTES + 128 * 1024,
+                "deveria parar logo após exceder 256 KiB; leu {} bytes",
+                reader.bytes_read
+            );
         }
     }
 }

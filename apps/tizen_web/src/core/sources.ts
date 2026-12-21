@@ -1749,14 +1749,16 @@ export class SourceLoader {
         const key = `xtream:${s.id}:stage:${nonce}:${part.kind}`;
         if (typeof this.d.net.fetchStream === 'function' && raw.xtream_stage_chunk) {
           const pageKeys: string[] = [];
+          manifest[part.kind] = key;
+          manifest[`${part.kind}_pages`] = pageKeys;
           let first = true;
           let cacheBuf: string[] = [];
           let cacheBytes = 0;
           const flushCachePage = async () => {
             if (!cacheBuf.length) return;
             const pageKey = `${key}:p:${pageKeys.length}`;
-            await this.d.blobs.put(pageKey, enc('[' + cacheBuf.join(',') + ']'));
             pageKeys.push(pageKey);
+            await this.d.blobs.put(pageKey, enc('[' + cacheBuf.join(',') + ']'));
             cacheBuf = [];
             cacheBytes = 0;
           };
@@ -1787,9 +1789,8 @@ export class SourceLoader {
           checkCurrent();
           await stream.finish();
           await this.d.blobs.put(key, enc(JSON.stringify({ cats })));
-          manifest[part.kind] = key;
-          manifest[`${part.kind}_pages`] = pageKeys;
         } else {
+          manifest[part.kind] = key;
           const items = await this.d.net.fetchText(url(part.items), { userAgent: ua, timeoutMs: 120_000, maxBytes: MAX_DECODED_JSON });
           this.status({ phase: 'parse', sourceId: s.id, message: `${s.name} (${part.kind})` });
           await nextFrame();
@@ -1797,7 +1798,6 @@ export class SourceLoader {
           checkCurrent();
           totals[part.kind] = await this.stageXtreamPart(acc, part.kind, cats, items, checkCurrent);
           await this.d.blobs.put(key, enc(JSON.stringify({ cats, items })));
-          manifest[part.kind] = key;
         }
       }
       await this.waitUntilIdle();

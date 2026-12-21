@@ -160,6 +160,13 @@ def rodar_gradle_release(raiz: Path, offline: bool) -> None:
         raise RuntimeError(f"build release do Gradle falhou (código {r.returncode})")
 
 
+def pode_limpar_destino(destino: Path) -> bool:
+    """Só limpa destino se tiver marcas de release anterior ou estiver dentro de `build/`."""
+    if (destino / "SHA256SUMS.txt").is_file() or (destino / "SOURCE_OFFER.txt").is_file():
+        return True
+    return "build" in destino.resolve().parent.parts
+
+
 def empacotar_release(
     raiz: Path,
     outputs_dir: Path,
@@ -184,6 +191,12 @@ def empacotar_release(
     jellyfin_url, ffmpeg_urls = urls_fonte(tag, commit)
 
     if destino.exists():
+        if not destino.is_dir():
+            raise RuntimeError(f"destino existe e não é diretório: {destino}")
+        if not pode_limpar_destino(destino):
+            raise RuntimeError(
+                f"recusando apagar destino existente sem SHA256SUMS.txt ou SOURCE_OFFER.txt e fora de build/: {destino}"
+            )
         shutil.rmtree(destino)
     destino.mkdir(parents=True, exist_ok=True)
 

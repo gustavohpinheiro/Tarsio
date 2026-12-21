@@ -68,6 +68,61 @@ fn fixture_e_limite_do_historico() {
         500
     );
 }
+
+#[test]
+fn episodios_nao_expulsam_filmes_de_recommendation_history_e_tem_teto_proprio() {
+    let mut text = String::from("#EXTM3U\n");
+    for i in 0..5 {
+        text.push_str(&format!(
+            "#EXTINF:-1 group-title=\"Filmes\",Filme {i}\nhttp://example.test/movie/m{i}.mp4\n"
+        ));
+    }
+    for i in 1..=2050 {
+        let s = ((i - 1) / 100) + 1;
+        let ep = ((i - 1) % 100) + 1;
+        text.push_str(&format!(
+            "#EXTINF:-1 group-title=\"Séries\",Serie S{s:02}E{ep:02}\nhttp://example.test/series/s{s}e{ep}.mp4\n"
+        ));
+    }
+    let mut e = Engine::new();
+    e.load_m3u("s", text.as_bytes(), None).unwrap();
+
+    let vods: Vec<String> = e.items_page("vod", "", 0, 10).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(vods.len(), 5);
+    for (idx, v) in vods.iter().enumerate() {
+        e.set_progress(v, 100, 100, 10 + idx as i64);
+    }
+
+    let series_id = e.items_page("series", "", 0, 10).unwrap()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let info = e.series_info(&series_id).unwrap();
+    let mut ep_ids = Vec::new();
+    for season in info["seasons"].as_array().unwrap() {
+        for ep in season["episodes"].as_array().unwrap() {
+            ep_ids.push(ep["id"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(ep_ids.len(), 2050);
+    for (idx, ep_id) in ep_ids.iter().enumerate() {
+        e.set_progress(ep_id, 100, 100, 1000 + idx as i64);
+    }
+
+    let saved: serde_json::Value = serde_json::from_str(&e.user_json()).unwrap();
+    let rec_hist = saved["recommendation_history"].as_object().unwrap();
+    let ep_hist = saved["episode_history"].as_object().unwrap();
+    for v in &vods {
+        assert!(rec_hist.contains_key(v), "filme {v} não deveria ser expulso por episódios");
+    }
+    assert_eq!(rec_hist.len(), 5);
+    assert_eq!(ep_hist.len(), 2000);
+}
 #[test]
 fn candidatos_por_indice_ignoram_cinco_mil_comedias() {
     let mut text = String::from("#EXTM3U\n");
